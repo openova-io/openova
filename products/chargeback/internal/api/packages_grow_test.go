@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
@@ -40,7 +41,7 @@ func TestPackagesDocumentGrow(t *testing.T) {
 		// S has settings and no grow: nothing of grow is published.
 		"plan.s": {PlanSKU: "plan.s"},
 	}
-	doc, err := packagesDocument(book, []store.Feature{dr, standby}, cells, settings, nil)
+	doc, err := offerpub.Build(book, []store.Feature{dr, standby}, cells, settings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

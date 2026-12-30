@@ -3,6 +3,8 @@ package suite
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,10 +14,13 @@ import (
 // The object provision of the record: the installation under test. A run in
 // the cloud measures it last, in step D0.11, because whether the installation
 // is fresh depends on both looks of check FND-G02. Every value is read from
-// the clusters; only the requested node counts come from a flag.
+// the clusters; only what was requested, the node counts and the provider per
+// region, comes from flags.
 //
 //   - provider: PROVIDER of the bootstrap variables of the first region (see
-//     sovereignVariables). Every other region must report the same value.
+//     sovereignVariables). Each region's own value is in the evidence of step
+//     D0.11, providers_reported, and it must be the provider requested for that
+//     region (providerRequested).
 //   - created_at: the earliest creation of the namespace kube-system in the
 //     regions: the birth of the environment, also after updates in place.
 //   - ready_at: when the hand-over chain ended, from the ConfigMap
@@ -50,9 +55,48 @@ func (r *runner) measureProvision(ctx context.Context, requested map[string]int)
 	// Its reads are retried as reach.go says.
 	r.reaching(func() {
 		r.step("D0", provisionStepID, "the installation under test: provider, creation, readiness, nodes, and whether it is fresh", func(ev Evidence) error {
-			return measureInstallation(ctx, []kube.Region{r.A, r.B}, requested, r.run.Candidate.ID, prior, inst, ev)
+			return measureInstallation(ctx, r.regions(), requested, r.providersRequested, r.run.Candidate.ID, prior, inst, ev)
 		})
 	})
+}
+
+// providerRequested is the provider that the region id must report, and where
+// that comes from. stated is the value of --providers-requested. A run that
+// states none is of a one-cloud installation: every region must report the
+// provider of the first region, so a pair of clouds passes only when its run
+// states the provider of each region. It is an error when stated names no
+// provider for the region.
+func providerRequested(stated map[string]string, id, firstID, firstProvider string) (want, source string, err error) {
+	if stated == nil {
+		return firstProvider, fmt.Sprintf("region %s reports %s", firstID, firstProvider), nil
+	}
+	want, named := stated[id]
+	if !named {
+		return "", "", fmt.Errorf("--providers-requested names no provider for region %s", id)
+	}
+	return want, want + " was requested for it", nil
+}
+
+// parseProvidersRequested reads "<region id>=<provider>,<region id>=<provider>".
+// An empty string gives nil: the run did not say.
+func parseProvidersRequested(s string) (map[string]string, error) {
+	parts := splitList(s)
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for _, part := range parts {
+		id, provider, found := strings.Cut(part, "=")
+		id, provider = strings.TrimSpace(id), strings.TrimSpace(provider)
+		if !found || id == "" || provider == "" || strings.Contains(provider, "=") {
+			return nil, fmt.Errorf("--providers-requested: %q is not <region id>=<provider>", part)
+		}
+		if _, twice := out[id]; twice {
+			return nil, fmt.Errorf("--providers-requested: region %s is named twice", id)
+		}
+		out[id] = provider
+	}
+	return out, nil
 }
 
 // notRead is the error of step D0.11: every value that could not be read. It
@@ -72,9 +116,9 @@ func (n notRead) Unwrap() []error { return n }
 
 // measureInstallation fills inst from the regions, the first region first, and
 // returns an error that names every value it could not read.
-func measureInstallation(ctx context.Context, regions []kube.Region, requested map[string]int, candidateID string,
-	prior []*Step, inst *Installation, ev Evidence) error {
-	problems, sources := notRead{}, []string{}
+func measureInstallation(ctx context.Context, regions []kube.Region, requested map[string]int, providers map[string]string,
+	candidateID string, prior []*Step, inst *Installation, ev Evidence) error {
+	problems, sources, reported := notRead{}, []string{}, map[string]string{}
 	var born time.Time
 	bornRead := true
 	for i, reg := range regions {
@@ -85,11 +129,20 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 			problems = append(problems, fmt.Errorf("provider: %w", err))
 		case vars["PROVIDER"] == "":
 			problems = append(problems, fmt.Errorf("provider: the bootstrap variables of region %s (%s) have no PROVIDER", reg.ID, source))
-		case i == 0:
-			inst.Provider = vars["PROVIDER"]
-		case inst.Provider != "" && vars["PROVIDER"] != inst.Provider:
-			problems = append(problems, fmt.Errorf("provider: region %s reports %s and region %s reports %s",
-				reg.ID, vars["PROVIDER"], regions[0].ID, inst.Provider))
+		default:
+			reported[reg.ID] = vars["PROVIDER"]
+			if i == 0 {
+				inst.Provider = reported[reg.ID]
+			}
+			if providers == nil && inst.Provider == "" {
+				break // the first region's provider was not read, which is a problem of its own
+			}
+			want, from, err := providerRequested(providers, reg.ID, regions[0].ID, inst.Provider)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("provider: %w", err))
+			} else if reported[reg.ID] != want {
+				problems = append(problems, fmt.Errorf("provider: region %s reports %s and %s", reg.ID, reported[reg.ID], from))
+			}
 		}
 		sources = append(sources, source)
 		t, err := kubeSystemCreated(ctx, reg)
@@ -109,6 +162,15 @@ func measureInstallation(ctx context.Context, regions []kube.Region, requested m
 			}
 		}
 		inst.Regions = append(inst.Regions, entry)
+	}
+	for _, id := range slices.Sorted(maps.Keys(providers)) {
+		if !slices.ContainsFunc(regions, func(reg kube.Region) bool { return reg.ID == id }) {
+			problems = append(problems, fmt.Errorf("provider: %s was requested for region %s and the run has no kubeconfig for it", providers[id], id))
+		}
+	}
+	ev["providers_reported"] = reported
+	if providers != nil {
+		ev["providers_requested"] = providers
 	}
 	if bornRead {
 		inst.CreatedAt = born

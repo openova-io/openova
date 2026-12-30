@@ -35,6 +35,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 )
 
 // CatalogBlueprint is the wire shape catalyst-catalog returns. Mirrors
@@ -65,20 +67,13 @@ type CatalogBlueprint struct {
 	AllowedPlacements []string                 `json:"allowedPlacements,omitempty"`
 
 	// Versions — the per-version index the catalog UI's version-picker
-	// consumes. Mirrors `spec.versions` from the upstream Blueprint CR
-	// so consumers can render the version dropdown without an extra GET
-	// per blueprint. Each entry carries `version` + `chartRef` (OCI ref
-	// to the bp-<name>:<version> chart) + `valueSchema` (the
-	// per-version configSchema). Per `feedback_no_mvp_no_workarounds.md`
-	// this field is REAL data — when the upstream catalog response only
-	// carries the headline version, the handler stamps a single-entry
-	// list pointing at the canonical OCI chartRef; never a placeholder.
+	// consumes, mirroring `spec.versions` of the upstream Blueprint CR: each entry
+	// carries `version` + `chartRef` (OCI ref to bp-<name>:<version>) + `valueSchema`
+	// (its configSchema); with only the headline version upstream the handler
+	// stamps a one-entry list with the real chartRef, never a placeholder.
 	Versions []CatalogBlueprintVersion `json:"versions"`
 
-	// ChartRef — convenience top-level alias for the headline version's
-	// OCI chart reference. Lets clients address the chart without
-	// walking the Versions array. Same value as Versions[0].ChartRef
-	// when populated.
+	// ChartRef — the headline version's OCI chart reference (Versions[0].ChartRef).
 	ChartRef string `json:"chartRef,omitempty"`
 
 	// SupportedTopologies — #3602 (EPIC #3597) admin-curated placement
@@ -108,30 +103,18 @@ type CatalogBlueprintVersion struct {
 	ValueSchema map[string]interface{} `json:"valueSchema,omitempty"`
 }
 
-// catalogBlueprintChartRef — canonical OCI registry path for blueprint
-// charts. Per INVIOLABLE-PRINCIPLES #4 the registry is overridable via
-// CATALYST_BLUEPRINT_OCI_BASE; defaults to the production registry the
-// blueprint-release.yaml workflow pushes to.
-// #5475: this is the registry BASE only. It previously carried a trailing
-// `bp-`, which was then concatenated with a blueprint name that already
-// begins with `bp-` — producing `ghcr.io/openova-io/bp-bp-alloy:1.0.2` on
-// all 80 blueprints, a package that 404s while the real `bp-alloy` has 11
-// published tags.
+// catalogBlueprintChartRef is the chart base only when no variables document
+// exists: where blueprint-release.yaml pushes; a base, no trailing `bp-` (#5475).
 const catalogBlueprintChartRef = "ghcr.io/openova-io/"
 
-// PopulateVersionsAlias stamps Versions + ChartRef from the headline
-// version when the upstream response doesn't carry them inline. Called
-// by the catalog handlers right before writeJSON. Idempotent: when
-// Versions is already populated (upstream supplied it) the function is
-// a no-op. Per `feedback_no_mvp_no_workarounds.md` the chartRef is the
-// REAL OCI reference assembled from the canonical registry + the
-// blueprint name + the headline version — never a placeholder.
-func (b *CatalogBlueprint) PopulateVersionsAlias() {
-	if b == nil {
-		return
-	}
-	if b.Version == "" {
-		return
+var chartBase = sovvars.ChartBase // tests replace it
+
+// PopulateVersionsAlias stamps Versions + ChartRef (chartBase() + name + version;
+// the compiled base only when no document exists) unless upstream sent them; a
+// document that cannot be read, or is invalid, is an error and nothing is stamped.
+func (b *CatalogBlueprint) PopulateVersionsAlias() error {
+	if b == nil || b.Version == "" {
+		return nil
 	}
 	if b.ChartRef == "" {
 		// Normalise to EXACTLY one `bp-` prefix: catalog names arrive
@@ -141,10 +124,16 @@ func (b *CatalogBlueprint) PopulateVersionsAlias() {
 		if !strings.HasPrefix(chart, "bp-") {
 			chart = "bp-" + chart
 		}
-		b.ChartRef = catalogBlueprintChartRef + chart + ":" + b.Version
+		base, ok, err := chartBase()
+		if err != nil {
+			return fmt.Errorf("the chart reference of %s: %w", chart, err)
+		} else if !ok {
+			base = catalogBlueprintChartRef
+		}
+		b.ChartRef = base + chart + ":" + b.Version
 	}
 	if len(b.Versions) > 0 {
-		return
+		return nil
 	}
 	b.Versions = []CatalogBlueprintVersion{{
 		Version:  b.Version,
@@ -160,6 +149,7 @@ func (b *CatalogBlueprint) PopulateVersionsAlias() {
 			}
 		}
 	}
+	return nil
 }
 
 // CatalogBlueprintCard mirrors `spec.card` block.

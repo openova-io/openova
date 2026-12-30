@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000003",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/3",
+      "reason": "The one replica of web is saturated at peak hours; the change raises the replicas of the Application from 1 to 3."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000003",
+      "openedAt": "2026-12-04T03:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "web is slow at peak hours"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/web",
+        "kind": "latency",
+        "state": "open",
+        "title": "web answers in 4.2 s at the 95th percentile, its objective is 1 s"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/web",
+        "kind": "cpu-saturation",
+        "state": "open",
+        "title": "the one replica of web uses 100 % of its CPU limit"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The one replica of web is saturated at peak hours; the change raises the replicas of the Application from 1 to 3.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

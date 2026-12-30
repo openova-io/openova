@@ -1,0 +1,23 @@
+{
+  "tunnel": [
+    {
+      "nodeAddress": "10.10.0.2",
+      "tunnelAddress": "10.10.255.1/32",
+      "listenPort": 51820,
+      "mtu": 1420,
+      "routeMTU": 0,
+      "peers": [
+        {
+          "name": "pair-b",
+          "publicKey": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws=",
+          "endpoint": "198.51.100.20:51820",
+          "nodeCIDR": "10.20.0.0/16",
+          "podCIDR": "10.43.0.0/16",
+          "tunnelAddress": "10.20.255.1/32",
+          "gatewayAddress": "10.20.0.10",
+          "keepalive": 25
+        }
+      ]
+    }
+  ]
+}

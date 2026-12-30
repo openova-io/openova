@@ -55,10 +55,28 @@ func orgAdoptionFixture(t *testing.T, synced bool) (*organizationIntent, *fake.W
 			}
 			return []*unstructured.Unstructured{liveOrg("acme", nil), liveOrg("sov", map[string]string{intent.PlatformScopeLabel: "platform"})}, nil
 		},
-		synced: func(clusterID, kind string) bool { return synced && clusterID == "c1" && kind == "organization" },
-		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		run:    make(chan struct{}, 1),
+		synced: func(clusterID, kind string) bool {
+			return synced && clusterID == "c1" && (kind == "organization" || kind == "useraccess")
+		},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		run: make(chan struct{}, 1),
 	}, w, fail
+}
+
+// The Organization routes stay closed while the informer of UserAccess has not
+// synced: a create commits the owners' grants, which must not reach the folder
+// before the cluster serves the kind.
+func TestOrganizationIntentWaitsForTheUserAccessInformer(t *testing.T) {
+	o, w, _ := orgAdoptionFixture(t, true)
+	o.synced = func(clusterID, kind string) bool { return clusterID == "c1" && kind == "organization" }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := o.get(ctx); !errors.Is(err, intent.ErrNotReady) {
+		t.Fatalf("get with UserAccess not synced: %v; want ErrNotReady", err)
+	}
+	if n := len(w.Commits()); n != 0 {
+		t.Fatalf("%d commits with UserAccess not synced; want none", n)
+	}
 }
 
 // The routes answer 503 intent-not-ready while the cache of Organizations has

@@ -32,7 +32,7 @@
 // =============================
 // BOTH creators of openova-org-tenants-git-auth must carry the 4 emberstack
 // reflector annotation keys, driven by the operator-overridable allow-list
-// orgTenants.gitRepository.secretRef.reflectNamespaces:
+// giteaFluxAuth.secretRef.reflectNamespaces:
 //
 //  1. templates/org-services/org-repo-gitrepo-auth-secret.yaml — the
 //     lookup-template fallback creator.
@@ -87,7 +87,7 @@ var reflectorAnnotationKeys = []string{
 func TestMechanismD_ValuesDefinesReflectNamespaces(t *testing.T) {
 	values := readRepoFile(t, "products", "catalyst", "chart", "values.yaml")
 	if !strings.Contains(values, "reflectNamespaces:") {
-		t.Fatalf("values.yaml must define orgTenants.gitRepository.secretRef.reflectNamespaces " +
+		t.Fatalf("values.yaml must define giteaFluxAuth.secretRef.reflectNamespaces " +
 			"(the #4286 mechanism-D reflector allow-list) — the env-controller in-vCluster " +
 			"GitRepository secretRef 401s 'secret not found' without it")
 	}
@@ -143,7 +143,7 @@ func TestMechanismD_SyncJobReflectsOrgSecret(t *testing.T) {
 			"(#4286 mechanism D) so the runtime creator annotates the org secret for reflection")
 	}
 	if !strings.Contains(tpl, "reflectNamespaces") {
-		t.Errorf("sync Job must source ORG_REFLECT_NAMESPACES from orgTenants...secretRef.reflectNamespaces")
+		t.Errorf("sync Job must source ORG_REFLECT_NAMESPACES from giteaFluxAuth.secretRef.reflectNamespaces")
 	}
 	for _, key := range reflectorAnnotationKeys {
 		if !strings.Contains(tpl, key) {

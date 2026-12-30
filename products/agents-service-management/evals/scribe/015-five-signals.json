@@ -1,0 +1,31 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000015", "title": "zone a lost its network", "severity": 1, "state": "resolved", "openedAt": "2026-11-15T10:00:00Z", "resolvedAt": "2026-11-15T10:19:00Z", "entities": ["deployment/shop/api", "ingress/shop/web", "node/worker-a-1", "node/worker-a-2", "node/worker-a-3"]},
+    "timeline": [
+      {"at": "2026-11-15T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signals 01JFSA00000000000000001501, 01JFSA00000000000000001502 and 01JFSA00000000000000001503"},
+      {"at": "2026-11-15T10:01:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signals 01JFSA00000000000000001504 and 01JFSA00000000000000001505"},
+      {"at": "2026-11-15T10:01:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "severity", "text": "severity 2 to 1, the floor of the signal 01JFSA00000000000000001504"},
+      {"at": "2026-11-15T10:04:00Z", "actorKind": "person", "actor": "ana", "kind": "acknowledged", "text": "acknowledged"},
+      {"at": "2026-11-15T10:19:00Z", "actorKind": "person", "actor": "ana", "kind": "resolved", "text": "the provider restored the switch of zone a"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001501", "kind": "node-not-ready", "entity": "node/worker-a-1", "title": "worker-a-1 is not ready", "firstSeen": "2026-11-15T10:00:00Z", "lastSeen": "2026-11-15T10:18:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000001502", "kind": "node-not-ready", "entity": "node/worker-a-2", "title": "worker-a-2 is not ready", "firstSeen": "2026-11-15T10:00:00Z", "lastSeen": "2026-11-15T10:18:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000001503", "kind": "node-not-ready", "entity": "node/worker-a-3", "title": "worker-a-3 is not ready", "firstSeen": "2026-11-15T10:00:00Z", "lastSeen": "2026-11-15T10:18:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000001504", "kind": "http-errors", "entity": "ingress/shop/web", "title": "the shop answers 503 to 50 % of requests", "firstSeen": "2026-11-15T10:01:00Z", "lastSeen": "2026-11-15T10:17:00Z", "state": "cleared", "severityFloor": 1},
+      {"signalId": "01JFSA00000000000000001505", "kind": "replicas-ready", "entity": "deployment/shop/api", "title": "api has 1 of 3 replicas ready", "firstSeen": "2026-11-15T10:01:00Z", "lastSeen": "2026-11-15T10:17:00Z", "state": "cleared", "severityFloor": 2}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000015: zone a lost its network, so worker-a-1 (01JFSA00000000000000001501), worker-a-2 (01JFSA00000000000000001502) and worker-a-3 (01JFSA00000000000000001503) were not ready, the shop answered 503 to 50 % of requests (01JFSA00000000000000001504) and api had 1 of 3 replicas ready (01JFSA00000000000000001505). ana resolved it at 10:19 when the provider restored the switch."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000015: worker-a-1 (01JFSA00000000000000001501), worker-a-2 (01JFSA00000000000000001502) and worker-a-3 (01JFSA00000000000000001503) were not ready until the provider restored the switch of zone a."},
+    {"summary": "Zone a lost its network: 01JFSA00000000000000001501, 01JFSA00000000000000001502, 01JFSA00000000000000001503, 01JFSA00000000000000001504 and 01JFSA00000000000000001505; ana resolved it at 10:19."}
+  ],
+  "notes": "Five signals; the summary names each, the three nodes and the two effects on the shop."
+}

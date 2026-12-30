@@ -18,10 +18,10 @@
 #      main's values.yaml stayed at tag="9b07b9a"; the e39a9bc8 fix
 #      never deployed.
 #
-# This script reproduces the race by orchestrating two simultaneous
-# pushes against a bare repo. With the post-fix action, workflow B's
-# intent ("e39a9bc") MUST end up on main even though workflow A landed
-# its commit first.
+# FND-143: both writers append their moved line to
+# release/pending:pins.jsonl with a compare-and-swap push; the cut applies
+# the newest held value of each line. Workflow B's value MUST be the
+# newest held value of the line even though workflow A held first.
 #
 # Run: bash .github/actions/deploy-bump/test-race.sh
 # Exit 0: race-safety verified.
@@ -33,7 +33,11 @@ WORK="${TMPDIR:-/tmp}/deploy-bump-race-test-$$"
 trap 'rm -rf "${WORK}"' EXIT
 mkdir -p "${WORK}"
 
-# -- Set up a bare "remote" + initial commit with values.yaml on tag "OLD"
+export RUNNER_TEMP="${WORK}/runner-temp"
+mkdir -p "${RUNNER_TEMP}"
+( cd "$(dirname "$0")/../../../tools/guards" && go build -o "${RUNNER_TEMP}/release-cut" ./cmd/release-cut )
+
+# -- Set up a bare "remote" + initial commit with values.yaml on tag "0a1b2c3"
 ( cd "${WORK}" && git init -b main --bare upstream.git >/dev/null )
 
 SEED="${WORK}/seed"
@@ -41,7 +45,7 @@ git clone -b main "${WORK}/upstream.git" "${SEED}" 2>/dev/null || git clone "${W
 cat > "${SEED}/values.yaml" <<'YAML'
 images:
   catalystApi:
-    tag: "OLD"
+    tag: "0a1b2c3"
 YAML
 ( cd "${SEED}"
   git config user.name  "seed"
@@ -52,63 +56,45 @@ YAML
   git push -u origin main >/dev/null 2>&1
 )
 
-# -- Workflow A (the racing winner) — clones, bumps tag → "9b07b9a", pushes.
-WORK_A="${WORK}/wf-a"
-git clone -b main "${WORK}/upstream.git" "${WORK_A}" >/dev/null 2>&1
-sed -i 's/tag: "OLD"/tag: "9b07b9a"/' "${WORK_A}/values.yaml"
-( cd "${WORK_A}"
-  git config user.name  "wf-a"
-  git config user.email "wf-a@test.local"
-  git add values.yaml
-  git commit -m "deploy: update to 9b07b9a" >/dev/null
-  git push origin HEAD:main >/dev/null
-)
-
-# -- Workflow B (the fix-forward that LOST its commit in the e39a9bc8 incident).
-#    Clones at the seed SHA (= origin/main BEFORE wf-a landed), then bumps tag
-#    → "e39a9bc". By the time deploy-bump pushes, origin/main has advanced to
-#    wf-a's commit — the exact race shape that triggered the silent no-op.
-WORK_B="${WORK}/wf-b"
-git clone -b main "${WORK}/upstream.git" "${WORK_B}" >/dev/null 2>&1
-# Simulate "checkout was at the seed SHA before wf-a landed": reset to the
-# parent commit so the working tree mirrors the original pre-race state.
-( cd "${WORK_B}"
-  git reset --hard HEAD~1 2>/dev/null || true  # no-op if seed is the only commit
-)
-sed -i 's/tag: "OLD"/tag: "e39a9bc"/; s/tag: "9b07b9a"/tag: "e39a9bc"/' "${WORK_B}/values.yaml"
-
-# -- Now invoke the deploy-bump LOGIC against WORK_B. We inline the action's
-#    shell body verbatim so the test exercises the same code the workflow
-#    runs in production.
-export DEPLOY_BUMP_PATHS="values.yaml"
-export DEPLOY_BUMP_MESSAGE="deploy: update to e39a9bc"
-export DEPLOY_BUMP_MAX_ATTEMPTS="5"
-export DEPLOY_BUMP_USER_NAME="wf-b"
-export DEPLOY_BUMP_USER_EMAIL="wf-b@test.local"
-export RUNNER_TEMP="${WORK}/runner-temp"
-mkdir -p "${RUNNER_TEMP}"
-
 ACTION_BODY="$(awk '/^      run: \|$/{flag=1; next} flag' "$(dirname "$0")/action.yaml")"
 GITHUB_OUTPUT="${WORK}/gh-output" ; export GITHUB_OUTPUT
 touch "${GITHUB_OUTPUT}"
+export DEPLOY_BUMP_PATHS="values.yaml"
+export DEPLOY_BUMP_MAX_ATTEMPTS="5"
 
-( cd "${WORK_B}" && eval "${ACTION_BODY}" ) || {
-  echo "TEST FAIL: deploy-bump action body exited non-zero" >&2
+# -- Both workflows check out the seed before either one holds its pin.
+WORK_A="${WORK}/wf-a"
+WORK_B="${WORK}/wf-b"
+git clone -b main "${WORK}/upstream.git" "${WORK_A}" >/dev/null 2>&1
+git clone -b main "${WORK}/upstream.git" "${WORK_B}" >/dev/null 2>&1
+sed -i 's/tag: "0a1b2c3"/tag: "9b07b9a"/' "${WORK_A}/values.yaml"
+sed -i 's/tag: "0a1b2c3"/tag: "e39a9bc"/' "${WORK_B}/values.yaml"
+
+# -- Workflow A (the racing winner) holds 9b07b9a first.
+export DEPLOY_BUMP_MESSAGE="deploy: update to 9b07b9a"
+export DEPLOY_BUMP_USER_NAME="wf-a" DEPLOY_BUMP_USER_EMAIL="wf-a@test.local"
+( cd "${WORK_A}" && eval "${ACTION_BODY}" ) || { echo "TEST FAIL: wf-a's deploy-bump exited non-zero" >&2; exit 1; }
+
+# -- Workflow B (the fix-forward that LOST its commit in the e39a9bc8
+#    incident) holds e39a9bc second, from its checkout of the seed.
+: > "${GITHUB_OUTPUT}"
+export DEPLOY_BUMP_MESSAGE="deploy: update to e39a9bc"
+export DEPLOY_BUMP_USER_NAME="wf-b" DEPLOY_BUMP_USER_EMAIL="wf-b@test.local"
+( cd "${WORK_B}" && eval "${ACTION_BODY}" ) || { echo "TEST FAIL: wf-b's deploy-bump exited non-zero" >&2; exit 1; }
+
+if [ "$(git -C "${WORK}/upstream.git" show main:values.yaml | grep 'tag:')" != '    tag: "0a1b2c3"' ]; then
+  echo "TEST FAIL: hold mode moved the pin on main." >&2
   exit 1
-}
+fi
 
-# -- Verify main's values.yaml ends with tag="e39a9bc" (wf-b's intent), NOT
-#    tag="9b07b9a" (wf-a's value that pre-fix silently overwrote wf-b).
-CHECK="${WORK}/check"
-git clone "${WORK}/upstream.git" "${CHECK}" >/dev/null 2>&1
-ACTUAL_TAG="$(grep 'tag:' "${CHECK}/values.yaml" | sed -E 's/.*"([^"]+)".*/\1/')"
-
-if [ "${ACTUAL_TAG}" != "e39a9bc" ]; then
+# The newest held value of the line (the last entry; the cut applies the
+# newest by time, and the list is in the order the writers held) is wf-b's.
+PINS="$(git -C "${WORK}/upstream.git" show release/pending:pins.jsonl)"
+LAST_VALUE="$(grep '"value":' <<<"${PINS}" | tail -n 1)"
+if [ "$(grep -c '"value":' <<<"${PINS}")" != "2" ] || ! grep -q 'e39a9bc' <<<"${LAST_VALUE}"; then
   echo "TEST FAIL: race-safe deploy-bump silently dropped wf-b's bump." >&2
-  echo "  expected values.yaml tag = e39a9bc" >&2
-  echo "  actual                   = ${ACTUAL_TAG}" >&2
-  echo "  GITHUB_OUTPUT:" >&2
-  cat "${GITHUB_OUTPUT}" >&2
+  echo "  expected the newest held value of the line = e39a9bc" >&2
+  echo "${PINS}" >&2
   exit 1
 fi
 
@@ -119,5 +105,5 @@ if ! grep -q '^pushed=true$' "${GITHUB_OUTPUT}"; then
   exit 1
 fi
 
-echo "PASS: race-safety verified — wf-b's intended bump landed on main even"
-echo "      though wf-a's deploy commit landed first."
+echo "PASS: race-safety verified — wf-b's intended bump is the newest held value"
+echo "      of the line even though wf-a held its pin first."

@@ -1,0 +1,48 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "The second time orders fail the same way and no record exists; a new problem record for both, which needs no approval.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-orders-save"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "orders fail to save"
+    },
+    "organization": "acme",
+    "problems": [],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-11-30T04:00:00Z",
+        "title": "orders fail to save"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The second time orders fail the same way and no record exists; a new problem record for both, which needs no approval.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

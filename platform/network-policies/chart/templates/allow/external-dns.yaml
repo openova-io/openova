@@ -1,0 +1,25 @@
+{{- /*
+external-dns: bp-external-dns (kit slot 12). One Deployment, the upstream
+ExternalDNS with the PowerDNS provider, HTTP on 7979 for its probes and
+metrics; and the release's function test, which runs in this namespace.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In: the kubelet probes 7979. Nothing scrapes the metrics (serviceMonitor
+off); the function test dials from this namespace.
+Out: the PowerDNS API, powerdns.powerdns.svc:8081 (--pdns-server of the
+chart's values); the API server (the sources service, ingress and
+gateway-httproute are watched there).
+Beside it the chart's own NetworkPolicy bp-external-dns lets the ExternalDNS
+pods out to every address on 443 and 6443 (found file).
+*/ -}}
+{{- define "allow.external-dns.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "7979", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

@@ -15,7 +15,7 @@ import (
 // ReconcileAllPending ever ran the pipeline again, and nothing in production
 // calls it, so on hw307 every such Organization stayed at tenant_registered for
 // ever (gate check NET-G07, 19 November 2026). These tests drive the pass that
-// does run in production — the tenant-registry pass main.go starts — and so
+// does run in production — the console pass main.go starts — and so
 // fail on a tree where that pass never re-runs a held record.
 
 // TestTenantRegistryPass_PromotesHeldOrganizationOnceBoundaryIsReady fails on
@@ -29,7 +29,7 @@ func TestTenantRegistryPass_PromotesHeldOrganizationOnceBoundaryIsReady(t *testi
 	}
 
 	// A pass while the boundary is still provisioning keeps the hold.
-	h.reconcileTenantRegistryOnce(ctx)
+	h.ReconcileOrgConsolesOnce(ctx)
 	if rec, _ := h.orgTenantDeps.Store.Get(created.OrganizationID); rec.State != store.STSTenantRegistered {
 		t.Fatalf("boundary not Ready: the record must stay tenant_registered, got %q", rec.State)
 	}
@@ -44,10 +44,10 @@ func TestTenantRegistryPass_PromotesHeldOrganizationOnceBoundaryIsReady(t *testi
 		t.Fatalf("stamp Ready: %v", err)
 	}
 
-	h.reconcileTenantRegistryOnce(ctx)
+	h.ReconcileOrgConsolesOnce(ctx)
 	rec, _ := h.orgTenantDeps.Store.Get(created.OrganizationID)
 	if rec.State != store.STSDone {
-		t.Fatalf("the tenant-registry pass must promote a held Organization whose boundary is Ready to done, got %q (boundary %q)", rec.State, rec.BoundaryPhase)
+		t.Fatalf("the console pass must promote a held Organization whose boundary is Ready to done, got %q (boundary %q)", rec.State, rec.BoundaryPhase)
 	}
 }
 
@@ -65,7 +65,7 @@ func TestTenantRegistryPass_NeverRecreatesADeletedOrganization(t *testing.T) {
 		t.Fatalf("delete CR: %v", err)
 	}
 
-	h.reconcileTenantRegistryOnce(ctx)
+	h.ReconcileOrgConsolesOnce(ctx)
 	if _, err := dyn.Resource(organizationGVR()).Get(ctx, "gonecorp", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the pass recreated a deleted Organization CR (err=%v)", err)
 	}

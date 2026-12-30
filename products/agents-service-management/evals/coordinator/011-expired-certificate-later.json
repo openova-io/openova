@@ -1,0 +1,58 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "The handshake fails because the certificate expired; the certificate incident is the parent though it was opened second."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "certificate/shop/payments-tls"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "certificate/shop/payments-tls",
+          "deployment/shop/checkout"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "checkout calls to payments fail the TLS handshake"
+      },
+      {
+        "entities": [
+          "certificate/shop/payments-tls"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "certificate payments-tls expired"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "The handshake fails because the certificate expired; the certificate incident is the parent though it was opened second.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

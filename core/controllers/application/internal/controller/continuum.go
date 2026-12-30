@@ -24,17 +24,15 @@
 // Blueprint whose variant declares no switchover mechanism, produces NO
 // Continuum CR (the bool gate below returns nil).
 //
-// Lifecycle: upserted idempotently via upsertHostResource (byte-equal
-// short-circuit, same as the HRs) and cascade-deleted in handleDeletion.
+// Lifecycle: the Continuum is delivered from Git (ADR-0015 D8, the region
+// files of region_continuum.go and platform_region_files.go). The controller
+// reads Continuums and never writes or deletes one: region loss and
+// promotion write no Continuum outside Git (ADR-0027 R8), and a Continuum
+// created through the API before D8 is left as it is.
 
 package controller
 
 import (
-	"context"
-	"fmt"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/internal/placement"
@@ -53,7 +51,7 @@ const (
 	ContinuumResource = "continuums"
 )
 
-// ContinuumGVR — the dynamic-client resource the producer upserts.
+// ContinuumGVR — the dynamic-client resource the controller reads.
 var ContinuumGVR = schema.GroupVersionResource{
 	Group:    ContinuumGroup,
 	Version:  ContinuumVersion,
@@ -270,19 +268,7 @@ func equalStrings(a, b []string) bool {
 }
 
 // ContinuumNameFor composes the per-app Continuum CR name (`dr-<app>`).
-// Exported so handleDeletion + tests reference the same convention.
+// Exported so the region files + tests reference the same convention.
 func ContinuumNameFor(app string) string {
 	return ContinuumNamePrefix + app
-}
-
-// deleteContinuumCRIfExists removes the per-app Continuum CR if present.
-// Used both on a topology downgrade (DR → non-DR) and on Application
-// deletion (handleDeletion). NotFound is not an error.
-func (r *Reconciler) deleteContinuumCRIfExists(ctx context.Context, appName, namespace string) error {
-	name := ContinuumNameFor(appName)
-	err := r.Dynamic.Resource(ContinuumGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete Continuum CR %s/%s: %w", namespace, name, err)
-	}
-	return nil
 }

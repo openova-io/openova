@@ -16,8 +16,8 @@
 #
 # Every case EXECUTES the gate block the chart renders (between its extraction
 # anchors), with a stubbed kubectl and a stubbed srp_candidate_pins (the
-# candidate's "<chart>\t<version>" pins, read in production from the local Gitea
-# at UPSTREAM_BRANCH=release/<candidate>):
+# candidate's "<chart>\t<version>" pins, read in production from the
+# candidate's signed release by closure-copy --list-charts):
 #   1. stalled release whose pin the candidate moves, two dependents: PASS, the
 #      three names recorded in the status ConfigMap;
 #   2. the candidate pins the version it stalled on: FATAL as before, and the
@@ -32,9 +32,9 @@
 #      Organization label; a flux-system release without the bootstrap-kit
 #      label) stays FATAL, as does a chart the candidate pins at two versions;
 #      a dependent of a dependent is repaired; an override is recorded beside;
-#   6. the production srp_candidate_pins (no stub): the PAT read, the Gitea
-#      listing at release/<candidate>, the real extractor with the local
-#      prefix; and a listing that fails keeps the delivery FATAL.
+#   6. the production srp_candidate_pins (no stub): one closure-copy
+#      --list-charts of the candidate's signed release, which copies nothing; a
+#      bill that cannot be read, and a missing release key, keep it FATAL.
 # On the tree before the change, cases 1, 2, 3 and 4 fail; case 5 fails before
 # the repair is restricted to the releases the kit applies.
 #
@@ -98,7 +98,6 @@ case "$*" in
     case "$*" in *"-l openova.io/organization"*) ;; *) echo "stub: namespace listing without the organization selector: $*" >&2; exit 9 ;; esac
     printf '{"items":[]}' ;;
   *"get helmreleases"*) cat "${HR_FIXTURE:?}" ;;
-  *"get secret catalyst-gitea-token -o jsonpath={.data.token}"*) printf '%s' "${KIT_PAT:?}" | base64 ;;
   *"get deployments,statefulsets"*) if [ -n "${WL_FIXTURE:-}" ]; then cat "${WL_FIXTURE}"; else printf '{"items":[]}'; fi ;;
   *"patch configmap"*) printf '%s\n' "$*" >>"${PATCH_LOG:?}" ;;
   *) echo "stub: unhandled kubectl $*" >&2; exit 9 ;;
@@ -112,49 +111,23 @@ chmod +x "${TMP}/bin/kubectl"
   cat "${TMP}/block.sh"
 } >"${TMP}/gate.sh"
 
-# The production srp_candidate_pins and the prewarm_kit_fetch it calls, as the
-# chart renders them, over the extractor the chart renders (its ConfigMap); only
-# the two mount paths point into the scratch folder.
-sed -n '/^  name: cutover-bootstrap-kit-pins$/,/^---$/p' "${TMP}/render.yaml" \
-  | awk '/^  extract-pins\.sh: \|$/{f=1;next} f && /^  [^ ]|^---$/{f=0} f{print}' | sed -e 's/^    //' >"${TMP}/extract-pins.sh"
-grep -q '^bootstrapkit_pins() {$' "${TMP}/extract-pins.sh" || { echo "FAIL: could not extract extract-pins.sh from the rendered ConfigMap"; exit 1; }
-awk '/^prewarm_kit_fetch\(\) \{$/{f=1} f{print} f && /^srp_candidate_pins\(\) \{$/{s=1} s && /^}$/{exit}' "${TMP}/runsh.txt" \
-  | sed -e "s#/pin-extractor/extract-pins.sh#${TMP}/extract-pins.sh#g" -e "s#/tmp/bootstrap-kit-pins#${TMP}/kit-pins#g" >"${TMP}/fetch.sh"
-grep -q '^srp_candidate_pins() {$' "${TMP}/fetch.sh" && grep -q 'bootstrapkit_pins ' "${TMP}/fetch.sh" && [ "$(tail -n 1 "${TMP}/fetch.sh")" = '}' ] \
-  || { echo "FAIL: could not extract prewarm_kit_fetch and srp_candidate_pins from the rendered step 03"; exit 1; }
+# The production srp_candidate_pins, as the chart renders it; its scratch files
+# point into the scratch folder and sovereign-ops is a stub that logs its
+# arguments and writes OPS_PINS to the file --list-charts names.
+awk '/^srp_candidate_pins\(\) \($/{f=1} f{print} f && /^\)$/{exit}' "${TMP}/runsh.txt" \
+  | sed -e "s#/ops/sovereign-ops#${TMP}/bin/sovereign-ops#g" -e "s#/tmp/srp-#${TMP}/srp-#g" >"${TMP}/fetch.sh"
+grep -q 'closure-copy --list-charts' "${TMP}/fetch.sh" && [ "$(tail -n 1 "${TMP}/fetch.sh")" = ')' ] \
+  || { echo "FAIL: could not extract srp_candidate_pins from the rendered step 03"; exit 1; }
 { echo 'set -eu'; cat "${TMP}/fetch.sh" "${TMP}/block.sh"; } >"${TMP}/gate-real.sh"
-# The local Gitea: the token, the listing and each raw file, all at the
-# candidate's branch; anything else answers as curl -f does on a 404.
-cat >"${TMP}/bin/curl" <<'STUB'
+cat >"${TMP}/bin/sovereign-ops" <<'STUB'
 #!/bin/sh
-out=""; auth=""; url=""
+printf '%s\n' "$*" >>"${OPS_LOG:?}"
+[ "${OPS_RC:-0}" = 0 ] || exit "${OPS_RC}"
 while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
-    -H) auth="$2"; shift 2 ;;
-    --retry|--retry-delay) shift 2 ;;
-    -*) shift ;;
-    *) url="$1"; shift ;;
-  esac
+  case "$1" in --list-charts) cp "${OPS_PINS:?}" "$2"; shift 2 ;; *) shift ;; esac
 done
-printf '%s\n' "${url}" >>"${CURL_LOG:?}"
-[ "${auth}" = "Authorization: token ${KIT_PAT:?}" ] || exit 22
-case "${url}" in *"?ref=${KIT_REF:?}") ;; *) exit 22 ;; esac
-base=http://gitea-http.gitea.svc:3000/api/v1/repos/openova/openova
-case "${url}" in
-  "${base}/contents/clusters/_template/bootstrap-kit?"*)
-    [ "${KIT_LISTING:-ok}" = ok ] || exit 22
-    printf '[{"type":"dir","name":"0-sub"}'
-    for f in "${KIT_DIR:?}"/*; do printf ',{"type":"file","name":"%s"}' "${f##*/}"; done
-    printf ']' ;;
-  "${base}/raw/clusters/_template/bootstrap-kit/"*)
-    f="${url#"${base}/raw/clusters/_template/bootstrap-kit/"}"; f="${f%%\?*}"
-    [ -f "${KIT_DIR}/${f}" ] || exit 22
-    cp "${KIT_DIR}/${f}" "${out:?}" ;;
-  *) exit 22 ;;
-esac
 STUB
-chmod +x "${TMP}/bin/curl"
+chmod +x "${TMP}/bin/sovereign-ops"
 
 CAND=20261125T101500Z-abc1234
 # run <dir> <hr fixture> <pins fixture> <delivery: yes|no|branch>: the gate's
@@ -167,15 +140,14 @@ run() {
     branch) set -- "$@" "${CAND}" "main" ;;
     *) set -- "$@" "" "main" ;;
   esac
-  : >"$1/curl.log"
-  ( export HR_FIXTURE="$2" PINS_FIXTURE="$3" PATCH_LOG="$1/patch.log" PINS_LOG="$1/pins.log" CURL_LOG="$1/curl.log"
+  : >"$1/ops.log"
+  ( export HR_FIXTURE="$2" PINS_FIXTURE="$3" PATCH_LOG="$1/patch.log" PINS_LOG="$1/pins.log"
     export PATH="${TMP}/bin:${PATH}" STATUS_CONFIGMAP_NAME=self-sovereign-cutover-status STATUS_CONFIGMAP_NAMESPACE=catalyst
     export SETTLED_ROLL_PREFLIGHT=true UPSTREAM_BRANCH="$6"
     # Read only by the production srp_candidate_pins (case 6, GATE=gate-real.sh).
-    export PAT_SOURCE_NAMESPACE=gitea PAT_SOURCE_SECRET_NAME=catalyst-gitea-token PAT_SOURCE_KEY=token
-    export GITEA_INTERNAL_URL=http://gitea-http.gitea.svc:3000/ GITEA_ORG=openova GITEA_REPO=openova
-    export UPSTREAM_PREFIX=oci://ghcr.io/openova-io HARBOR_PUBLIC_URL=https://registry.sov.example.test/
-    export KIT_PAT=pat-of-the-local-gitea KIT_DIR="${TMP}/kit" KIT_REF="release/${CAND}" KIT_LISTING="${KIT_LISTING:-ok}"
+    export GHCR_DOCKERCONFIG='{"auths":{}}' REGISTRY_PATH_RELEASE=openova-io/release ORIGIN_REGISTRY_HOST=origin.example.test
+    export ORIGIN_REGISTRY_SCHEME=https LOCAL_REGISTRY_SCHEME=https HARBOR_PUBLIC_URL=https://registry.sov.example.test/
+    export RELEASE_PUBLIC_KEY_B64="${KEY-a2V5}" OPS_LOG="$1/ops.log" OPS_PINS="${TMP}/ops-pins" OPS_RC="${OPS_RC:-0}"
     # The Deployments and StatefulSets (cases 7 and 8); none when unset.
     export WL_FIXTURE="${WL_FIXTURE:-}"
     if [ -n "$5" ]; then export CANDIDATE="$5"; else unset CANDIDATE; fi
@@ -347,54 +319,28 @@ for r in 'flux-system/bp-velero=quota-wedged, ticket 5393' 'flux-system/bp-power
   grep -qF "$r" "$d/record" && pass "the record carries ${r%%=*}" || fail "the record lacks ${r%%=*}"
 done
 
-echo "[delivery-repairs] 6. the production srp_candidate_pins: the candidate's pins read from the local Gitea at release/<candidate>"
-# The candidate's kit at release/<candidate>: bp-powerdns re-pinned to 1.2.33 on
-# the already-pivoted local repository, bp-cert-manager on the upstream one, and
-# a file that is no slot.
-mkdir -p "${TMP}/kit"
-cat >"${TMP}/kit/30-powerdns.yaml" <<'EOF'
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: bp-powerdns
-  namespace: flux-system
-spec:
-  type: oci
-  url: oci://registry.sov.example.test/openova-io
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: bp-powerdns
-  namespace: flux-system
-spec:
-  chart:
-    spec:
-      chart: bp-powerdns
-      # 1.2.33 repairs the refused 1.2.32
-      version: 1.2.33
-      sourceRef:
-        kind: HelmRepository
-        name: bp-powerdns
-        namespace: flux-system
-EOF
-sed -e 's/powerdns/cert-manager/g' -e 's,registry\.sov\.example\.test,ghcr.io,' -e 's/1\.2\.33/1.4.0/g' -e 's/^      # .*$/      # unchanged/' \
-  "${TMP}/kit/30-powerdns.yaml" >"${TMP}/kit/02-cert-manager.yaml"
-printf 'resources: []\n' >"${TMP}/kit/kustomization.yaml"
+echo "[delivery-repairs] 6. the production srp_candidate_pins: the candidate's chart pins read by closure-copy --list-charts"
+# The candidate's bill pins bp-powerdns 1.2.33, which repairs the refused 1.2.32.
+printf 'bp-powerdns\t1.2.33\nbp-cert-manager\t1.4.0\n' >"${TMP}/ops-pins"
 d="${TMP}/c6"; mkdir -p "$d"
 GATE="${TMP}/gate-real.sh" run "$d" "${TMP}/measured.json" /dev/null yes
 [ "$(rc_of "$d")" = 0 ] && pass "the pre-flight passes on the pins it read" || fail "the pre-flight refused the delivery (rc $(rc_of "$d")): $(grep -m1 FATAL "$d/out")"
 grep -qF 'R HelmRelease/flux-system/bp-powerdns: bp-powerdns 1.2.32 (last attempted; deployed 1.2.30) -> 1.2.33' "$d/out" \
-  && pass "it read bp-powerdns 1.2.33 off the local repository" || fail "bp-powerdns 1.2.33 was not read: $(grep -m2 'FATAL\|could not' "$d/out" | tr '\n' ' ')"
-grep -qF "contents/clusters/_template/bootstrap-kit?ref=release/${CAND}" "$d/curl.log" && pass "it listed the kit at release/${CAND}" || fail "it did not list the kit at release/${CAND}"
-[ "$(grep -c '/raw/' "$d/curl.log")" = 2 ] && pass "it fetched the two slot files and no other" || fail "it fetched: $(grep '/raw/' "$d/curl.log" | tr '\n' ' ')"
+  && pass "it read bp-powerdns 1.2.33 from the candidate's bill" || fail "bp-powerdns 1.2.33 was not read: $(grep -m2 'FATAL\|could not' "$d/out" | tr '\n' ' ')"
+[ "$(grep -c . "$d/ops.log")" = 1 ] && grep -q -- "^closure-copy --list-charts ${TMP}/srp-candidate-pins --version ${CAND} --release-path openova-io/release " "$d/ops.log" \
+  && pass "one closure-copy --list-charts of release ${CAND}, nothing copied" || fail "sovereign-ops ran: $(tr '\n' ' ' <"$d/ops.log")"
+grep -q -- '--from origin.example.test --from-scheme https --auth-file ' "$d/ops.log" && grep -q -- '--to registry.sov.example.test --to-scheme https' "$d/ops.log" \
+  && pass "it reads the origin and names the local registry" || fail "origin or local registry wrong: $(cat "$d/ops.log")"
 d="${TMP}/c6b"; mkdir -p "$d"
-KIT_LISTING=fail GATE="${TMP}/gate-real.sh" run "$d" "${TMP}/measured.json" /dev/null yes
+OPS_RC=75 GATE="${TMP}/gate-real.sh" run "$d" "${TMP}/measured.json" /dev/null yes
 midroll "$d"
-[ "$(rc_of "$d")" != 0 ] && [ "$(grep -c . "$d/midroll")" = 3 ] && pass "a listing that fails keeps the delivery FATAL on all three" || fail "the delivery passed without its pins (rc $(rc_of "$d"))"
-grep -qF "could not read its candidate's kit pins at release/${CAND}" "$d/out" && pass "it says it could not read the pins" || fail "it does not say the pins were unreadable"
+[ "$(rc_of "$d")" != 0 ] && [ "$(grep -c . "$d/midroll")" = 3 ] && pass "a bill that cannot be read keeps the delivery FATAL on all three" || fail "the delivery passed without its pins (rc $(rc_of "$d"))"
+grep -qF "could not read its candidate's chart pins" "$d/out" && pass "it says it could not read the pins" || fail "it does not say the pins were unreadable"
 grep -q '=' "$d/patch.log" && fail "a refused delivery recorded an exclusion" || pass "nothing is recorded"
+d="${TMP}/c6c"; mkdir -p "$d"
+KEY="" GATE="${TMP}/gate-real.sh" run "$d" "${TMP}/measured.json" /dev/null yes
+[ "$(rc_of "$d")" != 0 ] && [ ! -s "$d/ops.log" ] && grep -q 'no release public key' "$d/out" \
+  && pass "no release key: the bill is not read and the delivery stays FATAL" || fail "no key: rc $(rc_of "$d"), ops ran: $(cat "$d/ops.log")"
 
 echo "[delivery-repairs] 0. values.yaml states the rule above the key prewarm.settledRollPreflight"
 while IFS= read -r l; do

@@ -17,13 +17,20 @@
 #   S3  with an empty stanza (the chart default) no ConfigMap
 #       openbao-seal-config renders, while the server still needs it: the
 #       pod cannot start, so it fails closed instead of making a Shamir store;
-#   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310),
-#       CronJob or Secret renders, no object is named after the
+#   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310, and
+#       the function test, a helm test hook that installs nothing),
+#       CronJob (but the writer of the listener CA, SEC-330: it reads the
+#       public ca.crt only) or Secret renders, no object is named after the
 #       unseal key, root token, init trace or recovery seed, and the agent
-#       injector does not render.
+#       injector does not render;
+#   S5  the server's Pod template carries the two labels that the kit's
+#       mutating policies would add (policy.cilium.io/enforced "true",
+#       catalyst.openova.io/application equal to app.kubernetes.io/instance),
+#       and the immutable selector holds neither. The set updates OnDelete: a
+#       label added at a later upgrade would never reach the running pod.
 #
 # Vacuity: S2 and S4 must fail on a render with the seal mount writable and
-# on a render that holds a Job.
+# on a render that holds a Job; S5 on a render without one of the labels.
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -38,7 +45,7 @@ fail() { echo "  FAIL  $1"; FAIL=1; }
 
 printf 'seal "static" {\n  current_key_id = "3f9a1c0b7d2e4a61"\n  current_key    = "file:///openbao/seal/openbao-seal-3f9a1c0b7d2e4a61.key"\n}\n' > "$TMP/stanza.hcl"
 helm template openbao . --namespace openbao --set-file seal.stanza="$TMP/stanza.hcl" \
-  --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 --set openbao.server.ha.replicas=1 > "$TMP/kit.yaml"
+  --set listenerStage=both-clients-plain --set openbao.server.ha.replicas=1 > "$TMP/kit.yaml"
 helm template openbao . --namespace openbao > "$TMP/default.yaml"
 
 sts() { yq 'select(.kind == "StatefulSet" and .metadata.name == "openbao")' "$1"; }
@@ -63,7 +70,7 @@ check_server() {
 
 # check_clean <render>: prints one line per fault of S4.
 check_clean() {
-  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^Job/openbao-pki-bootstrap-[0-9a-f]{10}$' || true; } > "$TMP/kinds.txt"
+  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-function-test|Job/openbao-pki-bootstrap-[0-9a-f]{10}|Job/openbao-listener-ca|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
   [ ! -s "$TMP/kinds.txt" ] || echo "renders $(tr '\n' ' ' < "$TMP/kinds.txt")"
   yq '.metadata.name' "$1" > "$TMP/names.txt"
   # The unseal-Secret name in parts: guard G7 counts every line that holds it.
@@ -72,6 +79,15 @@ check_clean() {
   done
   yq 'select(.kind == "MutatingWebhookConfiguration") | .metadata.name' "$1" > "$TMP/hooks.txt"
   [ ! -s "$TMP/hooks.txt" ] || echo "renders a mutating webhook: $(tr '\n' ' ' < "$TMP/hooks.txt")"
+}
+
+# check_labels <render>: prints one line per fault of S5.
+check_labels() {
+  sts "$1" > "$TMP/sts-labels.yaml"
+  l() { yq "$1" "$TMP/sts-labels.yaml"; }
+  [ "$(l '.spec.template.metadata.labels["policy.cilium.io/enforced"] | (tag + " " + .)')" = "!!str true" ] || echo "the Pod template lacks policy.cilium.io/enforced \"true\""
+  [ "$(l '.spec.template.metadata.labels["catalyst.openova.io/application"]')" = "$(l '.spec.template.metadata.labels["app.kubernetes.io/instance"]')" ] || echo "catalyst.openova.io/application of the Pod template is not its app.kubernetes.io/instance"
+  [ "$(l '.spec.selector.matchLabels | keys | sort | join(" ")')" = "app.kubernetes.io/instance app.kubernetes.io/name component" ] || echo "the selector is $(l '.spec.selector.matchLabels | keys | sort | join(" ")')"
 }
 
 # S1
@@ -98,6 +114,11 @@ check_clean "$TMP/default.yaml" >> "$TMP/s4.txt"
 if [ ! -s "$TMP/s4.txt" ]; then pass "S4 no Job but the SSH authority's bootstrap Job, no CronJob, Secret, unseal or root object, no injector"
 else fail "S4 $(tr '\n' ';' < "$TMP/s4.txt")"; fi
 
+# S5
+check_labels "$TMP/kit.yaml" > "$TMP/s5.txt"
+if [ ! -s "$TMP/s5.txt" ]; then pass "S5 the Pod template carries both policy labels, the selector neither"
+else fail "S5 $(tr '\n' ';' < "$TMP/s5.txt")"; fi
+
 # Vacuity
 sed 's/readOnly: true/readOnly: false/' "$TMP/kit.yaml" > "$TMP/writable.yaml"
 check_server "$TMP/writable.yaml" > "$TMP/v1.txt"
@@ -105,6 +126,10 @@ if [ -s "$TMP/v1.txt" ]; then pass "S2 vacuity: a writable seal mount is caught"
 { cat "$TMP/kit.yaml"; printf -- '---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: openbao-init\n'; } > "$TMP/job.yaml"
 check_clean "$TMP/job.yaml" > "$TMP/v2.txt"
 if [ -s "$TMP/v2.txt" ]; then pass "S4 vacuity: a Job is caught"; else fail "S4 vacuity: a Job passed"; fi
+
+sed '/policy.cilium.io\/enforced/d' "$TMP/kit.yaml" > "$TMP/unlabelled.yaml"
+check_labels "$TMP/unlabelled.yaml" > "$TMP/v3.txt"
+if [ -s "$TMP/v3.txt" ]; then pass "S5 vacuity: a missing label is caught"; else fail "S5 vacuity: a missing label passed"; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao seal wiring"; exit 1; fi
 echo "PASS: bp-openbao seal wiring — static seal from the node file, no init Job, no unseal Secret"

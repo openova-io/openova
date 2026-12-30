@@ -1,0 +1,20 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The kagent and Substrate CRDs: the 11 files of upstream kagent-crds 1.0.1 and
+substrate-crds 1.0.0 in files/crds/, written by scripts/regenerate.sh with the
+annotation helm.sh/resource-policy: keep, so that uninstalling the release
+never deletes the CRDs and with them every Organization's agent objects, and
+held by files/crds/SHA256SUMS, which tests/render.sh checks offline. Each file
+must have one top-level metadata.annotations block that starts with the keep
+annotation. clusterCRDs, default cluster.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterCRDs true (hasKey .Values "clusterCRDs")) }}
+{{- range $path, $_ := $.Files.Glob "files/crds/*.yaml" }}
+{{- $text := regexReplaceAll "\\A(?:#[^\n]*\n|[ \t]*\n)*(?:---\n)?" ($.Files.Get $path) "" }}
+{{- if or (ne 1 (len (regexFindAll "(?m)^metadata:\n  annotations:\n" $text -1))) (ne 1 (len (regexFindAll "(?m)^metadata:\n  annotations:\n    helm.sh/resource-policy: keep\n" $text -1))) }}
+{{- fail (printf "%s: a vendored CRD must have one top-level metadata.annotations block that starts with helm.sh/resource-policy: keep (scripts/regenerate.sh writes it)" $path) }}
+{{- end }}
+---
+{{ $text }}
+{{- end }}
+{{- end }}

@@ -40,6 +40,12 @@ on:
     paths:
       - 'products/chargeback/**'
       - '.github/workflows/build-chargeback.yaml'
+      - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
+      - 'docs/contracts/commerce-offer.schema.json'
+      - 'platform/virtual-machine/chart/templates/_helpers.tpl'
+      - 'products/catalyst/chart/crds/organization.yaml'
+      - 'scripts/helm-dep.sh'
+      - 'tests/e2e/chargeback/own-server.sh'
   workflow_dispatch:
 
 env:
@@ -55,23 +61,8 @@ permissions:
 jobs:
   build-chargeback:
     runs-on: ubuntu-latest
-    services:
-      # The binary applies its migrations at startup (spec §1), so the
-      # smoke gate needs a real Postgres — the same shape the chart's CNPG
-      # Cluster provides on a Sovereign.
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: chargeback
-          POSTGRES_PASSWORD: chargeback
-          POSTGRES_DB: chargeback
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U chargeback"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+    outputs:
+      app_version: ${{ steps.vars.outputs.app_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +71,13 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: products/chargeback/ui/package-lock.json
+
+      # The Go the engine's go.mod asks for (1.26 since BSS-090), not the
+      # runner's own, for the module tests below.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/chargeback/go.mod
+          cache: false
 
       # UI gate: the TypeScript build must be clean and the parser/validator
       # unit tests green BEFORE the image build repeats the same build inside
@@ -92,7 +90,43 @@ jobs:
           npm run build
           npm test
 
+      # The job's own PostgreSQL, on ports docker chose. A services: block can
+      # only name a fixed port here, and a fixed port of a machine that runs
+      # several jobs is shared: a program that held 18080 answered the smoke
+      # gate in place of the image. The second published port belongs to the
+      # smoke gate, whose server joins this container's network.
+      #
+      # A database that lives for one job needs no durability. Without disk syncs
+      # the TRUNCATE between tests no longer waits on the runner's disk (it
+      # synced 253 rebuilt indexes one by one, 31 to 41 ms each on a busy
+      # runner, and ran past its 30 s).
+      - name: The test database, without disk syncs
+        run: |
+          set -euo pipefail
+          db="cb-build-db-${GITHUB_RUN_ID}"
+          docker run -d --name "cb-build-db-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 -p 127.0.0.1::8080 \
+            -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback \
+            postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          # Over TCP: the image's set-up server listens on its socket only.
+          for _ in $(seq 1 60); do
+            docker exec "$db" pg_isready -q -h 127.0.0.1 -U chargeback && break
+            sleep 1
+          done
+          got="$(docker exec "$db" psql -U chargeback -d chargeback -v ON_ERROR_STOP=1 -Atc "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('fsync', 'full_page_writes', 'synchronous_commit')")" || { docker logs "$db"; exit 1; }
+          echo "$got"
+          [ "$got" = 'fsync=off full_page_writes=off synchronous_commit=off' ] || { echo "the test database still syncs to disk"; exit 1; }
+          port="$(docker port "$db" 5432/tcp | sed -n 1p)"; echo "CB_DB_PORT=${port##*:}" >> "$GITHUB_ENV"
+          port="$(docker port "$db" 8080/tcp | sed -n 1p)"; echo "CB_SMOKE_PORT=${port##*:}" >> "$GITHUB_ENV"
+
       - name: Run the module tests
+        # The tests that need a database (internal/testdb) run against the
+        # job's own database above; in CI they fail, not skip, without it. -p 1:
+        # every package wipes the one database between its tests. Every test
+        # runs, none skipped: a test that fixes its clock gives it to the
+        # store too (store.SetClock) where the store reads the present, so no
+        # result depends on the day or the hour the job runs at.
+        env:
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:${{ env.CB_DB_PORT }}/chargeback?sslmode=disable
         run: |
           set -euo pipefail
           cd products/chargeback
@@ -100,7 +134,49 @@ jobs:
           # cache keys on a package's OWN inputs only, so any test that reads a
           # file outside its module can report a stale `ok (cached)` forever.
           # Enforced repo-wide by scripts/check-go-test-count1.sh.
-          go test -count=1 ./...
+          go test -count=1 -p 1 ./...
+
+      # The standalone installation option: chargeback on a plain Kubernetes
+      # cluster with no Catalyst platform beside it (profile operator-central,
+      # adapter off, no message bus, the internal wallet). TestStandalone ran in
+      # the step above; this step names it, so a rename, a skip or a -run filter
+      # that matches nothing turns the job red instead of passing in silence.
+      - name: Prove the standalone installation option
+        env:
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:${{ env.CB_DB_PORT }}/chargeback?sslmode=disable
+          NO_COLOR: "1"
+        run: |
+          set -euo pipefail
+          cd products/chargeback
+          out="$RUNNER_TEMP/standalone-test.txt"
+          rc=0
+          go test -count=1 -v -run '^TestStandalone$' ./internal/federation/ > "$out" 2>&1 || rc=$?
+          cat "$out"
+          [ "$rc" -eq 0 ] || { echo "TestStandalone failed (exit $rc)"; exit 1; }
+          grep -qE '^--- PASS: TestStandalone \(' "$out" || { echo "TestStandalone did not run and pass"; exit 1; }
+          if grep -q -- '--- SKIP' "$out"; then echo "TestStandalone skipped a part"; exit 1; fi
+
+      - name: Set up Helm for the chart tests
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      # The pinned yq release, refused unless its checksum matches (the same
+      # sum build-organization-controller.yaml verifies for this release).
+      - name: Set up yq for the chart tests
+        env:
+          YQ_SHA256: a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "${YQ_SHA256}  $RUNNER_TEMP/yq" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/yq" /usr/local/bin/yq
+          yq --version | grep -F 'version v4.44.3'
+
+      # The chart rendered with chart/values-standalone.yaml alone carries no
+      # trace of the platform, and the README's table names the file's keys.
+      - name: Prove the chart installs as the standalone option
+        run: bash products/chargeback/chart/tests/standalone-profile.sh products/chargeback/chart
 
       - name: Set short SHA + chart appVersion
         id: vars
@@ -130,7 +206,7 @@ jobs:
           context: products/chargeback
           file: products/chargeback/Containerfile
           # The binary reports `version` (/api/v1/auth/me, the listening log);
-          # without the build-arg every pushed tag says "dev" — hw307 did.
+          # without the build-arg every pushed tag says "dev" — a live installation's did.
           build-args: |
             VERSION=${{ steps.vars.outputs.app_version }}
           load: true
@@ -140,7 +216,7 @@ jobs:
             ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
             ${{ env.IMAGE }}:latest
 
-      # Smoke gate: against the Postgres service the binary must migrate,
+      # Smoke gate: against the job's own database the binary must migrate,
       # serve /healthz + /readyz, serve the EMBEDDED UI at / (an image whose
       # node stage silently produced an empty ui/dist fails HERE, before
       # push) and refuse an unauthenticated /api/v1/auth/me with 401 — the
@@ -150,34 +226,34 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name cb-smoke --network host \
-            -e LISTEN_ADDR=":18080" \
-            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable" \
+          SMOKE="cb-smoke-${GITHUB_RUN_ID}"
+          BASE="http://127.0.0.1:${CB_SMOKE_PORT}"
+          # Known to this server alone: own-server.sh recognises it by the address.
+          OPERATOR="smoke-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')@example.invalid"
+          # Every exit of this step removes the server.
+          trap 'docker rm -f "$SMOKE" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network "container:cb-build-db-${GITHUB_RUN_ID}" \
+            -e LISTEN_ADDR=":8080" \
+            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1/chargeback?sslmode=disable" \
             -e APP_ENCRYPTION_KEY="$KEY" \
-            -e OPERATOR_EMAILS="smoke@example.invalid" \
-            -e PUBLIC_URL="http://127.0.0.1:18080" \
+            -e OPERATOR_EMAILS="$OPERATOR" \
+            -e TRUSTED_FORWARD_AUTH_HEADER="X-Forwarded-Email" \
+            -e PUBLIC_URL="$BASE" \
             -e PROFILE=sovereign \
+            -e CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
             "$IMG"
-          for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
-              echo "healthz OK"
-              curl -fsS http://127.0.0.1:18080/readyz >/dev/null
-              echo "readyz OK"
-              curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root">'
-              echo "embedded UI OK"
-              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/me)
-              [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs cb-smoke; exit 1; }
-              echo "auth gate OK"
-              if docker logs cb-smoke 2>&1 | grep -q "$KEY"; then
-                echo "FAIL: APP_ENCRYPTION_KEY leaked into the logs"; exit 1
-              fi
-              docker rm -f cb-smoke
-              echo "smoke gate PASSED"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "FAIL: /healthz never served"; docker logs cb-smoke; docker rm -f cb-smoke; exit 1
+          bash tests/e2e/chargeback/own-server.sh "$BASE" "$SMOKE" X-Forwarded-Email "$OPERATOR"
+          echo "healthz OK"
+          fail() { echo "FAIL: $1"; docker logs "$SMOKE" 2>&1 | { grep -vF "$KEY" || true; }; exit 1; }
+          curl -fsS "$BASE/readyz" >/dev/null || fail "/readyz"
+          echo "readyz OK"
+          curl -fsS "$BASE/" | grep '<div id="root">' >/dev/null || fail "/ does not serve the embedded UI"
+          echo "embedded UI OK"
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/auth/me") || true
+          [ "$code" = "401" ] || fail "unauthenticated /api/v1/auth/me returned $code, want 401"
+          echo "auth gate OK"
+          docker logs "$SMOKE" 2>&1 | { ! grep -F "$KEY" >/dev/null; } || fail "APP_ENCRYPTION_KEY leaked into the logs"
+          echo "smoke gate PASSED"
 
       - name: Push image (only after smoke gate is green)
         id: push
@@ -217,3 +293,22 @@ jobs:
       - name: Publish the version tag (an existing one is never moved)
         if: github.event_name == 'push'
         run: bash scripts/ci/push-version-tag.sh "${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}" "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
+
+      - name: Remove the job's containers
+        if: always()
+        run: docker rm -f "cb-smoke-${GITHUB_RUN_ID}" "cb-build-db-${GITHUB_RUN_ID}" || true
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build-chargeback
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/chargeback:${{ needs.build-chargeback.outputs.app_version }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

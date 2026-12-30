@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { API_BASE, api, asList, errorText } from '../api/client'
 import { useSession } from '../auth/session'
 import { can, isSovereign } from '../lib/access'
+import { moduleOn } from '../layout/Shell'
 import type { CostSource, CreditNote, Dispute, RatedLine, Statement } from '../api/types'
 import { Waterfall, waterfallLayout, type WaterfallStep } from '../components/charts'
 import { Badge, Confirm, EmptyState, Field, Modal, Notice, PageHeader, Skeleton } from '../components/ui'
@@ -522,7 +523,9 @@ export function StatementView() {
           to, and how to take it away. The signing KEY is never shown and
           never asked for; the hash and the algorithm are what make the
           archived copy verifiable. */}
-      {s.einvoice ? (
+      {/* The panel is the console entry of the einvoice module (BSS-150):
+          its two routes answer the module's refusal while it is off. */}
+      {s.einvoice && me && moduleOn(me, 'einvoice') ? (
         <div className="card">
           <div className="card-head">
             <h2>E-invoice</h2>

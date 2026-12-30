@@ -7,12 +7,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { FakeEventSource } from '@/test/fakeEventSource'
 import { ALL_SUBJECTS_WINDOW_MS, SOVEREIGN, useAllSubjects, useSubjects } from '@/pages/sovereign/posture/api'
 import { installFetch } from '@/pages/sovereign/posture/fixture'
-import { LINGER_MS, resetLiveStreams } from './liveStream'
+import { LINGER_MS, ORGANIZATION_HUB, resetLiveStreams } from './liveStream'
 import {
   FALLBACK_POLL_MS,
   INVALIDATE_WINDOW_MS,
@@ -256,6 +256,72 @@ describe('useLiveQuery — jobs hints', () => {
   })
 })
 
+describe('useLiveQuery — the operations stream (AIP-228)', () => {
+  const hint = (kind: string, incidentId?: string) => ({ organization: 'acme', kind, ...(incidentId ? { incidentId } : {}) })
+
+  it('opens the operations stream, reads again on a hint the query accepts, ignores another, polls only while it is closed, reads once when it opens again, and reads nothing on a window focus while it is open', async () => {
+    const fetcher = counter()
+    const { result } = mount({ queryKey: ['t', 'ops'], queryFn: fetcher, sovereignId: '', ops: (h) => h.incidentId === 'inc-1' })
+    await advance(0)
+    const es = FakeEventSource.live()
+    expect(es).toHaveLength(1)
+    expect(es[0].url).toContain('/v1/ops/stream')
+    expect(result.current.live).toBe(false)
+    await advance(FALLBACK_POLL_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    act(() => es[0].open())
+    expect(result.current.live).toBe(true)
+    act(() => es[0].emit('incident', hint('acknowledge', 'inc-2')))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    act(() => es[0].emit('incident', hint('resolve', 'inc-1')))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    // The open stream keeps the value current: a window focus reads nothing (the client's staleTime is 0).
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      focusManager.setFocused(undefined)
+    })
+    await advance(10)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    // The hints of the time it was closed are lost: it reads once when it opens again.
+    act(() => es[0].fail())
+    expect(result.current.live).toBe(false)
+    await advance(500)
+    const again = FakeEventSource.live()
+    expect(again).toHaveLength(1)
+    act(() => again[0].open())
+    expect(result.current.live).toBe(true)
+    await advance(INVALIDATE_WINDOW_MS)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it('ops: true reads again on every hint, also a judgement one without an incident', async () => {
+    const fetcher = counter()
+    mount({ queryKey: ['t', 'ops-all'], queryFn: fetcher, sovereignId: '', ops: true })
+    await advance(0)
+    const es = FakeEventSource.live()[0]
+    act(() => es.open())
+    act(() => es.emit('incident', hint('judgement')))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('an Organization session opens no operations stream and stays on the 60 s poll', async () => {
+    scope.orgScoped = true
+    const fetcher = counter()
+    const { result } = mount({ queryKey: ['t', 'ops-org'], queryFn: fetcher, sovereignId: '', ops: true })
+    await advance(0)
+    expect(FakeEventSource.instances).toHaveLength(0)
+    expect(result.current.live).toBe(false)
+    await advance(FALLBACK_POLL_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('useLiveQuery — the compliance stream (CMP-052)', () => {
   const change = (scopes: Array<[string, string]>, kinds = ['finding']) => ({ seq: 1, cluster: 'c1', scopes: scopes.map(([scope, id]) => ({ scope, id })), kinds })
 
@@ -350,5 +416,33 @@ describe('useLiveQuery — the scope of the session', () => {
       q.unmount()
       e.unmount()
     }
+  })
+
+  it('an Organization session opens the compliance stream of its own Organization for the hub, and an open stream ends the poll', async () => {
+    scope.orgScoped = true
+    const fetcher = counter()
+    const q = mount({ queryKey: ['t', 'hub'], queryFn: fetcher, sovereignId: ORGANIZATION_HUB, compliance: true })
+    await advance(0)
+    expect(FakeEventSource.instances.map((i) => new URL(i.url, 'http://console.test').pathname)).toEqual(['/api/v1/org/compliance/stream'])
+    expect(q.result.current.live).toBe(false)
+    act(() => FakeEventSource.live()[0].open())
+    expect(q.result.current.live).toBe(true)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('a hub query that also hears kinds of the cluster opens no stream of the cluster, so it is not live and stays on the 60 s poll', async () => {
+    scope.orgScoped = true
+    const fetcher = counter()
+    const q = mount({ queryKey: ['t', 'hub-kinds'], queryFn: fetcher, sovereignId: ORGANIZATION_HUB, kinds: ['compliancemodel'] })
+    const heard = vi.fn()
+    const e = renderHook(() => useK8sEvents(ORGANIZATION_HUB, ['compliancemodel'], heard), { wrapper })
+    await advance(0)
+    expect(FakeEventSource.instances).toHaveLength(0)
+    expect(q.result.current.live).toBe(false)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(heard).not.toHaveBeenCalled()
+    e.unmount()
   })
 })

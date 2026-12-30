@@ -2,7 +2,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
-import type { FinancePeriodDetail, JournalResponse, OutboxDocument, ReconciliationRun } from '../api/types'
+import type { FinancePeriodDetail, JournalResponse, OutboxDocument, OutboxEntry, ReconciliationRun } from '../api/types'
 
 /**
  * The four Finance pages rendered (DESIGN.md §18): the journal with its
@@ -307,5 +307,48 @@ describe('Finance → Outbox', () => {
     who = billingOperator
     expect(render(CommercialOutbox, '/finance/outbox')).not.toContain('>Export journal<')
     who = cfo
+  })
+  // BSS-302: the outbox holding one document only, as the API sends it, for
+  // the two ways the parent closes a usage statement.
+  function alone(entry: OutboxEntry, pending: number, failed: number, body: () => void) {
+    const saved = { pending: outbox.pending, failed: outbox.failed, entries: outbox.entries }
+    Object.assign(outbox, { pending, failed, entries: [entry] })
+    try {
+      who = billingOperator
+      body()
+    } finally {
+      Object.assign(outbox, saved)
+      who = cfo
+    }
+  }
+  // Refused for good: never delivered, no attempt due (the store parks it at
+  // 9999-12-31), the parent's reason kept. It counts in Failed and reads as
+  // refused with its reason, and no Retry: the parent refuses it again.
+  it('shows a usage statement the parent refused as refused, with its reason and no Retry, and counts it in Failed', () => {
+    const refused = 'chargeback 409: 2026-09 is closed at the parent; the usage of 2026-09-19 is no longer accepted'
+    alone({ id: 4, doc_type: 'usage-statement', idempotency_key: '2026-09-19/3', attempts: 1, next_attempt_at: '9999-12-31T00:00:00Z', last_error: refused, created_at: '2026-09-20T01:00:00Z', updated_at: '2026-09-20T01:00:02Z' }, 1, 1, () => {
+      const html = render(CommercialOutbox, '/finance/outbox')
+      expect(html).toContain('<div class="kpi bad"><div class="k"><span>Failed</span></div><div class="v">1</div><div class="d">refused at least once — the row says why</div></div>')
+      expect(html).not.toContain('nothing has been refused')
+      expect(html).toContain('>Usage statement<')
+      expect(html).toContain('<span class="badge bad">refused</span><span class="sub">refused for good; not sent again</span>')
+      expect(html).toContain(refused)
+      expect(html).not.toContain('next attempt')
+      expect(html).not.toContain('>Retry<')
+    })
+  })
+  // Superseded: the parent holds a newer revision. Nothing failed and
+  // nothing was refused: a neutral badge, the reason, no Retry, and Failed
+  // still says nothing has been refused.
+  it('shows a superseded usage statement as superseded and neutral, never as refused or failed', () => {
+    const reason = 'a newer revision replaces this document: the parent holds revision 2 of 2026-09-19; the next revision is sent instead'
+    alone({ id: 5, doc_type: 'usage-statement', idempotency_key: '2026-09-19/1', attempts: 1, next_attempt_at: '2026-09-20T01:00:00Z', delivered_at: '2026-09-20T01:00:02Z', external_ref: `superseded: ${reason}`, created_at: '2026-09-20T01:00:00Z', updated_at: '2026-09-20T01:00:02Z' }, 0, 0, () => {
+      const html = render(CommercialOutbox, '/finance/outbox')
+      expect(html).toContain(`<span class="badge info">superseded</span><span class="sub">superseded 2026-09-20 01:00Z · ${reason}</span>`)
+      expect(html).toContain('<div class="kpi "><div class="k"><span>Failed</span></div><div class="v">0</div><div class="d">nothing has been refused</div></div>')
+      expect(html).not.toContain('>refused<')
+      expect(html).not.toContain('badge bad')
+      expect(html).not.toContain('>Retry<')
+    })
   })
 })

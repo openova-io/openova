@@ -1,0 +1,103 @@
+# bp-aws-cloud-controller — the AWS cloud controller manager of the AWS
+# provider pack's overlay (bootstrap-kit slot 55e). Off by default: the slot
+# sets enabled: true, and only the AWS overlay lists the slot.
+enabled: false
+
+# The upstream chart this Blueprint wraps, by pinned version and digest. The
+# digest is the sha256 of the chart archive the repository serves; the test
+# tests/e2e/bootstrap-kit/aws_storage_cloud_controller_test.go builds the
+# dependency and fails when the archive's digest differs.
+catalystBlueprint:
+  upstream:
+    chart: aws-cloud-controller-manager
+    version: "0.0.12"
+    repo: https://kubernetes.github.io/cloud-provider-aws
+    digest: "sha256:2d82e9f0d3a2717fca3b2722e39316f13f4644c8227d622ea9a23da951c4fda7"
+
+aws-cloud-controller-manager:
+  namespace: kube-system
+  # By digest, through the node's registry mirror like every other
+  # registry.k8s.io image of the kit. The controller's line is the one of the
+  # cluster's Kubernetes (1.35), and v1.35.3 is the first release of that line
+  # whose route controller can list a table with more than one route to a
+  # machine: before it every pass after the first fails, so a node added later
+  # gets no route (kubernetes/cloud-provider-aws issue 1351, commit 36e4399).
+  # The upstream chart 0.0.12, its newest, still names v1.35.0 by default.
+  image:
+    repository: registry.k8s.io/provider-aws/cloud-controller-manager
+    tag: "v1.35.3@sha256:ff6b41bc8e963bfa8f16c60d32520cb4f2bba887ff30404186c5e8a2a7a91e94"
+  args:
+    - --v=2
+    - --cloud-provider=aws
+    # The node controller and the route controller. The node controller gives
+    # each node its addresses and region, and lifts the taint of a node that
+    # is not taken over yet; the provider ID is declared by the machine itself
+    # at its first boot. The route controller finds the machine of a node by
+    # that ID, so a node without one gets no route. It writes one route per
+    # node (the node's pod range to its machine) into the route table tagged
+    # kubernetes.io/cluster/<id>: the AWS pack tags the public table, the one
+    # of the control plane's subnet, so the control plane's own traffic
+    # (webhooks, health checks, the gateway's backends) reaches pods on
+    # workers in another zone, which are not on its link. The service
+    # controller (which would create a cloud load balancer for a Service of
+    # type LoadBalancer) is not in this list, so it never starts: the
+    # platform's front doors are served directly. The node-lifecycle
+    # controller is not in it either: it deletes a Node whose machine it
+    # cannot find. The controller finds its cluster id in the tags of its own
+    # machine; the pack tags every machine and the public table with it. On a
+    # machine without that tag it runs without a cluster id instead of
+    # exiting; on a tagged machine this option is not read.
+    - --allow-untagged-cloud=true
+    - --controllers=cloud-node,route
+    # The route controller writes routes only when the bootstrap kit turns it
+    # on together with --cluster-cidr: it owns the routes inside that range
+    # and deletes the others of its table that fall in it, so the range is
+    # the region's own pod range, never the supernet of every region (the
+    # site tunnel's routes to the peer region sit in the same table). Off, the
+    # controller manager skips it and never reads --cluster-cidr, so a region
+    # whose first boot carries no pod range still runs the node controller.
+    - --configure-cloud-routes=false
+  # On the host network the controller reaches the machine's metadata
+  # service (IMDSv2) for its region and the node's cloud identity, the
+  # credentials of the instance profile the AWS provider pack attaches.
+  hostNetworking: true
+  # k3s labels a server node node-role.kubernetes.io/control-plane=true.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # The upstream rules without the services and services/status grants:
+  # the service controller is off, so nothing here reads or writes a
+  # Service.
+  clusterRoleRules:
+    - apiGroups: [""]
+      resources: [events]
+      verbs: [create, patch, update]
+    - apiGroups: [""]
+      resources: [nodes]
+      verbs: ["*"]
+    - apiGroups: [""]
+      resources: [nodes/status]
+      verbs: [patch]
+    - apiGroups: [""]
+      resources: [serviceaccounts]
+      verbs: [create]
+    - apiGroups: [""]
+      resources: [persistentvolumes]
+      verbs: [get, list, update, watch]
+    - apiGroups: [""]
+      resources: [endpoints]
+      verbs: [create, get, list, watch, update]
+    - apiGroups: [coordination.k8s.io]
+      resources: [leases]
+      verbs: [create, get, list, watch, update]
+    - apiGroups: [authentication.k8s.io]
+      resources: [tokenreviews]
+      verbs: [create]
+    - apiGroups: [authorization.k8s.io]
+      resources: [subjectaccessreviews]
+      verbs: [create]

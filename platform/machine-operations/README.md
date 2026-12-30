@@ -33,8 +33,11 @@ one replica, the command
 `/usr/local/bin/machine-controller --controllers=inventory`, and the service
 account of the same name. Its ClusterRole reads Nodes and MachineSources,
 writes Machines and the status of MachineSources, and grants no verb on
-Secrets. A Role in the release namespace covers its leader-election Lease. The
-chart also renders the built-in source `nodes` (type `nodes`) in namespace
+Secrets. A Role in the release namespace covers its leader-election Lease. On
+port 8082, behind the Service of the same name, it answers with the version of
+the SSH access key in the ConfigMap `machine-access`: the Plan `node-ssh-trust`
+of `bp-system-upgrade-controller` runs on every node when that version changes.
+The chart also renders the built-in source `nodes` (type `nodes`) in namespace
 `catalyst-infra`.
 
 The operations controller runs from the same image as the Deployment
@@ -118,6 +121,32 @@ the Deployment `machine-controller-operations`.
   `vulnerability`. It matches the newest stored bill of materials of every
   selected machine again and touches no machine.
 
+## How patching runs
+
+- A PatchPolicy states what it selects. Its `machineSelector` must hold at
+  least one label or one expression: an empty selector is refused by the
+  definition's rule and by the controller (`Ready=False`, `InvalidSpec`), and no
+  run starts. To patch every machine of a namespace on purpose, select the label
+  every machine carries, `machines.openova.io/class`:
+  `machineSelector: {matchExpressions: [{key: machines.openova.io/class, operator: Exists}]}`.
+- A policy reaches the machines of its own namespace only. `spec.namespaces` is
+  honoured for a policy in `catalyst-infra`, the platform's namespace; a policy
+  in any other namespace that names another namespace is refused
+  (`InvalidSpec`), never narrowed.
+- A machine is patched by one run at a time. Its patch Job is named from the
+  machine alone (`mp-` and a hash of namespace and name), so a second run of any
+  policy, ring or manual run meets `already exists`; its target waits with
+  `machine-busy: patched by the run <namespace/name>` and retries each minute.
+- A ring run refused before it patched anything (policy suspended or invalid)
+  ends `Failed` with the reason in `status.message`. The policy does not count
+  it as the ring done, starts no soak and no next ring, reports
+  `Stalled=True` with `RunRefused`, and runs the same ring again once the cause
+  is gone. A ring that selects no machine passes at once, with no soak.
+- A window that closes during a ring lets the running machines finish and
+  starts no other: the rest end `WindowClosed` and count against the ring's
+  success percent. A ring cut below it is not continued: the next opening
+  starts a new cycle at ring 1.
+
 ## Configuration
 
 | Value | Default | Meaning |
@@ -134,7 +163,7 @@ the Deployment `machine-controller-operations`.
 | `openbao.address` | `http://openbao.openbao.svc.cluster.local:8200` | The OpenBao the CSI provider reads the binding from. |
 | `runs.retention` | `720h` | How long a finished MachineRun is kept before the controller deletes it. |
 | `vulnerabilityDb.repository` | `""` | The OCI repository of the vulnerability database that the match Jobs fetch; set it to the one `bp-trivy` uses. Empty: Trivy's own public repositories. Kit slot 64 sets `${LOCAL_REGISTRY_HOST}/${REGISTRY_PATH_VULN_DB}` of contract C5, the repository of slot 30. |
-| `functionTest.timeoutSeconds` | `300` | The bound T of the function test: the test Pod's `activeDeadlineSeconds`; its wait ends 60 seconds before. Kit slot 64 sets its install timeout, 600. |
+| `functionTest.timeoutSeconds` | `300` | The bound T of the function test: each run of its Job waits up to 60 seconds less, and a run that fails is tried again. Kit slot 64 sets its install timeout, 600. |
 | `rematch.schedule` | `30 3 * * *` | When the daily rematch runs are created: five-field cron, UTC. |
 | `defaults.nodeScan.enabled` | `true` | Renders the default scan of the nodes: the ScanPolicy and the HardeningBaseline `nodes` in `catalyst-infra`. |
 

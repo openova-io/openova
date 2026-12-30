@@ -1,0 +1,8 @@
+clustermesh:
+  useAPIServer: false
+  apiserver:
+    image:
+      repository: "quay.io/cilium/clustermesh-apiserver"
+      tag: "v1.19.3"
+      digest: sha256:a8136a7615d6c6041d3aa6f2674d17beaec238170d669507ccc05328a778e2b7
+      useDigest: true

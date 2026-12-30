@@ -263,6 +263,18 @@ func TestEnglishTemplatesRenderTheMessageTheProductAlreadySent(t *testing.T) {
 				"To grow again before then, raise the spend limit or move to a larger package.\n",
 		},
 		{
+			name:  "a decision the Organization does not carry after the wait",
+			event: EventDecisionNotApplied,
+			from:  "internal/adapter/openova/orgsync.go checkDecisions",
+			payload: map[string]any{
+				"organization": "sohar", "decision": "suspend", "decision_id": "01JD7Q3K9V8Y2M4N6P0R5S7T9W",
+				"sequence": int64(1764750000000), "created": "2026-12-03T09:40:00Z", "minutes": 15,
+			},
+			subject: "Decision not applied: suspend of sohar after 15 minutes",
+			body: "The decision suspend of the Organization sohar (id 01JD7Q3K9V8Y2M4N6P0R5S7T9W, sequence 1764750000000) was recorded at 2026-12-03T09:40:00Z and the Organization does not carry it 15 minutes later.\n\n" +
+				"Check that the platform receives entitlement decisions and that the fleet repository reconciles.\n",
+		},
+		{
 			name:  "a budget crossing with no forecast",
 			event: EventBudgetThreshold,
 			from:  "internal/budget/evaluator.go crossingMail, Forecast == nil",
@@ -360,6 +372,7 @@ func TestEveryEventRendersAnExampleSubjectAnOperatorCanRead(t *testing.T) {
 		EventBudgetThreshold:       "Budget Acme cap: 80% of 100 OMR reached for 2026-09",
 		EventReportScheduled:       "Cost report: Monthly — 1–31 Aug 2026: 9876.540 OMR",
 		EventOverageSpendLimit:     "Spend limit reached for sohar: 25 OMR this month",
+		EventDecisionNotApplied:    "Decision not applied: suspend of sohar after 15 minutes",
 	}
 	for _, e := range Events() {
 		got, locale, ok := ExampleSubject(e.Key, DefaultLocale)

@@ -3,7 +3,9 @@ package main
 import (
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 func registerPublicDeployments(r chi.Router, d routeDeps) {
@@ -35,8 +37,8 @@ func registerPublicDeployments(r chi.Router, d routeDeps) {
 
 	// #3132 — the control-plane cloud-init pushes /var/log/cloud-init-output.log
 	// here on a loop (same bearer router as the kubeconfig PUT; cloud-init has no
-	// session cookie). The log cannot be PULLED on kom4dc HCS — no ECS
-	// console-output API, no reachable sshd (verified hw106) — so the node pushes
+	// session cookie). The log cannot be PULLED on the first cloud — no ECS
+	// console-output API, no reachable sshd (verified on one Sovereign) — so the node pushes
 	// it; this is the only diagnosis path for a Phase-1 cloud-init failure (#3129).
 	r.Put("/api/v1/deployments/{id}/cloudinit-log", h.PutCloudInitLog)
 }
@@ -45,7 +47,7 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	h := d.h
 	// NOTE: wizard pre-submit validation endpoints
 	// (/credentials/validate, /credentials/object-storage/validate,
-	// /sshkey/generate, /registrar/{r}/validate, /subdomains/check)
+	// /registrar/{r}/validate, /subdomains/check)
 	// are registered OUTSIDE the session group at the top of this
 	// function — they are called from the wizard BEFORE the operator
 	// authenticates and gating them on a session cookie produces a
@@ -76,6 +78,9 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// covers the same path, but the GET is a stateless fast-path test
 	// + reconnect target.
 	rg.Get("/api/v1/deployments/{id}/events", h.GetDeploymentEvents)
+	// The custody report (SOV-430): what the parent holds of the child now,
+	// found by a scan over every place; readable after the release too.
+	rg.With(d.self.MothershipOnly).Get("/api/v1/deployments/{id}/custody", newCustody(d.log, h).Report)
 	// Kubeconfig endpoint — wizard StepSuccess "Download kubeconfig"
 	// button + Sovereign Admin break-glass download + the source the
 	// internal/helmwatch HelmRelease watcher reads from when the
@@ -101,7 +106,7 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// that writes the CURRENT CanonicalSovereignSubdomains list into the
 	// parent PowerDNS zone for an EXISTING deployment.  Used when the
 	// canonical subdomain list grows after a Sovereign was provisioned (e.g.
-	// hw126 was provisioned before #3265 added "newapi" + "pdns-admin"), so
+	// one Sovereign was provisioned before #3265 added "newapi" + "pdns-admin"), so
 	// operators can pick up the new A records WITHOUT a full re-provision.
 	// Inputs (FQDN, LB IP, parent zones) are reconstructed entirely from
 	// the persisted Deployment record — no external API calls.  The
@@ -113,6 +118,11 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// the registry step of the hand-over, without the rest of the hand-over.
 	// Owner-checked (404 otherwise). See internal/lifecycle/network_registry_route.go.
 	rg.With(d.self.MothershipOnly).Post("/api/v1/deployments/{id}/network-registry", newNetworkRegistry(d.log, h).Serve)
+	// Registers an existing Sovereign as a caller of this parent's notification
+	// service (ADR-0044): reads the signing keys of every region through the
+	// stored kubeconfig and puts the whole set. Safe to repeat; it writes
+	// nothing on the child. See internal/notifycallers/registrar.go.
+	rg.With(d.self.MothershipOnly).Post("/api/v1/deployments/{id}/notification-caller", handler.RegisterNotificationCaller(h))
 	// Handover JWT — issue #605 (minting) + issue #606 (consumption).
 	// MintHandoverToken: Catalyst-Zero operator finalises a deployment;
 	// wizard StepSuccess POSTs here to get a one-time RS256 JWT, then
@@ -197,8 +207,8 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// issue #322's chart; catalyst-api consumes it via dynamic
 	// client so there's no Go-type build dependency between the
 	// two PRs.
-	rg.Get("/api/v1/deployments/{depId}/admin/user-access", h.ListUserAccess)
-	rg.Post("/api/v1/deployments/{depId}/admin/user-access", h.CreateUserAccess)
-	rg.Put("/api/v1/deployments/{depId}/admin/user-access/{name}", h.UpdateUserAccess)
-	rg.Delete("/api/v1/deployments/{depId}/admin/user-access/{name}", h.DeleteUserAccess)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/deployments/{depId}/admin/user-access", h.ListUserAccess)
+	rg.With(orgaccess.RequireGrantAdmin).Post("/api/v1/deployments/{depId}/admin/user-access", h.CreateUserAccess)
+	rg.With(orgaccess.RequireGrantAdmin).Put("/api/v1/deployments/{depId}/admin/user-access/{name}", h.UpdateUserAccess)
+	rg.With(orgaccess.RequireGrantAdmin).Delete("/api/v1/deployments/{depId}/admin/user-access/{name}", h.DeleteUserAccess)
 }

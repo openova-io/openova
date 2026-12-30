@@ -1,0 +1,59 @@
+{
+  "accept": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "A denied bucket and a missing image tag only share the namespace; two failures stay separate."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "namespace/shop"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "cronjob/shop/backup",
+          "namespace/shop"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "backup job fails, bucket access denied"
+      },
+      {
+        "entities": [
+          "deployment/shop/web",
+          "namespace/shop"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "web image tag not found"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "A denied bucket and a missing image tag only share the namespace; two failures stay separate.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

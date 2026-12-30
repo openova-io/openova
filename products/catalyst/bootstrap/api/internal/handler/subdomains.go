@@ -160,10 +160,10 @@ func (h *Handler) checkManagedPool(w http.ResponseWriter, ctx context.Context, p
 	})
 }
 
-// checkBYO performs the DNS-based availability check for customer-owned
-// (Bring-Your-Own) domains. PDM doesn't manage BYO zones — the customer's
-// nameserver is the source of truth — so net.LookupHost is the right
-// primitive here.
+// byoLookupHost is the DNS lookup of checkBYO; tests replace it with a stub.
+var byoLookupHost = net.DefaultResolver.LookupHost
+
+// checkBYO checks a customer-owned (BYO) domain by DNS: its nameserver decides.
 func (h *Handler) checkBYO(w http.ResponseWriter, ctx context.Context, pool, sub string) {
 	fqdn := sub + "." + pool
 
@@ -172,7 +172,7 @@ func (h *Handler) checkBYO(w http.ResponseWriter, ctx context.Context, pool, sub
 	dnsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	addrs, err := net.DefaultResolver.LookupHost(dnsCtx, fqdn)
+	addrs, err := byoLookupHost(dnsCtx, fqdn)
 	if err != nil {
 		if isNXDomain(err) {
 			writeJSON(w, http.StatusOK, SubdomainCheckResponse{

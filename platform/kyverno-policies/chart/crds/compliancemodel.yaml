@@ -12,8 +12,9 @@
 # (version, levels, mandatoryCap, severityWeights, groups, axes, checks,
 # exemptions), those package internal/compliance/decisions reads (waivers,
 # checks[].waivable; CMP-081), vulnerability, which the loader and rule V
-# read (CMP-091), and frameworks, which the loader and route R15 read
-# (CMP-121); a field enters it with the package that adds its reader.
+# read (CMP-091), frameworks, which the loader and route R15 read
+# (CMP-121), and runtime, which the loader and rule R read (CMP-101); a
+# field enters it with the package that adds its reader.
 # Helm installs this file before the templates; kit slot 27a replaces it on
 # upgrade (install.crds and upgrade.crds CreateReplace).
 apiVersion: apiextensions.k8s.io/v1
@@ -151,6 +152,7 @@ spec:
                       measure:
                         type: string
                         enum: [runtime-clean, memory-efficiency]
+                        description: 'The measure of an axis of type measure. runtime-clean: the share of workloads with no open runtime finding of rule R (CMP-101). memory-efficiency: how close the memory each workload uses is to its memory request over the last 24 whole hours, read from the metrics store of its region (CMP-170); a workload with no request or less than a full day of usage is left out and counted, never scored. A model with no axis of a measure has no such axis.'
                       naText:
                         type: string
                         minLength: 1
@@ -171,7 +173,7 @@ spec:
                         maxLength: 80
                       source:
                         type: string
-                        enum: [kyverno, evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret, trivy-rbac]
+                        enum: [kyverno, evaluator, trivy-vulnerability, trivy-configaudit, trivy-exposedsecret, trivy-rbac, machine-hardening, machine-vulnerability, machine-patch, machine-test]
                       axis:
                         type: string
                         minLength: 1
@@ -232,7 +234,7 @@ spec:
                       minItems: 1
                       items: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
                 vulnerability:
-                  description: Rule V (CMP-091). Which vulnerabilities of the scanner's reports have a clock, and their deadlines in days from the publication date by severity and by the exposure of the workload (rule E). Required by the loader while a check has the source trivy-vulnerability.
+                  description: Rule V (CMP-091). Which vulnerabilities of the scanner's reports have a clock, and their deadlines in days from the publication date by severity and by the exposure of the workload (rule E) or of the Machine. Required by the loader while a check has the source trivy-vulnerability or machine-vulnerability.
                   type: object
                   required: [onlyFixable, deadlines]
                   properties:
@@ -269,6 +271,13 @@ spec:
                             internet: {type: integer, minimum: 1, maximum: 3650}
                             production: {type: integer, minimum: 1, maximum: 3650}
                             other: {type: integer, minimum: 1, maximum: 3650}
+                runtime:
+                  description: Rule R (CMP-101). The runtime detections of the sensor. A runtime finding counts when its highest priority is minPriority or higher, and stays open until openDays pass with no event. Required by the loader while an axis has the measure runtime-clean.
+                  type: object
+                  required: [minPriority, openDays]
+                  properties:
+                    minPriority: {type: string, enum: [emergency, alert, critical, error, warning, notice, informational, debug]}
+                    openDays: {type: integer, minimum: 1, maximum: 14, description: Days with no event after which a runtime finding is closed.}
                 frameworks:
                   description: The frameworks of the model (CMP-121), one item per file model/frameworks/<id>.yaml in file name order. A mapped framework names per control the checks of the model that measure it (the render leaves out a check the model leaves out, and a control left with none); a native framework reads one benchmark report of the scanner. A draft is shown only to a sovereign-admin who asks for drafts. The loader of catalyst-api resolves every check a control names.
                   type: array
@@ -282,7 +291,7 @@ spec:
                       status: {type: string, enum: [draft, reviewed]}
                       source: {type: string, minLength: 1, description: The publisher and edition.}
                       reviewedBy: {type: string, description: The named reviewer of a reviewed framework.}
-                      reviewedOn: {type: string, description: The date of the review, YYYY-MM-DD.}
+                      reviewedOn: {type: string, description: 'The date of the review, YYYY-MM-DD.'}
                       nativeReport: {type: string, description: 'native: metadata.name of the ClusterComplianceReport.'}
                       controlCount: {type: integer, minimum: 1, maximum: 5000, description: 'mapped: the controls of the edition; those not listed are not assessed.'}
                       notAssessed:

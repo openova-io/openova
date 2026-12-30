@@ -16,7 +16,7 @@
         "properties": {
           "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
           "title": {"type": "string", "minLength": 1, "maxLength": 80},
-          "source": {"enum": ["kyverno", "evaluator", "trivy-vulnerability", "trivy-configaudit", "trivy-exposedsecret", "trivy-rbac"]},
+          "source": {"enum": ["kyverno", "evaluator", "trivy-vulnerability", "trivy-configaudit", "trivy-exposedsecret", "trivy-rbac", "machine-hardening", "machine-vulnerability", "machine-patch", "machine-test"]},
           "axis": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
           "severity": {"enum": ["critical", "high", "medium", "low"]},
           "weight": {"type": "integer", "minimum": 0, "maximum": 100},

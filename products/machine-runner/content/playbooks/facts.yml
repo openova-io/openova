@@ -1,0 +1,52 @@
+# The reads of the task facts of the machine runner, in SSH mode: what
+# identifies a machine and its operating system. The runner makes the same
+# reads, in this order, over its own SSH session (runner/facts.go of the
+# bootstrap API); a test of that package holds the two in step, task by task:
+# the name, the command, and whether the file is readable only by root
+# (become). A read that fails leaves its value empty; it never fails the play.
+- name: facts
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: firmwareUUID
+      ansible.builtin.command: cat /sys/class/dmi/id/product_uuid
+      become: true
+      register: firmwareUUID
+      changed_when: false
+      failed_when: false
+    - name: instanceUUID
+      ansible.builtin.command: cat /var/lib/cloud/data/instance-id
+      become: false
+      register: instanceUUID
+      changed_when: false
+      failed_when: false
+    - name: serial
+      ansible.builtin.command: cat /sys/class/dmi/id/product_serial
+      become: true
+      register: serial
+      changed_when: false
+      failed_when: false
+    - name: machineID
+      ansible.builtin.command: cat /etc/machine-id
+      become: false
+      register: machineID
+      changed_when: false
+      failed_when: false
+    - name: kernel
+      ansible.builtin.command: uname -r
+      become: false
+      register: kernel
+      changed_when: false
+      failed_when: false
+    - name: arch
+      ansible.builtin.command: uname -m
+      become: false
+      register: arch
+      changed_when: false
+      failed_when: false
+    - name: osRelease
+      ansible.builtin.command: cat /etc/os-release
+      become: false
+      register: osRelease
+      changed_when: false
+      failed_when: false

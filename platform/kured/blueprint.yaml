@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-kured
 spec:
-  version: 0.1.6
+  version: 0.1.7
   card:
     title: kured
     summary: Coordinated node reboots, one node at a time inside the reboot span, and the node's unattended-upgrade configuration.
     documentation: ./README.md
   visibility: unlisted              # cluster plumbing, installed by a bootstrap-kit slot
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   owner:
     team: platform
     contact: platform@openova.io

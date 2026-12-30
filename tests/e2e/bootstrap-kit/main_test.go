@@ -435,11 +435,10 @@ func TestBootstrapKit_TemplateClusterParses(t *testing.T) {
 //  2. NO HelmRelease carries the stale `catalyst.openova.io/vcluster` label.
 //  3. The plane-vCluster runtime slots (54 bp-dmz-vcluster, 58 bp-mgmt-vcluster,
 //     59 bp-rtz-vcluster) and slot 00 (vcluster-host-namespaces) are RETIRED.
-//  4. The newapi render-split companion slot 80a (bp-newapi-host-seams) is
-//     RETIRED and its #4321/#4305/#4278 fixes are preserved in slot 80, which
-//     now renders host-native `placement.role: all` with `cnpg.enabled: true`
-//     (the app HR itself renders the CNPG Cluster + DSN-sync + admin-promote
-//     + AppRegistration + ExternalSecrets natively in host ns `newapi`).
+//  4. Slot 80 (bp-newapi, the old LLM gateway) is RETIRED with its
+//     render-split companion slot 80a (bp-newapi-host-seams): the model
+//     gateway of slot 81 replaces it (AIP-183). No HelmRelease of any file is
+//     named bp-newapi, installs the chart bp-newapi or targets namespace newapi.
 //  5. bp-plane-isolation (slot 26b) — the per-component default-deny
 //     micro-segmentation that replaces the coarse whole-plane vCluster
 //     boundary — IS present.
@@ -462,7 +461,8 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		"54-bp-dmz-vcluster.yaml":          "slot 54 (bp-dmz-vcluster) must be RETIRED post-#4291 — the dmz plane is no longer a vCluster",
 		"58-bp-mgmt-vcluster.yaml":         "slot 58 (bp-mgmt-vcluster) must be RETIRED post-#4291 — the mgmt plane is no longer a vCluster",
 		"59-bp-rtz-vcluster.yaml":          "slot 59 (bp-rtz-vcluster) must be RETIRED post-#4291 — the rtz plane is no longer a vCluster",
-		"80a-newapi-host-seams.yaml":       "slot 80a (bp-newapi-host-seams) must be RETIRED post-#4291 — the #3831 vcluster-app/host-seams render-split collapses into slot 80 placement.role=all",
+		"80-newapi.yaml":                   "slot 80 (bp-newapi) must be RETIRED — the old LLM gateway is no longer installed; the model gateway of slot 81 replaces it (AIP-183)",
+		"80a-newapi-host-seams.yaml":       "slot 80a (bp-newapi-host-seams) must be RETIRED — its seams went with slot 80 (AIP-183)",
 	}
 	present := map[string]bool{}
 	for _, e := range entries {
@@ -472,7 +472,7 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		name := e.Name()
 		present[name] = true
 		if msg, dead := retired[name]; dead {
-			t.Errorf("RETIRED SLOT STILL ON DISK (#4291): %s — %s", name, msg)
+			t.Errorf("RETIRED SLOT STILL ON DISK: %s — %s", name, msg)
 		}
 	}
 	if !present["26b-bp-plane-isolation.yaml"] {
@@ -481,7 +481,6 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 
 	// (1) + (2): scan every remaining HelmRelease for a plane-vCluster pivot.
 	planeMirrors := []string{"vc-mgmt", "vc-rtz", "vc-dmz"}
-	sawNewapiAppHR := false
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
 			continue
@@ -505,6 +504,19 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 			spec, _ := doc["spec"].(map[string]any)
 			hrName, _ := meta["name"].(string)
 
+			// (4) slot 80 stays retired under any file name: no HelmRelease is
+			// bp-newapi, installs the chart bp-newapi or targets namespace newapi.
+			tns, _ := spec["targetNamespace"].(string)
+			chartName := ""
+			if ch, ok := spec["chart"].(map[string]any); ok {
+				if cs, ok := ch["spec"].(map[string]any); ok {
+					chartName, _ = cs["chart"].(string)
+				}
+			}
+			if hrName == "bp-newapi" || chartName == "bp-newapi" || tns == "newapi" {
+				t.Errorf("%s: HelmRelease %q (chart %q, targetNamespace %q) brings back the retired slot 80 (bp-newapi) — the model gateway of slot 81 replaces it (AIP-183)", e.Name(), hrName, chartName, tns)
+			}
+
 			// (2) stale vcluster label.
 			if labels, ok := meta["labels"].(map[string]any); ok {
 				if _, has := labels["catalyst.openova.io/vcluster"]; has {
@@ -524,30 +536,7 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 					}
 				}
 			}
-
-			// (4) newapi app HR must be host-native role: all with cnpg.enabled.
-			if hrName == "bp-newapi" {
-				sawNewapiAppHR = true
-				values, _ := spec["values"].(map[string]any)
-				if pl, ok := values["placement"].(map[string]any); ok {
-					if role, _ := pl["role"].(string); role != "all" {
-						t.Errorf("%s: bp-newapi placement.role=%q, want \"all\" — post-#4291 the app HR renders ALL seams (CNPG + DSN-sync + admin-promote + AppRegistration + ExternalSecrets) host-native, not split with the retired slot 80a", e.Name(), role)
-					}
-				} else {
-					t.Errorf("%s: bp-newapi values.placement.role missing — want \"all\" post-#4291", e.Name())
-				}
-				if cnpg, ok := values["cnpg"].(map[string]any); ok {
-					if en, _ := cnpg["enabled"].(bool); !en {
-						t.Errorf("%s: bp-newapi cnpg.enabled=false — post-#4291 newapi renders its OWN CNPG Cluster natively in host ns newapi (was suppressed by the #3831 host-bridge split)", e.Name())
-					}
-				} else {
-					t.Errorf("%s: bp-newapi values.cnpg.enabled missing — want true post-#4291", e.Name())
-				}
-			}
 		}
-	}
-	if !sawNewapiAppHR {
-		t.Error("bp-newapi HelmRelease not found in bootstrap-kit — slot 80 (the de-vclustered newapi app HR) must be present")
 	}
 }
 
@@ -580,7 +569,6 @@ var errEOFSentinel = fmt.Errorf("EOF")
 var perOrgCatalogBlueprints = map[string]string{
 	"bp-wordpress-tenant": "wordpress-tenant",
 	"bp-stalwart-tenant":  "stalwart-tenant",
-	"bp-openclaw":         "openclaw",
 	// bp-sandbox RETIRED 2026-07-15 (#5114, Refs #3988): the marketplace
 	// Sandbox concept was removed (products/sandbox/ has no blueprint.yaml/
 	// chart; bootstrap-kit slot 19a retired; catalog-seed entry removed).
@@ -1669,81 +1657,75 @@ func TestCatalogSeed_DisplayVersionNotBehindDeliveryPin(t *testing.T) {
 	t.Logf("catalog-seed display-version guard: %d card versions checked against component charts, %d card-vs-delivery pairs checked; all aligned", checkedChart, checkedPair)
 }
 
-// TestBootstrapKit_LbIpamSharingCrossNamespace guards the #4765 residue
-// fixed in bp-cilium 1.4.16 (live-proven hw255, 2026-07-15): Cilium
-// LB-IPAM (≥1.16) only lets two LoadBalancer Services share one VIP
-// ACROSS namespaces when BOTH carry
-// `lbipam.cilium.io/sharing-cross-namespace` allowing the peer's
-// namespace — the `lbipam.cilium.io/sharing-key` alone is same-namespace
-// only (docs.cilium.io lb-ipam: "The annotation must be present on both
-// services"). The sovereign-vip rider of the template lives in powerdns
-// (powerdns-anycast :53); the mesh API server's Service in kube-system rode
-// it until NET-131 made that Service ClusterIP. Any annotation block that
-// opts into the shared EIP via the sharing-key
-// MUST also carry the cross-namespace grant, or the first-created rider
-// takes the single /32 and every later rider starves forever
-// (IPAMRequestSatisfied=False reason=out_of_ips, EXTERNAL-IP <pending>).
-// The grant must be an explicit namespace list — never "*", which would
-// let ANY tenant/Org LoadBalancer Service co-locate onto the sovereign
-// EIP by annotation hijack.
-func TestBootstrapKit_LbIpamSharingCrossNamespace(t *testing.T) {
+// TestBootstrapKit_NoLbIpamPoolRiders guards NET-186: the Cilium LB-IPAM
+// pool `sovereign-vip` is deleted, and DNS :53 is served by dnsdist's host
+// port on the edge nodes behind each region's balancer. No slot of the kit
+// may still enable the pool or ask it for an address: an
+// `lbipam.cilium.io/sharing-key` or `sharing-cross-namespace` annotation, or
+// the `CILIUM_LB_IPAM_*` substitutes, would request an address from a pool
+// that no longer exists and leave the Service at EXTERNAL-IP <pending>. The
+// powerdns slot keeps its anycast LoadBalancer Service switched off.
+func TestBootstrapKit_NoLbIpamPoolRiders(t *testing.T) {
 	root := repoRoot(t)
 
-	// Every file that participates in the sovereign-vip sharing contract.
 	// filepath.Glob over clusters/*/bootstrap-kit/*.yaml covers _template
 	// plus every per-Sovereign copy.
-	var files []string
-	for _, pat := range []string{
-		filepath.Join(root, "clusters", "*", "bootstrap-kit", "*.yaml"),
-	} {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			t.Fatalf("glob %s: %v", pat, err)
-		}
-		files = append(files, matches...)
+	files, err := filepath.Glob(filepath.Join(root, "clusters", "*", "bootstrap-kit", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
 	}
-
-	const (
-		keyAnno   = "lbipam.cilium.io/sharing-key:"
-		crossAnno = "lbipam.cilium.io/sharing-cross-namespace:"
-	)
-
-	checked := 0
+	forbidden := []string{
+		"lbipam.cilium.io/sharing-key:",
+		"lbipam.cilium.io/sharing-cross-namespace:",
+		"${CILIUM_LB_IPAM_",
+	}
+	var powerdns string
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
 		}
-		var keys, crosses, wildcards int
+		if filepath.Base(f) == "11-powerdns.yaml" && filepath.Base(filepath.Dir(filepath.Dir(f))) == "_template" {
+			powerdns = string(raw)
+		}
 		for i, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "#") {
-				continue // prose about the annotation, not the annotation
+				continue // prose about the pool, not a rider of it
 			}
-			switch {
-			case strings.HasPrefix(trimmed, keyAnno):
-				keys++
-			case strings.HasPrefix(trimmed, crossAnno):
-				crosses++
-				val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, crossAnno)), `"'`)
-				if val == "*" {
-					wildcards++
-					t.Errorf("%s:%d: lbipam.cilium.io/sharing-cross-namespace is %q — the wildcard grant lets ANY namespace's LB Service co-locate onto the sovereign EIP (annotation hijack); list the peer namespace explicitly", f, i+1, "*")
+			for _, bad := range forbidden {
+				if strings.Contains(trimmed, bad) {
+					t.Errorf("%s:%d: %q rides the deleted LB-IPAM pool sovereign-vip (NET-186); DNS :53 is dnsdist's host port on the edge nodes", f, i+1, bad)
 				}
 			}
 		}
-		if keys > 0 {
-			checked++
-			if crosses < keys {
-				t.Errorf("%s: %d `%s sovereign-vip` annotation(s) but only %d `%s` grant(s) — without the cross-namespace grant on BOTH riders Cilium refuses the share and the later Service starves (out_of_ips, EXTERNAL-IP <pending>; #4765 residue, hw255 2026-07-15). Add `%s \"<peer-namespace>\"` next to each sharing-key.",
-					f, keys, keyAnno, crosses, crossAnno, crossAnno)
-			}
-		}
 	}
-	if checked < 1 {
-		t.Fatalf("only %d files carry the sovereign-vip sharing-key — expected ≥1 (template 11-powerdns; template 01-cilium carries none since NET-131); the guard's file enumeration is broken", checked)
+	if powerdns == "" {
+		t.Fatalf("clusters/_template/bootstrap-kit/11-powerdns.yaml was not among the %d files read; the file enumeration is broken", len(files))
 	}
-	t.Logf("sovereign-vip sharing contract: %d files checked, every sharing-key has its cross-namespace grant, zero wildcard grants", checked)
+	if !regexp.MustCompile(`(?m)^    anycast:\n      enabled: false$`).MatchString(powerdns) {
+		t.Errorf("clusters/_template/bootstrap-kit/11-powerdns.yaml must set anycast.enabled: false: the powerdns-anycast LoadBalancer Service has no pool to take an address from")
+	}
+	t.Logf("%d kit files read: no rider of the deleted sovereign-vip pool, powerdns anycast off", len(files))
+}
+
+// TestBootstrapKit_PowerdnsFrontDoorOnTheEdgePool guards NET-186: the
+// powerdns slot puts dnsdist's host port 53 on the edge nodes only when the
+// module's own switch says so (the substitute POWERDNS_DNSDIST_EDGE_ONLY,
+// written from dns_edge_only), default false. The switch is never an older
+// key such as CILIUM_GATEWAY_HOSTNETWORK_ENABLED, which every installed
+// Huawei Sovereign already carries: a release delivery would then take
+// dnsdist off the control-plane addresses its glue still names.
+func TestBootstrapKit_PowerdnsFrontDoorOnTheEdgePool(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "clusters", "_template", "bootstrap-kit", "11-powerdns.yaml")
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	block := regexp.MustCompile(`(?m)^    dnsdist:\n      hostPortMode: \$\{POWERDNS_DNSDIST_HOSTPORT:=false\}\n      edgeNodesOnly: \$\{POWERDNS_DNSDIST_EDGE_ONLY:=false\}$`)
+	if !block.Match(raw) {
+		t.Errorf("%s: the dnsdist values must be hostPortMode: ${POWERDNS_DNSDIST_HOSTPORT:=false} and edgeNodesOnly: ${POWERDNS_DNSDIST_EDGE_ONLY:=false}, so dnsdist leaves the control-plane addresses only when the module's switch is on", path)
+	}
 }
 
 // TestBootstrapKit_McpSecondaryEdgeArmedBothLegs — #5394 / #5341 render guard.

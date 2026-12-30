@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,8 +19,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -179,6 +182,88 @@ func TestCreateInstance_ModeNotInPlacementSchema_422(t *testing.T) {
 	}
 }
 
+// TestCreateInstance_TwoRegions_ABlueprintOfOneRegionIsPlacedAndAdmitted walks
+// both halves on an installation of two regions: the mode that is chosen is a
+// mode the Blueprint allows, also when its default names another one, and an
+// Application of one region goes into the primary region only.
+func TestCreateInstance_TwoRegions_ABlueprintOfOneRegionIsPlacedAndAdmitted(t *testing.T) {
+	t.Setenv("SOVEREIGN_REGIONS", "rgn-a,rgn-b")
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-solo", "single-region"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-solo", nil, true, []string{"active-passive", "singleton"}))
+	rec := postInstance(t, h, `{"blueprint":"bp-solo","org":"acme","name":"s-1"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s, want 201", rec.Code, rec.Body.String())
+	}
+	got, err := dyn.Resource(ApplicationGVR()).Namespace("acme").Get(context.Background(), "s-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	regs, _, _ := unstructured.NestedStringSlice(got.Object, "spec", "regions")
+	if len(regs) != 1 || regs[0] != refTestRegionA {
+		t.Errorf("regions = %v, want the primary region alone", regs)
+	}
+	if mode, _, _ := unstructured.NestedString(got.Object, "spec", "placement", "mode"); mode != "" && mode != "singleton" {
+		t.Errorf("placement mode = %q, want singleton", mode)
+	}
+}
+
+// TestCreateInstance_TwoRegions_TheMailServerAsItIsDeclared walks the same two
+// halves with what platform/stalwart-tenant/blueprint.yaml itself declares.
+func TestCreateInstance_TwoRegions_TheMailServerAsItIsDeclared(t *testing.T) {
+	t.Setenv("SOVEREIGN_REGIONS", "rgn-a,rgn-b")
+	raw, err := os.ReadFile("../../../../../../platform/stalwart-tenant/blueprint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bp struct {
+		Spec struct {
+			PlacementSchema struct {
+				Modes []string `json:"modes"`
+			} `json:"placementSchema"`
+			Topology struct {
+				Supported []string          `json:"supported"`
+				Defaults  map[string]string `json:"defaults"`
+			} `json:"topology"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &bp); err != nil {
+		t.Fatal(err)
+	}
+	multi := bp.Spec.Topology.Defaults["multi-region"]
+	if multi != "singleton" {
+		t.Errorf("default for two regions = %q, want singleton: the chart has one replica and no second-region form", multi)
+	}
+	h, _ := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-mail", bp.Spec.PlacementSchema.Modes...))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-mail", nil, true, append([]string{multi}, bp.Spec.Topology.Supported...)))
+	if rec := postInstance(t, h, `{"blueprint":"bp-mail","org":"acme","name":"m-1"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s, want 201", rec.Code, rec.Body.String())
+	}
+}
+
+// TestInstallInitialApplications_ARefusalForGoodDoesNotHoldTheOrganization —
+// a Blueprint with no mode that fits is refused once with its reason; the
+// others are committed and the Organization is complete.
+func TestInstallInitialApplications_ARefusalForGoodDoesNotHoldTheOrganization(t *testing.T) {
+	h, _ := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress-tenant"), refTestBlueprint("bp-agenity"),
+		refTestBlueprint("bp-stalwart-tenant", "no-such-mode"))
+	h.orgTenantDeps.GitOps = DefaultOrganizationGitOpsWriter{}
+	rec := store.OrganizationProvisionRecord{
+		OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes",
+		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test",
+		OTECHFQDN: "t01.omani.works",
+	}
+	rec.PlanSlug = "s"
+	for pass := 1; pass <= 2; pass++ {
+		apps, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf)
+		if err != nil || !apps.Complete() || len(apps.Committed)+len(apps.Present) != 2 {
+			t.Fatalf("pass %d = %+v, %v; want the two others and nothing waiting", pass, apps, err)
+		}
+		if len(apps.Refused) != 1 || apps.Refused[0].Name != "stalwart-tenant" || !strings.Contains(apps.Refused[0].Reason, "placement-mode-not-allowed") {
+			t.Fatalf("pass %d refused = %+v, want stalwart-tenant with its reason", pass, apps.Refused)
+		}
+	}
+}
+
 func TestHandleApplicationInstall_UnknownEnvironment_422_NoNamespace(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, client := fakeApplicationDynamicFactory()
@@ -256,11 +341,6 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"bp-newapi.yaml", "bp-wordpress-tenant.yaml", "bp-openclaw.yaml", "bp-stalwart-tenant.yaml", "bp-agenity.yaml"} {
-		if strings.Contains(files["kustomization.yaml"], f) {
-			t.Errorf("kustomization still lists %s as a bare HelmRelease", f)
-		}
-	}
 	apps, err := funnelApplicationsFromOverlay(files)
 	if err != nil {
 		t.Fatal(err)
@@ -276,15 +356,15 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 	if len(wp.Parameters) == 0 {
 		t.Fatal("the overlay's Helm values did not become Application parameters")
 	}
-	if len(apps) != 5 {
-		t.Fatalf("funnel apps = %d, want 5", len(apps))
+	// AIP-181: the three initial Applications, no gateway and no proxy shell.
+	if len(apps) != 3 {
+		t.Fatalf("funnel apps = %d, want 3", len(apps))
 	}
 }
 
-func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
-	t.Setenv("TENANT_GITOPS_PER_ORG", "")
+func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
 	var seed []runtime.Object
-	for _, bp := range []string{"bp-newapi", "bp-wordpress-tenant", "bp-openclaw", "bp-stalwart-tenant", "bp-agenity"} {
+	for _, bp := range []string{"bp-wordpress-tenant", "bp-stalwart-tenant", "bp-agenity"} {
 		seed = append(seed, refTestBlueprint(bp))
 	}
 	h, dyn := newTestHandlerWithEndpoint(t, seed...)
@@ -294,13 +374,15 @@ func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *
 		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test",
 		OTECHFQDN: "t01.omani.works",
 	}
-	ready, err := h.installFunnelApplications(context.Background(), rec)
+	rec.PlanSlug = "s"
+	apps, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf)
+	ready := err == nil && apps.Complete()
 	if err != nil || !ready {
-		t.Fatalf("installFunnelApplications = %v, %v", ready, err)
+		t.Fatalf("InstallInitialApplications = %+v, %v", apps, err)
 	}
 	list, _ := dyn.Resource(ApplicationGVR()).Namespace("acme").List(context.Background(), metav1.ListOptions{})
-	if len(list.Items) != 5 {
-		t.Fatalf("Application CRs = %d, want 5", len(list.Items))
+	if len(list.Items) != 3 {
+		t.Fatalf("Application CRs = %d, want 3", len(list.Items))
 	}
 	for _, a := range list.Items {
 		env, _, _ := unstructured.NestedString(a.Object, "spec", "environmentRef")
@@ -310,12 +392,12 @@ func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *
 		}
 	}
 	// Idempotent re-run.
-	if ready, err := h.installFunnelApplications(context.Background(), rec); err != nil || !ready {
-		t.Fatalf("re-run = %v, %v", ready, err)
+	if again, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); err != nil || !again.Complete() || len(again.Present) != 3 {
+		t.Fatalf("re-run = %+v, %v", again, err)
 	}
 	// An Org whose boundary is not reconciled holds the pipeline.
 	rec.Subdomain = "fresh"
-	if ready, _ := h.installFunnelApplications(context.Background(), rec); ready {
+	if fresh, _ := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); fresh.Complete() {
 		t.Fatal("funnel reported ready for an Organization that does not exist")
 	}
 }

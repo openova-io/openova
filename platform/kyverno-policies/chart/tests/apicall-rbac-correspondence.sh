@@ -106,7 +106,7 @@ AUTOGEN_DEFAULT="daemonsets deployments replicasets statefulsets jobs cronjobs"
 # controller. VIEW is that role (Kubernetes bootstrap policy
 # system:aggregate-to-view: no cluster-scoped kind, never Secrets) with the
 # chart's kyverno:rbac:view:* roles aggregated into it.
-UPSTREAM_CHART="3.9.2"
+UPSTREAM_CHART="3.10.0"
 VIEW="/configmaps /endpoints /events /limitranges /namespaces /persistentvolumeclaims
   /pods /replicationcontrollers /resourcequotas /serviceaccounts /services
   apps/controllerrevisions apps/daemonsets apps/deployments apps/replicasets apps/statefulsets
@@ -125,9 +125,8 @@ ADMISSION_CORE="/configmaps /namespaces coordination.k8s.io/leases
   admissionregistration.k8s.io/mutatingadmissionpolicies admissionregistration.k8s.io/mutatingadmissionpolicybindings
   admissionregistration.k8s.io/mutatingwebhookconfigurations admissionregistration.k8s.io/validatingadmissionpolicies
   admissionregistration.k8s.io/validatingadmissionpolicybindings admissionregistration.k8s.io/validatingwebhookconfigurations
-  kyverno.io/clusterpolicies kyverno.io/clusterpolicies/status kyverno.io/globalcontextentries
-  kyverno.io/globalcontextentries/status kyverno.io/policies kyverno.io/policies/status
-  kyverno.io/policyexceptions kyverno.io/updaterequests kyverno.io/updaterequests/status
+  kyverno.io/globalcontextentries kyverno.io/globalcontextentries/status
+  kyverno.io/updaterequests kyverno.io/updaterequests/status
   policies.kyverno.io/generatingpolicies policies.kyverno.io/generatingpolicies/status
   policies.kyverno.io/imagevalidatingpolicies policies.kyverno.io/imagevalidatingpolicies/status
   policies.kyverno.io/mutatingpolicies policies.kyverno.io/mutatingpolicies/status
@@ -142,17 +141,19 @@ ADMISSION_CORE="/configmaps /namespaces coordination.k8s.io/leases
   wgpolicyk8s.io/clusterpolicyreports wgpolicyk8s.io/clusterpolicyreports/status
   wgpolicyk8s.io/policyreports wgpolicyk8s.io/policyreports/status"
 BACKGROUND_CORE="/configmaps /events /namespaces events.k8s.io/events
-  kyverno.io/clusterpolicies kyverno.io/clusterpolicies/status kyverno.io/globalcontextentries
-  kyverno.io/globalcontextentries/status kyverno.io/policies kyverno.io/policies/status
-  kyverno.io/policyexceptions kyverno.io/updaterequests kyverno.io/updaterequests/status
-  policies.kyverno.io/generatingpolicies policies.kyverno.io/mutatingpolicies
-  policies.kyverno.io/namespacedgeneratingpolicies policies.kyverno.io/namespacedmutatingpolicies
-  policies.kyverno.io/policyexceptions reports.kyverno.io/clusterephemeralreports
-  reports.kyverno.io/ephemeralreports"
+  kyverno.io/cleanuppolicies kyverno.io/clustercleanuppolicies kyverno.io/clusterpolicies
+  kyverno.io/globalcontextentries kyverno.io/globalcontextentries/status kyverno.io/policies
+  kyverno.io/updaterequests kyverno.io/updaterequests/status
+  policies.kyverno.io/deletingpolicies policies.kyverno.io/generatingpolicies
+  policies.kyverno.io/imagevalidatingpolicies policies.kyverno.io/mutatingpolicies
+  policies.kyverno.io/namespaceddeletingpolicies policies.kyverno.io/namespacedgeneratingpolicies
+  policies.kyverno.io/namespacedimagevalidatingpolicies policies.kyverno.io/namespacedmutatingpolicies
+  policies.kyverno.io/namespacedvalidatingpolicies policies.kyverno.io/policyexceptions
+  policies.kyverno.io/validatingpolicies reports.kyverno.io/clusterephemeralreports
+  reports.kyverno.io/ephemeralreports wgpolicyk8s.io/clusterpolicyreports wgpolicyk8s.io/policyreports"
 REPORTS_CORE="/configmaps /namespaces
   admissionregistration.k8s.io/validatingadmissionpolicies admissionregistration.k8s.io/validatingadmissionpolicybindings
-  kyverno.io/clusterpolicies kyverno.io/globalcontextentries kyverno.io/globalcontextentries/status
-  kyverno.io/policies kyverno.io/policyexceptions
+  kyverno.io/globalcontextentries kyverno.io/globalcontextentries/status
   openreports.io/clusterreports openreports.io/clusterreports/status openreports.io/reports openreports.io/reports/status
   policies.kyverno.io/generatingpolicies policies.kyverno.io/imagevalidatingpolicies
   policies.kyverno.io/imagevalidatingpolicies/status policies.kyverno.io/mutatingpolicies

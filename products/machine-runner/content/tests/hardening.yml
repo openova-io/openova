@@ -1,0 +1,44 @@
+---
+# Test of playbooks/hardening.yml: runs it against a container with an SSH server and
+# asserts the results document, the marker and that nothing is left on the target.
+# Run without an inventory, from the content folder, with the data stream of the
+# target's release:
+#   ansible-playbook tests/hardening.yml -e data_stream=/path/to/ssg-debian13-ds.xml \
+#     -e profile_id=<profile> -e content_release=<release>
+# A RHEL-family target is given with -e target_image=<image>@sha256:<digest>.
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-hardening
+
+- name: Run the hardening evaluation
+  ansible.builtin.import_playbook: ../playbooks/hardening.yml
+
+- name: Check the evidence
+  hosts: localhost
+  gather_facts: false
+  vars:
+    evidence: "{{ hostvars['target'].evidence_dir }}"
+  tasks:
+    - name: Read the results document
+      ansible.builtin.set_fact:
+        results: "{{ lookup('file', evidence + '/hardening.results.json') | from_json }}"
+
+    - name: Read the result file and the marker
+      ansible.builtin.stat:
+        path: "{{ evidence }}/{{ item }}"
+      loop: [hardening.arf.xml, hardening.completed]
+      register: evidence_files
+
+    - name: Verify the results document, the result file and the marker
+      ansible.builtin.assert:
+        that:
+          - results.schema == 'openova.io/machine-hardening-results/v1'
+          - results.profileId == profile_id
+          - results.rules | length > 0
+          - evidence_files.results | map(attribute='stat.exists') | min
+
+- name: Check the target
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-hardening

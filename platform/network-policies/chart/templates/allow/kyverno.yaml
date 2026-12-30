@@ -1,0 +1,23 @@
+{{- /*
+kyverno: bp-kyverno (kit slot 27: the admission, background, cleanup and
+reports controllers of Kyverno 3.9.2 and the webhook gate) and
+bp-kyverno-policies (slot 27a: policies and the cleanup Jobs). Ring 4;
+written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In, on 9443: the API server calls the admission and cleanup webhooks
+(values.yaml of kyverno 3.9.2, admissionController.webhookServer.port line
+1135, cleanupController.server.port line 1852), and the kubelet probes the
+controllers there. Port 8000 (metering) has no scraper and no rule. No
+policy verifies an image signature (cosignVerified.enabled false in
+bp-kyverno-policies values.yaml), so no controller dials a registry.
+Out: the API server only.
+*/ -}}
+{{- define "allow.kyverno.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, remote-node, host]
+    toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

@@ -190,7 +190,11 @@ data:
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
       "duplicateEmailsAllowed": false,
-      "resetPasswordAllowed": true,
+      {{- /* Off in every realm: the carried Keycloak release has a published
+           fault in this flow (GHSA-6qm4-x97f-55fh), and the maker's mitigation
+           is to keep it off. True again only with a release that closes it;
+           tests/reset-password-flow-off.sh holds this. */}}
+      "resetPasswordAllowed": false,
       "editUsernameAllowed": false,
       "bruteForceProtected": true,
       "accessTokenLifespan": 900,
@@ -515,6 +519,65 @@ metadata:
 type: Opaque
 stringData:
   client-secret: {{ $wpSecret | quote }}
+{{- /* ── the wordpress client secret in every region (#5480) ───────────────
+
+This Keycloak runs in the Organization's home region only
+(core/controllers/organization/internal/gitops/org_tenant.go), so the Secret
+above exists in that one region, while an Organization may place WordPress in
+several. This PushSecret writes the value where every region reads it:
+
+  openova/apps/<namespace>/oidc/<client id>   property client-secret
+
+in this region's store (SecretStore openbao, which the Organization controller
+puts in each Organization namespace) and in the store of every peer region (the
+ClusterSecretStores bp-external-secrets-stores labels store-scope=peer-region:
+none on a Sovereign of one region). The selector names no region, so a region
+added later is served without a change of this release. bp-wordpress-tenant
+reads the path in each region (templates/sso-client-secret.yaml).
+
+updatePolicy Replace: this release is the value's one writer, and the store
+follows the value the realm holds. deletionPolicy None: the store keeps it.
+
+A hook, so that Helm does not wait for it: a peer region that is down leaves
+the PushSecret not ready, External Secrets retries it, and the Organization's
+Keycloak still installs and upgrades. A reader whose region has not received
+the value reports that itself (its ExternalSecret is not ready). */}}
+{{- if .Capabilities.APIVersions.Has "external-secrets.io/v1alpha1" }}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ $wpSecretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-keycloak
+    catalyst.openova.io/component: tenant-oidc-client-secret
+    catalyst.openova.io/oidc-client: wordpress
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  refreshInterval: 1h
+  updatePolicy: Replace
+  deletionPolicy: None
+  secretStoreRefs:
+    - kind: SecretStore
+      name: openbao
+    - kind: ClusterSecretStore
+      labelSelector:
+        matchLabels:
+          catalyst.openova.io/store-scope: peer-region
+  selector:
+    secret:
+      name: {{ $wpSecretName }}
+  data:
+    - match:
+        secretKey: client-secret
+        remoteRef:
+          remoteKey: {{ printf "openova/apps/%s/oidc/%s" .Release.Namespace ($t.wordpress.clientID | default "wordpress") | quote }}
+          property: client-secret
+{{- end }}
 {{- /* ── openclaw-oidc-client-secret ─────────────────────────────────── */}}
 ---
 apiVersion: v1

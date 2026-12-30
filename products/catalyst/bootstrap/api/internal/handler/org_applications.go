@@ -22,10 +22,10 @@
 //
 // THE FIX (Approach A — respects the #4110/#4112 model, no surface widening):
 // a NEW Org-scoped route `POST /api/v1/org/applications` that is ALREADY on
-// the OrgScopeGuard allowlist (orgSafePathPrefixes in org_scope.go). It:
+// the OrgScopeGuard allowlist (orgSafePathPrefixes in internal/orgaccess). It:
 //
 //   - resolves the caller's OWN Organization via resolveOrganization() — the
-//     same host→tenant-registry seam HandleCreateOrgUser uses, which returns
+//     same host → console index seam HandleCreateOrgUser uses, which returns
 //     tenant.OrganizationNamespace (the real `org-<uuid>` namespace, solving
 //     problem 3) AND enforces the #4110 cross-org binding (an Org-scoped
 //     session can only ever resolve its OWN Org, solving the confinement
@@ -59,7 +59,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 )
 
 // perOrgAppRouteComponents — the `catalyst.openova.io/component` label values
@@ -231,9 +232,6 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 		// No in-cluster client (e.g. CI) — return an empty-but-valid estate
 		// rather than a 500, mirroring HandleSovereignApps' best-effort
 		// posture. The customer sees the empty-state affordance, not an error.
-		if gen, gErr := catalog.GeneratedAt(); gErr == nil {
-			resp.GeneratedAt = gen
-		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -471,7 +469,7 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	// Funnel-purchase pass (#5123) — every per-org-app HTTPRoute in the Org
 	// namespace is one purchased Application (see perOrgAppRouteComponents: a
 	// funnel purchase deploys NO Application CR and NO HelmRelease, so neither
-	// pass above can see it — hw256 acme256 rendered "0 apps" while the
+	// pass above can see it — one Organization rendered "0 apps" while the
 	// purchased WordPress served 200 at its route host). Status is read from
 	// the org-controller's `catalyst-tenant-<slug>-apps` Flux Kustomization
 	// (flux-system) — the delivery unit that reconciles the purchase's
@@ -479,15 +477,25 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	// (including not-yet-created) → installing, never fabricated. Cards
 	// already projected via an Application CR or HelmRelease of the same id
 	// are skipped — this pass only surfaces what the others cannot see.
+	if funnelTenantSlug == "" {
+		// Funnel Orgs register OrganizationNamespace = the boundary slug
+		// namespace (orgconsole.FromOrgCR), so orgNS is the slug.
+		funnelTenantSlug = orgNS
+	}
+	// The WordPress the earlier pipeline installed is files of the
+	// Organization's repository (orgintake.LegacyWordPress), whether or not
+	// its route is live yet: the Organization runs it, so it is one row.
+	if _, listed := funnelApps[orgintake.LegacyProduct]; !listed && h.appIntent != nil {
+		if d, err := intent.Ready(ctx, h.appIntent, funnelTenantSlug); err == nil {
+			if legacy, err := orgintake.LegacyWordPress(ctx, d, funnelTenantSlug); err == nil && legacy {
+				funnelApps[orgintake.LegacyProduct] = ""
+			}
+		}
+	}
 	if len(funnelApps) > 0 {
 		seen := map[string]bool{}
 		for i := range rows {
 			seen[rows[i].ID] = true
-		}
-		if funnelTenantSlug == "" {
-			// Funnel Orgs register OrganizationNamespace = the boundary slug
-			// namespace (tenantRegistrationFromOrgCR), so orgNS is the slug.
-			funnelTenantSlug = orgNS
 		}
 		status := "installing"
 		appsKSName := "catalyst-tenant-" + funnelTenantSlug + "-apps"
@@ -520,8 +528,5 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp.Apps = rows
-	if gen, gErr := catalog.GeneratedAt(); gErr == nil {
-		resp.GeneratedAt = gen
-	}
 	writeJSON(w, http.StatusOK, resp)
 }

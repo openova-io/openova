@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- The one page of the frame renderer (ACC-205): it loads the vendored
+     player, the same file the console replays with, and exposes four calls
+     that Go drives over the DevTools protocol (internal/frame/player.go):
+     feed instructions, import a state, export a state and take a PNG. -->
+<html>
+<head><meta charset="utf-8"><title>frame</title></head>
+<body>
+<script src="guacamole-common-js/all.min.js"></script>
+<script>
+var F = (function () {
+  var tunnel = new Guacamole.SessionRecording._PlaybackTunnel();
+  var client = new Guacamole.Client(tunnel);
+  client.connect();
+  var display = client.getDisplay();
+  display.showCursor(false);
+  var parser = new Guacamole.Parser();
+  parser.oninstruction = function (op, args) { tunnel.receiveInstruction(op, args); };
+  return {
+    feed: function (text) { parser.receive(text); return true; },
+    importState: function (json) {
+      return new Promise(function (ok) { client.importState(JSON.parse(json), function () { ok(true); }); });
+    },
+    flush: function () {
+      return new Promise(function (ok) { display.flush(function () { ok(true); }); });
+    },
+    exportState: function () {
+      return new Promise(function (ok) { client.exportState(function (s) { ok(JSON.stringify(s)); }); });
+    },
+    png: function () { return display.flatten().toDataURL("image/png"); }
+  };
+})();
+</script>
+</body>
+</html>

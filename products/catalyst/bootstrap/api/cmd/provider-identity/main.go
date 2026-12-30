@@ -1,0 +1,357 @@
+// Command provider-identity mints, rotates, revokes and probes the cloud
+// identity of one Sovereign, through the adapter of its provider pack.
+//
+// Usage: provider-identity <mint|rotate|revoke|probe> --provider <name>
+//
+// It reads one JSON object on standard input and writes one on standard
+// output. A credential comes in and goes out only there: never in an
+// argument, an environment variable, a file or a log line. Standard error
+// carries one line on a failure, from which every credential value of the
+// input and of the answer is cut out.
+//
+//	verb    input                                                        output on exit 0
+//	mint    {"credentials":{...},"deploymentId":"...","sovereignFqdn":"...","requestId":"..."}   {"identity":"...","keyId":"...","credentials":{...}}
+//	rotate  the same, signed with a key of the identity                   the same, a second key of the identity
+//	revoke  {"credentials":{...},"keyId":"..."}                          {}
+//	probe   {"credentials":{...}}                                        {"accepted":true}
+//
+// Exit codes, the contract:
+//
+//	0  done (probe: the cloud accepts the credentials)
+//	3  probe only: the cloud answered that it does not accept them
+//	4  the pack cannot do the verb (mint, rotate and revoke on a pack that
+//	   cannot mint identities)
+//	1  every other failure: wrong usage, an input refused, a pack that is
+//	   not known, the cloud refused the call or did not answer; for probe,
+//	   the state of the key is not known and is neither live nor dead
+//
+// On every exit but 0 and 3 standard output is empty: no part of a key is
+// printed. mint and rotate are idempotent by requestId: a repeat of the same
+// request after a failure replaces the key that request made and never makes
+// a third one.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/signal"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+)
+
+// Exit codes.
+const (
+	exitDone        = 0
+	exitFailed      = 1
+	exitRejected    = 3
+	exitUnsupported = 4
+)
+
+// callLimit bounds one call of the adapter.
+const callLimit = 2 * time.Minute
+
+// maxInput bounds standard input.
+const maxInput = 1 << 20
+
+// redacted replaces a credential value in a line of standard error.
+const redacted = "[redacted]"
+
+const usage = "usage: provider-identity <mint|rotate|revoke|probe> --provider <name>"
+
+// request is the input of every verb. fields names which keys each verb
+// takes; a key a verb does not take is refused.
+type request struct {
+	Credentials   map[string]string `json:"credentials"`
+	DeploymentID  string            `json:"deploymentId"`
+	SovereignFQDN string            `json:"sovereignFqdn"`
+	KeyID         string            `json:"keyId"`
+	RequestID     string            `json:"requestId"`
+}
+
+// fields are the input keys of each verb besides credentials, all required.
+var fields = map[string][]string{
+	"mint":   {"deploymentId", "sovereignFqdn", "requestId"},
+	"rotate": {"deploymentId", "sovereignFqdn", "requestId"},
+	"revoke": {"keyId"},
+	"probe":  {},
+}
+
+// The value rules of the input keys. A value that breaks one is refused with
+// the key's name, never with the value.
+var (
+	reDeploymentID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
+	reFQDN         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	reToken        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, providers.Get)
+	stop()
+	os.Exit(code)
+}
+
+// run is the command. get resolves the provider name to its adapter.
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, get func(string) (providers.CloudProvider, error)) (code int) {
+	verb := ""
+	var secrets []string
+	fail := func(c int, format string, a ...any) int {
+		line := strings.Join(strings.Fields(scrub(fmt.Sprintf(format, a...), secrets)), " ")
+		_, _ = fmt.Fprintln(stderr, "provider-identity: "+line)
+		return c
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			code = fail(exitFailed, "%s: internal error: %v", verb, r)
+		}
+	}()
+
+	if len(args) == 0 {
+		return fail(exitFailed, "%s", usage)
+	}
+	verb = args[0]
+	if _, ok := fields[verb]; !ok {
+		verb = ""
+		return fail(exitFailed, "%s", usage)
+	}
+	fs := flag.NewFlagSet("provider-identity", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	name := fs.String("provider", "", "the provider pack")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+		return fail(exitFailed, "%s", usage)
+	}
+	cp, err := get(*name)
+	if err != nil {
+		return fail(exitFailed, "%s: the provider pack %q is not known", verb, *name)
+	}
+	prober, canProbe := cp.(providers.KeyProber)
+	manager, canMint := cp.(providers.IdentityManager)
+	if (verb == "probe" && !canProbe) || (verb != "probe" && !canMint) {
+		return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
+	}
+
+	req, keys, err := readRequest(stdin)
+	if req != nil {
+		secrets = values(req.Credentials)
+	}
+	if err != nil {
+		return fail(exitFailed, "%s: standard input: %v", verb, err)
+	}
+	if err := checkRequest(verb, req, keys); err != nil {
+		return fail(exitFailed, "%s: standard input: %v", verb, err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, callLimit)
+	defer cancel()
+	in := providers.IdentityInput{
+		Creds:         providers.ProviderCreds{Raw: req.Credentials},
+		DeploymentID:  req.DeploymentID,
+		SovereignFQDN: req.SovereignFQDN,
+		KeyID:         req.KeyID,
+		RequestID:     req.RequestID,
+	}
+	var answer any
+	switch verb {
+	case "probe":
+		accepted, err := prober.ProbeKey(ctx, in.Creds)
+		if errors.Is(err, providers.ErrNotSupported) {
+			return fail(exitUnsupported, "probe: not supported by the pack %s", cp.Name())
+		}
+		if err != nil {
+			return fail(exitFailed, "probe: the state of the key is not known (neither live nor dead): %v", err)
+		}
+		if err := write(stdout, map[string]bool{"accepted": accepted}); err != nil {
+			return fail(exitFailed, "probe: standard output: %v", err)
+		}
+		if !accepted {
+			return exitRejected
+		}
+		return exitDone
+	case "revoke":
+		if err := manager.RevokeKey(ctx, in); err != nil {
+			if errors.Is(err, providers.ErrNotSupported) {
+				return fail(exitUnsupported, "revoke: not supported by the pack %s", cp.Name())
+			}
+			return fail(exitFailed, "revoke: %v", err)
+		}
+		answer = struct{}{}
+	default:
+		call := manager.MintIdentity
+		if verb == "rotate" {
+			call = manager.RotateKey
+		}
+		out, err := call(ctx, in)
+		secrets = append(secrets, values(out.Creds.Raw)...)
+		if errors.Is(err, providers.ErrNotSupported) {
+			return fail(exitUnsupported, "%s: not supported by the pack %s", verb, cp.Name())
+		}
+		if err != nil {
+			return fail(exitFailed, "%s: %v", verb, err)
+		}
+		if strings.TrimSpace(out.Identity) == "" || strings.TrimSpace(out.KeyID) == "" || len(out.Creds.Raw) == 0 {
+			return fail(exitFailed, "%s: the pack answered no identity, key id or credentials; repeat the call with the same requestId", verb)
+		}
+		answer = struct {
+			Identity    string            `json:"identity"`
+			KeyID       string            `json:"keyId"`
+			Credentials map[string]string `json:"credentials"`
+		}{out.Identity, out.KeyID, out.Creds.Raw}
+	}
+	if err := write(stdout, answer); err != nil {
+		return fail(exitFailed, "%s: standard output: %v", verb, err)
+	}
+	return exitDone
+}
+
+// readRequest decodes standard input: one JSON object, nothing after it.
+// keys are the top-level keys the object holds. A decode error is told by
+// its kind and offset, never with the text of the input.
+func readRequest(stdin io.Reader) (*request, map[string]bool, error) {
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
+	if err != nil {
+		return nil, nil, errors.New("cannot be read")
+	}
+	if len(raw) > maxInput {
+		return nil, nil, fmt.Errorf("is longer than %d bytes", maxInput)
+	}
+	var top map[string]json.RawMessage
+	if err := decodeOne(raw, &top); err != nil {
+		return nil, nil, err
+	}
+	if top == nil {
+		return nil, nil, errors.New("is not a JSON object")
+	}
+	var req request
+	if err := decodeOne(raw, &req); err != nil {
+		return nil, nil, err
+	}
+	keys := map[string]bool{}
+	for k := range top {
+		keys[k] = true
+	}
+	return &req, keys, nil
+}
+
+// decodeOne decodes the one JSON value of raw into v, refusing anything
+// after the value. checkRequest refuses a key a verb does not take, by its
+// exact name.
+func decodeOne(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(v); err != nil {
+		var syn *json.SyntaxError
+		var typ *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &syn):
+			return fmt.Errorf("is not valid JSON (at byte %d)", syn.Offset)
+		case errors.As(err, &typ) && typ.Field == "":
+			return errors.New("is not a JSON object")
+		case errors.As(err, &typ):
+			return fmt.Errorf("the key %q has the wrong type", typ.Field)
+		default:
+			return errors.New("is not one JSON object")
+		}
+	}
+	if dec.More() {
+		return errors.New("holds more than one JSON value")
+	}
+	return nil
+}
+
+// checkRequest checks req against the keys verb takes: credentials and the
+// keys of fields[verb] are required, every other key is refused.
+func checkRequest(verb string, req *request, keys map[string]bool) error {
+	if !keys["credentials"] || req.Credentials == nil {
+		return errors.New("the key credentials (an object) is required")
+	}
+	for k := range req.Credentials {
+		if !reToken.MatchString(k) {
+			return errors.New("a credential key is not a name")
+		}
+	}
+	allowed := map[string]bool{"credentials": true}
+	for _, k := range fields[verb] {
+		allowed[k] = true
+		if !keys[k] {
+			return fmt.Errorf("the key %s is required", k)
+		}
+	}
+	var extra []string
+	for k := range keys {
+		if !allowed[k] {
+			extra = append(extra, k)
+		}
+	}
+	if len(extra) > 0 {
+		sort.Strings(extra)
+		return fmt.Errorf("%s does not take the key %s", verb, strings.Join(extra, ", "))
+	}
+	checks := []struct {
+		key, value string
+		re         *regexp.Regexp
+	}{
+		{"deploymentId", req.DeploymentID, reDeploymentID},
+		{"sovereignFqdn", req.SovereignFQDN, reFQDN},
+		{"requestId", req.RequestID, reToken},
+		{"keyId", req.KeyID, reToken},
+	}
+	for _, c := range checks {
+		if allowed[c.key] && !c.re.MatchString(c.value) {
+			return fmt.Errorf("the value of %s does not match %s", c.key, c.re)
+		}
+	}
+	return nil
+}
+
+// write prints v as one line of JSON in one write.
+func write(stdout io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = stdout.Write(append(b, '\n'))
+	return err
+}
+
+// values are the non-empty values of m.
+func values(m map[string]string) []string {
+	var out []string
+	for _, v := range m {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// scrub cuts every value of secrets out of line, as it is and in the forms an
+// error text may quote it in (Go and JSON string escapes, URL escapes), the
+// longest first, so that a value inside another is not left half cut.
+func scrub(line string, secrets []string) string {
+	var forms []string
+	for _, v := range secrets {
+		q := strconv.Quote(v)
+		j, _ := json.Marshal(v)
+		forms = append(forms, v, q[1:len(q)-1], string(j[1:len(j)-1]), url.PathEscape(v), url.QueryEscape(v))
+	}
+	sort.Slice(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	for _, f := range forms {
+		if f != "" {
+			line = strings.ReplaceAll(line, f, redacted)
+		}
+	}
+	return line
+}

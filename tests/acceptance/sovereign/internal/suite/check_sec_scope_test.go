@@ -106,9 +106,11 @@ func (f *scopeFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, a
 	return nil, errors.New("unexpected kubectl call")
 }
 
-// fakeBao is a bao command that answers from FAKE_BAO_LOGIN, FAKE_BAO_ARCHIVE
-// and FAKE_BAO_SSO, and checks the token and the jwt it is given.
+// fakeBao is a bao command that answers from FAKE_BAO_LOGIN, FAKE_BAO_ARCHIVE,
+// FAKE_BAO_PART and FAKE_BAO_SSO, and checks the token and the jwt it is given.
 const fakeBao = `#!/bin/sh
+# The pod's 8200 is a plain listener: only the TLS listener answers.
+[ "$BAO_ADDR" = "https://127.0.0.1:8202" ] || { echo "http: server gave HTTP response to HTTPS client" >&2; exit 2; }
 answer() {
 	case "$1" in
 	denied) printf 'Error reading %s: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied\n' "$2" >&2; exit 2 ;;
@@ -125,6 +127,9 @@ case "$1 $2" in
 "read secret/data/catalyst/tofu-phase0-archive")
 	[ "$BAO_TOKEN" = s.token ] || exit 9
 	answer "$FAKE_BAO_ARCHIVE" "$2" ;;
+"read secret/data/catalyst/tofu-phase0-archive/sec-g07-probe")
+	[ "$BAO_TOKEN" = s.token ] || exit 9
+	answer "$FAKE_BAO_PART" "$2" ;;
 "read secret/data/sso/sec-g07-probe")
 	[ "$BAO_TOKEN" = s.token ] || exit 9
 	answer "$FAKE_BAO_SSO" "$2" ;;
@@ -159,7 +164,7 @@ func externalSecret(ns, name string, keys ...string) obj {
 	for _, k := range keys {
 		data = append(data, obj{"secretKey": "k", "remoteRef": obj{"key": k}})
 	}
-	return obj{"apiVersion": "external-secrets.io/v1beta1", "kind": "ExternalSecret", "metadata": kubeMeta(ns, name),
+	return obj{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": kubeMeta(ns, name),
 		"spec": obj{"secretStoreRef": obj{"kind": "ClusterSecretStore", "name": "vault-region1"}, "data": data}}
 }
 
@@ -180,7 +185,7 @@ func goodScope(t *testing.T) *scopeFake {
 			externalSecret("acme", "agenity-anthropic", "catalyst/anthropic/token"),
 		},
 		orgs: "acme other", pods: "openbao-0 openbao-1",
-		bao: map[string]string{"FAKE_BAO_LOGIN": "ok", "FAKE_BAO_ARCHIVE": "denied", "FAKE_BAO_SSO": "absent"},
+		bao: map[string]string{"FAKE_BAO_LOGIN": "ok", "FAKE_BAO_ARCHIVE": "denied", "FAKE_BAO_PART": "denied", "FAKE_BAO_SSO": "absent"},
 	}
 }
 
@@ -230,6 +235,7 @@ func TestSecScopeFails(t *testing.T) {
 		}, []string{"nothing was measured"}},
 		{"the archive is readable", func(f *scopeFake) { f.bao["FAKE_BAO_ARCHIVE"] = "read" }, []string{`tofu-phase0-archive gave "read", not a 403`}},
 		{"the archive is absent but not denied", func(f *scopeFake) { f.bao["FAKE_BAO_ARCHIVE"] = "absent" }, []string{`gave "absent", not a 403`}},
+		{"a part of the archive is not denied", func(f *scopeFake) { f.bao["FAKE_BAO_PART"] = "absent" }, []string{`tofu-phase0-archive/sec-g07-probe gave "absent", not a 403`}},
 		{"sso is denied", func(f *scopeFake) { f.bao["FAKE_BAO_SSO"] = "denied" }, []string{`sso/sec-g07-probe gave "denied"`}},
 		{"OpenBao cannot be read", func(f *scopeFake) { f.bao["FAKE_BAO_SSO"] = "error" }, []string{`sso/sec-g07-probe gave "error"`}},
 		{"the login fails", func(f *scopeFake) { f.bao["FAKE_BAO_LOGIN"] = "no" }, []string{"could not log in to OpenBao with role external-secrets on mount kubernetes"}},

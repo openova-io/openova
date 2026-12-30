@@ -38,7 +38,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   # G2722 #2722 (2026-06-01): private GHCR registry — secretRef:
   # ghcr-pull required, else helm-controller falls back to anonymous
   # auth and the OCI pull returns 401. Caught live on hw86 — bp-sso-
@@ -59,6 +59,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   releaseName: sso-bridge
   targetNamespace: sso-bridge
@@ -68,7 +71,8 @@ spec:
     # OpenBao secret that THIS reconciler writes → 3-way deadlock
     # (gitea → catalyst-platform → sso-bridge → sso/gitea → gitea), wedging
     # fresh provs at ~45/56 (caught live on hw89). The reconciler only needs
-    # keycloak (catalyst-api-server SA Client, reflector-mirrored) + openbao
+    # keycloak (catalyst-api-server SA Client; its secret and the admin
+    # password are reader copies bp-keycloak's seed Job writes, SEC-224) + openbao
     # for the Tier-1 SSO bootstrap; the operator-admin grant (which needs the
     # catalyst-api orgEmail ConfigMap) is already deferred gracefully when
     # orgEmail is absent (configmap-reconciler.yaml: "skipping admin grant;
@@ -154,15 +158,14 @@ spec:
       # kind=reconciler HEALTH leaf. Label-only addition → render otherwise
       # byte-identical. Refs #3646.
       # 0.2.19: reconciler configmap generic gate coverage (#3374).
-      # 0.2.21: keycloak/openbao egress namespace default → mgmt (#3820 #3642).
       # 0.2.22: #3374 — app-registration ExternalSecrets no longer self-deleted by the orphan sweep each tick.
       # 0.2.23 (#4437): re-read the keycloak credentials Secret EACH TICK so a
       #   reflected addr/secret change (the #4325 de-vcluster host correction;
       #   a #4344 admin-pw regen) is picked up with ZERO pod roll. The boot
       #   secretKeyRef env snapshot (KC_ADDR) never hot-reloads, so the long-
-      #   lived reconciler kept dialing the dead keycloak-x-...-mgmt-vcluster
+      #   lived reconciler kept dialing the dead in-vCluster keycloak
       #   host → no KC token → no sso/<app> seed → grafana(+all) 503. Also
-      #   re-homes the stale `mgmt` keycloak/openbao egress NetworkPolicy
+      #   re-homes the stale keycloak/openbao egress NetworkPolicy
       #   namespaces back to host ns keycloak/openbao (post-#4325/#4347).
       #   Refs #4437 #4347 #4325.
       # 0.2.24 (#4458): EGRESS half of the #4448/#4449 sso-bridge↔openbao gap.
@@ -174,7 +177,7 @@ spec:
       #   policy-dropped → `no OpenBao token` every tick → grafana/hubble 503,
       #   gitea 500. Fix: CNP egress now also names kube-dns + keycloak + openbao.
       #   #4449 fixed the INGRESS side; this is the EGRESS side. Refs #4458 #4449.
-      version: 0.2.32
+      version: 0.2.39
       sourceRef:
         kind: HelmRepository
         name: bp-sso-bridge
@@ -194,6 +197,7 @@ spec:
     # registry pivot, ADR-0002) re-point the host to the Sovereign's OWN
     # Harbor in one place without editing the chart.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       registryMirror: ${REGISTRY_MIRROR:=harbor.openova.io}
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}

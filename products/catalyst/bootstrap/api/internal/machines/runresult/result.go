@@ -114,13 +114,15 @@ type Hardening struct {
 	ResultsKey     string `json:"resultsKey"`
 }
 
-// Patch is the summary of a patch run.
+// Patch is the summary of a patch run. HealthChecksPassed is true only when at least one
+// health check ran and every check passed after the last step that could change the
+// machine; it is absent when the policy sets no check.
 type Patch struct {
-	PackagesChanged    int  `json:"packagesChanged"`
-	RebootRequired     bool `json:"rebootRequired"`
-	Rebooted           bool `json:"rebooted"`
-	PendingAfter       int  `json:"pendingAfter"`
-	HealthChecksPassed bool `json:"healthChecksPassed"`
+	PackagesChanged    int   `json:"packagesChanged"`
+	RebootRequired     bool  `json:"rebootRequired"`
+	Rebooted           bool  `json:"rebooted"`
+	PendingAfter       int   `json:"pendingAfter"`
+	HealthChecksPassed *bool `json:"healthChecksPassed,omitempty"`
 }
 
 // Test is the summary of a test run.

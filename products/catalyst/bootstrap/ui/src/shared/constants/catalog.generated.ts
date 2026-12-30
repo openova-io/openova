@@ -133,8 +133,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-agenity",
     "slug": "agenity",
     "title": "Agenity",
-    "summary": "Your AI engineering team — chat with a built-in solo agent (Claude Opus 4.7) that creates Applications in your Organization for you.",
-    "icon": "agenity.svg",
+    "summary": "Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==",
     "tagline": null,
     "tags": [
       "agenity",
@@ -148,7 +148,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.5.42",
+    "version": "0.5.49",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -177,10 +177,126 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-agents-service-management",
+    "slug": "agents-service-management",
+    "title": "Service Management Agents",
+    "summary": "The agents of service management — a correlator, an investigator, a scribe, a coordinator, a problem-manager and a fixer that the operations records ask as bounded judges, each with a fixed prompt and a strict answer schema.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agent-plane",
+      "agents",
+      "service-management",
+      "incidents"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.4",
+    "depends": [
+      "bp-kagent",
+      "bp-ops-records"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-aws-cloud-controller",
+    "slug": "aws-cloud-controller",
+    "title": "AWS cloud controller",
+    "summary": "The cloud controller of a Sovereign region on AWS: the upstream AWS\ncloud controller manager with its node controllers only, keeping each\nnode's addresses and removing the node of a machine that is gone. Its\nservice controller is off, so no Service gets a cloud load balancer.\nIt calls the cloud with the node's instance profile; no key is stored.\nBootstrap-kit slot 55e, listed only by the AWS provider overlay,\ninstalls it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.2",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-aws-ebs-csi",
+    "slug": "aws-ebs-csi",
+    "title": "AWS block storage",
+    "summary": "The block storage of a Sovereign region on AWS: the upstream EBS CSI\ndriver and the cluster's default StorageClass, encrypted general-purpose\nvolumes created in the zone of the first consumer. The driver calls the\ncloud with the node's instance profile; no key is stored. Bootstrap-kit\nslot 55d, listed only by the AWS provider overlay, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.1",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-axon",
     "slug": "axon",
     "title": "Axon",
-    "summary": "The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.",
+    "summary": "The simulation back end of the model plane — serves the model contract through subscription sign-ins or keys of the provider's API until the Sovereign's own models run.",
     "icon": null,
     "tagline": null,
     "tags": [
@@ -191,7 +307,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.22",
+    "version": "0.1.31",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -221,7 +337,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.0.1",
+    "version": "1.0.4",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -260,7 +376,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.1.1",
+    "version": "0.1.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -285,7 +401,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.5",
+    "version": "0.2.8",
     "depends": [
       "bp-cilium",
       "bp-gateway-api"
@@ -351,41 +467,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2587",
+    "version": "1.4.2834",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -413,8 +505,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.10",
+    "lifecycle": "supported",
+    "version": "1.2.12",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -454,8 +546,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.4",
+    "lifecycle": "supported",
+    "version": "1.0.7",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -495,8 +587,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.1.5",
+    "lifecycle": "supported",
+    "version": "1.1.10",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -542,7 +634,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.77",
+    "version": "0.1.104",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -580,8 +672,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.4.28",
+    "lifecycle": "supported",
+    "version": "1.4.41",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -667,7 +759,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.3.0",
+    "version": "1.3.11",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -711,8 +803,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.18",
+    "lifecycle": "supported",
+    "version": "1.0.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -763,7 +855,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.39",
+    "version": "0.2.50",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -802,6 +894,56 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-conformance",
+    "slug": "conformance",
+    "title": "Conformance",
+    "summary": "The Sovereign runs the conformance suite on itself after each install and each release, and writes the report that gate check FND-G15 reads.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.2",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-cortex",
+    "slug": "cortex",
+    "title": "Knowledge hub",
+    "summary": "Private document search and cited answers for one Organization, with access control per document.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.5",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": true
+  },
+  {
     "id": "bp-crossplane",
     "slug": "crossplane",
     "title": "Crossplane",
@@ -811,8 +953,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.1.12",
+    "lifecycle": "supported",
+    "version": "1.1.14",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -850,8 +992,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.3.11",
+    "lifecycle": "supported",
+    "version": "1.3.25",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -889,8 +1031,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.7",
+    "lifecycle": "supported",
+    "version": "0.1.9",
     "depends": [
       "bp-cilium"
     ],
@@ -930,8 +1072,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.1.11",
+    "lifecycle": "supported",
+    "version": "1.1.14",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -969,8 +1111,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.1.8",
+    "lifecycle": "supported",
+    "version": "1.1.11",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1010,8 +1152,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.16",
+    "lifecycle": "supported",
+    "version": "1.0.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1052,7 +1194,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.2",
+    "version": "1.0.5",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1083,6 +1225,56 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-fingate",
+    "slug": "fingate",
+    "title": "Open banking",
+    "summary": "The open-banking resource server of one Organization, with its partner registry, serving accounts, payments, funds confirmation and recurring payments to approved partners.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.9",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-fingate-sandbox",
+    "slug": "fingate-sandbox",
+    "title": "Open banking sandbox ledger",
+    "summary": "A core-banking ledger with a fixed test data set, for trying the open-banking server of an Organization without a bank's own ledger.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "listed",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.2",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-flux",
     "slug": "flux",
     "title": "Flux",
@@ -1092,8 +1284,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.12",
+    "lifecycle": "supported",
+    "version": "1.2.16",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1133,8 +1325,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.3.2",
+    "lifecycle": "supported",
+    "version": "1.3.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1174,8 +1366,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.64",
+    "lifecycle": "supported",
+    "version": "1.2.75",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1243,41 +1435,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.22",
+    "version": "1.0.31",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -1306,7 +1474,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.78",
+    "version": "0.2.80",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1368,8 +1536,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.65",
+    "lifecycle": "supported",
+    "version": "1.2.78",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1502,6 +1670,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-huawei-cloud-controller",
+    "slug": "huawei-cloud-controller",
+    "title": "Huawei cloud controller",
+    "summary": "The Huawei plug-in of the cloud controller of a Sovereign on Huawei\nCloud Stack: the VPC route reconciler of the pod address ranges, one\nroute per node in the cluster's own VPC route table. Bootstrap-kit slot\n55c, listed only by the Huawei provider overlay, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.71",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-huawei-evs-csi",
     "slug": "huawei-evs-csi",
     "title": "Huawei EVS CSI",
@@ -1512,7 +1721,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.15",
+    "version": "1.0.18",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1553,41 +1762,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.21",
+    "version": "0.1.24",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -1602,6 +1787,38 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           }
         }
       }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-kagent",
+    "slug": "kagent",
+    "title": "Agent Runtime",
+    "summary": "The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agent-plane",
+      "agents",
+      "a2a"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.8",
+    "depends": [
+      "bp-postgres"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
     },
     "hasUserUIEndpoint": false
   },
@@ -1622,8 +1839,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.5.30",
+    "lifecycle": "supported",
+    "version": "1.5.41",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1686,7 +1903,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "depends": [
       "bp-cilium",
       "bp-cert-manager"
@@ -1758,35 +1975,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -1814,8 +2007,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.6",
+    "lifecycle": "supported",
+    "version": "0.1.7",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1855,8 +2048,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.3.11",
+    "lifecycle": "supported",
+    "version": "1.3.13",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1896,8 +2089,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.84",
+    "lifecycle": "supported",
+    "version": "1.0.97",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1944,41 +2137,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2000,24 +2169,22 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-librechat",
     "slug": "librechat",
     "title": "LibreChat",
-    "summary": "Multi-LLM chat UI front-end. Joins bp-llm-gateway + bp-vllm + bp-bge,\nwith Keycloak SSO via OIDC. Backed by FerretDB (MongoDB wire compat\nover CNPG Postgres) for conversation history.\n",
+    "summary": "Chat front end of an Organization. Signs the User in through the\nOrganization's realm and sends every message to bp-cortex with that\nUser's own access token; it holds no model credential of its own.\n",
     "icon": "librechat.svg",
     "tagline": null,
     "tags": [
       "chat",
-      "llm",
       "ui",
       "openid",
-      "rag",
+      "cortex",
       "application"
     ],
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "depends": [
-      "bp-vllm",
-      "bp-bge",
+      "bp-cortex",
       "bp-keycloak"
     ],
     "shareable": false,
@@ -2081,7 +2248,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2129,41 +2296,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2203,35 +2346,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2260,7 +2379,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.5",
+    "version": "0.1.16",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2292,41 +2411,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2355,41 +2450,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.27",
+    "version": "1.0.41",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2423,7 +2494,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.13",
+    "version": "0.1.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2447,42 +2518,18 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.3.9",
+    "lifecycle": "supported",
+    "version": "1.3.15",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "async",
-            "lagSloSeconds": 30
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 30
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2524,35 +2571,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "flux-git",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2590,35 +2613,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2646,8 +2645,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.13",
+    "lifecycle": "supported",
+    "version": "1.0.41",
     "depends": [
       "bp-cilium"
     ],
@@ -2684,60 +2683,33 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-newapi",
-    "slug": "newapi",
-    "title": "NewAPI",
-    "summary": "Multi-tenant LLM marketplace gateway. Wraps the upstream NewAPI (github.com/Calcium-Ion/new-api, MIT, fork of OneAPI) with credits, per-key budgets, channel routing, and BYOK as first-class primitives. Deployed in **backend-only** mode: the OpenAI-compatible API at `api.<host>/v1/*` is customer-facing; the upstream's portal UI is disabled at ingress; Catalyst replaces it as the customer surface; NewAPI's admin UI at `admin.<host>` is exposed only to ops staff (IdP-gated). Compliance posture (channel attestation, geographic AUP, BYOK isolation, reseller disclosure) enforced at the blueprint layer. Use `bp-newapi` when the Sovereign operator's business model is reselling LLM access to its own customers; use `bp-llm-gateway` for self-consumption. ",
-    "icon": "newapi.svg",
+    "id": "bp-notification",
+    "slug": "notification",
+    "title": "Notification",
+    "summary": "Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.",
+    "icon": null,
     "tagline": null,
     "tags": [
-      "llm",
-      "gateway",
-      "marketplace",
-      "multi-tenant",
-      "credits",
-      "byok",
-      "openai-compatible",
-      "reseller"
+      "notification",
+      "mail",
+      "sign-in"
     ],
-    "visibility": "listed",
-    "class": "ai-service",
+    "visibility": "unlisted",
+    "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.177",
-    "depends": [],
+    "version": "0.1.3",
+    "depends": [
+      "bp-postgres"
+    ],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2753,7 +2725,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         }
       }
     },
-    "hasUserUIEndpoint": true
+    "hasUserUIEndpoint": false
   },
   {
     "id": "bp-object-bucket",
@@ -2766,10 +2738,44 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "data-service",
     "lifecycle": "experimental",
-    "version": "0.1.0",
+    "version": "0.1.3",
     "depends": [
       "bp-seaweedfs"
     ],
+    "shareable": true,
+    "contextSchema": {
+      "kind": "bucket",
+      "valuesKey": "buckets",
+      "needs": [
+        "name"
+      ],
+      "produces": [
+        "binding"
+      ]
+    },
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-object-bucket-managed",
+    "slug": "object-bucket-managed",
+    "title": "Object storage (managed)",
+    "summary": "Buckets of the cloud's own object storage, one per consumer, each with its own access key.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.1",
+    "depends": [],
     "shareable": true,
     "contextSchema": {
       "kind": "bucket",
@@ -2801,8 +2807,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.13",
+    "lifecycle": "supported",
+    "version": "0.1.18",
     "depends": [
       "bp-cilium",
       "bp-keycloak",
@@ -2812,35 +2818,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2868,8 +2850,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.109",
+    "lifecycle": "supported",
+    "version": "1.2.134",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2922,54 +2904,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
-    "id": "bp-openclaw",
-    "slug": "openclaw",
-    "title": "OpenClaw",
-    "summary": "Per-user agentic workspace for an Organization. A multi-tenant controller deployment in the Organization namespace authenticates end users via the Organization-vcluster Keycloak realm and spawns one runtime pod per active session. Each runtime pod reads ONLY two env vars (NEWAPI_BASE_URL + NEWAPI_KEY) mounted from the per-user `newapi-key-{uuid}` Secret rendered by the unified-rbac user-create hook (ADR-0003). Identity-blind by construction. ",
-    "icon": "openclaw.svg",
-    "tagline": null,
-    "tags": [
-      "openclaw",
-      "agentic",
-      "workspace",
-      "org",
-      "keycloak",
-      "newapi",
-      "multi-tenant",
-      "per-user-pod"
-    ],
-    "visibility": "listed",
-    "class": "ai-service",
-    "lifecycle": "experimental",
-    "version": "0.2.25",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": null,
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A"
-            ],
-            "roles": {
-              "A": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": true
-  },
-  {
     "id": "bp-openova-mcp",
     "slug": "openova-mcp",
     "title": "OpenOva MCP",
@@ -2986,7 +2920,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.15",
+    "version": "0.1.17",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3025,7 +2959,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.4",
+    "version": "1.2.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3066,8 +3000,54 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-ops-records",
+    "slug": "ops-records",
+    "title": "Operations records",
+    "summary": "Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "operations",
+      "incidents",
+      "agents",
+      "judgements"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.9",
+    "depends": [
+      "bp-postgres"
+    ],
     "shareable": false,
     "contextSchema": null,
     "topology": {
@@ -3105,7 +3085,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.36",
+    "version": "0.1.43",
     "depends": [
       "bp-cilium"
     ],
@@ -3159,8 +3139,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "visibility": "listed",
     "class": "data-service",
-    "lifecycle": "experimental",
-    "version": "0.2.43",
+    "lifecycle": "supported",
+    "version": "0.2.55",
     "depends": [],
     "shareable": true,
     "contextSchema": {
@@ -3223,6 +3203,40 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-postgres-managed",
+    "slug": "postgres-managed",
+    "title": "PostgreSQL (managed)",
+    "summary": "One server of the cloud's own PostgreSQL service, with one database and one owner role per consumer.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.1",
+    "depends": [],
+    "shareable": true,
+    "contextSchema": {
+      "kind": "db",
+      "valuesKey": "databases",
+      "needs": [
+        "name"
+      ],
+      "produces": [
+        "binding"
+      ]
+    },
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-powerdns",
     "slug": "powerdns",
     "title": "PowerDNS",
@@ -3232,8 +3246,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.2.43",
+    "lifecycle": "supported",
+    "version": "1.2.57",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3272,7 +3286,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.24",
+    "version": "0.1.34",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3357,7 +3371,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3397,8 +3411,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.6",
+    "lifecycle": "supported",
+    "version": "1.0.8",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3438,8 +3452,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.3.7",
+    "lifecycle": "supported",
+    "version": "1.3.11",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3484,7 +3498,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.1",
+    "version": "0.1.4",
     "depends": [
       "bp-openbao"
     ],
@@ -3527,7 +3541,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.262",
+    "version": "0.1.280",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3556,18 +3570,20 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-sigstore",
-    "slug": "sigstore",
-    "title": "Sigstore Policy Controller",
-    "summary": "",
-    "icon": "sigstore.svg",
+    "id": "bp-site-tunnel",
+    "slug": "site-tunnel",
+    "title": "Site tunnel",
+    "summary": "A WireGuard link between the gateway node of a region and the gateway node of its paired region on another cloud. One provider renders nothing.",
+    "icon": null,
     "tagline": null,
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.3",
-    "depends": [],
+    "version": "0.1.2",
+    "depends": [
+      "bp-cilium"
+    ],
     "shareable": false,
     "contextSchema": null,
     "topology": {
@@ -3583,10 +3599,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "A"
+              "A",
+              "B"
             ],
             "roles": {
-              "A": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3604,8 +3622,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.5",
+    "lifecycle": "supported",
+    "version": "0.1.10",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3648,10 +3666,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "whisper",
       "ai"
     ],
-    "visibility": "unlisted",
+    "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.0.0",
+    "version": "1.0.3",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3689,42 +3707,18 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.2.32",
+    "lifecycle": "supported",
+    "version": "0.2.39",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -3762,7 +3756,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "deprecated",
-    "version": "0.1.4",
+    "version": "0.1.8",
     "depends": [
       "bp-cert-manager",
       "bp-cert-manager-powerdns-webhook",
@@ -3811,41 +3805,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.1.22",
+    "version": "0.1.32",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -3873,8 +3843,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.1",
+    "lifecycle": "supported",
+    "version": "0.1.2",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3921,35 +3891,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -3960,6 +3906,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             ],
             "roles": {
               "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-system-upgrade-controller",
+    "slug": "system-upgrade-controller",
+    "title": "system-upgrade-controller",
+    "summary": "Upgrades k3s on every node to the Sovereign's chosen version, control plane first, one node at a time inside the upgrade window.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.8",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3984,35 +3971,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4046,41 +4009,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "1.1.1",
+    "version": "1.1.5",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4109,7 +4048,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.11",
+    "version": "1.0.12",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4147,8 +4086,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "data-service",
-    "lifecycle": "experimental",
-    "version": "1.1.12",
+    "lifecycle": "supported",
+    "version": "1.1.15",
     "depends": [],
     "shareable": true,
     "contextSchema": {
@@ -4164,35 +4103,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     },
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "sentinel",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "sentinel-failover",
-            "rtoSeconds": 30,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4211,6 +4126,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-vcluster",
+    "slug": "vcluster",
+    "title": "vCluster",
+    "summary": "The virtual cluster of one Organization, installed by the Organization controller.",
+    "icon": "vcluster.svg",
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.33.401",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vcluster-helmrepo",
     "slug": "vcluster-helmrepo",
     "title": "vCluster HelmRepository",
@@ -4220,8 +4176,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "tags": [],
     "visibility": "unlisted",
     "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.2.4",
+    "lifecycle": "supported",
+    "version": "0.2.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4260,7 +4216,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.2",
+    "version": "1.2.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4295,17 +4251,17 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-velero-hcs",
-    "slug": "velero-hcs",
-    "title": "Velero (HCS)",
-    "summary": "",
-    "icon": "velero-hcs.svg",
+    "id": "bp-virtual-machine",
+    "slug": "virtual-machine",
+    "title": "Virtual machine",
+    "summary": "One virtual machine on the Sovereign's cloud, declared in Git and operated by the platform.",
+    "icon": null,
     "tagline": null,
     "tags": [],
     "visibility": "unlisted",
-    "class": "platform-component",
+    "class": "infrastructure",
     "lifecycle": "experimental",
-    "version": "0.1.2",
+    "version": "0.1.1",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4315,27 +4271,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       ],
       "multiRegion": "singleton",
       "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "singleton",
-              "B": "singleton"
-            }
-          }
-        }
-      }
+      "perTopology": {}
     },
     "hasUserUIEndpoint": false
   },
@@ -4343,7 +4279,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-vllm",
     "slug": "vllm",
     "title": "vLLM",
-    "summary": "High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.",
+    "summary": "One GPU server for one chat model with tool calls, reached only through the platform's model gateway.",
     "icon": "vllm.svg",
     "tagline": null,
     "tags": [
@@ -4351,46 +4287,23 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "inference",
       "openai-compatible",
       "gpu",
+      "tool-calls",
       "ai"
     ],
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4406,7 +4319,32 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         }
       }
     },
-    "hasUserUIEndpoint": true
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-vm-migration",
+    "slug": "vm-migration",
+    "title": "Virtual machine migration",
+    "summary": "Moves virtual machines from VMware into the Sovereign's cloud with their addresses.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "infrastructure",
+    "lifecycle": "experimental",
+    "version": "0.1.6",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
   },
   {
     "id": "bp-vpa",
@@ -4419,7 +4357,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4466,7 +4404,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.6.11",
+    "version": "0.6.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4568,6 +4506,9 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 /** Source files this catalog was built from (for diagnostics / CI logs). */
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
+  "platform/agents-service-management/blueprint.yaml",
+  "platform/aws-cloud-controller/blueprint.yaml",
+  "platform/aws-ebs-csi/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",
@@ -4582,6 +4523,8 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
   "platform/cnpg/blueprint.yaml",
+  "platform/conformance/blueprint.yaml",
+  "platform/cortex/blueprint.yaml",
   "platform/crossplane-claims/blueprint.yaml",
   "platform/crossplane/blueprint.yaml",
   "platform/dragonfly/blueprint.yaml",
@@ -4589,6 +4532,8 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/external-secrets-stores/blueprint.yaml",
   "platform/external-secrets/blueprint.yaml",
   "platform/falco/blueprint.yaml",
+  "platform/fingate-sandbox/blueprint.yaml",
+  "platform/fingate/blueprint.yaml",
   "platform/flux/blueprint.yaml",
   "platform/gateway-api/blueprint.yaml",
   "platform/gitea/blueprint.yaml",
@@ -4597,8 +4542,10 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/harbor/blueprint.yaml",
   "platform/hcloud-ccm/blueprint.yaml",
   "platform/hcloud-csi/blueprint.yaml",
+  "platform/huawei-cloud-controller/blueprint.yaml",
   "platform/huawei-evs-csi/blueprint.yaml",
   "platform/k8s-ws-proxy/blueprint.yaml",
+  "platform/kagent/blueprint.yaml",
   "platform/keycloak/blueprint.yaml",
   "platform/knative/blueprint.yaml",
   "platform/kserve/blueprint.yaml",
@@ -4618,15 +4565,17 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/nemo-guardrails/blueprint.yaml",
   "platform/netbird/blueprint.yaml",
   "platform/network-policies/blueprint.yaml",
-  "platform/newapi/blueprint.yaml",
+  "platform/notification/blueprint.yaml",
+  "platform/object-bucket-managed/blueprint.yaml",
   "platform/object-bucket/blueprint.yaml",
   "platform/oidc-gate/blueprint.yaml",
   "platform/openbao/blueprint.yaml",
-  "platform/openclaw/blueprint.yaml",
   "platform/openova-mcp/blueprint.yaml",
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
+  "platform/ops-records/blueprint.yaml",
   "platform/plane-isolation/blueprint.yaml",
+  "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
   "platform/powerdns-admin/blueprint.yaml",
   "platform/powerdns/blueprint.yaml",
@@ -4636,7 +4585,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/seaweedfs/blueprint.yaml",
   "platform/secrets-store-csi/blueprint.yaml",
   "platform/self-sovereign-cutover/blueprint.yaml",
-  "platform/sigstore/blueprint.yaml",
+  "platform/site-tunnel/blueprint.yaml",
   "platform/sovereign-tls-vars/blueprint.yaml",
   "platform/speech/blueprint.yaml",
   "platform/sso-bridge/blueprint.yaml",
@@ -4644,14 +4593,17 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/stalwart-tenant/blueprint.yaml",
   "platform/storage-ready/blueprint.yaml",
   "platform/stunner/blueprint.yaml",
+  "platform/system-upgrade-controller/blueprint.yaml",
   "platform/tempo/blueprint.yaml",
   "platform/temporal/blueprint.yaml",
   "platform/trivy/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
-  "platform/velero-hcs/blueprint.yaml",
+  "platform/vcluster/blueprint.yaml",
   "platform/velero/blueprint.yaml",
+  "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
+  "platform/vm-migration/blueprint.yaml",
   "platform/vpa/blueprint.yaml",
   "platform/wordpress-tenant/blueprint.yaml"
 ] as const
@@ -4912,14 +4864,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "security-scanning"
   },
   {
-    "id": "bp-sigstore",
-    "slug": "sigstore",
-    "label": "sigstore",
-    "file": "32-sigstore.yaml",
-    "order": 32,
-    "ring": "security-scanning"
-  },
-  {
     "id": "bp-velero",
     "slug": "velero",
     "label": "velero",
@@ -4933,6 +4877,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "vllm",
     "file": "39-bp-vllm.yaml",
     "order": 39,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-bge",
+    "slug": "bge",
+    "label": "bge",
+    "file": "42-bp-bge.yaml",
+    "order": 42,
     "ring": "ai"
   },
   {
@@ -5008,14 +4960,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "operations"
   },
   {
-    "id": "bp-newapi",
-    "slug": "newapi",
-    "label": "newapi",
-    "file": "80-newapi.yaml",
-    "order": 80,
-    "ring": "ai"
-  },
-  {
     "id": "bp-model-gateway",
     "slug": "model-gateway",
     "label": "model-gateway",
@@ -5032,11 +4976,43 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "ai"
   },
   {
+    "id": "bp-ops-records",
+    "slug": "ops-records",
+    "label": "ops-records",
+    "file": "83-bp-ops-records.yaml",
+    "order": 83,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-speech",
+    "slug": "speech",
+    "label": "speech",
+    "file": "85-bp-speech.yaml",
+    "order": 85,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-kagent",
+    "slug": "kagent",
+    "label": "kagent",
+    "file": "86-bp-kagent.yaml",
+    "order": 86,
+    "ring": "ai"
+  },
+  {
     "id": "bp-stalwart-sovereign",
     "slug": "stalwart-sovereign",
     "label": "stalwart-sovereign",
     "file": "95-bp-stalwart-sovereign.yaml",
     "order": 95,
     "ring": "foundation"
+  },
+  {
+    "id": "bp-conformance",
+    "slug": "conformance",
+    "label": "conformance",
+    "file": "99-bp-conformance.yaml",
+    "order": 99,
+    "ring": "operations"
   }
 ] as const

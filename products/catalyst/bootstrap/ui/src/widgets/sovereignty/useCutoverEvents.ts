@@ -83,6 +83,8 @@ export interface UseCutoverEventsResult {
 
 const CUTOVER_PATH = '/v1/sovereign/cutover'
 
+const OWNER_WAIT_REFRESH_MS = 60_000
+
 const cutoverStatusURL = () => `${API_BASE}${CUTOVER_PATH}/status`
 const cutoverEventsURL = () => `${API_BASE}${CUTOVER_PATH}/events`
 const cutoverStartURL = () => `${API_BASE}${CUTOVER_PATH}/start`
@@ -374,6 +376,15 @@ export function useCutoverEvents(
   }, [])
 
   const retry = useCallback(() => setRetryNonce((n) => n + 1), [])
+
+  // A wait for the owner ends without him on this page (the engine looks again
+  // by itself), and the stream closed when the step ended: read the state anew.
+  const waiting = status.ownerWait !== undefined
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(retry, OWNER_WAIT_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [waiting, retry])
 
   return {
     status,

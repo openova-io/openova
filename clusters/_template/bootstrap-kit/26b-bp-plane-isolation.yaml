@@ -2,10 +2,10 @@
 # (#4291 Workstream C — Refs #4293 #3642 #3373).
 #
 # Per-component default-deny + gateway-ingress micro-segmentation for the
-# de-vclustered platform planes. When #4291 flips the mgmt/rtz/dmz APP rows
-# from `vcluster: mgmt|rtz|dmz` to `vcluster: host` (each component in its
+# de-vclustered platform planes. When #4291 moves the plane APP rows
+# to `vcluster: host` (each component in its
 # OWN first-class host namespace), the whole-plane NetworkPolicy +
-# gateway-ingress CiliumNetworkPolicy that bp-{mgmt,rtz,dmz}-vcluster shipped
+# gateway-ingress CiliumNetworkPolicy that the plane vCluster charts shipped
 # per syncer-namespace is replaced by THIS chart's PER-COMPONENT policy pair:
 # one default-deny NetworkPolicy + (for gateway-fronted components) the
 # fromEntities:[ingress,host,remote-node] CiliumNetworkPolicy, in each
@@ -35,7 +35,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   # ghcr-pull authenticates the OCI pull — bp-plane-isolation is a PRIVATE
   # ghcr package (like every other bp-* chart). Without this secretRef Flux
   # falls back to anonymous auth → 401 → the chart never pulls → the
@@ -61,7 +61,10 @@ spec:
     # (docs/RUNBOOKS.md section 4.5). A dependsOn on bp-keycloak would put the
     # isolation policies behind the identity service (see install below), so
     # its install timeout is no shorter than bp-keycloak's (30m, slot 09).
-    timeout: 30m
+    # helm-controller waits for the test one minute only: bp-keycloak is a later
+    # release, and a wait holds one of the places it needs. The Job goes on
+    # asking until its answer is there.
+    timeout: 1m
   interval: 15m
   releaseName: plane-isolation
   targetNamespace: catalyst-system
@@ -108,7 +111,7 @@ spec:
       #   oauth2-proxy-oidc / gitea-oauth-source-credentials never materialized →
       #   grafana 503 / hubble 503 / gitea 500. Same de-vcluster ingress-gap class
       #   as #4382 (org-services→gitea). Network-only: openbao auth-bootstrap
-      #   already binds the sso-bridge SA (#2655). Live: kom4dc b9f9590b558262b6.
+      #   already binds the sso-bridge SA (#2655). Live on the second cloud: b9f9590b558262b6.
       # 0.1.7 (#4442 / Refs #4444 #4325): the per-component default-deny NetworkPolicy
       #   now DEFERS a component whose namespace does not yet exist (lookup-guard)
       #   instead of failing the whole atomic Helm release. On a fresh prov `sandbox`
@@ -126,7 +129,7 @@ spec:
       #   CNPs per component, so the absent `sandbox` ns STILL atomic-failed the release
       #   ("namespaces sandbox not found") via the apiserver-egress CNP → the SAME
       #   circular deadlock 0.1.7 was meant to break. Live-caught on fresh re-prov
-      #   91dc05917e44d1c1 (kom4dc, 2026-06-26): published 0.1.7 HR install STILL FAILED.
+      #   91dc05917e44d1c1 (the second cloud, 2026-06-26): published 0.1.7 HR install STILL FAILED.
       #   All three per-component templates now carry the identical lookup-guard.
       # 0.1.9 (#4468): annotate smoke-render-mode=default-off so the blueprint-release
       #   OCI publish stops wedging — the all-template lookup-guard renders ZERO
@@ -153,10 +156,10 @@ spec:
       #   operator post-install hook `context deadline exceeded` → the
       #   bp-opentelemetry-operator HR Stalled (MissingRollbackTarget) → the
       #   all-terminal handover gate couldn't fire on a fresh prov (59/62 HRs).
-      #   Live-proven dep 00720a7a9c72364d (kom4dc, 2026-06-27). Additive (admits
+      #   Live-proven dep 00720a7a9c72364d (the second cloud, 2026-06-27). Additive (admits
       #   ONLY the apiserver on :9443, scoped to the operator pods); default-deny
       #   intact. Only the opentelemetry entry sets apiserverWebhookPorts today.
-      version: 0.1.36
+      version: 0.1.43
       sourceRef:
         kind: HelmRepository
         name: bp-plane-isolation
@@ -181,3 +184,8 @@ spec:
   values:
     functionTest:
       timeoutSeconds: 1800  # T = install.timeout (30m)
+    global:
+      # SEC-330: the ONE listener-stage value; it picks the port(s) on which
+      # Organization namespaces reach the store (both ports while the
+      # transitional stages run).
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"

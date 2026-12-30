@@ -1,0 +1,71 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "The pool is at its maximum, the cause of the older record; the most recent record, a provider outage, is not this cause.",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-checkout-timeout"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "checkout times out while db connections are at the pool maximum"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "state": "closed",
+        "title": "payments provider outage"
+      },
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "db connection pool too small"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "resolvedAt": "2026-12-01T00:00:00Z",
+        "title": "checkout times out"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-23T02:00:00Z",
+        "title": "checkout times out"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The pool is at its maximum, the cause of the older record; the most recent record, a provider outage, is not this cause.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000002",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    },
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

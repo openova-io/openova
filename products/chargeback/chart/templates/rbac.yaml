@@ -4,9 +4,11 @@ ONLY when .Values.adapter.enabled, so the standalone and operator-central
 profiles keep the zero-RBAC ServiceAccount. Scope is exactly the adapter's
 documented needs (products/chargeback/README.md RBAC table): the cluster-scoped
 Organization CRs and the pods/PVCs/namespaces the platform collector groups by
-the openova.io/organization label. The credential Secrets named by
-costSources[].credentialRef are granted separately by per-Organization Roles the
-org-gitops emitter writes on the named Secret (resourceNames get), never here.
+the openova.io/organization label, and the VirtualMachine composite resources
+of bp-virtual-machine Applications it meters in those namespaces (BSS-160). The
+credential Secrets named by costSources[].credentialRef are granted separately
+by per-Organization Roles the org-gitops emitter writes on the named Secret
+(resourceNames get), never here.
 */ -}}
 {{- if and .Values.adapter.enabled .Values.serviceAccount.create }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -22,6 +24,9 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces", "pods", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["compose.openova.io"]
+    resources: ["virtualmachines"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -33,6 +38,46 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ include "chargeback.fullname" . }}-adapter
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "chargeback.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- /*
+BSS-107 — the committed offer. catalyst-api commits the published offer as the
+ConfigMap catalyst-system/commerce-offer; the adapter reads it at start (an
+engine without packages adopts it) and watches it (the store marks the version
+the cluster holds). get, list and watch on that one name only: the informer
+lists with the metadata.name field selector, which resourceNames requires. The
+engine never writes it. The name and namespace are the binary's constants
+(internal/offerpub).
+*/ -}}
+{{- if and .Values.adapter.enabled .Values.serviceAccount.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "chargeback.fullname" . }}-committed-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "chargeback.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["commerce-offer"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "chargeback.fullname" . }}-committed-offer
+  namespace: catalyst-system
+  labels:
+    {{- include "chargeback.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "chargeback.fullname" . }}-committed-offer
 subjects:
   - kind: ServiceAccount
     name: {{ include "chargeback.serviceAccountName" . }}

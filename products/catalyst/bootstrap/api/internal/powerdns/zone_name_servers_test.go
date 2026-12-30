@@ -9,8 +9,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
 func TestZoneNameServersReadsTheEnabledNSSetAtTheApex(t *testing.T) {
@@ -29,7 +27,7 @@ func TestZoneNameServersReadsTheEnabledNSSetAtTheApex(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := powerdns.New(srv.URL, "k", "")
+	c := newClient(srv, "k", "")
 	got, err := c.ZoneNameServers(context.Background(), "omani.homes")
 	if err != nil {
 		t.Fatalf("ZoneNameServers: %v", err)

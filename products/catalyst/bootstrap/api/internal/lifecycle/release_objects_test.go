@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,11 +15,13 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/applyconfigurations"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/yaml"
 )
@@ -325,18 +328,19 @@ func nameSet(names ...string) map[string]bool {
 	return m
 }
 
-// What compose sets on step 03's container (prewarm) and step 01's (promote).
+// What compose sets on step 03's container (prewarm) and the release base's
+// (promote).
 var (
 	composeCommon = []string{"CANDIDATE", "DRY_RUN", "RELEASE_NAMESPACE", "RELEASE_STATUS_CM", "RELEASE_SCRIPTS", "STATE", "STATE_SEED",
 		"RELEASE_JOB", "PULL_SECRET", "SECONDARY_HARBOR_NAMESPACE", "SECONDARY_GHCR_DEST_SECRET"}
 	prewarmSets = nameSet(append([]string{"UPSTREAM_BRANCH", "GHCR_DOCKERCONFIG", "GHCR_DOCKERCONFIG_NAMESPACE",
 		"SECONDARY_GHCR_SOURCE_NAMESPACE", "SECONDARY_GHCR_SOURCE_SECRET", "SECONDARY_KUBECONFIGS"}, composeCommon...)...)
-	promoteSets = nameSet(append([]string{"HOME", "UPSTREAM_PREFIX", "KIT_REWRITE", "PIN_EXTRACTOR", "SECONDARY_KUBECONFIGS",
+	promoteSets = nameSet(append([]string{"HOME", "UPSTREAM_PREFIX", "SECONDARY_KUBECONFIGS",
 		"SECONDARY_GITEA_NAMESPACE"}, composeCommon...)...)
 )
 
 // againstRender lists where the delivery Job's pod differs from the rendered
-// pods of step 03 and step 01 it is composed from, both read as Kubernetes
+// pods of step 03 and the release base it is composed from, both read as Kubernetes
 // reads them, apart from what compose sets on purpose: the names and commands
 // of its containers, the variables above, the release-* volumes and mounts,
 // the -release names of the ConfigMaps it mounts, promote's volume mounts, and
@@ -376,11 +380,15 @@ func againstRender(job *batchv1.Job, s3, s1 corev1.PodSpec) []string {
 	if s3.ActiveDeadlineSeconds != nil {
 		diff("activeDeadlineSeconds", job.Spec.ActiveDeadlineSeconds, ptrTo(*s3.ActiveDeadlineSeconds+7200))
 	}
-	if len(pod.InitContainers) != 1 || len(pod.Containers) != 1 {
-		return append(d, fmt.Sprintf("the delivery Job has %d init containers and %d containers, want 1 and 1", len(pod.InitContainers), len(pod.Containers)))
+	// Step 03's own init containers (the one that copies sovereign-ops into
+	// the pod) run first, as in step 03; the prewarm follows them.
+	n := len(s3.InitContainers)
+	if len(pod.InitContainers) != n+1 || len(pod.Containers) != 1 {
+		return append(d, fmt.Sprintf("the delivery Job has %d init containers and %d containers, want %d and 1", len(pod.InitContainers), len(pod.Containers), n+1))
 	}
+	diff("init containers before the prewarm (step 03's)", pod.InitContainers[:n], s3.InitContainers)
 
-	p, w := pod.InitContainers[0].DeepCopy(), s3.Containers[0].DeepCopy()
+	p, w := pod.InitContainers[n].DeepCopy(), s3.Containers[0].DeepCopy()
 	diff("prewarm args (step 03's command)", p.Args, append(append([]string{}, w.Command...), w.Args...))
 	diff("prewarm env (step 03's, but for what compose sets)", withoutEnv(p.Env, prewarmSets), withoutEnv(w.Env, prewarmSets))
 	var mounts []corev1.VolumeMount
@@ -394,9 +402,9 @@ func againstRender(job *batchv1.Job, s3, s1 corev1.PodSpec) []string {
 	diff("prewarm (step 03's container)", p, w)
 
 	q, w1 := pod.Containers[0].DeepCopy(), s1.Containers[0].DeepCopy()
-	diff("promote env (step 01's, but for what compose sets)", withoutEnv(q.Env, promoteSets), withoutEnv(w1.Env, promoteSets))
+	diff("promote env (the release base's, but for what compose sets)", withoutEnv(q.Env, promoteSets), withoutEnv(w1.Env, promoteSets))
 	q.Name, q.Command, q.Args, q.Env, q.VolumeMounts = w1.Name, w1.Command, w1.Args, w1.Env, w1.VolumeMounts
-	diff("promote (step 01's container)", q, w1)
+	diff("promote (the release base's container)", q, w1)
 	return d
 }
 
@@ -404,8 +412,8 @@ func ptrTo[T any](v T) *T { return &v }
 
 // followerJobsAgainstRender: the Jobs the delivery creates in a follower,
 // against the Jobs the render carries for it: step 03's prewarm Job as it is
-// (its name is generated in a dry run), and promote's from the follower pivot
-// Job, whose image, resources, security and pod settings it keeps.
+// (its name is generated in a dry run), and promote's from the release base's
+// follower Job, whose image, resources, security and pod settings it keeps.
 func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms map[string]corev1.ConfigMap) []string {
 	t.Helper()
 	var d []string
@@ -415,7 +423,7 @@ func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms
 		}
 	}
 	prewarm := renderedJob(t, cms, "cutover-secondary-harbor-prewarm-script", "secondary-harbor-prewarm-job.yaml", "__REGION__", "region-b", "__REGISTRY_PIN_IP__", "")
-	pivot := renderedJob(t, cms, "cutover-secondary-pivot-script", "secondary-pivot-job.yaml")
+	mirror := renderedJob(t, cms, releaseBaseConfigMap, followerJobKey)
 	seen := map[string]bool{}
 	for k, o := range sent {
 		if !strings.HasPrefix(k, "region-b.Job.") {
@@ -429,14 +437,14 @@ func followerJobsAgainstRender(t *testing.T, sent map[string]map[string]any, cms
 			diff(k+" labels", j.Labels, prewarm.Labels)
 		case strings.HasPrefix(j.GenerateName, "sovereign-release-check-") || strings.HasPrefix(j.GenerateName, "sovereign-release-promote-"):
 			seen[strings.Split(j.GenerateName, "-")[2]] = true
-			got, want := j.Spec.Template.Spec, pivot.Spec.Template.Spec
+			got, want := j.Spec.Template.Spec, mirror.Spec.Template.Spec
 			c, wc := got.Containers[0], want.Containers[0]
 			diff(k+" image", c.Image, wc.Image)
 			diff(k+" imagePullPolicy", c.ImagePullPolicy, wc.ImagePullPolicy)
 			diff(k+" resources", c.Resources, wc.Resources)
 			diff(k+" securityContext", c.SecurityContext, wc.SecurityContext)
 			diff(k+" pod securityContext", got.SecurityContext, want.SecurityContext)
-			diff(k+" namespace", j.Namespace, pivot.Namespace)
+			diff(k+" namespace", j.Namespace, mirror.Namespace)
 		default:
 			d = append(d, "an unexpected Job in the follower: "+k)
 		}
@@ -468,12 +476,110 @@ func deliveryChecks(t *testing.T, r *runFixture) (problems []string, sent map[st
 		return append(problems, fmt.Sprintf("no delivery Job was sent; sent: %v", keys)), sent
 	}
 	cms := renderedChart(t)
-	problems = append(problems, againstRender(typedJob(t, job), renderedPod(t, cms, step03ConfigMap), renderedPod(t, cms, mirrorStepConfigMap))...)
+	problems = append(problems, againstRender(typedJob(t, job), renderedPod(t, cms, step03ConfigMap), renderedPod(t, cms, releaseBaseConfigMap))...)
 	problems = append(problems, followerJobsAgainstRender(t, sent, cms)...)
 	return problems, sent
 }
 
+// TestReleaseJobCarriesWhatTheReportNeeds: the stage's report lists the charts
+// a candidate moves (chart <c> <old> -> <new>, new <v>, removed <v>) only when
+// the Job that runs release-region.sh has LIST_CHARTS, the closure-copy command
+// of the release base with the sovereign-ops binary it runs, and RELEASE_FROM,
+// the release the region runs, which a promote records in the state as
+// <region>.release. The bootstrap is built here from the render of the cutover
+// chart and such a state: its stage carries both (RELEASE_FROMS, which
+// release-run.sh turns into each region's RELEASE_FROM), and so does the
+// follower Job it stamps into each follower region.
+func TestReleaseJobCarriesWhatTheReportNeeds(t *testing.T) {
+	t.Parallel()
+	cms := renderedChart(t)
+	base, flip := cms[releaseBaseConfigMap], cms[flipStepConfigMap]
+	st := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ReleaseStatusConfigMap, Namespace: testNS},
+		Data: map[string]string{"phase": "promoted", "primary.release": "1.4.0", "region-b.release": "1.3.0", "region-c.release": ""}}
+	kc := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secondaryKubeconfigs, Namespace: testNS},
+		Data: map[string][]byte{"region-b.yaml": []byte("apiVersion: v1\nkind: Config\n")}}
+	in, err := readReleaseInputs(context.Background(), fake.NewSimpleClientset(&base, &flip, st, kc), testNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := func(cs []corev1.Container, name string) *corev1.Container {
+		for i := range cs {
+			if cs[i].Name == name {
+				return &cs[i]
+			}
+		}
+		return nil
+	}
+	hasOps := func(what string, pod corev1.PodSpec, c *corev1.Container) {
+		vol := false
+		for _, v := range pod.Volumes {
+			vol = vol || v.Name == "ops"
+		}
+		mount := false
+		for _, m := range c.VolumeMounts {
+			mount = mount || (m.Name == "ops" && m.MountPath == "/ops")
+		}
+		if named(pod.InitContainers, "ops-binary") == nil || !vol || !mount {
+			t.Errorf("%s: no sovereign-ops binary for LIST_CHARTS (init container ops-binary %v, volume ops %v, mount /ops %v)",
+				what, named(pod.InitContainers, "ops-binary") != nil, vol, mount)
+		}
+	}
+	for _, req := range []releaseRequest{{Candidate: testCandidate, DryRun: true}, {Candidate: testCandidate, Credential: &registryCredential{}}} {
+		what := "a delivery"
+		if req.DryRun {
+			what = "a dry run"
+		}
+		job, scripts, err := composeRelease(in, req, testNS, "sovereign-release-report", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := job.Spec.Template.Spec
+		stage := named(append(append([]corev1.Container(nil), pod.InitContainers...), pod.Containers...), "stage")
+		if stage == nil {
+			t.Fatalf("%s: the bootstrap has no stage container", what)
+		}
+		listCharts, _ := envValue(stage.Env, "LIST_CHARTS")
+		if !strings.HasPrefix(listCharts, "/ops/sovereign-ops closure-copy --release-path ") || !strings.Contains(listCharts, " --to ") {
+			t.Errorf("%s: the stage sets no LIST_CHARTS closure-copy command: %q", what, listCharts)
+		}
+		hasOps(what+" stage", pod, stage)
+		froms, _ := envValue(stage.Env, "RELEASE_FROMS")
+		if froms != "primary 1.4.0\nregion-b 1.3.0" {
+			t.Errorf("%s: RELEASE_FROMS = %q, want the release each region runs, from the state", what, froms)
+		}
+		// release-run.sh's release_of is what turns RELEASE_FROMS into the
+		// RELEASE_FROM of the primary and of each follower Job.
+		var releaseOf string
+		for _, l := range strings.Split(scripts.Data["release-run.sh"], "\n") {
+			if strings.HasPrefix(l, "release_of() {") {
+				releaseOf = l
+			}
+		}
+		for region, want := range map[string]string{"primary": "1.4.0", "region-b": "1.3.0", "region-c": ""} {
+			cmd := exec.Command("sh", "-c", releaseOf+"\nrelease_of \"$1\"", "sh", region) //nolint:gosec // the script of this repository
+			cmd.Env = append(os.Environ(), "RELEASE_FROMS="+froms)
+			out, err := cmd.Output()
+			if got := strings.TrimSpace(string(out)); err != nil || releaseOf == "" || got != want {
+				t.Errorf("%s: release_of %s = %q (%v), want %q", what, region, got, err, want)
+			}
+		}
+		var fj batchv1.Job
+		if err := yaml.Unmarshal([]byte(scripts.Data["follower-job.yaml"]), &fj); err != nil || len(fj.Spec.Template.Spec.Containers) == 0 {
+			t.Fatalf("%s: the follower Job does not parse: %v", what, err)
+		}
+		fc := &fj.Spec.Template.Spec.Containers[0]
+		if v, _ := envValue(fc.Env, "LIST_CHARTS"); v != listCharts {
+			t.Errorf("%s: the follower Job's LIST_CHARTS = %q, want %q", what, v, listCharts)
+		}
+		if v, _ := envValue(fc.Env, "RELEASE_FROM"); v != "__RELEASE_FROM__" {
+			t.Errorf("%s: the follower Job's RELEASE_FROM = %q, want the placeholder release-run.sh replaces", what, v)
+		}
+		hasOps(what+" follower Job", fj.Spec.Template.Spec, fc)
+	}
+}
+
 func TestReleaseDeliveryObjectsOfTheCutoverChartAreValidAndAreItsRender(t *testing.T) {
+	t.Parallel()
 	r, req := realChartDryRun(t)
 	problems, sent := deliveryChecks(t, r)
 	for _, p := range problems {
@@ -547,9 +653,19 @@ func TestReleaseDeliveryObjectsOfTheCutoverChartAreValidAndAreItsRender(t *testi
 	}
 	problems, _ = deliveryChecks(t, r)
 	joined := strings.Join(problems, "\n")
+	// The volume's index is its place in step 03's rendered podSpec.
+	vi := -1
+	for i, v := range renderedPod(t, renderedChart(t), step03ConfigMap).Volumes {
+		if v.Name == "secondary-harbor-prewarm" {
+			vi = i
+		}
+	}
+	if vi < 0 {
+		t.Fatal("control: step 03's rendered podSpec has no secondary-harbor-prewarm volume")
+	}
 	for _, must := range []string{
-		"primary.Job.sovereign-release-delivery: spec.template.spec.volumes[8].configMap.defaultMode: Invalid value: 755",
-		"spec.template.spec.volumes[8] (secondary-harbor-prewarm): the delivery Job has",
+		fmt.Sprintf("primary.Job.sovereign-release-delivery: spec.template.spec.volumes[%d].configMap.defaultMode: Invalid value: 755", vi),
+		fmt.Sprintf("spec.template.spec.volumes[%d] (secondary-harbor-prewarm): the delivery Job has", vi),
 	} {
 		if !strings.Contains(joined, must) {
 			t.Errorf("with the old reader the checks do not report %q; they report:\n%s", must, joined)
@@ -601,6 +717,7 @@ func renderedDaemonSet(t *testing.T, name string) map[string]any {
 // for v2, and the primary's pivot.sh. The primary's own DaemonSet stays in the
 // render.
 func TestReleaseDeliveryPivotsTheRegistryOfEveryRegion(t *testing.T) {
+	t.Parallel()
 	r, _ := realChartDryRun(t)
 	sent := r.sentObjects()
 	for _, k := range []string{"primary.ConfigMap.cutover-follower-registry-pivot-release", "primary.ConfigMap.registry-pivot-script-release",
@@ -652,11 +769,20 @@ func TestReleaseDeliveryPivotsTheRegistryOfEveryRegion(t *testing.T) {
 	if _, ok := sent["region-b.ServiceAccount."+sa]; !ok {
 		t.Errorf("the follower DaemonSet runs as %q, which verify did not send", sa)
 	}
-	for _, key := range []string{"STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE", "HARBOR_CA_SRC_NAMESPACE", "DF_NAMESPACE"} {
+	for _, key := range []string{"STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE"} {
 		ns := fe[key]
 		rb, ok := sent["region-b.RoleBinding.self-sovereign-cutover-registry-pivot-"+ns]
 		if ns == "" || !ok || rb["metadata"].(map[string]any)["namespace"] != ns {
 			t.Errorf("no RoleBinding of the follower's account in namespace %q (%s), which its script calls", ns, key)
+		}
+	}
+	// SOV-250: the pod reads the region's variables document (its render
+	// container and its script), through a Role on that one ConfigMap.
+	vns := fe["VARIABLES_CONFIGMAP_NAMESPACE"]
+	for _, kind := range []string{"Role", "RoleBinding"} {
+		o, ok := sent["region-b."+kind+".self-sovereign-cutover-registry-pivot-variables"]
+		if vns == "" || !ok || o["metadata"].(map[string]any)["namespace"] != vns {
+			t.Errorf("no %s of the follower's account in the variables namespace %q, which its pod reads", kind, vns)
 		}
 	}
 	st := sent["region-b.ConfigMap."+fe["STATUS_CONFIGMAP_NAME"]]
@@ -775,6 +901,7 @@ nested: {defaultMode: 0400, optional: yes}
 `
 
 func TestReleaseYAMLReaderIsTheKubernetesReader(t *testing.T) {
+	t.Parallel()
 	script := filepath.Join(repoRoot(t), cutoverChartPath, "files/release/release-run.sh")
 	reader := shellFunctions(t, script, "helm_local", "k8s_json")
 	if got, want := readAs(t, reader, yamlVersionTraps), asKubernetes(t, yamlVersionTraps); !equality.Semantic.DeepEqual(got, want) {
@@ -805,7 +932,9 @@ func TestReleaseYAMLReaderIsTheKubernetesReader(t *testing.T) {
 			}
 		}
 	}
-	if len(docs) < 8 {
+	// The render, the podSpec of each Job step (03, 05, 08) and the follower
+	// Job manifests of the secondary copy and pivot: at least six.
+	if len(docs) < 6 {
 		t.Fatalf("only %d YAML documents found in the render", len(docs))
 	}
 	differ := 0
@@ -825,6 +954,7 @@ func TestReleaseYAMLReaderIsTheKubernetesReader(t *testing.T) {
 
 // The checks of (a) themselves: each refuses what the API server refused.
 func TestReleaseObjectChecksRefuseWhatTheAPIServerRefuses(t *testing.T) {
+	t.Parallel()
 	job := func(mode any, mount string, extra map[string]any) map[string]any {
 		c := map[string]any{"name": "prewarm", "image": "alpine/k8s:1.31.4", "volumeMounts": []any{map[string]any{"name": mount, "mountPath": "/x"}}}
 		for k, v := range extra {
@@ -866,6 +996,7 @@ const refuseTwo = "^primary\\.Job\\.\n^region-b\\.ConfigMap\\.sovereign-release-
 // server refuses, not the first; a delivery whose objects are refused creates
 // none of them, and removes the pull credential.
 func TestReleaseServerDryRunNamesEveryRefusalAndCreatesNothing(t *testing.T) {
+	t.Parallel()
 	wants := []string{"the API server refuses 2 of", "Job catalyst/sovereign-release-delivery: Error from server (Invalid)",
 		"ConfigMap gitea/sovereign-release-scripts in region-b (promote): Error from server (Invalid)"}
 
@@ -922,6 +1053,7 @@ func TestReleaseServerDryRunNamesEveryRefusalAndCreatesNothing(t *testing.T) {
 // A delivery Job whose Pod starts no container (on a node that cannot start
 // Pods, say) is named in the state while the delivery waits for it.
 func TestReleaseDeliveryNamesAPodThatStartsNoContainer(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	r.env = append(r.env, "DELIVERY_STALL_SECONDS=0")
 	r.write(r.stub, "pods.json", `{"items": [{"metadata": {"name": "sovereign-release-delivery-x7k2p"}, "spec": {"nodeName": "worker-3"},

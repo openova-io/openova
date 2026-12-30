@@ -214,9 +214,10 @@ func PurgeBuckets(ctx context.Context, cfg PurgeBucketsConfig, sovereignFQDN, de
 	}
 
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
-		Secure: true,
-		Region: cfg.Region,
+		Creds:     credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Secure:    true,
+		Region:    cfg.Region,
+		Transport: Transport,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("construct minio client: %w", err)

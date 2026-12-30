@@ -1,0 +1,40 @@
+# The OpenID conformance suite as the workflow fingate-conformance runs it: the suite's own
+# development compose file (release-v5.3.4) with three changes.
+#   - The suite names itself https://nginx:8443, the address its browser and the redirect URIs of
+#     the realm's clients use inside this compose network.
+#   - The server reaches Keycloak (sso.fingate.test) and the resource server (rs.fingate.test) on
+#     the runner through the host's gateway.
+#   - Only the API port is published, on the runner's loopback; the debugger port is not.
+# SUITE_DIR is the folder of the suite's checkout, built with mvn package.
+name: fingate-conformance-suite
+services:
+  mongodb:
+    image: mongo:6.0.13@sha256:b415b12f638e2685d06c58ab7fb5943577c50fadec6d9340ef67d21aeac72070
+  nginx:
+    build:
+      context: ${SUITE_DIR}/nginx
+      dockerfile: Dockerfile-static
+    volumes:
+      - ${SUITE_DIR}/src/main/resources/:/usr/share/nginx/html/:ro
+    depends_on:
+      - server
+  server:
+    build:
+      context: ${SUITE_DIR}/server-dev
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ${SUITE_DIR}/target/:/server/:ro
+    extra_hosts:
+      - "sso.fingate.test:host-gateway"
+      - "rs.fingate.test:host-gateway"
+    command: >
+      java
+      -jar /server/fapi-test-suite.jar
+      -Djdk.tls.maxHandshakeMessageSize=65536
+      --fintechlabs.base_url=https://nginx:8443
+      --fintechlabs.base_mtls_url=https://nginx:8444
+      --fintechlabs.devmode=true
+      --fintechlabs.startredir=true
+    depends_on:
+      - mongodb

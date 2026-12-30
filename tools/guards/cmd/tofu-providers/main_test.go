@@ -22,8 +22,7 @@ const (
 )
 
 // tree is a repository the tests build: two packs (alpha, beta), their modules,
-// lock files and lists, the composition with its inline module, and the shared
-// list as write-list.sh writes it.
+// lock files and lists, and the shared list as write-list.sh writes it.
 type tree struct {
 	t    *testing.T
 	root string
@@ -100,30 +99,6 @@ spec:
 	tr.write("infra/providers/beta/versions.tf", "terraform {\n  required_providers {\n    gadget = { source = \"acme/gadget\", version = \"!= 2.0.0, <= 2.1.0\" }\n  }\n}\n")
 	tr.write("infra/providers/beta/.terraform.lock.hcl", lock("acme/gadget", "2.1.0"))
 	tr.write("infra/providers/beta/"+packListName, "registry.opentofu.org/acme/gadget 2.1.0 "+dGadget+"\n")
-	tr.write(compositionPath, `apiVersion: apiextensions.crossplane.io/v1
-kind: Composition
-spec:
-  pipeline:
-    - step: patch-and-transform
-      input:
-        resources:
-{{- include "x.resources" . | replace "\n" "\n      " }}
-{{- define "x.resources" }}
-    - name: adoption-workspace
-      base:
-        spec:
-          forProvider:
-            # required_providers in a YAML comment is not a block
-            module: |
-              variable "cloud" { type = string }
-              terraform {
-                required_providers {
-                  widget = { source = "acme/widget", version = "> 1.3" }
-                  gadget = { source = "acme/gadget", version = "~> 2.1.0" }
-                }
-              }
-{{- end }}
-`)
 	tr.regenerate()
 	return tr
 }
@@ -161,9 +136,9 @@ func TestTofuProvidersTreePasses(t *testing.T) {
 	if err != nil || len(res.findings) > 0 {
 		t.Fatalf("check: %v %q", err, res.findings)
 	}
-	// composition 2, alpha's module 2 and seal 1, beta 1; the test folder is left out.
-	if res.listed != 3 || res.requirements != 6 || res.pins != 3 {
-		t.Fatalf("listed %d, requirements %d, pins %d; want 3, 6, 3", res.listed, res.requirements, res.pins)
+	// alpha's module 2 and seal 1, beta 1; the test folder is left out.
+	if res.listed != 3 || res.requirements != 4 || res.pins != 3 {
+		t.Fatalf("listed %d, requirements %d, pins %d; want 3, 4, 3", res.listed, res.requirements, res.pins)
 	}
 	var out, errOut bytes.Buffer
 	if code := run(context.Background(), []string{"check", "-root", tr.root}, &out, &errOut); code != 0 {
@@ -206,8 +181,9 @@ func TestTofuProvidersConstraintUnmet(t *testing.T) {
 	}
 
 	tr := newTree(t)
-	tr.write(compositionPath, strings.Replace(readFile(t, tr.root, compositionPath), `version = "> 1.3"`, `version = "~> 2.0"`, 1))
-	wantFinding(t, findings(t, tr.root), compositionPath, "registry.opentofu.org/acme/widget", `"~> 2.0"`, "lists 1.4.0, which does not meet it")
+	alpha := "infra/providers/alpha/versions.tf"
+	tr.write(alpha, strings.Replace(readFile(t, tr.root, alpha), `version = "~> 1.2"`, `version = "~> 2.0"`, 1))
+	wantFinding(t, findings(t, tr.root), alpha, "registry.opentofu.org/acme/widget", `"~> 2.0"`, "lists 1.4.0, which does not meet it")
 
 	tr = newTree(t)
 	tr.write("infra/providers/beta/versions.tf", "terraform {\n  required_providers {\n    gadget = { source = \"acme/gadget\", version = \"< 2.1\" }\n    extra  = \"~> 1.0\"\n  }\n}\n")

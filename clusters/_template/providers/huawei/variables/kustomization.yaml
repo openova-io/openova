@@ -1,0 +1,6 @@
+# The pack's constant kit keys (CLD-202), applied by the Kustomization
+# provider-variables of the template root; never part of the overlay root.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - provider-variables.yaml

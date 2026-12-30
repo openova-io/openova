@@ -1,11 +1,10 @@
 package store
 
 import (
+	"encoding/json"
 	"math/big"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"testing"
 )
 
@@ -14,9 +13,11 @@ import (
 // month, the published ladder — and not by a second list. Before this the
 // engine created it at S 5 · M 9 · L 16 · XL 30, so the first customer
 // Organization of a fresh Sovereign published a ladder at those prices and
-// billing priced orders from it. The four figures are also the catalog
-// service's seed (in baisa), read from its source here so the two cannot
-// drift.
+// billing priced orders from it. The four figures are also the packages of
+// the default commerce offer (core/controllers/pkg/offer/default-offer.json,
+// the offer a Sovereign has before one is published, which catalyst-api
+// serves to the storefront and billing), read from that file here so the two
+// cannot drift.
 func TestPlanBookItemsAreTheDefaultOffer(t *testing.T) {
 	want := map[string]struct{ annual, unit, monthly string }{
 		"plan.s":  {"29.88", "0.00341096", "2.490"},
@@ -50,22 +51,45 @@ func TestPlanBookItemsAreTheDefaultOffer(t *testing.T) {
 		t.Error("flexi has a monthly plan price; it is pay per use")
 	}
 
-	// The catalog service seeds the same four prices, in baisa.
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "core", "services", "catalog", "handlers", "seed.go"))
+	// The default commerce offer prices the same four packages, in OMR.
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "core", "controllers", "pkg", "offer", "default-offer.json"))
 	if err != nil {
-		t.Fatalf("read the catalog seed: %v", err)
+		t.Fatalf("read the default offer: %v", err)
 	}
-	row := regexp.MustCompile(`\{Slug: "(s|m|l|xl)", Name: "[A-Z]+",[^\n]*PriceBaisa: ([0-9]+),`)
-	seen := 0
-	for _, m := range row.FindAllStringSubmatch(string(src), -1) {
-		baisa, _ := strconv.Atoi(m[2])
-		got := new(big.Rat).SetFrac64(int64(baisa), 1000).FloatString(3)
-		if got != want["plan."+m[1]].monthly {
-			t.Errorf("the catalog seeds plan %s at %s OMR, the default offer at %s", m[1], got, want["plan."+m[1]].monthly)
+	var doc struct {
+		Currency string `json:"currency"`
+		Packages []struct {
+			SKU        string `json:"sku"`
+			PriceMonth string `json:"price_month"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(src, &doc); err != nil {
+		t.Fatalf("parse the default offer: %v", err)
+	}
+	if doc.Currency != "OMR" {
+		t.Errorf("the default offer is priced in %q, the plans book in OMR", doc.Currency)
+	}
+	seen := map[string]bool{}
+	for _, p := range doc.Packages {
+		w, ok := want[p.SKU]
+		if !ok {
+			t.Errorf("the default offer sells %s, which the plans book does not carry", p.SKU)
+			continue
 		}
-		seen++
+		if seen[p.SKU] {
+			t.Errorf("the default offer lists %s twice", p.SKU)
+		}
+		seen[p.SKU] = true
+		price, ok := new(big.Rat).SetString(p.PriceMonth)
+		if !ok {
+			t.Errorf("the default offer prices %s at %q, not a number", p.SKU, p.PriceMonth)
+			continue
+		}
+		if got := price.FloatString(3); got != w.monthly {
+			t.Errorf("the default offer prices %s at %s OMR, the plans book at %s", p.SKU, got, w.monthly)
+		}
 	}
-	if seen != 4 {
-		t.Fatalf("read %d of the catalog's 4 package rows from seedPlanRows; the row shape changed", seen)
+	if len(seen) != len(want) {
+		t.Fatalf("read %d of the default offer's 4 packages from its packages list; the document shape changed", len(seen))
 	}
 }

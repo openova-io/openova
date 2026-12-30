@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -30,13 +31,34 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, "products/continuum/chart/crds/continuum.yaml", "platform/crossplane-claims/chart/templates/crds/useraccess.yaml")
+	files = append(files, "products/continuum/chart/crds/continuum.yaml", "platform/crossplane-claims/chart/templates/crds/useraccess.yaml",
+		// ACC-121: the routes of internal/accessintent write targets and grants.
+		"platform/guacamole/chart/crds/accesstarget.yaml", "platform/guacamole/chart/crds/accessgrant.yaml",
+		// NET-259: the firewall routes (internal/handler/gatewayfirewall)
+		// write the WebApplicationFirewall of ADR-0038.
+		"platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml",
+		// INF-490: the machine operations policy routes
+		// (internal/machines/routes) write these kinds.
+		"platform/machine-operations/chart/crds/hardeningbaselines.yaml", "platform/machine-operations/chart/crds/machinesources.yaml",
+		"platform/machine-operations/chart/crds/maintenancewindows.yaml", "platform/machine-operations/chart/crds/patchpolicies.yaml",
+		"platform/machine-operations/chart/crds/scanpolicies.yaml",
+		// MIG-151: the migration routes (internal/migration) write these kinds.
+		"products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml", "products/vm-migration/chart/crds/migration.openova.io_migrations.yaml",
+		"products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml", "products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml",
+		"products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml",
+		// MIG-170: the migration routes write the MigrationWave too.
+		"products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml")
 	sort.Strings(files)
 	return files
 }
 
+// inlineTemplate matches one Helm expression inside a line, such as the
+// "{{ $default }}" of a default composition's name.
+var inlineTemplate = regexp.MustCompile(`\{\{[^}]*\}\}`)
+
 // dropTemplateLines removes the lines of a Helm template whose first
-// non-blank characters are "{{".
+// non-blank characters are "{{", and replaces a Helm expression inside any
+// other line with the word "template", so the document parses as YAML.
 func dropTemplateLines(b []byte) []byte {
 	var out bytes.Buffer
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -45,7 +67,7 @@ func dropTemplateLines(b []byte) []byte {
 		if strings.HasPrefix(strings.TrimSpace(sc.Text()), "{{") {
 			continue
 		}
-		out.Write(sc.Bytes())
+		out.Write(inlineTemplate.ReplaceAll(sc.Bytes(), []byte("template")))
 		out.WriteByte('\n')
 	}
 	return out.Bytes()
@@ -91,7 +113,9 @@ func buildBundle(root fs.FS, files []string) ([]byte, error) {
 			if err := yaml.Unmarshal(doc, &crd); err != nil {
 				return nil, fmt.Errorf("%s: %w", f, err)
 			}
-			if crd.Kind != "CustomResourceDefinition" {
+			// A Crossplane CompositeResourceDefinition carries its versions'
+			// schemas in the same place as a CustomResourceDefinition.
+			if crd.Kind != "CustomResourceDefinition" && crd.Kind != "CompositeResourceDefinition" {
 				continue
 			}
 			for _, v := range crd.Spec.Versions {
@@ -171,7 +195,7 @@ func readSample(t *testing.T, name string) *unstructured.Unstructured {
 // TestValidateSamples checks the chart's sample objects: every valid
 // sample passes and every invalid one fails.
 func TestValidateSamples(t *testing.T) {
-	for _, kind := range []string{"application", "blueprint", "continuum", "environment", "environmentpolicy", "organization", "sovereign"} {
+	for _, kind := range []string{"application", "blueprint", "continuum", "environment", "environmentpolicy", "organization", "partnerclient", "sovereign"} {
 		if errs := Validate(readSample(t, kind+"-sample-valid.yaml")); len(errs) != 0 {
 			t.Errorf("%s valid sample: %v", kind, errs)
 		}

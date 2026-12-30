@@ -166,8 +166,15 @@ func TestLoadBothPacks(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	if strings.Join(names, ",") != "hetzner,huawei,local" {
-		t.Fatalf("packs %v, want [hetzner huawei local]", names)
+	if strings.Join(names, ",") != "aws,hetzner,huawei,local" {
+		t.Fatalf("packs %v, want [aws hetzner huawei local]", names)
+	}
+	a := profiles["aws"].Spec
+	if a.Lifecycle != "unproven" || a.RequiresInstallation || len(a.Regions) == 0 || a.Compute.Image == "" ||
+		a.Network.LoadBalancer.Mode != "external-hostport" || a.Bootstrap.UserDataLimitBytes != 16384 ||
+		!a.Capabilities.MultiRegion || a.Capabilities.MultiCloudRegion || a.Storage.DefaultClass != "gp3" ||
+		a.Credentials.Source != "user" {
+		t.Errorf("aws profile: %+v", a)
 	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
@@ -193,12 +200,45 @@ func TestLoadBothPacks(t *testing.T) {
 			t.Errorf("%s profile: spec.seal.kind %q, want static-node-file", name, got)
 		}
 	}
+	for name, want := range map[string]string{"aws": "supplied", "hetzner": "supplied", "huawei": "supplied", "local": "minted"} {
+		if got := profiles[name].Spec.Identity.Mode; got != want {
+			t.Errorf("%s profile: spec.identity.mode %q, want %s", name, got, want)
+		}
+	}
 	packs, err := LoadPacks(providersDir())
 	if err != nil {
 		t.Fatalf("LoadPacks: %v", err)
 	}
-	if len(packs["hetzner"].Spec.TofuProviders) != 3 || len(packs["huawei"].Spec.TofuProviders) != 4 || len(packs["local"].Spec.TofuProviders) != 2 {
-		t.Errorf("tofuProviders: hetzner %v, huawei %v, local %v", packs["hetzner"].Spec.TofuProviders, packs["huawei"].Spec.TofuProviders, packs["local"].Spec.TofuProviders)
+	if len(packs["hetzner"].Spec.TofuProviders) != 3 || len(packs["local"].Spec.TofuProviders) != 2 ||
+		len(packs["aws"].Spec.TofuProviders) != 2 {
+		t.Errorf("tofuProviders: hetzner %v, local %v, aws %v", packs["hetzner"].Spec.TofuProviders,
+			packs["local"].Spec.TofuProviders, packs["aws"].Spec.TofuProviders)
+	}
+	// The unit module objectbucket writes its binding to OpenBao (CLD-221).
+	vault := false
+	for _, p := range packs["huawei"].Spec.TofuProviders {
+		vault = vault || p.Source == "registry.opentofu.org/hashicorp/vault"
+	}
+	if !vault {
+		t.Errorf("tofuProviders of huawei %v: no registry.opentofu.org/hashicorp/vault", packs["huawei"].Spec.TofuProviders)
+	}
+}
+
+// TestOwnKeyFields: every pack names which of its credential fields are the
+// cloud key itself, or that it has none.
+func TestOwnKeyFields(t *testing.T) {
+	profiles, err := Load(providersDir())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for name, p := range profiles {
+		own, fields := p.Spec.Identity.OwnKey, map[string]bool{"": true}
+		for _, f := range p.Spec.Credentials.Fields {
+			fields[f.Key] = f.Secret
+		}
+		if _, ok := fields[own.KeyIDField]; !ok || !fields[own.KeySecretField] || own.KeySecretField == "" && (own.KeyIDField != "" || name != "local") {
+			t.Errorf("%s: spec.identity.ownKey %+v names no secret field of spec.credentials", name, own)
+		}
 	}
 }
 
@@ -263,6 +303,7 @@ spec:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 0}
+  identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}
 `
@@ -314,6 +355,10 @@ func TestValidateRejectsMissingFieldAndBadValues(t *testing.T) {
 	wantField(t, err, ErrMissingField, "spec.seal")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "kind: static-node-file", "kind: node-disk", 1)))
 	wantField(t, err, ErrBadEnum, "spec.seal.kind")
+	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "  identity: {mode: supplied}\n", "", 1)))
+	wantField(t, err, ErrMissingField, "spec.identity")
+	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "identity: {mode: supplied}", "identity: {mode: borrowed}", 1)))
+	wantField(t, err, ErrBadEnum, "spec.identity.mode")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "vcpu: 2", "vcpu: two", 1)))
 	wantField(t, err, ErrBadValue, "spec.compute.flavors[0].vcpu")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "metadata: {name: demo}", "metadata: {name: other}", 1)))

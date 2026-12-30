@@ -1,0 +1,71 @@
+# The values of the local provider pack for bp-vm-migration: the document
+# provider-values-vm-migration, the pack's values of the block landing of
+# products/vm-migration/chart/values.yaml. The chart never receives a provider
+# name: what it knows of the pack is this document. The release's own values
+# win over it.
+#
+# landing.moduleSource and landing.varFiles are, character for character, the
+# module address and the varFiles of compositions/virtualmachine-native.yaml
+# beside this folder: the landing Workspace of the migration controller runs
+# the pack's unit module day2/virtualmachine as the Composition does, with the
+# same variable files. The pack has no port, subnet, group or cloud volume:
+# at landing stage port the module creates nothing and returns a port derived
+# from the machine's namespace and name; at stage server it starts its
+# ordinary machine (infra/providers/local/day2/virtualmachine/UNSUPPORTED).
+# So the pack proves the controller's orchestration, not a landed disk.
+#
+# volumeMode Filesystem: the pack's storage is the local-path class of its
+# reduced kit, which gives file-system volumes only. firmware [bios] and
+# fixedAddress false: the pack honours neither guest nor private_address.
+# securityGroupIds []: the machine network has no filter. rehearsalSubnetId
+# "": the pack has no isolated subnet, so rehearsal is not offered. The label
+# reconcile.fluxcd.io/watch: Enabled makes helm-controller upgrade the release
+# as soon as this document changes, not at the release's next interval.
+#
+# landing.image and landing.machineImages are not in this document. A landed
+# machine boots the pack's machine image, which each install builds or is
+# given (infra/providers/local/main.tf, local machine_image) and publishes as
+# image_ref of the ConfigMap infrastructure-facts; no variable the
+# Kustomization provider-pack substitutes carries it, so this document cannot
+# name it without inventing it. The release's own values add both:
+# landing.image, a key, and landing.machineImages, that key's entry (schema
+# infra/providers/_contract/machine-images.schema.json) whose refs.native is
+# the install's image_ref. Until they do, a release that renders the
+# controller fails with "landing.image is required when landing.enabled is
+# true", and a controller given these values alone stops at start with
+# "landing.image is empty while landing.enabled is true": it never validates
+# plans for the cloud-server route while no Migration moves.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-vm-migration
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    landing:
+      enabled: true
+      moduleSource: git::${GITOPS_REPO_URL}//infra/providers/local/day2/virtualmachine?ref=${GITOPS_REVISION}
+      varFiles:
+        - source: ConfigMapKey
+          format: JSON
+          configMapKeyRef:
+            name: infrastructure-facts
+            key: facts.auto.tfvars.json
+        - source: ConfigMapKey
+          format: JSON
+          configMapKeyRef:
+            name: sovereign-base-inputs
+            key: inputs.auto.tfvars.json
+        - source: ConfigMapKey
+          format: JSON
+          configMapKeyRef:
+            name: machine-access
+            key: access.auto.tfvars.json
+      volumeMode: Filesystem
+      maxDisksPerWorker: 4
+      firmware: [bios]
+      fixedAddress: false
+      securityGroupIds: []
+      rehearsalSubnetId: ""

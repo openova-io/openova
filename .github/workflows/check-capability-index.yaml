@@ -27,6 +27,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/capability/**'
       - 'products/catalyst/bootstrap/api/internal/catalog/capabilities.json'
       - '.github/workflows/check-capability-index.yaml'
+      - 'products/catalyst/bootstrap/api/internal/cloudprofile/**'
   merge_group:
   push:
     branches: [main]
@@ -54,7 +55,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/catalyst/bootstrap/api/go.mod
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
 
       - name: Fail if the capability index drifted or a capability input is wrong
         run: sh products/catalyst/bootstrap/api/internal/capability/write.sh --check

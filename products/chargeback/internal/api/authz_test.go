@@ -14,9 +14,10 @@ import (
 
 // newAuthzHandler builds a handler with no database: every request below is
 // rejected by the authorization layer before any query would run, so a nil
-// store proves the decision does not depend on data.
+// store proves the decision does not depend on data. Every provider module is
+// on (modules_test.go), so its routes reach the authorization layer too.
 func newAuthzHandler() http.Handler {
-	return New(Deps{Config: config.Config{PublicURL: "http://localhost:8080", Profile: "sovereign"}})
+	return New(Deps{Config: config.Config{PublicURL: "http://localhost:8080", Profile: "sovereign"}, Modules: allModulesOn})
 }
 
 func do(t *testing.T, h http.Handler, sess *store.Session, method, path, body string) *httptest.ResponseRecorder {

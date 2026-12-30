@@ -1,0 +1,56 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The problem-manager: ops-records hands it one open incident that repeats a
+resolved one, with the problem records of the resolved incidents, and takes
+back the problem record the incident is linked to, a new one or none. Its
+prompt is agent-prompts problem-manager.md, its answer schema agent-schemas
+problem-manager.json (strict), and its tools the read tools of the
+Organization's RemoteMCPServer ops-records; add_incident_note, the one tool of
+the server that writes, is not among them: the records write the link from the
+answer, and opening a problem record needs no approval.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: problem-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "problem-manager" "ctx" .) | nindent 4 }}
+spec:
+  description: Reads one open incident that repeats resolved ones and answers the problem record it is linked to.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: problem-manager.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: problem-manager.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - get_problem
+          - list_incidents
+          - list_signals
+          - search_problems
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: problem-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "problem-manager" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: problem-manager

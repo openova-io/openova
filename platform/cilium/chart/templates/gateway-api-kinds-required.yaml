@@ -1,0 +1,29 @@
+{{- /*
+NET-310: Cilium 1.20 runs its Gateway API controller only when the cluster
+serves gateway.networking.k8s.io/v1 for seven kinds (upstream cilium v1.20.4,
+operator/pkg/gateway-api/helpers/schemes.go:22-30, `RequiredGVKs`). When one
+is missing the operator logs "Required GatewayAPI resources are not found",
+reports healthy and never programs a Gateway (cell.go:163-170). Gateway API
+v1.3.0 serves TLSRoute, ReferenceGrant and BackendTLSPolicy at alpha or beta
+only, so an upgrade of this chart ahead of bp-gateway-api v1.6.1 would leave
+every Gateway of the cluster unserved. Such a render fails first, naming the
+kinds the cluster lacks. Helm reads the served kinds from the cluster; an
+offline render passes them with
+  --api-versions gateway.networking.k8s.io/v1/<Kind>
+for each kind below. The watchdog (files/gateway-api-controller-watchdog.sh,
+REQUIRED_CRDS) waits for the same seven; tests/gateway-api-kinds-required.sh
+holds the two lists together. This template renders nothing.
+*/ -}}
+{{- $gwapi := dig "gatewayAPI" (dict) (.Values.cilium | default dict) -}}
+{{- if dig "enabled" false $gwapi -}}
+{{- $missing := list -}}
+{{- range $kind := list "GatewayClass" "Gateway" "HTTPRoute" "GRPCRoute" "TLSRoute" "ReferenceGrant" "BackendTLSPolicy" -}}
+{{- if not ($.Capabilities.APIVersions.Has (printf "gateway.networking.k8s.io/v1/%s" $kind)) -}}
+{{- $missing = append $missing $kind -}}
+{{- end -}}
+{{- end -}}
+{{- if $missing -}}
+{{- fail (printf "bp-cilium: Cilium 1.20 needs gateway.networking.k8s.io/v1 for %s, which this cluster does not serve; upgrade bp-gateway-api first." (join ", " $missing)) -}}
+{{- end -}}
+{{- end -}}
+

@@ -50,7 +50,7 @@ render() {  # $1 = output file, the rest: helm flags
   "${helm}" template powerdns-admin "${chart_dir}" -n powerdns-admin "$@" >"${out}" 2>"${tmp}/err" \
     || { echo "helm template failed:"; cat "${tmp}/err"; exit 1; }
 }
-render "${tmp}/fqdn.yaml" --set sso.sovereignFqdn=t01.omani.works --api-versions external-secrets.io/v1beta1
+render "${tmp}/fqdn.yaml" --set sso.sovereignFqdn=t01.omani.works --api-versions external-secrets.io/v1
 render "${tmp}/nohint.yaml" --set sso.sovereignFqdn=t01.omani.works --set sso.idpHint=
 render "${tmp}/default.yaml"
 render "${tmp}/off.yaml" --set sso.enabled=false

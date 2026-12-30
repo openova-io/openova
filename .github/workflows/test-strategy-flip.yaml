@@ -40,6 +40,7 @@ on:
       - 'tests/integration/strategy-flip.sh'
       - 'docs/RUNBOOKS.md'
       - '.github/workflows/test-strategy-flip.yaml'
+      - 'products/catalyst/chart/**'
   workflow_dispatch:
 
 jobs:
@@ -68,7 +69,9 @@ jobs:
           # error string. Bumping the kind version is a deliberate
           # chart-authoring decision — re-run the local test, update
           # the assertion ConfigMap if needed, and PR together.
-          cluster_name: strategy-flip-test
+          cluster_name: strategy-flip-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.25.0
           # K8s 1.30+ enforces strict-decoding on apps/v1 Deployment by
           # default — that is the version where `$patch: replace`
@@ -82,7 +85,7 @@ jobs:
         run: |
           kubectl cluster-info
           kubectl get nodes
-          kubectl version --short || kubectl version
+          kubectl version
 
       - name: Run strategy-flip integration test
         run: bash tests/integration/strategy-flip.sh

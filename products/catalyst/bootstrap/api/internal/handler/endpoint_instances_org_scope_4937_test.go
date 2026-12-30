@@ -62,13 +62,13 @@ func withOrgConsole(req *http.Request, host, org string) *http.Request {
 
 // orgRegistry returns a tenant registry with `host` registered as a
 // tenant_kind=org console whose Kubernetes namespace is `ns`.
-func orgRegistry(t *testing.T, host, ns string) *store.TenantRegistry {
+func orgRegistry(t *testing.T, host, ns string) *TenantIndex {
 	t.Helper()
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                  host,
 		TenantID:              "tenant-org-acme",
 		TenantKind:            store.TenantKindOrg,
@@ -90,7 +90,7 @@ func TestListBlueprintInstances_OrgScoped_ConfinedToOwnOrg(t *testing.T) {
 	ownAltLabel := seedAppWithOrgLabel("uid-4937-2", "wp-own-2", "acme", "org-abc123", "wordpress")
 	other := seedApp("uid-4937-3", "wp-other", "bigcorp", "wordpress")
 	h, _ := newTestHandlerWithEndpoint(t, own, ownAltLabel, other)
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(newFakeCatalog())
 	r := newTestRouter(h)
 
@@ -122,7 +122,7 @@ func TestListBlueprintInstances_OrgScoped_CrossOrgQuery403(t *testing.T) {
 	own := seedApp("uid-4937-10", "wp-own", "acme", "wordpress")
 	other := seedApp("uid-4937-11", "wp-other", "bigcorp", "wordpress")
 	h, _ := newTestHandlerWithEndpoint(t, own, other)
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(newFakeCatalog())
 	r := newTestRouter(h)
 
@@ -146,7 +146,7 @@ func TestListBlueprintInstances_Operator_Unchanged(t *testing.T) {
 	a := seedApp("uid-4937-20", "wp-a", "acme", "wordpress")
 	b := seedApp("uid-4937-21", "wp-b", "bigcorp", "wordpress")
 	h, _ := newTestHandlerWithEndpoint(t, a, b)
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(newFakeCatalog())
 	r := newTestRouter(h)
 
@@ -175,7 +175,7 @@ func TestListBlueprintInstances_Operator_Unchanged(t *testing.T) {
 // FORCED to the caller's own Org namespace regardless of the body's `org`.
 func TestCreateInstance_OrgScoped_AllowsOwnOrgSkipsTierGate(t *testing.T) {
 	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}))
 	r := newTestRouter(h)
@@ -207,7 +207,7 @@ func TestCreateInstance_OrgScoped_AllowsOwnOrgSkipsTierGate(t *testing.T) {
 func TestCreateInstance_Operator_TierGateUnchanged(t *testing.T) {
 	h, _ := newTestHandlerWithEndpoint(t)
 	// No Org host in the registry for this request's host → not Org-scoped.
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton"}))
 	r := newTestRouter(h)

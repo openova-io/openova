@@ -15,8 +15,10 @@ import (
 	"io"
 	"math/big"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,12 +36,20 @@ const (
 	profileDir = "../../profiles/rw-4.0.0"
 	issuer     = "https://sso.bank.example/realms/open-banking"
 	host       = "api.bank.example"
-	clientID   = "acme-pay.wallet"
+	clientID   = "acme-pay.wallet.bank"
 	keyID      = "k1"
 )
 
 // clientCert is the client certificate of every test call; only its bytes are hashed.
 var clientCert = []byte("the DER bytes of the test client certificate")
+
+// clientURI is the URI name of clientCert: client acme-pay.wallet of the namespace bank.
+var clientURI, _ = url.Parse(token.PartnerURI("bank", "acme-pay", "wallet"))
+
+// allTable is a registrar table whose every row is active: the allow-list is tested in package token.
+type allTable struct{}
+
+func (allTable) Active(context.Context, string, string) (bool, error) { return true, nil }
 
 var (
 	keyOnce sync.Once
@@ -57,8 +67,10 @@ func key(t *testing.T) *rsa.PrivateKey {
 	return signKey
 }
 
-func jwks(t *testing.T) []byte {
-	pub := key(t).PublicKey
+func jwks(t *testing.T) []byte { return jwksOf(&key(t).PublicKey) }
+
+// jwksOf is the key set of pub under the key id keyID.
+func jwksOf(pub *rsa.PublicKey) []byte {
 	doc, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"kty": "RSA", "use": "sig", "kid": keyID,
 		"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
 		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())}}})
@@ -122,6 +134,26 @@ type fixture struct {
 	holder  *definitions.Holder
 	profile *profile.Profile
 	now     *time.Time
+	uri     *url.URL // the URI name of the client certificate of a call; nil: clientURI
+	keysAt  []string // the URIs of the partner key sets the server fetched
+}
+
+// testSigner signs with k, or key(t) when k is nil, under the key id kid; the server's transit
+// key in the tests.
+type testSigner struct {
+	kid string
+	k   *rsa.PrivateKey
+}
+
+func (s testSigner) KeyID() string { return s.kid }
+
+func (s testSigner) Sign(_ context.Context, input []byte) ([]byte, error) {
+	d := sha256.Sum256(input)
+	k := s.k
+	if k == nil {
+		k = signKey
+	}
+	return rsa.SignPSS(rand.Reader, k, crypto.SHA256, d[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 }
 
 // newFixture serves the sandbox ledger of package sandbox, whose codes are the documents' codes.
@@ -150,13 +182,15 @@ func newFixtureOn(t *testing.T, led ledgerv1.LedgerServer) *fixture {
 	doc := jwks(t)
 	checker, err := token.New(token.Config{Profile: p, Issuer: issuer, Audience: "https://" + host,
 		Keys:     func(context.Context) ([]byte, error) { return doc, nil },
-		Partners: f.holder, Consents: Consents{Store: f.store}, Now: clock})
+		Partners: f.holder, Consents: Consents{Store: f.store}, Table: allTable{}, Namespace: "bank", Now: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	var n atomic.Int64 // concurrent requests draw identifiers
 	f.srv, err = New(Config{Profile: p, Documents: os.DirFS(profileDir), Definitions: f.holder, Checker: checker,
-		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { n++; return fmt.Sprintf("%032d", n) }})
+		Store: f.store, Ledger: ledgerclient.New(conn, 0), Now: clock, NewID: func() string { return fmt.Sprintf("%032d", n.Add(1)) },
+		Payments: f.store, Signer: testSigner{kid: bankKeyID}, SigningIssuer: bankIssuer, TrustAnchor: trustAnchor,
+		Outbox: f.store, PartnerKeys: func(_ context.Context, uri string) ([]byte, error) { f.keysAt = append(f.keysAt, uri); return doc, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +224,11 @@ func (f *fixture) call(t *testing.T, method, path, jws string, body any) *httpte
 	if jws != "" {
 		req.Header.Set("Authorization", "Bearer "+jws)
 	}
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: clientCert}}}
+	name := clientURI
+	if f.uri != nil {
+		name = f.uri
+	}
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: clientCert, URIs: []*url.URL{name}}}}
 	w := httptest.NewRecorder()
 	f.srv.ServeHTTP(w, req)
 	return w

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -31,10 +32,11 @@ type contractFile struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
 	Spec struct {
-		Title                 string     `json:"title"`
-		DefaultImplementation string     `json:"defaultImplementation"`
-		CompositeKind         string     `json:"compositeKind"`
-		Contracts             []Contract `json:"contracts"`
+		Title                 string      `json:"title"`
+		DefaultImplementation string      `json:"defaultImplementation"`
+		CompositeKind         string      `json:"compositeKind"`
+		Contracts             []Contract  `json:"contracts"`
+		Implementations       []Placement `json:"implementations"`
 	} `json:"spec"`
 }
 
@@ -130,8 +132,11 @@ func Build(root string, schema []byte) ([]byte, []string) {
 		if ps == nil {
 			ps = []Provider{}
 		}
+		errs = append(errs, checkPlacements(n, cf.Spec.Implementations, ps)...)
+		pl := append([]Placement{}, cf.Spec.Implementations...)
+		sort.Slice(pl, func(i, j int) bool { return pl[i].Blueprint < pl[j].Blueprint })
 		out.Capabilities = append(out.Capabilities, entry{Name: n, Title: cf.Spec.Title, DefaultImplementation: cf.Spec.DefaultImplementation,
-			CompositeKind: cf.Spec.CompositeKind, Contracts: cf.Spec.Contracts, Providers: ps})
+			CompositeKind: cf.Spec.CompositeKind, Contracts: cf.Spec.Contracts, Providers: ps, Implementations: pl})
 	}
 	if len(errs) > 0 {
 		return nil, errs
@@ -144,6 +149,41 @@ func Build(root string, schema []byte) ([]byte, []string) {
 		return nil, []string{IndexPath + ": " + err.Error()}
 	}
 	return buf.Bytes(), nil
+}
+
+// checkPlacements: every provider of the capability has exactly one spec.implementations entry, and every
+// entry names a provider.
+func checkPlacements(capability string, pl []Placement, ps []Provider) []string {
+	var errs []string
+	file := ContractsDir + "/" + capability + ".yaml"
+	seen := map[string]bool{}
+	for _, p := range pl {
+		if seen[p.Blueprint] {
+			errs = append(errs, fmt.Sprintf("%s: spec.implementations lists %s twice", file, p.Blueprint))
+		}
+		seen[p.Blueprint] = true
+		provides := false
+		for _, q := range ps {
+			provides = provides || q.Blueprint == p.Blueprint
+		}
+		if !provides {
+			errs = append(errs, fmt.Sprintf("%s: spec.implementations names %s, which does not provide %s", file, p.Blueprint, capability))
+		}
+		if p.InstanceInModule != (p.ChartRepository != "") {
+			errs = append(errs, fmt.Sprintf("%s: %s names a chartRepository exactly when its instance is in the module", file, p.Blueprint))
+		}
+		if p.Contexts != nil {
+			if _, err := regexp.Compile("^(" + p.Contexts.Epoch + ")$"); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %s: contexts.epoch is not a pattern: %v", file, p.Blueprint, err))
+			}
+		}
+	}
+	for _, q := range ps {
+		if !seen[q.Blueprint] {
+			errs = append(errs, fmt.Sprintf("%s: %s provides %s but spec.implementations does not say where its instance lives", file, q.Blueprint, capability))
+		}
+	}
+	return errs
 }
 
 func compileSchema(schema []byte) (*jsonschema.Schema, error) {

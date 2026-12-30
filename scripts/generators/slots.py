@@ -171,7 +171,7 @@ def generate(root):
             entry = expected_by_name.get(release_name)
             if entry is None:
                 verdict = "not declared"
-            elif set(str(x) for x in entry.get("depends_on") or []) == set(needs):
+            elif set(str(x) for x in entry.get("depends_on") or []) == {re.sub(r":=[^}]*", "", need) for need in needs}:
                 verdict = "same"
             else:
                 verdict = "differs"
@@ -188,7 +188,7 @@ def generate(root):
     unlisted = [name for name in on_disk if name not in registered]
     if unlisted:
         lines += [
-            "Flux never applies these files.",
+            "The kit does not apply these files. Flux applies none of them but the release part of a slot that one provider overlay lists (clusters/_template/providers/<pack>/kustomization.yaml): scripts/check-bootstrap-deps.sh fails a file listed nowhere.",
             "",
             "| File | HelmRelease |",
             "|---|---|",

@@ -12,13 +12,28 @@
 // one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
-// pins; every image of each chart rendered with helm template once per value
+// pins, save an unlisted Blueprint that says its image is not built
+// (unbuilt.go); every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
-// of its Chart.yaml annotation artifacthub.io/images, of the kit's plain
-// manifests and of its image overrides; every Crossplane package of the kit;
+// and once more per value set with the values documents its valuesFrom reads
+// that the shared kit holds merged under them (layers.go: the mesh layer turns
+// on Cilium's mesh API server; a layer the shared kit does not hold fails the
+// build unless runtimeLayers names its writer, or the folder of each provider
+// pack that holds it), and with the values of each patch of the slot's release
+// over them (patches.go); a required targetPath of valuesFrom gets the value
+// of the Sovereign variable it reads, else a placeholder for the value only
+// the Sovereign holds (targets.go); every first-party image those renderings
+// hand to a container in an argument or an environment variable, which is the
+// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// every image of its Chart.yaml annotation
+// artifacthub.io/images, of the kit's plain manifests and of its image
+// overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
-// be fails the build, and all such are named. The value sets are KEY=VALUE
+// be fails the build, and all such are named. An OpenTofu provider package is
+// asked for at the origin the cutover copies it from, by its listed digest
+// (tofuorigin.go); --tofu-providers asks that alone, before a candidate
+// exists. The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
 // Two runs on one commit write the same bytes.
 package releasebuild
@@ -40,10 +55,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// defaultValueSets render the kit for one region and for the secondary
-// region of two (the sets of scripts/check-mothership-proxy-image-path.sh).
+// defaultValueSets render the kit for one region, for the secondary region of
+// two with the switches of a running pair, and for one region with the
+// capabilities a creation may switch on (the sets of
+// scripts/check-mothership-proxy-image-path.sh). A slot whose chart renders an
+// image only when such a key is set gives that image only here;
+// TestNoSwitchOfTheKitAddsAnImageTheReleaseLacks holds that none is left out.
 var defaultValueSets = []string{"tests/fixtures/variables/today.env",
-	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env"}
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env",
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env"}
 
 // registryKeys are the keys of the first value set a build needs.
 var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
@@ -59,6 +79,12 @@ type deps struct {
 type input struct {
 	tree, commit, created, version, channel, out string
 	valueSets, upgradeFrom                       []string
+	// kitOnly: write the kit artifact alone (kitOnlyBuild).
+	kitOnly bool
+	// tofuOnly: ask the origin for the listed provider packages alone (tofuOriginCheck).
+	tofuOnly bool
+	// outside: the paths outside the kit that it names (kitOutside).
+	outside []string
 }
 
 type multiFlag []string
@@ -66,7 +92,7 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable)"
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers]"
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -85,8 +111,10 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	repo := fs.String("repo", ".", "the git checkout that holds the commit")
 	var sets, upgrade multiFlag
 	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
+	fs.BoolVar(&in.kitOnly, "kit-only", false, "write the kit artifact alone: no release.yaml, no chart, image or provider pack")
+	fs.BoolVar(&in.tofuOnly, "tofu-providers", false, "ask the origin for every listed OpenTofu provider package and write nothing")
 	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
-	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 {
+	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 || (in.kitOnly && in.tofuOnly) {
 		return nil, errors.New(usage)
 	}
 	in.valueSets, in.upgradeFrom = sets, upgrade
@@ -116,6 +144,21 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	if in.commit, in.created, err = extract(ctx, "git", *repo, *commit, tree, keep); err != nil {
 		return nil, err
 	}
+	if in.tofuOnly {
+		return tofuOriginCheck(ctx, tree, d)
+	}
+	// SOV-510: the kit artifact also holds every file outside the kit that a
+	// kustomization.yaml of the kit names, at its path in the tree.
+	outside, err := kitOutside(tree)
+	if err != nil {
+		return nil, err
+	}
+	if len(outside) > 0 {
+		if _, _, err = extract(ctx, "git", *repo, in.commit, tree, func(p string) bool { return underAny(p, outside) }); err != nil {
+			return nil, err
+		}
+	}
+	in.outside = outside
 	in.tree = tree
 	return build(ctx, in, d)
 }
@@ -128,12 +171,14 @@ type chartJob struct {
 	slots []*slot
 }
 
-func build(ctx context.Context, in input, d deps) ([]string, error) {
+// readValueSets reads each value set of tree; the first must set every key
+// of registryKeys.
+func readValueSets(tree string, valueSets []string) ([]map[string]string, error) {
 	var sets []map[string]string
-	for _, s := range in.valueSets {
+	for _, s := range valueSets {
 		vars := map[string]string{}
 		for _, f := range strings.Split(s, "+") {
-			b, err := os.ReadFile(filepath.Join(in.tree, filepath.FromSlash(f))) // #nosec G304 -- a value file of the commit
+			b, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(f))) // #nosec G304 -- a value file of the commit
 			if err == nil {
 				err = parseVars(f, b, vars)
 			}
@@ -143,12 +188,27 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		sets = append(sets, vars)
 	}
-	v := sets[0]
 	for _, k := range registryKeys {
-		if v[k] == "" {
-			return nil, fmt.Errorf("the value set %s does not set %s", in.valueSets[0], k)
+		if sets[0][k] == "" {
+			return nil, fmt.Errorf("the value set %s does not set %s", valueSets[0], k)
 		}
 	}
+	return sets, nil
+}
+
+// xpkgPathOf maps a Crossplane package to its path in the release.
+func xpkgPathOf(v map[string]string) func(ref) (string, error) {
+	return func(r ref) (string, error) {
+		return v["REGISTRY_PATH_XPKG"] + "/" + strings.TrimPrefix(r.Repo, v["REGISTRY_PATH_XPKG"]+"/"), nil
+	}
+}
+
+func build(ctx context.Context, in input, d deps) ([]string, error) {
+	sets, err := readValueSets(in.tree, in.valueSets)
+	if err != nil {
+		return nil, err
+	}
+	v := sets[0]
 	k8sMin := strings.SplitN(v["K3S_VERSION"], "+", 2)[0]
 	k8sMax := k8sMin
 	if p := strings.Split(k8sMin, "."); len(p) == 3 {
@@ -161,6 +221,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if entries, err := os.ReadDir(in.out); err == nil && len(entries) > 0 {
 		return nil, fmt.Errorf("the output folder %s is not empty", in.out)
 	}
+	if in.kitOnly {
+		return kitOnlyBuild(in, v)
+	}
 	work, err := os.MkdirTemp("", "release-build-work-")
 	if err != nil {
 		return nil, err
@@ -172,6 +235,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	}
 	bps, err := blueprintCharts(in.tree, v["REGISTRY_HOST"], v["REGISTRY_PATH_CHARTS"])
 	if err != nil {
+		return nil, err
+	}
+	if bps, err = withoutUnbuilt(in.tree, bps, kit.slots); err != nil {
 		return nil, err
 	}
 	jobs := map[string]*chartJob{}
@@ -210,11 +276,14 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 	}
-	xpkgPath := func(r ref) (string, error) {
-		return v["REGISTRY_PATH_XPKG"] + "/" + strings.TrimPrefix(r.Repo, v["REGISTRY_PATH_XPKG"]+"/"), nil
+	arts, problems = resolveAll(ctx, d, images, m.path, m.source, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), nil, release.KindXpkg, arts, problems)
+	packages, err := listedPackages(in.tree)
+	if err != nil {
+		return nil, err
 	}
-	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
-	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPath, release.KindXpkg, arts, problems)
+	absent, unread := askTofuOrigin(ctx, d, packages)
+	problems = append(append(problems, absent...), unread...)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
@@ -225,7 +294,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	kitDigest, err := writeKit(in, lay, v["REGISTRY_PATH_RELEASE"], note)
+	kitDigest, err := writeKit(in, lay, v, note)
 	if err != nil {
 		return nil, err
 	}
@@ -246,10 +315,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	for _, a := range rel.Artifacts {
 		count[a.Kind]++
 	}
-	return []string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
+	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack]),
-		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, nil
+		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
 }
 
 // chartImages fetches the chart of j and returns the images of its
@@ -280,8 +349,19 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	var todo []rendering
 	for _, s := range j.slots {
-		for si, values := range s.values {
+		for si, own := range s.values {
+			values, err := s.withTargets(si, own)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
 			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
+		}
+		for _, l := range s.layered {
+			values, err := s.withTargets(l.set, l.values)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
+			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), values})
 		}
 	}
 	if len(j.slots) == 0 {
@@ -316,18 +396,15 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 
 // resolveAll parses, maps and resolves each reference of list once, and
 // appends one artifact to arts for each, or one problem to problems.
-func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
+func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), sourceOf func(ref) string, kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
 	seen := map[string]bool{}
 	for _, f := range list {
 		if seen[f.value] {
 			continue
 		}
 		seen[f.value] = true
-		r, err := parseRef(f.value)
-		var p, digest string
-		if err == nil {
-			p, err = pathOf(r)
-		}
+		r, p, err := place(f.value, pathOf)
+		var digest string
 		if err == nil {
 			digest, err = d.resolve(ctx, r)
 		}
@@ -336,6 +413,9 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
+		if sourceOf != nil {
+			a.Source = sourceOf(r)
+		}
 		if r.Tag != "" {
 			a.Tags = []string{r.Tag}
 		}
@@ -344,13 +424,28 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 	return arts, problems
 }
 
-// dedupe merges the artifacts with one path and digest; their tags join.
+// place parses one reference and maps it to its path in the release: what
+// the build does with a reference before it asks a registry.
+func place(s string, pathOf func(ref) (string, error)) (ref, string, error) {
+	r, err := parseRef(s)
+	if err != nil {
+		return r, "", err
+	}
+	p, err := pathOf(r)
+	return r, p, err
+}
+
+// dedupe merges the artifacts with one path and digest; their tags join, and
+// of two sources, which hold the same bytes, the first by name stays.
 func dedupe(in []release.Artifact) []release.Artifact {
 	by := map[string]int{}
 	var out []release.Artifact
 	for _, a := range in {
 		if i, ok := by[a.Path+"@"+a.Digest]; ok {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
+			if out[i].Source == "" || (a.Source != "" && a.Source < out[i].Source) {
+				out[i].Source = a.Source
+			}
 			continue
 		}
 		by[a.Path+"@"+a.Digest] = len(out)

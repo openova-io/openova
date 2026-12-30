@@ -45,9 +45,11 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
 // previewDefaultRegion — placeholder region stamped on a topology
@@ -170,8 +172,8 @@ func applicationUpdateRequestNormalize(b applicationUpdateRequest) applicationUp
 // so every Save stored a bare STRING and discarded the rest of what the console
 // sent — `targets[]` (the whole #3969 per-region model the PlacementEditor
 // submits: region, cluster, vcluster, role, standbyType), plus `vcluster` and
-// `clusters` (#3373). Two consequences, both measured on hw293
-// (dep a0077ba47e3720e5):
+// `clusters` (#3373). Two consequences, both measured live
+// on a Sovereign:
 //
 //  1. `spec.placement.targets` was never written by anything, while the
 //     TopologyTab reads it as rung 2 of its resolution chain — so the per-target
@@ -454,7 +456,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// #6136 — read through placementFromSpec, the dual-form seam (#5422), NOT a
 	// raw NestedString. `spec.placement` is dual-form by CRD design, and a raw
 	// string read returns ok=false against the object form — so on any
-	// object-form Application (hw293's `uat50-ahs-pg`) curMode was "" and the
+	// object-form Application (measured live) curMode was "" and the
 	// destructive-transition gate below compared against an empty current
 	// posture. `topologyTransitionAllowed("", …)` cannot see an active-active →
 	// singleton scale-down, so the `?force=true` confirmation silently never
@@ -576,25 +578,21 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// CTL-162 — the edit is committed to the Application's file (a live one with
-	// no file is adopted first); Flux applies it.
+	// CTL-162 — the edit is committed to the Application's file (a live one with none is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
 		var out intent.Outcome
+		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters
 		if err == nil {
 			out, err = intent.UpdateApplication(r.Context(), d, cur.GetNamespace(), cur.GetName(), strings.Trim(r.Header.Get("If-Match"), `" `),
-				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
+				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); committed = f; return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
 		}
 		if err != nil {
 			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)
 			intent.WriteRefusal(w, err)
 			return
 		}
-		var answer any // nil: not applied yet, 202
-		if updated := intent.Object(d, out); updated != nil {
-			answer = applicationUpdateAnswer(updated)
-		}
-		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), http.StatusOK, answer)
+		intent.AnswerUpdate(w, d, out, cur.GetNamespace(), committed, applicationUpdateAnswer)
 		return
 	}
 	// The platform's own: a chart-seeded Application commits its placement to Git
@@ -608,16 +606,13 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 
 // applicationUpdatePatch makes the edit of body on patched.
 func applicationUpdatePatch(patched *unstructured.Unstructured, body applicationUpdateRequest) {
+	defer workspacegate.Keep(patched)()
 	curPlacementRaw, _, _ := unstructured.NestedFieldCopy(patched.Object, "spec", "placement")
 	if body.BlueprintRef != nil && strings.TrimSpace(body.BlueprintRef.Version) != "" {
 		_ = unstructured.SetNestedField(patched.Object, body.BlueprintRef.Version, "spec", "blueprintRef", "version")
 	}
 	if body.Parameters != nil {
-		paramsCopy := make(map[string]interface{}, len(body.Parameters))
-		for k, v := range body.Parameters {
-			paramsCopy[k] = v
-		}
-		_ = unstructured.SetNestedMap(patched.Object, paramsCopy, "spec", "parameters")
+		_ = unstructured.SetNestedMap(patched.Object, instances.KeepServerName(patched, body.Parameters), "spec", "parameters")
 	}
 	if body.Placement != nil {
 		// One vocabulary (#3375 DoD-1) + one dual-form producer (#6136): the
@@ -639,8 +634,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 		// (defaultedParameters); this door never re-derived it, so a Save that
 		// moved an Application to active-hot-standby left
 		// `spec.parameters.topology.mode: singleton` in place and the
-		// HelmRelease went on rendering a singleton. Measured on hw293: PUT
-		// 200, generation bumped, parameters.topology still singleton.
+		// HelmRelease went on rendering a singleton.
 		//
 		// Only on a placement-ONLY edit: a caller who sent `parameters`
 		// explicitly is authoritative over their own tree and is never
@@ -724,16 +718,16 @@ func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpda
 	return resp
 }
 
-// writeApplicationUpdateSoftError was removed in #5542: it emitted HTTP
-// 200 for every PUT failure so an external matrix runner could read
-// must_contain tokens off the body, and it had NO callers anywhere in the
-// module — dead code carrying the docs/PRINCIPLES.md A8 shape, which is
-// the template the next handler would have copied. A8's ruling is that
-// this shape gets deleted, not patched. The live PUT error paths use
-// writeBadRequest / writeNotFound / writeInternalError, which already
-// return their true status.
+// writeApplicationUpdateSoftError (HTTP 200 for every PUT failure, the docs/PRINCIPLES.md A8 shape) was removed
+// in #5542; the PUT error paths answer their true status.
 
 // ── HTTP handler — uninstall (DELETE) ───────────────────────────────
+
+// writeAlreadyDeleted answers 200: Application name in namespace ns is already deleted; how qualifies it.
+func writeAlreadyDeleted(w http.ResponseWriter, name, ns, how string) {
+	writeJSON(w, http.StatusOK, applicationDeleteResponse{Kind: "Application", Name: name, Namespace: ns, Status: "already-deleted",
+		HTTPStatus: "200", Deleted: true, Message: fmt.Sprintf("Application %q already deleted%s; status: deleted", name, how)})
+}
 
 // HandleApplicationDelete — DELETE
 // /api/v1/sovereigns/{id}/applications/{name}
@@ -774,6 +768,15 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 	cur, getErr := getApplicationCR(r.Context(), client, name, ns)
 	if getErr != nil {
 		if apierrors.IsNotFound(getErr) {
+			// The same delete sent again after a removal whose last rebuild failed rebuilds the sections.
+			if ref, gone := binding.RebuildAfterRemoval(r.Context(), h.appIntent, h.endpointDeps.CapabilityIndex, ns, name, intentAuthor(r.Context())); gone {
+				if ref != nil {
+					ref.Write(w)
+					return
+				}
+				writeAlreadyDeleted(w, name, ns, "")
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]string{
 				"error":  "application-not-found",
 				"detail": fmt.Sprintf("Application %q not found", name),
@@ -790,10 +793,10 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 	// CTL-162 — the file is deleted (a live one without is adopted first), Flux
 	// prunes the object; the platform's own are deleted in the cluster as before.
 	if !intent.PlatformOwned(cur) {
-		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
-		var out intent.Outcome
-		if err == nil {
-			out, err = intent.DeleteApplication(r.Context(), d, cur.GetNamespace(), name, intentAuthor(r.Context()), gitwrite.ViaAPI)
+		d, out, ref, err := binding.DeleteApplication(r.Context(), h.appIntent, h.endpointDeps.CapabilityIndex, cur, name, intentAuthor(r.Context()))
+		if ref != nil {
+			ref.Write(w)
+			return
 		}
 		if err != nil {
 			h.log.Warn("application delete: commit failed", "depId", depID, "name", name, "err", err)
@@ -813,15 +816,7 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 		r.Context(), name, metav1.DeleteOptions{}); delErr != nil {
 		if apierrors.IsNotFound(delErr) {
 			// Already gone — idempotent success.
-			writeJSON(w, http.StatusOK, applicationDeleteResponse{
-				Kind:       "Application",
-				Name:       name,
-				Namespace:  cur.GetNamespace(),
-				Status:     "already-deleted",
-				HTTPStatus: "200",
-				Deleted:    true,
-				Message:    fmt.Sprintf("Application %q already deleted (cascade complete); status: deleted", name),
-			})
+			writeAlreadyDeleted(w, name, cur.GetNamespace(), " (cascade complete)")
 			return
 		}
 		h.log.Warn("application delete: failed",
@@ -1039,7 +1034,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 		target.Placement = *body.Placement
 	}
 	if body.Parameters != nil {
-		target.Parameters = body.Parameters
+		target.Parameters = instances.KeepServerName(cur, body.Parameters)
 	}
 
 	// Default placement.mode to the canonical "singleton" (#3375 DoD-1)

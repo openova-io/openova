@@ -1,0 +1,105 @@
+# Definition VirtualMachineSnapshot: one snapshot of one VirtualMachine of the
+# same namespace (contract C6, docs/contracts/c6-crossplane-conventions.md,
+# sections Definitions, Compositions and selection, and Single writer; the
+# decision record is docs/adr/0031-infrastructure-plane.md).
+#
+# Each pack's provider overlay installs that pack's Composition,
+# clusters/_template/providers/<pack>/compositions/virtualmachinesnapshot-native.yaml,
+# which composes one unit Workspace named as the snapshot, external name
+# <namespace>-<name>, of the pack's module day2/virtualmachinesnapshot. A
+# Composition reads only its own composite, so the snapshot carries the
+# machine's cloud identifier (the VirtualMachine's status.cloudId) beside its
+# name: the writer of the snapshot copies it, as the patch controller does for
+# a pre-patch snapshot. The reference is fixed at creation; a snapshot of
+# another machine is another snapshot. Deleting the snapshot deletes what the
+# cloud made of it.
+#
+# The packs differ in what they capture: the Huawei pack makes an image of the
+# machine's system disk, crash-consistent (taken while the machine runs, as
+# after a power loss); the local pack captures nothing and reports no
+# identifier. A pack's cloud profile says which by spec.machines.snapshot.
+{{- $default := dig "virtualmachinesnapshot" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.virtualmachinesnapshot is %q: it must name the default Composition of VirtualMachineSnapshot, such as virtualmachinesnapshot-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: virtualmachinesnapshots.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: virtualmachinesnapshot
+spec:
+  group: compose.openova.io
+  names:
+    kind: VirtualMachineSnapshot
+    plural: virtualmachinesnapshots
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: MACHINE
+          type: string
+          jsonPath: .spec.machineRef.name
+        - name: RETAIN
+          type: integer
+          jsonPath: .spec.retainDays
+        - name: TAKEN
+          type: date
+          jsonPath: .status.takenAt
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: One snapshot of one virtual machine of the same namespace.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 63
+            spec:
+              type: object
+              required: [machineRef]
+              properties:
+                machineRef:
+                  type: object
+                  required: [name, cloudId]
+                  description: The VirtualMachine to capture, in the snapshot's namespace. Fixed at creation.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: machineRef is fixed at creation; a snapshot of another machine is another snapshot.
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      description: The name of the VirtualMachine, in the snapshot's namespace.
+                    cloudId:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: '^[A-Za-z0-9][-A-Za-z0-9_]*$'
+                      description: The machine's identifier in the cloud, the VirtualMachine's status.cloudId, copied by the writer of the snapshot because a Composition reads only its own composite.
+                retainDays:
+                  type: integer
+                  default: 7
+                  minimum: 1
+                  maximum: 90
+                  description: How many days the snapshot is kept after it is taken. The patch controller deletes a machine's pre-patch snapshots past this age when it takes the next one.
+            status:
+              type: object
+              properties:
+                snapshotIds:
+                  type: array
+                  items:
+                    type: string
+                  description: The identifiers of what the cloud made, the module's output snapshot_ids; empty on a pack that captures nothing.
+                takenAt:
+                  type: string
+                  format: date-time
+                  description: When the snapshot was taken, the module's output taken_at.

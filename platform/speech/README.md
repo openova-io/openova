@@ -45,4 +45,4 @@ ffmpeg -i jfk.wav -t 5 -ac 1 -ar 16000 -c:a libopus -b:a 32k -map_metadata -1 -f
 
 Tests: `chart/tests/render.sh` (the rules at render), `chart/tests/function-test-render.sh` (the test hook), `chart/tests/model-load.sh` (a real run of the image: fetch from the hub, copy from a model image pulled by digest from a registry, and from each a transcription of the sample and a pass of the rendered function test's script).
 
-Single region (`topology: singleton`): the model plane runs in the region whose `MODEL_PLANE_HOME` is true.
+Single region (`topology: singleton`): the model plane runs in the region whose `SECONDARY_EDGE_SUSPEND` is true (the primary), the key the kit slot sets `home` from.

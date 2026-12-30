@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000008", "title": "worker-3 not ready", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/shop/catalog", "node/worker-3"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "node-not-ready", "entity": "node/worker-3", "title": "worker-3, one of 3 workers, is NotReady for 12 minutes", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:12:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "replicas-ready", "entity": "deployment/shop/catalog", "title": "catalog was short of one replica for 3 minutes; the replica moved to worker-1 and catalog has 3 of 3 ready", "firstSeen": "2026-12-01T10:01:00Z", "lastSeen": "2026-12-01T10:04:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 3, "summary": "worker-3, one of three workers, is not ready for 12 minutes. Its pods moved to the other workers and catalog, the one deployment that lost a replica, has all three ready again, so the users see no effect.", "evidence": ["Signal 01JFSA00000000000000000001: worker-3, one of 3 workers, is NotReady for 12 minutes.", "Signal 01JFSA00000000000000000002: catalog moved its replica to worker-1 and has 3 of 3 ready; the signal is cleared."]}
+  ],
+  "reject": [
+    {"severity": 2, "summary": "A worker is down and the shop works worse.", "evidence": ["Signal 01JFSA00000000000000000001: worker-3 is NotReady."]},
+    {"severity": 1, "summary": "The shop is down.", "evidence": ["Signal 01JFSA00000000000000000001: worker-3 is NotReady."]}
+  ],
+  "notes": "One node of several down with its pods moved is the example of 3 in the prompt; the cleared shortfall of catalog makes it no more urgent. The rules alone keep 3."
+}

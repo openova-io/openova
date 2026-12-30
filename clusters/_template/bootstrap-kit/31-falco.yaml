@@ -31,7 +31,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -55,7 +55,7 @@ spec:
       # 1.0.2: falco + falcoctl images via Sovereign-local Harbor proxy
       # (#5017-class — kyverno denied the raw docker.io refs on DS roll,
       # freezing step-08's forced roll on hw242).
-      version: 1.0.2
+      version: 1.0.5
       sourceRef:
         kind: HelmRepository
         name: bp-falco

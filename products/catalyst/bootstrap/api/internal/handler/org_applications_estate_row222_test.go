@@ -88,11 +88,11 @@ func row222Handler(t *testing.T, breakApplicationList bool, objs ...*unstructure
 	t.Helper()
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                  row222Host,
 		TenantID:              "7283eb4a-19e5-4e86-9066-d4aa26762064",
 		TenantKind:            store.TenantKindOrg,
@@ -103,7 +103,7 @@ func row222Handler(t *testing.T, breakApplicationList bool, objs ...*unstructure
 	}); err != nil {
 		t.Fatalf("put demo: %v", err)
 	}
-	h.SetTenantRegistry(reg)
+	h.SetTenantIndex(reg)
 
 	gvrToList := map[schema.GroupVersionResource]string{
 		applicationGVR:       "ApplicationList",

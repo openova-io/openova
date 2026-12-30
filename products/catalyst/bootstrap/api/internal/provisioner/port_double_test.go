@@ -3,6 +3,7 @@ package provisioner
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -11,13 +12,31 @@ import (
 
 // The tests of this package cannot import the adapters, because the adapters
 // import this package. They run against portDouble, registered under the
-// names of the two cloud packs (once, as the CloudProvider of the adoption
-// stand-ins of adoption_kinds_test.go) so that Validate reads the real cloud
-// profiles of the repository. Its Normalize applies only the rule every
-// adapter shares, the required credentials; each adapter's own rules are
-// tested in its package.
+// names of the two cloud packs so that Validate reads the real cloud profiles
+// of the repository. Its Normalize applies only the rule every adapter
+// shares, the required credentials; each adapter's own rules are tested in
+// its package. "plain" is a registered adapter with no optional capability.
 func init() {
 	ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "infra", "providers")
+	providers.RegisterProvider("huawei", labelDouble{portDouble{name: "huawei"}, func(code, _ string) string {
+		return providers.RegionLabelOf("hw", code)
+	}})
+	providers.RegisterProvider("hetzner", labelDouble{portDouble{name: "hetzner"}, func(_, cloudRegion string) string {
+		return providers.RegionLabelOf("hz", strings.TrimRight(cloudRegion, "0123456789"))
+	}})
+	providers.RegisterProvider("plain", portDouble{name: "plain"})
+}
+
+// labelDouble is a portDouble that labels its regions, for the runs of a
+// deployment of two providers. The labels of the real adapters are tested in
+// tfvarsgolden.
+type labelDouble struct {
+	portDouble
+	label func(code, cloudRegion string) string
+}
+
+func (d labelDouble) RegionLabel(code, cloudRegion string) string {
+	return d.label(code, cloudRegion)
 }
 
 type portDouble struct{ name string }

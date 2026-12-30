@@ -16,13 +16,18 @@ import (
 var mothershipOnly = []string{
 	"DELETE /api/v1/deployments/{id}",
 	"DELETE /api/v1/deployments/{id}/release-subdomain",
+	"GET /api/v1/deployments/{id}/custody",
 	"GET /api/v1/deployments/{id}/kubeconfig",
 	"POST /api/v1/deployments",
 	"POST /api/v1/deployments/{id}/mint-handover-token",
 	"POST /api/v1/deployments/{id}/network-registry",
+	"POST /api/v1/deployments/{id}/notification-caller",
 	"POST /api/v1/deployments/{id}/phases/{phase}/retry",
 	"POST /api/v1/deployments/{id}/republish-dns",
 	"POST /api/v1/deployments/{id}/wipe",
+	"POST /api/v1/fleet/move-records",
+	"POST /api/v1/handover/finalise/{id}",
+	"POST /api/v1/internal/deployments/import-released",
 	"POST /api/v1/registrar/{registrar}/set-ns",
 }
 

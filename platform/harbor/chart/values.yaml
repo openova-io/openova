@@ -18,7 +18,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: harbor
-    version: "1.18.3"
+    version: "1.18.6"
     repo: "https://helm.goharbor.io"
 
 # ─── Upstream chart values (subchart key: harbor) ────────────────────────
@@ -190,7 +190,7 @@ harbor:
     internal:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/redis-photon
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 64Mi
@@ -207,7 +207,7 @@ harbor:
 
   # ─── Image pin (per docs/INVIOLABLE-PRINCIPLES.md #4) + Harbor
   # proxy-cache pull (#3296, #3267 class) ────────────────────────────────
-  # Every component image is pinned to appVersion 2.14.3 AND pulled
+  # Every component image is pinned to appVersion 2.14.6 AND pulled
   # THROUGH the Harbor proxy-cache. Bare `goharbor/*` refs match NEITHER
   # kyverno `harbor-proxy-pull` (Enforce) glob (`*/proxy-*/*`,
   # `*/openova-io/*`); original pods are admitted pre-enforcement during
@@ -243,7 +243,7 @@ harbor:
   nginx:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/nginx-photon
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 2
     topologySpreadConstraints:
       - maxSkew: 1
@@ -271,7 +271,7 @@ harbor:
   portal:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-portal
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -284,7 +284,7 @@ harbor:
   core:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-core
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     # SOV-138: two copies on two nodes, see nginx above.
     replicas: 2
     topologySpreadConstraints:
@@ -314,11 +314,15 @@ harbor:
     # the same Secret as secretName above.
     podAnnotations:
       secret.reloader.stakater.com/reload: "harbor-token-key"
+    # SEC-292: the core pods' own account, which templates/database-static.yaml
+    # renders. On the shared database the core reads the copy of its static
+    # role's password, which is per namespace and account, as this account.
+    serviceAccountName: harbor-core
 
   jobservice:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-jobservice
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -336,7 +340,7 @@ harbor:
     registry:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/registry-photon
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 256Mi
@@ -347,7 +351,7 @@ harbor:
     controller:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-registryctl
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 64Mi
@@ -375,7 +379,7 @@ harbor:
     enabled: false
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/trivy-adapter-photon
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -520,13 +524,17 @@ registryProjects:
     charts: openova-io
     release: openova-io/release
     providerPacks: openova-io/provider-packs
-    tofuProviders: tofu-providers
+    tofuProviders: openova-io/tofu-providers
     nodeArtifacts: node-artifacts
-  # REGISTRY_PATH_XPKG. Its project is created here only when
-  # createXpkgProject is true. Until the closure copy fills it, the
-  # self-sovereign-cutover chart creates it as a pull-through project.
+  # REGISTRY_PATH_XPKG. Its first path segment is a public project, which the
+  # closure copy fills with the release's Crossplane packages.
   xpkgPath: proxy-xpkg
-  createXpkgProject: false
+  # The paths of a release that no key above covers: an image of a registry
+  # without an entry in proxyProjectsJSON is listed at its bare repository.
+  # The first path segment of each is a public project. nvidia: the image
+  # nvidia/tritonserver of nvcr.io. The closure copy names a project missing here.
+  releasePaths:
+    - nvidia
   # REGISTRY_PATH_VULN_DB. Its first path segment is a pull-through project
   # to the origin registry: the vulnerability database of the scanner.
   vulnDBPath: proxy-vulndb/aquasecurity/trivy-db
@@ -545,17 +553,41 @@ registryProjects:
 # of docs/contracts/c5-upstream-variables.schema.json, and regionKey from the
 # kit key SOVEREIGN_REGION_KEY. Nothing renders while host is empty or equals
 # originHost.
+# Once consume (SOVEREIGN_CONSUME) is local the nodes send a pull of a
+# first-party image named hostedImages/<name> to this registry's hosted project,
+# which is private. The kubelet picks a login by the image's name, so the Job
+# then writes the same login under the key hostedImages as well (SOV-677); while
+# consume is origin it does not, so that login never goes to the origin.
 pullRobot:
   enabled: true
   image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
   host: ""
   originHost: ""
+  consume: origin
+  hostedImages: ghcr.io/openova-io/openova
   secretName: ghcr-pull
   secretNamespace: flux-system
   # The robot is named <name>-<regionKey>: regionKey in lower case, each run
   # of other characters one hyphen. Each region's Job owns its own robot.
   name: local-pull
   regionKey: ""
+
+# ─── The login of the release copy (SOV-520) ─────────────────────────────
+# templates/release-sync-login-job.yaml runs `sovereign-ops release-login`:
+# it keeps a system robot <name>-<regionKey> (named like the pull robot) that
+# may push and pull the release project (the first segment of
+# registryProjects.paths.release) and nothing else, and writes its login as
+# the config.json of pullRobot.host into OpenBao at openbaoPath, logging in
+# as producer release-sync-login of bp-openbao. The SecretProviderClass of
+# the CronJob release-sync (clusters/_template/release-sync) reads that one
+# path. It renders where the pull robot renders.
+releaseSyncLogin:
+  enabled: true
+  name: release-sync
+  openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
+  image:
+    repository: "ghcr.io/openova-io/openova/sovereign-ops"
+    tag: "3fa92a2"  # sovereign-ops pin
 
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each
@@ -753,6 +785,20 @@ gateway:
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), all operationally-
 # meaningful sizing/naming values are overridable via per-Sovereign overlays.
 postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # The key is the registry's own Secret (objectstorage-credentials.yaml).
   cluster:
     name: harbor-pg
     # Default to the chart's own targetNamespace. Override via per-Sovereign
@@ -768,7 +814,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     # MUST match harbor.database.external.coreDatabase. Harbor upstream
     # defaults coreDatabase="registry" and connects to a DB named "registry".
     database: registry
@@ -807,6 +853,16 @@ postgres:
   # SOVEREIGN_HARBOR_PG_OWN_CLUSTER=false flip.
   databaseSecretSync:
     enabled: true
+
+# ─── Login to the shared database (SEC-292) ───────────────────────────────
+# With postgres.cluster.enabled and postgres.databaseSecretSync.enabled both
+# false (the Sovereign's shared database, kit slot 19), the core logs in as
+# <harbor.database.external.username>_app, the static role of OpenBao's
+# database engine, and reads its password as a file from the copy the
+# engine's store writes in this region, under the namespace of the shared
+# database's data instance (templates/database-static.yaml).
+sharedDatabase:
+  namespace: shared-data
 
 objectStorage:
   # When false, no credentials Secret is rendered (contabo, local dev,
@@ -890,6 +946,18 @@ tokenKey:
 crossRegion:
   # Render the ClusterMesh global Service + the cross-region CiliumNetworkPolicies.
   enabled: false
+  # ADR-0048: each region keeps a registry of its own (database, session store,
+  # storage path) and nothing sends a registry request to another region. True
+  # renders neither the global Redis Service nor its policies, whatever
+  # `enabled` says, and pins gateway.host in the cluster's DNS to this region's
+  # own gateway (templates/registry-name-pin.yaml). Kit slot 19 fills it with
+  # SOVEREIGN_REGISTRY_PER_REGION, a value fixed at installation; false renders
+  # exactly what an installation without the value has.
+  regionLocal: false
+  # The Service of this region's gateway as <name>.<namespace>. The pin answers
+  # its load balancer addresses, never its ClusterIP: the gateway listens on
+  # the host network, so the ClusterIP answers only on a gateway node.
+  gatewayService: cilium-gateway-cilium-gateway.kube-system
   # This region's role in the pair: primary | secondary. Drives
   # service.cilium.io/shared (the standby must never export a redis of its own)
   # and, independently of `enabled`, whether this region issues the registry

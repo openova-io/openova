@@ -29,6 +29,36 @@ type Store struct {
 	// document and the console only, and the statement carries no 0.000
 	// lines for them.
 	packageLinesOff atomic.Int32
+	// walletCommerce is the WALLET_PROVIDER=commerce switch
+	// (SetWalletOwnedByCommerce): set, an Organization's one store of credit
+	// is its wallet in billing, so a payment recorded for it must be
+	// allocated in full to its open issued statements (postAccountCreditTx) and an
+	// issue never applies engine credit to it. Zero — a fresh Store — is the
+	// internal provider, where the engine's account is the wallet.
+	walletCommerce atomic.Int32
+	// clock is the present the store reads where its caller passes none
+	// (SetClock); nil is the wall clock.
+	clock func() time.Time
+	// usageWritten is the hook OnUsageWritten registers (events.go): told,
+	// after the commit, the Sources whose usage rows a write changed.
+	usageWritten atomic.Pointer[func(sourceIDs []string)]
+}
+
+// SetClock makes the store read the present from now instead of the wall
+// clock: the instant an issue stamps (and the due date counts from), what a
+// Source's spend stop is still in force against, and what the delivery
+// log's retention counts back from. A test that drives a period on a fixed
+// clock sets it once after opening the store, so the store answers at the
+// same instant as the evaluator or the handler it drives; the engine never
+// sets it.
+func (s *Store) SetClock(now func() time.Time) { s.clock = now }
+
+// now is the store's present: the clock SetClock gave, else the wall clock.
+func (s *Store) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // SetPackageIncludedLines turns the included 0.000 lines of a package on a
@@ -44,6 +74,20 @@ func (s *Store) SetPackageIncludedLines(on bool) {
 // PackageIncludedLines reports whether a statement carries a 0.000 line per
 // boolean feature the package includes.
 func (s *Store) PackageIncludedLines() bool { return s.packageLinesOff.Load() == 0 }
+
+// SetWalletOwnedByCommerce says whether WALLET_PROVIDER=commerce owns an
+// Organization's wallet (main.go sets it once at start, from the config).
+func (s *Store) SetWalletOwnedByCommerce(on bool) {
+	var v int32
+	if on {
+		v = 1
+	}
+	s.walletCommerce.Store(v)
+}
+
+// WalletOwnedByCommerce reports whether an Organization's one store of
+// credit is its wallet in billing.
+func (s *Store) WalletOwnedByCommerce() bool { return s.walletCommerce.Load() == 1 }
 
 // New returns a Store over an open connection pool.
 func New(db *sql.DB) *Store { return &Store{db: db} }
@@ -572,6 +616,71 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// with. Appended at the very END: migrations are positional. Located by
 	// content as MigrationDefaultOffer (defaultoffer.go).
 	defaultOfferMigrationSQL,
+	// BSS-090 — the event outbox: an event for the bus is a row written in
+	// the transaction of the state change it reports, and the relay of
+	// internal/bus publishes it. Appended at the very END: migrations are
+	// positional. Located by content as MigrationEventOutbox (events.go).
+	eventOutboxMigrationSQL,
+	// BSS-106 — the published offer: one row per version, written with the
+	// event of its publication. Appended at the very END: migrations are
+	// positional.
+	offerVersionsMigrationSQL,
+	// BSS-111 — the entitlement decisions: one row per decision about an
+	// Organization, with its identifier and sequence, written with its event
+	// when it is published. Appended at the very END: migrations are
+	// positional.
+	entitlementDecisionsMigrationSQL,
+	// BSS-150 — the provider modules: the stored list of the modules a
+	// sovereign-admin switched on, NULL until it is written. Appended at the
+	// very END: migrations are positional. Located by content as
+	// MigrationModules (modules.go).
+	modulesMigrationSQL,
+	// BSS-131 — the received model usage events: the key that books each
+	// one once, and the held ones with their reasons (modelusage.go).
+	// Appended at the very END: migrations are positional.
+	usageEventsMigrationSQL,
+	// BSS-201 — a source's kind is any kind a registered collector serves, so
+	// the fixed list of kinds leaves the schema: the kind CHECK is dropped and
+	// the layer, generated until now from that list, becomes a plain column
+	// the store writes on insert (LayerOfKind). Every row keeps its layer and
+	// the layer CHECK stays. Appended at the very END: migrations are
+	// positional. Located by content as MigrationSourceKinds.
+	sourceKindsMigrationSQL,
+	// BSS-202 — the charge class and the billing period of the bill a usage
+	// line arrived in become columns of the line and part of its key, so the
+	// resource id is the resource's own id for every line. Existing lines get
+	// the class of an ordinary charge and an empty billing period: their key
+	// is what it was. Appended at the very END: migrations are positional.
+	// Located by content as MigrationUsageChargeClass (usage.go).
+	usageChargeClassMigrationSQL,
+	// BSS-122 — a payment intent becomes the wallet attempt: its state, the
+	// ledger row billing answered, and the partial unique index that allows
+	// one open attempt per statement. Appended at the very END: migrations
+	// are positional.
+	walletAttemptMigrationSQL,
+	// BSS-122: the count of asks and the released state.
+	walletAsksMigrationSQL,
+	// BSS-203 — the neutral meter class of a usage line, written by its
+	// collector at insert; lines already stored get it from the backfill the
+	// program runs at start (meterclass.go). Appended at the very END:
+	// migrations are positional. Located by content as MigrationMeterClass.
+	meterClassMigrationSQL,
+	// BSS-301 — this instance's identity, the link mode of a source and the
+	// statements a child instance has sent (federation.go). Appended at the
+	// very END: migrations are positional. Located by content as
+	// MigrationFederation.
+	federationMigrationSQL,
+	// BSS-112 — when the operators were told a decision was not applied in
+	// time, and when a later decision of another writer overtook one; the
+	// decisions recorded before the engine read outcomes count as told, so the
+	// first start sends no notice about them. Appended at the very END, after
+	// the federation migration: migrations are positional. Located by content
+	// as MigrationDecisionNotice.
+	decisionNoticeMigrationSQL,
+	// BSS-302 — where this instance reports its usage and the days it
+	// reported (federation.go). Appended at the very END: migrations are
+	// positional. Located by content as MigrationUplink.
+	uplinkMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the
@@ -716,6 +825,27 @@ UPDATE cost_sources s SET price_book_id = c.price_book_id
 UPDATE cost_sources s SET price_book_id = b.id
   FROM price_books b
  WHERE lower(b.name) = lower('` + PlanBookName + `') AND s.layer = 'platform' AND NOT s.internal AND s.price_book_id IS NULL;
+`
+
+// MigrationSourceKinds is the schema_migrations version of the migration
+// that takes the fixed list of kinds out of cost_sources; its test stands a
+// database at the version before it, seeds a source of every layer, and then
+// applies it.
+var MigrationSourceKinds = func() int {
+	for i, m := range migrations {
+		if m == sourceKindsMigrationSQL {
+			return i + 1
+		}
+	}
+	return len(migrations)
+}()
+
+// sourceKindsMigrationSQL keeps every column, row and value: DROP EXPRESSION
+// turns the generated layer into a plain NOT NULL column holding the value it
+// had, so nothing that reads it changes.
+const sourceKindsMigrationSQL = `
+ALTER TABLE cost_sources DROP CONSTRAINT IF EXISTS cost_sources_kind_check;
+ALTER TABLE cost_sources ALTER COLUMN layer DROP EXPRESSION IF EXISTS;
 `
 
 // Migrate applies every migration not yet recorded in schema_migrations.

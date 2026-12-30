@@ -44,6 +44,7 @@ variables {
   catalyst_api_url      = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).catalyst_api_url
   regions               = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
   default_storage_class = "local-path"
+  storage_driver        = yamldecode(file("profile.yaml")).spec.storage.driver
   variables             = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables
 }
 
@@ -79,6 +80,11 @@ run "two_regions_are_two_clusters" {
     condition     = output.load_balancer_ip == "172.30.1.10" && output.control_plane_ip == "172.30.1.10" && output.console_load_balancer_ip == "172.30.1.10"
     error_message = "the front doors must be the primary control-plane machine's own address."
   }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "--node-label=catalyst.openova.io/node-role=edge")]) && alltrue([for k, m in docker_container.worker : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "catalyst.openova.io/node-role=edge")])
+    error_message = "NET-182: the gateway listeners bind only on edge nodes, so the control-plane machine (the front door) must carry the label catalyst.openova.io/node-role=edge and no worker may."
+  }
 }
 
 run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
@@ -90,48 +96,53 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]) == nonsensitive(local.control_plane_flux_bootstrap[local.control_planes[k].region])])
-    error_message = "#7893: the packed Flux bootstrap document in each control-plane user-data must decode to the document of its region with the kit path and the pack substitutes set."
+    condition     = alltrue([for k, m in docker_container.control_plane : one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]) == nonsensitive(local.control_plane_flux_bootstrap[local.control_planes[k].region])])
+    error_message = "#7893: the Flux bootstrap document each control-plane user-data writes (plain, SOV-153) must be the document of its region with the kit path and the pack substitutes set."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : length(regexall("(?m)^    - patch: '\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: bootstrap-kit, namespace: flux-system\\}, spec: \\{path: \\./clusters/_template/providers/local/kit\\}\\}'$", base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]))) == 1])
+    condition     = alltrue([for k, m in docker_container.control_plane : length(regexall("(?m)^    - patch: '\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: bootstrap-kit, namespace: flux-system\\}, spec: \\{path: \\./clusters/_template/providers/local/kit\\}\\}'$", one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]))) == 1])
     error_message = "SOV-154: the root Kustomization must patch the path of its child bootstrap-kit to the reduced kit."
   }
 
   assert {
-    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : regex("(?m)^  path: \\./(.+)$", base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]))[0]] == ["clusters/_template/root/multi-region-primary", "clusters/_template/root/multi-region-follower-secondary"]
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : regex("(?m)^  path: \\./(.+)$", one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]))[0]] == ["clusters/_template/root/multi-region-primary", "clusters/_template/root/multi-region-follower-secondary"]
     error_message = "SOV-154: the root Kustomization of each region must apply the shared folder of its region layout and role."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SOVEREIGN_CNPG_STORAGE_CLASS: \"local-path\"\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SOVEREIGN_CNPG_STORAGE_CLASS: \"local-path\"\n")])
     error_message = "the ConfigMap sovereign-variables must name the default storage class (the storage gate waits for it)."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      POWERDNS_DNSDIST_HOSTPORT: \"true\"\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CLOUD_STORAGE_DRIVER: \"${var.storage_driver}\"\n")])
+    error_message = "the kit key CLOUD_STORAGE_DRIVER must be the input storage_driver, the driver of the profile."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      POWERDNS_DNSDIST_HOSTPORT: \"true\"\n")])
     error_message = "the DNS server must bind port 53 on the machine's own address."
   }
 
   assert {
-    condition     = strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.10/32\"\n") && strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.11/32\"\n")
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.10/32\"\n") && strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.11/32\"\n")
     error_message = "the load-balancer pool of each region must be one address of external_cidr, never the machine's own address."
   }
 
   assert {
-    condition     = strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SECONDARY_HR_SUSPEND: \"false\"\n") && strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SECONDARY_HR_SUSPEND: \"true\"\n")
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SECONDARY_HR_SUSPEND: \"false\"\n") && strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SECONDARY_HR_SUSPEND: \"true\"\n")
     error_message = "the primary-only releases must run in the primary region and be suspended in the secondary."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      PROVIDER: local\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      PROVIDER: local\n")])
     error_message = "the kit key PROVIDER must be local."
   }
 
   assert {
-    condition     = alltrue([for code, doc in local.control_plane_flux_bootstrap : strcontains(nonsensitive(doc), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")])
-    error_message = "SOV-310: without the parent's kept decision (zone_delegated) the issuer of the central path."
+    condition     = alltrue([for code, doc in local.control_plane_flux_bootstrap : strcontains(nonsensitive(doc), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")])
+    error_message = "SOV-311: the issuer is always that of the own zone; a Sovereign holds no key to the parent's PowerDNS."
   }
 }
 
@@ -147,6 +158,131 @@ run "workers_join_their_region" {
     condition     = [for n in docker_container.worker["region-b-w1"].networks_advanced : n.ipv4_address] == ["172.30.2.20"]
     error_message = "the first worker of a region must have host 20 of the /24 of its region."
   }
+}
+
+# SOV-677: a machine replaced after the switch boots from inputs in which the
+# pivot has set SOVEREIGN_CONSUME to local. Every address in its registry file
+# is the Sovereign's own registry, also with the default body, which sends a
+# public name to its public address.
+run "every_machine_made_after_the_switch_asks_its_own_registry" {
+  command = plan
+  variables {
+    variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, { SOVEREIGN_CONSUME = "local" })
+  }
+
+  assert {
+    condition = length(docker_container.worker) == 2 && alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) :
+      jsonencode(distinct(flatten([for n, r in yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : r.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"])
+      && alltrue([for n in ["*", "docker.io", "ghcr.io"] : contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors), n)])
+      && !contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))), "configs")
+    ])
+    error_message = "A machine made after the switch asks another registry than the Sovereign's own, or holds a login."
+  }
+}
+
+run "before_the_switch_the_registry_file_is_the_body_given" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) : jsonencode(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({ mirrors = {} })])
+    error_message = "A machine's registry file is not the body of registry_mirror_yaml."
+  }
+}
+
+# SOV-724: the default of k3s_version is on the 1.35 line, so every machine
+# starts with the Pod Certificate feature gates: the control plane through the
+# shared server line, every worker through the kubelet-arg of its k3s config
+# file. Below 1.35 neither carries a gate.
+run "pod_certificate_gates_on_every_machine_from_k3s_1_35" {
+  command = plan
+
+  assert {
+    condition     = var.k3s_version == "v1.35.10+k3s1"
+    error_message = "SOV-724: this run must render the module default of k3s_version, v1.35.10+k3s1."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : alltrue([for s in ["\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n", " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), s)])] == [true, true]
+    error_message = "SOV-724: on k3s 1.35 every control-plane machine must start k3s with the five gate flags (SOV-153: the gate string written once, as G)."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-w1", "region-b-w1"] : lookup(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in docker_container.worker[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"])), "kubelet-arg", null)] == [["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"], ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]]
+    error_message = "SOV-724: on k3s 1.35 the k3s config file of every worker must give its kubelet exactly the gates."
+  }
+}
+
+run "pod_certificate_gates_on_no_machine_below_k3s_1_35" {
+  command = plan
+
+  variables {
+    k3s_version = "v1.34.13+k3s1"
+  }
+
+  assert {
+    condition     = join(",", sort(keys(merge(docker_container.control_plane, docker_container.worker)))) == "region-a-cp1,region-a-w1,region-b-cp1,region-b-w1" && alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "feature-gates")])
+    error_message = "SOV-724: below k3s 1.35 no machine may carry a feature gate."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-w1", "region-b-w1"] : keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in docker_container.worker[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"])))] == [["node-ip", "node-label", "server", "token"], ["node-ip", "node-label", "server", "token"]]
+    error_message = "SOV-724: below k3s 1.35 the k3s config file of every worker must hold exactly server, token, node-ip and node-label."
+  }
+}
+
+run "a_kit_without_the_dns_front_changes_no_first_boot" {
+  command = plan
+
+  # machine_nameservers is not set: scripts/local-pack.sh up gives it only for a kit that holds the
+  # DNS front with its host port 53.
+  assert {
+    condition = alltrue(concat(
+      [for k, m in docker_container.control_plane : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "> /etc/resolv.conf")],
+      [for k, m in docker_container.worker : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "> /etc/resolv.conf")],
+    ))
+    error_message = "without the host's name servers no machine may write its /etc/resolv.conf: a kit without the DNS front keeps Docker's resolver."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "\nruncmd:\n  - mkdir -p /var/lib/catalyst\n")])
+    error_message = "without the host's name servers the runcmd of a worker must start as it does without this step."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "\n      ExecStart=/usr/local/bin/k3s agent --disable-default-registry-endpoint\n")])
+    error_message = "SOV-132: every worker must start the k3s agent with --disable-default-registry-endpoint, the registry rule of the control plane: without it a worker pulls a name of registries.yaml from its public address and hands the image to its control plane."
+  }
+}
+
+run "the_dns_front_gives_every_machine_the_hosts_name_servers_before_k3s" {
+  command = plan
+
+  variables {
+    machine_nameservers = ["192.0.2.53", "198.51.100.53"]
+  }
+
+  assert {
+    condition = alltrue([for k, m in docker_container.control_plane : (
+      [for i, c in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd : i if c == "printf 'nameserver %s\\n' 192.0.2.53 198.51.100.53 > /etc/resolv.conf\necho \"[resolver] the host's upstream name servers: 192.0.2.53 198.51.100.53\"\n"][0] <
+      [for i, c in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd : i if try(strcontains(c, "INSTALL_K3S_EXEC="), false)][0]
+    )])
+    error_message = "every control plane must write exactly the host's name servers given into /etc/resolv.conf (the shared template's provider prelude) before it installs k3s: from the moment dnsdist takes host port 53, Cilium sends a host process's query to Docker's 127.0.0.11 to dnsdist, and the machine loses every name."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd[0] == "printf 'nameserver %s\\n' 192.0.2.53 198.51.100.53 > /etc/resolv.conf\necho \"[resolver] the host's upstream name servers: 192.0.2.53 198.51.100.53\"\n"])
+    error_message = "the first item of runcmd on every worker must write exactly the host's name servers given into /etc/resolv.conf, before the k3s agent starts."
+  }
+}
+
+run "a_name_server_on_loopback_is_refused" {
+  command = plan
+
+  variables {
+    machine_nameservers = ["8.8.8.8", "127.0.0.53"]
+  }
+
+  expect_failures = [var.machine_nameservers]
 }
 
 run "network_registry_has_its_form" {
@@ -181,23 +317,37 @@ run "one_region_has_no_mesh_endpoint" {
   }
 
   assert {
-    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")
-    error_message = "SOV-310: one region with DNS_MODE delegated but no kept decision (zone_delegated, a deployment created before it) keeps the issuer of the central path; the module does not decide again."
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
+    error_message = "SOV-311: one region also gives the issuer of the own zone."
   }
 }
 
-run "the_kept_decision_selects_the_issuer_of_the_own_zone" {
+# SOV-311: with DNS_MODE upstream-managed the parent writes no delegation and
+# reports that as an error (StartDelegation): no referral comes, so the issuer
+# of the own zone, the Sovereign's only issuer, never gets a certificate. The
+# pack refuses that mode before it plans anything.
+run "dns_mode_upstream_managed_is_refused" {
   command = plan
 
   variables {
-    regions        = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
-    variables      = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { DNS_MODE = "upstream-managed", DNS_UPSTREAM_API_URL = "https://dns.parent.example.test" })
-    zone_delegated = true
+    regions   = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { DNS_MODE = "upstream-managed", DNS_UPSTREAM_API_URL = "https://dns.parent.example.test" })
+  }
+
+  expect_failures = [var.variables]
+}
+
+run "the_staging_authority_gives_the_staging_issuer_of_the_own_zone" {
+  command = plan
+
+  variables {
+    regions                   = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+    wildcard_cert_use_staging = "true"
   }
 
   assert {
-    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
-    error_message = "SOV-310: the parent's kept decision (zone_delegated) alone selects the issuer of the own zone, whatever DNS_MODE the variables document holds."
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-staging-own-zone\"\n") && !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "letsencrypt-dns01-prod-own-zone")
+    error_message = "SOV-311: with wildcard_cert_use_staging \"true\" the issuer is the staging issuer of the own zone."
   }
 }
 
@@ -264,5 +414,29 @@ run "mesh_layer_of_the_pack_absent_with_one_region_net131" {
   assert {
     condition     = !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "name: sovereign-tls, namespace: flux-system}, spec: {patches:") && !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "CILIUM_MESH_")
     error_message = "NET-131: one region must get neither the pack's mesh layer patch nor a key of the shared mesh layer."
+  }
+}
+
+# CLD-173: output day2_facts. Every per-region fact is a JSON object whose keys
+# are exactly the region codes: the one machine network, the region's /24 and
+# its control-plane machine; the pack has no security groups and no key pairs.
+run "day2_facts_two_regions" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(output.day2_facts.network_ids_json) == { "region-a" = docker_network.machines.id, "region-b" = docker_network.machines.id } && jsondecode(output.day2_facts.subnet_ids_json) == { "region-a" = "172.30.1.0/24", "region-b" = "172.30.2.0/24" } && jsondecode(output.day2_facts.security_group_ids_json) == { "region-a" = "", "region-b" = "" }
+    error_message = "CLD-173: the network and subnet facts must map each region code to the machine network and the region's /24; the security groups are empty."
+  }
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
+  assert {
+    condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://172.30.1.10:6443", "region-b" = "https://172.30.2.10:6443" }
+    error_message = "CLD-173: k3s_server_url must map each region code to its control-plane machine, port 6443."
+  }
+  assert {
+    condition     = output.day2_facts.keypair_name == "" && output.day2_facts.image_ref == "sha256:0000000000000000000000000000000000000000000000000000000000000000" && output.day2_facts.name_prefix == "catalyst-sov-example-test-01234567"
+    error_message = "CLD-173: keypair_name is empty, and image_ref and name_prefix are the machine image and the name prefix of the machines."
   }
 }

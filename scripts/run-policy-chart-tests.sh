@@ -37,6 +37,7 @@ SHELL_TESTS=(
   model-render.sh
   decision-admission.sh
   job-stamped-at-create.sh
+  base-workspace-window-now.sh
 )
 
 # step <label> <command...>

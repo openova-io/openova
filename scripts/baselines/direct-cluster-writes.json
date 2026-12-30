@@ -22,11 +22,46 @@
       "reason": "the inventory controller is the only writer of Machine objects and of the status of a MachineSource; both are observations of the cluster, never intent, and never go to Git"
     },
     {
-      "count": 6,
+      "count": 3,
+      "metric": "K",
+      "owner": "CLD",
+      "path": "products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go",
+      "reason": "the cloud controller writes its own status ConfigMap and starts one Job of the route CronJob per member change; the status is an observation and the Job a run record, never intent, and never go to Git"
+    },
+    {
+      "count": 9,
       "metric": "K",
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/operations/runs.go",
-      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target, the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+      "reason": "the operations controller writes what a run did: the status of a MachineRun and its deletion after the retention time, the runner Job of a target with the service account and egress policy of an SSH run (the policy owned by its Job, so it goes with the Job, and deleted when the Job cannot be made or has ended; the ended patch Job of a machine is deleted with its policy once its run collected it, so the next patch run of the machine can make its Job of that name), the hardening PolicyReport and Machine.status.sbom; all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 4,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/patch.go",
+      "reason": "the operations controller writes what a patch run and its policy did: the status of a patch MachineRun and its deletion after the retention time, the status of a PatchPolicy (cycle, current ring, ring finish) and Machine.status.patch; all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/window.go",
+      "reason": "the operations controller writes the status of a MaintenanceWindow (open, next opening, next closing, Ready), an observation of the clock, never intent, and never goes to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/identity.go",
+      "reason": "the operations controller records on Machine.status what a facts run saw: the host keys, the condition Enrolled and the identity quarantine; all are observations, never intent, and never go to Git"
+    },
+    {
+      "count": 2,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/inventory/access_configmap.go",
+      "reason": "the inventory controller copies the public key of the SSH certificate authority, read from OpenBao, into the access ConfigMap the virtual machine module reads; the key exists only once OpenBao made it, so it is an observation, never intent, and never in Git"
     },
     {
       "count": 2,
@@ -50,6 +85,20 @@
       "reason": "the rematch timer creates the MachineRun of kind rematch of a daily time; a run is an operation record, never intent, and never goes to Git"
     },
     {
+      "count": 3,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/test.go",
+      "reason": "the operations controller writes what a test run did: the status of a test MachineRun and its deletion after the retention time, and the status of a TestScope (resolved machines, kill time, conditions); all are operation records and observations, never intent, and never go to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/presnapshot.go",
+      "reason": "the operations controller creates the pre-patch VirtualMachineSnapshot of one target of a patch run, owned by its VirtualMachine and deleted once its retainDays have passed; it is an operation record of the run, never intent, and never goes to Git"
+    },
+    {
       "count": 1,
       "metric": "K",
       "owner": "SOV",
@@ -67,8 +116,15 @@
       "count": 3,
       "metric": "K",
       "owner": "SOV",
+      "path": "products/catalyst/bootstrap/api/internal/crossregion/wiring.go",
+      "reason": "before the hand-over no Git repository of the Sovereign exists; one ConfigMap of the parent's wiring; the annotation is a request to reconcile, never intent; the inline patch serves older releases only; story SOV-652 removes the inline patch and this entry with it"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "SOV",
       "path": "products/catalyst/bootstrap/api/internal/lifecycle/release.go",
-      "reason": "a release request starts one run: the release Job, the scripts it runs and its status ConfigMap; an operation record of one delivery, until SOV-520 makes the request a Git commit that release-sync reads (#7922)"
+      "reason": "the candidate form of a release request starts one run: the release Job, the scripts it runs and its status ConfigMap; an operation record of one delivery. The version form of the same request is a Git commit that release-sync reads (SOV-520, #7922) and writes nothing here"
     },
     {
       "count": 2,
@@ -97,36 +153,45 @@
       "owner": "CTL",
       "path": "products/catalyst/bootstrap/api/internal/handler/reconcilers.go",
       "reason": "reconcile is an operation of contract C9: it stamps the Flux reconcile annotations, and clusterwrite audits it before and after; suspend and resume are refused"
+    },
+    {
+      "count": 2,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/routes/runs.go",
+      "reason": "machine-run is an operation of contract C9: it makes a patch run a sovereign-admin requests, adds an approval to it or asks its cancellation, and clusterwrite audits each before and after; the machine operations controller carries the run, and no Git file owns it"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/routes/kill.go",
+      "reason": "the kill of a test scope is the machine-run operation of contract C9: it writes the time of the kill to one annotation of a TestScope, and clusterwrite audits it before and after; the machine operations controller stops the runs, and the annotation is an operation record that no Git file owns"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/routes/enrol.go",
+      "reason": "machine-run is an operation of contract C9: it makes the enrol run of one discovered machine a sovereign-admin requests, and clusterwrite audits it before and after; the run is an operation record the machine operations controller carries, its credential lives in OpenBao only, and no Git file owns it"
     }
   ],
   "counts": {
     "K": {
       "products/catalyst/bootstrap/api/cmd/api/main.go": 2,
       "products/catalyst/bootstrap/api/internal/handler/applications_update.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/clustermesh.go": 11,
-      "products/catalyst/bootstrap/api/internal/handler/console_ui.go": 2,
+      "products/catalyst/bootstrap/api/internal/handler/clustermesh.go": 3,
       "products/catalyst/bootstrap/api/internal/handler/cutover.go": 5,
       "products/catalyst/bootstrap/api/internal/handler/cutover_engine_lease.go": 4,
       "products/catalyst/bootstrap/api/internal/handler/cutover_secondary_kubeconfigs.go": 3,
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_actions.go": 5,
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_put_apply.go": 6,
-      "products/catalyst/bootstrap/api/internal/handler/org_console_tls.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/org_console_tls_reap.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/org_users.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/policy_mode.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/sovereign_anthropic_seed_mothership.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 3,
       "products/catalyst/bootstrap/api/internal/k8scache/sar.go": 1,
       "products/catalyst/bootstrap/api/internal/provisioner/provisioner.go": 1
     },
-    "R": {
-      "core/services/provisioning/handlers/consumer.go": 4,
-      "core/services/provisioning/handlers/handlers.go": 3,
-      "core/services/provisioning/handlers/organization_create.go": 1,
-      "core/services/provisioning/handlers/tenant_public_patch.go": 1
-    }
+    "R": {}
   },
   "schema": "openova.io/guard-baseline/v1"
 }

@@ -90,7 +90,7 @@ func TestCatalogWriteRoutes_503WithoutCommitLibrary(t *testing.T) {
 	if rec := callCatalogIaCEdit(t, h, "bp-alloy", `{"blueprintYaml":`+jsonQuote(fullAlloyBlueprintYAML("1.0.2"))+`}`, adminClaims()); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"error":"git-unavailable"`) {
 		t.Errorf("iac: got %d %s, want 503 git-unavailable", rec.Code, rec.Body.String())
 	}
-	if _, err := h.writeCatalogEditToGit(context.Background(), catalogEdit{Slug: "grafana", Name: "X"}); !errors.Is(err, gitwrite.ErrUnavailable) {
+	if _, err := h.writeCatalogEditToGit(context.Background(), "", catalogEdit{Slug: "grafana", Name: "X"}); !errors.Is(err, gitwrite.ErrUnavailable) {
 		t.Errorf("card edit: want gitwrite.ErrUnavailable, got %v", err)
 	}
 	if _, err := h.writeCatalogSovereignAggregatorBytes(context.Background(), "bp-x", []byte("kind: Blueprint\n")); !errors.Is(err, gitwrite.ErrUnavailable) {

@@ -1,0 +1,48 @@
+# The base Workspace of a Sovereign of this pack: the manifest template the
+# hand-over renders and commits once, as file workspace-sovereign-base.yaml
+# (contract C6, docs/contracts/c6-crossplane-conventions.md, sections Two
+# classes of Workspace and Workspace object; CLD-171). The writer substitutes
+# GITOPS_REPO_URL (the repository openova/provider-pack of the region's own Git
+# server) and GITOPS_REVISION (the tag of the running release) and changes
+# nothing else. It holds no value of a Sovereign: the inputs of the bootstrap
+# run come from the ConfigMap sovereign-base-inputs and the Secret
+# sovereign-base-secret-inputs of namespace catalyst-infra, which the hand-over
+# writes beside it.
+#
+# The module is this pack's bootstrap module, unchanged, and the state is the
+# bootstrap state the hand-over moves to the object
+# tofu-state/sovereign-base/terraform.tfstate of the Sovereign's bucket (the
+# ClusterProviderConfig cloud, clusters/_template/infrastructure/base/
+# provider-config-cloud.yaml), never a first apply. It starts observed:
+# promotion to managed is a later commit. The namespaced kind has no deletion
+# policy: without Delete in managementPolicies, deleting the object destroys
+# no cloud resource. A key reference names an object of the Workspace's own
+# namespace.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: sovereign-base
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    crossplane.io/external-name: sovereign-base
+spec:
+  managementPolicies: ["Observe"]
+  providerConfigRef:
+    kind: ClusterProviderConfig
+    name: cloud
+  forProvider:
+    source: Remote
+    module: git::${GITOPS_REPO_URL}//infra/providers/huawei?ref=${GITOPS_REVISION}
+    varFiles:
+      - source: ConfigMapKey
+        format: JSON
+        configMapKeyRef:
+          name: sovereign-base-inputs
+          key: inputs.auto.tfvars.json
+      - source: SecretKey
+        format: JSON
+        secretKeyRef:
+          name: sovereign-base-secret-inputs
+          key: secret.auto.tfvars.json

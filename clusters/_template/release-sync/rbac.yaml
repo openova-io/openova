@@ -1,0 +1,30 @@
+# release-sync (SOV-520) reads the nodes, to refuse a release whose Kubernetes
+# range does not hold the version every node runs. Nothing else: its variables
+# come in as the environment of its pod and its registry login as a file.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: release-sync
+  namespace: flux-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: release-sync
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: release-sync
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: release-sync
+subjects:
+  - kind: ServiceAccount
+    name: release-sync
+    namespace: flux-system

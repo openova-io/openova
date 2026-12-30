@@ -76,11 +76,18 @@ run "hetzner_render_is_valid" {
     error_message = "#4521: the committed `infrastructure-config` CR must point at the config tree ./clusters/_template/infrastructure."
   }
 
+  # No node changes its own packages (ADR-0046): bootcmd masks the package
+  # timers on every boot and stops those the stock image has already started.
+  assert {
+    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "The control plane does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+
   # #7922: no node reboots itself. The control plane switched on the automatic
   # reboot of unattended-upgrades at 02:30 node time and rebooted a region's only
   # control plane mid-cutover. kured's node-patch-config owns that configuration.
   assert {
-    condition     = !strcontains(output.rendered_cloud_init, "Automatic-Reboot") && !strcontains(output.rendered_cloud_init, "/etc/apt/apt.conf.d/") && !strcontains(output.rendered_cloud_init, "enable --now unattended-upgrades") && strcontains(output.rendered_cloud_init, "\n  - unattended-upgrades\n")
+    condition     = !strcontains(output.rendered_cloud_init, "Automatic-Reboot") && !strcontains(output.rendered_cloud_init, "/etc/apt/apt.conf.d/") && !strcontains(output.rendered_cloud_init, "enable --now unattended-upgrades") && strcontains(output.rendered_cloud_init, "\n- unattended-upgrades\n")
     error_message = "#7922 (hetzner branch): the control-plane cloud-init must write no unattended-upgrade configuration (no apt.conf.d file, no Automatic-Reboot) and must not enable the service itself; bp-kured's node-patch-config owns the configuration. The package unattended-upgrades must still be installed."
   }
 
@@ -116,11 +123,9 @@ run "hetzner_render_is_valid" {
   # SOV-130 — the substituted values live in ConfigMap
   # flux-system/sovereign-variables, which the root Kustomization reads
   # with postBuild.substituteFrom. No Kustomization keeps an inline
-  # substitute map, and the DNS-01 API key is only in the seed Secret
-  # flux-system/bootstrap-seed (SEC-153), from which Flux renders
-  # flux-system/sovereign-tls-secrets.
+  # substitute map.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
+    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata: {name: sovereign-variables,namespace: flux-system}\ndata:\n")
     error_message = "SOV-130: the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
   }
 
@@ -134,51 +139,94 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-130: an inline Flux Kustomization still carries a postBuild.substitute map; its values belong in ConfigMap sovereign-variables."
   }
 
+  # SOV-147 — sovereign-variables carries no key whose value always equals another key.
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "POWERDNS_API_KEY") && length(regexall("POWERDNS_API_KEY", output.rendered_cloud_init)) == 1 && strcontains(output.rendered_cloud_init, "\n      POWERDNS_API_KEY=${base64encode("render-test-pdns-key")}\n")
-    error_message = "SOV-130, SEC-153: POWERDNS_API_KEY must appear once, as a line of the seed file bootstrap-seed.env, never in the ConfigMap sovereign-variables."
+    condition     = length(regexall("(?m)^ *(ORG_EMAIL|SOVEREIGN_CONTROL_PLANE_IP|QA_PRIMARY_REGION|SOVEREIGN_REGION_ID|SOVEREIGN_WRITER_REGION_ID|CLUSTERMESH_APISERVER_DIAL_PORT):", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-147: sovereign-variables carries a duplicate key; the kit reads SOVEREIGN_OWNER_EMAIL, SOVEREIGN_LB_IP, SOVEREIGN_PRIMARY_REGION and SOVEREIGN_REGION_CANONICAL_LABEL."
   }
 
-  # SEC-153, SEC-154 — first boot writes the raw values of six bootstrap
+  # SOV-147 — the scan below finds the kit; a scan that finds no slot of it
+  # fails here, so it never reads as a kit that reads no copy.
+  assert {
+    condition     = output.kit_scan.slot_files > 0
+    error_message = "SOV-147: the scan found no file of the kit (bootstrap-kit/*.yaml) in ${output.kit_scan.dir}, so it cannot tell which keys the kit reads; a copy of this test must take clusters/_template whole."
+  }
+
+  # SOV-147 — no file of the kit reads a key first boot no longer writes; the
+  # writer region (Continuum may write it into sovereign-writer) is read by slots 10,
+  # 11, 12, 49 and 52 (52 since ACC-250; 49 since a region that follows asks for its
+  # public certificate through its own name server; 12 since only the writer region's
+  # ExternalDNS writes the records of a zone) and by the push of the provider
+  # packs (only the writer region pushes them) only, and every read of each falls
+  # back to the primary region.
+  assert {
+    condition = length(output.kit_reads.copies) == 0 && alltrue([
+      for files in [output.kit_reads.writer_files, output.kit_reads.writer_falls_back_files] :
+      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml", "bootstrap-kit/12-external-dns.yaml", "bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml", "bootstrap-kit/52-bp-guacamole.yaml", "release-sync/pack-push.yaml"])
+    ])
+    error_message = "SOV-147: the kit reads a key first boot no longer writes, or a file reads the writer region without the fallback: ${jsonencode(output.kit_reads)}."
+  }
+
+  assert {
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring") && !strcontains(output.flux_bootstrap_yaml, "/spec/patches")
+    error_message = "SOV-765: with no ring switched off, sovereign-root must carry no patch of the kit."
+  }
+
+  # SOV-311 — a Sovereign holds no key to the parent's PowerDNS and no address
+  # of it: its user data names neither, in any form.
+  assert {
+    condition     = length(regexall("(?i)powerdns[-_]api[-_]key|pdns[-_]api[-_]host|sovereign-tls-secrets|pdns\\.openova\\.io", output.boot_text)) == 0
+    error_message = "SOV-311: the user data of a Sovereign must carry no key or address of the parent's PowerDNS (POWERDNS_API_KEY, PDNS_API_HOST, sovereign-tls-secrets, the parent's PowerDNS host)."
+  }
+
+  # SEC-153, SEC-154 — first boot writes the raw values of four bootstrap
   # Secrets once, into the seed file, creates the Secret flux-system/bootstrap-seed
-  # from it after the apply of cloud-credentials, and carries none of the six
+  # from it after the apply of cloud-credentials, and carries none of the four
   # manifests. Flux renders them from clusters/_template/bootstrap-secrets with
   # the seed: the same names, namespaces, types, keys, reflector annotations and
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
   # the per-Org pattern that guard G6 counts once, in that manifest; test (c) of
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
-  # cloud-credentials stays the packed file of first boot, as before, and none
+  # cloud-credentials stays a file of first boot (plain, SOV-153), and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
+  # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
+  # for this Sovereign on its model gateway, which first boot alone writes.
   assert {
-    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), PDM_BASIC_AUTH_USER = base64encode("render-test"), PDM_BASIC_AUTH_PASS = base64encode("render-test-pass"), POWERDNS_API_KEY = base64encode("render-test-pdns-key"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
-    error_message = "SEC-153, SEC-154: the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the five of SEC-153, the whole .dockerconfigjson of ghcr-pull, the five object-storage values and the Keycloak client secret salt (SEC-060); nothing of cloud-credentials."
+    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
+    error_message = "SEC-153, SEC-154: the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the two of SEC-153 (SOV-331: no login of the pool-domain manager; SOV-311: no key of the parent's PowerDNS), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
   }
 
   assert {
-    condition     = length(regexall("(?m)^ *name: (harbor-robot-token|pdm-basicauth|sovereign-tls-secrets|catalyst-handover-jwt-public|ghcr-pull|object-storage)$", output.boot_text)) == 0 && length(regexall("(harbor-robot-token-secret|pdm-basicauth-secret|handover-jwt-public-secret|sovereign-tls-secrets|ghcr-pull-secret|object-storage-secret)\\.yaml|dockerconfigjson", output.boot_text)) == 0
-    error_message = "SEC-153, SEC-154: first boot must carry none of the manifests harbor-robot-token, pdm-basicauth, sovereign-tls-secrets, catalyst-handover-jwt-public, ghcr-pull and object-storage, and no .dockerconfigjson; Flux renders them from Git."
+    condition     = length(regexall("(?m)^ *name: (harbor-robot-token|pdm-basicauth|sovereign-tls-secrets|catalyst-handover-jwt-public|ghcr-pull|object-storage|model-upstream-key)$", output.boot_text)) == 0 && length(regexall("(harbor-robot-token-secret|pdm-basicauth-secret|handover-jwt-public-secret|sovereign-tls-secrets|ghcr-pull-secret|object-storage-secret)\\.yaml|dockerconfigjson", output.boot_text)) == 0
+    error_message = "SEC-153, SEC-154: first boot must carry none of the manifests harbor-robot-token, pdm-basicauth, sovereign-tls-secrets, catalyst-handover-jwt-public, ghcr-pull, object-storage and model-upstream-key, and no .dockerconfigjson; Flux renders them from Git."
+  }
+
+  # SOV-331 — the pool-domain manager's login leaves a child Sovereign: its
+  # user data carries no value, key or Secret of it.
+  assert {
+    condition     = length(regexall("(?i)pdm[-_]basic|basic_auth", output.boot_text)) == 0
+    error_message = "SOV-331: the user data of a Sovereign must carry no login of the pool-domain manager (PDM_BASIC_AUTH_*, pdm-basicauth)."
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
-    error_message = "SEC-154: first boot must write cloud-credentials as before, the packed file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, gz+b64) that decodes to the module's body, and put none of its keys into the seed file."
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
+    error_message = "SEC-154: first boot must write cloud-credentials as before, the file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, written plain, SOV-153) that holds the module's body, and put none of its keys into the seed file."
   }
 
   assert {
     condition = jsonencode(output.bootstrap_secrets.secrets) == jsonencode({
       "catalyst-handover-jwt-public.yaml" = { apiVersion = "v1", kind = "Secret", metadata = { name = "catalyst-handover-jwt-public", namespace = "catalyst-system" }, type = "Opaque", data = { "public.jwk" = base64encode("RENDER_TEST_JWK") } }
       "harbor-robot-token.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "harbor-robot-token", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "catalyst-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "catalyst-system" } }, type = "Opaque", data = { token = base64encode("render-test-harbor-token") } }
-      "pdm-basicauth.yaml"                = { apiVersion = "v1", kind = "Secret", metadata = { name = "pdm-basicauth", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "org-services,catalyst,catalyst-system,gitea,harbor", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "org-services,catalyst,catalyst-system,gitea,harbor" } }, type = "Opaque", data = { username = base64encode("render-test"), password = base64encode("render-test-pass") } }
-      "sovereign-tls-secrets.yaml"        = { apiVersion = "v1", kind = "Secret", metadata = { name = "sovereign-tls-secrets", namespace = "flux-system" }, type = "Opaque", stringData = { POWERDNS_API_KEY = base64encode("render-test-pdns-key") } }
       "ghcr-pull.yaml"                    = { apiVersion = "v1", kind = "Secret", metadata = { name = "ghcr-pull", namespace = "flux-system", annotations = output.bootstrap_secrets.secrets["ghcr-pull.yaml"].metadata.annotations }, type = "kubernetes.io/dockerconfigjson", data = { ".dockerconfigjson" = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })) } }
-      "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
-    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "pdm-basicauth.yaml", "sovereign-tls-secrets.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml"])
-    error_message = "SEC-153, SEC-154: rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), and its kustomization.yaml must list exactly those six files."
+      "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", labels = { "reconcile.fluxcd.io/watch" = "Enabled" }, annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
+      "model-upstream-key.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "model-upstream-key", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "model-gateway", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "model-gateway" } }, type = "Opaque", data = { key = base64encode("render-test-model-key") } }
+    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
+    error_message = "SEC-153, SEC-154: rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those five files (SOV-311: no Secret of the parent's PowerDNS)."
   }
 
   assert {
-    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml")
-    error_message = "SEC-153: the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed), and bootstrap-kit must depend on it."
+    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }, { name = "provider-variables" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml") && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "provider-variables.yaml")
+    error_message = "SEC-153, CLD-202: the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed) and the Kustomization provider-variables, and bootstrap-kit must depend on both."
   }
 
   # SEC-040 — bootstrap secret hygiene on the node. The kubeconfig and
@@ -194,8 +242,18 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154: first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
+  }
+
+  # CLD-173: the join Secret of the node pools. The plain file k3s-join.yaml
+  # (mode 0600) declares Namespace catalyst-infra and Secret
+  # catalyst-infra/k3s-join, whose key token is the region's agent token; the
+  # apply above applies it and shred removes it. The token appears nowhere
+  # else in clear but on the k3s server line.
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    error_message = "CLD-173: first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 
   assert {
@@ -211,46 +269,50 @@ run "hetzner_render_is_valid" {
   # SOV-140 — before the post-back, cloud-init creates
   # ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding and
   # its token Secret, and writes the kubeconfig the post-back sends; right
-  # after the post-back it deletes that file.
+  # after the post-back it deletes that file. SOV-153: one loop over the
+  # accounts; a primary loops over parent-bootstrap alone.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=parent-bootstrap S=kube-system K=/var/lib/catalyst/parent-bootstrap.kubeconfig\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
+    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml S=kube-system\n    for N in parent-bootstrap; do K=/var/lib/catalyst/$N.kubeconfig T=\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
     error_message = "SOV-140: the ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding or its token Secret parent-bootstrap-token is missing."
   }
 
   assert {
-    condition     = length(regexall("(?s)K=/var/lib/catalyst/parent-bootstrap\\.kubeconfig\n.*config set-credentials default --token=.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("(?s)for N in parent-bootstrap; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*config set-credentials default --token=.*exit 98; }\n    done\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
     error_message = "SOV-140: the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
-  # SOV-133 — the template takes the variables document as its input
-  # `variables`; the kit key FIRE_CUTOVER_ON_HANDOVER takes the value of its
-  # key HANDOVER_AUTO ("false" in render.tf).
+  # SOV-510 — the catalogue is the kit artifact: the OCIRepository catalog
+  # at REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit (render.tf
+  # sets no CATALOG_URL), verified with cosign and the Secret release-signing-key,
+  # at the tag of RELEASE_VERSION; empty in render.tf, so the tag no registry holds.
+  # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
+  # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\n      FIRE_CUTOVER_ON_HANDOVER: \"false\"\n")
-    error_message = "SOV-133: the kit key FIRE_CUTOVER_ON_HANDOVER must take the value of HANDOVER_AUTO of the template input variables."
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")
+    error_message = "SOV-510: the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
   # SOV-134 — the variables document (the template input `variables`)
-  # is written packed to /var/lib/catalyst/variables.env, one KEY=value line
+  # is written plain to /var/lib/catalyst/variables.env, one KEY=value line
   # per key in key order, and ConfigMap flux-system/sovereign-variables is
   # created from it right before flux-bootstrap.yaml is applied, so the
   # ConfigMap holds the contract keys besides the kit keys.
   assert {
     condition     = output.variables_env_written == true
-    error_message = "SOV-134: the write_files entry /var/lib/catalyst/variables.env (mode 0600, encoding gz+b64) must hold every key of the template input variables as KEY=value lines in key order."
+    error_message = "SOV-134: the write_files entry /var/lib/catalyst/variables.env (mode 0600, written plain) must hold every key of the template input variables, but those equal to their contract default (SOV-153), as KEY=value lines in key order."
   }
 
   assert {
-    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 39 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
-    error_message = "SOV-134: variables.env must carry the 39 keys of the variables document, among them HANDOVER_AUTO, LOCAL_REGISTRY_HOST and SOVEREIGN_CONSUME, and never POWERDNS_API_KEY."
+    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 22 && length(output.variables_env_dropped) == 18 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && strcontains(output.variables_env, "\nORIGIN_PROXY_ENDPOINTS_JSON={}\n") && strcontains(output.variables_env, "\nRELEASE_PUBLIC_KEY_B64=\n") && !strcontains(output.variables_env, "SOVEREIGN_MODE=") && !strcontains(output.variables_env, "MAIL_RELAY_PORT=") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
+    error_message = "SOV-134, SOV-153 (E3): variables.env must carry the 22 keys of the variables document whose value is not their contract default or that the contract requires (HANDOVER_AUTO=false, ORIGIN_PROXY_ENDPOINTS_JSON={}, RELEASE_PUBLIC_KEY_B64= among them), leave out the 18 keys equal to their default (SOVEREIGN_MODE, MAIL_RELAY_PORT among them), and never carry POWERDNS_API_KEY."
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
-    error_message = "SOV-134: ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    error_message = "SOV-134, SOV-510: ConfigMap sovereign-variables, then the Secret release-signing-key from RELEASE_PUBLIC_KEY_B64 of variables.env, must be created right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
-  # SOV-142 — node artifacts come from the origin registry. The packed
+  # SOV-142 — node artifacts come from the origin registry. The plain
   # helper /var/lib/catalyst/oci_fetch is written before runcmd and sets
   # NODE_ARTIFACT_FALLBACK=true once (SOV-510 changes it to false). The k3s
   # installer (tag: k3s_version with + as -), the Gateway API manifest and
@@ -258,19 +320,19 @@ run "hetzner_render_is_valid" {
   # address of each as its fallback, and none of the three is downloaded
   # directly any more.
   assert {
-    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    encoding: gz\\+b64\n    content: [A-Za-z0-9+/]+=*\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.boot_text)) == 1
-    error_message = "SOV-142: the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, encoding gz+b64) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
+    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    content: \\|\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.rendered_cloud_init)) == 1
+    error_message = "SOV-142: the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, written plain) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
   }
 
   assert {
-    condition     = length(regexall("\n      sh /var/lib/catalyst/oci_fetch k3s-install v1\\.31\\.4-k3s1 /var/lib/catalyst/k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1\\.1\\.0 /var/lib/catalyst/gwapi\\.yaml https://[^ ]+/v1\\.1\\.0/experimental-install\\.yaml && kubectl apply -f /var/lib/catalyst/gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh /var/lib/catalyst/oci_fetch flux-install v2\\.8\\.8 /var/lib/catalyst/flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f /var/lib/catalyst/flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh /var/lib/catalyst/oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
+    condition     = length(regexall("\n      sh oci_fetch k3s-install v1\\.31\\.4-k3s1 k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh oci_fetch gateway-api-experimental-install v1\\.6\\.1 gwapi\\.yaml https://[^ ]+/v1\\.6\\.1/experimental-install\\.yaml && kubectl apply --server-side -f gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh oci_fetch flux-install v2\\.8\\.8 flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh (/var/lib/catalyst/)?oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
     error_message = "SOV-142: the k3s installer, the Gateway API manifest and the Flux install manifest must each be fetched with oci_fetch, once, with the upstream address as the fallback, and none of them directly."
   }
 
   # CTL-620: the Flux 2.8.8 install manifest also runs source-watcher, which
   # nothing uses; cloud-init deletes it right after the apply.
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
     error_message = "CTL-620: cloud-init must delete, once, the source-watcher Deployment, Service and ServiceAccount that the Flux install manifest creates; nothing uses it and bp-flux does not render it."
   }
 
@@ -293,16 +355,16 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = jsonencode(output.seal.profile) == jsonencode({ apiVersion = "v1", kind = "ConfigMap", metadata = { name = "sovereign-seal-profile", namespace = "flux-system" }, data = { kind = "static-node-file", stanza = "seal \"static\" {\n  current_key_id = \"0123456789abcdef\"\n  current_key    = \"file:///openbao/seal/openbao-seal-0123456789abcdef.key\"\n}\n" } }) && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && ") && length(regexall("sovereign-seal-profile\\.yaml", output.rendered_cloud_init)) == 2
+    condition     = jsonencode(output.seal.profile) == jsonencode({ apiVersion = "v1", kind = "ConfigMap", metadata = { name = "sovereign-seal-profile", namespace = "flux-system" }, data = { kind = "static-node-file", stanza = "seal \"static\" {\n  current_key_id = \"0123456789abcdef\"\n  current_key    = \"file:///openbao/seal/openbao-seal-0123456789abcdef.key\"\n}\n" } }) && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && ") && length(regexall("sovereign-seal-profile\\.yaml", output.rendered_cloud_init)) == 2
     error_message = "SEC-152: /var/lib/catalyst/sovereign-seal-profile.yaml must be ConfigMap flux-system/sovereign-seal-profile with data.kind and data.stanza of the hook, applied by the server-side apply of the cloud-credentials Secret and not shredded."
   }
 
-  # SEC-164: the last runcmd item before the three completion items shreds the
+  # SEC-164: the last runcmd item before the two completion items shreds the
   # user data that cloud-init keeps under /var/lib/cloud (it holds the seal key)
   # and turns cloud-init off for later boots, which would write it again.
   assert {
-    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "mkdir -p /var/lib/catalyst" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
-    error_message = "SEC-164: the runcmd item before mkdir -p /var/lib/catalyst and the completion mark must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
+    error_message = "SEC-164: the runcmd item before the two completion items must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
   }
 
   # SOV-149: first boot pulls no image ahead of time (kubelet pulls on
@@ -311,6 +373,13 @@ run "hetzner_render_is_valid" {
   assert {
     condition     = !strcontains(output.rendered_cloud_init, "crictl") && !strcontains(output.rendered_cloud_init, "prepull") && !strcontains(output.rendered_cloud_init, "render-test-token")
     error_message = "SOV-149: the rendered cloud-init must pull no image (no crictl, no prepull) and must not carry the registry token in plain text."
+  }
+
+  # SOV-152: first boot pins no host address: nothing is written to
+  # /etc/hosts and no CoreDNS server block is added.
+  assert {
+    condition     = !strcontains(output.rendered_cloud_init, "/etc/hosts") && !strcontains(output.rendered_cloud_init, "github-ipv4") && !strcontains(output.rendered_cloud_init, "coredns-custom")
+    error_message = "SOV-152: the rendered cloud-init must not write /etc/hosts, the file github-ipv4-hosts or the ConfigMap coredns-custom."
   }
 }
 
@@ -390,11 +459,9 @@ run "huawei_render_is_valid" {
   # SOV-130 (huawei branch) — the substituted values live in ConfigMap
   # flux-system/sovereign-variables, which the root Kustomization reads
   # with postBuild.substituteFrom. No Kustomization keeps an inline
-  # substitute map, and the DNS-01 API key is only in the seed Secret
-  # flux-system/bootstrap-seed (SEC-153), from which Flux renders
-  # flux-system/sovereign-tls-secrets.
+  # substitute map.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
+    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata: {name: sovereign-variables,namespace: flux-system}\ndata:\n")
     error_message = "SOV-130 (huawei branch): the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
   }
 
@@ -409,50 +476,63 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "POWERDNS_API_KEY") && length(regexall("POWERDNS_API_KEY", output.rendered_cloud_init)) == 1 && strcontains(output.rendered_cloud_init, "\n      POWERDNS_API_KEY=${base64encode("render-test-pdns-key")}\n")
-    error_message = "SOV-130, SEC-153 (huawei branch): POWERDNS_API_KEY must appear once, as a line of the seed file bootstrap-seed.env, never in the ConfigMap sovereign-variables."
+    condition     = length(regexall("(?m)^ *(ORG_EMAIL|SOVEREIGN_CONTROL_PLANE_IP|QA_PRIMARY_REGION|SOVEREIGN_REGION_ID|SOVEREIGN_WRITER_REGION_ID|CLUSTERMESH_APISERVER_DIAL_PORT):", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-147 (huawei branch): sovereign-variables carries a duplicate key; the kit reads SOVEREIGN_OWNER_EMAIL, SOVEREIGN_LB_IP, SOVEREIGN_PRIMARY_REGION and SOVEREIGN_REGION_CANONICAL_LABEL."
   }
 
-  # SEC-153, SEC-154 — first boot writes the raw values of six bootstrap
+  assert {
+    condition     = length(regexall("(?i)powerdns[-_]api[-_]key|pdns[-_]api[-_]host|sovereign-tls-secrets|pdns\\.openova\\.io", output.boot_text)) == 0
+    error_message = "SOV-311 (huawei branch): the user data of a Sovereign must carry no key or address of the parent's PowerDNS (POWERDNS_API_KEY, PDNS_API_HOST, sovereign-tls-secrets, the parent's PowerDNS host)."
+  }
+
+  # SEC-153, SEC-154 — first boot writes the raw values of four bootstrap
   # Secrets once, into the seed file, creates the Secret flux-system/bootstrap-seed
-  # from it after the apply of cloud-credentials, and carries none of the six
+  # from it after the apply of cloud-credentials, and carries none of the four
   # manifests. Flux renders them from clusters/_template/bootstrap-secrets with
   # the seed: the same names, namespaces, types, keys, reflector annotations and
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
   # the per-Org pattern that guard G6 counts once, in that manifest; test (c) of
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
-  # cloud-credentials stays the packed file of first boot, as before, and none
+  # cloud-credentials stays a file of first boot (plain, SOV-153), and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
+  # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
+  # for this Sovereign on its model gateway, which first boot alone writes.
   assert {
-    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), PDM_BASIC_AUTH_USER = base64encode("render-test"), PDM_BASIC_AUTH_PASS = base64encode("render-test-pass"), POWERDNS_API_KEY = base64encode("render-test-pdns-key"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
-    error_message = "SEC-153, SEC-154 (huawei branch): the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the five of SEC-153, the whole .dockerconfigjson of ghcr-pull, the five object-storage values and the Keycloak client secret salt (SEC-060); nothing of cloud-credentials."
+    condition     = jsonencode(output.bootstrap_secrets.seed) == jsonencode({ HARBOR_ROBOT_TOKEN = base64encode("render-test-harbor-token"), HANDOVER_JWT_PUBLIC_KEY = base64encode("RENDER_TEST_JWK"), GHCR_PULL_DOCKERCONFIGJSON = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })), OBJECT_STORAGE_ENDPOINT = base64encode("https://s3.example.test"), OBJECT_STORAGE_REGION = base64encode("us-east-1"), OBJECT_STORAGE_BUCKET = base64encode("render-test-bucket"), OBJECT_STORAGE_ACCESS_KEY = base64encode("render-test-ak"), OBJECT_STORAGE_SECRET_KEY = base64encode("render-test-sk"), KEYCLOAK_CLIENT_SECRET_SALT = base64encode("render-test-keycloak-salt"), MODEL_UPSTREAM_KEY = base64encode("render-test-model-key") }) && strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n")
+    error_message = "SEC-153, SEC-154 (huawei branch): the seed file /var/lib/catalyst/bootstrap-seed.env must have mode 0600 and hold the raw values, base64-encoded, one KEY=value line each: the two of SEC-153 (SOV-331: no login of the pool-domain manager; SOV-311: no key of the parent's PowerDNS), the whole .dockerconfigjson of ghcr-pull, the five object-storage values, the Keycloak client secret salt (SEC-060) and the virtual key the parent issued for this Sovereign on its model gateway (AIP-321); nothing of cloud-credentials."
   }
 
   assert {
-    condition     = length(regexall("(?m)^ *name: (harbor-robot-token|pdm-basicauth|sovereign-tls-secrets|catalyst-handover-jwt-public|ghcr-pull|object-storage)$", output.boot_text)) == 0 && length(regexall("(harbor-robot-token-secret|pdm-basicauth-secret|handover-jwt-public-secret|sovereign-tls-secrets|ghcr-pull-secret|object-storage-secret)\\.yaml|dockerconfigjson", output.boot_text)) == 0
-    error_message = "SEC-153, SEC-154 (huawei branch): first boot must carry none of the manifests harbor-robot-token, pdm-basicauth, sovereign-tls-secrets, catalyst-handover-jwt-public, ghcr-pull and object-storage, and no .dockerconfigjson; Flux renders them from Git."
+    condition     = length(regexall("(?m)^ *name: (harbor-robot-token|pdm-basicauth|sovereign-tls-secrets|catalyst-handover-jwt-public|ghcr-pull|object-storage|model-upstream-key)$", output.boot_text)) == 0 && length(regexall("(harbor-robot-token-secret|pdm-basicauth-secret|handover-jwt-public-secret|sovereign-tls-secrets|ghcr-pull-secret|object-storage-secret)\\.yaml|dockerconfigjson", output.boot_text)) == 0
+    error_message = "SEC-153, SEC-154 (huawei branch): first boot must carry none of the manifests harbor-robot-token, pdm-basicauth, sovereign-tls-secrets, catalyst-handover-jwt-public, ghcr-pull, object-storage and model-upstream-key, and no .dockerconfigjson; Flux renders them from Git."
+  }
+
+  # SOV-331 — the pool-domain manager's login leaves a child Sovereign: its
+  # user data carries no value, key or Secret of it.
+  assert {
+    condition     = length(regexall("(?i)pdm[-_]basic|basic_auth", output.boot_text)) == 0
+    error_message = "SOV-331 (huawei branch): the user data of a Sovereign must carry no login of the pool-domain manager (PDM_BASIC_AUTH_*, pdm-basicauth)."
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
-    error_message = "SEC-154 (huawei branch): first boot must write cloud-credentials as before, the packed file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, gz+b64) that decodes to the module's body, and put none of its keys into the seed file."
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
+    error_message = "SEC-154 (huawei branch): first boot must write cloud-credentials as before, the file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, written plain, SOV-153) that holds the module's body, and put none of its keys into the seed file."
   }
 
   assert {
     condition = jsonencode(output.bootstrap_secrets.secrets) == jsonencode({
       "catalyst-handover-jwt-public.yaml" = { apiVersion = "v1", kind = "Secret", metadata = { name = "catalyst-handover-jwt-public", namespace = "catalyst-system" }, type = "Opaque", data = { "public.jwk" = base64encode("RENDER_TEST_JWK") } }
       "harbor-robot-token.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "harbor-robot-token", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "catalyst-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "catalyst-system" } }, type = "Opaque", data = { token = base64encode("render-test-harbor-token") } }
-      "pdm-basicauth.yaml"                = { apiVersion = "v1", kind = "Secret", metadata = { name = "pdm-basicauth", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "org-services,catalyst,catalyst-system,gitea,harbor", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "org-services,catalyst,catalyst-system,gitea,harbor" } }, type = "Opaque", data = { username = base64encode("render-test"), password = base64encode("render-test-pass") } }
-      "sovereign-tls-secrets.yaml"        = { apiVersion = "v1", kind = "Secret", metadata = { name = "sovereign-tls-secrets", namespace = "flux-system" }, type = "Opaque", stringData = { POWERDNS_API_KEY = base64encode("render-test-pdns-key") } }
       "ghcr-pull.yaml"                    = { apiVersion = "v1", kind = "Secret", metadata = { name = "ghcr-pull", namespace = "flux-system", annotations = output.bootstrap_secrets.secrets["ghcr-pull.yaml"].metadata.annotations }, type = "kubernetes.io/dockerconfigjson", data = { ".dockerconfigjson" = base64encode(jsonencode({ auths = { "ghcr.io" = { username = "render-test", password = "render-test-token", auth = "cmVuZGVyLXRlc3Q6cmVuZGVyLXRlc3Q=" } } })) } }
-      "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
-    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "pdm-basicauth.yaml", "sovereign-tls-secrets.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml"])
-    error_message = "SEC-153, SEC-154 (huawei branch): rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), and its kustomization.yaml must list exactly those six files."
+      "object-storage.yaml"               = { apiVersion = "v1", kind = "Secret", metadata = { name = "object-storage", namespace = "flux-system", labels = { "reconcile.fluxcd.io/watch" = "Enabled" }, annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system" } }, type = "Opaque", data = { endpoint = base64encode("https://s3.example.test"), region = base64encode("us-east-1"), bucket = base64encode("render-test-bucket"), "s3-endpoint" = base64encode("https://s3.example.test"), "s3-region" = base64encode("us-east-1"), "s3-bucket" = base64encode("render-test-bucket"), "s3-access-key" = base64encode("render-test-ak"), "s3-secret-key" = base64encode("render-test-sk"), "access-key" = base64encode("render-test-ak"), "secret-key" = base64encode("render-test-sk") } }
+      "model-upstream-key.yaml"           = { apiVersion = "v1", kind = "Secret", metadata = { name = "model-upstream-key", namespace = "flux-system", annotations = { "reflector.v1.k8s.emberstack.com/reflection-allowed" = "true", "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces" = "model-gateway", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled" = "true", "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces" = "model-gateway" } }, type = "Opaque", data = { key = base64encode("render-test-model-key") } }
+    }) && jsonencode(output.bootstrap_secrets.resources) == jsonencode(["harbor-robot-token.yaml", "catalyst-handover-jwt-public.yaml", "ghcr-pull.yaml", "object-storage.yaml", "model-upstream-key.yaml"])
+    error_message = "SEC-153, SEC-154 (huawei branch): rendered with the seed of this render, the manifests of clusters/_template/bootstrap-secrets must be the Secrets first boot wrote before (names, namespaces, types, keys, reflector annotations and values), plus model-upstream-key, which holds the parent's virtual key (AIP-321), and its kustomization.yaml must list exactly those five files (SOV-311: no Secret of the parent's PowerDNS)."
   }
 
   assert {
-    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml")
-    error_message = "SEC-153 (huawei branch): the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed), and bootstrap-kit must depend on it."
+    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }, { name = "provider-variables" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml") && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "provider-variables.yaml")
+    error_message = "SEC-153, CLD-202 (huawei branch): the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed) and the Kustomization provider-variables, and bootstrap-kit must depend on both."
   }
 
   # SEC-040 — bootstrap secret hygiene on the node. The kubeconfig and
@@ -468,8 +548,18 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154 (huawei branch): first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
+  }
+
+  # CLD-173: the join Secret of the node pools. The plain file k3s-join.yaml
+  # (mode 0600) declares Namespace catalyst-infra and Secret
+  # catalyst-infra/k3s-join, whose key token is the region's agent token; the
+  # apply above applies it and shred removes it. The token appears nowhere
+  # else in clear but on the k3s server line.
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    error_message = "CLD-173 (huawei branch): first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 
   assert {
@@ -487,44 +577,47 @@ run "huawei_render_is_valid" {
   # its token Secret, and writes the kubeconfig the post-back sends; right
   # after the post-back it deletes that file.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=parent-bootstrap S=kube-system K=/var/lib/catalyst/parent-bootstrap.kubeconfig\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
+    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml S=kube-system\n    for N in parent-bootstrap; do K=/var/lib/catalyst/$N.kubeconfig T=\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
     error_message = "SOV-140 (huawei branch): the ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding or its token Secret parent-bootstrap-token is missing."
   }
 
   assert {
-    condition     = length(regexall("(?s)K=/var/lib/catalyst/parent-bootstrap\\.kubeconfig\n.*config set-credentials default --token=.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("(?s)for N in parent-bootstrap; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*config set-credentials default --token=.*exit 98; }\n    done\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
     error_message = "SOV-140 (huawei branch): the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
-  # SOV-133 (huawei branch) — the template takes the variables document as its input
-  # `variables`; the kit key FIRE_CUTOVER_ON_HANDOVER takes the value of its
-  # key HANDOVER_AUTO ("false" in render.tf).
+  # SOV-510 — the catalogue is the kit artifact: the OCIRepository catalog
+  # at REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit (render.tf
+  # sets no CATALOG_URL), verified with cosign and the Secret release-signing-key,
+  # at the tag of RELEASE_VERSION; empty in render.tf, so the tag no registry holds.
+  # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
+  # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\n      FIRE_CUTOVER_ON_HANDOVER: \"false\"\n")
-    error_message = "SOV-133 (huawei branch): the kit key FIRE_CUTOVER_ON_HANDOVER must take the value of HANDOVER_AUTO of the template input variables."
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")
+    error_message = "SOV-510 (huawei branch): the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
   # SOV-134 (huawei branch) — the variables document (the template input `variables`)
-  # is written packed to /var/lib/catalyst/variables.env, one KEY=value line
+  # is written plain to /var/lib/catalyst/variables.env, one KEY=value line
   # per key in key order, and ConfigMap flux-system/sovereign-variables is
   # created from it right before flux-bootstrap.yaml is applied, so the
   # ConfigMap holds the contract keys besides the kit keys.
   assert {
     condition     = output.variables_env_written == true
-    error_message = "SOV-134 (huawei branch): the write_files entry /var/lib/catalyst/variables.env (mode 0600, encoding gz+b64) must hold every key of the template input variables as KEY=value lines in key order."
+    error_message = "SOV-134 (huawei branch): the write_files entry /var/lib/catalyst/variables.env (mode 0600, written plain) must hold every key of the template input variables, but those equal to their contract default (SOV-153), as KEY=value lines in key order."
   }
 
   assert {
-    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 39 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
-    error_message = "SOV-134 (huawei branch): variables.env must carry the 39 keys of the variables document, among them HANDOVER_AUTO, LOCAL_REGISTRY_HOST and SOVEREIGN_CONSUME, and never POWERDNS_API_KEY."
+    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 22 && length(output.variables_env_dropped) == 18 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && strcontains(output.variables_env, "\nORIGIN_PROXY_ENDPOINTS_JSON={}\n") && strcontains(output.variables_env, "\nRELEASE_PUBLIC_KEY_B64=\n") && !strcontains(output.variables_env, "SOVEREIGN_MODE=") && !strcontains(output.variables_env, "MAIL_RELAY_PORT=") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
+    error_message = "SOV-134, SOV-153 (E3) (huawei branch): variables.env must carry the 22 keys of the variables document whose value is not their contract default or that the contract requires (HANDOVER_AUTO=false, ORIGIN_PROXY_ENDPOINTS_JSON={}, RELEASE_PUBLIC_KEY_B64= among them), leave out the 18 keys equal to their default (SOVEREIGN_MODE, MAIL_RELAY_PORT among them), and never carry POWERDNS_API_KEY."
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
     error_message = "SOV-134 (huawei branch): ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
-  # SOV-142 (huawei branch) — node artifacts come from the origin registry. The packed
+  # SOV-142 (huawei branch) — node artifacts come from the origin registry. The plain
   # helper /var/lib/catalyst/oci_fetch is written before runcmd and sets
   # NODE_ARTIFACT_FALLBACK=true once (SOV-510 changes it to false). The k3s
   # installer (tag: k3s_version with + as -), the Gateway API manifest and
@@ -532,25 +625,32 @@ run "huawei_render_is_valid" {
   # address of each as its fallback, and none of the three is downloaded
   # directly any more.
   assert {
-    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    encoding: gz\\+b64\n    content: [A-Za-z0-9+/]+=*\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.boot_text)) == 1
-    error_message = "SOV-142 (huawei branch): the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, encoding gz+b64) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
+    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    content: \\|\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.rendered_cloud_init)) == 1
+    error_message = "SOV-142 (huawei branch): the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, written plain) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
   }
 
   assert {
-    condition     = length(regexall("\n      sh /var/lib/catalyst/oci_fetch k3s-install v1\\.31\\.4-k3s1 /var/lib/catalyst/k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1\\.1\\.0 /var/lib/catalyst/gwapi\\.yaml https://[^ ]+/v1\\.1\\.0/experimental-install\\.yaml && kubectl apply -f /var/lib/catalyst/gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh /var/lib/catalyst/oci_fetch flux-install v2\\.8\\.8 /var/lib/catalyst/flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f /var/lib/catalyst/flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh /var/lib/catalyst/oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
+    condition     = length(regexall("\n      sh oci_fetch k3s-install v1\\.31\\.4-k3s1 k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh oci_fetch gateway-api-experimental-install v1\\.6\\.1 gwapi\\.yaml https://[^ ]+/v1\\.6\\.1/experimental-install\\.yaml && kubectl apply --server-side -f gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh oci_fetch flux-install v2\\.8\\.8 flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh (/var/lib/catalyst/)?oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
     error_message = "SOV-142 (huawei branch): the k3s installer, the Gateway API manifest and the Flux install manifest must each be fetched with oci_fetch, once, with the upstream address as the fallback, and none of them directly."
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
     error_message = "CTL-620 (huawei branch): cloud-init must delete, once, the source-watcher Deployment, Service and ServiceAccount that the Flux install manifest creates; nothing uses it and bp-flux does not render it."
+  }
+
+  # No node changes its own packages (ADR-0046): bootcmd masks the package
+  # timers on every boot and stops those the stock image has already started.
+  assert {
+    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "The control plane does not mask the package timers and the unattended-upgrades service in bootcmd."
   }
 
   # #7922: no node reboots itself. The control plane switched on the automatic
   # reboot of unattended-upgrades at 02:30 node time and rebooted a region's only
   # control plane mid-cutover. kured's node-patch-config owns that configuration.
   assert {
-    condition     = !strcontains(output.rendered_cloud_init, "Automatic-Reboot") && !strcontains(output.rendered_cloud_init, "/etc/apt/apt.conf.d/") && !strcontains(output.rendered_cloud_init, "enable --now unattended-upgrades") && strcontains(output.rendered_cloud_init, "\n  - unattended-upgrades\n")
+    condition     = !strcontains(output.rendered_cloud_init, "Automatic-Reboot") && !strcontains(output.rendered_cloud_init, "/etc/apt/apt.conf.d/") && !strcontains(output.rendered_cloud_init, "enable --now unattended-upgrades") && strcontains(output.rendered_cloud_init, "\n- unattended-upgrades\n")
     error_message = "#7922 (huawei branch): the control-plane cloud-init must write no unattended-upgrade configuration (no apt.conf.d file, no Automatic-Reboot) and must not enable the service itself; bp-kured's node-patch-config owns the configuration. The package unattended-upgrades must still be installed."
   }
 
@@ -566,13 +666,13 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = output.seal.key == "render-test-seal-key-32-bytes-ok" && output.seal.profile.data.kind == "static-node-file" && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && ")
+    condition     = output.seal.key == "render-test-seal-key-32-bytes-ok" && output.seal.profile.data.kind == "static-node-file" && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && ")
     error_message = "SEC-152 (huawei branch): the seal key file and the seal profile must be written and applied as in the hetzner branch."
   }
 
   assert {
-    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 1] == "sh /var/lib/catalyst/mark cloud-init-complete||true"
-    error_message = "SEC-164 (huawei branch): the runcmd item before the three completion items must shred the user data under /var/lib/cloud and turn cloud-init off, as in the hetzner branch."
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 1] == "sh /var/lib/catalyst/mark cloud-init-complete||true"
+    error_message = "SEC-164 (huawei branch): the runcmd item before the two completion items must shred the user data under /var/lib/cloud and turn cloud-init off, as in the hetzner branch."
   }
 
   # SOV-149 (IPv4-only branch): no pre-pull of the Flux controller images or
@@ -580,6 +680,13 @@ run "huawei_render_is_valid" {
   assert {
     condition     = !strcontains(output.rendered_cloud_init, "crictl") && !strcontains(output.rendered_cloud_init, "prepull") && !strcontains(output.rendered_cloud_init, "ghcr.io/fluxcd/") && !strcontains(output.rendered_cloud_init, "render-test-token")
     error_message = "SOV-149 (huawei branch): the rendered cloud-init must pull no image (no crictl, no prepull, no Flux image list) and must not carry the registry token in plain text."
+  }
+
+  # SOV-152 (IPv4-only branch): IPv6 is off, so no host address is pinned
+  # in /etc/hosts and no CoreDNS server block is added either.
+  assert {
+    condition     = !strcontains(output.rendered_cloud_init, "/etc/hosts") && !strcontains(output.rendered_cloud_init, "github-ipv4") && !strcontains(output.rendered_cloud_init, "coredns-custom")
+    error_message = "SOV-152 (huawei branch): the rendered cloud-init must not write /etc/hosts, the file github-ipv4-hosts or the ConfigMap coredns-custom."
   }
 }
 
@@ -604,9 +711,9 @@ run "golden" {
   }
 
   # #7893 — golden files. Every file cloud-init writes from each fixture,
-  # a packed (gz+b64) entry decoded as cloud-init decodes it, must have the
+  # as cloud-init writes it (every entry plain since SOV-153), must have the
   # SHA-256 stored in golden.auto.tfvars.json. A change that only alters how
-  # the render carries a file (packing it) leaves these values as they are;
+  # the render carries a file (its indent in the block) leaves these values;
   # a change to what a node finds on its disk fails here.
   assert {
     condition     = jsonencode(output.files_sha256_hetzner) == jsonencode(var.golden_files_hetzner)
@@ -652,5 +759,215 @@ run "etcd_snapshots_http_endpoint" {
   assert {
     condition     = output.etcd_s3.root_only && output.etcd_s3.config["etcd-s3-endpoint"] == "127.0.0.1:9000" && output.etcd_s3.config["etcd-s3-insecure"] == true && output.etcd_s3.config["etcd-s3-folder"] == "etcd/primary" && length(output.etcd_s3.config) == 10
     error_message = "FND-182: an http endpoint must render as etcd-s3-endpoint 127.0.0.1:9000 with etcd-s3-insecure true; got ${jsonencode(output.etcd_s3.config)}."
+  }
+}
+
+# SOV-765: the rings switched off (C5 key RINGS_DISABLED_JSON) become a
+# delete patch in the kit's Kustomization, added by sovereign-root at first
+# boot. SOV-153: ONE patch for every ring, by a set-based selector with the
+# rings sorted, the text rings.Patches writes (TestTemplateRingPatch).
+run "rings_switched_off_patch_the_kit" {
+  command = plan
+
+  variables {
+    provider_name       = "huawei"
+    rings_disabled_json = "[\"commerce\",\"ai\"]"
+  }
+
+  assert {
+    condition     = strcontains(output.flux_bootstrap_yaml, "        name: sovereign-variables\n  patches:\n    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}\n      patch: |\n        - op: add\n          path: /spec/patches\n          value:\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring in (ai,commerce)\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n---\n")
+    error_message = "SOV-153: sovereign-root must add to the kit's Kustomization one delete patch for the rings switched off, selected by catalyst.openova.io/ring in (ai,commerce)."
+  }
+
+  assert {
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && length(regexall("\\$patch: delete", output.flux_bootstrap_yaml)) == 1 && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 1
+    error_message = "SOV-153: two rings switched off must render one delete patch in the one patches list of sovereign-root, never one patch per ring."
+  }
+}
+
+# SOV-765: the C5 default RINGS_DISABLED_JSON = "[]" (what ToMap always writes)
+# switches no ring off: sovereign-root adds no patch to the kit.
+run "rings_none_off_patch_nothing" {
+  command = plan
+
+  variables {
+    provider_name       = "huawei"
+    rings_disabled_json = "[]"
+  }
+
+  assert {
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring in") && !strcontains(output.flux_bootstrap_yaml, "path: /spec/patches") && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-765: RINGS_DISABLED_JSON = [] must render no ring patch and no patches list on sovereign-root."
+  }
+}
+
+# CLD-202: first boot carries no dead line. package_upgrade: false is the
+# cloud-init default, no runcmd step calls git (Flux reads the catalog), and
+# final_message only prints to the console log. The completion mark the
+# provisioner waits for stays.
+run "first_boot_has_no_dead_lines" {
+  command = plan
+
+  assert {
+    condition     = length(regexall("(?m)^package_upgrade:", output.rendered_cloud_init)) == 0 && length(regexall("(?m)^final_message:", output.rendered_cloud_init)) == 0
+    error_message = "CLD-202: the control-plane first boot must carry neither package_upgrade nor final_message."
+  }
+
+  assert {
+    condition     = length(regexall("(?m)^  - git$", output.rendered_cloud_init)) == 0
+    error_message = "CLD-202: the control-plane first boot must not install the git package."
+  }
+
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - touch /var/lib/catalyst/cloud-init-complete\n")
+    error_message = "CLD-202: the completion mark touch /var/lib/catalyst/cloud-init-complete must stay in the control-plane first boot."
+  }
+}
+
+# The image form of the first boot (node_content_version set): the machine
+# image carries the first-boot program, so the user data holds only the values
+# of this installation, the files that carry a secret or a value of this
+# installation and the companion files the program reads (oci_fetch), each
+# with the mode, encoding and content of the shell form, the content
+# version and one call of the program. Each such file is written into the one
+# staging folder of the values contract, /var/lib/node-firstboot (the seal key
+# into the program's seal folder /run/node-firstboot/seal, on memory as the
+# shell form's stage), and the program places it at the path of the shell
+# form; oci_fetch differs by its one line that reads variables.env from the
+# folder it runs in. The join file is not written: the program renders it from
+# k3s_agent_token in the values, the seal install is the program's and not a
+# step of the user data, and no command for the failure mark is passed. With
+# the parent's constants left to the image's defaults file
+# (parent_defaults_from_image), the values file drops exactly the pull user and
+# the three values that equal contract C5's defaults (a value of the parent that
+# differs from the image's is always carried, else this region starts with
+# another setting than its peer) and carries the pull token, the seed drops
+# GHCR_PULL_DOCKERCONFIGJSON (its account name is such a constant), and nothing
+# else changes. No step of the shell form is in it: each old step is named by a text only that step writes, and
+# the shell form of the same inputs must still carry every one of them, so a
+# marker that stops naming a step fails here instead of passing for nothing.
+run "image_form_hetzner" {
+  command = plan
+
+  variables {
+    provider_name = "hetzner"
+  }
+
+  assert {
+    condition     = length(output.image_form.markers_in_image) == 0 && jsonencode(output.image_form.markers_in_shell) == jsonencode(["/etc/rancher/k3s/registries.yaml", "cilium-values.yaml", "flux-bootstrap.yaml", "kind: OCIRepository", "DNSStubListener", "swapoff", "sysctl --system", "k3s-install", "packages:", "iptables-legacy", "gwapi", "flux-install", "cloud-init.disabled", "99-catalyst-inotify.conf", "99-catalyst-hardening.conf", "cloud-init-complete", "helm upgrade"])
+    error_message = "The image form must carry no step of the shell form (found ${jsonencode(output.image_form.markers_in_image)}), and the shell form of the same inputs must carry every marker (it carries ${jsonencode(output.image_form.markers_in_shell)})."
+  }
+
+  assert {
+    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 6 && length([for p in output.image_form.kept_paths : p if startswith(p, "/var/lib/node-firstboot/") || startswith(p, "/run/node-firstboot/seal/")]) == 5 && length([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) == 1 && contains(output.image_form.kept_paths, "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml") && length(output.image_form.join_file) == 0
+    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form, in the staging folder (the seal key in /run/node-firstboot/seal), with the same mode, encoding and content, and the join file must not be written (found ${jsonencode(output.image_form.join_file)}): kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
+  }
+
+  assert {
+    condition     = jsonencode(output.image_form.oci_fetch_reads) == jsonencode([true, true]) && output.image_form.oci_fetch_lines[0] == output.image_form.oci_fetch_lines[1]
+    error_message = "oci_fetch of the image form must be the one of the shell form but for the line that reads variables.env from its own folder; reads ${jsonencode(output.image_form.oci_fetch_reads)}, lines ${jsonencode(output.image_form.oci_fetch_lines)}."
+  }
+
+  assert {
+    condition     = output.image_form.values_path == "/var/lib/node-firstboot/values.json" && jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, [output.image_form.values_path]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && jsonencode(output.image_form.agent_token_uses) == jsonencode([0, 1])
+    error_message = "The image form must write only the kept files and /var/lib/node-firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once, in the values file, never encoded; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses (encoded, clear) ${jsonencode(output.image_form.agent_token_uses)}."
+  }
+
+  assert {
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly registry_pull_user and, at the defaults of contract C5, the variables GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = output.image_form_other_parent.catalyst_api_url == "https://api.other-parent.example.test" && output.image_form_other_parent.variables == output.image_form_other_parent.expected
+    error_message = "With parent_defaults_from_image a value of the parent that differs from the image's default must be in the values file; got ${jsonencode(output.image_form_other_parent)}."
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(output.image_form.values))) == jsonencode(["bcp_topology", "catalyst_api_url", "cluster_cidr", "cluster_mesh_id", "cluster_mesh_name", "console_isolation_enabled", "console_load_balancer_ipv4", "continuum_enabled", "crossplane_provider_yaml", "deployment_id", "enable_hot_standby", "enable_shared_pg", "gateway_host_network", "k3s_agent_token", "k3s_control_plane_taint", "k3s_node_region", "k3s_node_zone", "k3s_server_token", "k3s_version", "kubeconfig_bearer_token", "kubeconfig_put_url", "kubeconfig_region_key", "load_balancer_ipv4", "marketplace_enabled", "mesh_peers_json", "node_external_ip_cmd", "node_ip_cmd", "object_storage_bucket_name", "object_storage_endpoint", "object_storage_region", "org_email", "org_name", "parent_domains_yaml", "pod_supernet", "primary_region_canonical_label", "provider", "provider_api_cidrs_yaml", "provider_id_cmd", "provider_overlay_path", "provider_prelude", "provider_substitutes_yaml", "qa_fixtures_enabled", "region_canonical_label", "registry_host", "registry_pull_password", "registry_pull_user", "render_region_kustomization", "replica_region_canonical_label", "seal_files", "seal_volume_device", "service_cidr", "sovereign_cnpg_instances", "sovereign_configured_regions_yaml", "sovereign_fqdn", "sovereign_fqdn_slug", "sovereign_region_key", "sovereign_region_role", "sovereign_regions_json", "variables", "wildcard_cert_issuer"])
+    error_message = "/var/lib/node-firstboot/values.json must carry every value the first-boot program reads and the sources of the pack, and no other; got ${jsonencode(sort(keys(output.image_form.values)))}."
+  }
+
+  assert {
+    condition     = output.image_form.sources_carried && output.image_form.values.provider == "hetzner" && output.image_form.values.catalyst_api_url == "https://console.example.test" && output.image_form.values.deployment_id == "deadbeefdeadbeef" && output.image_form.values.k3s_server_token == "render-test-server-token" && output.image_form.values.kubeconfig_bearer_token == "render-test-bearer" && output.image_form.values.sovereign_fqdn == "render-test.example.test" && output.image_form.values.k3s_agent_token == "render-test-agent-token"
+    error_message = "/var/lib/node-firstboot/values.json must carry this installation's values as the template receives them."
+  }
+
+  assert {
+    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode([["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]) && jsonencode(sort([for f in output.image_form.values.seal_files : "/run/node-firstboot/seal/${f.name}"])) == jsonencode([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) && alltrue([for f in output.image_form.values.seal_files : f.permissions == "0400" && f.owner == "100:1000"])
+    error_message = "The image form's runcmd must be one call of the first-boot program with the content version (the seal install, a step of the shell form, is the program's), and seal_files must name the staged seal key files with the owner and mode they are installed with; got ${jsonencode(output.image_form.runcmd)}, seal_files ${jsonencode(output.image_form.values.seal_files)}."
+  }
+}
+
+# Every field the values contract of the first-boot program marks required is
+# in the values file of the image form of every fixture. The names come from
+# firstboot-required-fields.txt, a copy of the contract's required rows (the
+# file names its source); a list that loses names fails on its count. With the
+# parent's constants left to the image, a required field is in the values file
+# or among the keys of the image's defaults file (firstboot-image-defaults.txt),
+# and none is supplied that way.
+run "image_form_required_fields" {
+  command = plan
+
+  variables {
+    provider_name = "hetzner"
+  }
+
+  assert {
+    condition     = length(output.firstboot_required.names) == 22 && length(distinct(output.firstboot_required.names)) == 22 && jsonencode(sort(keys(output.firstboot_required.missing))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing : length(missing) == 0])
+    error_message = "Every required field of the values contract must be in /var/lib/node-firstboot/values.json of every fixture; ${length(output.firstboot_required.names)} names read, missing ${jsonencode(output.firstboot_required.missing)}."
+  }
+
+  assert {
+    condition     = jsonencode(output.firstboot_required.image_defaults) == jsonencode(["catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST", "variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"]) && jsonencode(sort(keys(output.firstboot_required.missing_with_defaults))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing_with_defaults : length(missing) == 0]) && alltrue([for fixture, supplied in output.firstboot_required.supplied_from_defaults : length(supplied) == 0])
+    error_message = "With parent_defaults_from_image every required field must be in the values file or among the image's defaults; missing ${jsonencode(output.firstboot_required.missing_with_defaults)}, supplied by the defaults ${jsonencode(output.firstboot_required.supplied_from_defaults)}."
+  }
+}
+
+run "image_form_huawei" {
+  command = plan
+
+  variables {
+    provider_name = "huawei"
+  }
+
+  assert {
+    condition     = length(output.image_form.markers_in_image) == 0 && jsonencode(output.image_form.markers_in_shell) == jsonencode(["/etc/rancher/k3s/registries.yaml", "cilium-values.yaml", "flux-bootstrap.yaml", "kind: OCIRepository", "DNSStubListener", "swapoff", "sysctl --system", "k3s-install", "packages:", "iptables-legacy", "gwapi", "flux-install", "cloud-init.disabled", "99-catalyst-inotify.conf", "99-catalyst-hardening.conf", "cloud-init-complete", "helm upgrade"])
+    error_message = "The image form must carry no step of the shell form (found ${jsonencode(output.image_form.markers_in_image)}), and the shell form of the same inputs must carry every marker (it carries ${jsonencode(output.image_form.markers_in_shell)})."
+  }
+
+  assert {
+    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 6 && length([for p in output.image_form.kept_paths : p if startswith(p, "/var/lib/node-firstboot/") || startswith(p, "/run/node-firstboot/seal/")]) == 5 && length([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) == 1 && contains(output.image_form.kept_paths, "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml") && length(output.image_form.join_file) == 0
+    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form, in the staging folder (the seal key in /run/node-firstboot/seal), with the same mode, encoding and content, and the join file must not be written (found ${jsonencode(output.image_form.join_file)}): kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
+  }
+
+  assert {
+    condition     = jsonencode(output.image_form.oci_fetch_reads) == jsonencode([true, true]) && output.image_form.oci_fetch_lines[0] == output.image_form.oci_fetch_lines[1]
+    error_message = "oci_fetch of the image form must be the one of the shell form but for the line that reads variables.env from its own folder; reads ${jsonencode(output.image_form.oci_fetch_reads)}, lines ${jsonencode(output.image_form.oci_fetch_lines)}."
+  }
+
+  assert {
+    condition     = output.image_form.values_path == "/var/lib/node-firstboot/values.json" && jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, [output.image_form.values_path]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && jsonencode(output.image_form.agent_token_uses) == jsonencode([0, 1])
+    error_message = "The image form must write only the kept files and /var/lib/node-firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once, in the values file, never encoded; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses (encoded, clear) ${jsonencode(output.image_form.agent_token_uses)}."
+  }
+
+  assert {
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly registry_pull_user and, at the defaults of contract C5, the variables GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = output.image_form_other_parent.catalyst_api_url == "https://api.other-parent.example.test" && output.image_form_other_parent.variables == output.image_form_other_parent.expected
+    error_message = "With parent_defaults_from_image a value of the parent that differs from the image's default must be in the values file; got ${jsonencode(output.image_form_other_parent)}."
+  }
+
+  assert {
+    condition     = output.image_form.sources_carried && output.image_form.values.provider == "huawei" && output.image_form.values.catalyst_api_url == "https://console.example.test" && output.image_form.values.deployment_id == "deadbeefdeadbeef" && output.image_form.values.k3s_server_token == "render-test-server-token" && output.image_form.values.kubeconfig_bearer_token == "render-test-bearer" && output.image_form.values.sovereign_fqdn == "render-test.example.test" && length(output.image_form.values) == 60
+    error_message = "/var/lib/node-firstboot/values.json must carry this installation's values as the template receives them."
+  }
+
+  assert {
+    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode([["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]) && jsonencode(sort([for f in output.image_form.values.seal_files : "/run/node-firstboot/seal/${f.name}"])) == jsonencode([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) && alltrue([for f in output.image_form.values.seal_files : f.permissions == "0400" && f.owner == "100:1000"])
+    error_message = "The image form's runcmd must be one call of the first-boot program with the content version (the seal install, a step of the shell form, is the program's), and seal_files must name the staged seal key files with the owner and mode they are installed with; got ${jsonencode(output.image_form.runcmd)}, seal_files ${jsonencode(output.image_form.values.seal_files)}."
   }
 }

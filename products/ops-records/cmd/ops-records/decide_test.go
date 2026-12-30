@@ -30,7 +30,8 @@ func pending(t *testing.T, s *store.Memory, seen time.Time) string {
 
 func TestDeciderByRulesAlone(t *testing.T) {
 	s := store.NewMemory()
-	cfg, err := goodServeConfig(`{"investigator":{"agent":"investigator","lane":"deciding","deadlineSeconds":300,"tokenTier":"viewer","tokenTTLSeconds":1800}}`)
+	cfg, err := goodServeConfig(`{"investigator":{"agent":"investigator","lane":"deciding","deadlineSeconds":300,"tokenTier":"viewer","tokenTTLSeconds":1800}}`,
+		`{"deciding":2}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,7 @@ func TestDeciderByRulesAlone(t *testing.T) {
 }
 
 func TestDeciderWithTheCorrelator(t *testing.T) {
-	cfg, err := goodServeConfig("")
+	cfg, err := goodServeConfig("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +62,127 @@ func TestDeciderWithTheCorrelator(t *testing.T) {
 		t.Fatalf("a policy with the correlator did not choose the judge: %v", err)
 	}
 	d.close()
+}
+
+// roundFixture writes, for acme, two open incidents that share the entity deployment acme/web,
+// a resolved incident with a cleared signal of fingerprint alert/c1/db, and an open incident on
+// another entity whose open signal of that fingerprint was seen after the resolution. It returns
+// the identifiers of the four incidents in that order.
+func roundFixture(t *testing.T, s *store.Memory) (first, second, resolvedID, recurring string) {
+	t.Helper()
+	now := time.Now()
+	first, second, resolvedID, recurring = ids.NewIncident(), ids.NewIncident(), ids.NewIncident(), ids.NewIncident()
+	resolvedAt := now.Add(-time.Hour)
+	incident := func(id string, opened time.Duration) store.Incident {
+		return store.Incident{ID: id, Organization: "acme", Title: "web restarts", Severity: 3, SeveritySetBy: store.ByRules,
+			State: store.IncidentOpen, OpenedBy: store.ByRules, OpenedAt: now.Add(opened)}
+	}
+	gone := incident(resolvedID, -2*time.Hour)
+	gone.State, gone.ResolvedAt = store.IncidentResolved, &resolvedAt
+	signal := func(in, entity, fingerprint, state string, seen time.Duration) store.Signal {
+		return store.Signal{ID: ids.New(), Organization: "acme", Source: store.SourceAlert, Kind: "pod-crash-loop",
+			EntityKind: "deployment", EntityRef: entity, Cluster: "c1", SeverityFloor: 3, Title: "restarts",
+			Fingerprint: fingerprint, State: state, FirstSeen: now.Add(seen), LastSeen: now.Add(seen), IncidentID: in}
+	}
+	if err := s.InTx(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		for _, in := range []store.Incident{incident(first, -30*time.Minute), incident(second, -20*time.Minute), gone,
+			incident(recurring, -10*time.Minute)} {
+			if err := tx.InsertIncident(ctx, in); err != nil {
+				return err
+			}
+		}
+		for _, sg := range []store.Signal{signal(first, "acme/web", "alert/c1/web-a", store.SignalOpen, -30*time.Minute),
+			signal(second, "acme/web", "alert/c1/web-b", store.SignalOpen, -20*time.Minute),
+			signal(resolvedID, "acme/db", "alert/c1/db", store.SignalCleared, -90*time.Minute),
+			signal(recurring, "acme/db", "alert/c1/db", store.SignalOpen, -5*time.Minute)} {
+			if err := tx.InsertSignal(ctx, sg); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return first, second, resolvedID, recurring
+}
+
+func TestDeciderGroupsAndLinksByRulesAlone(t *testing.T) {
+	s := store.NewMemory()
+	cfg, err := goodServeConfig(`{"investigator":{"agent":"investigator","lane":"deciding","deadlineSeconds":300,"tokenTier":"viewer","tokenTTLSeconds":1800}}`,
+		`{"deciding":2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := newDecider(s, cfg, api.NewHub(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, resolvedID, recurring := roundFixture(t, s)
+	if err := d.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	get := func(id string) store.Incident {
+		t.Helper()
+		in, err := s.GetIncident(context.Background(), "acme", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	if in := get(second); in.ParentID != first {
+		t.Fatalf("the incident sharing an entity has parent %q, want %s", in.ParentID, first)
+	}
+	if in := get(first); in.ParentID != "" {
+		t.Fatalf("the first incident has parent %q, want none", in.ParentID)
+	}
+	gone, again := get(resolvedID), get(recurring)
+	if again.ProblemID == "" || again.ProblemID != gone.ProblemID {
+		t.Fatalf("the recurrence links problem %q and the incident it repeats %q, want one problem record",
+			again.ProblemID, gone.ProblemID)
+	}
+	if _, err := s.GetProblem(context.Background(), "acme", again.ProblemID); err != nil {
+		t.Fatalf("the linked problem record: %v", err)
+	}
+	if js, err := s.ListJudgements(context.Background(), store.JudgementFilter{Organization: "acme"}); err != nil || len(js) != 0 {
+		t.Fatalf("the rules alone asked %d questions: %v", len(js), err)
+	}
+}
+
+func TestDeciderAsksTheCoordinatorAndTheProblemManager(t *testing.T) {
+	s := store.NewMemory()
+	cfg, err := goodServeConfig(`{"coordinator":{"agent":"coordinator","lane":"deciding","deadlineSeconds":120,"tokenTier":"viewer","tokenTTLSeconds":1800},`+
+		`"problem-manager":{"agent":"problem-manager","lane":"background","deadlineSeconds":300,"tokenTier":"viewer","tokenTTLSeconds":1800}}`,
+		`{"deciding":2,"background":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := newDecider(s, cfg, api.NewHub(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.busy != nil {
+		t.Fatal("a policy without the correlator chose the correlator's judge for the batches")
+	}
+	_, second, _, recurring := roundFixture(t, s)
+	err = d.tick(context.Background())
+	d.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := s.ListJudgements(context.Background(), store.JudgementFilter{Organization: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]string{}
+	for _, j := range js {
+		asked[j.Judge] = j.SubjectKind + " " + j.SubjectID
+	}
+	want := map[string]string{judge.Coordinator: judge.SubjectCluster + " " + second,
+		judge.ProblemManager: judge.SubjectRecurrence + " " + recurring}
+	if len(js) != len(want) || asked[judge.Coordinator] != want[judge.Coordinator] ||
+		asked[judge.ProblemManager] != want[judge.ProblemManager] {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
 }
 
 func TestNextBatch(t *testing.T) {
@@ -172,14 +294,14 @@ func TestDeciderWaits(t *testing.T) {
 	}
 }
 
-// goodServeConfig is the serve configuration of testPolicy, with its judges replaced when
-// judges is not empty.
-func goodServeConfig(judges string) (serveConfig, error) {
+// goodServeConfig is the serve configuration of testPolicy, with its judges and lanes replaced
+// when judges is not empty.
+func goodServeConfig(judges, lanes string) (serveConfig, error) {
 	raw := testPolicy
 	if judges != "" {
 		start := len(`{"operationsOrganization":"operations",`)
 		raw = raw[:start] + `"agentRuntime":{"urlTemplate":"http://kagent-controller.{organization}.svc.cluster.local:8083/agents/{organization}/{agent}"},` +
-			`"judges":` + judges + `,"lanes":{"deciding":2},"batchSeconds":60,"urgentBatchSeconds":15,"turnBudget":{"turns":120,"windowSeconds":3600}}`
+			`"judges":` + judges + `,"lanes":` + lanes + `,"batchSeconds":60,"urgentBatchSeconds":15,"turnBudget":{"turns":120,"windowSeconds":3600}}`
 	}
 	p, err := judge.ParsePolicy([]byte(raw))
 	return serveConfig{catalystAPI: "http://127.0.0.1:1", issuer: "https://auth.sovereign.test", policy: p}, err

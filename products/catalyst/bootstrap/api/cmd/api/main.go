@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,19 +29,23 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natspub"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/newapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	// Side-effect import: registers every CloudProvider adapter
 	// (hetzner, huawei) against internal/providers/registry at
 	// init() time. The wipe handler resolves the adapter of a
 	// deployment with providers.Get().
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -79,7 +84,7 @@ func main() {
 	// the next reflector relist. Set programmatically so the fix travels with
 	// the binary and protects every fresh prov regardless of chart env wiring;
 	// an operator can still re-enable via KUBE_FEATURE_WatchListClient=true.
-	configureProcess(log)
+	startProcess(log)
 
 	h := handler.New(log)
 
@@ -98,7 +103,7 @@ func main() {
 	//       endpoint — an address alone is sufficient. On-Sovereign
 	//       Pods set just CATALYST_OPENBAO_ADDR (bp-catalyst-platform
 	//       api.openbaoAddr); without it the shim silently degraded to
-	//       the one-click deep-link on every Sovereign (hw130 measured).
+	//       the one-click deep-link on every Sovereign (measured live).
 	//   (b) the handover-archive receiver (ReceiveTofuArchive) seals to
 	//       KV-v2 and additionally requires CATALYST_OPENBAO_TOKEN; it
 	//       still returns 503 ("not handover target") when the token is
@@ -173,7 +178,7 @@ func main() {
 	// Handover JWT signer (issue #605) — RSA-2048 keypair lifecycle.
 	// CATALYST_HANDOVER_SIGNER_PATH must point at a writable path on the
 	// PVC; if absent the signer is nil and MintHandoverToken returns 503.
-	// Sovereign clusters leave this env unset; Catalyst-Zero sets it.
+	// The chart sets it on a parent and on a Sovereign: each signs with its own key.
 	//
 	// Backwards-compat: legacy env name CATALYST_HANDOVER_KEY_PATH is read
 	// as a fallback. Renamed (Kyverno deny-plaintext-secret-env, 2026-06-03)
@@ -191,7 +196,7 @@ func main() {
 		// place — handoverjwt.DefaultIssuer() — which reads
 		// CATALYST_HANDOVER_JWT_ISSUER and falls back to the Catalyst-Zero
 		// origin only when unset. Passing the resolved value (rather than a
-		// second hardcoded "https://console.openova.io" here) keeps the
+		// second hardcoded mothership console URL here) keeps the
 		// per-Sovereign override seam honoured and avoids a drift-prone
 		// duplicate tether literal. Empty env → DefaultIssuer() → mothership
 		// origin (Catalyst-Zero byte-unchanged).
@@ -227,16 +232,15 @@ func main() {
 	// and the RequireSession middleware becomes a transparent passthrough.
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
-		clientID := env("CATALYST_KC_CLIENT_ID", "catalyst-zero-ui")
-		redirectURI := os.Getenv("CATALYST_KC_REDIRECT_URI")
-		cookieSecret := os.Getenv("CATALYST_SESSION_COOKIE_SECRET")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
 		authCfg := &auth.Config{
 			KeycloakAddr: kcAddr,
 			Realm:        realm,
-			ClientID:     clientID,
-			RedirectURI:  redirectURI,
-			CookieSecret: cookieSecret,
+			ClientID:     auth.ConsoleClientID(),
+			RealmIssuers: auth.RealmIssuers(realm),
+			LocalIssuer:  handler.SessionIssuer(),
+			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
+			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
 			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
@@ -251,13 +255,15 @@ func main() {
 		log.Info("auth: Keycloak session gate enabled",
 			"addr", kcAddr,
 			"realm", realm,
+			"client", authCfg.ClientID,
 		)
 	}
 
-	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link).
-	// Wired only when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
-	// Catalyst-Zero always sets this; Sovereign clusters leave it unset.
-	if secret := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET"); secret != "" {
+	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link), wired
+	// when a client secret is found: the env on Catalyst-Zero, the mounted file on a Sovereign.
+	if secret, err := handler.OpenovaKCClientSecret(); err != nil {
+		log.Warn("pin-auth: no openova KC client; the PIN endpoints answer 503", "error", err)
+	} else {
 		addr := env("CATALYST_OPENOVA_KC_ADDR", env("CATALYST_KC_ADDR", "http://keycloak-zero.keycloak-zero.svc.cluster.local"))
 		realm := env("CATALYST_OPENOVA_KC_REALM", "openova")
 		clientID := env("CATALYST_OPENOVA_KC_SA_CLIENT_ID", "catalyst-zero-server")
@@ -293,16 +299,15 @@ func main() {
 	if envBool("KC_BOOTSTRAP_TIER_ROLES", envBool("KEYCLOAK_BOOTSTRAP_TIER_ROLES", false)) {
 		// Reuse the same SA credentials wired above for /auth/handover
 		// (CATALYST_KC_ADDR + CATALYST_KC_REALM + CATALYST_KC_SA_CLIENT_ID
-		// + CATALYST_KC_SA_CLIENT_SECRET). If any are missing the
-		// goroutine logs and exits — the operator opted into the
-		// bootstrap but didn't wire credentials, that's a config bug
-		// not an infra outage and shouldn't crashloop catalyst-api.
+		// + the client secret file of SEC-224). If any is missing it logs
+		// and skips: opting into the bootstrap without credentials is a
+		// config bug, not an infra outage, and must not crashloop catalyst-api.
 		kcAddr := os.Getenv("CATALYST_KC_ADDR")
 		kcRealm := env("CATALYST_KC_REALM", "sovereign")
 		kcSAClient := os.Getenv("CATALYST_KC_SA_CLIENT_ID")
-		kcSASecret := os.Getenv("CATALYST_KC_SA_CLIENT_SECRET")
-		if kcAddr == "" || kcSAClient == "" || kcSASecret == "" {
-			log.Warn("kc-bootstrap: KEYCLOAK_BOOTSTRAP_TIER_ROLES=true but CATALYST_KC_ADDR/SA_CLIENT_ID/SA_CLIENT_SECRET incomplete; skipping tier-role bootstrap")
+		kcSASecret, kcSAErr := secretfile.ServerClientSecret()
+		if kcAddr == "" || kcSAClient == "" || kcSAErr != nil {
+			log.Warn("kc-bootstrap: KEYCLOAK_BOOTSTRAP_TIER_ROLES=true but CATALYST_KC_ADDR/SA_CLIENT_ID or the catalyst-api-server client secret file incomplete; skipping tier-role bootstrap", "kcAddrSet", kcAddr != "", "saClientIDSet", kcSAClient != "", "error", kcSAErr)
 		} else {
 			bootstrapKC := keycloak.New(kcAddr, kcRealm, kcSAClient, kcSASecret)
 			// Tied to a fresh background context — the goroutine's
@@ -343,7 +348,9 @@ func main() {
 	// serves every other endpoint and /healthz returns plain "ok"
 	// per the legacy contract.
 	ctx := context.Background()
+	srv := &http.Server{Addr: ":" + port, ReadHeaderTimeout: 10 * time.Second} // serves once every route is wired, below
 	homeCore := mustHomeCoreClient(log)
+	var orgWatch orgconsole.Source // the Organization console index's events; set once the cache runs
 	k8sFactory, err := k8scache.FactoryFromEnv(ctx, log, homeCore)
 	if err != nil {
 		log.Warn("k8scache: factory init failed; data plane disabled",
@@ -355,8 +362,8 @@ func main() {
 				"err", err,
 			)
 		} else {
-			sar := k8scache.NewSARCache()
-			setK8sCache(log, h, k8sFactory, sar, env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
 			)
@@ -391,15 +398,13 @@ func main() {
 			h.SetExecStreamFactory(newExecStreamFactory(k8sFactory, log))
 			// EPIC-1 #1096 slice S — compliance score aggregator. Wired
 			// AFTER k8sCache because runWatch subscribes to the
-			// Factory's SSE fanout. A nil publisher is fine: the handler
-			// runs in best-effort mode (SSE + Prometheus only). NATS KV is
-			// operator-overridable via env vars per
-			// docs/INVIOLABLE-PRINCIPLES.md #4.
+			// Factory's SSE fanout. Its outputs are the stream and the
+			// Prometheus gauges; the history is the daily snapshot in Git
+			// (CMP-131, wired with the posture routes).
 			compliance := handler.NewComplianceHandler(
-				handler.ComplianceConfig{},
+				handler.ComplianceConfig{RuntimeNATSURL: os.Getenv("CATALYST_NATS_URL"), UsageURL: env("CATALYST_MIMIR_URL", defaultMimirURL)}, // rule R (CMP-101), memory-efficiency (CMP-170)
 				log,
 				k8sFactory,
-				newCompliancePolicyRollupPublisherFromEnv(log),
 			)
 			startCompliance(ctx, log, compliance, os.Getenv)
 			h.SetComplianceHandler(compliance)
@@ -475,7 +480,7 @@ func main() {
 	// #4 the URL is env-overridable; empty disables the mimir path and
 	// the Pod metrics handler falls back to the metrics-server single
 	// point so clusters without bp-mimir still render (degraded).
-	mimirURL := env("CATALYST_MIMIR_URL", "http://mimir-query-frontend.mimir.svc.cluster.local:8080")
+	mimirURL := env("CATALYST_MIMIR_URL", defaultMimirURL)
 	h.SetMimirURL(mimirURL)
 	log.Info("mimir: query-frontend url wired",
 		"url", mimirURL,
@@ -552,7 +557,7 @@ func main() {
 
 	// #5352 — pprof diagnostics, gated behind CATALYST_PPROF_ENABLED (default off).
 	// catalyst-api OOMs periodically on some Sovereigns (RSS grows to the 4Gi
-	// limit → OOMKilled, observed 28× on hw288). pprof isn't exposed, so the
+	// limit → OOMKilled, observed 28× on one Sovereign). pprof isn't exposed, so the
 	// unbounded allocation can't be located. Enable this flag TRANSIENTLY
 	// (kubectl set env / values override) to capture `go tool pprof .../debug/pprof/heap`,
 	// find the growth (k8scache Indexer / SSE fanout buffers / deployment cache),
@@ -573,10 +578,11 @@ func main() {
 	// succeeds silently. See internal/oidcprovider/provider.go.
 	//
 	// Wired only when CATALYST_OIDC_PROVIDER_ENABLED=true AND the
-	// handoverSigner is loaded AND the catalyst-pin client_secret env
-	// is set; otherwise routes are absent and KC's broker call would
-	// 404 (the realm-config IDP entry is gated by the same env, so
+	// handoverSigner is loaded AND the catalyst-pin client secret file is
+	// mounted (internal/secretfile); otherwise routes are absent and KC's
+	// broker call would 404 (the realm IDP entry has the same gate, so
 	// install-order isn't a problem).
+	tenants := handler.NewTenantIndex()
 	var oidcProv *oidcprovider.Provider
 	if os.Getenv("CATALYST_OIDC_PROVIDER_ENABLED") == "true" {
 		issuerURL := env("CATALYST_OIDC_PROVIDER_ISSUER_URL", "")
@@ -587,20 +593,12 @@ func main() {
 		// CATALYST_OIDC_PROVIDER_ISSUER_URL is empty but SOVEREIGN_FQDN
 		// is set, derive `https://api.<fqdn>` here so the chart can
 		// drop the broken templated value entirely.
-		if issuerURL == "" {
-			if fqdn := os.Getenv("SOVEREIGN_FQDN"); fqdn != "" {
-				issuerURL = "https://api." + fqdn
-			}
+		if fqdn := os.Getenv("SOVEREIGN_FQDN"); issuerURL == "" && fqdn != "" {
+			issuerURL = "https://api." + fqdn
 		}
-		clientSecret := os.Getenv("CATALYST_PIN_BROKER_CLIENT_SECRET")
+		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = &oidcprovider.Provider{
-				IssuerURL:                issuerURL,
-				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
-				ExpectedClientSecret:     clientSecret,
-				Signer:                   signer,
-				SessionSubjectFromCookie: makeSessionValidator(signer, log),
-			}
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, tenants, k8sFactory, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",
@@ -608,24 +606,15 @@ func main() {
 		}
 	}
 
-	// Wire the tenant registry — flat-file store at
-	// CATALYST_DEPLOYMENTS_DIR/-tenant-registry.json. Per ADR-0001 §6
-	// the catalyst-api is the host process for the unified-rbac slice
-	// until it is split out as its own deployable unit.
+	// The Organization console index — host → Organization, read by
+	// /tenant/discover and the Org scope. It is derived from the Organization
+	// objects and the pipeline records, never stored (CTL-207 deleted the
+	// flat-file tenant registry, the second store of the same answer).
+	h.SetTenantIndex(tenants)
 	{
 		dir := os.Getenv("CATALYST_DEPLOYMENTS_DIR")
 		if dir == "" {
 			dir = "/var/lib/catalyst/deployments"
-		}
-		if reg, err := store.NewTenantRegistry(dir); err != nil {
-			log.Warn("tenant-registry: init failed; /tenant/discover will return 503",
-				"err", err,
-			)
-		} else {
-			h.SetTenantRegistry(reg)
-			log.Info("tenant-registry: loaded",
-				"hosts", len(reg.List()),
-			)
 		}
 
 		// User-provision-state store (ADR-0003 §3.4). Hosted in the
@@ -636,35 +625,11 @@ func main() {
 				"err", err,
 			)
 		} else {
+			// The user-create hook issues no per-user LLM gateway key and
+			// writes no per-user key Secret: Keycloak and the created event
+			// are its only steps.
 			deps := handler.OrgDeps{
 				UserProvisionStore: ups,
-				SecretBaseURLTemplate: env(
-					"CATALYST_ORG_NEWAPI_BASE_URL_TEMPLATE",
-					"https://newapi.{otech_fqdn}",
-				),
-				OTECHFQDN: os.Getenv("CATALYST_OTECH_FQDN"),
-			}
-			// NewAPI admin client — wired only when both env vars are
-			// present (the bp-newapi blueprint provisions the
-			// catalyst-newapi-admin-token ExternalSecret per #799).
-			//
-			// Default URL fixed in TBD-V15 / #2021 (2026-05-20): pre-fix
-			// default `http://newapi.newapi.svc` was NXDOMAIN — same
-			// root cause as TBD-V14 / #2017 (bp-newapi.fullname helper
-			// renders `<Release.Name>-<Chart.Name>` = `newapi-bp-newapi`
-			// when releaseName=newapi against chart=bp-newapi per
-			// bootstrap-kit slot 80). Canonical in-cluster URL is
-			// `http://newapi-bp-newapi.newapi.svc.cluster.local:3000`.
-			// The bp-catalyst-platform chart now also exports
-			// CATALYST_NEWAPI_ADDR explicitly so the literal lives in
-			// values rather than this code default (belt-and-braces).
-			if addr := env("CATALYST_NEWAPI_ADDR", "http://newapi-bp-newapi.newapi.svc.cluster.local:3000"); addr != "" {
-				if token := os.Getenv("CATALYST_NEWAPI_ADMIN_TOKEN"); token != "" {
-					deps.NewAPIClient = newapi.New(addr, token)
-					log.Info("org-users: NewAPI admin client wired", "addr", addr)
-				} else {
-					log.Info("org-users: CATALYST_NEWAPI_ADMIN_TOKEN unset; NewAPI hook step 2 will fail-closed")
-				}
 			}
 			// Organization realm Keycloak client — uses the SA token from the
 			// existing bp-keycloak ExternalSecret pipeline.
@@ -672,20 +637,13 @@ func main() {
 				deps.KeycloakClient = handler.OrgKeycloakDirectClient{SAToken: saToken}
 				log.Info("org-users: Organization realm Keycloak client wired")
 			}
-			// K8s Secret applier — uses the catalyst-api Pod's own
-			// in-cluster client. main.go already builds homeCore above.
-			if homeCore != nil {
-				deps.SecretApplier = handler.K8sSecretApplier{Client: homeCore}
-				log.Info("org-users: K8s SSA Secret applier wired")
-			}
 			h.SetOrgDeps(deps)
 		}
 
 		// Organization tenant provisioning pipeline (issue #804) — same
-		// directory as the user-provision store. Wires the GitOps
-		// overlay writer (uses CATALYST_GITOPS_* env), DNS provisioner
-		// (PowerDNS for free-subdomain, net.LookupCNAME for BYO), and
-		// the chart-bootstrap-aware Keycloak client verifier.
+		// directory as the user-provision store. Wires the values of the
+		// initial Applications and the BYO CNAME check (net.LookupCNAME);
+		// no overlay is written (CTL-208).
 		if orgTenantStore, err := store.NewOrganizationProvisionStore(dir); err != nil {
 			log.Warn("org-tenant-store: init failed; /org/tenants will return 503",
 				"err", err,
@@ -693,93 +651,31 @@ func main() {
 		} else {
 			tdeps := handler.OrganizationDeps{
 				Store:            orgTenantStore,
-				TenantRegistry:   nil, // overwritten below from h.tenantRegistry
 				OTECHFQDN:        os.Getenv("CATALYST_OTECH_FQDN"),
 				OTECHIngressIPv4: os.Getenv("CATALYST_OTECH_INGRESS_IPV4"),
 				// Multi-domain Sovereign pool (epic #825 / MD-3 #828).
-				// Sourced from CATALYST_ORG_POOL_DOMAINS env (stub) until
-				// MD-1 (#826) lands the Deployment.ParentDomains[] field
-				// — at which point this wiring switches to read from the
-				// deployment record. The data shape is forward-compatible.
+				// Sourced from CATALYST_ORG_POOL_DOMAINS; empty falls to the
+				// deployment record (poolDomainsForOrgCreate).
 				ParentDomains: handler.LoadOrganizationParentDomainsFromEnv(),
 				MaxRetryCount: 5,
 			}
-			// GitOps overlay writer — chart versions read from env
-			// per Inviolable Principle 4. Empty values fall back to "*".
+			// The values of the initial Applications — chart versions read
+			// from env per Inviolable Principle 4. Empty values fall back to "*".
 			tdeps.GitOps = handler.DefaultOrganizationGitOpsWriter{
-				Log: log,
 				ChartVersions: handler.OrganizationChartVersions{
-					Keycloak:  os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER"),
-					CNPG:      os.Getenv("CATALYST_ORG_BP_CNPG_VER"),
 					WordPress: os.Getenv("CATALYST_ORG_BP_WORDPRESS_VER"),
-					OpenClaw:  os.Getenv("CATALYST_ORG_BP_OPENCLAW_VER"),
 					Stalwart:  os.Getenv("CATALYST_ORG_BP_STALWART_VER"),
-					NewAPI:    os.Getenv("CATALYST_ORG_BP_NEWAPI_VER"),
 					Agenity:   os.Getenv("CATALYST_ORG_BP_AGENITY_VER"),
 				},
 			}
-			// DNS provisioner — wraps PowerDNS for free-subdomain
-			// writes; falls back to a no-op when env unset.
-			//
-			// #4215: read CATALYST_POWERDNS_API_URL — the canonical name
-			// used by every other PowerDNS reader (main.go:353,
-			// parent_domains.go, the chart api-deployment templates) and
-			// the only name the deployment actually sets. The legacy
-			// CATALYST_POWERDNS_URL was never wired, so this org-tenant DNS
-			// provisioner was permanently no-op'd → new Orgs never got their
-			// console.<slug>.<pool> A-record → ERR_NAME_NOT_RESOLVED on the
-			// post-signup redirect (the #4179 funnel landing).
-			pdnsURL := os.Getenv("CATALYST_POWERDNS_API_URL")
-			pdnsKey := os.Getenv("CATALYST_POWERDNS_API_KEY")
-			localWriter := handler.NewPowerDNSWriter(pdnsURL, pdnsKey)
-			// #4218: pool-domain (omani.*) console A-records must be
-			// written to the CENTRAL authoritative PowerDNS (pdns.openova.io)
-			// with the CENTRAL pool key — NOT the Sovereign-local PowerDNS,
-			// which hosts only the Sovereign's own FQDN zone and has no
-			// omani.works zone (PATCH 404). On a production Sovereign the
-			// marketplace runs on the Sovereign domain while Orgs provision
-			// on separate omani.* pool domains, so the free-subdomain write
-			// (console.<slug>.<pool>) targets the central server. The pool
-			// env pair is independent of the local CATALYST_POWERDNS_API_*
-			// (which stays pointed at the local server for the #827/#829
-			// multi-zone admin flow). When the pool env is unset (a
-			// single-PowerDNS Sovereign where the pool IS the local zone)
-			// the provisioner falls back to localWriter automatically.
-			poolURL := os.Getenv("CATALYST_POOL_POWERDNS_API_URL")
-			poolKey := os.Getenv("CATALYST_POOL_POWERDNS_API_KEY")
-			poolWriter := handler.NewPowerDNSWriter(poolURL, poolKey)
-			if localWriter != nil || poolWriter != nil {
-				tdeps.DNS = handler.DefaultOrganizationDNSProvisioner{
-					Writer:     localWriter,
-					PoolWriter: poolWriter,
-				}
-				switch {
-				case poolWriter != nil:
-					log.Info("org-tenant: powerdns writer wired (pool-domain free-subdomain writes target central pdns)",
-						"local_url", pdnsURL, "pool_url", poolURL)
-				default:
-					log.Info("org-tenant: powerdns writer wired (local pdns only; no pool env — single-PowerDNS Sovereign)",
-						"local_url", pdnsURL)
-				}
-			} else {
-				tdeps.DNS = handler.NoopOrganizationDNSProvisioner{}
-				log.Info("org-tenant: powerdns env unset; using no-op DNS provisioner")
-			}
-			// Keycloak client verifier — uses the same SA token as the
-			// user-create hook (CATALYST_ORG_KC_SA_TOKEN).
-			tdeps.KeycloakClients = handler.ChartBootstrapKeycloakProvisioner{
-				Log:     log,
-				SAToken: os.Getenv("CATALYST_ORG_KC_SA_TOKEN"),
-			}
-			// Pull the tenant registry the Organization-user wiring just set so
-			// the pipeline can register console.<host> on completion.
+			// DNS check — the BYO CNAME validator of the pipeline. The pipeline
+			// writes no DNS record: the organization-controller is the one writer
+			// of an Organization's names (CTL-202, condition DNSReady).
+			tdeps.DNS = handler.DefaultOrganizationDNSChecker{}
+			// The pipeline checks no identity client: the organization-controller
+			// registers the Organization's console callback (CTL-203, condition
+			// IdentityReady).
 			h.SetOrganizationDeps(tdeps)
-			// Re-wire registry now that the Handler has it.
-			if reg, err := store.NewTenantRegistry(dir); err == nil {
-				tdeps.TenantRegistry = reg
-				h.SetTenantRegistry(reg)
-				h.SetOrganizationDeps(tdeps)
-			}
 			log.Info("org-tenant: pipeline wired",
 				"otech_fqdn", tdeps.OTECHFQDN,
 				"max_retry", tdeps.MaxRetryCount,
@@ -787,37 +683,16 @@ func main() {
 		}
 	}
 
-	// #4179 (criterion 4d) — reconcile the tenant registry from Organization
-	// CRs so a MARKETPLACE-funnel-created Org's console host
-	// (console.<slug>.<parentDomain>) is a registered tenant_kind=org host.
-	// Without this row, /auth/org-handover → resolveOrgScope refuses the
-	// session with `invalid audience: not an org console host` and the
-	// customer never lands signed-in. The BSS pipeline writes this row at
-	// Step 6, but the marketplace funnel (tenant-service → provisioning-service
-	// → Org CR) never runs that pipeline — so catalyst-api reconciles its own
-	// registry FROM the Org CRs (the one object both doors create), covering
-	// both doors with a single source of truth (same consolidation as #4236
-	// DNS + #4242 TLS). Async + best-effort: never blocks readiness, retries
-	// on a ticker, and a no-op when the registry/dynamic-client isn't wired.
-	go h.ReconcileTenantRegistryFromOrgCRs(context.Background())
+	// #4179 (criterion 4d) — rebuild the Organization console index from the
+	// Organization objects (the one object both doors create) so a funnel
+	// Org's console host is a tenant_kind=org host and /auth/org-handover
+	// accepts its session; the same pass promotes the pipeline records held at
+	// tenant_registered. Async + best-effort: never blocks readiness. No poll:
+	// one pass at start, then one per burst of Organization and namespace
+	// events of the informer cache (one pass only when the cache is not wired).
+	go orgconsole.Run(context.Background(), orgWatch, h.ReconcileOrgConsolesOnce)
 
-	// #5635 — the SAME consolidation for the per-Org console GATEWAY surface
-	// (wildcard Certificate + console-https-<slug>/console-http-<slug>
-	// listener pair + the console HTTPRoute). That surface also has two
-	// producers, and only the BSS door (provisionOrgConsoleTLS) fans it out to
-	// every region — the marketplace-funnel Org's surface is written by the
-	// org-controller, which has no per-region client and never converges the
-	// second region. One shared EIP round-robins every region's envoy, so a
-	// host only one region can serve resets ~1/N of all customer connections
-	// (the split-write class #5394/#5406/#5414/#5416/#5511). This loop lists
-	// the Organization CRs — the one object BOTH doors create — and re-runs
-	// the multi-region emitter for each, making the fan-out unconditional
-	// (creation-path independent) and reconciled (an Org missing from a region
-	// converges rather than staying however it was first written). Every write
-	// is idempotent, so a healthy Sovereign sees zero object churn.
-	go h.ReconcileOrgConsoleTLSFromOrgCRs(context.Background())
-
-	// #6027 — the CREDENTIAL half of the loop above. Both that emitter and the
+	// #6027 — the CREDENTIAL of the per-region console writes. The
 	// organization-controller can only write into a peer region if a kubeconfig
 	// for it exists in-cluster, as
 	// `<cutover-ns>/cutover-secondary-kubeconfigs`. Until this loop existed the
@@ -825,7 +700,7 @@ func main() {
 	// one file — so a 2-region Sovereign that had not run the operator-gated
 	// self-sovereignty cutover held no credential for its own peer region, and
 	// every per-Org console host answered only the share of the shared EIP's
-	// round-robin that landed in region A. Measured on hw293: the Secret
+	// round-robin that landed in region A. Measured on a test Sovereign: the Secret
 	// NotFound in both regions, region B carrying zero per-Org listeners
 	// against five pairs in region A. Same shape as #6015 one layer down, and
 	// the same remedy: give the step its own level-triggered owner instead of
@@ -834,26 +709,12 @@ func main() {
 	// once converged.
 	go h.RunSecondaryKubeconfigSecretMaterializer(context.Background())
 
-	// #4877 — level-triggered self-heal for the three OpenBao seed seams
-	// (newapi-admin-token / anthropic / per-Org mcp-bearer). Those seeds fire
-	// from EXACTLY ONE place (runOrganizationPipeline, once per HTTP Org-create,
-	// no retry). If that single write misses — catalyst-api OOM mid-pipeline
-	// (#4811) or a prereq not yet reflected — the OpenBao paths are never
-	// written and the ExternalSecrets reading them stay SecretSyncedError
-	// forever (unified-rbac 401s; agenity's agent gets no Anthropic cred / no
-	// Catalyst MCP bearer). This reconciler re-runs the seeds on startup + a
-	// periodic tick, seeding ONLY paths that are absent/empty (read-before-write
-	// → zero churn on healthy paths). Idempotent + non-fatal; dormant on the
-	// orchestrator (nil OpenBao) and behind CATALYST_SEED_RECONCILER_ENABLED.
-	// Wired here, after SetOpenBao (#189) + SetHandoverSigner (#233) +
-	// SetOrganizationDeps (all seed prerequisites) are in place.
-	h.StartSovereignSeedReconciler(context.Background())
-
 	// The routes are registered in routes.go and the routes_<concern>.go files.
 	r := buildRouter(routeDeps{
 		corsOrigin:   corsOrigin,
 		log:          log,
 		h:            h,
+		ctx:          ctx,
 		pprofEnabled: pprofEnabled,
 		oidcProv:     oidcProv,
 	})
@@ -880,7 +741,7 @@ func main() {
 	resumeAfterRestart(ctx, h)
 
 	// #5642 — always-on, loopback-ONLY pprof. catalyst-api OOMKills on a
-	// ~60-minute metronome on hw292 and the retaining allocation cannot be
+	// ~60-minute metronome on one Sovereign and the retaining allocation cannot be
 	// named without a heap profile of the LEAKING process. The pre-existing
 	// CATALYST_PPROF_ENABLED flag above cannot supply one: it is read at
 	// process start, so turning it on rolls the Pod and destroys the heap
@@ -910,14 +771,14 @@ func main() {
 	// Order matters: Shutdown FIRST (stop accepting, drain in-flight
 	// requests), then join the orphan releases. Draining first would let a
 	// new request spawn work after we had already waited.
-	srv := &http.Server{Addr: ":" + port, Handler: r}
+	srv.Handler = r
 	drained := make(chan struct{})
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer close(drained)
-		drainOnSignal(sigCh, srv, h, defaultDrainBudget, log)
+		drainOnSignal(sigCh, srv, h, &h.Provisioning, defaultDrainBudget, log)
 	}()
 
 	log.Info("catalyst api listening", "port", port)
@@ -931,6 +792,11 @@ func main() {
 	<-drained
 	log.Info("catalyst api stopped cleanly")
 }
+
+// defaultMimirURL is the query frontend of the metrics store of the API's own
+// region: the Pod metrics sparkline and the measure memory-efficiency
+// (CMP-170) read it unless CATALYST_MIMIR_URL names another.
+const defaultMimirURL = "http://mimir-query-frontend.mimir.svc.cluster.local:8080"
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -982,7 +848,7 @@ const (
 // catalyst-handover-jwt-public Secret that carries the full SET of RS256 public
 // keys able to sign a bearer on this Sovereign, as an RFC 7517 JWKS.
 //
-// Why a set exists at all (#5175, UAT rows 212/213 on hw293):
+// Why a set exists at all (#5175, UAT rows 212/213):
 //
 //	`public.jwk` holds exactly ONE key, and decidePubkeyPublish below
 //	guarantees at most one signer's key ever occupies it on a Sovereign — the
@@ -1171,13 +1037,41 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 	log.Info("handoverjwt: published runtime signer pubkey to Secret (#4114)", "secret", ns+"/"+name)
 }
 
-// configureProcess is main's first action: it parses the command line,
-// --cloud-credentials-dir among it (provisioner.RegisterFlags, CLD-106), and
-// then disables the WatchListClient gate before any client is built (#4071).
+// startProcess is main's first action: configureProcess, then the reader of
+// this parent's own variables document (flux-system/sovereign-variables),
+// wired over the one shared in-cluster client (jobauth.InCluster) the
+// installation documents are read with too, built only after the
+// WatchListClient gate is off (SOV-810). A process that cannot build that
+// client refuses to start and says what is missing: it never runs as a parent
+// without a document.
+func startProcess(log *slog.Logger) {
+	configureProcess(log)
+	if err := provisioner.WireOwnVariablesFrom(jobauth.InCluster); err != nil {
+		log.Error("catalyst-api refuses to start: the reader of this parent's own variables document is not wired", "error", err)
+		os.Exit(2)
+	}
+	if err := signinmail.CheckRelay(context.Background()); err != nil {
+		log.Error("catalyst-api refuses to start: the mail relay's Secret is not the mounted one", "error", err)
+		os.Exit(2)
+	}
+}
+
+// configureProcess is the first step of startProcess, main's first action: it
+// parses the command line, --cloud-credentials-dir among it
+// (provisioner.RegisterFlags, CLD-106), and then disables the WatchListClient
+// gate before any client is built (#4071).
 func configureProcess(log *slog.Logger) {
 	provisioner.RegisterFlags(flag.CommandLine)
 	flag.Parse()
+	wireInstallations()
 	disableWatchListClient(log)
+}
+
+// wireInstallations makes the engine read the installation documents of the
+// parent through the reader of the providers routes (CLD-162): by name for the
+// effective profile, as a list for a deployment whose record names none.
+func wireInstallations() {
+	provisioner.WireInstallations(providersapi.FromCluster(jobauth.InCluster))
 }
 
 // disableWatchListClient turns OFF the client-go WatchListClient feature gate
@@ -1192,8 +1086,9 @@ func configureProcess(log *slog.Logger) {
 // method set (the exported Gates interface only declares Enabled) and Set the
 // gate to false. The Set MUST happen before the first Enabled() read — i.e.
 // before any client/informer is constructed — because the env-var snapshot is
-// loaded exactly once on the first Enabled() call. configureProcess, main's first
-// real action, calls this before any client is built, so the ordering holds.
+// loaded exactly once on the first Enabled() call. configureProcess, the first
+// step of main's first action, calls this before any client is built, so the
+// ordering holds.
 //
 // If the assertion ever fails (a future client-go swaps the default gate
 // implementation), fall back to the supported env-var mechanism so the gate is
@@ -1370,8 +1265,12 @@ func runTierRoleBootstrap(ctx context.Context, log *slog.Logger, kc *keycloak.Cl
 //     into the sovereign-fqdn ConfigMap; the next Pod restart picks
 //     it up once the orchestrator overlay writer commits).
 //
-// Backoff: same shape as runTierRoleBootstrap — 0s, 5s, 10s, 20s, 40s,
-// behind the informer's first sync and Git on a freshly rolled chroot.
+// Retry: until it succeeds or ctx, the server's context, ends (SOV-658).
+// The informer's first sync, the Git service and its token can each come
+// many minutes after this process on a fresh installation, and a seed that
+// gave up left the owner out of the user list until the hand-over sign-in.
+// The wait doubles from settingRetryFirst to settingRetryMax, as the
+// setting adoption's does, plus up to a fifth of jitter.
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is logged at Info;
 // nothing else (no JWTs, no secrets) is logged.
 //
@@ -1396,41 +1295,39 @@ func runBakeTimeOwnerSeed(ctx context.Context, log *slog.Logger, deps func(conte
 		return
 	}
 
-	delays := []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
-	var lastErr error
-	for i, d := range delays {
-		if d > 0 {
-			select {
-			case <-ctx.Done():
-				log.Warn("user-access: bake-time owner seed cancelled during backoff",
-					"attempt", i+1,
-				)
-				return
-			case <-time.After(d):
-			}
-		}
+	wait := settingRetryFirst
+	for attempt := 1; ; attempt++ {
 		err := handler.EnsureOwnerUserAccess(ctx, deps, email, fqdn)
 		if err == nil {
 			// Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is the
 			// only operator-derived value logged here.
 			log.Info("user-access: owner auto-seeded at bake-time (TBD-A34)",
-				"attempt", i+1,
+				"attempt", attempt,
 				"email", email,
 				"sovereignFQDN", fqdn,
 			)
 			return
 		}
-		lastErr = err
+		pause := wait + rand.N(wait/5+1) //nolint:gosec // spreads retries, guards nothing
 		log.Warn("user-access: bake-time owner seed failed; will retry",
-			"attempt", i+1,
+			"attempt", attempt,
+			"retryIn", pause.String(),
 			"err", err,
 		)
+		t := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			log.Warn("user-access: bake-time owner seed stopped with the server before it succeeded",
+				"attempt", attempt,
+			)
+			return
+		case <-t.C:
+		}
+		if wait *= 2; wait > settingRetryMax {
+			wait = settingRetryMax
+		}
 	}
-	log.Error("user-access: bake-time owner seed gave up after all retries",
-		"email", email,
-		"sovereignFQDN", fqdn,
-		"err", lastErr,
-	)
 }
 
 // waitForKeycloak polls the Keycloak service-account token endpoint
@@ -1575,41 +1472,4 @@ func mustHomeDynamicClient(log *slog.Logger) dynamic.Interface {
 		return nil
 	}
 	return c
-}
-
-// newCompliancePolicyRollupPublisherFromEnv returns a NATS JetStream
-// KV publisher when CATALYST_NATS_URL is set, OR nil when it's unset
-// (best-effort mode — the aggregator publishes to SSE + Prometheus
-// only). The catalyst-api ships without a hard NATS dependency in
-// the Go module so this slice does not import nats.go directly; the
-// production wiring goes through a thin in-binary HTTP shim against
-// the NATS REST API. When the env is unset, callers fall back to
-// nil and the aggregator runs in best-effort mode.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4 every URL/credential is env-
-// driven. Per ADR-0001 §3 the bucket name is fixed at
-// `policy-rollup` (declared via slice H4 in bp-nats-jetstream).
-func newCompliancePolicyRollupPublisherFromEnv(log *slog.Logger) handler.PolicyRollupPublisher {
-	url := os.Getenv("CATALYST_NATS_URL")
-	if url == "" {
-		// No NATS wired — that's fine. The aggregator's other
-		// outputs (SSE + Prometheus) still work, and an operator
-		// can re-roll the Pod once NATS is reachable.
-		return nil
-	}
-	bucket := env("CATALYST_NATS_KV_POLICY_ROLLUP_BUCKET", "policy-rollup")
-	source := env("CATALYST_SOURCE_FQDN", env("HOSTNAME", "catalyst-api"))
-	// Wave 5.44 (#2251) wired the real NATS JetStream KV publisher via
-	// internal/natspub — replacing the prior nil-returning stub. nats.go
-	// landed in catalyst-api's go.mod via TBD-D35c PR #1918.
-	p, err := natspub.NewComplianceRollupPublisher(url, bucket, source, log,
-		handler.IncrementComplianceNATSPublishFailure)
-	if err != nil {
-		log.Warn("compliance: NATS KV publisher init failed — falling back to best-effort (SSE+Prometheus only)",
-			"url", url, "bucket", bucket, "err", err)
-		return nil
-	}
-	log.Info("compliance: NATS KV publisher wired",
-		"url", url, "bucket", bucket, "source", source)
-	return p
 }

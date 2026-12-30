@@ -13,11 +13,11 @@
 // shapes kept for historical continuity — they are NOT bp-newapi's shipped
 // declaration. bp-newapi was the original #3224 exemplar, but its chart
 // publishes a standalone SSO-gated admin console on newapi.<fqdn>, and
-// carrying `endpoints: []` in platform/newapi/blueprint.yaml is what removed
-// its Open button entirely (UAT row 114). The real declaration is asserted
-// from disk in applications_newapi_open_launch_5389_test.go. What these cases
-// still prove is the predicate: an api/protocol-ONLY endpoint list must not
-// mint a launch affordance, whichever Blueprint happens to carry one.
+// carrying `endpoints: []` in its blueprint.yaml is what removed its Open
+// button entirely (UAT row 114). bp-newapi and its on-disk test are deleted
+// (AIP-184). What these cases still prove is the predicate: an
+// api/protocol-ONLY endpoint list must not mint a launch affordance,
+// whichever Blueprint happens to carry one.
 //
 // The fix: gate ExternalURL on the SAME blueprint-endpoint signal the
 // silent-SSO launch-url endpoint uses (endpoint_handler.go) — an app only
@@ -166,7 +166,7 @@ func TestExternalURLIfUserUI_GatesOnBlueprint(t *testing.T) {
 	uiRoute := newHTTPRoute("catalyst-system", "grafana", "grafana.hw124.omani.works", "grafana")
 
 	// The gate strips the `bp-` prefix before resolving (mirroring
-	// extractBlueprintFromApp), so the catalog resolves the stripped name —
+	// siblings.BlueprintOf), so the catalog resolves the stripped name —
 	// fixtures are keyed on `newapi` / `grafana`.
 	apiOnly := catalogBPWithEndpoints("newapi", []map[string]interface{}{
 		{"name": "api", "protocol": "https", "ssoEnabled": false, "launchDefault": false},

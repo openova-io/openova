@@ -11,19 +11,15 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/stripe/stripe-go/v81"
-	billingportal "github.com/stripe/stripe-go/v81/billingportal/session"
-	checkoutsession "github.com/stripe/stripe-go/v81/checkout/session"
-	stripecustomer "github.com/stripe/stripe-go/v81/customer"
-	"github.com/stripe/stripe-go/v81/webhook"
-
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
@@ -105,20 +101,11 @@ type Handler struct {
 	// per ADR-0001 §6 — see core/services/shared/events/bridge.go.
 	// On Sovereigns the NATS leg is the authoritative path; the
 	// Redpanda leg is intentionally nil because no Redpanda exists.
-	Producer   events.BrokerPublisher
-	SuccessURL string
-	CancelURL  string
-	CatalogURL string // internal URL to catalog service, e.g. http://catalog.org-services.svc.cluster.local:8082
-	TenantURL  string // internal URL to tenant service (to dispatch provisioning without broker)
+	Producer  events.BrokerPublisher
+	TenantURL string // internal URL to tenant service (to dispatch provisioning without broker)
 
-	// Packages reads the Catalyst BSS public price book (#6971) —
-	// GET <CHARGEBACK_PUBLIC_URL>/api/v1/public/packages — that an order
-	// carrying `package_sku` is priced from. nil or unconfigured means BSS
-	// pricing is off: such an order is refused with 503 "prices unavailable",
-	// never priced from the catalog instead. An order without a package_sku
-	// consults it too: while it publishes packages that order is refused with
-	// 409 "package-required"; only while it publishes none (404 or an empty
-	// list) is the order priced from the catalog.
+	// Packages reads the committed commerce offer every order is priced
+	// from; nil, unconfigured or unreadable answers 503 "offer-unavailable".
 	Packages *packages.Client
 
 	// NotificationURL is the internal URL of the notification service's
@@ -143,7 +130,7 @@ type Handler struct {
 	// WalletReviewer judges the bearer of POST /billing/metering/record (the
 	// debit port) with a TokenReview; WalletCaller is the one account it
 	// admits (setting WALLET_CALLER). A nil reviewer refuses every call.
-	WalletReviewer TokenReviewer
+	WalletReviewer tokenreview.TokenReviewer
 	WalletCaller   string
 
 	// JWTSecret is the raw bytes of `org-services-secrets/JWT_SECRET` — the SAME
@@ -186,17 +173,11 @@ type checkoutRequest struct {
 	PromoCode string   `json:"promo_code"`
 	// Topology is the BCP topology chosen on the marketplace /bcp step, in
 	// the canonical vocabulary ("single-region" | "active-hot-standby").
-	// Empty = single-region. Priced server-side in computeOrderTotal —
-	// #5104 facet B: the choice used to travel ONLY via the tenant-create
-	// app_configs, so the review page showed plan+surcharge while the order
-	// billed the plan alone and the customer received hot-standby unbilled.
+	// Empty = single-region. Priced from the package's dr_topology cell
+	// in the committed offer (#5104 facet B).
 	Topology string `json:"topology"`
-	// PackageSKU is the BSS package chosen on the marketplace comparison
-	// table ("plan.m"), beside the catalog plan_id the subscription is keyed
-	// on. When set, the order is priced from the BSS public packages document
-	// (#6971): plan price = the package's price_month, every `addon.*` entry
-	// in Addons = that package's feature cell. Empty = legacy deck / older
-	// clients → catalog pricing, unchanged.
+	// PackageSKU is the package chosen on the storefront ("plan.m"); empty =
+	// `plan.<plan_id>`. Every order is priced from the committed offer.
 	PackageSKU string `json:"package_sku"`
 	// Overage (founder model 2026-10-10) — only on a package order.
 	// OverageMode is "capped" (default when empty: nothing billed beyond the
@@ -218,7 +199,6 @@ func (req checkoutRequest) pricing(topology string) pricingRequest {
 }
 
 type checkoutResponse struct {
-	SessionURL    string `json:"session_url,omitempty"`
 	OrderID       string `json:"order_id,omitempty"`
 	PaidByCredit  bool   `json:"paid_by_credit,omitempty"`
 	CreditBalance int    `json:"credit_balance,omitempty"`
@@ -227,12 +207,14 @@ type checkoutResponse struct {
 	*QuoteResponse
 }
 
-// Checkout creates an order and either (a) covers it fully from credit, or
-// (b) creates a Stripe checkout session for any remaining amount.
+// Checkout creates an order the wallet's credit covers in full, or refuses.
 //
-// Promo codes are redeemed as credits before charging — they never bypass
-// Stripe, they only add credit. If the total is larger than available credit
-// and Stripe isn't configured, the request fails with a real error.
+// A promo code is redeemed as credit inside the checkout transaction, before
+// the balance is read under the customer lock — it only adds credit. There is
+// no card payment: when the balance is short of the total the answer is 402
+// {"error":"insufficient-credit","missing_micro":n}, n the exact shortfall in
+// micro-OMR, and the transaction rolls back: no order, no debit, and the
+// voucher is not redeemed.
 func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	var req checkoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -267,35 +249,16 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
-	if err != nil {
-		slog.Error("checkout: get customer", "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
-		return
-	}
-
-	claims, _ := middleware.ClaimsFromContext(ctx)
-	email, _ := claims["email"].(string)
-
-	if cust == nil {
-		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
-		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
-			slog.Error("checkout: create customer", "error", err)
-			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
-			return
-		}
-	}
-
-	// Compute total price from catalog FIRST — before touching the promo
-	// redemption counter (#93).
+	// Price from the committed offer FIRST, before the customer row and
+	// the promo counter (#93): an order the offer refuses writes nothing.
 	//
 	// The previous order was: redeem promo → compute total. That meant a
-	// request that failed catalog lookup (missing plan, stale addon ID, etc.)
+	// request that failed pricing (missing plan, stale addon ID, etc.)
 	// still burned a promo_redemption slot and incremented times_redeemed.
 	// The user saw a 400, retried, and discovered their "one-per-customer"
 	// promo was already consumed with no order to show for it.
 	//
-	// New order: compute total → validate → then redeem. If catalog fails,
+	// New order: compute total → validate → then redeem. If pricing fails,
 	// the promo stays untouched. The admin's redemption cap accounting
 	// matches the number of orders that actually exist.
 	topology, err := normalizeTopology(req.Topology)
@@ -318,214 +281,101 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
-	// Redeem promo code → credit (if one was provided and valid). Runs only
-	// after the total has been computed successfully, so a catalog failure
-	// cannot burn a redemption slot (#93).
-	//
-	// TBD-V9 (#2000): voucher redemption MUST be transactionally tied to
-	// order placement. Track `voucherRedeemed` so any downstream failure
-	// (credit balance read error, "payment processor not configured" 503,
-	// CreateOrder failure, Stripe customer / session creation failure)
-	// compensates by calling RollbackPromoCodeRedemption — undoing the
-	// times_redeemed bump, the promo_redemptions row, and the credit
-	// ledger grant. The voucher counter only stays advanced once the
-	// downstream order.placed event is actually dispatched (credit-only
-	// settlement) or once the Stripe Checkout Session has been created
-	// for the user to complete (Stripe path — webhook handles the rest).
-	var voucherRedeemed bool
-	rollbackVoucher := func(reason string) {
-		if !voucherRedeemed {
-			return
-		}
-		if err := h.Store.RollbackPromoCodeRedemption(ctx, cust.ID, req.PromoCode); err != nil {
-			slog.Warn("checkout: voucher rollback failed — manual reconciliation may be needed",
-				"customer_id", cust.ID, "code", req.PromoCode, "reason", reason, "error", err)
-			return
-		}
-		slog.Info("checkout: voucher redemption rolled back",
-			"customer_id", cust.ID, "code", req.PromoCode, "reason", reason)
-	}
-	if req.PromoCode != "" {
-		credit, redeemErr := h.Store.RedeemPromoCode(ctx, cust.ID, req.PromoCode)
-		if redeemErr != nil {
-			slog.Info("checkout: promo not redeemed",
-				"customer_id", cust.ID, "code", req.PromoCode, "reason", redeemErr.Error())
-			// Invalid promo is not fatal — surface as error to user.
-			respond.Error(w, http.StatusBadRequest, "invalid promo code: "+redeemErr.Error())
-			return
-		}
-		voucherRedeemed = true
-		slog.Info("checkout: promo redeemed",
-			"customer_id", cust.ID, "code", req.PromoCode, "credit_omr", credit)
+	// The order still waits for a payment and its address is made as it is
+	// sold, or nothing is charged: the last question before the customer row,
+	// the voucher and the debit.
+	if !h.mayBePaid(w, r, req.TenantID) {
+		return
 	}
 
-	// Check available credit balance, exactly (micro-OMR).
-	balanceMicro, err := h.Store.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
 	if err != nil {
-		slog.Error("checkout: credit balance", "error", err)
-		rollbackVoucher("get-credit-balance-failed")
-		respond.Error(w, http.StatusInternalServerError, "failed to check credit balance")
+		slog.Error("checkout: get customer", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
 		return
+	}
+
+	claims, _ := middleware.ClaimsFromContext(ctx)
+	email, _ := claims["email"].(string)
+
+	if cust == nil {
+		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
+		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
+			slog.Error("checkout: create customer", "error", err)
+			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
+			return
+		}
 	}
 
 	appsJSON, _ := json.Marshal(req.Apps)
 	addonsJSON, _ := json.Marshal(req.Addons)
 
-	// If credits cover the full order, settle in-place — no Stripe needed.
+	// The checkout is ONE transaction (CreditOnlyCheckout): the customer row
+	// lock, the voucher redemption (only after pricing succeeded, so a pricing
+	// failure cannot burn a redemption slot, #93), the balance read, the order
+	// and the debit. The order and the debit land together or not at all
+	// (#92). The balance is compared exactly (#6971): a BSS-priced order can
+	// carry a sub-OMR total (plan M + backup = 10.500); the balance covers it
+	// only when it is at least total × 1000 micro-OMR, and the debit is that
+	// exact total, so 11 against 10.500 leaves 0.500.
 	//
-	// This short-circuit MUST run BEFORE any Stripe-settings probe, since a
-	// fully-covered order is exactly the path that has to keep working when
-	// the operator has not yet pasted Stripe keys (early-stage Sovereigns
-	// commonly run voucher-only for the first weeks). Without the explicit
-	// "remaining ≤ 0" guard the handler would fall through to the "Stripe
-	// not configured" 503 even though no payment processor is needed.
-	//
-	// #92 — the order insert, credit spend, and subscription insert are
-	// wrapped in a single transaction via CreditOnlyCheckout so we cannot
-	// leave the customer with debited credit and no subscription (or
-	// vice-versa).
-	//
-	// #6971 — compared exactly: a BSS-priced order can carry a sub-OMR total
-	// (plan M + backup = 10.500); the balance covers it only when the exact
-	// balance in micro-OMR is at least total × 1000, and the debit is that
-	// exact total, so 11 against 10.500 leaves 0.500. The balance can never
-	// go negative here: an order the balance does not cover goes to Stripe.
-	totalMicro := priced.TotalBaisa * store.MicroPerBaisa
-	if totalMicro <= balanceMicro {
-		order := &store.Order{
-			CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
-			Apps: appsJSON, Addons: addonsJSON, Topology: topology,
-			AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
-			PromoCode:   req.PromoCode,
-			PriceSource: priced.PriceSource, PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
-			OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
-			PrepaidBaisa: priced.PrepaidBaisa,
-		}
-		sub := &store.Subscription{
-			CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID, Status: "active",
-		}
-		if err := h.Store.CreditOnlyCheckout(ctx, order, sub); err != nil {
-			slog.Error("checkout: credit-only checkout", "error", err)
-			rollbackVoucher("credit-only-checkout-failed")
-			respond.Error(w, http.StatusInternalServerError, "failed to complete credit-only checkout")
-			return
-		}
-		// Voucher redemption is now "committed" — order is in the DB and
-		// the order.placed event is about to fire. No further rollback.
-		h.dispatchOrderPlaced(req.TenantID, order)
-
-		slog.Info("checkout: settled from credit (no Stripe)",
-			"customer_id", cust.ID, "order_id", order.ID,
-			"total_baisa", priced.TotalBaisa, "credit_micro_omr", balanceMicro,
-			"promo_code", req.PromoCode)
-
-		// credit_balance is the whole-OMR view of what is left, rounded down.
-		respond.OK(w, checkoutResponse{
-			OrderID: order.ID, PaidByCredit: true,
-			CreditBalance: int(store.FloorDiv(balanceMicro-totalMicro, store.MicroPerOMR)),
-			QuoteResponse: quote,
-		})
-		return
-	}
-	// The whole-OMR view of the balance, rounded down, for the Stripe
-	// metadata and the response below.
-	creditBalance := int(store.FloorDiv(balanceMicro, store.MicroPerOMR))
-
-	// Not covered — need Stripe. Load settings.
-	settings, err := h.Store.GetSettings(ctx)
-	if err != nil {
-		slog.Error("checkout: get settings", "error", err)
-		rollbackVoucher("get-settings-failed")
-		respond.Error(w, http.StatusInternalServerError, "failed to load billing settings")
-		return
-	}
-	if settings.StripeSecretKey == "" {
-		// TBD-V9 (#2000): this is the canonical t38 walk failure mode —
-		// voucher gets redeemed, total still exceeds credit, Stripe is
-		// unconfigured, 503 fires, customer sees no order placed. The
-		// rollback below is what makes the redemption transactional with
-		// the order rather than a side-effect that survives the failure.
-		rollbackVoucher("payment-processor-not-configured")
-		respond.Error(w, http.StatusServiceUnavailable,
-			"payment processor is not configured yet. Please contact support or use a promo code that covers the full amount.")
-		return
-	}
-
-	// Pending order for Stripe.
+	// Short of the total there is no card payment to fall back to: the answer
+	// names the exact shortfall in micro-OMR, and the transaction rolls back,
+	// so no order, no debit, and the voucher is not redeemed. The balance
+	// never goes below zero.
 	order := &store.Order{
 		CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
 		Apps: appsJSON, Addons: addonsJSON, Topology: topology,
-		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "pending",
+		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
 		PromoCode:   req.PromoCode,
-		PriceSource: priced.PriceSource, PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
+		PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
+		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 	}
-	if err := h.Store.CreateOrder(ctx, order); err != nil {
-		slog.Error("checkout: create order", "error", err)
-		rollbackVoucher("create-order-failed")
-		respond.Error(w, http.StatusInternalServerError, "failed to create order")
-		return
-	}
-
-	// Stripe customer.
-	stripe.Key = settings.StripeSecretKey
-	if cust.StripeCustomerID == "" {
-		cp := &stripe.CustomerParams{Email: stripe.String(cust.Email)}
-		cp.AddMetadata("user_id", userID)
-		cp.AddMetadata("tenant_id", req.TenantID)
-		sc, err := stripecustomer.New(cp)
-		if err != nil {
-			slog.Error("checkout: create stripe customer", "error", err)
-			rollbackVoucher("stripe-customer-rejected")
-			respond.Error(w, http.StatusBadGateway, "payment processor rejected the request: "+err.Error())
+	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order)
+	if err != nil {
+		var invalid *store.PromoCodeError
+		if errors.As(err, &invalid) {
+			slog.Info("checkout: promo not redeemed",
+				"customer_id", cust.ID, "code", req.PromoCode, "reason", invalid.Error())
+			respond.Error(w, http.StatusBadRequest, "invalid promo code: "+invalid.Error())
 			return
 		}
-		if err := h.Store.UpdateStripeCustomerID(ctx, cust.ID, sc.ID); err != nil {
-			slog.Error("checkout: update stripe customer id", "error", err)
+		var short *store.InsufficientCreditError
+		if errors.As(err, &short) {
+			slog.Info("checkout: insufficient credit",
+				"customer_id", cust.ID, "total_baisa", priced.TotalBaisa,
+				"missing_micro", short.MissingMicro, "promo_code", req.PromoCode)
+			respond.JSON(w, http.StatusPaymentRequired, map[string]any{
+				"error": "insufficient-credit", "missing_micro": short.MissingMicro,
+			})
+			return
 		}
-		cust.StripeCustomerID = sc.ID
-	}
-
-	priceID, err := h.resolvePlanStripePriceID(ctx, req.PlanID)
-	if err != nil {
-		slog.Error("checkout: resolve stripe price", "error", err, "plan_id", req.PlanID)
-		rollbackVoucher("plan-price-unresolvable")
-		respond.Error(w, http.StatusBadRequest, "plan not configured for payment: "+err.Error())
+		if errors.Is(err, store.ErrOrderAlreadyPaid) {
+			slog.Warn("checkout: refused, the order is already paid — nothing charged",
+				"tenant_id", req.TenantID, "customer_id", cust.ID)
+			respond.Error(w, http.StatusConflict, orderAlreadyPaid+nothingChargedNow)
+			return
+		}
+		slog.Error("checkout: credit-only checkout", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to complete credit-only checkout")
 		return
 	}
+	h.dispatchOrderPlaced(req.TenantID, order)
 
-	params := &stripe.CheckoutSessionParams{
-		Customer:            stripe.String(cust.StripeCustomerID),
-		Mode:                stripe.String(string(stripe.CheckoutSessionModeSubscription)),
-		AllowPromotionCodes: stripe.Bool(true),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{
-			{Price: stripe.String(priceID), Quantity: stripe.Int64(1)},
-		},
-		SuccessURL: stripe.String(h.SuccessURL + "?order_id=" + order.ID),
-		CancelURL:  stripe.String(h.CancelURL + "?order_id=" + order.ID),
-	}
-	params.AddMetadata("order_id", order.ID)
-	params.AddMetadata("tenant_id", req.TenantID)
-	params.AddMetadata("credit_applied_omr", fmt.Sprintf("%d", creditBalance))
+	slog.Info("checkout: settled from credit",
+		"customer_id", cust.ID, "order_id", order.ID,
+		"total_baisa", priced.TotalBaisa, "credit_after_micro_omr", balanceAfter,
+		"promo_code", req.PromoCode)
 
-	sess, err := checkoutsession.New(params)
-	if err != nil {
-		slog.Error("checkout: create stripe session", "error", err)
-		rollbackVoucher("stripe-session-rejected")
-		respond.Error(w, http.StatusBadGateway, "payment processor rejected the request: "+err.Error())
-		return
-	}
-	// Voucher redemption is now "committed" in the Stripe sense — the
-	// Checkout Session URL is being handed back to the customer. From this
-	// point, the redemption persists; if the customer abandons the session
-	// or Stripe declines, the credit (already on the ledger from
-	// RedeemPromoCode) stays on the customer's account and can be applied
-	// to a subsequent order, mirroring how Stripe abandoned-cart credits
-	// are conventionally handled.
-	_ = h.Store.UpdateOrderStatus(ctx, order.ID, "pending", sess.ID)
-
-	respond.OK(w, checkoutResponse{SessionURL: sess.URL, OrderID: order.ID, CreditBalance: creditBalance, QuoteResponse: quote})
+	// credit_balance is the whole-OMR view of what is left after the debit,
+	// read under the customer lock, rounded down.
+	respond.OK(w, checkoutResponse{
+		OrderID: order.ID, PaidByCredit: true,
+		CreditBalance: int(store.FloorDiv(balanceAfter, store.MicroPerOMR)),
+		QuoteResponse: quote,
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -562,309 +412,6 @@ func (h *Handler) Quote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.OK(w, priced.response(req.PlanID))
-}
-
-// ---------------------------------------------------------------------------
-// POST /billing/webhook
-// ---------------------------------------------------------------------------
-
-// Webhook handles Stripe callbacks. Public (no JWT) — auth via signature.
-//
-// Error semantics (contract with Stripe):
-//   - 200: event was either fresh and processed, or a confirmed duplicate.
-//   - 400: malformed body or invalid signature — Stripe will not retry.
-//   - 500: transient error (DB failure). Stripe WILL retry, and the
-//     idempotency guard (#77) ensures the retry is safe.
-//
-// The body is read, verified, recorded as processed atomically, and ONLY
-// THEN dispatched to the type-specific handler. Each handler returns an
-// error; a non-nil error propagates to a 500 so Stripe retries (fixes #80).
-func (h *Handler) Webhook(w http.ResponseWriter, r *http.Request) {
-	const maxBodyBytes = 65536
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-	if err != nil {
-		respond.Error(w, http.StatusBadRequest, "failed to read request body")
-		return
-	}
-
-	settings, err := h.Store.GetSettings(r.Context())
-	if err != nil || settings.StripeWebhookSecret == "" {
-		slog.Warn("webhook: secret not configured", "err", err)
-		respond.Error(w, http.StatusServiceUnavailable, "webhook not configured")
-		return
-	}
-
-	sig := r.Header.Get("Stripe-Signature")
-	// IgnoreAPIVersionMismatch: Stripe webhook endpoints are pinned to whatever
-	// API version was active when they were created in the Stripe dashboard.
-	// We don't use any API-version-specific fields in the handlers below
-	// (only id, type, customer, amount_paid, currency, metadata), so the
-	// version mismatch warning the SDK emits by default is noise that would
-	// flip genuine deliveries to 400. Signature + timestamp tolerance still
-	// enforced.
-	event, err := webhook.ConstructEventWithOptions(body, sig, settings.StripeWebhookSecret,
-		webhook.ConstructEventOptions{IgnoreAPIVersionMismatch: true})
-	if err != nil {
-		slog.Warn("webhook: invalid signature", "error", err)
-		respond.Error(w, http.StatusBadRequest, "invalid webhook signature")
-		return
-	}
-
-	ctx := r.Context()
-
-	// Idempotency (#77): record the event atomically. If the insert conflicts
-	// (duplicate delivery), return 200 without re-running side effects.
-	fresh, err := h.Store.MarkWebhookEventProcessed(ctx, event.ID, string(event.Type))
-	if err != nil {
-		slog.Error("webhook: idempotency record failed",
-			"event_id", event.ID, "event_type", event.Type, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to record event")
-		return
-	}
-	if !fresh {
-		slog.Info("webhook: duplicate event ignored",
-			"event_id", event.ID, "event_type", event.Type)
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	var handlerErr error
-	switch event.Type {
-	case "checkout.session.completed":
-		handlerErr = h.handleCheckoutCompleted(ctx, event)
-	case "invoice.paid":
-		handlerErr = h.handleInvoicePaid(ctx, event)
-	case "customer.subscription.updated":
-		handlerErr = h.handleSubscriptionUpdated(ctx, event)
-	case "customer.subscription.deleted":
-		handlerErr = h.handleSubscriptionDeleted(ctx, event)
-	default:
-		slog.Debug("webhook: unhandled event type", "type", event.Type)
-	}
-
-	if handlerErr != nil {
-		// The event row was inserted before the handler ran. Remove it so
-		// Stripe's retry hits the handler cleanly instead of short-circuiting
-		// as a "duplicate".
-		if delErr := h.Store.DeleteWebhookEvent(ctx, event.ID); delErr != nil {
-			slog.Error("webhook: failed to clear event after handler error",
-				"event_id", event.ID, "original_error", handlerErr, "delete_error", delErr)
-		}
-		slog.Error("webhook: handler failed",
-			"event_id", event.ID, "event_type", event.Type, "error", handlerErr)
-		respond.Error(w, http.StatusInternalServerError, "webhook handler failed")
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Handler) handleCheckoutCompleted(ctx context.Context, event stripe.Event) error {
-	var sess stripe.CheckoutSession
-	if err := json.Unmarshal(event.Data.Raw, &sess); err != nil {
-		slog.Error("webhook: unmarshal checkout session", "event_id", event.ID, "error", err)
-		// Malformed event body is not retryable; swallow so Stripe sees 200.
-		return nil
-	}
-	orderID := sess.Metadata["order_id"]
-	tenantID := sess.Metadata["tenant_id"]
-
-	if orderID != "" {
-		if err := h.Store.UpdateOrderStatus(ctx, orderID, "completed", sess.ID); err != nil {
-			slog.Error("webhook: update order status",
-				"event_id", event.ID, "order_id", orderID, "error", err)
-			return err
-		}
-	}
-
-	var stripeCustID string
-	if sess.Customer != nil {
-		stripeCustID = sess.Customer.ID
-	}
-	if stripeCustID == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, stripeCustID)
-	if err != nil {
-		slog.Error("webhook: get customer by stripe id",
-			"event_id", event.ID, "stripe_customer_id", stripeCustID, "error", err)
-		return err
-	}
-	if cust == nil {
-		slog.Error("webhook: customer not found",
-			"event_id", event.ID, "stripe_customer_id", stripeCustID)
-		return nil
-	}
-
-	var subID string
-	if sess.Subscription != nil {
-		subID = sess.Subscription.ID
-	}
-	sub := &store.Subscription{
-		CustomerID: cust.ID, TenantID: tenantID,
-		StripeSubscriptionID: subID, Status: "active",
-	}
-	if err := h.Store.CreateSubscription(ctx, sub); err != nil {
-		slog.Error("webhook: create subscription",
-			"event_id", event.ID, "customer_id", cust.ID, "error", err)
-		return err
-	}
-
-	if orderID != "" {
-		order, err := h.Store.GetOrder(ctx, orderID)
-		if err != nil {
-			slog.Error("webhook: get order for dispatch",
-				"event_id", event.ID, "order_id", orderID, "error", err)
-			return err
-		}
-		if order != nil {
-			h.dispatchOrderPlaced(tenantID, order)
-		}
-	}
-	return nil
-}
-
-func (h *Handler) handleInvoicePaid(ctx context.Context, event stripe.Event) error {
-	var inv stripe.Invoice
-	if err := json.Unmarshal(event.Data.Raw, &inv); err != nil {
-		slog.Error("webhook: unmarshal invoice", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if inv.Customer != nil {
-		cid = inv.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for invoice",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		slog.Error("webhook: invoice customer not found",
-			"event_id", event.ID, "stripe_customer_id", cid)
-		return nil
-	}
-
-	// Currency sanity check. Stripe emits the currency as a lower-case ISO
-	// code. We only support OMR today; anything else is a config/pricing bug
-	// and the amount should NOT be trusted as a baisa value.
-	currency := strings.ToLower(string(inv.Currency))
-	if currency != "" && currency != "omr" {
-		slog.Error("webhook: unexpected invoice currency — refusing to store",
-			"event_id", event.ID, "stripe_invoice_id", inv.ID, "currency", currency)
-		// Not retryable — it will always be the wrong currency.
-		return nil
-	}
-
-	// #78 fix: Stripe returns AmountPaid in the smallest currency unit
-	// (baisa, 1/1000 OMR). Store baisa as authoritative and derive the
-	// whole-OMR view for legacy consumers.
-	baisa := inv.AmountPaid
-	if err := h.Store.CreateInvoice(ctx, &store.Invoice{
-		CustomerID: cust.ID, TenantID: cust.TenantID,
-		StripeInvoiceID: inv.ID,
-		AmountBaisa:     baisa,
-		AmountOMR:       int(baisa / 1000),
-		Currency:        "omr",
-		Status:          "paid",
-		PeriodStart:     time.Unix(inv.PeriodStart, 0),
-		PeriodEnd:       time.Unix(inv.PeriodEnd, 0),
-		PDFURL:          inv.InvoicePDF,
-	}); err != nil {
-		slog.Error("webhook: create invoice",
-			"event_id", event.ID, "stripe_invoice_id", inv.ID, "error", err)
-		return err
-	}
-	return nil
-}
-
-func (h *Handler) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) error {
-	var sub stripe.Subscription
-	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
-		slog.Error("webhook: unmarshal subscription (updated)", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if sub.Customer != nil {
-		cid = sub.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for sub-updated",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		return nil
-	}
-	existing, err := h.Store.GetSubscriptionByTenant(ctx, cust.TenantID)
-	if err != nil {
-		slog.Error("webhook: get existing sub", "event_id", event.ID, "error", err)
-		return err
-	}
-	if existing == nil {
-		return nil
-	}
-	fields := map[string]any{
-		"status":                 string(sub.Status),
-		"stripe_subscription_id": sub.ID,
-		"current_period_start":   time.Unix(sub.CurrentPeriodStart, 0),
-		"current_period_end":     time.Unix(sub.CurrentPeriodEnd, 0),
-	}
-	if len(sub.Items.Data) > 0 {
-		fields["plan_id"] = sub.Items.Data[0].Price.ID
-	}
-	if err := h.Store.UpdateSubscription(ctx, existing.ID, fields); err != nil {
-		slog.Error("webhook: update subscription",
-			"event_id", event.ID, "subscription_id", existing.ID, "error", err)
-		return err
-	}
-	return nil
-}
-
-func (h *Handler) handleSubscriptionDeleted(ctx context.Context, event stripe.Event) error {
-	var sub stripe.Subscription
-	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
-		slog.Error("webhook: unmarshal subscription (deleted)", "event_id", event.ID, "error", err)
-		return nil
-	}
-	var cid string
-	if sub.Customer != nil {
-		cid = sub.Customer.ID
-	}
-	if cid == "" {
-		return nil
-	}
-	cust, err := h.Store.GetCustomerByStripeID(ctx, cid)
-	if err != nil {
-		slog.Error("webhook: get customer for sub-deleted",
-			"event_id", event.ID, "stripe_customer_id", cid, "error", err)
-		return err
-	}
-	if cust == nil {
-		return nil
-	}
-	existing, err := h.Store.GetSubscriptionByTenant(ctx, cust.TenantID)
-	if err != nil {
-		slog.Error("webhook: get existing sub (deleted)", "event_id", event.ID, "error", err)
-		return err
-	}
-	if existing == nil {
-		return nil
-	}
-	if err := h.Store.UpdateSubscription(ctx, existing.ID, map[string]any{"status": "canceled"}); err != nil {
-		slog.Error("webhook: cancel subscription",
-			"event_id", event.ID, "subscription_id", existing.ID, "error", err)
-		return err
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -936,71 +483,12 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// GET /billing/subscription/{tenantId}
-// GET /billing/invoices/{tenantId}
-// POST /billing/portal/{tenantId}
-// ---------------------------------------------------------------------------
-
-func (h *Handler) GetSubscription(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	sub, err := h.Store.GetSubscriptionByTenant(r.Context(), tenantID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get subscription")
-		return
-	}
-	if sub == nil {
-		respond.Error(w, http.StatusNotFound, "no subscription found")
-		return
-	}
-	respond.OK(w, sub)
-}
-
-func (h *Handler) ListInvoices(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	invoices, err := h.Store.ListInvoicesByTenant(r.Context(), tenantID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list invoices")
-		return
-	}
-	respond.OK(w, invoices)
-}
-
-func (h *Handler) CreatePortalSession(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	ctx := r.Context()
-	sub, err := h.Store.GetSubscriptionByTenant(ctx, tenantID)
-	if err != nil || sub == nil {
-		respond.Error(w, http.StatusNotFound, "no subscription found")
-		return
-	}
-	cust, err := h.Store.GetCustomerByUserID(ctx, middleware.UserIDFromContext(ctx))
-	if err != nil || cust == nil || cust.StripeCustomerID == "" {
-		respond.Error(w, http.StatusNotFound, "customer not found")
-		return
-	}
-	settings, err := h.Store.GetSettings(ctx)
-	if err != nil || settings.StripeSecretKey == "" {
-		respond.Error(w, http.StatusServiceUnavailable, "payment processor not configured")
-		return
-	}
-	stripe.Key = settings.StripeSecretKey
-	sess, err := billingportal.New(&stripe.BillingPortalSessionParams{
-		Customer:  stripe.String(cust.StripeCustomerID),
-		ReturnURL: stripe.String(h.SuccessURL),
-	})
-	if err != nil {
-		respond.Error(w, http.StatusBadGateway, "failed to create portal session")
-		return
-	}
-	respond.OK(w, map[string]string{"portal_url": sess.URL})
-}
-
-// ---------------------------------------------------------------------------
 // Admin — Settings
 // ---------------------------------------------------------------------------
 
-// GetAdminSettings returns Stripe key config.  Secret values are masked except
-// for the last 4 characters so the admin can verify a key is present.
+// GetAdminSettings returns the billing settings: the publishable Stripe key
+// and the time of the last change. No payment-provider credential is held
+// in the database, so none is reported, masked or otherwise.
 func (h *Handler) GetAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if err := requireAdmin(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
@@ -1012,27 +500,57 @@ func (h *Handler) GetAdminSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.OK(w, map[string]any{
-		"stripe_secret_key_configured":     s.StripeSecretKey != "",
-		"stripe_webhook_secret_configured": s.StripeWebhookSecret != "",
-		"stripe_secret_key_last4":          last4(s.StripeSecretKey),
-		"stripe_webhook_secret_last4":      last4(s.StripeWebhookSecret),
-		"stripe_public_key":                s.StripePublicKey,
-		"updated_at":                       s.UpdatedAt,
+		"stripe_public_key": s.StripePublicKey,
+		"updated_at":        s.UpdatedAt,
 	})
 }
 
-// UpdateAdminSettings accepts new Stripe keys. Empty string = clear.
+// unknownFieldPrefix starts the error encoding/json returns when a decoder
+// that disallows unknown fields meets a field the target type lacks.
+const unknownFieldPrefix = "json: unknown field "
+
+// settingsInput is the whole body the settings PUT accepts: the publishable
+// key. The value is held raw so that a body naming any other field is
+// answered 422 whatever the type of the key; the key's type is checked after.
+type settingsInput struct {
+	StripePublicKey json.RawMessage `json:"stripe_public_key"`
+}
+
+// UpdateAdminSettings accepts the publishable Stripe key. Empty string =
+// clear. A body that carries any other field, a payment-provider credential
+// among them, is refused whole with 422 "unknown-field" and nothing is
+// written: the credentials no longer live in the database. The body is one
+// JSON object: a second value after it, or any text that is not white
+// space, refuses the body with 400 (422 when that value names another field).
 func (h *Handler) UpdateAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if err := requireAdmin(r); err != nil {
 		respond.Error(w, http.StatusForbidden, err.Error())
 		return
 	}
-	var in store.Settings
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var in, next settingsInput
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&in)
+	if err == nil {
+		if err = dec.Decode(&next); err == nil {
+			err = errors.New("a second value follows the object")
+		} else if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	var key string
+	if err == nil && len(in.StripePublicKey) > 0 {
+		err = json.Unmarshal(in.StripePublicKey, &key)
+	}
+	if err != nil {
+		if strings.HasPrefix(err.Error(), unknownFieldPrefix) {
+			respond.Error(w, http.StatusUnprocessableEntity, "unknown-field")
+			return
+		}
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.Store.UpdateSettings(r.Context(), &in); err != nil {
+	if err := h.Store.UpdateSettings(r.Context(), &store.Settings{StripePublicKey: key}); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
@@ -1192,67 +710,11 @@ func requireVoucherIssuer(r *http.Request) error {
 	return fmt.Errorf("superadmin or sovereign-admin role required")
 }
 
-func last4(s string) string {
-	if len(s) <= 4 {
-		return ""
-	}
-	return s[len(s)-4:]
-}
-
-// catalogPlan / catalogApp / catalogAddon are minimal subsets of catalog data.
-//
-// A plan's money is price_baisa (#6971: the National Cloud packages are
-// 2.490 / 4.490 / 7.990 / 13.990 OMR, which the old integer price_omr could
-// not carry). price_omr is still on the wire as a decimal mirror, decoded as
-// the float it now is; PlanBaisa() is the only way the amount leaves this
-// struct.
-type catalogPlan struct {
-	ID            string  `json:"id"`
-	StripePriceID string  `json:"stripe_price_id"`
-	PriceOMR      float64 `json:"price_omr"`
-	PriceBaisa    int64   `json:"price_baisa"`
-}
-
-// PlanBaisa is the plan's monthly price in baisa. price_baisa is
-// authoritative; a catalog that predates the field (price_omr only, an
-// integer or a decimal) is rounded to the nearest baisa ONCE here — the one
-// float-to-money conversion on the billing side, and only for that older
-// catalog — so the order's money is never a product of float arithmetic
-// downstream.
-func (p catalogPlan) PlanBaisa() int64 {
-	if p.PriceBaisa != 0 {
-		return p.PriceBaisa
-	}
-	return int64(math.Round(p.PriceOMR * 1000))
-}
-
-type catalogAddon struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	PriceOMR   float64 `json:"price_omr"`
-	PriceBaisa int64   `json:"price_baisa"`
-}
-
-// AddonBaisa is the add-on's monthly price in baisa, by the same rule as
-// catalogPlan.PlanBaisa. Every catalog add-on is free since #6971 (the priced
-// add-ons are the BSS `addon.*` SKUs, which never reach this reader); the rule
-// is kept so an older catalog still prices correctly.
-func (a catalogAddon) AddonBaisa() int64 {
-	if a.PriceBaisa != 0 {
-		return a.PriceBaisa
-	}
-	return int64(math.Round(a.PriceOMR * 1000))
-}
-
-// Canonical BCP topology vocabulary (docs/GLOSSARY + catalog store.go #3648)
-// and the billing-side price authority for the topology surcharge. The
-// marketplace BCPStep.svelte "+OMR 5.000 / mo" label MUST match this value;
-// moving the price into the catalog service (so FE + billing read one source)
-// is the follow-up tracked on #5104.
+// Canonical BCP topology vocabulary (docs/GLOSSARY); its price is the
+// package's dr_topology cell in the committed offer.
 const (
 	topologySingleRegion     = "single-region"
 	topologyActiveHotStandby = "active-hot-standby"
-	activeHotStandbyPriceOMR = 5
 )
 
 // normalizeTopology maps the request field to the canonical vocabulary,
@@ -1273,9 +735,10 @@ func normalizeTopology(t string) (string, error) {
 // Pricing (#6971) — one source of money per order.
 // ---------------------------------------------------------------------------
 
-// pricingRequest is what an order is priced from: the catalog plan id the
-// subscription is keyed on, the optional BSS package sku, the add-on
-// identifiers (catalog ids and/or BSS `addon.*` SKUs) and the canonical
+// pricingRequest is what an order is priced from: the plan id the
+// subscription is keyed on, the optional package sku (empty = the package
+// `plan.<plan_id>`), the add-on identifiers (`addon.*` SKUs priced from the
+// offer; any other id rides on the order unpriced) and the canonical
 // topology.
 type pricingRequest struct {
 	PlanID     string
@@ -1289,11 +752,16 @@ type pricingRequest struct {
 	SpendLimitMonth string
 }
 
-// pricedOrder is an order with every amount settled, in baisa.
+// pricedOrder is an order with every amount settled, in thousandths.
 type pricedOrder struct {
-	Currency      string
+	Currency string
+	// Decimals is the currency's decimals per the offer: the Stripe scale.
+	Decimals int
+	// PriceSource is "offer:<version>"; OfferVersion is that version.
 	PriceSource   string
+	OfferVersion  int64
 	PackageSKU    string
+	PackageName   string
 	Topology      string
 	PlanBaisa     int64
 	TopologyBaisa int64
@@ -1304,17 +772,28 @@ type pricedOrder struct {
 	// SpendLimitMonth is normalised to three decimals, "" when unset.
 	// OverageRates are the chosen package's grow rates (both modes, so the
 	// storefront can show what grow would cost); nil when the package offers
-	// no grow, and on the catalog path.
+	// no grow.
 	OverageMode     string
 	GrowCeiling     *events.GrowCeiling
 	SpendLimitMonth string
 	OverageRates    []packages.OverageRate
-	// PrepaidBaisa is what the checkout collects for the PACKAGE and its BSS
+	// PrepaidBaisa is what the checkout collects for the PACKAGE and its
 	// add-on lines (#6971): PlanBaisa plus every non-redundant addon.* line,
-	// capped at TotalBaisa — never the topology surcharge, never a catalog
-	// add-on. 0 on the catalog path. BSS credits it on the Organization's
-	// first statement (spec.commerce.prepaidAmount).
+	// capped at TotalBaisa — never the topology price. BSS credits it on the
+	// Organization's first statement (spec.commerce.prepaidAmount).
 	PrepaidBaisa int64
+}
+
+// stripeUnitAmount rescales from the storage scale to the currency's
+// decimals; the offer states no finer price, so no digit of money drops.
+func stripeUnitAmount(minor int64, decimals int) int64 {
+	for d := packages.StorageDecimals; d < decimals; d++ {
+		minor *= 10
+	}
+	for d := decimals; d < packages.StorageDecimals; d++ {
+		minor /= 10
+	}
+	return minor
 }
 
 // growCeilingJSON is the resolved ceiling as the orders.grow_ceiling JSONB
@@ -1367,8 +846,9 @@ func (p *pricedOrder) lines() []store.OrderLine {
 // storefront renders exactly the lines the order row persisted.
 type QuoteResponse struct {
 	Currency string `json:"currency"`
-	// PriceSource is "bss:<price_book>@<prices_as_of>" or "catalog".
+	// PriceSource is "offer:<version>"; OfferVersion is that version.
 	PriceSource         string            `json:"price_source"`
+	OfferVersion        int64             `json:"offer_version"`
 	PackageSKU          string            `json:"package_sku,omitempty"`
 	PlanID              string            `json:"plan_id,omitempty"`
 	PlanAmountBaisa     int64             `json:"plan_amount_baisa"`
@@ -1381,7 +861,7 @@ type QuoteResponse struct {
 	// OverageMode is always present ("capped" by default). GrowCeiling is the
 	// resolved ceiling (omitted when capped); SpendLimitMonth omitted when
 	// unset; OverageRates the chosen package's rates (omitted when the
-	// package offers no grow, and on the catalog path).
+	// package offers no grow).
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling,omitempty"`
 	SpendLimitMonth string              `json:"spend_limit_month,omitempty"`
@@ -1404,6 +884,7 @@ func (p *pricedOrder) response(planID string) *QuoteResponse {
 		OverageRates:        rates,
 		Currency:            p.Currency,
 		PriceSource:         p.PriceSource,
+		OfferVersion:        p.OfferVersion,
 		PackageSKU:          p.PackageSKU,
 		PlanID:              planID,
 		PlanAmountBaisa:     p.PlanBaisa,
@@ -1415,21 +896,8 @@ func (p *pricedOrder) response(planID string) *QuoteResponse {
 	}
 }
 
-// errPricesUnavailable: the order carries a package_sku but BSS pricing is
-// not configured. The reachable-but-unreadable case is packages.ErrUnavailable.
-// Both answer 503 — an order is never priced from the catalog instead.
-var errPricesUnavailable = errors.New("prices unavailable")
-
-// errPackageRequired: the order carries no package_sku while the price book
-// publishes packages. It is refused, never priced from the catalog: the
-// published document is the one price list. 409 "package-required".
-var errPackageRequired = errors.New("package required")
-
-// orderInvalidError is an order body that breaks the overage rules: an
-// unknown overage mode, a grow ceiling or spend limit without grow, grow
-// without a package or on a package that does not offer it, a ceiling
-// outside the package's range, a malformed spend limit. The customer's
-// request is wrong, not the price book: 400 with the sentence as `error`.
+// orderInvalidError is an order body that breaks the order rules (no plan
+// or package, bad overage fields): 400 with the sentence as `error`.
 type orderInvalidError struct{ msg string }
 
 func (e *orderInvalidError) Error() string { return e.msg }
@@ -1439,18 +907,15 @@ func invalidOrder(format string, args ...any) error {
 }
 
 // pricingErrorResponse maps a pricing failure to its HTTP status and body:
-//   - *orderInvalidError (the overage rules) → 400 with the sentence alone;
-//   - *packages.RefusedError (add-on not offered on the package, add-on or
-//     package unknown to the price book) → 422, naming the add-on and the
-//     package in both the message and structured fields;
-//   - errPackageRequired (no package_sku while the price book publishes
-//     packages) → 409 "package-required";
-//   - errPricesUnavailable / packages.ErrUnavailable → 503 "prices unavailable";
-//   - anything else (catalog unreachable, unknown plan) → 400, as before.
+// 409 offer_package_required (billing never guesses a package), 400 for the
+// order rules, 422 naming the add-on and package the offer refuses, 503
+// "offer-unavailable", anything else 400.
 func pricingErrorResponse(err error) (int, map[string]any) {
 	var refused *packages.RefusedError
 	var invalid *orderInvalidError
 	switch {
+	case errors.Is(err, errPackageRequired):
+		return http.StatusConflict, map[string]any{"error": errPackageRequired.Error(), "code": codePackageRequired}
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest, map[string]any{"error": invalid.Error()}
 	case errors.As(err, &refused):
@@ -1459,12 +924,8 @@ func pricingErrorResponse(err error) (int, map[string]any) {
 			"addon_sku":   refused.AddonSKU,
 			"package_sku": refused.PackageSKU,
 		}
-	case errors.Is(err, errPackageRequired):
-		return http.StatusConflict, map[string]any{"error": "package-required"}
-	case errors.Is(err, errPricesUnavailable), errors.Is(err, packages.ErrUnavailable):
-		return http.StatusServiceUnavailable, map[string]any{
-			"error": "prices unavailable — the price book could not be read; please retry",
-		}
+	case errors.Is(err, packages.ErrUnavailable):
+		return http.StatusServiceUnavailable, map[string]any{"error": "offer-unavailable"}
 	default:
 		return http.StatusBadRequest, map[string]any{
 			"error": "failed to compute order total: " + err.Error(),
@@ -1472,27 +933,42 @@ func pricingErrorResponse(err error) (int, map[string]any) {
 	}
 }
 
-// priceOrder is the single pricing seam Checkout and Quote share. An order
-// that carries a package_sku is priced from the BSS public packages document;
-// one that does not is priced from the catalog as before #6971, but only
-// while that document publishes no package (priceFromCatalog).
-//
-// The overage fields are checked first, before any price book is read: they
-// are the customer's request, and a wrong one is a 400 whatever BSS says.
+// errPackageRequired: no package_sku, and the plan_id is no offer package.
+var errPackageRequired = errors.New("this plan is not in the published offer; choose a package")
+
+// codePackageRequired is the machine-readable code of errPackageRequired.
+const codePackageRequired = "offer_package_required"
+
+// planPackageSKU is a plan_id's offer package: " M " → plan.m.
+func planPackageSKU(planID string) string {
+	return packages.PlanSKUPrefix + strings.ToLower(strings.TrimSpace(planID))
+}
+
+// priceOrder is the one pricing seam of Checkout and Quote. A package_sku
+// decides the package; without one, a plan_id that is an offer package key is
+// that package, and any other is errPackageRequired. The overage fields are
+// checked first: a wrong one is a 400 whatever the offer says.
 func (h *Handler) priceOrder(ctx context.Context, req pricingRequest) (*pricedOrder, error) {
+	derived := req.PackageSKU == ""
+	if derived && strings.TrimSpace(req.PlanID) == "" {
+		return nil, invalidOrder("plan_id or package_sku is required")
+	}
 	ov, err := checkOverage(req)
 	if err != nil {
 		return nil, err
 	}
-	if req.PackageSKU == "" {
-		p, err := h.priceFromCatalog(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		p.OverageMode = store.OverageModeCapped
-		return p, nil
+	doc, err := h.Packages.Get(ctx)
+	if err != nil {
+		return nil, err // wraps packages.ErrUnavailable → 503
 	}
-	return h.priceFromPackages(ctx, req, ov)
+	if derived {
+		sku := planPackageSKU(req.PlanID)
+		if _, ok := doc.Package(sku); !ok {
+			return nil, errPackageRequired
+		}
+		req.PackageSKU = sku
+	}
+	return priceFromOffer(doc, req, ov)
 }
 
 // overageRequest is the overage part of an order after the body-level rules:
@@ -1504,11 +980,10 @@ type overageRequest struct {
 	spendLimit string
 }
 
-// checkOverage applies the rules that need no price book:
+// checkOverage applies the rules that need no offer:
 //   - overage_mode is "capped" (or empty) or "grow";
-//   - grow, a grow ceiling or a spend limit need a package (package_sku);
 //   - a grow ceiling and a spend limit need grow mode;
-//   - a spend limit is a money amount above zero.
+//   - a spend limit is a money amount above zero, at most three decimals.
 func checkOverage(req pricingRequest) (overageRequest, error) {
 	ov := overageRequest{mode: strings.ToLower(strings.TrimSpace(req.OverageMode))}
 	switch ov.mode {
@@ -1520,9 +995,6 @@ func checkOverage(req pricingRequest) (overageRequest, error) {
 	}
 	ceilingGiven := !req.GrowCeiling.IsZero()
 	spend := strings.TrimSpace(req.SpendLimitMonth)
-	if req.PackageSKU == "" && (ov.mode == store.OverageModeGrow || ceilingGiven || spend != "") {
-		return ov, invalidOrder("grow mode needs a package: overage_mode grow, grow_ceiling and spend_limit_month apply only to an order with a package_sku")
-	}
 	if ov.mode == store.OverageModeCapped && ceilingGiven {
 		return ov, invalidOrder("grow_ceiling applies only in grow mode; this order is capped")
 	}
@@ -1530,14 +1002,14 @@ func checkOverage(req pricingRequest) (overageRequest, error) {
 		return ov, invalidOrder("spend_limit_month applies only in grow mode; this order is capped")
 	}
 	if spend != "" {
-		minor, err := packages.MinorUnits(spend, packages.Decimals)
+		minor, err := packages.MinorUnits(spend, packages.StorageDecimals)
 		if err != nil {
-			return ov, invalidOrder("spend_limit_month %q is not an amount in %s with at most %d decimals", req.SpendLimitMonth, packages.Currency, packages.Decimals)
+			return ov, invalidOrder("spend_limit_month %q is not an amount with at most %d decimals", req.SpendLimitMonth, packages.StorageDecimals)
 		}
 		if minor <= 0 {
 			return ov, invalidOrder("spend_limit_month must be more than zero")
 		}
-		ov.spendLimit = packages.FormatMinor(minor, packages.Decimals)
+		ov.spendLimit = packages.FormatMinor(minor, packages.StorageDecimals)
 	}
 	if ceilingGiven {
 		c := *req.GrowCeiling
@@ -1595,48 +1067,35 @@ func resolveGrowCeiling(pkg packages.Package, given *events.GrowCeiling) (*event
 	return out, nil
 }
 
-// priceFromPackages prices from the BSS document: plan price = the package's
-// price_month; each `addon.*` SKU from that package's feature cell
-// (optional → its price, included → 0 and redundant, not_offered / unknown →
-// *packages.RefusedError). Add-on ids that are not BSS SKUs keep catalog
-// pricing. The topology surcharge is billing's own, as on the catalog path.
-func (h *Handler) priceFromPackages(ctx context.Context, req pricingRequest, ov overageRequest) (*pricedOrder, error) {
-	if !h.Packages.Configured() {
-		return nil, fmt.Errorf("%w: order carries package_sku %q but no price book URL is configured (CHARGEBACK_PUBLIC_URL)",
-			errPricesUnavailable, req.PackageSKU)
-	}
-	doc, err := h.Packages.Get(ctx)
-	if errors.Is(err, packages.ErrNoPackages) {
-		return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("package %q is not in the price book: the price book publishes no packages", req.PackageSKU))
-	}
-	if err != nil {
-		return nil, err // wraps packages.ErrUnavailable
-	}
-	var bssSKUs, catalogIDs []string
+// priceFromOffer prices an order from the committed offer: the package's
+// price_month, each `addon.*` SKU from its feature cell (any other id gets no
+// line) and the active-hot-standby topology (drTopologyBaisa).
+func priceFromOffer(doc *packages.Document, req pricingRequest, ov overageRequest) (*pricedOrder, error) {
+	var skus []string
 	for _, id := range req.Addons {
 		if packages.IsAddonSKU(id) {
-			bssSKUs = append(bssSKUs, id)
-		} else {
-			catalogIDs = append(catalogIDs, id)
+			skus = append(skus, id)
 		}
 	}
-	q, err := doc.Price(req.PackageSKU, bssSKUs)
+	q, err := doc.Price(req.PackageSKU, skus)
 	if err != nil {
 		return nil, err // *packages.RefusedError
 	}
 	p := &pricedOrder{
-		Currency:    q.Currency,
-		PriceSource: q.PriceSource,
-		PackageSKU:  q.PackageSKU,
-		Topology:    req.Topology,
-		PlanBaisa:   q.PlanMinor,
-		Lines:       []store.OrderLine{},
+		Currency:     q.Currency,
+		Decimals:     doc.Decimals,
+		PriceSource:  q.PriceSource,
+		OfferVersion: doc.Version,
+		PackageSKU:   q.PackageSKU,
+		PackageName:  q.PackageName,
+		Topology:     req.Topology,
+		PlanBaisa:    q.PlanMinor,
+		Lines:        []store.OrderLine{},
 	}
 	for _, l := range q.Lines {
 		p.Lines = append(p.Lines, store.OrderLine{SKU: l.SKU, Name: l.Name, AmountBaisa: l.PriceMinor, Redundant: l.Redundant})
 	}
-	p.Lines = append(p.Lines, h.catalogAddonLines(ctx, catalogIDs)...)
-	// Apps are free for now (catalog app records have no price field).
+	// Apps are free for now (an app record has no price field).
 	_ = req.Apps
 
 	// Overage (founder model 2026-10-10). The package's rates ride on the
@@ -1660,42 +1119,83 @@ func (h *Handler) priceFromPackages(ctx context.Context, req pricingRequest, ov 
 		p.SpendLimitMonth = ov.spendLimit
 	}
 
-	// The DR topology comes from the package when the document carries it
-	// (0.1.61): active-passive is included on the packages whose dr_topology
-	// level says so and is not offered on the others — never a surcharge
-	// beside the package price. A grow_only cell offers it in grow mode only,
-	// at no upfront price: the standby's resources are billed as overage. A
-	// v1 document says nothing, and billing keeps its own surcharge for it
-	// (the catalog path's number).
 	if req.Topology == topologyActiveHotStandby {
-		if label, growOnly, known := doc.DRTopologyCell(req.PackageSKU); known {
-			if label != packages.DRActivePassive {
-				switch {
-				case growOnly && ov.mode == store.OverageModeGrow:
-					// available — the standby is billed as usage, in arrears
-				case growOnly:
-					return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("the active-passive topology is available on package %q (%s) only in grow mode, where the standby's resources are billed as overage; choose grow mode or the package that includes it", req.PackageSKU, pkg.Name))
-				default:
-					return nil, packages.Refused(req.PackageSKU, "", fmt.Sprintf("the active-passive topology is not offered on package %q (%s); it is included from the package whose DR topology is active-passive", req.PackageSKU, pkg.Name))
-				}
-			}
-			p.TopologyBaisa = 0
-		} else {
-			p.TopologyBaisa = topologySurchargeBaisa(req.Topology)
+		t, err := drTopologyBaisa(doc, pkg, p.Lines, ov.mode == store.OverageModeGrow)
+		if err != nil {
+			return nil, err
 		}
+		p.TopologyBaisa = t
 	}
 	p.TotalBaisa = p.PlanBaisa + p.TopologyBaisa
 	for _, l := range p.Lines {
 		p.TotalBaisa += l.AmountBaisa
 	}
+	if err := stripeTakes(p); err != nil {
+		return nil, err
+	}
 	p.PrepaidBaisa = prepaidBaisa(p)
 	return p, nil
 }
 
+// stripeThreeDecimal are the currencies Stripe takes only in multiples of
+// 10 minor units: the last of the three decimals must be 0. Source to be
+// confirmed in the validation phase: Stripe's page "Supported currencies"
+// (https://docs.stripe.com/currencies), as served to the build host on
+// 2026-12-10, has no section on three-decimal currencies.
+var stripeThreeDecimal = map[string]bool{"BHD": true, "JOD": true, "KWD": true, "OMR": true, "TND": true}
+
+// stripeTakes refuses at the quote a total Stripe cannot charge (4.495
+// OMR), before any customer row, promo or payment.
+func stripeTakes(p *pricedOrder) error {
+	if !stripeThreeDecimal[strings.ToUpper(p.Currency)] || stripeUnitAmount(p.TotalBaisa, p.Decimals)%10 == 0 {
+		return nil
+	}
+	return packages.Refused(p.PackageSKU, "", fmt.Sprintf(
+		"the order total %s %s cannot be charged: Stripe takes %s only in multiples of 10 minor units (the last of the three decimals must be 0)",
+		packages.FormatMinor(p.TotalBaisa, packages.StorageDecimals), p.Currency, p.Currency))
+}
+
+// drTopologyBaisa is what active-passive adds on package pkg, read from its
+// dr_topology cell: 0 when the package's own level is active-passive, or on a
+// grow_only cell in grow mode (the standby is billed as overage); else the
+// price of the next-level add-on when that level is active-passive, in capped
+// mode too (0 when the order carries it already); otherwise refused.
+func drTopologyBaisa(doc *packages.Document, pkg packages.Package, lines []store.OrderLine, grow bool) (int64, error) {
+	dr, known := doc.DRTopology(pkg.SKU)
+	switch {
+	case !known:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the offer does not say whether package %q (%s) carries the active-passive topology", pkg.SKU, pkg.Name))
+	case dr.Label == packages.DRActivePassive:
+		return 0, nil
+	case dr.NextLabel != packages.DRActivePassive:
+		above := "no DR level above it"
+		if dr.NextLabel != "" {
+			above = fmt.Sprintf("%q above it", dr.NextLabel)
+		}
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is not the next DR level of package %q (%s); the offer sells %s", pkg.SKU, pkg.Name, above))
+	case dr.GrowOnly && grow:
+		return 0, nil
+	case dr.Next != nil && dr.Next.HasPrice:
+		for _, l := range lines {
+			if l.SKU == dr.Next.AddonSKU && !l.Redundant {
+				return 0, nil
+			}
+		}
+		if dr.Next.PriceMinor == packages.Unchargeable {
+			return 0, packages.Unpriceable(pkg.SKU, dr.Next.AddonSKU, fmt.Sprintf("the next-level add-on %q", dr.Next.AddonSKU))
+		}
+		return dr.Next.PriceMinor, nil
+	case dr.GrowOnly:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is available on package %q (%s) only in grow mode, where the standby's resources are billed as overage; choose grow mode or the package that includes it", pkg.SKU, pkg.Name))
+	default:
+		return 0, packages.Refused(pkg.SKU, "", fmt.Sprintf("the active-passive topology is not offered on package %q (%s); it is included from the package whose DR topology is active-passive", pkg.SKU, pkg.Name))
+	}
+}
+
 // prepaidBaisa is the part of a package order BSS bills as the package and
-// its add-ons — the plan plus every non-redundant BSS addon.* line — capped
-// at the order total. The topology surcharge (billing's own figure) and the
-// catalog add-ons are not BSS lines, so they are not credited there.
+// its add-ons — the plan plus every non-redundant addon.* line — capped at
+// the order total. The topology price is not an add-on line, so it is not
+// credited there.
 func prepaidBaisa(p *pricedOrder) int64 {
 	if p == nil || p.PackageSKU == "" {
 		return 0
@@ -1716,148 +1216,38 @@ func prepaidBaisa(p *pricedOrder) int64 {
 	return sum
 }
 
-// priceFromCatalog is the pre-#6971 pricing path: plan from /catalog/plans
-// (an unknown plan is an error), add-ons from /catalog/addons, the topology
-// surcharge from billing's own constant. It answers only while the BSS price
-// book publishes no package. While it publishes packages the order is refused
-// with errPackageRequired; when it cannot be read the order is refused with
-// packages.ErrUnavailable. An order is never priced from a second list.
-func (h *Handler) priceFromCatalog(ctx context.Context, req pricingRequest) (*pricedOrder, error) {
-	if h.Packages.Configured() {
-		_, err := h.Packages.Get(ctx)
-		switch {
-		case err == nil:
-			return nil, errPackageRequired
-		case !errors.Is(err, packages.ErrNoPackages):
-			return nil, err // wraps packages.ErrUnavailable
-		}
-	}
-	if h.CatalogURL == "" {
-		return nil, fmt.Errorf("catalog URL not configured")
-	}
-	plans, err := getCatalog[catalogPlan](ctx, h.CatalogURL+"/catalog/plans")
+// Offer serves billing's copy of the committed offer byte for byte, the
+// content hash as ETag and the version in X-Offer-Version: 304 when
+// If-None-Match names it, 503 "offer-unavailable" when it cannot be read.
+func (h *Handler) Offer(w http.ResponseWriter, r *http.Request) {
+	doc, err := h.Packages.Get(r.Context())
 	if err != nil {
-		return nil, err
+		slog.Warn("offer: the committed offer cannot be read", "error", err)
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": "offer-unavailable"})
+		return
 	}
-	var planBaisa int64
-	found := false
-	for _, p := range plans {
-		if p.ID == req.PlanID {
-			planBaisa = p.PlanBaisa()
-			found = true
-			break
-		}
+	etag := `"` + doc.ContentHash + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Offer-Version", strconv.FormatInt(doc.Version, 10))
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagListed(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
-	if !found {
-		return nil, fmt.Errorf("plan %q not found", req.PlanID)
-	}
-	p := &pricedOrder{
-		Currency:    packages.Currency,
-		PriceSource: store.PriceSourceCatalog,
-		Topology:    req.Topology,
-		PlanBaisa:   planBaisa,
-		Lines:       h.catalogAddonLines(ctx, req.Addons),
-	}
-	if p.Lines == nil {
-		p.Lines = []store.OrderLine{}
-	}
-	// Apps are free for now (catalog app records have no price field).
-	_ = req.Apps
-	// BCP topology surcharge (#5104 facet B) — priced here, the server
-	// authority, never trusted from the client-side review total.
-	p.TopologyBaisa = topologySurchargeBaisa(req.Topology)
-	p.TotalBaisa = p.PlanBaisa + p.TopologyBaisa
-	for _, l := range p.Lines {
-		p.TotalBaisa += l.AmountBaisa
-	}
-	return p, nil
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(doc.Raw)
 }
 
-// catalogAddonLines prices add-on ids from /catalog/addons — today's
-// behaviour, kept: an id the catalog does not list contributes nothing, and a
-// failed catalog read leaves the add-ons unpriced rather than failing the
-// order. BSS `addon.*` SKUs never reach here (priceFromPackages splits them
-// off first).
-func (h *Handler) catalogAddonLines(ctx context.Context, ids []string) []store.OrderLine {
-	if len(ids) == 0 {
-		return nil
-	}
-	cats, err := getCatalog[catalogAddon](ctx, h.CatalogURL+"/catalog/addons")
-	if err != nil {
-		slog.Warn("pricing: catalog add-ons unreadable — add-ons left unpriced", "error", err, "ids", ids)
-		return nil
-	}
-	byID := make(map[string]catalogAddon, len(cats))
-	for _, a := range cats {
-		byID[a.ID] = a
-	}
-	var out []store.OrderLine
-	for _, id := range ids {
-		a, ok := byID[id]
-		if !ok {
-			continue
-		}
-		name := a.Name
-		if name == "" {
-			name = id
-		}
-		out = append(out, store.OrderLine{SKU: id, Name: name, AmountBaisa: a.AddonBaisa()})
-	}
-	return out
-}
-
-// topologySurchargeBaisa is the BCP topology surcharge (#5104 facet B) in baisa.
-func topologySurchargeBaisa(topology string) int64 {
-	if topology == topologyActiveHotStandby {
-		return store.OMRToBaisa(activeHotStandbyPriceOMR)
-	}
-	return 0
-}
-
-// computeOrderTotal is the catalog pricing path's whole-OMR total — the entry
-// point the pre-#6971 tests pin. Checkout and Quote price through priceOrder.
-func (h *Handler) computeOrderTotal(ctx context.Context, planID string, apps, addons []string, topology string) (int, error) {
-	p, err := h.priceFromCatalog(ctx, pricingRequest{PlanID: planID, Apps: apps, Addons: addons, Topology: topology})
-	if err != nil {
-		return 0, err
-	}
-	return p.WholeOMR(), nil
-}
-
-func (h *Handler) resolvePlanStripePriceID(ctx context.Context, planID string) (string, error) {
-	plans, err := getCatalog[catalogPlan](ctx, h.CatalogURL+"/catalog/plans")
-	if err != nil {
-		return "", err
-	}
-	for _, p := range plans {
-		if p.ID == planID {
-			if p.StripePriceID == "" {
-				return "", fmt.Errorf("plan %q has no stripe_price_id configured", planID)
-			}
-			return p.StripePriceID, nil
+// etagListed reports whether If-None-Match names etag (weak; "*" matches).
+func etagListed(header, etag string) bool {
+	for _, t := range strings.Split(header, ",") {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "W/")
+		if t == "*" || t == etag {
+			return true
 		}
 	}
-	return "", fmt.Errorf("plan %q not found", planID)
-}
-
-func getCatalog[T any](ctx context.Context, url string) ([]T, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("catalog request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("catalog returned %d", resp.StatusCode)
-	}
-	var out []T
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return false
 }
 
 // dispatchOrderPlaced publishes the order.placed event. Best-effort: the
@@ -1897,10 +1287,11 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 		"subdomain":    subdomain,
 		"app_configs":  appConfigs,
 		// #6971 — price provenance, so a downstream BSS hand-over can match
-		// the order's lines against the price book it was priced from.
-		"price_source": order.PriceSource,
-		"package_sku":  order.PackageSKU,
-		"addon_lines":  order.AddonLines,
+		// the order's lines against the offer version it was priced from.
+		"price_source":  order.PriceSource,
+		"offer_version": order.OfferVersion,
+		"package_sku":   order.PackageSKU,
+		"addon_lines":   order.AddonLines,
 		// Overage (founder model 2026-10-10): the mode, the resolved grow
 		// ceiling (null when capped) and the spend limit ("" when unset).
 		"overage_mode":      order.OverageMode,
@@ -1920,9 +1311,9 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 		slog.Warn("dispatch order.placed", "error", err)
 	}
 
-	// #4956 — settlement gate. dispatchOrderPlaced is the SINGLE point both
-	// settlement paths (credit-only checkout AND the Stripe checkout.session
-	// .completed webhook) converge on, so this is where a funnel Org that was
+	// #4956 — settlement gate. dispatchOrderPlaced is the SINGLE point the
+	// settlement path (the credit-only checkout) reaches once the order is
+	// committed, so this is where a funnel Org that was
 	// parked at `pending_payment` (defer_launch) is finally launched. Without
 	// this the marketplace funnel would never provision a paid Org, since on a
 	// Sovereign the order.placed event above is only a no-op observer. No-op for
@@ -1953,7 +1344,7 @@ type launchBody struct {
 	PriceSource string   `json:"price_source,omitempty"`
 	Addons      []string `json:"addons,omitempty"`
 	// OverageMode is set whenever the order carries a package ("capped" made
-	// explicit); omitted for a legacy catalog order. GrowCeiling and
+	// explicit); omitted for an order row written without one. GrowCeiling and
 	// SpendLimitMonth only in grow mode.
 	OverageMode     string              `json:"overage_mode,omitempty"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling,omitempty"`
@@ -1963,29 +1354,57 @@ type launchBody struct {
 	// omitted when zero. The Organization CR receives it as
 	// spec.commerce.prepaidAmount and BSS credits it on the first statement.
 	PrepaidAmount string `json:"prepaid_amount,omitempty"`
+	// Cart is everything the order bought. The tenant service launches this
+	// and not the cart of its own record: the unpaid order may have been taken
+	// up again with another cart after this one was priced.
+	Cart launchCart `json:"cart"`
+}
+
+// launchCart is the paid cart. The lists are never null; Addons is the whole
+// list of the order, catalog ids and priced SKUs.
+type launchCart struct {
+	PlanID   string   `json:"plan_id"`
+	Apps     []string `json:"apps"`
+	Addons   []string `json:"addons"`
+	Topology string   `json:"topology"`
+}
+
+// orderList reads a JSON list of an order row; never nil.
+func orderList(orderID, column string, raw json.RawMessage) []string {
+	list := []string{}
+	if len(raw) == 0 {
+		return list
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		slog.Error("settlementLaunchBody: the order's list is not a JSON string array — launching without it",
+			"order_id", orderID, "column", column, "error", err)
+		return []string{}
+	}
+	if list == nil { // the column holds null: nothing was chosen
+		return []string{}
+	}
+	return list
 }
 
 // settlementLaunchBody builds the launch body from an order. Addons carries
 // the BSS add-on SKUs ONLY (events.BSSAddonSKUs over the order's `addons`
-// JSON array) — the catalog add-on ids the storefront mixes into the same
+// JSON array) — the other add-on ids the storefront mixes into the same
 // list are not a purchase BSS can attach a line to, so they stay off the
-// Organization CR. A malformed `addons` column (never written by this
+// Organization CR; Cart carries the whole list. A malformed `addons` column (never written by this
 // service) yields no SKUs rather than a failed launch.
 func settlementLaunchBody(order *store.Order) launchBody {
 	b := launchBody{
 		OrderID:     order.ID,
 		PackageSKU:  strings.ToLower(strings.TrimSpace(order.PackageSKU)),
 		PriceSource: strings.TrimSpace(order.PriceSource),
+		Cart: launchCart{
+			PlanID:   order.PlanID,
+			Apps:     orderList(order.ID, "apps", order.Apps),
+			Addons:   orderList(order.ID, "addons", order.Addons),
+			Topology: order.Topology,
+		},
 	}
-	if len(order.Addons) > 0 {
-		var cart []string
-		if err := json.Unmarshal(order.Addons, &cart); err != nil {
-			slog.Warn("settlementLaunchBody: order addons column is not a JSON string array — launching with no add-on SKUs",
-				"order_id", order.ID, "error", err)
-		} else {
-			b.Addons = events.BSSAddonSKUs(cart)
-		}
-	}
+	b.Addons = events.BSSAddonSKUs(b.Cart.Addons)
 	if b.PackageSKU != "" {
 		b.OverageMode = events.NormaliseOverageMode(order.OverageMode)
 		if b.OverageMode == "" {
@@ -2098,36 +1517,151 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 	return t.AppConfigs
 }
 
+// tenantAddress is what the tenant service says about an Organization's
+// address (GET /tenant/internal/tenants/{id}/subdomain).
+type tenantAddress struct {
+	Subdomain string `json:"subdomain"`
+	// Refusal is the sentence for the customer when the address of an order
+	// that is not paid yet cannot be made as sold; "" when it can.
+	Refusal string `json:"address_refusal"`
+	// PaymentRefusal is the sentence for the customer when nothing may be
+	// paid for this Organization: its order is paid, it is set up, or it was
+	// deleted. "" when its order waits for a payment.
+	PaymentRefusal string `json:"payment_refusal"`
+}
+
+// The words of a second payment. orderAlreadyPaid is also what the tenant
+// service answers for a paid order.
+const (
+	orderAlreadyPaid  = "This order is already paid."
+	nothingChargedNow = " Nothing was charged now."
+)
+
+// organizationGone is the answer to a payment for an Organization that the
+// tenant service does not hold.
+const organizationGone = "This Organization does not exist any more. Nothing was charged."
+
+// errTenantUnknown: the tenant service holds no Organization of that id.
+var errTenantUnknown = errors.New("the tenant service does not know this Organization")
+
+// fetchTenantAddress asks the tenant service for the address. Short timeout so
+// we don't block the checkout's answer.
+func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tenantAddress, error) {
+	var address tenantAddress
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain", nil)
+	if err != nil {
+		return address, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return address, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return address, json.NewDecoder(resp.Body).Decode(&address)
+	case http.StatusNotFound:
+		return address, errTenantUnknown
+	default:
+		return address, fmt.Errorf("tenant service answered %d", resp.StatusCode)
+	}
+}
+
 // lookupTenantSubdomain fetches the tenant's subdomain from the tenant
 // service. Returns "" if the call fails — the provisioning consumer's
 // validTenantSlug guard will then refuse the event rather than producing a
-// malformed git path. Short timeout so we don't block checkout response.
+// malformed git path.
 func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 	if h.TenantURL == "" || tenantID == "" {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		h.TenantURL+"/tenant/internal/tenants/"+tenantID+"/subdomain", nil)
-	if err != nil {
-		return ""
-	}
-	resp, err := http.DefaultClient.Do(req)
+	address, err := h.fetchTenantAddress(context.Background(), tenantID)
 	if err != nil {
 		slog.Warn("lookupTenantSubdomain: tenant fetch", "tenant_id", tenantID, "error", err)
 		return ""
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		slog.Warn("lookupTenantSubdomain: non-200", "tenant_id", tenantID, "status", resp.StatusCode)
-		return ""
+	return address.Subdomain
+}
+
+// mayBePaid answers the checkout's last question before money moves: does the
+// order wait for a payment, and can the installation make the address it sells?
+// It writes the refusal itself and returns false when the checkout must stop:
+// also when the tenant service holds no such Organization (it was deleted in
+// another tab meanwhile, and nothing could launch it), and when that service
+// does not answer. Two payments at the same moment both pass here;
+// CreditOnlyCheckout lets one of them through.
+func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	if h.TenantURL == "" {
+		return true
 	}
-	var t struct {
-		Subdomain string `json:"subdomain"`
+	address, err := h.fetchTenantAddress(r.Context(), tenantID)
+	switch {
+	case errors.Is(err, errTenantUnknown):
+		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
+		respond.Error(w, http.StatusConflict, organizationGone)
+		return false
+	case err != nil:
+		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable,
+			"Your address could not be confirmed just now. Nothing was charged. Please try again in a moment.")
+		return false
+	case address.PaymentRefusal != "":
+		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
+			"tenant_id", tenantID, "reason", address.PaymentRefusal)
+		respond.Error(w, http.StatusConflict, address.PaymentRefusal+nothingChargedNow)
+		return false
+	case address.Refusal != "":
+		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)
+		respond.Error(w, http.StatusUnprocessableEntity, address.Refusal+" Nothing was charged.")
+		return false
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
-		return ""
+	return true
+}
+
+// The caller check of the debit port (POST /billing/metering/record). The
+// engine presents a projected service-account token as `Authorization:
+// Bearer`; the shared tokenreview package asks the Kubernetes API whose it is,
+// and the route admits only the account named by the setting WALLET_CALLER.
+
+// WalletAudience is the audience the engine's projected token carries and the
+// TokenReview asks for.
+const WalletAudience = "billing-wallet"
+
+// DefaultWalletCaller is the account the debit port admits when WALLET_CALLER
+// is unset: the engine, bp-chargeback in namespace chargeback.
+const DefaultWalletCaller = "system:serviceaccount:chargeback:chargeback"
+
+// ErrTokenRejected is the review's answer to a token the cluster does not
+// accept: the caller is unauthenticated (401).
+var ErrTokenRejected = tokenreview.ErrTokenRejected
+
+// walletCallerRefusal judges the caller of the debit port. It returns 0 when
+// the request comes from the account allowed, otherwise the status and the
+// error text to answer with: 401 unauthenticated (no bearer, no reviewer, or
+// a token the review rejects), 403 forbidden (a valid token of another
+// account), 502 token-review-failed (the review could not be made; the
+// failure is on the cluster side, as catalyst-api answers it on its internal
+// routes).
+func (h *Handler) walletCallerRefusal(r *http.Request) (int, string) {
+	auth := r.Header.Get("Authorization")
+	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	if !strings.HasPrefix(auth, "Bearer ") || token == "" || h.WalletReviewer == nil {
+		return http.StatusUnauthorized, "unauthenticated"
 	}
-	return t.Subdomain
+	user, err := h.WalletReviewer.Review(r.Context(), token)
+	if errors.Is(err, ErrTokenRejected) {
+		return http.StatusUnauthorized, "unauthenticated"
+	}
+	if err != nil {
+		slog.Error("debit port: token review failed", "error", err)
+		return http.StatusBadGateway, "token-review-failed"
+	}
+	if user != h.WalletCaller {
+		slog.Warn("debit port: caller refused", "user", user, "allowed", h.WalletCaller)
+		return http.StatusForbidden, "forbidden"
+	}
+	return 0, ""
 }

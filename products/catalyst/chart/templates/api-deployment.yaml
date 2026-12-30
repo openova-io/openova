@@ -19,6 +19,24 @@
 */}}
 {{- $janitor := (.Values.catalystApi.janitor | default dict) }}
 {{- $cloudCredentials := (.Values.catalystApi.cloudCredentials | default dict).secretProviderClass }}
+{{- /* SOV-810: a mothership provisions Sovereigns, so it always mounts its
+  cloud credentials; without a class named it takes the class of the
+  mothership's literal manifest. */}}
+{{- if and (not $cloudCredentials) (eq (.Values.global.sovereignMode | default "sovereign") "mothership") }}
+{{- $cloudCredentials = "catalyst-api-cloud-credentials" }}
+{{- end }}
+{{- /* ADR-0045: a Sovereign with its own mail server whose parent offers its
+notification service sends the sign-in codes for other mailboxes there. One that
+offers a service itself keeps only the address of its own, to register the
+Sovereigns it creates. */}}
+{{- $notification := .Values.catalystApi.notification }}
+{{- $parentNotify := "" }}
+{{- if and $notification.parentURL (eq ($notification.mailMode | default "local") "local") (not $notification.offerDomain) }}
+{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $notification.parentURL) }}
+{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $notification.parentURL) }}
+{{- end }}
+{{- $parentNotify = $notification.parentURL }}
+{{- end }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}
@@ -114,19 +132,23 @@ metadata:
     # provisioning-github-token added (#3122): same pattern — the gitea-PAT mirror
     # populates GITHUB_TOKEN only after the PAT mint (a later Flux reconcile), so the
     # Pod must restart then to pick up CATALYST_GITOPS_TOKEN, else Org-creation
-    # (POST /sme/tenants) fails "gitops token unconfigured" (caught live hw104 2026-06-08).
-    # catalyst-pin-broker-credentials added (#5277): SAME race, cold-SSO edition.
-    # CATALYST_PIN_BROKER_CLIENT_SECRET reads that reflector-mirrored Secret via an
-    # optional valueFrom; when catalyst-api starts (or is rolled by the cutover
-    # catalyst-api-env-patch step) before the Secret lands, the value resolves ""
-    # and main.go silently skips the whole /oidc/* provider route set for the
-    # Pod's lifetime. Keycloak's cold catalyst-pin broker roundtrip then 404s
-    # ("Unexpected error when authenticating with identity provider"); warm SSO
-    # (an existing realm session, which skips the broker) is unaffected — the exact
-    # hw278 signature across harbor/openbao/guacamole/pdns-admin/hubble. Reloader
-    # rolls the Pod when the Secret is reflected, so the routes wire on the restart.
+    # (POST /sme/tenants) fails "gitops token unconfigured" (caught live on a test Sovereign 2026-06-08).
+    # catalyst-pin-broker added (#5277, SEC-224): SAME race, cold-SSO edition.
+    # main.go reads the broker client secret once, at start, from the optional
+    # file /var/run/secrets/pin-broker/client-secret (the Secret
+    # catalyst-pin-broker, materialised from the store by
+    # templates/catalyst-api-pin-broker.yaml); when catalyst-api starts (or is
+    # rolled by the cutover catalyst-api-env-patch step) before the Secret lands,
+    # the file is absent and main.go skips the whole /oidc/* provider route set
+    # for the Pod's lifetime. Keycloak's cold catalyst-pin broker roundtrip then
+    # 404s ("Unexpected error when authenticating with identity provider"); warm
+    # SSO (an existing realm session, which skips the broker) is unaffected — the
+    # exact signature seen on a test Sovereign across harbor/openbao/guacamole/pdns-admin/hubble.
+    # Reloader rolls the Pod when the Secret lands, so the routes wire on the
+    # restart. The same holds for catalyst-api-server (SEC-224), whose file
+    # the tier-role bootstrap of main.go reads once at start.
     configmap.reloader.stakater.com/reload: "sovereign-fqdn"
-    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker-credentials,catalyst-gitea-token"
+    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker,catalyst-gitea-token,catalyst-api-server"
 spec:
   replicas: 1
   # Recreate strategy is required because the deployments PVC is RWO
@@ -228,7 +250,7 @@ spec:
       # control-plane node, where AttachVolume.Attach fails forever ("CSINode
       # <cp1> does not contain driver evs.csi.huaweicloud.com") → the Pod hangs
       # ContainerCreating, step-07's rollout wait times out, and the cutover
-      # wedges (live on hw237, 2026-07-10). This hard worker-only nodeAffinity
+      # wedges (live on a test Sovereign, 2026-07-10). This hard worker-only nodeAffinity
       # forces every roll onto a worker that runs the EVS node plugin. Gated by
       # catalystApi.avoidControlPlane (default false in values.yaml so
       # mothership / catalyst-zero on contabo is unaffected; the Sovereign
@@ -313,10 +335,10 @@ spec:
             # field so dashboards can correlate api-version <-> chart-
             # version on a single probe.
             - name: CATALYST_BUILD_SHA
-              value: "ef54be4"
+              value: "3fa92a2"
             - name: CATALYST_CHART_VERSION
               value: "1.4.95"
-            # #2940 (2026-06-03): was hardcoded "https://console.openova.io".
+            # #2940 (2026-06-03): was hardcoded to the parent's console URL.
             # Now sourced from catalyst-runtime-config ConfigMap so per-
             # Sovereign overlays can set sovereignConsoleURL once and
             # have both CORS_ORIGIN + CATALYST_SOVEREIGN_URL pick it up.
@@ -390,9 +412,9 @@ spec:
             - name: CATALYST_TOFU_WORKDIR
               value: /var/lib/catalyst/tofu
             # CATALYST_HUAWEI_NAT_EIP_STATE — on-PVC store for the LEARNED
-            # poisoned-NAT-EIP blocklist (#3722). The kom4dc EIP free-pool
+            # poisoned-NAT-EIP blocklist (#3722). The second cloud's EIP free-pool
             # gets poisoned by repeated wipe→re-prov cycles: released EIPs
-            # stay reputation-blocklisted / un-routable to harbor.openova.io
+            # stay reputation-blocklisted / un-routable to the origin registry
             # (45.151.123.50) "for hours". The static seed only knows
             # .48/.14, so a fresh prov that draws a freshly-poisoned address
             # (.8/.59/.43/.29/.46) used to wedge (0 HelmReleases, kubeconfig
@@ -543,6 +565,38 @@ spec:
             # into the JSON.
             - name: CATALYST_KUBECONFIGS_DIR
               value: /var/lib/catalyst/kubeconfigs
+            # CATALYST_NOTIFICATION_URL (ADR-0044) — this Sovereign's own
+            # notification service. With MAIL_MODE parent the console hands
+            # its sign-in notices to it, and a parent registers there each
+            # Sovereign it creates. The two values below are the offer to
+            # those Sovereigns: the public address of the service and the
+            # mail domain it sends from. Both are empty without an offer.
+            {{- if $parentNotify }}
+            # ADR-0045: the notification service of this Sovereign's parent. The
+            # sign-in codes go there with the token of the parent-notification
+            # mount; a code for a mailbox on the own mail server stays there.
+            - name: CATALYST_NOTIFICATION_URL
+              value: {{ $parentNotify | quote }}
+            - name: CATALYST_NOTIFICATION_TOKEN_FILE
+              value: /var/run/secrets/openova.io/parent-notification/token
+            {{- else }}
+            # The own service. CATALYST_NOTIFICATION_TOKEN_FILE is absent here: an
+            # API that has it is the caller of a parent and sends its sign-in
+            # codes there in every mail mode.
+            - name: CATALYST_NOTIFICATION_URL
+              value: {{ .Values.catalystApi.notification.url | quote }}
+            {{- end }}
+            {{- with .Values.catalystApi.notification.publicURL }}
+            {{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` .) }}
+            {{- fail (printf "catalystApi.notification.publicURL %q is not https://<host>, without port, path or closing slash" .) }}
+            {{- end }}
+            {{- end }}
+            - name: CATALYST_NOTIFICATION_PUBLIC_URL
+              value: '{{ if .Values.catalystApi.notification.offerDomain }}{{ if .Values.catalystApi.notification.publicURL }}{{ .Values.catalystApi.notification.publicURL }}{{ else }}{{ printf "https://notification.%s" (required "catalystApi.notification.offerDomain needs global.sovereignFQDN or catalystApi.notification.publicURL" .Values.global.sovereignFQDN) }}{{ end }}{{ end }}'
+            - name: NOTIFY_OFFER_DOMAIN
+              value: {{ .Values.catalystApi.notification.offerDomain | quote }}
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
             # CATALYST_API_PUBLIC_URL — the public origin the new
             # Sovereign's cloud-init PUTs its kubeconfig back to. The
             # OpenTofu module templates this into the Sovereign's
@@ -589,24 +643,20 @@ spec:
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
               # and the host's `nats-system` namespace no longer exists.
               value: '{{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" }}'
-            # CLUSTERMESH_APISERVER_DIAL_PORT — #4784. The etcd port a peer
-            # dials for the clustermesh-apiserver endpoint (clustermesh.go
-            # clusterMeshDialPort). Default 2379 (Hetzner hcloud-ccm LB IP —
-            # no k3s-etcd host collision). On no-CCM Huawei the CP-node EIP is
-            # a 1:1 NAT whose host :2379 is bound by k3s' OWN etcd, so peers
-            # dialing <EIP>:2379 hit k3s etcd, not Cilium (proven live hw225);
-            # the catalyst bootstrap-kit slot sets catalystApi.clusterMeshDialPort
-            # to the clustermesh-proxy hostPort (matches
-            # cilium.clustermeshProxy.hostPort + infra clustermesh_proxy_port).
-            - name: CLUSTERMESH_APISERVER_DIAL_PORT
-              value: '{{ .Values.catalystApi.clusterMeshDialPort | default "2379" }}'
-            # CATALYST_CLUSTERMESH_MODE — NET-131. The mesh comes from Git
-            # (ConfigMap flux-system/cilium-mesh-values, read by bp-cilium),
-            # so the API's mesh step only reads it (observe). From
-            # catalystApi.clustermesh.mode; meshstatus.ParseMode refuses any
-            # value but establish and observe at start-up.
-            - name: CATALYST_CLUSTERMESH_MODE
-              value: {{ .Values.catalystApi.clustermesh.mode | quote }}
+            # CATALYST_ACCESS_BROKER_URL (ACC-204) — the internal listener of
+            # the access broker (bp-guacamole's access-controller, port 8081)
+            # that the finding disposition route forwards to
+            # (internal/accessintent/dispositions.go, Forward). The broker
+            # accepts the forward only with this Pod's token of audience
+            # access-disposition (the access-disposition volume below).
+            # Empty in values = the broker of this cluster's guacamole
+            # namespace. The egress is rule 3e of
+            # network-policies/baseline-catalyst-system.yaml, and the
+            # catalyst-api pods rule of bp-network-policies'
+            # allow/catalyst-system.yaml once that namespace is enforced.
+            # The Kustomize twin sets it by the same expression.
+            - name: CATALYST_ACCESS_BROKER_URL
+              value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the
             # installation document of the Sovereign this API runs on
             # (contract C2), read by cloudprofile.ForSovereign. From
@@ -615,6 +665,16 @@ spec:
               value: {{ .Values.global.cloud.provider | default "" | quote }}
             - name: CLOUD_INSTALLATION
               value: {{ .Values.global.cloud.installation | default "" | quote }}
+            # The mesh mode literal observe, kept for one release (NET-140).
+            # An API image built before NET-140 reads an unset mode as
+            # establish, which would rewrite the mesh Secret and the cilium
+            # DaemonSet from this API. Every Sovereign's mesh comes from Git
+            # (ConfigMap flux-system/cilium-mesh-values, read by bp-cilium);
+            # the binary NET-140 builds reads no mode. A literal, not a value:
+            # the raw-Kustomize twin api-deployment-kustomize.yaml carries the
+            # same one. Delete both once the twin's image pin is past NET-140.
+            - name: CATALYST_CLUSTERMESH_MODE
+              value: "observe"
             # CATALYST_K8SCACHE_KUBECONFIGS_DIR — issue #321. Directory
             # the k8scache.Factory reads kubeconfigs from at startup.
             # The data-plane SharedInformerFactory opens one informer
@@ -678,7 +738,7 @@ spec:
             # robot account secret (issue #557 + #557 follow-up). The
             # value is interpolated into the new Sovereign's
             # /etc/rancher/k3s/registries.yaml at cloud-init time so
-            # containerd authenticates against harbor.openova.io's proxy
+            # containerd authenticates against the origin registry's proxy
             # projects (proxy-dockerhub etc).
             #
             # Provisioning seam (catalyst-system Pod gets the Secret):
@@ -698,7 +758,7 @@ spec:
             #
             # NOT optional — provisioner.Validate() rejects deployments
             # with an empty token. The architecture mandate is that every
-            # Sovereign image pull goes through harbor.openova.io; falling
+            # Sovereign image pull goes through the origin registry; falling
             # through to docker.io is forbidden (rate-limit makes a fresh
             # Hetzner IP unbootable within minutes). When `optional: true`
             # was previously contemplated we chose against it: a missing
@@ -728,30 +788,27 @@ spec:
               value: {{ join "," .Values.provisioner.egressCIDRs | quote }}
             - name: CATALYST_DEFAULT_ADMIN_CIDRS
               value: {{ join "," .Values.provisioner.defaultAdminCIDRs | quote }}
-            # CATALYST_POWERDNS_API_KEY — contabo PowerDNS API key (PR
-            # #681 followup). The value is interpolated into the new
-            # Sovereign's `cert-manager/powerdns-api-credentials` Secret
-            # at cloud-init time so bp-cert-manager-powerdns-webhook
-            # can write DNS-01 challenge TXT records to contabo's
-            # authoritative omani.works zone.
+            # CATALYST_NODE_CONTENT_DIGEST / CATALYST_NODE_CONTENT_VERSION —
+            # the pinned node content (values provisioner.nodeContentDigest
+            # and provisioner.nodeContentVersion) that catalyst-api writes
+            # into every deployment as the module inputs node_content_digest
+            # and node_content_version. Both empty until the release cut
+            # applies the pin of the node content's build. The Kustomize twin
+            # reads the same names from ConfigMap catalyst-provisioner.
+            - name: CATALYST_NODE_CONTENT_DIGEST
+              value: {{ .Values.provisioner.nodeContentDigest | quote }}
+            - name: CATALYST_NODE_CONTENT_VERSION
+              value: {{ .Values.provisioner.nodeContentVersion | quote }}
+            # CATALYST_POWERDNS_API_KEY — the key of the PowerDNS this Pod
+            # runs beside (CATALYST_POWERDNS_API_URL below). On a parent it
+            # is the parent's own key, for its pool zones and the delegation
+            # it writes for each child zone (SetPowerDNSZoneClient). It never
+            # leaves this cluster: SOV-311 removed the path that copied it
+            # into a new Sovereign, so no Sovereign holds a key to its
+            # parent's PowerDNS.
             #
-            # Provisioning seam:
-            #   1. Source: contabo's `openova-system/powerdns-api-
-            #      credentials` Secret (created by bp-powerdns chart).
-            #   2. Reflector mirrors it into every namespace incl.
-            #      catalyst (annotations on the source: reflection-
-            #      auto-enabled: "true", reflection-auto-namespaces: "").
-            #   3. This Pod resolves it via secretKeyRef.
-            #   4. provisioner.New() reads CATALYST_POWERDNS_API_KEY at
-            #      startup, stamps onto every Request.
-            #   5. cloud-init writes the Sovereign-side Secret in
-            #      cert-manager namespace BEFORE Flux reconciles
-            #      bp-cert-manager-powerdns-webhook.
-            #
-            # optional=true: Catalyst-Zero pods on Sovereigns don't have
-            # this Secret reflected (their PowerDNS is local) so the
-            # bootstrap shape stays clean across both contabo+Sovereign
-            # catalyst-api deployments.
+            # optional=true: the Pod schedules before bp-powerdns has
+            # created the Secret; an empty key leaves the zone client unset.
             - name: CATALYST_POWERDNS_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -801,75 +858,31 @@ spec:
             # CATALYST_POWERDNS_API_URL above).
             - name: CATALYST_POWERDNS_SERVER_ID
               value: "localhost"
-            # ── #4218 — CENTRAL pool-domain PowerDNS (pdns.openova.io) ─────────
-            # The org-tenant DNS provisioner writes each new Org's pool
-            # subdomain A-record `console.<slug>.<omani-pool>` so the
-            # fresh-signup redirect lands on a host that RESOLVES (the #4179
-            # funnel landing). That record belongs to the SHARED omani.*
-            # subdomain pool, authoritative on the CENTRAL PowerDNS at
-            # pdns.openova.io — NOT the Sovereign-LOCAL powerdns.powerdns.svc
-            # above (which hosts only the Sovereign's own FQDN zone and 404s a
-            # PATCH against an omani.works zone it doesn't have). These POOL env
-            # vars are INDEPENDENT of the LOCAL CATALYST_POWERDNS_API_* pair —
-            # the provisioner prefers the pool writer for free-subdomain writes
-            # and keeps the local writer for the #827/#829 multi-zone admin
-            # flow. When the pool env is unset (a single-PowerDNS Sovereign
-            # where the pool IS the local zone) the provisioner falls back to
-            # the local writer automatically (main.go org-tenant wiring).
-            #
-            # DUAL-MODE CONTRACT — a literal value (NOT a Helm directive) so the
-            # contabo Kustomize build of this file stays clean; per-Sovereign
-            # override via the HelmRelease overlay env patch (same pattern as
-            # CATALYST_POWERDNS_API_URL above).
-            - name: CATALYST_POOL_POWERDNS_API_URL
-              value: "https://pdns.openova.io"
-            # CATALYST_POOL_POWERDNS_API_KEY — the CENTRAL pdns.openova.io key,
-            # mirrored into catalyst-system as `pool-powerdns-api-credentials`
-            # by the #4218 reflector PULL-stub (templates/pool-powerdns-
-            # credentials-host-bridge.yaml; source cert-manager/powerdns-api-
-            # credentials). optional=true so the Pod schedules pre-reflection;
-            # an empty key degrades the org-tenant write to the no-op DNS
-            # provisioner (logged) until reflector lands the key — self-healing
-            # on the next reconcile, never a wedge.
-            - name: CATALYST_POOL_POWERDNS_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: pool-powerdns-api-credentials
-                  key: api-key
-                  optional: true
             # CATALYST_ORG_DNS (SOV-330): the one switch, global.orgDNS; `local` writes every
             # Organization name into the Sovereign's own PowerDNS with the key mounted below.
             - name: CATALYST_ORG_DNS
               value: {{ .Values.global.orgDNS | default "central" | quote }}
+            # CATALYST_ORG_POOL_DOMAINS: the parent domains the console's Create Organization
+            # form offers and the create handler accepts: the pool zones the parent recorded
+            # (global.orgPoolDomains), else the Sovereign's own domain when it writes its
+            # Organization names itself, else the seeded set of the org services.
+            - name: CATALYST_ORG_POOL_DOMAINS
+              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
-            # CATALYST_KC_ADDR — Keycloak base URL. Defaults to in-cluster
-            # service FQDN in code; override here for non-standard Sovereign
-            # Keycloak deployments.
-            # optional=true: Catalyst-Zero pods don't run Keycloak locally.
+            # The address, realm and client id are plain coordinates of the
+            # Sovereign's own Keycloak. The client secret is no env var: the
+            # store generates it (bp-keycloak generatedSecrets.catalyst-api-server)
+            # and catalyst-api reads it from the file mounted at
+            # /var/run/secrets/catalyst-api-server (SEC-224). A mothership runs
+            # no Keycloak of its own here and renders none of the three.
+            {{- if ne (.Values.global.sovereignMode | default "sovereign") "mothership" }}
             - name: CATALYST_KC_ADDR
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: addr
-                  optional: true
+              value: {{ .Values.keycloakHostBridge.keycloakAddr | default "http://keycloak.keycloak.svc.cluster.local" | quote }}
             - name: CATALYST_KC_REALM
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: realm
-                  optional: true
+              value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
             - name: CATALYST_KC_SA_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: client-id
-                  optional: true
-            - name: CATALYST_KC_SA_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: client-secret
-                  optional: true
+              value: "catalyst-api-server"
+            {{- end }}
             # ── G113 Option B (#2725) OIDC IDP provider wiring ──────────
             # The catalyst-api OIDC provider package (internal/oidcprovider/
             # provider.go) is wired in main.go behind the
@@ -877,15 +890,14 @@ spec:
             # SOVEREIGN_FQDN set, after HandlePinVerify mints the
             # catalyst_session cookie it ALSO returns a `kcBrokerURL`
             # pointing the browser through KC's identity-broker. The
-            # broker server-side calls /oidc/token on this Pod with the
-            # client_secret below; we match it against the value in the
-            # catalyst-pin-broker-credentials Secret (created by
-            # bp-keycloak templates/pin-broker-secret.yaml and mirrored
-            # into catalyst-system via the reflector annotation). When
-            # the Secret is absent (e.g. mothership / catalyst-zero)
-            # CATALYST_PIN_BROKER_CLIENT_SECRET is empty and the OIDC
-            # provider routes are skipped in main.go (logged as
-            # "env set but signer / issuer / secret missing").
+            # broker server-side calls /oidc/token on this Pod with its
+            # client_secret; we match it against the file
+            # /var/run/secrets/pin-broker/client-secret (the Secret
+            # catalyst-pin-broker, read from the store by
+            # templates/catalyst-api-pin-broker.yaml; SEC-224). When the
+            # file is absent (e.g. mothership / catalyst-zero) the secret
+            # is empty and the OIDC provider routes are skipped in main.go
+            # (logged as "env set but signer / issuer / secret missing").
             - name: CATALYST_OIDC_PROVIDER_ENABLED
               value: "true"
             # CATALYST_OIDC_PROVIDER_ISSUER_URL intentionally omitted:
@@ -898,12 +910,6 @@ spec:
             # short-circuit, matching the prior behaviour.
             - name: CATALYST_PIN_BROKER_CLIENT_ID
               value: "catalyst-pin"
-            - name: CATALYST_PIN_BROKER_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-pin-broker-credentials
-                  key: client-secret
-                  optional: true
             # ── Gitea client (qa-loop iter-12 Fix #53B) ──────────────────
             # CATALYST_GITEA_URL + CATALYST_GITEA_TOKEN feed
             # internal/handler/blueprints.go giteaClientFromEnv() so the
@@ -991,67 +997,6 @@ spec:
                   name: org-services-secrets
                   key: JWT_SECRET
                   optional: true
-            # ── NewAPI admin client (ADR-0003 §3.2, TBD-V15 / #2021) ─────
-            # CATALYST_NEWAPI_ADDR + CATALYST_NEWAPI_ADMIN_TOKEN feed the
-            # NewAPI admin-API client in
-            # products/catalyst/bootstrap/api/cmd/api/main.go around the
-            # `if addr != "" && token != ""` guard. Both env vars must
-            # land non-empty for the Organization-user create hook (step 2:
-            # POST /api/v1/admin/users) to actually fire — when token
-            # is empty catalyst-api logs `CATALYST_NEWAPI_ADMIN_TOKEN
-            # unset; NewAPI hook step 2 will fail-closed` at startup
-            # and `POST /api/v1/sme/users` returns terminal
-            # `newapi client not wired`. Pre-fix BOTH envs were unset
-            # by default → the operator UsersPage `Add User` flow on
-            # `/console/sme/users` never actually provisioned an
-            # upstream NewAPI user, even though the surface returned
-            # 200 (with a sentinel error in LastError).
-            #
-            # CATALYST_NEWAPI_ADDR — canonical in-cluster Service URL.
-            # `newapi-bp-newapi` (NOT `newapi`) because the bp-newapi
-            # chart helper renders `<Release.Name>-<Chart.Name>` and
-            # bootstrap-kit slot 80 sets `releaseName: newapi` against
-            # chart `bp-newapi`. Same root cause as TBD-V14 / PR #2017
-            # which fixed the identical mistake in bp-sandbox's
-            # NEWAPI_BASE_URL default.
-            #
-            # LITERAL value (not Helm template directive) — dual-mode
-            # contract: this file is consumed by BOTH Helm AND Kustomize
-            # (contabo-mkt's clusters/contabo-mkt/apps/catalyst-platform).
-            # Helm directives in `value:` fields break the Kustomize
-            # build (`yaml: invalid map key`). Operator override path
-            # is the `catalystApi.env` additional-env patch on the
-            # per-Sovereign HelmRelease overlay (Helm-only codepath,
-            # takes precedence at template-render time).
-            - name: CATALYST_NEWAPI_ADDR
-              value: "http://newapi-bp-newapi.newapi.svc.cluster.local:3000"
-            # CATALYST_NEWAPI_ADMIN_TOKEN — admin bearer from the
-            # `catalyst-newapi-admin-token` Secret rendered by the
-            # bp-newapi chart's ExternalSecret (key ADMIN_API_TOKEN,
-            # source ClusterSecretStore `vault-region1`, OpenBao path
-            # `catalyst/newapi/admin-token` — written by catalyst-api's
-            # seedNewapiAdminToken seam, #4477).
-            #
-            # Same cross-namespace pattern as `org-services-secrets` above: the
-            # ExternalSecret lands the Secret in the `newapi` namespace
-            # (bp-newapi targetNamespace), and emberstack/reflector
-            # mirrors it into catalyst-system. The mirror annotations
-            # live on the bp-newapi-side ExternalSecret.target.template
-            # so the catalyst-system copy resolves the secretKeyRef
-            # below at Pod-start.
-            #
-            # optional: true — Sovereigns that haven't yet seeded the
-            # OpenBao path won't have the admin token materialised; in
-            # that case the env var lands empty, the main.go guard
-            # short-circuits, and `POST /api/v1/sme/users` surfaces
-            # `newapi client not wired` to the operator UI (intended
-            # fail-closed behaviour per ADR-0003 §3.2).
-            - name: CATALYST_NEWAPI_ADMIN_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-newapi-admin-token
-                  key: ADMIN_API_TOKEN
-                  optional: true
             # KEYCLOAK_BOOTSTRAP_TIER_ROLES — EPIC-3 slice T2 (#1098/#1146).
             # When "true", a goroutine on catalyst-api startup calls
             # EnsureTierRealmRoles (internal/keycloak/realm_bootstrap.go)
@@ -1122,12 +1067,19 @@ spec:
             # ONLY the unauthenticated /v1/auth/oidc/oidc/auth_url login-flow
             # endpoint, so NO token is needed for that path; without this env
             # the shim silently degraded to the one-click deep-link on every
-            # Sovereign (hw130, measured 2026-06-13). Sovereign-only (empty on
+            # Sovereign (measured on a test Sovereign, 2026-06-13). Sovereign-only (empty on
             # Catalyst-Zero, where catalyst-api is the SENDER not the
             # receiver). Address matches the canonical autoUnseal.baoAddress /
             # sso-configure BAO_ADDR value in bp-openbao.
             - name: CATALYST_OPENBAO_ADDR
-              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.openbaoAddr | default "http://openbao.openbao.svc.cluster.local:8200" }}{{ end }}'
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.openbaoAddr | default (include "openova.openbao.address" .) }}{{ end }}'
+            # CATALYST_OPENBAO_CA_FILE (SEC-330) — the certificate authority
+            # of the store's TLS listener: ca.crt of the ConfigMap
+            # openbao-listener-ca that bp-openbao writes and reflects here.
+            # Every store client of catalyst-api trusts only it for an https
+            # address and never skips the verification.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: '{{ if .Values.global.sovereignFQDN }}/etc/openbao-listener-ca/ca.crt{{ end }}'
             # CATALYST_OPENBAO_K8S_AUTH_ROLE (#3376) — Sovereign handover-
             # archive receiver auth. When set, catalyst-api logs in to
             # OpenBao via the Kubernetes auth method using this Pod's
@@ -1175,9 +1127,9 @@ spec:
             # registry-pivot (step-04) nodes may miss their v2 local-Harbor
             # ack before the ack-gate (cutover.go waitForRegistryPivotNodeAcks)
             # still proceeds. A control-plane node whose dragonfly dfdaemon is
-            # dead (the known kom4dc cp1 fault) never writes its v2 ack, and the
+            # dead (the known cp1 fault of the second cloud) never writes its v2 ack, and the
             # in-code strict default (0) wedged the ENTIRE sovereignty cutover on
-            # that one node for the full 10-min timeout — observed live on hw228
+            # that one node for the full 10-min timeout — observed live on a test Sovereign
             # (5/6 workers acked, cp1 control-plane laggard → registry-pivot
             # Failed). A control-plane node runs NO harbor-pulling workloads so
             # its pivot is immaterial; the true local-only proof is the step-08
@@ -1189,6 +1141,20 @@ spec:
             # Sovereign-only; empty on the mothership (never a cutover subject).
             - name: CATALYST_CUTOVER_ACK_TOLERANCE
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverAckTolerance }}{{ end }}'
+            # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES (orgintake.CallersEnv) —
+            # the ServiceAccounts, besides the provisioning service, that the
+            # internal Organization routes admit (create, delete, applications;
+            # one TokenReview check for all three). The cutover's step 08
+            # independence proof creates and deletes an Organization through
+            # them as the cutover runner: the `<chartName>-runner` account of
+            # bp-self-sovereign-cutover in the cutover namespace, which kit
+            # slot 06a installs into `catalyst` (the same default the cutover
+            # trigger route admits, handler/internal_auth.go). Without it every
+            # proof answers 403 unauthorized-sa and origin-login-drop never
+            # runs. Sovereign-only; empty on the mothership (never a cutover
+            # subject).
+            - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
+              value: '{{ if .Values.global.sovereignFQDN }}system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner{{ end }}'
             # CATALYST_POD_NAME (#6289) — the cutover engine's Lease holder
             # identity (coordination.k8s.io/Lease self-sovereign-cutover-engine
             # in the cutover namespace), recorded on the status ConfigMap as
@@ -1464,7 +1430,7 @@ spec:
             # marketplace overlays back to git).
             #
             # ── #3122 — gitops push target/credential split ──────────────
-            # ROOT CAUSE (hw101, 2026-06-08): `POST /api/v1/sme/tenants`
+            # ROOT CAUSE (a test Sovereign, 2026-06-08): `POST /api/v1/sme/tenants`
             # cloned `cfg.RepoURL` (UNSET → github default) with
             # User=gitea_admin + Token=provisioning-github-token/GITHUB_TOKEN
             # (a 32-char GitHub PAT pre-cutover) and got `exit 128 — Invalid
@@ -1472,12 +1438,12 @@ spec:
             # github.com, NOT the Sovereign's local Gitea, and (b) the
             # GitHub PAT 401s against Gitea while `gitea_admin` 401s against
             # github. PRE-cutover, provisioning-github-token holds the gitea
-            # ADMIN PASSWORD (or, on hw101, a stale GitHub PAT) — NEITHER is
+            # ADMIN PASSWORD (or, on that test Sovereign, a stale GitHub PAT) — NEITHER is
             # a valid Gitea API token. The catalyst-gitea-token Secret (key
             # `token`, the SAME one CATALYST_GITEA_TOKEN sources above at the
             # CATALYST_GITEA_URL block) IS a real Gitea PAT minted by the
             # bp-gitea post-install Job and works pre-cutover (proven 200 vs
-            # Gitea /api/v1/user on hw101). So on a Sovereign we point the
+            # Gitea /api/v1/user on that test Sovereign). So on a Sovereign we point the
             # gitops push at the LOCAL Gitea + source the working token.
             #
             # The push target MATCHES the Flux GitRepository the chart
@@ -1525,34 +1491,20 @@ spec:
             # POOL_DOMAIN_MANAGER_URL — base URL of the Pool Domain Manager (PDM), rendered only
             # when global.sovereignMode is mothership (SOV-330): only a parent that allocates a
             # child uses the manager. Overlays may override it through `catalystApi.env`.
+            #
+            # CATALYST_PDM_BASIC_AUTH_USER / _PASS — the manager's login (issue #879), which the
+            # parent's client of the manager (internal/pdm) sends as basic auth. SOV-331: it is
+            # the parent's alone, so it renders in mothership mode only, and the kit plants no
+            # Secret pdm-basicauth: the parent's sovereign-admin provides it in the namespace of
+            # catalyst-api (optional: true, so the Pod starts without it and the manager answers
+            # 401). A child Sovereign neither carries nor reads it. The values never enter a
+            # logged struct or a deployment record.
             {{- if eq (.Values.global.sovereignMode | default "sovereign") "mothership" }}
+            # The mailboxes whose sign-in on this parent has the sovereign-admin tier.
+            - name: CATALYST_PARENT_ADMIN_EMAILS
+              value: {{ .Values.global.parentAdminEmails | default "" | quote }}
             - name: POOL_DOMAIN_MANAGER_URL
               value: "https://pool.openova.io"
-            {{- end }}
-            # CATALYST_PDM_BASIC_AUTH_USER / _PASS — basic-auth credentials
-            # for the PDM public ingress (issue #879 Bug 2). The Sovereign-
-            # side catalyst-api adds `Authorization: Basic …` to every PDM
-            # call so the Traefik basicAuth Middleware in front of
-            # pool.openova.io accepts the request. Without this, every
-            # Day-2 add-domain call returns 401 from PDM (caught live on
-            # otech103).
-            #
-            # Source Secret (`pdm-basicauth`, keys `username` + `password`)
-            # is pre-provisioned by cloud-init on every Sovereign at
-            # provision time, mirrored via the same Reflector seam ghcr-
-            # pull / harbor-robot-token already use. optional=true so:
-            #   - Catalyst-Zero pods (contabo's catalyst-api) start cleanly
-            #     when the Secret is absent. On contabo the in-cluster
-            #     Service path bypasses the ingress entirely and BasicAuth
-            #     is a no-op.
-            #   - CI / local dev / older Sovereigns that pre-date this
-            #     provisioning seam start cleanly. POSTs without auth get
-            #     401 from PDM with a clear log line, instead of the Pod
-            #     crashlooping on start.
-            #
-            # Per Inviolable Principle #10: the credentials never enter a
-            # logged struct or a deployment record — loaded into the Pod
-            # env once at start, read per-call by pdmFlipNS only.
             - name: CATALYST_PDM_BASIC_AUTH_USER
               valueFrom:
                 secretKeyRef:
@@ -1565,6 +1517,7 @@ spec:
                   name: pdm-basicauth
                   key: password
                   optional: true
+            {{- end }}
             # CATALYST_HANDOVER_SIGNER_PATH — path to the RS256 PRIVATE
             # key catalyst-api uses to mint magic-link + handover JWTs. The
             # signer auto-generates the keypair on first start if absent.
@@ -1605,7 +1558,7 @@ spec:
                   optional: true
             # CATALYST_KC_REDIRECT_URI — OAuth callback URL the Keycloak magic-
             # link redirects to after verification (e.g.
-            # https://console.openova.io/sovereign/auth/callback).
+            # https://<the parent's console host>/sovereign/auth/callback).
             # Per INVIOLABLE-PRINCIPLES #4: runtime configuration, not hardcoded.
             - name: CATALYST_KC_REDIRECT_URI
               valueFrom:
@@ -1667,12 +1620,18 @@ spec:
                   name: catalyst-openova-kc-credentials
                   key: kc-sa-client-id
                   optional: true
+            {{- if eq (.Values.global.sovereignMode | default "sovereign") "mothership" }}
+            # Only a mothership names its own client secret here. A Sovereign
+            # reads the catalyst-api-server client secret as the file
+            # /var/run/secrets/catalyst-api-server/client-secret, the reader
+            # copy the secret store writes (SEC-224).
             - name: CATALYST_OPENOVA_KC_SA_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: catalyst-openova-kc-credentials
                   key: kc-sa-client-secret
                   optional: true
+            {{- end }}
             # CATALYST_OPENOVA_KC_AUDIENCE — OIDC audience for KC token-exchange.
             # Defaults to "catalyst-zero-ui" in code. optional=true.
             - name: CATALYST_OPENOVA_KC_AUDIENCE
@@ -1714,37 +1673,12 @@ spec:
                   name: catalyst-openova-kc-credentials
                   key: smtp-from
                   optional: true
-            # ── Anthropic credential for the per-Org agentic agent (#4277) ──
-            # The catalyst-api producer (seedAnthropicToken) writes the
-            # Sovereign OpenBao `secret/catalyst/anthropic/token` from these
-            # at Org-create so every Org's bp-agenity ExternalSecret resolves
-            # and the spawned claude-code authenticates zero-touch. Both are
-            # `optional: true` so a Sovereign whose operator has not supplied
-            # the platform Anthropic credential renders cleanly (the seed
-            # loud-skips and agenity stays in key-only/offline mode until the
-            # founder populates the source Secret keys `anthropic-api-key` /
-            # `anthropic-credentials-json`). credentials-json is the full
-            # `{"claudeAiOauth":{...}}` blob the OAuth journey needs; the
-            # bare api-key is the key-only fallback. Mirrors the SMTP relay
-            # wiring above (#883).
-            - name: CATALYST_ANTHROPIC_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-openova-kc-credentials
-                  key: anthropic-api-key
-                  optional: true
-            - name: CATALYST_ANTHROPIC_CREDENTIALS_JSON
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-openova-kc-credentials
-                  key: anthropic-credentials-json
-                  optional: true
             # CATALYST_SESSION_COOKIE_DOMAIN — optional domain scoping for the
             # catalyst_session + catalyst_refresh cookies.
             #
             # Why this is empty by default (issue #910 Bug 2)
             # ===============================================
-            # Pre-1.4.19 this was hardcoded `console.openova.io` because that
+            # Pre-1.4.19 this was hardcoded the parent's console host because that
             # was the host Catalyst-Zero (contabo) serves both /sovereign/wizard
             # and /sovereign/auth/magic from. On contabo that worked: the
             # request host == the cookie domain, so the browser accepted the
@@ -1753,7 +1687,7 @@ spec:
             # On a freshly franchised Sovereign (e.g. console.otech105.omani.
             # works, caught live 2026-05-05) the same hardcoded value made the
             # browser refuse to bind the cookie at all: the Set-Cookie header
-            # had `Domain=console.openova.io` while the request host was
+            # had `Domain=<the parent's console host>` while the request host was
             # `console.otech105.omani.works`. RFC 6265 §5.3 step 6 rejects any
             # Set-Cookie where the request URI's host is not the cookie's
             # domain (or a sub-domain). The browser silently dropped the
@@ -1766,7 +1700,7 @@ spec:
             # exact request host. That is the correct behaviour on BOTH:
             #   - Sovereign: request host = console.<sov-fqdn>, cookie binds
             #     there, /api/* on the same host re-presents it.
-            #   - Catalyst-Zero (contabo): request host = console.openova.io,
+            #   - Catalyst-Zero (contabo): request host = the parent's console host,
             #     cookie binds there. Wizard + magic-link callbacks are
             #     served from the same Ingress so a single cookie jar is
             #     sufficient.
@@ -1802,6 +1736,9 @@ spec:
             # in the manifest itself rather than only in Go source.
             - name: CATALYST_CATALOG_URL
               value: "http://catalyst-catalog.catalyst-system.svc.cluster.local:8080"
+            # The public catalog Organization, the value the catalog service reads.
+            - name: CATALOG_PUBLIC_ORG
+              value: '{{ .Values.services.catalog.publicOrg | default "catalog" }}'
             # CATALYST_MIMIR_URL — bp-mimir (bootstrap-kit slot 23)
             # query-frontend HTTP API base. Consumed by
             # internal/handler/k8s_resource_metrics_mimir.go to drive a
@@ -1836,7 +1773,7 @@ spec:
               value: "false"
           resources:
             requests:
-              cpu: 100m
+              cpu: {{ .Values.catalystApi.resources.requests.cpu }}
               # Wave 5.15 (#2165) trimmed this 512Mi → 192Mi to make space on
               # the single-VM mothership. Wave 5.59 (#2306, 2026-05-24)
               # trims further 192Mi → 96Mi after the mothership node hit
@@ -1848,10 +1785,10 @@ spec:
               # helmwatch + tofu plan still need burst budget).
               #
               # 🛑 THE ~80-120Mi BASIS ABOVE NO LONGER DESCRIBES THIS BINARY
-              # (measured hw292 2026-08-04, #5642). Do not re-cite it to
+              # (measured on a test Sovereign 2026-08-04, #5642). Do not re-cite it to
               # justify 96Mi, and do not "fix" this by raising the LIMIT.
               #
-              # Live readings, catalyst-system/catalyst-api on hw292:
+              # Live readings, catalyst-system/catalyst-api on a test Sovereign:
               #   requests 96Mi / limits 4Gi, qosClass Burstable
               #   restartCount 22, lastState OOMKilled exit 137
               #   kubectl top: 2678Mi   (27.9x the request)
@@ -1927,6 +1864,22 @@ spec:
           # the Service rotation but is NOT restarted. The kubeconfig
           # PUT endpoint reaches catalyst-api the moment cloud-init
           # calls it, breaking the deadlock.
+          #
+          # startupProbe — catalyst-api builds its informer factory (one
+          # AddCluster per region, each probing the Optional GroupVersions)
+          # BEFORE it listens. With one region's API server down that boot
+          # takes a probe timeout per unreachable region, and a restart then
+          # races the liveness window above (initialDelay 3 + 10 s x 3 = 33 s):
+          # the kubelet killed it mid-boot and the region-kill drill failed on
+          # the API of the surviving region. The startup probe holds liveness
+          # off until /healthz answers once (same endpoint, so a hung process
+          # is still caught), with a budget of 5 s x 36 = 180 s.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 36
           livenessProbe:
             httpGet:
               path: /healthz
@@ -1954,6 +1907,9 @@ spec:
               mountPath: /tmp
             - name: home
               mountPath: /home/nonroot
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             # Catalyst PVC — mounted at /var/lib/catalyst so two
             # subdirectories live on the same single-attach volume:
             #
@@ -2008,13 +1964,42 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            # access-disposition (ACC-204) — this Pod's own service-account
+            # token of audience access-disposition, at
+            # /var/run/secrets/access-disposition/token
+            # (DispositionTokenFile in internal/accessintent/dispositions.go):
+            # the Bearer of the finding disposition forward. The broker checks
+            # it by a TokenReview of that audience and accepts only the account
+            # of its flag --disposition-account.
+            - name: access-disposition
+              mountPath: /var/run/secrets/access-disposition
+              readOnly: true
+            # notification-token (ADR-0044) — this Pod's own service-account
+            # token of audience notification: the Bearer catalyst-api calls
+            # this Sovereign's notification service with
+            # (DefaultTokenFile in internal/notifycallers).
+            - name: notification-token
+              mountPath: /var/run/secrets/openova.io/notification
+              readOnly: true
+            {{- if $parentNotify }}
+            # parent-notification-token (ADR-0045): the token this API proves
+            # itself with to the notification service of its parent.
+            - name: parent-notification-token
+              mountPath: /var/run/secrets/openova.io/parent-notification
+              readOnly: true
+            {{- end }}
             # cloud-credentials (CLD-106) — the operator's own cloud
             # credentials as files cloud-credential.<provider>.<key>, mounted
             # by the Secrets Store CSI driver from OpenBao at the default of
             # catalyst-api's flag --cloud-credentials-dir. No Secret object and
             # no environment variable carries them. Only when
             # catalystApi.cloudCredentials.secretProviderClass names a
-            # SecretProviderClass (values.yaml); a Sovereign mounts none.
+            # SecretProviderClass (values.yaml) or global.sovereignMode is
+            # mothership (class catalyst-api-cloud-credentials, SOV-810); a
+            # Sovereign mounts none. A mothership with a variables document
+            # of its own also reads here registry-pull-config.json, the pull
+            # credential of its own OpenTofu provider mirror
+            # (provisioner.RegistryPullConfigFile).
             {{- if $cloudCredentials }}
             - name: cloud-credentials
               mountPath: /var/run/secrets/openova
@@ -2026,6 +2011,21 @@ spec:
               mountPath: /var/run/secrets/org-dns
               readOnly: true
             {{- end }}
+            # SEC-224: the catalyst-pin broker's client secret, the file
+            # client-secret, read once at start by main.go (internal/secretfile).
+            - name: pin-broker
+              mountPath: /var/run/secrets/pin-broker
+              readOnly: true
+            # SEC-224: the catalyst-api-server service account's client
+            # secret, the file client-secret (internal/secretfile).
+            - name: catalyst-api-server
+              mountPath: /var/run/secrets/catalyst-api-server
+              readOnly: true
+            # SEC-224: the mail relay credential, the files smtp-user and
+            # smtp-pass, read on every send in relay mode (internal/signinmail).
+            - name: mail-relay
+              mountPath: /var/run/secrets/mail-relay
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -2036,6 +2036,12 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 256Mi
+        # The store listener's CA (SEC-330): optional, so the Pod starts
+        # before the reflector copies it; the store client reads it lazily.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         # Persistent catalyst-api state — mounted at /var/lib/catalyst
         # so deployments/ and kubeconfigs/ share one volume. The PVC
         # must already exist in the same namespace under the name
@@ -2070,6 +2076,33 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        # access-disposition (ACC-204) — see its volumeMount above.
+        - name: access-disposition
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: access-disposition
+                  expirationSeconds: 3600
+                  path: token
+        # notification-token (ADR-0044) — see its volumeMount above.
+        - name: notification-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: notification
+                  expirationSeconds: 3600
+                  path: token
+        {{- if $parentNotify }}
+        # parent-notification-token (ADR-0045) — see its volumeMount above. The
+        # kubelet renews it; no key of it is stored anywhere.
+        - name: parent-notification-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ printf "%s/callers/%s" $parentNotify (required "catalystApi.notification.parentURL needs global.sovereignSelfDeploymentId" .Values.global.sovereignSelfDeploymentId) | quote }}
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
         {{- if $cloudCredentials }}
         # cloud-credentials (CLD-106) — see its volumeMount above.
         - name: cloud-credentials
@@ -2086,3 +2119,34 @@ spec:
             secretName: powerdns-org-dns-api-key
             optional: true
         {{- end }}
+        # SEC-224: the Secret templates/catalyst-api-pin-broker.yaml
+        # materialises from the store (optional: the Pod may start first, and
+        # a mothership has none; Reloader rolls the Pod when it lands).
+        - name: pin-broker
+          secret:
+            secretName: catalyst-pin-broker
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret
+        # SEC-224: the reader copy of keycloak/catalyst-api-server that
+        # templates/catalyst-api-pin-broker.yaml materialises from the store
+        # (optional for the same reasons as pin-broker).
+        - name: catalyst-api-server
+          secret:
+            secretName: catalyst-api-server
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret
+        # SEC-224: the relay credential of a Sovereign in MAIL_MODE relay
+        # (optional: a Sovereign with a mail server of its own has none).
+        - name: mail-relay
+          secret:
+            secretName: sovereign-mail-relay
+            optional: true
+            items:
+              - key: smtp-user
+                path: smtp-user
+              - key: smtp-pass
+                path: smtp-pass

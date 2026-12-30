@@ -22,6 +22,14 @@ dnsNamespace: kube-system
 # dropped. This CIDR is the toCIDR target of the crossregion-db-egress CNP.
 serviceCIDR: 10.96.0.0/12
 
+# The OpenBao listener stage (SEC-330), the ONE value the kit passes to every
+# chart that dials or admits the store (slot 26b sets it from
+# OPENBAO_LISTENER_STAGE): "" or tls = TLS on 8202 only; both-clients-plain /
+# both-clients-tls = the transitional stages, where the store serves both
+# 8200 and 8202. It picks `portsByListenerStage` below.
+global:
+  openbaoListenerStage: ""
+
 # ── Per-component policy set ───────────────────────────────────────────────
 # Each entry is ONE de-vclustered platform component's host namespace. The
 # generator renders, for each:
@@ -46,9 +54,10 @@ serviceCIDR: 10.96.0.0/12
 #     port(s) of `allowIngressFromAnyNamespaceOnPorts`, for a service whose
 #     callers are not a fixed list (NET-135), and
 #   * an ingress rule that admits, on the TCP port(s) of
-#     `allowIngressFromLabelledNamespaces.ports`, every namespace whose label
-#     `.key` has one of `.values`: namespaces created at run time that only
-#     the platform labels (SEC-259), and
+#     `allowIngressFromLabelledNamespaces.ports` (or of
+#     `.portsByListenerStage[<global.openbaoListenerStage>]`, SEC-330), every
+#     namespace whose label `.key` has one of `.values`: namespaces created at
+#     run time that only the platform labels (SEC-259), and
 #   * in the crossregion-db-egress CiliumNetworkPolicy, ingress from and egress
 #     to the SAME namespace in the peer region on the TCP port(s) of
 #     `crossRegionPeerPorts` (NET-135).
@@ -187,17 +196,72 @@ components:
                                    # role secrets-birth). Without this carve-out nothing is
                                    # written, and on a fresh install the Secret
                                    # gitea-admin-secret never exists, on one region too.
+      - crossplane-system          # CLD-171: the provider-opentofu pod encrypts every
+                                   # Workspace state with the OpenBao key provider of its
+                                   # TF_ENCRYPTION at openbao.openbao.svc:8200 (transit key
+                                   # tofu-state). Without this carve-out every tofu run of the
+                                   # pod times out, the adoption Workspaces' too
+                                   # (tests/openbao-crossplane-ingress.sh).
+      - model-gateway              # AIP-321: on a Sovereign that uses its parent's model
+                                   # gateway, the Job model-meter-upstream-key of kit slot 81
+                                   # (bp-model-gateway) writes the virtual key the parent
+                                   # issued at openbao.openbao.svc:8200 (auth role
+                                   # producer-model-upstream-key). Without this carve-out the
+                                   # key is never written, the meter's CSI mount fails and
+                                   # the meter never starts.
+      - ops-records                # AIP-226: the binder Job of kit slot 83 (bp-ops-records)
+                                   # logs in at openbao.openbao.svc:8200 (auth role db-binder)
+                                   # and writes the database connection and the static role
+                                   # of the program's user. Without this carve-out the role
+                                   # is never written, the CSI mount fails and the pod never
+                                   # starts, on one region too.
+      - notification               # ADR-0044: the birth and binder Jobs of kit slot 13g
+                                   # (bp-notification) log in at openbao.openbao.svc:8200 with
+                                   # their own service accounts.
+      - platform                   # ADR-0044: the setup Job of the mail server
+                                   # (bp-stalwart-sovereign) writes the login of the notice
+                                   # service's sender (auth role
+                                   # producer-notification-mail-login). Without this carve-out
+                                   # the login is never written and no notice leaves by mail.
+      - machine-ops                # INF-460: the controllers of kit slot 64
+                                   # (bp-machine-operations) log in at openbao.openbao.svc:8200;
+                                   # the operations controller destroys the version of an
+                                   # enrolment credential (an admin's password; auth role
+                                   # machine-controller) and the runner Jobs read that version
+                                   # (role machine-runner). Without this carve-out the read is
+                                   # dropped and the enrolment fails, and the erase is dropped
+                                   # and the password stays held, on one region too.
+      - ate-system                 # The birth Jobs of kit slot 86 (bp-kagent, release
+                                   # substrate) write the agent platform's CA and signing
+                                   # pools at openbao.openbao.svc (auth role secrets-birth).
+                                   # Without this carve-out no pool is born, every CSI mount
+                                   # of them fails and the agent platform never starts, on
+                                   # one region too.
+      - guacamole                  # ACC-111: the access controller of kit slot 52
+                                   # (bp-guacamole) logs in at openbao.openbao.svc:8200 (auth
+                                   # role access-binder): it signs the manifest of each sealed
+                                   # recording, writes the SSH roles of its targets and
+                                   # revokes the token of an ended session's pod. Without this
+                                   # carve-out no recording is sealed and a session's database
+                                   # user outlives the session, on one region too
+                                   # (tests/openbao-guacamole-ingress.sh).
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
-      # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values
+      # the store as auth role org-birth-<tier> (bp-openbao values
       # organizationNamespaces), and those namespaces are created at run time, so
-      # no list above can name them. Admitted on 8200 by the label that both
-      # paths creating one set (the Organization controller and the catalyst
-      # API) and only kustomize-controller may set (bp-openbao admission policy
-      # organization-namespace-label). tests/openbao-org-ingress.sh.
+      # no list above can name them. Admitted by the label that both paths
+      # creating one set (the Organization controller and the catalyst API) and
+      # only kustomize-controller may set (bp-openbao admission policy
+      # organization-namespace-label), on the port(s) the store serves at the
+      # listener stage (global.openbaoListenerStage, SEC-330): 8202 under TLS,
+      # both ports while the transitional stages run.
+      # tests/openbao-org-ingress.sh.
       key: openova.io/tier
       values: [org, corporate]
-      ports: [8200]
+      portsByListenerStage:
+        tls: [8202]
+        both-clients-plain: [8200, 8202]
+        both-clients-tls: [8200, 8202]
   - namespace: oidc-gate           # host auth proxy (oauth2-proxy) fronting gateway routes
     gatewayIngress: true           # the cilium gateway forwards protected hosts THROUGH oidc-gate
                                    # before the upstream app; the proxy receives the reserved

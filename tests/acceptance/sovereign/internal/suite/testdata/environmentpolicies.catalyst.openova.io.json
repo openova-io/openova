@@ -1,0 +1,1 @@
+{"apiVersion": "catalyst.openova.io/v1", "kind": "EnvironmentPolicy", "spec": {"promotion": {"requiredApprovers": 0, "soakHours": 0}}}

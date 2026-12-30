@@ -71,9 +71,12 @@ func seedLedger(t *testing.T, st *store.Store) seeded {
 	assignBook(t, st, srcA.ID, book.ID)
 	assignBook(t, st, srcB.ID, book.ID)
 	var recs []store.UsageRecord
+	// The meter class the cloud collector names for these kinds; the store
+	// fills the platform ones itself.
+	class := map[string]string{"ecs": store.MeterClassComputeInstance, "evs": store.MeterClassStorageBlock}
 	rec := func(c store.Customer, src store.CostSource, res, kind, sku, unit string, qty float64, at time.Time, labels map[string]any) {
 		lb, _ := json.Marshal(labels)
-		recs = append(recs, store.UsageRecord{CustomerID: c.ID, SourceID: src.ID, ResourceID: res, ResourceKind: kind, SKU: sku,
+		recs = append(recs, store.UsageRecord{CustomerID: c.ID, SourceID: src.ID, ResourceID: res, ResourceKind: kind, SKU: sku, MeterClass: class[kind],
 			Quantity: store.Decimal(strconv.FormatFloat(qty, 'f', 6, 64)), Unit: unit, WindowStart: at, WindowEnd: at.Add(time.Hour), Region: "me-east-1", Labels: lb})
 	}
 	// Current window: 7 days × 24 h for A: one ECS (running), one EVS 100 GB,

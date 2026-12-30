@@ -3,12 +3,14 @@ package suite
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,8 +21,9 @@ import (
 
 // Check CMP-G01, the score moves by push. The check applies one failing
 // workload, the seed, in the first region: the region the API runs in. The
-// change must reach an open compliance stream as a frame, and the score must
-// count it. When the seed is deleted the violations must drop it.
+// change must reach an open compliance stream as a change frame that names the
+// seed's workload scope, and the score must count it. When the seed is deleted
+// the violations must drop it.
 // The check makes no request on a timer: while it waits it only reads the
 // stream, and it reads a route again only after a frame arrived.
 //
@@ -91,7 +94,6 @@ func (c compliancePushCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 	}
 	region := cc.Regions[0]
 	ns := "cmp-gate-" + strings.ToLower(NewRunID(time.Now()))
-	seedKey := "/" + ns + "/" + complianceSeed + `"` // how the resource key of the seed ends inside a frame
 	streamCtx, closeStream := context.WithCancel(ctx)
 	defer closeStream()
 	var num0, den0, seedNum0, seedDen0 int
@@ -141,10 +143,10 @@ func (c compliancePushCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		_, err = c.kubectl(region, ctx, strings.NewReader(fmt.Sprintf(seedManifest, ns, image)), "-n", ns, "apply", "-f", "-")
 		return err
 	})
-	ok = ok && checkStep(rec, compliancePushID, 4, "a frame names the seed, with no request made while waiting", func(ev Evidence) error {
+	ok = ok && checkStep(rec, compliancePushID, 4, "a change frame names the seed's workload, with no request made while waiting", func(ev Evidence) error {
 		start := time.Now()
 		n, err := onFrames(frames, c.wait, false, func(frame string) (bool, string, error) {
-			return strings.Contains(frame, seedKey), "no frame named the seed", nil
+			return namesSeed(frame, ns), "no change frame named the seed's workload", nil
 		})
 		ev["frames_read"], ev["waited_seconds"] = n, math.Round(time.Since(start).Seconds()*10)/10
 		return err
@@ -193,6 +195,22 @@ func (c compliancePushCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		})
 	}
 	return nil
+}
+
+// namesSeed reports whether the data of a frame is a change frame of the
+// stream that names the seed's workload: a scope with the id
+// <cluster>/<ns>/Deployment/cmp-bad, where <cluster> is the change frame's own
+// cluster. Only a workload scope has an id of that shape.
+func namesSeed(frame, ns string) bool {
+	var change struct {
+		Cluster string                `json:"cluster"`
+		Scopes  []struct{ ID string } `json:"scopes"`
+	}
+	if json.Unmarshal([]byte(frame), &change) != nil {
+		return false
+	}
+	want := change.Cluster + "/" + ns + "/Deployment/" + complianceSeed
+	return slices.ContainsFunc(change.Scopes, func(s struct{ ID string }) bool { return s.ID == want })
 }
 
 // sovereignScore reads the numerator and the denominator of the Sovereign score.

@@ -10,8 +10,9 @@
 #      policy.cilium.io/enforced pod label, every spec §6 env, the
 #      database of SEC-300 (DATABASE_URL the Cluster's address with no
 #      credential, DATABASE_OPENBAO_ROLE, OPENBAO_ADDR, the projected token
-#      of audience openbao, the wait-for-database gate) and no
-#      APP_ENCRYPTION_KEY.
+#      of audience openbao, the wait-for-database gate), no
+#      APP_ENCRYPTION_KEY, and no cloud endpoint with certificate checks on
+#      (CLD-165: the installation gives the endpoint).
 #   2. SOVEREIGN placement (sovereignFqdn set): HTTPRoute chargeback.<fqdn>
 #      on kube-system/cilium-gateway; PUBLIC_URL derived; ClusterIP only;
 #      NEVER an Ingress, NEVER a NodePort (§854).
@@ -31,6 +32,14 @@
 #      birth Job's plan, the SecretProviderClass, the pod's volume, mount
 #      and path annotation), no key Job; a key the pod cannot read or a
 #      seed that would birth a new key is refused.
+#  10. The bus (BSS-090): default values render no NATS address and no
+#      egress to the bus; nats.url renders NATS_URL, EVENT_SOURCE and the
+#      egress to nats-system on 4222; nats.credsSecret the mounted
+#      credentials file, only with a URL.
+#  11. The wallet (BSS-122): default values render WALLET_PROVIDER internal
+#      and nothing of the billing wallet; walletProvider commerce renders
+#      BILLING_HOOK_URL, BILLING_HOOK_BEARER_FILE and the projected token of
+#      audience billing-wallet, adapter on or off; never a hook Secret.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -102,7 +111,7 @@ sp_fail="$(sed -n 's/^            failureThreshold: \([0-9][0-9]*\)$/\1/p' <<<"$
 has "$def" 'policy.cilium.io/enforced: "true"' "defaults: pod label policy.cilium.io/enforced missing"
 has "$def" 'automountServiceAccountToken: false' "defaults: SA token mounted — zero-RBAC contract broken"
 for env in LISTEN_ADDR DATABASE_URL OPERATOR_EMAILS PUBLIC_URL \
-           HUAWEI_ENDPOINT_TEMPLATE HUAWEI_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
+           CLOUD_API_ENDPOINT_TEMPLATE CLOUD_API_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
   has "$def" "name: $env" "defaults: env $env not wired"
 done
 lacks "$def" 'name: APP_ENCRYPTION_KEY' "defaults: env APP_ENCRYPTION_KEY rendered — the master key is the mounted file (SEC-257)"
@@ -115,25 +124,36 @@ env_of() { grep -A1 -x -- "            - name: $2" <<<"$1" | sed -n 2p; }
   || fail "defaults: DATABASE_URL is $(env_of "$dep" DATABASE_URL), not the Cluster's address without a credential"
 [ "$(env_of "$dep" DATABASE_OPENBAO_ROLE)" = '              value: "chargeback.chargeback.chargeback.rw"' ] \
   || fail "defaults: DATABASE_OPENBAO_ROLE is $(env_of "$dep" DATABASE_OPENBAO_ROLE), not chargeback.chargeback.chargeback.rw"
-[ "$(env_of "$dep" OPENBAO_ADDR)" = '              value: "http://openbao.openbao.svc.cluster.local:8200"' ] \
+[ "$(env_of "$dep" OPENBAO_ADDR)" = '              value: "https://openbao.openbao.svc.cluster.local:8202"' ] \
   || fail "defaults: OPENBAO_ADDR is $(env_of "$dep" OPENBAO_ADDR)"
 lacks "$dep" 'secretKeyRef' "defaults: the Deployment reads a Secret key — the database credential must not come from a Secret"
 tok="$(sed -n '/^        - name: openova-token$/,/expirationSeconds/p' <<<"$dep")"
 [ "$(grep -c -x -E '                  (path: token|audience: openbao|expirationSeconds: 3600)' <<<"$tok")" = 3 ] \
   || fail "defaults: no projected token volume openova-token (path token, audience openbao, 3600 s)"
-grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -q -x '              mountPath: /var/run/secrets/openova-token' \
+grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -x '              mountPath: /var/run/secrets/openova-token' >/dev/null \
   || fail "defaults: the token is not mounted at /var/run/secrets/openova-token (baocreds.DefaultJWTFile)"
 has "$def" 'name: wait-for-database$' "defaults: wait-for-database initContainer missing"
 lacks "$def" 'wait-for-database-url' "defaults: the DSN gate of the deleted DSN Secret still renders"
-has "$def" 'value: "https://%s.%s.kom4dc.nationalcloud.om"' "defaults: HUAWEI_ENDPOINT_TEMPLATE default missing"
+# CLD-165: the cloud's endpoint is required with no default (the installation
+# gives it through slot 13f, and the engine refuses to start without it), and
+# the certificate is checked unless the installation says otherwise.
+[ "$(env_of "$dep" CLOUD_API_ENDPOINT_TEMPLATE)" = '              value: ""' ] \
+  || fail "defaults: CLOUD_API_ENDPOINT_TEMPLATE is $(env_of "$dep" CLOUD_API_ENDPOINT_TEMPLATE), not empty — the chart must carry no cloud endpoint"
+[ "$(env_of "$dep" CLOUD_API_INSECURE_TLS)" = '              value: "false"' ] \
+  || fail "defaults: CLOUD_API_INSECURE_TLS is $(env_of "$dep" CLOUD_API_INSECURE_TLS), not \"false\" — certificate checks are on by default"
+given="$(deployment "$(render --set-string 'config.cloudApiEndpointTemplate=https://%s.%s.example-cloud.test' --set-string config.cloudApiInsecureTls=true)")"
+[ "$(env_of "$given" CLOUD_API_ENDPOINT_TEMPLATE)" = '              value: "https://%s.%s.example-cloud.test"' ] \
+  || fail "config.cloudApiEndpointTemplate is not rendered as CLOUD_API_ENDPOINT_TEMPLATE: $(env_of "$given" CLOUD_API_ENDPOINT_TEMPLATE)"
+[ "$(env_of "$given" CLOUD_API_INSECURE_TLS)" = '              value: "true"' ] \
+  || fail "config.cloudApiInsecureTls=true (the slot's string) is not rendered as CLOUD_API_INSECURE_TLS \"true\": $(env_of "$given" CLOUD_API_INSECURE_TLS)"
 has "$def" 'value: "sovereign"' "defaults: PROFILE default missing"
 # #7909 — a fresh Sovereign publishes the offer the engine ships: DEFAULT_OFFER
 # is on by default (DESIGN.md §22.12), and a placement can turn it off.
-grep -A1 -- 'name: DEFAULT_OFFER' <<<"$def" | grep -q 'value: "true"' || fail "defaults: DEFAULT_OFFER is not on — a fresh Sovereign would publish no packages (#7909)"
-grep -A1 -- 'name: DEFAULT_OFFER' <<<"$(render --set config.defaultOffer=false)" | grep -q 'value: "false"' || fail "config.defaultOffer=false does not turn DEFAULT_OFFER off"
+grep -A1 -- 'name: DEFAULT_OFFER' <<<"$def" | grep 'value: "true"' >/dev/null || fail "defaults: DEFAULT_OFFER is not on — a fresh Sovereign would publish no packages (#7909)"
+grep -A1 -- 'name: DEFAULT_OFFER' <<<"$(render --set config.defaultOffer=false)" | grep 'value: "false"' >/dev/null || fail "config.defaultOffer=false does not turn DEFAULT_OFFER off"
 # requests == limits (Guaranteed QoS — the per-Org LimitRange requires 1:1, #4362)
-req_cpu="$(grep -A2 'requests:' <<<"$def" | grep -m1 'cpu:' | awk '{print $2}')"
-lim_cpu="$(grep -A2 'limits:' <<<"$def" | grep -m1 'cpu:' | awk '{print $2}')"
+req_cpu="$(grep -A2 'requests:' <<<"$def" | awk '/cpu:/ && !n {print $2; n=1}')"
+lim_cpu="$(grep -A2 'limits:' <<<"$def" | awk '/cpu:/ && !n {print $2; n=1}')"
 [ "$req_cpu" = "$lim_cpu" ] || fail "defaults: cpu requests ($req_cpu) != limits ($lim_cpu)"
 # no route without a hostname (fail-closed)
 lacks "$def" 'kind: HTTPRoute' "fail-closed broken: HTTPRoute rendered with no hostname"
@@ -163,38 +183,65 @@ org="$(render --set "httpRoute.hostnames[0]=chargeback.demo.omani.homes" \
 has "$org" 'chargeback.demo.omani.homes' "org: explicit hostname missing"
 has "$org" 'cilium-gateway-console' "org: console gateway parentRef missing"
 
-# ── 4. platform enforcement (DESIGN.md §9.6, #6867) ──────────────────────
-# With platformApi.url EMPTY nothing of the seam renders: no env, no projected
-# token, no mount — the binary runs its Nop enforcer. With it SET the env pair
-# and the projected ServiceAccount token (1h, re-read per call) all render,
-# the audience only when named. Both halves must hold or the assertion is
-# vacuous.
-lacks "$sov" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL rendered with platformApi.url empty"
-lacks "$sov" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE rendered with platformApi.url empty"
+# ── 4. platform enforcement (DESIGN.md §9.6) ─────────────────────────────
+# Enforcement runs on events (BSS-112): ENFORCEMENT_TRANSPORT renders from
+# enforcement.transport, events by default and none on request, and nothing
+# of the retired HTTP seam renders — no sovereign-admin URL, no bearer path,
+# no platform-api volume, no second projected token. The value is read from
+# the env entry itself, so a hard-coded or missing value fails both halves.
+enforcement_value() { grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' <<<"$(deployment "$1")" | sed -n 's/^ *value: //p'; }
+[ "$(enforcement_value "$sov")" = '"events"' ] || fail "enforcement: ENFORCEMENT_TRANSPORT is not \"events\" by default (got '$(enforcement_value "$sov")')"
+none="$(render --set "sovereignFqdn=$FQDN" --set enforcement.transport=none)"
+[ "$(enforcement_value "$none")" = '"none"' ] || fail "enforcement: enforcement.transport=none did not reach ENFORCEMENT_TRANSPORT (got '$(enforcement_value "$none")')"
+lacks "$sov" 'PLATFORM_API' "enforcement: an env of the retired HTTP seam (PLATFORM_API_*) rendered"
+lacks "$sov" 'platform-api' "enforcement: the retired platform-api token volume or mount rendered"
 # The one projected token left is the OpenBao token of SEC-300 (openova-token).
-[ "$(grep -c 'serviceAccountToken:' <<<"$(deployment "$sov")")" = 1 ] || fail "platformApi: a second projected token rendered with platformApi.url empty"
-lacks "$sov" 'name: platform-api-token' "platformApi: token volume rendered with platformApi.url empty"
-enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
-  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080)"
-has "$enf" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL not wired"
-has "$enf" 'value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"' "platformApi: url did not propagate to PLATFORM_API_URL"
-has "$enf" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE not wired"
-has "$enf" 'value: /var/run/secrets/platform-api/token' "platformApi: PLATFORM_API_BEARER_FILE does not point at the projected token"
-has "$enf" 'mountPath: /var/run/secrets/platform-api' "platformApi: token volume not mounted"
-# platform_token <render>: the volume platform-api-token, the Deployment's last.
-platform_token() { sed -n '/^        - name: platform-api-token$/,$p' <<<"$(deployment "$1")"; }
-has "$(platform_token "$enf")" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
-has "$enf" 'expirationSeconds: 3600' "platformApi: projected token is not rotated hourly"
-lacks "$(platform_token "$enf")" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
-lacks "$enf" 'name: PLATFORM_API_TOKEN$' "platformApi: a literal PLATFORM_API_TOKEN env rendered — the bearer is the projected file, never a literal"
-aud="$(render --set "sovereignFqdn=$FQDN" --set platformApi.url=http://x:8080 --set platformApi.tokenAudience=sovereign-admin-api)"
-has "$(platform_token "$aud")" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
-# The billing callback secret is a Secret NAME (secretKeyRef), never a literal.
-lacks "$enf" 'BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET rendered with callbackSecret empty"
-cb="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true --set adapter.billingHook.callbackSecret=chargeback-billing-callback)"
-has "$cb" 'name: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET not wired"
-has "$cb" 'name: chargeback-billing-callback' "billingHook: callbackSecret Secret name not referenced"
-has "$cb" 'key: BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET is not a secretKeyRef"
+[ "$(grep -c 'serviceAccountToken:' <<<"$(deployment "$sov")")" = 1 ] || fail "enforcement: a second projected token rendered"
+# With the adapter on (the placement of the bootstrap-kit slot) the transport
+# is the same and the retired seam stays absent.
+enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true)"
+[ "$(enforcement_value "$enf")" = '"events"' ] || fail "enforcement: ENFORCEMENT_TRANSPORT is not \"events\" with the adapter on (got '$(enforcement_value "$enf")')"
+lacks "$enf" 'PLATFORM_API\|platform-api' "enforcement: the retired HTTP seam rendered with the adapter on"
+# The wallet (BSS-122): by default the engine owns it — WALLET_PROVIDER
+# internal, no billing URL, no wallet bearer, no third projected token.
+# With commerce the URL, the bearer PATH and a projected token of audience
+# billing-wallet (the billing service's TokenReview audience) all render,
+# also with the adapter off (the binary then refuses to start), and no
+# Secret-fed hook credential renders in either case.
+[ "$(env_of "$enf" WALLET_PROVIDER)" = '              value: "internal"' ] || fail "wallet: WALLET_PROVIDER is not internal by default"
+lacks "$enf" 'name: BILLING_HOOK_URL' "wallet: BILLING_HOOK_URL rendered with the engine owning the wallet"
+lacks "$enf" 'name: BILLING_HOOK_BEARER_FILE' "wallet: BILLING_HOOK_BEARER_FILE rendered with the engine owning the wallet"
+lacks "$enf" 'billing-wallet' "wallet: the billing-wallet token rendered with the engine owning the wallet"
+wal="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true --set adapter.billingHook.walletProvider=Commerce \
+  --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085)"
+[ "$(env_of "$wal" WALLET_PROVIDER)" = '              value: "commerce"' ] || fail "wallet: walletProvider did not reach WALLET_PROVIDER lower-cased"
+[ "$(env_of "$wal" BILLING_HOOK_URL)" = '              value: "http://billing.org-services.svc.cluster.local:8085"' ] || fail "wallet: url did not reach BILLING_HOOK_URL"
+[ "$(env_of "$wal" BILLING_HOOK_BEARER_FILE)" = '              value: /var/run/secrets/billing-wallet/token' ] || fail "wallet: BILLING_HOOK_BEARER_FILE does not point at the projected token"
+has "$wal" 'mountPath: /var/run/secrets/billing-wallet$' "wallet: the token volume is not mounted"
+# wallet_token <render>: the volume billing-wallet-token, the Deployment's last.
+wallet_token() { sed -n '/^        - name: billing-wallet-token$/,$p' <<<"$(deployment "$1")"; }
+has "$(wallet_token "$wal")" 'audience: billing-wallet$' "wallet: the bearer is not a projected token of audience billing-wallet"
+has "$(wallet_token "$wal")" 'expirationSeconds: 3600' "wallet: the projected token is not rotated hourly"
+off="$(render --set "sovereignFqdn=$FQDN" --set adapter.billingHook.walletProvider=commerce)"
+lacks "$off" 'name: ADAPTER_ENABLED' "wallet: ADAPTER_ENABLED rendered with the adapter off"
+[ "$(env_of "$off" WALLET_PROVIDER)" = '              value: "commerce"' ] || fail "wallet: WALLET_PROVIDER dropped with the adapter off — the broken pair would go quiet"
+lacks "$wal$enf" 'BILLING_HOOK_TOKEN\|BILLING_HOOK_CALLBACK_SECRET\|secretKeyRef' "wallet: a Secret-fed hook credential rendered — the wallet bearer is the projected token"
+
+# ── 4b. the committed offer (BSS-107) ────────────────────────────────────
+# With the adapter on, a Role in catalyst-system grants get, list and watch on
+# the one ConfigMap commerce-offer — nothing else, no write — bound to the
+# chart's ServiceAccount. With the adapter off nothing of it renders.
+offer_role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$enf" | sed -n '/^  name: .*-committed-offer$/,/^---/p')"
+[ -n "$offer_role" ] || fail "committed offer: no Role named *-committed-offer with adapter.enabled=true"
+has "$offer_role" 'namespace: catalyst-system' "committed offer: the Role is not in catalyst-system, where commerce-offer lives"
+has "$offer_role" 'resourceNames: \["commerce-offer"\]' "committed offer: the Role is not scoped to the ConfigMap commerce-offer"
+has "$offer_role" 'resources: \["configmaps"\]' "committed offer: the Role does not name configmaps"
+has "$offer_role" 'verbs: \["get", "list", "watch"\]' "committed offer: the Role does not grant exactly get, list and watch"
+[ "$(grep -c 'verbs:' <<<"$offer_role")" = 1 ] || fail "committed offer: the Role carries a second rule"
+offer_binding="$(sed -n '/^kind: RoleBinding$/,/^---/p' <<<"$enf" | sed -n '/^  name: .*-committed-offer$/,/^---/p')"
+has "$offer_binding" 'namespace: catalyst-system' "committed offer: the RoleBinding is not in catalyst-system"
+has "$offer_binding" 'kind: ServiceAccount' "committed offer: the RoleBinding does not bind the chart's ServiceAccount"
+lacks "$sov" 'committed-offer' "committed offer: the Role rendered with the adapter off"
 
 # ── 5. CNPs ───────────────────────────────────────────────────────────────
 has "$sov" 'kind: CiliumNetworkPolicy' "CNP: none rendered with cilium.io/v2 present"
@@ -251,6 +298,7 @@ $roles"
 grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"1h\"}"' <<<"$sov" \
   || fail "CNPG: ConfigMap chargeback-pg-openbao-db-roles does not hold the role chargeback.chargeback.chargeback.rw of the billing pod (rw, 1h)"
 [ "$(grep -c -x -E '  name: openbao-db-bind-[0-9a-f]{10}' <<<"$sov")" = 2 ] || fail "CNPG: the binder's Job and script ConfigMap openbao-db-bind-<hash> did not render"
+has "$sov" '^  name: chargeback-pg-openbao-db-engine$' "CNPG: the rule that lets OpenBao reach the database on 5432 did not render: this namespace has a default deny"
 grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"20m\"}"' <<<"$(render --set cnpg.userTtl=20m)" \
   || fail "CNPG: cnpg.userTtl does not set the lease of the role"
 lacks "$sov" 'db-dsn' "CNPG: the DSN Secret or its sync Job still renders"
@@ -291,8 +339,9 @@ api_ports="$(sed -n '/- kube-apiserver/,/^    - /p' <<<"$api" | grep -oE 'port: 
 has "$api" 'port: "5432"' \
   "#6819 control: the workload egress rule (:5432 to the CNPG Cluster) vanished — the render is not the policy this test thinks it is"
 
-# SEC-300: the engine reaches this region's OpenBao server pods on 8200, as
-# a rule of its own (toPorts clamps a whole rule), and nothing else on 8200.
+# SEC-300: the engine reaches this region's OpenBao server pods on 8200 and
+# 8202 (SEC-330), as a rule of its own (toPorts clamps a whole rule), and
+# nothing else on those ports.
 egress="$(sed -n '/^kind: CiliumNetworkPolicy$/,/^---/p' <<<"$api" | sed -n '/name: chargeback-egress$/,/^---/p')"
 bao_rule='    - toEndpoints:
         - matchLabels:
@@ -302,9 +351,12 @@ bao_rule='    - toEndpoints:
       toPorts:
         - ports:
             - port: "8200"
+              protocol: TCP
+            - port: "8202"
               protocol: TCP'
 [[ "$egress" == *"$bao_rule"* ]] && [ "$(grep -c -F 'port: "8200"' <<<"$egress")" = 1 ] \
-  || fail "SEC-300: the egress policy has no rule of its own to the OpenBao server pods on 8200 (the engine's login and db/creds/)"
+  && [ "$(grep -c -F 'port: "8202"' <<<"$egress")" = 1 ] \
+  || fail "SEC-300: the egress policy has no rule of its own to the OpenBao server pods on 8200 and 8202 (the engine's login and db/creds/)"
 
 # ── 8. Sovereign compliance seams (bp-kyverno-policies, hw307 2026-09-11) ──
 # The shapes below are what the policies' own patterns accept
@@ -341,12 +393,15 @@ grep -qE '^\s+work_mem: "32MB"' <<<"$cnpg_params" || fail "CNPG Cluster spec.pos
 grep -qE '^\s+random_page_cost: "1.1"' <<<"$cnpg_params" || fail "CNPG Cluster spec.postgresql.parameters.random_page_cost missing (the 4.0 default plans for spinning disks the volume is not)"
 # secret-not-in-env: no env whose NAME matches the policy regex may carry a
 # literal value. Mirror the policy's own predicate over every env entry.
-# The billing hook's bearer is set so the render carries a secretKeyRef-fed
+# The renderer's shared secret is set so the render carries a secretKeyRef-fed
 # secret-shaped name for the control below (the master key is a file since
-# SEC-257, no env).
+# SEC-257, no env; the wallet bearer is a projected file since BSS-122, its
+# env a path the scan must pass).
 scan="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
-  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080 \
-  --set adapter.billingHook.tokenSecret=chargeback-billing-hook)"
+  --set adapter.billingHook.walletProvider=commerce \
+  --set adapter.billingHook.url=http://billing.org-services.svc.cluster.local:8085 \
+  --set docrender.enabled=true --set docrender.auth.existingSecret=chargeback-docrender)"
+has "$scan" 'name: BILLING_HOOK_BEARER_FILE' "secret-not-in-env: the scan render carries no wallet bearer path to judge"
 plain_secret_env="$(awk '
   /^ *- name: [A-Za-z_]+$/ { n=$3; if ((getline nx) > 0 && toupper(n) ~ /PASSWORD|TOKEN|KEY|SECRET/ && nx ~ /^ *value:/) print n }
 ' <<<"$scan" | sort -u | tr '\n' ' ')"
@@ -354,7 +409,7 @@ plain_secret_env="$(awk '
 # control: the same scan must see the secretKeyRef-fed secret names, else it
 # is not reading the render at all.
 seen_secret_env="$(awk '/^ *- name: [A-Za-z_]+$/ { if (toupper($3) ~ /PASSWORD|TOKEN|KEY|SECRET/) print $3 }' <<<"$scan" | sort -u | tr '\n' ' ')"
-[ "$seen_secret_env" = "BILLING_HOOK_TOKEN " ] || fail "secret-not-in-env control: the env scan saw '$seen_secret_env', not exactly the secretKeyRef-fed BILLING_HOOK_TOKEN"
+[ "$seen_secret_env" = "DOCRENDER_TOKEN RENDER_TOKEN " ] || fail "secret-not-in-env control: the env scan saw '$seen_secret_env', not exactly the secretKeyRef-fed DOCRENDER_TOKEN (engine) and RENDER_TOKEN (renderer)"
 
 # ── 9. the master key (SEC-257) ──────────────────────────────────────────
 # A mounted value of the secret store through platform/secrets-lib, for the
@@ -381,8 +436,8 @@ masterkey() {
   dep="$(deployment "$out")"
   grep -q -x -F -- "      serviceAccountName: $sa" <<<"$dep" || fail "master key ($full): the billing pod does not run as $sa, the service account of the key's path"
   grep -q -x -F -- "        secrets.openova.io/app-encryption-key: \"$path\"" <<<"$dep" || fail "master key ($full): the pod template lacks the annotation of the key's path (an epoch raise would not roll the pod)"
-  grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/openova' || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
-  grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -q -x -F "              secretProviderClass: $full" || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
+  grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -x -F '              mountPath: /var/run/secrets/openova' >/dev/null || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
+  grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -x -F "              secretProviderClass: $full" >/dev/null || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
   role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$out" | sed -n "/^  name: $rel-secrets-birth-seed$/,/^---/p")"
   grep -q -F "$full-app-key" <<<"$role" || fail "master key ($full): Role $rel-secrets-birth-seed does not name Secret $full-app-key"
   lacks "$out" "^  name: $full-app-key\$" "master key ($full): an object named $full-app-key rendered (the key Job, its RBAC or a Secret): the Secret is only read"
@@ -407,4 +462,35 @@ refused 'generatedSecrets.app-encryption-key must have scope sa' --set generated
 refused 'generatedSecrets.app-encryption-key.key is not allowed: SecretProviderClass reads the key password' --set generatedSecrets.app-encryption-key.key=document
 refused "generatedSecrets.app-encryption-key.perRelease is not allowed: SecretProviderClass reads the path of the value's own name" --set generatedSecrets.app-encryption-key.perRelease=true
 
-echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key)"
+# ── 10. the platform's bus (BSS-090) ──────────────────────────────────────
+# Default values render no NATS address, no setting of the bus and no egress
+# to it; nats.url renders NATS_URL, the event source and the egress rule to
+# the bus of nats-system on 4222 (in the egress policy alone); credsSecret
+# adds the credentials file, and only with a URL.
+for r in "$def" "$sov"; do
+  for absent in 'nats://' 'name: NATS_URL' 'name: EVENT_SOURCE' 'name: NATS_CREDS_FILE' 'name: nats-creds' 'port: "4222"' 'namespace: nats-system'; do
+    lacks "$r" "$absent" "bus: '$absent' rendered with nats.url empty"
+  done
+done
+NATS=nats://nats-jetstream.nats-system.svc.cluster.local:4222
+egress_of() { sed -n '/^kind: CiliumNetworkPolicy$/,/^---/p' <<<"$1" | sed -n '/^  name: chargeback-egress$/,/^---/p'; }
+bus="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS")"
+dep="$(deployment "$bus")"
+[ "$(env_of "$dep" NATS_URL)" = "              value: \"$NATS\"" ] || fail "bus: NATS_URL is $(env_of "$dep" NATS_URL), not $NATS"
+[ "$(env_of "$dep" EVENT_SOURCE)" = "              value: \"chargeback/$FQDN\"" ] || fail "bus: EVENT_SOURCE is $(env_of "$dep" EVENT_SOURCE), not chargeback/$FQDN"
+lacks "$bus" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered with nats.credsSecret empty"
+lacks "$bus" 'name: nats-creds' "bus: the credentials volume rendered with nats.credsSecret empty"
+grep -A4 -x -F -- '            k8s:io.kubernetes.pod.namespace: nats-system' <<<"$(egress_of "$bus")" | grep -x -F '            - port: "4222"' >/dev/null \
+  || fail "bus: the egress policy does not open namespace nats-system on 4222"
+[ "$(grep -c -F 'k8s:io.kubernetes.pod.namespace: nats-system' <<<"$bus")" = 1 ] || fail "bus: the rule to nats-system is not in the egress policy alone"
+creds="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS" --set nats.credsSecret=chargeback-nats)"
+dep="$(deployment "$creds")"
+[ "$(env_of "$dep" NATS_CREDS_FILE)" = '              value: /var/run/secrets/nats/nats.creds' ] || fail "bus: NATS_CREDS_FILE is $(env_of "$dep" NATS_CREDS_FILE)"
+grep -A2 -x -F -- '            - name: nats-creds' <<<"$dep" | grep -x -F '              mountPath: /var/run/secrets/nats' >/dev/null || fail "bus: the credentials are not mounted at /var/run/secrets/nats"
+grep -A6 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -x -F '            secretName: chargeback-nats' >/dev/null || fail "bus: volume nats-creds is not the Secret chargeback-nats"
+grep -A8 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -x -F '              - key: nats.creds' >/dev/null || fail "bus: volume nats-creds does not mount the key nats.creds"
+nourl="$(render --set "sovereignFqdn=$FQDN" --set nats.credsSecret=chargeback-nats)"
+lacks "$nourl" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered without nats.url"
+lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without nats.url"
+
+echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus + wallet)"

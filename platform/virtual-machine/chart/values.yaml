@@ -1,0 +1,52 @@
+# Values of one virtual machine. The install and edit routes write them as the
+# Application's parameters, checked against the Blueprint's configSchema first;
+# an edit sends every value, because the parameters it sends replace the ones
+# stored. A first render with no flavor and no image renders nothing (the release
+# workflow renders these defaults); an upgrade without both fails.
+
+# Flavor of the machine, one the pack's module accepts. A change resizes it.
+flavor: ""
+# Name of an image of the Sovereign's image catalogue. Changes only when
+# stateless is true before and after.
+image: ""
+# The catalogue's entry for image ({refs: {native}, osFamily, osVersion, arch,
+# defaultUser}): the install and edit routes write it from the image catalogue
+# when they write the Application, and the machine boots refs.native. A machine
+# needs it; the definition VirtualMachine refuses one without it.
+resolvedImage: {}
+# Whether the machine may be destroyed and recreated from a new image.
+stateless: false
+# Running or Stopped.
+powerState: Running
+# Availability zone; empty is the zone of the region. Fixed at creation.
+zone: ""
+# Size of the system disk in GiB, 1 to 1024. Only grows.
+rootDiskGiB: 40
+# Data disks, each {name, sizeGiB}: name 1 to 15 lower-case letters, digits and
+# dashes starting with a letter, sizeGiB 10 to 32768. Only grow.
+dataDisks: []
+# IPv4 address in the region's subnet; empty is one the cloud assigns.
+# Fixed at creation.
+privateAddress: ""
+# Inbound rules of the machine's own security group, each {protocol, port,
+# from}: tcp or udp, one port, one IPv4 CIDR.
+ingress: []
+# The first-boot cloud-config, {name, key} of a Secret of the Application's
+# namespace. Empty is no start-up data.
+userDataSecretRef: {}
+# true keeps the VirtualMachine, and so the machine, when the Application is
+# removed: Helm leaves an object annotated helm.sh/resource-policy keep.
+deletionProtection: true
+# The patch ring of the machine: the label machines.openova.io/ring a PatchPolicy's ring
+# matches. Empty sets no label, and a policy whose rings all name the label patches it in none.
+ring: ""
+# The cloud's id of an existing server this machine adopts instead of making one;
+# empty makes a new machine. The adopt route writes it with values equal to the
+# server's observed shape. Fixed at creation. A machine with it is annotated
+# machines.openova.io/adopted "true".
+adoptCloudId: ""
+# With adoptCloudId: true only observes the server (the Workspace's management
+# policies are Observe: nothing is changed or destroyed, and removing the
+# Application leaves the server); the promote route sets false after a plan with
+# no change. Needs deletionProtection true while true. Ignored without adoptCloudId.
+adoptObserveOnly: true

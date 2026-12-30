@@ -7,7 +7,11 @@
 
 package providers
 
-import "context"
+import (
+	"context"
+	"errors"
+	"strings"
+)
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
 type Preflighter interface {
@@ -80,6 +84,22 @@ type ApplyErrorClass struct {
 	StopOnRepeat bool
 }
 
+// RegionLabeler states the region label the provider's module derives, which
+// every module of a deployment of more than one provider is told.
+type RegionLabeler interface {
+	// RegionLabel is the label of the region of code and cloudRegion, "" when
+	// the part it is made of is empty.
+	RegionLabel(code, cloudRegion string) string
+}
+
+// RegionLabelOf is the label <prefix>-<word>-rtz-prod, "" for an empty word.
+func RegionLabelOf(prefix, word string) string {
+	if strings.TrimSpace(word) == "" {
+		return ""
+	}
+	return prefix + "-" + word + "-rtz-prod"
+}
+
 // OrphanSweeper replaces the five SweepOrphan* methods.
 type OrphanSweeper interface {
 	SweepKinds() []string // stable kind names, for logs and reports
@@ -105,6 +125,23 @@ type LivenessProber interface {
 	HasLiveInfrastructure(ctx context.Context, deploymentID, sovereignFQDN string, creds ProviderCreds) (bool, error)
 }
 
+// KeptVariables marks an adapter whose provision-time variables file is kept
+// at destroy when the request has no regions: its credentials come from the
+// credential files, not from that file. RegionVariable names the variable
+// that held the one cloud region before module contract version 1; a kept
+// file's regions entries without cloud_region take its value. An empty name
+// means that no file is kept.
+type KeptVariables interface {
+	RegionVariable() string
+}
+
+// ShortNamer gives the short name of the cloud that its error texts and its
+// operators use. The engine puts it in a message that sends a person to that
+// cloud's quotas; without it the message says "the cloud".
+type ShortNamer interface {
+	ShortName() string
+}
+
 // FrontDoorReconciler replaces the gateway and console load-balancer member
 // reconcilers. It is called by the in-Sovereign cloud controller, not by
 // handlers.
@@ -112,25 +149,44 @@ type FrontDoorReconciler interface {
 	ReconcileFrontDoor(ctx context.Context, in FrontDoorInput) (changed int, err error)
 }
 
+// ErrNoFrontDoor is wrapped by the error of ReconcileFrontDoor when the cloud
+// holds no load balancer for the door: nothing was called, and a retry cannot
+// help until the load balancer exists.
+var ErrNoFrontDoor = errors.New("the cloud holds no load balancer for this front door")
+
 // FrontDoorInput is the input of FrontDoorReconciler.ReconcileFrontDoor.
 type FrontDoorInput struct {
 	Creds         ProviderCreds
 	CloudRegion   string
 	SovereignFQDN string
-	Door          string // "gateway" | "console"
-	PrimaryIPs    []string
-	PeerIPs       []string
-	HTTPSPort     int
-	HTTPPort      int
-	SweepStale    bool
-	Progress      func(msg string)
-}
-
-// AdoptionMapper maps this provider's OpenTofu resource types to the neutral
-// adoption kinds (loadbalancer, server, network, subnet, firewall, eip,
-// peering). Transitional.
-type AdoptionMapper interface {
-	AdoptionKinds() map[string]string // OpenTofu resource type -> neutral kind
+	// DeploymentID, RegionKey and PrimaryRegionKey name the door exactly:
+	// the deployment id is part of every resource name, and the region key
+	// of the caller's region and of the primary region ("hw-<code>-rtz-prod",
+	// the kit's SOVEREIGN_REGION_KEY and SOVEREIGN_PRIMARY_REGION) pick the
+	// region's load balancer.
+	DeploymentID     string
+	RegionKey        string
+	PrimaryRegionKey string
+	Door             string // "gateway" | "console"
+	PrimaryIPs       []string
+	// PeerIPs are members the sweep keeps besides PrimaryIPs. Empty (not
+	// nil): the pools hold exactly PrimaryIPs. nil: the caller does not know
+	// them, and the adapter keeps every member that is not in the network of
+	// the load balancer.
+	PeerIPs []string
+	// OwnNetwork, with PeerIPs nil, is the caller region's node network, a
+	// CIDR: the sweep leaves every member whose address is outside it (a
+	// member of another region) and removes a stale member inside it. Empty:
+	// the adapter tells the other regions' members by its own rule (above).
+	// It is ignored when PeerIPs is not nil.
+	OwnNetwork string
+	HTTPSPort  int
+	HTTPPort   int
+	// DNSPort is the host port of the door's name-server pools (dnsdist, 53
+	// on the gateway); 0 leaves those pools alone (the console has none).
+	DNSPort    int
+	SweepStale bool
+	Progress   func(msg string)
 }
 
 // ObjectStorageValidator replaces the second registry of package
@@ -138,4 +194,65 @@ type AdoptionMapper interface {
 type ObjectStorageValidator interface {
 	ObjectStorageEndpoint(region string) string
 	ValidateObjectStorage(ctx context.Context, region, accessKey, secretKey string) (bool, error)
+}
+
+// KeyProber reports whether the cloud still accepts a credential. Every
+// adapter implements it; the command provider-identity runs it as its verb
+// probe.
+type KeyProber interface {
+	// ProbeKey asks the cloud once. (true, nil): the cloud accepts creds.
+	// (false, nil): the cloud answered that it does not, the only answer
+	// on which a caller may treat the key as dead. A non-nil error: the
+	// state of the key is not known (no answer, a timeout, a rate limit, a
+	// 5xx, an answer the adapter cannot read); the caller treats the key
+	// neither as live nor as dead. The error text never holds a value of
+	// creds.
+	ProbeKey(ctx context.Context, creds ProviderCreds) (accepted bool, err error)
+}
+
+// IdentityManager mints and retires the cloud identity of one Sovereign and
+// the keys of that identity. It backs the verbs mint, rotate and revoke of
+// the command provider-identity. An adapter whose cloud cannot mint
+// identities implements KeyProber alone.
+//
+// None of the three is atomic in the cloud, so the rotation of a key runs as
+// separate calls in this order: RotateKey makes the new key, the caller hands
+// it out and checks it with ProbeKey, and only then RevokeKey retires the old
+// one. A failure at any point leaves the old key live, so the safe failure is
+// two live keys; no method removes a key that a caller holds, except
+// RevokeKey of that key.
+//
+// MintIdentity and RotateKey are idempotent by IdentityInput.RequestID: a
+// repeat of a request id replaces the key that request made, whose secret
+// cannot be told twice, and never makes another one. A caller repeats a
+// request id only when it does not hold the answer. RevokeKey of a key that
+// is already gone succeeds. Every error text is free of credential values.
+type IdentityManager interface {
+	KeyProber
+	// MintIdentity makes the identity of one Sovereign (DeploymentID,
+	// SovereignFQDN) and its first key, signed with the account credential
+	// in Creds. It refuses when the identity already holds a key of another
+	// request.
+	MintIdentity(ctx context.Context, in IdentityInput) (IdentityOutput, error)
+	// RotateKey makes a second key of the identity, signed with a key of it
+	// in Creds. It refuses when the identity already holds two keys.
+	RotateKey(ctx context.Context, in IdentityInput) (IdentityOutput, error)
+	// RevokeKey deletes the key KeyID of the identity of the key in Creds.
+	RevokeKey(ctx context.Context, in IdentityInput) error
+}
+
+// IdentityInput is the input of the methods of IdentityManager.
+type IdentityInput struct {
+	Creds         ProviderCreds // the credential that signs the call
+	DeploymentID  string        // MintIdentity and RotateKey
+	SovereignFQDN string        // MintIdentity and RotateKey
+	KeyID         string        // RevokeKey only: the key to delete
+	RequestID     string        // MintIdentity and RotateKey: the idempotency key of the call
+}
+
+// IdentityOutput is the new key of MintIdentity and RotateKey.
+type IdentityOutput struct {
+	Identity string        // the cloud's name of the identity
+	KeyID    string        // identifier of the new key
+	Creds    ProviderCreds // the new key, under the credential keys of the pack
 }

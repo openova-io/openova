@@ -1,0 +1,8 @@
+# The admission layer of the crossplane kit (CLD-177): applied by the Flux
+# Kustomization infrastructure-admission (../providers/infrastructure-admission-
+# kustomization.yaml), on which infrastructure-config depends. It lists no
+# Workspace, so the rule is in force before the kit's canary is applied.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - workspace-module-policy.yaml

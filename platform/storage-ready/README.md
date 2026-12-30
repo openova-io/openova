@@ -14,6 +14,13 @@ disk-driver release; the first is `bp-cnpg` (slot 16). A PVC created before the
 default class exists keeps an empty class and stays Pending; the gate prevents
 that.
 
+`storage-ready` itself depends on the release that brings the provider's storage
+driver. The provider pack names that release in the kit key
+`STORAGE_DRIVER_RELEASE` (`clusters/_template/providers/<provider>/variables/`).
+The hook waits inside its release, so it holds one of the places in which
+helm-controller runs releases; behind the dependency it starts only when the
+driver's release is Ready, and the driver never waits for a place the gate holds.
+
 ## What it ships and how to configure it
 
 One pre-install and pre-upgrade hook Job, with a ServiceAccount, a ClusterRole

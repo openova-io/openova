@@ -1,12 +1,9 @@
 <script lang="ts">
-  // Step 1 of the wizard — the package comparison (#6971). Fed ONLY from
-  // GET /api/v1/public/packages on the Sovereign's chargeback host, and the
-  // document's shape picks the rendering:
-  //   - nothing published (no chargeback host, 404, no package)
-  //                                        → "No packages are offered yet", no
-  //     plan cards, and a disabled continue control (#7909);
-  //   - the price list could not be read (request failed, another non-2xx
-  //     status, a body that is not the contract)
+  // Step 1 of the wizard — the package comparison (#6971). Fed ONLY from the
+  // offer billing serves on the storefront's own origin (/api/billing/offer),
+  // and the answer picks the rendering:
+  //   - the offer could not be read (request failed, a non-2xx status, a body
+  //     that is not the contract, no package in it)
   //                                        → "Prices are unavailable", no plan
   //     cards, and a disabled continue control;
   //   - a v1 document (no `groups`)        → the flat table below: columns are
@@ -14,34 +11,30 @@
   //     price and the "Included from XL" hint / —;
   //   - a v2 document (`groups` present)   → the ladder (PackageLadder.svelte):
   //     four cards, one grouped comparison, the floor strip once.
-  // Choosing a package sets the cart plan (catalog plan id mapped from the
-  // sku, plus the sku for billing) and continues to Stack. Add-ons are picked
-  // on step 3, where they always were.
+  // Choosing a package stamps the cart with its sku (billing's `package_sku`)
+  // and the sku's tail as the plan id, then continues to Stack. Add-ons are
+  // picked on step 3, where they always were.
   //
-  // There is no second offer. Until #7909 a Sovereign whose engine published
-  // nothing kept a built-in plan deck (its rows fixed in a component of its
-  // own, its prices from the catalog) as this step, so a storefront sold from a list
-  // the engine did not hold and nothing on the page said so. The engine now
-  // ships its default offer; when it still publishes none, the page says so.
+  // There is no second offer: no built-in plan list and no catalog price. When
+  // the offer cannot be read, the page says so and nothing can be ordered.
   //
   // The FIRST render is the loading notice, server-rendered: the production
   // build renders this component on the server with its initial state only
   // (`$effect` never runs there). Every state outside the document's own
   // table and ladder is that same page block (pk-page, pk-title, pk-sub,
   // float-nav), so the stylesheet the loading notice brings is the one the
-  // two notices need; the Playwright spec asserts their computed layout
-  // against the production build with the engine answering 404.
+  // unavailable notice needs; the Playwright spec asserts its computed layout
+  // against the production build with the offer answering 404.
   import PackageLadder from './PackageLadder.svelte';
-  import { getPlans, type Plan } from '../lib/api';
   import { readCart, setPackage } from '../lib/cart';
-  import { chargebackBaseURL } from '../lib/config';
   import {
     buildLadder,
     buildPackageTable,
-    catalogPlanIdForPackage,
     includesLines,
     isLadderDocument,
     loadPublicPackages,
+    packageForCart,
+    planIdForPackage,
     pruneAddonsForPackage,
     PACKAGE_STRINGS as S,
     type LadderModel,
@@ -49,38 +42,27 @@
     type PublicPackages,
   } from '../lib/packages';
 
-  // 'loading' until the engine has answered (the server render); 'none' when
-  // it publishes nothing (loadPublicPackages has already warned once by then).
-  let status = $state<'loading' | 'none' | 'table' | 'ladder'>('loading');
-  // True once the price list could not be read. False on the server render,
-  // so the loading notice is the first paint (see the note above).
+  // 'loading' until the offer has answered (the server render).
+  let status = $state<'loading' | 'table' | 'ladder'>('loading');
+  // True once the offer could not be read. False on the server render, so the
+  // loading notice is the first paint (see the note above).
   let unavailable = $state(false);
   let data = $state<PublicPackages | null>(null);
   let model = $state<PackageTableModel | null>(null);
   let ladder = $state<LadderModel | null>(null);
-  let plans = $state<Plan[]>([]);
   let selectedSku = $state<string | null>(readCart().packageSku);
 
   $effect(() => {
     let cancelled = false;
     (async () => {
-      const [result, pl] = await Promise.all([
-        loadPublicPackages(chargebackBaseURL()),
-        getPlans().catch(() => [] as Plan[]),
-      ]);
+      const result = await loadPublicPackages();
       if (cancelled) return;
-      // Nothing published: say so; there is no plan to pick.
-      if (result.state === 'none') {
-        status = 'none';
-        return;
-      }
-      // The price list could not be read: no plan, no way on.
-      if (result.state === 'unavailable') {
+      // The offer could not be read: no plan, no way on.
+      if (result.state !== 'ok') {
         unavailable = true;
         return;
       }
       const pk = result.packages;
-      plans = pl;
       data = pk;
       const query = new URLSearchParams(window.location.search).get('recommended');
       let recommended: string | null;
@@ -91,11 +73,10 @@
         model = buildPackageTable(pk, { recommended: query });
         recommended = model.recommendedSku;
       }
-      if (!selectedSku || !pk.packages.some(p => p.sku === selectedSku)) {
-        // Same posture as the legacy deck, which pre-selects the popular plan:
-        // land with the recommended package in the cart so "Continue" works.
-        selectedSku = recommended;
-      }
+      // The cart's package — or, for a cart stored before the upgrade, the
+      // package its plan names (packages.ts::packageForCart). Without either,
+      // land with the recommended package in the cart so "Continue" works.
+      selectedSku = packageForCart(pk, readCart())?.sku ?? recommended;
       if (selectedSku) persist(selectedSku);
       status = ladder ? 'ladder' : 'table';
     })();
@@ -107,11 +88,11 @@
     const pkg = data.packages.find(p => p.sku === sku);
     if (!pkg) return;
     setPackage({
-      planId: catalogPlanIdForPackage(pkg, plans),
+      planId: planIdForPackage(pkg),
       planName: pkg.name,
       packageSku: pkg.sku,
-      // A BSS add-on picked on step 3 for another package stays only where this
-      // package still offers it as optional; catalog add-ons are untouched.
+      // An add-on picked on step 3 for another package stays only where this
+      // package still sells it.
       addons: pruneAddonsForPackage(data, pkg.sku, readCart().addons),
     });
   }
@@ -124,7 +105,7 @@
 </script>
 
 {#if unavailable}
-  <!-- The price list could not be read: the message, no plan cards, and a
+  <!-- The offer could not be read: the message, no plan cards, and a
        continue control that is disabled. -->
   <div class="pk-page" data-testid="packages-unavailable">
     <h1 class="pk-title">{S.title}</h1>
@@ -132,16 +113,6 @@
   </div>
   <div class="float-nav">
     <button type="button" class="float-cta" data-testid="packages-unavailable-continue" disabled>{S.continueCta}</button>
-  </div>
-{:else if status === 'none'}
-  <!-- The engine publishes no package: the message, no plan cards, and a
-       continue control that is disabled (#7909). -->
-  <div class="pk-page" data-testid="packages-none">
-    <h1 class="pk-title">{S.title}</h1>
-    <p class="pk-sub" role="status">{S.noPackages}</p>
-  </div>
-  <div class="float-nav">
-    <button type="button" class="float-cta" data-testid="packages-none-continue" disabled>{S.continueCta}</button>
   </div>
 {:else if status === 'ladder' && ladder}
   <!-- v2 document: the ladder. Styled by src/styles/package-ladder.css, a

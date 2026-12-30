@@ -1,0 +1,58 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "The writes fail because the volume filled up; grouped under the volume incident, which becomes as urgent as its child."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "persistentvolumeclaim/shop/db-data"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "persistentvolumeclaim/shop/db-data"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "volume db-data is 95 percent full"
+      },
+      {
+        "entities": [
+          "persistentvolumeclaim/shop/db-data",
+          "statefulset/shop/db"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "db writes fail, no space left"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "The writes fail because the volume filled up; grouped under the volume incident, which becomes as urgent as its child.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

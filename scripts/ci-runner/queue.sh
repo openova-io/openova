@@ -8,6 +8,13 @@
 # recorded and the workflow is counted (running, heavy) under that one lock, for the workflows
 # of this machine's runs and those another machine starts here (light-remote.sh) alike, so two
 # workflows that both take themselves for the first cannot start together.
+#
+# A host workflow of a pull request that waits here looks every OWNCI_HOST_REPICK seconds (host-run.sh;
+# unset = never) for another machine where it would start now (pick-host.sh -free, which leaves out
+# the machines given to other host workflows of the same run, OWNCI_HOST_AT). wait_turn then
+# removes its ticket and names that machine in moved. The waiting process itself decides, between
+# two tries at its own admission: a workflow is never both admitted here and given away. A
+# workflow that has already run here (OWNCI_DISK_REQUEUE) stays.
 
 # shellcheck disable=SC2154 # the caller sets the variables named above
 room() {
@@ -19,10 +26,14 @@ room() {
     if [ -f "$QD/host.hold" ] && ! grep -q -x -F "$PR" "$QD/host.hold"; then
       return 1
     fi
-    # The light workflows go first (ruling 275: the install is no gate for a merge): an install
+    # The light workflows go first (the install-after-merge rule: the install is no gate for a merge): an install
     # starts only when no light workflow waits on this machine.
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
-      return 1
+      # ... unless this one has waited long: on 17 December the light queue was never empty and
+      # host workflows that the merge gate needs (two-region, registry drain) waited for hours.
+      # The ticket's time is the one from which the head's host work waits (OWNCI_HOST_SINCE,
+      # wait_turn): a head waits this long once, not once for each of its host workflows.
+      [ $(( $(date +%s) - $(stat -c %Y "$ticket" 2> /dev/null || date +%s) )) -ge "${OWNCI_HOST_MAX_WAIT:-1200}" ] || return 1
     fi
     exec 6> "$HOST_LOCK"
     flock -n 6 || return 1
@@ -113,9 +124,16 @@ admit() {
   return "$admit_rc"
 }
 
-# wait_turn waits until this workflow is admitted, then removes its ticket.
+# wait_turn waits until this workflow is admitted, or until another machine can start it now
+# (moved), then removes its ticket.
 wait_turn() {
   waited=0
+  moved=""
+  # A host ticket has waited as long as the head's host work, on whatever machine (host-run.sh).
+  if [ "$mode" = host ] && [ -n "${OWNCI_HOST_SINCE:-}" ]; then touch -d "@$OWNCI_HOST_SINCE" "$ticket"; fi
+  # Not all at the same second: the workflows of a head began to wait together.
+  repick="${OWNCI_HOST_REPICK:-0}"
+  repick_at=$((repick + $$ % (repick / 4 + 1)))
   while :; do
     for t in "$q"/*; do
       [ -e "$t" ] || continue
@@ -124,10 +142,21 @@ wait_turn() {
     done
     # The order: $QD/priority (poll.sh) first, in its order, read at every turn,
     # then the ticket's own priority.
-    first="$(ls "$q" | awk -F_ -v pf="$QD/priority" '
+    # OWNCI_PASS_WAITING_HEAVY: while a heavy workflow runs, a ticket of a heavy workflow cannot start; a light
+    # workflow does not wait behind it (the heavy one is first again as soon as the running one ends).
+    skip=""
+    if [ -z "$heavy_others" ] && [ "$mode" = light ] && [ -n "$(ls "$QD/heavy" 2> /dev/null)" ]; then
+      skip="$(awk '$1 !~ /^#/ && NF >= 2 {s = $1; sub(/\.ya?ml$/, "", s); printf "%s|", s}' "${here:-/opt/ownci/src}/heavy-workflows.txt" 2> /dev/null)"
+    fi
+    first="$(ls "$q" | awk -F_ -v skip="$skip" 'BEGIN { n = split(skip, a, "|"); for (i = 1; i <= n; i++) if (a[i] != "") h[a[i]] = 1 } !($4 in h)' | awk -F_ -v pf="$QD/priority" '
       BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
       { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi
+    if [ "$mode" = host ] && [ "$repick" -gt 0 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] && [ "$waited" -ge "$repick_at" ]; then
+      repick_at=$((waited + repick))
+      moved="$(sh "$here/pick-host.sh" -free "$PR" "${OWNCI_HOST_SINCE:-0}" "${OWNCI_HOST_AT:-}" 2> /dev/null || true)"
+      if [ -n "$moved" ]; then break; fi
+    fi
     [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
     sleep 2
     waited=$((waited + 2))

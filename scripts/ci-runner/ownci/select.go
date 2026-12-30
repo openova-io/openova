@@ -93,38 +93,63 @@ func runSelect(args []string) error {
 	if err != nil {
 		return err
 	}
-	host := map[string]bool{}
-	if *hostFile != "" {
-		lines, err := readLines(*hostFile)
-		if err != nil {
-			return err
-		}
-		for _, l := range lines {
-			f := strings.Fields(l)
-			if len(f) >= 2 {
-				host[f[0]+" "+f[1]] = true
-			}
-		}
+	host, err := readHostJobs(*hostFile)
+	if err != nil {
+		return err
 	}
-	notRun := map[string]string{}
-	if *skipFile != "" {
-		lines, err := readLines(*skipFile)
-		if err != nil {
-			return err
-		}
-		for _, l := range lines {
-			if f, reason, ok := strings.Cut(l, " "); ok {
-				notRun[f] = strings.TrimSpace(reason)
-			}
-		}
+	notRun, err := readNotRun(*skipFile)
+	if err != nil {
+		return err
 	}
-	dir := filepath.Join(*repo, ".github", "workflows")
-	entries, err := os.ReadDir(dir)
+	sels, err := selectRepo(*repo, changed, *baseRef, *action, host, notRun)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriter(os.Stdout)
 	defer func() { _ = w.Flush() }()
+	for _, s := range sels {
+		if s.Decision != "run" && !*all {
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readHostJobs reads the '<workflow file> <job id>' lines of the jobs that run on the machine.
+func readHostJobs(path string) (map[string]bool, error) {
+	lines, err := readLines(path)
+	host := map[string]bool{}
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) >= 2 {
+			host[f[0]+" "+f[1]] = true
+		}
+	}
+	return host, err
+}
+
+// readNotRun reads the '<workflow file> <reason>' lines of the workflows this machine does not run.
+func readNotRun(path string) (map[string]string, error) {
+	lines, err := readLines(path)
+	notRun := map[string]string{}
+	for _, l := range lines {
+		if f, reason, ok := strings.Cut(l, " "); ok {
+			notRun[f] = strings.TrimSpace(reason)
+		}
+	}
+	return notRun, err
+}
+
+// selectRepo decides for every workflow file of the checkout, in the order of the folder.
+func selectRepo(repo string, changed []string, baseRef, action string, host map[string]bool, notRun map[string]string) ([]selection, error) {
+	dir := filepath.Join(repo, ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []selection
 	for _, e := range entries {
 		n := e.Name()
 		if e.IsDir() || (!strings.HasSuffix(n, ".yml") && !strings.HasSuffix(n, ".yaml")) {
@@ -132,25 +157,18 @@ func runSelect(args []string) error {
 		}
 		raw, err := yqJSON(filepath.Join(dir, n))
 		if err != nil {
-			return fmt.Errorf("%s: %w", n, err)
+			return nil, fmt.Errorf("%s: %w", n, err)
 		}
-		sels, err := selectWorkflow(n, raw, changed, *baseRef, *action, host)
+		sels, err := selectWorkflow(n, raw, changed, baseRef, action, host)
 		if err != nil {
-			return fmt.Errorf("%s: %w", n, err)
+			return nil, fmt.Errorf("%s: %w", n, err)
 		}
 		if reason, ok := notRun[n]; ok && len(sels) > 0 && sels[0].Decision == "run" {
 			sels = []selection{{Decision: "skip", File: n, JobID: "-", Mode: "none", Name: "-", MatrixKeys: "-", Needs: "-", Reason: "applies, not run here: " + reason}}
 		}
-		for _, s := range sels {
-			if s.Decision != "run" && !*all {
-				continue
-			}
-			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason); err != nil {
-				return err
-			}
-		}
+		out = append(out, sels...)
 	}
-	return nil
+	return out, nil
 }
 
 func readLines(path string) ([]string, error) {

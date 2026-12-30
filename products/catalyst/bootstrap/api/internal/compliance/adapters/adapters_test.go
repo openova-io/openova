@@ -58,7 +58,7 @@ func TestPolicyReportFindings(t *testing.T) {
 		res("latest-tag", "fail", "kyverno", "Pod", "web-1-a"),
 		res("requests", "skip", "", "Deployment", "web"),
 		res("probes", "error", "", "Deployment", "web"),
-		res("tls", "fail", "catalyst-conformance", "Deployment", "web"),
+		res("tls", "fail", "other-producer", "Deployment", "web"),
 		map[string]any{"policy": "", "result": "pass"}, // no policy: no finding
 		map[string]any{"policy": "x"},                  // no result: no finding
 	)
@@ -76,7 +76,7 @@ func TestPolicyReportFindings(t *testing.T) {
 		{"latest-tag", compliance.SourceKyverno, compliance.Fail},
 		{"requests", compliance.SourceKyverno, compliance.NA},
 		{"probes", compliance.SourceKyverno, compliance.NotMeasured},
-		{"tls", compliance.Source("catalyst-conformance"), compliance.Fail},
+		{"tls", compliance.Source("other-producer"), compliance.Fail},
 	}
 	for i, w := range want {
 		f := fs[i]
@@ -162,5 +162,36 @@ func TestEvaluatorFindingEvidenceAndProperties(t *testing.T) {
 	}
 	if p := fs[0].Properties; len(p) != 3 || p["rule"] != "backup-recent" || p["schedule"] != "velero schedule velero/daily" || p["interval"] != "24h0m0s" {
 		t.Fatalf("properties %v, want rule, schedule and interval", p)
+	}
+}
+
+// TestPolicyReportConformanceResults — a result of the conformance suite is
+// its own group (CMP-150): the subject is the gate check its policy names, of
+// kind Conformance in the event's cluster, not the object the result names;
+// it is observed at the result's own time, else at the event's.
+func TestPolicyReportConformanceResults(t *testing.T) {
+	timed := res("FND-G01", "warn", "catalyst-conformance", "Deployment", "web")
+	timed["timestamp"], timed["severity"] = map[string]any{"seconds": int64(1764547200)}, "low"
+	rep := reportObj("wgpolicyk8s.io/v1alpha2", nil, timed, res("FND-G02", "skip", "catalyst-conformance", "", ""), res("latest-tag", "fail", "kyverno", "Pod", "web-1-a"))
+	fs := PolicyReport{}.Apply(k8scache.Event{Cluster: "c", Kind: "clusterpolicyreport", Type: k8scache.EventAdded, Object: rep, At: at}, resolver())
+	if len(fs) != 3 {
+		t.Fatalf("want 3 findings, got %d: %+v", len(fs), fs)
+	}
+	for i, w := range []struct {
+		check, severity string
+		result          compliance.Result
+		at              time.Time
+	}{{"FND-G01", "low", compliance.Warn, time.Unix(1764547200, 0)}, {"FND-G02", "", compliance.NA, at}} {
+		f := fs[i]
+		want := compliance.SubjectKey{Cluster: "c", Kind: compliance.ConformanceKind, Name: w.check}
+		if f.Source != compliance.SourceConformance || f.Check != w.check || f.Subject != want || f.Result != w.result || !f.ObservedAt.Equal(w.at) {
+			t.Errorf("result %d: %+v, want check %s on %+v, %s at %s", i, f, w.check, want, w.result, w.at)
+		}
+		if f.Properties["group"] != compliance.ConformanceGroup || f.Properties["severity"] != w.severity || f.Evidence.Name != "rep" {
+			t.Errorf("result %d group, severity or evidence: %+v", i, f)
+		}
+	}
+	if fs[2].Source != compliance.SourceKyverno || fs[2].Subject.Kind != "Deployment" {
+		t.Errorf("a result of the engine in the same report is judged on its workload: %+v", fs[2])
 	}
 }

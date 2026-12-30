@@ -1,0 +1,70 @@
+{{- /*
+The rights of the org-tenants source hand-over hook (CTL-208), and nothing
+more: its own ServiceAccount, and a Role in flux-system that grants get, patch
+and watch on the one Kustomization org-tenants (resourceNames). The hook reads
+the source, patches prune, suspend and its annotations, and watches its status;
+it lists nothing and touches no other object.
+
+The three objects are pre-upgrade hooks of weight -20, below the Job's -10: a
+pre-upgrade hook runs before the release's other objects exist or change, so
+the Job's rights must be hooks themselves, made first. Helm deletes them with
+the Job once every pre-upgrade hook succeeded; a failed upgrade leaves them
+until the next attempt replaces them (before-hook-creation).
+*/}}
+{{- if .Values.controllers.organization.enabled }}
+{{- $name := printf "%s-source-handover" (include "controllers.fullname" "organization") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: release-org-tenants-source
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: release-org-tenants-source
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+    resources: ["kustomizations"]
+    resourceNames: ["org-tenants"]
+    verbs: ["get", "patch", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: release-org-tenants-source
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

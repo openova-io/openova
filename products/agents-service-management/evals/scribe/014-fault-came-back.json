@@ -1,0 +1,27 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000014", "title": "web answers 500", "severity": 3, "state": "resolved", "openedAt": "2026-11-14T10:00:00Z", "resolvedAt": "2026-11-14T10:36:00Z", "entities": ["ingress/shop/web"]},
+    "timeline": [
+      {"at": "2026-11-14T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001401"},
+      {"at": "2026-11-14T10:11:00Z", "actorKind": "person", "actor": "maya", "kind": "acknowledged", "text": "turned off the feature flag new-cart"},
+      {"at": "2026-11-14T10:25:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signal 01JFSA00000000000000001402: the same fault came back"},
+      {"at": "2026-11-14T10:36:00Z", "actorKind": "person", "actor": "maya", "kind": "resolved", "text": "removed the feature flag new-cart for good"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001401", "kind": "http-errors", "entity": "ingress/shop/web", "title": "web answers 500 to 8 % of requests", "firstSeen": "2026-11-14T10:00:00Z", "lastSeen": "2026-11-14T10:10:00Z", "state": "cleared", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000001402", "kind": "http-errors", "entity": "ingress/shop/web", "title": "web answers 500 to 12 % of requests", "firstSeen": "2026-11-14T10:25:00Z", "lastSeen": "2026-11-14T10:34:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000014: web answered 500 to 8 % of requests (01JFSA00000000000000001401) until maya turned off the feature flag new-cart at 10:11; the fault came back at 10:25 with 12 % (01JFSA00000000000000001402), and maya removed the flag for good and resolved it at 10:36."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000014: web answered 500 to 8 % of requests (01JFSA00000000000000001401) until maya turned off the feature flag new-cart at 10:11."},
+    {"summary": "web answered 500 (01JFSA00000000000000001401, 01JFSA00000000000000001402) until the feature flag new-cart was removed."}
+  ],
+  "notes": "The fault came back after a person turned off a flag, and the rules attached a second signal before the incident was resolved; the summary covers the whole timeline and names both signals."
+}

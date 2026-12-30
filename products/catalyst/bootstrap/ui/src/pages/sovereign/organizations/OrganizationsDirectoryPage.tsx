@@ -37,9 +37,7 @@ const QUERY_STALE_MS = 30_000
 // The Organizations menu's sibling surfaces (issue #3378 §4). The
 // directory is the landing; commerce/billing/domains hang off it.
 const SECTION_LINKS: readonly { id: string; label: string; to: string }[] = [
-  { id: 'commerce-plans', label: 'Commerce · Plans', to: '/organizations/commerce/plans' },
-  { id: 'commerce-addons', label: 'Add-ons', to: '/organizations/commerce/addons' },
-  { id: 'commerce-bundles', label: 'Bundles', to: '/organizations/commerce/bundles' },
+  { id: 'commerce-bundles', label: 'Commerce · Bundles', to: '/organizations/commerce/bundles' },
   { id: 'commerce-industries', label: 'Industries', to: '/organizations/commerce/industries' },
   { id: 'commerce-apps', label: 'Apps', to: '/organizations/commerce/apps' },
   // #4196 — Billing is now its own first-class top-level menu in the

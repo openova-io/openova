@@ -24,9 +24,6 @@ metadata:
     {{- include "bp-k8s-ws-proxy.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create", "get"]
 ---

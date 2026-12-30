@@ -17,28 +17,58 @@ const kitDir = "clusters/_template"
 
 // slot is one HelmRelease of the kit: its chart pin, the HelmRepository it
 // names (namespace/name, or kind:namespace/name for another source kind),
-// and its values, one map per value set.
+// its values, one map per value set, the layers and the required targetPaths
+// of its valuesFrom, and the renderings with the documents of those layers
+// that the kit holds and with the patches of its release (the HelmRelease's
+// namespace/name).
 type slot struct {
 	where, releaseName, namespace, source string
+	release                               string
 	chart                                 ref
 	values                                []map[string]interface{}
+	layers                                []layer
+	targets                               []target
+	layered                               []layered
 }
 
 // found is one reference and where it was read.
 type found struct{ value, where string }
 
 // kitSources is what the kit names: its slots, the images of its plain
-// manifests and image overrides, its Crossplane packages, and the slots whose
-// chart a release cannot list.
+// manifests and image overrides, its Crossplane packages, the slots whose
+// chart a release cannot list, and the data of its ConfigMaps, per value set
+// and per namespace/name, one entry per document.
 type kitSources struct {
 	slots         []*slot
 	images, xpkgs []found
 	problems      []string
+	layerProblems []string
 	repos         map[string]string
 	overridden    map[string]bool
 	plain         []found
 	bySlot        map[string]*slot
 	valueSet      int
+	configMaps    []map[string][]map[string]string
+	// packDocs counts the ConfigMaps of each provider pack, by layerKey and
+	// pack: a file under clusters/_template/providers/<pack>/ belongs to that
+	// pack, which only a Sovereign of that pack applies.
+	packDocs map[string]map[string]int
+	// patchFiles are the files a kustomization.yaml of the kit names as patches,
+	// patches their HelmRelease documents by where; notListed names each release
+	// of unlisted that the kit holds.
+	patchFiles map[string]bool
+	patches    map[string]*patch
+	notListed  []string
+}
+
+// packOf is the provider pack whose folder holds the kit file name, or "".
+func packOf(name string) string {
+	rest, ok := strings.CutPrefix(name, kitDir+"/providers/")
+	pack, _, inFolder := strings.Cut(rest, "/")
+	if !ok || !inFolder {
+		return ""
+	}
+	return pack
 }
 
 type header struct {
@@ -80,26 +110,38 @@ func files(tree, dir string, keep func(name string) bool) ([]string, error) {
 }
 
 // readKit reads every YAML file of the kit, substituted with each value set.
-// The slots are read with the first set; their values and the images with
-// every set.
+// The slots are read with the first set; their values, the images and the
+// documents of their layers with every set.
 func readKit(tree string, sets []map[string]string) (*kitSources, error) {
+	if len(sets) == 0 {
+		return nil, fmt.Errorf("the kit is read with no value set: no slot, image or layer of it could be judged")
+	}
 	names, err := files(tree, kitDir, func(n string) bool { return strings.HasSuffix(n, ".yaml") || strings.HasSuffix(n, ".yml") })
 	if err != nil || len(names) == 0 {
 		return nil, fmt.Errorf("%s holds no YAML file (%v)", kitDir, err)
 	}
-	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}}
+	patched, err := patchFiles(tree, names)
+	if err != nil {
+		return nil, err
+	}
+	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}, packDocs: map[string]map[string]int{},
+		patchFiles: patched, patches: map[string]*patch{}}
 	for si, vars := range sets {
 		k.valueSet = si
+		k.configMaps = append(k.configMaps, map[string][]map[string]string{})
 		for _, name := range names {
 			b, err := os.ReadFile(filepath.Join(tree, name)) // #nosec G304 -- a file of the extracted source tree
 			if err != nil {
 				return nil, err
 			}
-			text, err := substitute(stripCommentLines(string(b)), vars)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-			for di, doc := range splitDocs([]byte(text)) {
+			for di, doc := range splitDocs([]byte(stripCommentLines(string(b)))) {
+				if !substitutionDisabled(doc) {
+					text, err := substitute(string(doc), vars)
+					if err != nil {
+						return nil, fmt.Errorf("%s document %d: %w", name, di+1, err)
+					}
+					doc = []byte(text)
+				}
 				if err := k.read(name, doc); err != nil {
 					return nil, fmt.Errorf("%s document %d: %w", name, di+1, err)
 				}
@@ -110,6 +152,8 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	for _, s := range k.slots {
 		url := k.repos[s.source]
 		switch {
+		case unlisted[s.where].source != "" && unlisted[s.where].source == s.source:
+			k.notListed = append(k.notListed, "not listed: "+s.where+": "+unlisted[s.where].reason)
 		case !strings.HasPrefix(url, "oci://"):
 			k.problems = append(k.problems, fmt.Sprintf("%s: its chart source %s is not an OCI HelmRepository of the kit, so no registry holds its chart by digest", s.where, s.source))
 		case s.chart.Repo == "" || s.chart.Tag == "":
@@ -121,6 +165,9 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 		}
 	}
 	k.slots = kept
+	k.resolveLayers()
+	k.resolvePatches()
+	k.resolveTargets(sets)
 	// An image of a plain manifest whose name an image override names is
 	// rewritten by that override, which is listed instead.
 	for _, f := range k.plain {
@@ -149,6 +196,8 @@ func (k *kitSources) read(name string, doc []byte) error {
 		err := yaml.Unmarshal(doc, &o)
 		k.repos[h.Metadata.Namespace+"/"+h.Metadata.Name] = o.Spec.URL
 		return err
+	case group == "helm.toolkit.fluxcd.io" && h.Kind == "HelmRelease" && k.patchFiles[name]:
+		return k.readPatch(where, h.Metadata.Namespace+"/"+h.Metadata.Name, doc)
 	case group == "helm.toolkit.fluxcd.io" && h.Kind == "HelmRelease":
 		var o struct {
 			Spec struct {
@@ -159,7 +208,11 @@ func (k *kitSources) read(name string, doc []byte) error {
 						SourceRef      struct{ Kind, Name, Namespace string }
 					}
 				}
-				Values map[string]interface{}
+				Values     map[string]interface{}
+				ValuesFrom []struct {
+					Kind, Name, ValuesKey, TargetPath string
+					Optional                          bool
+				}
 			}
 		}
 		if err := yaml.Unmarshal(doc, &o); err != nil {
@@ -172,7 +225,7 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		if !ok {
 			c := o.Spec.Chart.Spec
-			s = &slot{where: where, releaseName: o.Spec.ReleaseName, namespace: o.Spec.TargetNamespace, chart: ref{Repo: c.Chart, Tag: c.Version}}
+			s = &slot{where: where, release: h.Metadata.Namespace + "/" + h.Metadata.Name, releaseName: o.Spec.ReleaseName, namespace: o.Spec.TargetNamespace, chart: ref{Repo: c.Chart, Tag: c.Version}}
 			if s.releaseName == "" {
 				s.releaseName = h.Metadata.Name
 			}
@@ -184,6 +237,28 @@ func (k *kitSources) read(name string, doc []byte) error {
 			}
 			if s.source = c.SourceRef.Namespace + "/" + c.SourceRef.Name; c.SourceRef.Kind != "HelmRepository" {
 				s.source = c.SourceRef.Kind + ":" + s.source
+			}
+			// A valuesFrom entry names an object of the HelmRelease's own namespace.
+			for _, v := range o.Spec.ValuesFrom {
+				if v.TargetPath != "" {
+					if v.Optional {
+						continue
+					}
+					t, err := parseTarget(v.TargetPath)
+					if err != nil {
+						k.problems = append(k.problems, where+": "+err.Error())
+						continue
+					}
+					if v.Kind+" "+h.Metadata.Namespace+"/"+v.Name == variablesMap {
+						t.variable = v.ValuesKey
+					}
+					s.targets = append(s.targets, t)
+					continue
+				}
+				if v.ValuesKey == "" {
+					v.ValuesKey = "values.yaml"
+				}
+				s.layers = append(s.layers, layer{v.Kind, h.Metadata.Namespace, v.Name, v.ValuesKey})
 			}
 			k.bySlot[key] = s
 			k.slots = append(k.slots, s)
@@ -207,6 +282,26 @@ func (k *kitSources) read(name string, doc []byte) error {
 		k.xpkgs = append(k.xpkgs, found{o.Spec.Package, where})
 		return err
 	default:
+		// The text values of a ConfigMap: the documents a slot's valuesFrom may read.
+		var o struct{ Data map[string]interface{} }
+		if h.APIVersion == "v1" && h.Kind == "ConfigMap" && yaml.Unmarshal(doc, &o) == nil {
+			data := map[string]string{}
+			for key, v := range o.Data {
+				if text, ok := v.(string); ok {
+					data[key] = text
+				}
+			}
+			key := layerKey(h.Metadata.Namespace, h.Metadata.Name)
+			switch pack := packOf(name); {
+			case pack == "":
+				k.configMaps[k.valueSet][key] = append(k.configMaps[k.valueSet][key], data)
+			case k.valueSet == 0:
+				if k.packDocs[key] == nil {
+					k.packDocs[key] = map[string]int{}
+				}
+				k.packDocs[key][pack]++
+			}
+		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
 			k.plain = append(k.plain, found{im, where})
@@ -219,6 +314,9 @@ func (k *kitSources) read(name string, doc []byte) error {
 // catalog are the Blueprints of the catalog, the files scripts/generate-catalog.py reads.
 var catalog = []string{"platform/*/blueprint.yaml", "products/*/blueprint.yaml"}
 
+// ownChart is a Blueprint's own chart folder in spec.manifests.chart.
+const ownChart = "./chart"
+
 func inCatalog(p string) bool {
 	a, _ := path.Match(catalog[0], p)
 	b, _ := path.Match(catalog[1], p)
@@ -228,6 +326,10 @@ func inCatalog(p string) bool {
 // blueprintCharts returns the chart of every Blueprint of the catalog, at
 // <REGISTRY_HOST>/<REGISTRY_PATH_CHARTS>/<chart>:<spec.version>; the chart is
 // spec.manifests.chart, else metadata.name (as scripts/generate-catalog.py).
+// A Blueprint may name the folder of its chart beside its blueprint.yaml,
+// ownChart, instead: blueprint-release.yaml publishes that chart under the
+// name in its Chart.yaml, which is the Blueprint's. Any other path stays as
+// written, and no registry holds it.
 func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 	var names []string
 	for _, g := range catalog {
@@ -257,7 +359,7 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		chart := bp.Spec.Manifests.Chart
-		if chart == "" {
+		if chart == "" || chart == ownChart {
 			chart = bp.Metadata.Name
 		}
 		if chart == "" || bp.Spec.Version == "" {

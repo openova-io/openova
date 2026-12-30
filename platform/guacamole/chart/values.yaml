@@ -27,25 +27,40 @@ access:
   # access-controller/<sovereignFQDN>/<regionID>; it does not start without both.
   sovereignFQDN: ""
   regionID: ""
-  # Cross-region singleton (#5358, decision A21): slot 52 installs the chart in
-  # every region; the controller runs in the primary only (role primary, or
-  # enabled false), the secondary reaches it over ClusterMesh. Any other role
-  # fails the render. peerClusters are the peer clusters; no template reads
-  # them since the allow file of bp-network-policies
-  # (templates/allow/guacamole.yaml, NET-163) admits the gate pods of either
-  # region by the cluster key. Slot 52 stamps the three from
+  # Cross-region (#5358, ACC-250): slot 52 installs the chart in every region
+  # and the controller runs in each, with a lease of its own cluster; it opens
+  # the sessions of the targets of its own region (spec.region empty or
+  # regionID) and sends the browser to the broker of a target's region
+  # otherwise. role only says which region self-registers the Application
+  # (primary); any other role fails the render. peerClusters are the peer
+  # clusters; no template reads them. Slot 52 stamps the three from
   # ${SOVEREIGN_ENABLE_CNPG_PAIR}, ${SOVEREIGN_REGION_ROLE} and
   # ${SOVEREIGN_PEER_CLUSTERMESH_NAMES}.
   crossRegion:
     enabled: false
     role: primary
     peerClusters: []
+    # The regions of the Sovereign, slot 52's ${SOVEREIGN_REGIONS_JSON}: a JSON
+    # array of region ids or of objects with cloudRegion. With crossRegion on,
+    # each region's broker is guacamole-<region id>.<sovereignFQDN>, served by
+    # the gates of every region (slot 13c, instance guacamole-region) through
+    # the global Service access-controller-<region id>, unless
+    # regionalHostnames names another host for the region.
+    regions: ""
+    regionalHostnames: {}
+    # The writer region, slot 52's ${SOVEREIGN_WRITER_REGION_ID}, which the
+    # ConfigMap flux-system/sovereign-writer overrides on a promotion (ADR-0027
+    # R4): on a pair its controller alone backs the global Service
+    # access-controller-global of the common host guacamole.<sovereignFQDN>.
+    # Empty means this region in the primary and fails the render in a
+    # secondary.
+    writerRegion: ""
   controller:
     # By digest only: .github/workflows/access-controller-build.yaml writes
     # it after each build; while it is empty the chart renders no controller.
     image:
       repository: ghcr.io/openova-io/openova/access-controller
-      digest: "sha256:4d6db52a118f61a4e8149df101621f7b4bbe12c9e7a1ddf8e1717d7898373fa6"
+      digest: "sha256:50767a3189645ed56cde9fa3e27b6c18d71f03c946239bd15d4fe29a69febf03"
     # The login the Pod pulls its image with. After the cutover the node pulls
     # it from the Sovereign's own registry, project openova-io, which is
     # private and which the node has no login for; ghcr-pull, mirrored into
@@ -60,30 +75,169 @@ access:
         memory: 128Mi
       limits:
         memory: 512Mi
+  # The frame renderer (ACC-205): headless Chromium and the same player
+  # file as the controller, which draws one frame of a sealed recording
+  # for the review tool access_session_frame and indexes each recording
+  # once it is sealed. Its own Deployment, never the controller's
+  # process (templates/frame-renderer.yaml). By digest only:
+  # .github/workflows/build-access-frame-renderer.yaml writes it after the
+  # 32 MB keyframe test passes in the image; while it is empty the chart
+  # renders no renderer and the tool refuses with renderer-unavailable.
+  frameRenderer:
+    image:
+      repository: ghcr.io/openova-io/openova/access-frame-renderer
+      digest: "sha256:51b18d98bbe15e4dd89aa6bc8710a35d59e56e8e8e17bd376531caba1b559948"
+    imagePullSecrets:
+      - name: ghcr-pull
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
   session:
     # The two images of every session pod, by digest only; CI writes each
     # digest: guacd 1.6.0 by .github/workflows/build-bp-guacamole.yaml, the
     # agent by .github/workflows/build-access-session-agent.yaml. The
     # controller reads them as ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT
     # (<repository>@<digest>, moved by global.imageRegistry); the chart sets
-    # each variable once its digest is written.
+    # each variable once its digest is written. A session of kind database
+    # (ACC-132) adds two more, by the same workflow: dbProxy, the connection
+    # pooler that holds the session's dynamic user (ACCESS_IMAGE_DB_PROXY),
+    # and toolPsql, psql with no shell (ACCESS_IMAGE_TOOL_PSQL); while either
+    # digest is empty a session of kind database does not start. A session of
+    # kind web (ACC-211) adds one more, by the same workflow: browser, the
+    # container browser the session records (ACCESS_IMAGE_BROWSER); while its
+    # digest is empty a session of kind web does not start. The graphical
+    # client of a database (ACC-213) adds one more, by the same workflow:
+    # toolDbDesktop, pgweb shown in a recorded browser
+    # (ACCESS_IMAGE_TOOL_DB_DESKTOP); while its digest is empty a target that
+    # asks for tools [desktop] does not start, and psql is unchanged.
     images:
       guacd:
         repository: ghcr.io/openova-io/openova/guacd
         digest: "sha256:f39258e35244b6bf79bc6ac4e60eee176aea6f6a5adb13e8c3090e48df8ae515"
       agent:
         repository: ghcr.io/openova-io/openova/access-session-agent
-        digest: "sha256:7dd3ddc6899d0f9e05847c848824b0e4c56b2dd382d178739b188a0f86f157d6"
-    # A target of kind pod in one of these namespaces is not Ready
-    # (reason NamespaceNotAllowed).
+        digest: "sha256:f5021d25a3390c26f167d472e64db62c531b92ada0cb986ddb6917e2299cfb31"
+      dbProxy:
+        repository: ghcr.io/openova-io/openova/access-db-proxy
+        digest: "sha256:04b90080811d9522498e8ebaa134c5ea671649da06a2064d7a640d7fd058c2a6"
+      toolPsql:
+        repository: ghcr.io/openova-io/openova/access-tool-psql
+        digest: "sha256:446451a62d4a8c893ba459b6661b6625dd92fb5ca5cc06ec3e674cd3e26f76d3"
+      browser:
+        repository: ghcr.io/openova-io/openova/access-browser
+        digest: "sha256:ee395d8365b06ce2c70c2a753ecd3c12b777fd214adc9260d66854b4893c8922"
+      toolDbDesktop:
+        repository: ghcr.io/openova-io/openova/access-tool-db-desktop
+        digest: "sha256:fa4ce882a7b60df170f0dc7efd5597190db63ffd7c8465c8036428bb4b32fc57"
+    # The login every session pod pulls these images with, as for the
+    # controller's own Pod (access.controller.imagePullSecrets): a Secret of
+    # the pod's namespace, which is the release's for a session of kind pod and
+    # the target's for every other kind. ghcr-pull is mirrored into every
+    # namespace. The controller reads the names as ACCESS_SESSION_PULL_SECRETS
+    # and names them in the session pods it builds; an empty list names none.
+    imagePullSecrets:
+      - name: ghcr-pull
+    # A target in one of these namespaces is not Ready (reason
+    # NamespaceNotAllowed). The one exception is a target of a cluster node
+    # (ssh.node, access.nodes below): it lives in the release namespace alone.
     deniedTargetNamespaces:
       - openbao
       - kube-system
       - flux-system
       - guacamole
+    # The size limit of a session pod's recording volume, a quantity
+    # (ACC-104; --recording-volume-size-limit).
+    recordingVolumeSizeLimit: 2Gi
+    # The Secret whose key ca.crt is the exec proxy's own authority, the
+    # one session pods verify the proxy with (ACC-104): the authority Secret
+    # bp-k8s-ws-proxy mirrors here (ACC-260). The controller mounts that key
+    # alone.
+    proxyAuthoritySecret: k8s-ws-proxy-authority
+    # The fence of the session pods (ACC-108), on in the chart and again in
+    # slot 52, which tests/render.sh reads: admissionPolicy renders the
+    # admission policy access-session-pods and its binding
+    # (templates/admission-session-pods.yaml), basePolicy the cluster-wide
+    # network policy access-session-base (templates/policy-session-base.yaml).
+    admissionPolicy: true
+    basePolicy: true
+    # The broker (ACC-107): open sessions per grant (1 to 5); idle minutes (5 to 60).
+    maxConcurrentPerGrant: 2
+    idleTimeoutMinutes: 15
+  # Members may open a session without a grant, with a reason (ACC-107).
+  breakGlass:
+    group: sovereign-admins
+  # The broker verifies the ID token the gate passes on every call (decision
+  # A7): issued by https://auth.<sovereignFQDN>/realms/<realm>, for audience,
+  # signed by a key of <issuer>/protocol/openid-connect/certs. The realm and
+  # client of the gate guacamole of slot 13c. No default issuer: without
+  # sovereignFQDN the controller does not start.
+  signOn:
+    realm: sovereign
+    audience: guacamole-gate
+  # Days a Closed or Failed AccessSession is kept before the controller
+  # deletes it, 7 to 365 (ACC-104; --session-object-ttl-days).
+  sessionObjectTTLDays: 30
   nats:
     # The stream CATALYST_ORG of bp-nats-jetstream.
     url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+  # The recordings (ACC-111). binding is the version of the recordings
+  # bucket's binding (contract object-storage v1) in the release namespace:
+  # the SecretProviderClass access-recordings mounts the six keys of
+  # mounted/data/<release namespace>/shared/<binding>, the binding.path of
+  # the Context guacamole of kit slot 63, as files at /bindings/recordings
+  # of the controller alone, through OpenBao role workload, with no Secret
+  # object. A binding not of the form binding-recordings/e<N> fails the
+  # render. A new epoch rolls the controller and the frame renderer. The
+  # epoch e2 is the binding of the bucket with object lock. The controller
+  # signs each manifest with transitKey, logged in to openbaoAddress as
+  # openbaoRole with a projected token of audience openbao. Without the
+  # address, role or key the controller does not start: no session runs
+  # unrecorded.
+  recording:
+    binding: binding-recordings/e2
+    # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+    openbaoAddress: ""
+    openbaoRole: access-binder
+    transitKey: access-recordings
+  # The review tools (ACC-203, ACC-205): six tools on port 8082 with which the review
+  # agent reads a session and reports a finding and a verdict; none acts on a
+  # session. Only agent.serviceAccount in agent.namespace calls them, with a
+  # token of audience access-review; empty: no account does. No tool runs
+  # unless modelAlias names a model of the model gateway (an
+  # AgentgatewayModel in modelNamespace) whose back end keeps data inside
+  # the Sovereign (docs/contracts/model-contract.md); empty: every tool is
+  # refused.
+  review:
+    modelAlias: ""
+    modelNamespace: model-gateway
+    agent:
+      namespace: ""
+      serviceAccount: ""
+    # The one account whose token of audience access-disposition the broker
+    # accepts on its internal disposition route (ACC-204): catalyst-api's,
+    # which forwards a reviewer's disposition of a finding. It equals the
+    # serviceAccountName of bp-catalyst-platform's api-deployment in
+    # catalyst-system; tests/render.sh holds the two together.
+    dispositionAccount: system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
+  # The accounts each namespace may lend to its targets of kind rdp (ACC-222),
+  # namespace to exact names, in any case, e.g. acme: [svc-desk-1]; an unlisted
+  # account gives AccountNotAllowed. The default empty list FAILS CLOSED: no
+  # namespace lends an account. One listed for two namespaces fails the render.
+  rdp:
+    accounts: {}
+  # The nodes of the cluster a session may enter over SSH (ACC-240), each
+  # {name, host}: a DNS label and the node's IPv4 address. The chart renders
+  # one AccessTarget <name> of kind ssh per node in the release namespace,
+  # with ssh.node true and the one principal catalyst: a session's
+  # certificate names acc.<release namespace>.catalyst, the principal the
+  # node-ssh-trust Plan of bp-system-upgrade-controller lets the node's
+  # login catalyst hold. No static key is involved. A name or host listed
+  # twice, or a host that is not an IPv4 address, fails the render. Empty:
+  # no node is a target.
+  nodes: []
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
 # bootstrapOwned.enabled=true so templates/application-cr.yaml renders the

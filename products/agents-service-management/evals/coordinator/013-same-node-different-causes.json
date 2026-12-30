@@ -1,0 +1,58 @@
+{
+  "accept": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "A clock drift of seconds does not break a query; the report job only ran on the same node."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "node/worker-4"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "node/worker-4"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 4,
+        "state": "open",
+        "title": "worker-4 clock drifts by 3 seconds"
+      },
+      {
+        "entities": [
+          "job/shop/report",
+          "node/worker-4"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "report job fails on bad SQL after the release"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "A clock drift of seconds does not break a query; the report job only ran on the same node.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

@@ -1,19 +1,17 @@
 /**
  * lib/commerce.api.ts — typed client for the Organizations commerce
- * editors (issue #3378 DoD 7/8). Plans / add-ons / bundles / industries /
- * apps, edited over the EXISTING endpoints (§6 — no new business
- * endpoint):
+ * editors (issue #3378 DoD 7/8). Bundles / industries / apps, edited over
+ * the EXISTING endpoints (§6 — no new business endpoint):
  *
  *   • READ  — the catalyst-api commerce read-proxy that forwards to the
  *     public catalog list endpoints (org_commerce.go HandleOrgCommerceList
  *     → /catalog/{kind}):
- *       GET /api/v1/org/commerce/{plans,addons,bundles,industries,apps}
+ *       GET /api/v1/org/commerce/{bundles,industries,apps}
  *     Reads go through catalyst-api (not a bare /api/catalog/*) because the
  *     Sovereign console host (console.<sovereign>) proxies /api/* to
  *     catalyst-api, which — unlike the Organization/marketplace gateway — does NOT
- *     route /api/catalog/* to the catalog service. A bare GET
- *     /api/catalog/plans therefore 404'd on the console even though the
- *     storefront showed the plan (issue #3378 plans-table 404).
+ *     route /api/catalog/* to the catalog service, so a bare
+ *     /api/catalog/* read 404'd on the console (issue #3378).
  *   • WRITE — the catalyst-api commerce proxy that forwards to the
  *     superadmin-JWT /catalog/admin/* endpoints (org_commerce.go):
  *       POST   /api/v1/org/commerce/{kind}
@@ -21,10 +19,13 @@
  *       DELETE /api/v1/org/commerce/{kind}/{id}
  *
  * The struct shapes mirror core/services/catalog/store/store.go exactly
- * (Plan :134-149, AddOn :152-160, Bundle :116-124, Industry :104-113),
- * so the editors render every field the model carries — features (list),
- * included_quotas (k/v), product_slug, Bundle.apps + Industry.
- * suggested_apps (multi-select), Industry.bundle_id (live select).
+ * (Bundle, Industry, App), so the editors render every field the model
+ * carries — Bundle.apps + Industry.suggested_apps (multi-select),
+ * Industry.bundle_id (live select).
+ *
+ * Plans and add-ons are not catalog kinds: they are packages of the
+ * committed commerce offer (BSS-108), edited in the BSS offer editor and
+ * read here only through listOfferPlans (GET /api/v1/commerce/offer).
  */
 
 import { BASE } from '@/shared/config/urls'
@@ -32,44 +33,13 @@ import { authedFetch } from '@/shared/lib/authedFetch'
 
 /* ── Wire shapes — verbatim mirror of store.go ─────────────────────── */
 
-export interface CommercePlan {
-  id?: string
+/** A plan package of the committed commerce offer (sku `plan.<slug>`).
+ *  price_month is the offer's decimal string, shown as published. */
+export interface OfferPlan {
+  sku: string
   slug: string
   name: string
-  description: string
-  cpu: string
-  memory: string
-  storage: string
-  /** Decimal OMR mirror of price_baisa (4.49) — the editor's input field;
-   *  the catalog derives price_baisa from it on save (#6971). */
-  price_omr: number
-  /** The authoritative monthly price in baisa (1 OMR = 1000 baisa, #6971).
-   *  Format money from this, never from price_omr arithmetic. */
-  price_baisa?: number
-  popular: boolean
-  sort_order: number
-  features: string[]
-  stripe_price_id?: string
-  /** Product-scoped plans (e.g. sandbox) must NOT leak into the generic
-   *  org-provisioning picker — #3156 regression guard. */
-  product_slug?: string
-  included_quotas?: Record<string, string>
-}
-
-export interface CommerceAddOn {
-  id?: string
-  slug: string
-  name: string
-  description: string
-  /** Decimal OMR mirror of price_baisa; every catalog add-on is free (#6971). */
-  price_omr: number
-  /** The authoritative price in baisa (1 OMR = 1000 baisa, #6971). */
-  price_baisa?: number
-  included: boolean
-  category: string
-  /** An application the Sovereign installs (CrowdSec, Trivy, Loki)
-   *  rather than a commercial entitlement (#6971). */
-  app?: boolean
+  price_month: string
 }
 
 export interface CommerceBundle {
@@ -114,13 +84,13 @@ export interface CommerceApp {
   supported_topologies?: string[]
 }
 
-export type CommerceKind = 'plans' | 'addons' | 'bundles' | 'industries' | 'apps'
+export type CommerceKind = 'bundles' | 'industries' | 'apps'
 
 /** API_BASE root — both commerce reads AND writes hit catalyst-api under
  *  /api/v1/org/commerce/*. Reads proxy the public /catalog/{kind} list;
  *  writes proxy the superadmin-JWT /catalog/admin/* endpoints. (See the
  *  file header for why reads must NOT use a bare /api/catalog/* path on the
- *  Sovereign console host — issue #3378 plans-table 404.) */
+ *  Sovereign console host — issue #3378.) */
 const apiRoot = `${BASE}api`
 
 /* ── Reads (catalyst-api commerce read-proxy → public catalog list) ─── */
@@ -142,8 +112,32 @@ async function readList<T>(kind: CommerceKind): Promise<T[]> {
   return []
 }
 
-export const listPlans = () => readList<CommercePlan>('plans')
-export const listAddOns = () => readList<CommerceAddOn>('addons')
+/** The plan packages of the committed commerce offer, in the offer's own
+ *  order (GET /api/v1/commerce/offer, catalyst-api routes_commerce.go).
+ *  Packages whose sku does not start with `plan.` (add-ons) are left out. */
+export async function listOfferPlans(): Promise<OfferPlan[]> {
+  const res = await authedFetch(`${apiRoot}/v1/commerce/offer`, {
+    headers: { Accept: 'application/json' },
+  })
+  if (!res.ok) {
+    throw new Error(`load offer: HTTP ${res.status}`)
+  }
+  const body = await res.json()
+  const packages: unknown[] = body && Array.isArray(body.packages) ? body.packages : []
+  const out: OfferPlan[] = []
+  for (const p of packages) {
+    const pkg = (p ?? {}) as { sku?: unknown; name?: unknown; price_month?: unknown }
+    if (typeof pkg.sku !== 'string' || !pkg.sku.startsWith('plan.')) continue
+    out.push({
+      sku: pkg.sku,
+      slug: pkg.sku.slice('plan.'.length),
+      name: typeof pkg.name === 'string' && pkg.name ? pkg.name : pkg.sku,
+      price_month: typeof pkg.price_month === 'string' ? pkg.price_month : '',
+    })
+  }
+  return out
+}
+
 export const listBundles = () => readList<CommerceBundle>('bundles')
 export const listIndustries = () => readList<CommerceIndustry>('industries')
 export const listApps = () => readList<CommerceApp>('apps')

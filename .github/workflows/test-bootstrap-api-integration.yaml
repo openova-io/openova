@@ -39,7 +39,12 @@ jobs:
   integration:
     name: integration (kind + gitea)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 minutes was too short on a busy runner: on 7 December the runner ended this job at
+    # 15m29s-15m30s (limit 15m0s) on pull requests 9907, 9955 and 9974, and its passing runs
+    # that day took 7m53s to 15m28s (9897). The test step alone is "go test -timeout=10m" on a
+    # package of about 610 s on 8 loaded cores (scripts/ci-runner/heavy-workflows.txt), after
+    # kind, Gitea, go vet and the -race build; 30 is about twice the slowest passing run.
+    timeout-minutes: 30
     services:
       gitea:
         image: gitea/gitea:1.22
@@ -69,12 +74,14 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
 
       - name: Set up kind cluster
         uses: helm/kind-action@v1.10.0
         with:
-          cluster_name: g117-int
+          cluster_name: g117-int-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           wait: 120s
 
       # G117.3c follow-up #2797 — helm/kind-action@v1.10.0 writes the kind

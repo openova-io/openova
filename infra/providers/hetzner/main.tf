@@ -16,7 +16,7 @@
 
 # ── Network: ONE hcloud_network PER REGION — no shared private net ────────
 #
-# Founder ruling 2026-05-15 (see docs/SOVEREIGN-MULTI-REGION-DOD.md A2):
+# Founder decision of 2026-05-15 (see docs/SOVEREIGN-MULTI-REGION-DOD.md A2):
 #
 #   > "fuck!!! You can never use private links between regions, why are you
 #   >  wasting my time, how many times I need to explain the architecture!!!
@@ -89,17 +89,17 @@ locals {
   }
   region_cluster_cidr = {
     for k, _ in local.region_index :
-    k => format("10.%d.0.0/16", 42 + local.region_index[k])
+    k => format("10.%d.0.0/16", 42 + local.region_position[k])
   }
   region_service_cidr = {
     for k, _ in local.region_index :
-    k => format("10.%d.0.0/16", 96 + local.region_index[k])
+    k => format("10.%d.0.0/16", 96 + local.region_position[k])
   }
 
   # NET-110: the one range that holds the pod CIDR of every region. The
   # network registry states it as podSupernet; first boot gives it to
   # Cilium as the native-routing range.
-  pod_supernet = length(local.all_region_keys) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  pod_supernet = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Per-region canonical 4-segment region label per docs/NAMING-CONVENTION.md
   # §2.1: `{prov}-{reg}-{bb}-{env_type}`. For the Hetzner module the prov
@@ -256,8 +256,19 @@ resource "hcloud_firewall" "main" {
   # allocateLoadBalancerNodePorts:false, so node:30053 can never exist on a
   # fresh prov. Public DNS rides the standard :53 rules above.
 
-  # NET-012 — no rule for the mesh ports 2379 and 51871: profile.yaml gives this
-  # pack multiRegion: false, and a Sovereign of one region has no peer.
+  # The peers of the Sovereign (var.peer_registry_json), the regions that
+  # other packs build: every peer address is admitted on the WireGuard and API
+  # ports, one address each as a /32, never a range. No peer: no rule. The pack
+  # runs no mesh proxy (profile.yaml: multiRegion: false), so no mesh port.
+  dynamic "rule" {
+    for_each = [for p in local.peer_ports : p if length(local.peer_addresses) > 0]
+    content {
+      direction  = "in"
+      protocol   = rule.value.protocol
+      port       = tostring(rule.value.port)
+      source_ips = [for a in local.peer_addresses : "${a}/32"]
+    }
+  }
 
   # SSH (22) is intentionally NOT open to the world. When ssh_allowed_cidrs is
   # set, we add a narrow rule for those operators only; otherwise the rule is
@@ -279,7 +290,7 @@ resource "hcloud_firewall" "main" {
   }
 }
 
-# ── SSH key: from wizard input, never auto-generated ──────────────────────
+# ── SSH key: made by catalyst-api, private half held by no one ───────────
 
 resource "hcloud_ssh_key" "main" {
   name       = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}"
@@ -306,17 +317,17 @@ locals {
   # PROD rate-limit unblock for clusters/_template/sovereign-tls/cilium-
   # gateway-cert.yaml). The sovereign-tls Kustomization's
   # postBuild.substitute WILDCARD_CERT_ISSUER below resolves to:
-  #   - letsencrypt-dns01-staging-powerdns  when qa_test_session_enabled (or
+  #   - letsencrypt-dns01-staging-own-zone  when qa_test_session_enabled (or
   #     wildcard_cert_use_staging) is "true" → fast iteration, no rate limit
-  #   - letsencrypt-dns01-prod-powerdns     when "false" → real-trusted cert
+  #   - letsencrypt-dns01-prod-own-zone     when "false" → real-trusted cert
   # Both ClusterIssuers are shipped by bp-cert-manager-powerdns-webhook
-  # (bootstrap-kit slot 49). Without this, cilium-gateway-cert.yaml
-  # always hits PROD even on qaTestEnabled Sovereigns, and the 5/168h
-  # rate limit pins the Gateway to a `Ready=False` Certificate.
-  # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
-  # delegates the zone to it: its kept decision, the input zone_delegated, which
-  # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
-  wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
+  # (bootstrap-kit slot 49) and write to the Sovereign's own PowerDNS, which
+  # holds its delegated zone; kit slot 11 reads this key. There is no central
+  # issuer pair: a Sovereign holds no key to the parent's PowerDNS (SOV-311).
+  # Without the staging switch, cilium-gateway-cert.yaml always hits PROD even
+  # on qaTestEnabled Sovereigns, and the 5/168h rate limit pins the Gateway to
+  # a `Ready=False` Certificate.
+  wildcard_cert_issuer = format("letsencrypt-dns01-%s-own-zone", var.wildcard_cert_use_staging == "true" ? "staging" : "prod")
 
   # ── Cilium Gateway listeners per parent zone (issue #831, parent #827) ───
   # The Sovereign supports N parent zones (primary + 0..N org-pool). For
@@ -595,7 +606,7 @@ locals {
   # (e.g. omantel + hel1 -> omantel-hel) when the operator left
   # var.cluster_mesh_name empty, OR honour the explicit override per
   # region (RegionSpec.cluster_mesh_name when present).  cluster.id is
-  # derived as `var.cluster_mesh_id + 1 + index(secondary_regions, k)`
+  # derived as `var.cluster_mesh_id + local.region_position[k]`
   # so the primary region keeps id=cluster_mesh_id and each peer claims
   # the next free id within the mesh — matching the registry convention
   # in docs/CLUSTERMESH-CLUSTER-IDS.md (mesh-omantel: fsn=1, hel=2, ...).
@@ -618,7 +629,7 @@ locals {
   secondary_region_cluster_mesh_id = {
     for k, _ in local.secondary_regions :
     k => var.cluster_mesh_id == 0 ? 0 : (
-      var.cluster_mesh_id + 1 + index(keys(local.secondary_regions), k)
+      var.cluster_mesh_id + local.region_position[k]
     )
   }
 
@@ -670,8 +681,9 @@ locals {
 
   # SOV-132: the node registry file /etc/rancher/k3s/registries.yaml, built
   # from the variables document by the rule of contract C5 (Go form:
-  # upstream.Variables.RegistriesYAML): each proxy name lists this region's
-  # registry, then (while SOVEREIGN_CONSUME is origin) its origin, with a
+  # upstream.Variables.RegistriesYAML; the mirrors come from the one template
+  # of all clouds, SOV-654): each proxy name lists (while SOVEREIGN_CONSUME is
+  # origin) its origin, then this region's registry, with a
   # rewrite to its project path when that is not empty; then entries for
   # LOCAL_REGISTRY_HOST, for ORIGIN_REGISTRY_HOST (while origin, unless it is a
   # proxy name) and "*". With --disable-default-registry-endpoint no name falls
@@ -686,15 +698,16 @@ locals {
   }
   node_registry_hosted_rewrites = {}
   registry_mirror_yaml_hetzner = jsonencode({
-    mirrors = merge(
-      { for n, p in local.node_registry_projects : n => merge(
-        { endpoint = concat([local.node_registry_local], local.node_registry_origin_on ? [local.node_registry_origin[n]] : []) },
-        { for k, r in { rewrite = lookup(local.node_registry_hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(local.node_registry_hosted_rewrites), n) },
-      ) },
-      { (var.variables["LOCAL_REGISTRY_HOST"]) = { endpoint = [local.node_registry_local] } },
-      { for h in [var.variables["ORIGIN_REGISTRY_HOST"]] : h => { endpoint = [local.node_registry_local, local.node_registry_origin_host] } if local.node_registry_origin_on && !contains(keys(local.node_registry_projects), h) },
-      { "*" = { endpoint = [local.node_registry_local] } },
-    )
+    mirrors = jsondecode(templatefile("${path.module}/../_shared/node-registry-mirrors.tftpl", {
+      projects             = local.node_registry_projects
+      own                  = local.node_registry_local
+      origin_on            = local.node_registry_origin_on
+      origin               = local.node_registry_origin
+      origin_host          = local.node_registry_origin_host
+      hosted_rewrites      = local.node_registry_hosted_rewrites
+      local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
+      origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
+    }))
     configs = {
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
@@ -713,7 +726,7 @@ locals {
   # providerID patch — runcmd list-item. hcloud://<server-id> from metadata.
   # Non-fatal: bp-hcloud-ccm may set it later. Plain POSIX (dash -n clean).
   provider_id_cmd_hetzner = <<-EOT
-    - 'HCLOUD_SERVER_ID=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/instance-id) && NODE_NAME=$(hostname) && for i in $(seq 1 30); do kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get node "$NODE_NAME" >/dev/null 2>&1 && kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml patch node "$NODE_NAME" --type=merge -p "{\"spec\":{\"providerID\":\"hcloud://$HCLOUD_SERVER_ID\"}}" && break || sleep 5; done || echo "providerID patch failed after 30 retries (non-fatal — bp-hcloud-ccm may set it later)"'
+    - 'HCLOUD_SERVER_ID=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/instance-id) && NODE_NAME=$(hostname) && for i in $(seq 1 30); do kubectl get node "$NODE_NAME" >/dev/null 2>&1 && kubectl patch node "$NODE_NAME" --type=merge -p "{\"spec\":{\"providerID\":\"hcloud://$HCLOUD_SERVER_ID\"}}" && break || sleep 5; done || echo "[provider-id] patch failed (non-fatal)"'
   EOT
 
   # No Crossplane provider package of its own: provider-opentofu, which the
@@ -728,17 +741,25 @@ locals {
   # item (2-space indented `- |`). cp_private_ip is injected via the shared
   # template's interpolation, so this prelude references it as a shell var
   # baked at render time. Plain POSIX (dash -n clean).
+  # The extra NIC is any link but lo, eth0 (the public NIC) and the virtual
+  # ones. CLD-183: the last line waits up to 120 s for the seal volume, which
+  # this cloud attaches only after the server exists; the template's volume
+  # step after this prelude stops the boot with code 96 if it never comes.
+  # The bytes it and the volume step add are paid for in this pack: the
+  # providerID patch reads the KUBECONFIG the template exports before it, the
+  # PUT-back reuses the template's NODE_EXTERNAL_IP (read from metadata by
+  # node_external_ip_cmd_hetzner and checked non-empty) instead of a second
+  # metadata read, and three log lines are shorter.
   provider_prelude_hetzner = <<-EOT
     - |
       EXPECTED_PRIVATE_IP="10.0.1.2"
-      PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
-      echo "[private-nic] waiting for $${EXPECTED_PRIVATE_IP} on any interface (primary=$${PRIMARY_NIC})..."
+      echo "[private-nic] waiting for $${EXPECTED_PRIVATE_IP}..."
       for i in $(seq 1 60); do
         if ip -4 addr show | grep -qE "inet $${EXPECTED_PRIVATE_IP}/"; then
           echo "[private-nic] $${EXPECTED_PRIVATE_IP} is up (iter $${i})"
           break
         fi
-        EXTRA=$(ip -br link | awk -v primary="$${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
+        EXTRA=$(ip -br link | awk '$1 != "lo" && $1 != "eth0" && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
         if [ -n "$${EXTRA}" ] && ! grep -q "$${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
           echo "[private-nic] generating netplan stanza for $${EXTRA}"
           cat >/etc/netplan/60-private-network.yaml <<NETPLAN
@@ -757,15 +778,17 @@ locals {
         sleep 2
       done
       if ! ip -4 addr show | grep -qE "inet $${EXPECTED_PRIVATE_IP}/"; then
-        echo "[private-nic] FATAL: $${EXPECTED_PRIVATE_IP} never appeared after 120s; k3s would crashloop" >&2
+        echo "[private-nic] FATAL: $${EXPECTED_PRIVATE_IP} not up after 120s" >&2
         ip -br addr >&2
         exit 1
       fi
+      for i in $(seq 60); do [ -b ${module.seal.volume_device} ] && break; sleep 2; done
   EOT
 
   # kubeconfig PUT-back — Hetzner. Rewrites, in place, the 127.0.0.1 of the
   # parent-bootstrap kubeconfig (written by the shared template just before
-  # this block, SOV-140) to the CP's PUBLIC IPv4 (from metadata) so the
+  # this block, SOV-140) to the CP's PUBLIC IPv4 (NODE_EXTERNAL_IP, which the
+  # template's k3s step read from metadata earlier in the same script) so the
   # cross-cloud mothership can reach the apiserver on 6443, then PUTs it with a
   # Bearer header (issue #183 Option D). The node's administrator file
   # /etc/rancher/k3s/k3s.yaml is never sent; the shared template deletes the
@@ -774,7 +797,7 @@ locals {
   # Primary region → no `?region=` suffix (stored at <id>.yaml). Plain POSIX.
   # The `kubeconfig_put_region_suffix_*` differs primary("") vs secondary("?region=<k>").
   kubeconfig_put_block_hetzner_primary = <<-EOT
-    - 'CP_PUBLIC_IPV4=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4) && sed -i "s|https://127.0.0.1:6443|https://$${CP_PUBLIC_IPV4}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+    - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
     - |
       curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
         -X PUT \
@@ -785,8 +808,9 @@ locals {
   EOT
 
   # cloud-credentials Secret — Hetzner. hcloud-token + the autoscaler keys
-  # (hcloud-cloud-init / network / firewall / ssh-key names) the bp-cluster-
-  # autoscaler-hcloud HelmRelease lifts via valuesFrom (#921 / #1778).
+  # (network / firewall / ssh-key names) the bp-cluster-autoscaler-hcloud
+  # HelmRelease lifts via valuesFrom (#921 / #1778). SOV-153: the worker
+  # cloud-init is no longer written here; the chart renders it.
   cloud_credentials_secret_yaml_hetzner_primary = <<-EOT
     apiVersion: v1
     kind: Secret
@@ -796,35 +820,17 @@ locals {
     type: Opaque
     stringData:
       hcloud-token: ${var.hcloud_token}
-      hcloud-cloud-init: ${base64encode(local.worker_cloud_init)}
       hcloud-network-name: ${hcloud_network.region["primary"].name}
       hcloud-firewall-name: ${hcloud_firewall.main.name}
       hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
-      # #4739: empty cross-cloud placeholders. The cloud-agnostic
-      # opentofu-cloud-adoption Composition wires HW_ACCESS_KEY / HW_SECRET_KEY /
-      # HW_PROJECT_ID / HW_REGION_NAME via REQUIRED secretKeyRefs (the
-      # provider-opentofu Workspace env schema has no `optional` field). Without
-      # these keys on a Hetzner Sovereign every adoption Workspace fails Sync
-      # "couldn't find key huawei-ak…". Empty values are inert (cloud==hetzner so
-      # the huaweicloud data lookups have count=0 and that provider is unused).
-      huawei-ak: ""
-      huawei-sk: ""
-      huawei-project-id: ""
-      huawei-region: ""
   EOT
 
-  # ── Worker cloud-init computed BEFORE the control-plane cloud-init so it
-  # can be threaded into the CP template as `worker_cloud_init_b64`
-  # (issue #921). The CP cloud-init writes the base64-encoded value
-  # under the `hcloud-cloud-init` key of the canonical
-  # `flux-system/cloud-credentials` Secret, which the bp-cluster-autoscaler-
-  # hcloud HelmRelease lifts via Flux `valuesFrom` into
-  # `clusterAutoscalerHcloud.cloudInit`. cluster-autoscaler 1.32.x's
-  # Hetzner provider FATALs at startup ("`HCLOUD_CLUSTER_CONFIG` or
-  # `HCLOUD_CLOUD_INIT` is not specified") without it. The autoscaler-
-  # spawned worker uses the IDENTICAL bootstrap as Phase-0 workers so
-  # k3s join token, control-plane address, hardening drop-ins are all
-  # already aligned.
+  # ── Worker cloud-init of the Phase-0 workers. SOV-153: the autoscaler-
+  # spawned worker's copy no longer travels in the control plane's user
+  # data (it was 8 KB of it); bp-cluster-autoscaler-hcloud renders the
+  # same bytes from the variables document and the k3s-join Secret
+  # (templates/_worker-cloudinit.tpl), proven byte for byte by
+  # tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go.
   worker_cloud_init = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     sovereign_fqdn             = var.sovereign_fqdn
     k3s_version                = var.k3s_version
@@ -880,7 +886,7 @@ locals {
       local.region_canonical_label[keys(local.secondary_regions)[0]]
     ) : ""
     cluster_mesh_name   = var.cluster_mesh_name
-    cluster_mesh_id     = var.cluster_mesh_id
+    cluster_mesh_id     = local.primary_region_cluster_mesh_id
     k3s_version         = var.k3s_version
     k3s_server_token    = random_password.k3s_server_token["primary"].result
     k3s_agent_token     = random_password.k3s_agent_token["primary"].result
@@ -893,7 +899,7 @@ locals {
     marketplace_enabled = var.marketplace_enabled
     qa_fixtures_enabled = var.qa_fixtures_enabled
     # SOV-133: the variables document (contract C5). The shared template
-    # sets the substitute FIRE_CUTOVER_ON_HANDOVER from its key HANDOVER_AUTO.
+    # reads its OCIRepository catalog from it (SOV-510).
     variables = var.variables
     # #4053 console-isolation toggle (Refs #4431 #4212) → shared template's
     # SOVEREIGN_CONSOLE_GATEWAY substitute → slot-13 ingress.gateway.parentRef.name.
@@ -924,9 +930,7 @@ locals {
     object_storage_access_key  = var.object_storage_access_key
     object_storage_secret_key  = var.object_storage_secret_key
     harbor_robot_token         = var.harbor_robot_token
-    powerdns_api_key           = var.powerdns_api_key
-    pdm_basic_auth_user        = var.pdm_basic_auth_user
-    pdm_basic_auth_pass        = var.pdm_basic_auth_pass
+    model_upstream_key         = var.model_upstream_key
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
     catalyst_api_url           = var.catalyst_api_url
@@ -970,7 +974,7 @@ locals {
     # exist so user pods don't schedule on the CP.
     k3s_extra_args = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller ${var.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
     # PUT-back: primary region → no ?region= suffix (catalyst-api stores at
-    # <id>.yaml). Public IP from Hetzner metadata (rewrite 127.0.0.1→public).
+    # <id>.yaml). Public IP: NODE_EXTERNAL_IP (rewrite 127.0.0.1→public).
     kubeconfig_put_block = local.kubeconfig_put_block_hetzner_primary
 
     # CLD-132 — the provider tests of the shared template, as inputs. No
@@ -983,6 +987,19 @@ locals {
     render_region_kustomization = false
     gateway_host_network        = false
     provider_overlay_path       = "./clusters/_template/providers/hetzner"
+    node_content_version        = var.node_content_digest == "" ? var.node_content_version : ""
+    parent_defaults_from_image  = var.parent_defaults_from_image
+    firstboot_sources = {
+      registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user           = "robot$openova-bot"
+      registry_pull_password       = var.harbor_robot_token
+      kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig"
+      kubeconfig_retries           = 60
+      kubeconfig_retry_seconds     = 10
+      k3s_oidc                     = true
+      k3s_disable_cloud_controller = true
+      k3s_control_plane_taint      = var.worker_count > 0
+    }
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 }
 
@@ -1498,7 +1515,7 @@ locals {
       marketplace_enabled = var.marketplace_enabled
       qa_fixtures_enabled = var.qa_fixtures_enabled
       # SOV-133: the variables document (contract C5). The shared template
-      # sets the substitute FIRE_CUTOVER_ON_HANDOVER from its key HANDOVER_AUTO.
+      # reads its OCIRepository catalog from it (SOV-510).
       variables = var.variables
       # #4053 console-isolation toggle (Refs #4431 #4212) → shared template's
       # SOVEREIGN_CONSOLE_GATEWAY substitute → slot-13 ingress.gateway.parentRef.name.
@@ -1529,9 +1546,7 @@ locals {
       object_storage_access_key  = var.object_storage_access_key
       object_storage_secret_key  = var.object_storage_secret_key
       harbor_robot_token         = var.harbor_robot_token
-      powerdns_api_key           = var.powerdns_api_key
-      pdm_basic_auth_user        = var.pdm_basic_auth_user
-      pdm_basic_auth_pass        = var.pdm_basic_auth_pass
+      model_upstream_key         = var.model_upstream_key
       handover_jwt_public_key    = var.handover_jwt_public_key
       kubeconfig_bearer_token    = var.kubeconfig_bearer_token
       catalyst_api_url           = var.catalyst_api_url
@@ -1589,19 +1604,18 @@ locals {
         type: Opaque
         stringData:
           hcloud-token: ${var.hcloud_token}
-          hcloud-cloud-init: ${base64encode(local.secondary_region_worker_cloud_init[k])}
           hcloud-network-name: ${hcloud_network.region[k].name}
           hcloud-firewall-name: ${hcloud_firewall.main.name}
           hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
       CREDS
       # kubeconfig PUT-back — secondary region appends `?region=<k>` so
       # catalyst-api stores at <id>-<k>.yaml + phase1Watch spawns a per-region
-      # helmwatch.Bridge. Public IP from Hetzner metadata. runcmd 0-indent items.
+      # helmwatch.Bridge. Public IP: NODE_EXTERNAL_IP. runcmd 0-indent items.
       # Sends the parent-bootstrap kubeconfig, never k3s.yaml (SOV-140). Then
       # posts it once more to the per-region channel with the handover-peer
       # kubeconfig under the key peerKubeconfig (SOV-141).
-      kubeconfig_put_block = <<-PUT
-        - 'CP_PUBLIC_IPV4=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4) && sed -i "s|https://127.0.0.1:6443|https://$${CP_PUBLIC_IPV4}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
+      kubeconfig_put_block       = <<-PUT
+        - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
         - |
           curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
             -X PUT \
@@ -1617,15 +1631,29 @@ locals {
             --data-binary @- \
             "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
       PUT
+      node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
+      parent_defaults_from_image = var.parent_defaults_from_image
+      firstboot_sources = {
+        registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+        registry_pull_user           = "robot$openova-bot"
+        registry_pull_password       = var.harbor_robot_token
+        kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig?region=${k}"
+        kubeconfig_channel           = "always"
+        kubeconfig_region_key        = k
+        kubeconfig_retries           = 60
+        kubeconfig_retry_seconds     = 10
+        k3s_oidc                     = true
+        k3s_disable_cloud_controller = true
+        k3s_control_plane_taint      = r.worker_count > 0
+      }
     }), "/(?m)^[ ]*#( |$).*\n/", "")
   }
 
   # Per-secondary-region worker cloud-init — joins the secondary region's
-  # own k3s CP via the secondary subnet's first usable IP (cidrhost(.../24, 2)).
-  # Phase-0 workers use this; cluster-autoscaler-spawned workers in the
-  # secondary region use the b64 form threaded into the secondary CP's
-  # cloudinit (HCLOUD_CLOUD_INIT env var on bp-cluster-autoscaler-hcloud,
-  # per issue #921).
+  # own k3s CP at local.secondary_region_cp_ips[k]. Phase-0 workers use
+  # this; since SOV-153 bp-cluster-autoscaler-hcloud renders the
+  # autoscaler-spawned worker's copy in the region (no longer threaded
+  # through the secondary CP's user data).
   secondary_region_worker_cloud_init = {
     for k, r in local.secondary_regions :
     k => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -1640,15 +1668,15 @@ locals {
   }
 
   # #7893 — the Flux bootstrap document of the primary and of each secondary
-  # control-plane render, decoded as cloud-init decodes it on the node. The
-  # render carries it packed (`encoding: gz+b64`), so its text is not in the
-  # render; tests/multi_region.tftest.hcl reads it here. Nothing else uses
+  # control-plane render, as cloud-init writes it on the node. The render
+  # carries it plain (SOV-153), as a literal block six spaces deeper than the
+  # file; tests/multi_region.tftest.hcl reads it here. Nothing else uses
   # it, and null (never an error) when the entry is missing, so a plan cannot
   # fail on it.
-  flux_bootstrap_entry_re      = "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n"
-  control_plane_flux_bootstrap = try(base64gunzip(regex(local.flux_bootstrap_entry_re, local.control_plane_cloud_init)[0]), null)
+  flux_bootstrap_path          = "/var/lib/catalyst/flux-bootstrap.yaml"
+  control_plane_flux_bootstrap = try(one([for f in yamldecode(local.control_plane_cloud_init).write_files : f.content if f.path == local.flux_bootstrap_path]), null)
   secondary_region_flux_bootstrap = {
-    for k, ud in local.secondary_region_cloud_init : k => try(base64gunzip(regex(local.flux_bootstrap_entry_re, ud)[0]), null)
+    for k, ud in local.secondary_region_cloud_init : k => try(one([for f in yamldecode(ud).write_files : f.content if f.path == local.flux_bootstrap_path]), null)
   }
 }
 
@@ -1910,7 +1938,7 @@ locals {
   )
 
   network_registry_cluster_id = merge(
-    { primary = var.cluster_mesh_id },
+    { primary = local.primary_region_cluster_mesh_id },
     local.secondary_region_cluster_mesh_id,
   )
 
@@ -1967,4 +1995,95 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.all_region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── Seal volume (contract C8, CLD-183) ────────────────────────────────────
+# One 10 GB volume (the smallest this cloud sells) per control-plane node,
+# keyed by the node's name suffix (cp1..cp3 in the primary region, <region
+# key>-cp1 in a secondary one). The hook names the device the node sees it
+# as (module.seal.volume_device); the first-boot template formats it and
+# mounts it at /var/lib/catalyst/seal, where the OpenBao seal key rests. This
+# cloud attaches a volume only after its server exists, so the attachment
+# follows the server and the provider prelude waits for the device before
+# the template's volume step (which stops the boot with code 96 when the
+# device is missing). The volume carries the purge label of a wipe.
+#
+# A Sovereign already running: the plan adds the volume and its attachment
+# and changes nothing on the server (user_data is ignored after creation, so
+# no replacement and no reboot). The volume is attached empty; the key of
+# that node stays on its system disk until someone moves it (format with
+# label catalyst-seal, copy /var/lib/catalyst/seal, add the fstab line,
+# mount, shred the old copy). Only a node created after this change has the
+# key on the volume from its first boot.
+locals {
+  seal_volume_location = merge(
+    { for i in range(local.control_plane_count) : "cp${i + 1}" => var.region },
+    { for k, r in local.secondary_regions : "${k}-cp1" => r.cloud_region },
+  )
+  seal_volume_server_id = merge(
+    { for i, s in hcloud_server.control_plane : "cp${i + 1}" => s.id },
+    { for k, s in hcloud_server.secondary_control_plane : "${k}-cp1" => s.id },
+  )
+}
+
+resource "hcloud_volume" "seal" {
+  for_each = local.seal_volume_location
+  name     = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}-${each.key}-seal"
+  size     = 10
+  location = each.value
+  labels = {
+    "catalyst.openova.io/sovereign" = var.sovereign_fqdn
+    "catalyst.openova.io/role"      = "seal"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^/dev/[a-z]", module.seal.volume_device))
+      error_message = "The seal hook of this pack gave no seal volume device. Every control-plane node of this pack carries a seal volume, and an empty or absent device would leave the OpenBao seal key on the system disk, so the plan is refused."
+    }
+  }
+}
+
+resource "hcloud_volume_attachment" "seal" {
+  for_each  = hcloud_volume.seal
+  volume_id = each.value.id
+  server_id = local.seal_volume_server_id[each.key]
+  automount = false
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+locals {
+  region_entry    = merge({ primary = var.regions[0] }, local.secondary_regions)
+  region_position = { for k in local.all_region_keys : k => local.region_entry[k].index >= 0 ? local.region_entry[k].index : local.region_index[k] }
+  region_total    = max(var.region_count_total, length(local.all_region_keys), [for p in values(local.region_position) : p + 1]...)
+
+  primary_region_cluster_mesh_id = var.cluster_mesh_id == 0 ? 0 : var.cluster_mesh_id + local.region_position["primary"]
+}
+
+# ── The peers of the Sovereign (var.peer_registry_json) ─────────────────
+# The network registry entries of the regions that other packs build. Each
+# region's firewall admits every peer address, the union of the peers'
+# egressAddresses and meshEndpoint.ips, one address each as a /32 and never a
+# range. An entry whose code is a region of this pack is skipped, so a region
+# never admits its own address a second time. No peer: no rule. The peers
+# reach no first-boot file and no output.
+locals {
+  peer_regions = [
+    for p in jsondecode(var.peer_registry_json == "" ? "[]" : var.peer_registry_json) : p
+    if !contains([for r in var.regions : r.code], try(p.code, ""))
+  ]
+  peer_addresses = sort(distinct(flatten([
+    for p in local.peer_regions : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))
+  ])))
+  peer_ports = tolist([
+    { name = "wireguard", protocol = "udp", port = 51871 },
+    { name = "api", protocol = "tcp", port = 6443 },
+  ])
 }

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -9,7 +12,9 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/topologyread"
 )
 
@@ -97,28 +102,54 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// Kyverno PolicyReports + 5 custom evaluators + EnvironmentPolicy
 	// weights into per-resource + per-Application + per-Org +
 	// per-Sovereign weighted scores. SSE for live updates, REST for
-	// snapshots, Prometheus /metrics + NATS JetStream KV
-	// `policy-rollup` for replayable history.
+	// snapshots, Prometheus /metrics; the history is the daily posture
+	// snapshot in Git (routes R16 and R20 below).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/scorecard", h.HandleComplianceScorecard)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/policies", h.HandleCompliancePolicies)
+	// R6 gives each policy's mode in every region, and route R7 switches it by
+	// one commit to every region (CMP-072).
+	modes := newPolicyModes(d.log, h, os.Getenv)
+	modes.Register(rg)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/policies/{name}", h.HandleCompliancePolicyByName)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/violations", h.HandleComplianceViolations)
 	// #4085 — per-resource compliance findings for the resource
 	// detail view's Compliance tab (kind+ns+name → its own policy
 	// pass/fail/skip table).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
-	// The posture routes R1 to R5 and the stream R19 (CMP-045).
-	compliance.Register(rg, h.CompliancePosture())
+	// The posture routes R1 to R5, the runtime detections R13 (CMP-101) and the
+	// stream R19 (CMP-045).
+	// Route R18 carries the break-glass uses of the console (CMP-152).
+	// Route R16 reads the daily posture snapshots and R20 commits the one of
+	// the day (CMP-131).
+	posture := newBreakGlassPosture(context.Background(), d.log, h, os.Getenv)
+	posture.Snapshots = newSnapshots(cmp.Or(d.ctx, context.Background()), d.log, h, os.Getenv)
+	compliance.Register(rg, posture)
+	// The same reads and stream under /api/v1/org/compliance, with the scope
+	// forced to the Organization of the session (CMP-141).
+	compliance.RegisterOrg(rg, posture)
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
-	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
+	// R8, R9 and R11 also answer under /api/v1/org/compliance for the
+	// Organization of the session only (CMP-141).
+	decisionRoutes := newDecisionRoutes(d.log, h, os.Getenv)
+	decisionRoutes.Register(rg)
+	decisionRoutes.RegisterOrg(rg, posture.Org)
+	// The routes of access targets and grants (ACC-121): every write is one
+	// commit to the intent repository; a grant is in force only when the
+	// primary region reports it Active. See internal/accessintent.
+	// A finding's disposition is forwarded to the access broker, and a hold of
+	// a reviewed session suspends its subject's grants in one commit (ACC-204).
+	accessRoutes := newAccessIntentRoutes(h.K8sCache, os.Getenv)
+	accessRoutes.Register(rg)
+	startAccessHolds(context.Background(), d.log, os.Getenv, accessRoutes)
+	// The write of a Gateway's web application firewall (NET-259): PUT adds or
+	// changes, DELETE removes, each one commit to the intent repository; only a
+	// Sovereign session at tier admin or owner may call it. See
+	// internal/handler/gatewayfirewall.
+	newGatewayFirewallRoutes(h.K8sCache, os.Getenv).Register(rg)
 	// The probe of journey J6 (CTL-130): the owner commits one label change of
 	// the placeholder intent-root, and J6 times its push to the writer cluster.
 	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)
-	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
-	// compliance aggregator: Falco runtime alerts (C11-008). The Trivy
-	// reports are read by compliance.Register, route R12 (CMP-091).
-	rg.Get("/api/v1/sovereigns/{id}/compliance/falco", h.HandleComplianceFalco)
 	// QA-loop iter-11 Fix #48 — Networking page surface. Each
 	// endpoint joins live K8s objects from the in-process k8scache
 	// Indexer (Cilium NetworkPolicies, ClusterMesh ConfigMaps,
@@ -130,13 +161,6 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/networking/clustermesh", h.HandleNetworkingClusterMesh)
 	rg.Get("/api/v1/sovereigns/{id}/networking/netbird", h.HandleNetworkingNetBird)
 	rg.Get("/api/v1/sovereigns/{id}/networking/hubble", h.HandleNetworkingHubble)
-	// EPIC-1 #1096 slice X — EnvironmentPolicy mode toggle backend
-	// for the slice U PolicyModeToggle widget. Writes
-	// EnvironmentPolicy.spec.compliance.modes; the EnvironmentPolicy
-	// controller (separately reconciled) flips Kyverno's per-namespace
-	// validationFailureAction. Requires tier-admin or higher per
-	// INVIOLABLE-PRINCIPLES #5.
-	rg.Put("/api/v1/sovereigns/{id}/environments/{env}/policy", h.HandleEnvironmentPolicyMode)
 
 	// Marketplace mode toggle (issue #710 wave 3b). The Sovereign
 	// Settings → Marketplace page POSTs here to enable/disable the
@@ -158,7 +182,7 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// access-matrix endpoint feeds the EPIC-3 U7 access-matrix UI
 	// with one pre-computed users × applications × tier grid.
 	rg.Post("/api/v1/sovereigns/{id}/rbac/assign", h.HandleRBACAssign)
-	rg.Get("/api/v1/sovereigns/{id}/rbac/access-matrix", h.HandleRBACAccessMatrix)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereigns/{id}/rbac/access-matrix", h.HandleRBACAccessMatrix)
 
 	// EPIC-3 (#1098) slice U8 — RBAC audit trail endpoints. List is
 	// paginated; stream is SSE. Both filter to the rbac-* audit-type
@@ -294,6 +318,32 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/continuum/{name}/settings", h.HandleContinuumSettingsGet)
 	rg.Get("/api/v1/sovereigns/{id}/dr/quorum/status", h.HandleDRQuorumStatus)
 	rg.Get("/api/v1/sovereigns/{id}/dr/replication-status", h.HandleDRReplicationStatus)
+}
+
+// policyModesHost is the part of the handler that newPolicyModes wires.
+type policyModesHost interface {
+	CompliancePosture() compliance.Deps
+	SetPolicyModes(func(*http.Request, []string) map[string]compliance.ModeView)
+}
+
+// newPolicyModes builds route R7 and the mode view of route R6 (CMP-072) over
+// the target of the posture routes, gives R6 that view, and uses the commit
+// library of package intent (intentGitConfig); without it a switch answers
+// 503. Who may switch is who may approve a waiver: decisions.Approver.
+func newPolicyModes(log *slog.Logger, h policyModesHost, getenv func(string) string) *compliance.Modes {
+	m := &compliance.Modes{FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Target: h.CompliancePosture().Target, May: decisions.Approver, Log: log}
+	h.SetPolicyModes(m.View)
+	cfg, err := intentGitConfig(getenv)
+	if err == nil {
+		var w *gitwrite.Client
+		if w, err = gitwrite.New(cfg); err == nil {
+			m.Git = w
+		}
+	}
+	if err != nil {
+		log.Warn("compliance modes: the commit library is not configured; a switch answers 503", "err", err)
+	}
+	return m
 }
 
 // newIntentProbe builds the probe route of journey J6 (CTL-130) on the fleet

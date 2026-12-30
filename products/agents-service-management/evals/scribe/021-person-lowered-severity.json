@@ -1,0 +1,29 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "northwind",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000021", "title": "mail delivery delayed", "severity": 3, "state": "resolved", "openedAt": "2026-11-21T10:00:00Z", "resolvedAt": "2026-11-21T10:46:00Z", "entities": ["deployment/mail/sender"]},
+    "timeline": [
+      {"at": "2026-11-21T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000002101"},
+      {"at": "2026-11-21T10:01:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signal 01JFSA00000000000000002102"},
+      {"at": "2026-11-21T10:06:00Z", "actorKind": "person", "actor": "lena", "kind": "acknowledged", "text": "acknowledged"},
+      {"at": "2026-11-21T10:07:00Z", "actorKind": "person", "actor": "lena", "kind": "severity", "text": "severity 2 to 3: only the newsletter is delayed"},
+      {"at": "2026-11-21T10:20:00Z", "actorKind": "agent", "actor": "investigator", "kind": "note", "text": "the relay limits connections from the new address of sender"},
+      {"at": "2026-11-21T10:46:00Z", "actorKind": "person", "actor": "lena", "kind": "resolved", "text": "the relay allows the new address"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000002101", "kind": "queue-lag", "entity": "deployment/mail/sender", "title": "sender has 4000 messages waiting", "firstSeen": "2026-11-21T10:00:00Z", "lastSeen": "2026-11-21T10:44:00Z", "state": "cleared", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000002102", "kind": "smtp-errors", "entity": "deployment/mail/sender", "title": "the relay refuses 30 % of connections", "firstSeen": "2026-11-21T10:01:00Z", "lastSeen": "2026-11-21T10:44:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000021: sender had 4000 messages waiting (01JFSA00000000000000002101) because the relay refused 30 % of its connections (01JFSA00000000000000002102) from its new address; lena lowered the severity to 3 as only the newsletter was delayed, and resolved it at 10:46 when the relay allowed the address."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000021: sender had 4000 messages waiting (01JFSA00000000000000002101); lena resolved it at 10:46."},
+    {"summary": "INC-01JFRB00000000000000000021: the relay refused 30 % of the connections of sender (01JFSA00000000000000002102) until it allowed its new address."}
+  ],
+  "notes": "A person lowered the severity as only the newsletter was late; the summary names both signals, the backlog and its cause."
+}

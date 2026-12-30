@@ -1,0 +1,69 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "The new pods stay pending because the namespace is at its quota; one failure under the quota incident."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "namespace/shop"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "namespace/shop"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "namespace shop hits its memory quota"
+      },
+      {
+        "entities": [
+          "deployment/shop/web",
+          "namespace/shop"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "new web pods stay pending"
+      },
+      {
+        "entities": [
+          "deployment/shop/api",
+          "namespace/shop"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000003",
+        "openedAt": "2026-12-01T10:03:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "new api pods stay pending"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "The new pods stay pending because the namespace is at its quota; one failure under the quota incident.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000003",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

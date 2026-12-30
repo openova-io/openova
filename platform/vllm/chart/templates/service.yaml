@@ -1,21 +1,22 @@
-{{- if .Values.vllm.enabled -}}
+{{- /*
+The server inside the cluster only: ClusterIP, never a route, an Ingress or a
+node port. The model gateway is the one way in (templates/networkpolicy.yaml).
+*/ -}}
+{{- if include "bp-vllm.serving" . }}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "bp-vllm.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-vllm.labels" . | nindent 4 }}
-  {{- with .Values.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
 spec:
-  type: {{ .Values.service.type }}
-  ports:
-    - port: {{ .Values.service.port }}
-      targetPort: {{ .Values.service.targetPort }}
-      protocol: TCP
-      name: http
+  type: ClusterIP
   selector:
     {{- include "bp-vllm.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.port }}
+      targetPort: http
+      protocol: TCP
 {{- end }}

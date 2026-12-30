@@ -13,8 +13,8 @@
 // Bearer verification:
 //
 //   - The handler reads the bearer from `Authorization: Bearer ...`
-//     (case-insensitive), computes SHA-256, hex-encodes, and uses
-//     `subtle.ConstantTimeCompare` against the persisted
+//     (case-insensitive) and compares its SHA-256 in constant time
+//     (package deploymentbearer) with the persisted
 //     `Deployment.kubeconfigBearerHash`. A mismatch returns 403 with
 //     `{"error":"invalid-bearer"}`.
 //   - The bearer is single-use: once `Result.KubeconfigPath` is set
@@ -74,19 +74,22 @@
 // bearer token, never logs the bearer hash. It logs deployment id,
 // byte length, and outcome class.
 //
-// The GET endpoint remains intentionally NOT authenticated at the
-// catalyst-api edge — it inherits whatever auth the franchise
-// console attaches. PUT is bearer-protected because the cloud-init
-// caller has no SSO context. Adding edge-auth to GET is out of
-// scope for this issue (separate ticket if needed).
+// GET needs a session and the ownership of the deployment
+// (checkOwnership). PUT is bearer-protected because the cloud-init
+// caller has no SSO context; that bearer ends when the hand-over of the
+// deployment is done (fireHandover). Both check a ?region= value against
+// the record's own regions before a path is built (package kubeconfigroute),
+// and PUT refuses a document that names a program or a file
+// (package kubeconfigrules).
 package handler
 
 import (
 	"bytes"
-	"crypto/subtle"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -98,6 +101,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -139,6 +144,9 @@ func (h *Handler) GetKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// fetch returned 89.167.22.182:6443 (primary), defeating D8/D9/D12
 	// per-region inspection from the CLI.
 	region := strings.TrimSpace(r.URL.Query().Get("region"))
+	if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, region) {
+		return
+	}
 
 	dep.mu.Lock()
 	var path string
@@ -161,7 +169,7 @@ func (h *Handler) GetKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// `<cloudRegion>-<i>` (e.g. `hel1-1`, `nbg1-2`) — see
 	// infra/hetzner/main.tf:509-513 + local.secondary_region_cloud_init's
 	// kubeconfig_postback_region. The mothership-to-chroot D16 fan-out in
-	// deployment_handover_export.go's regionKeysForExport ALSO emits
+	// deployment_handover_export.go (kubeconfigroute.ExportKeys) ALSO emits
 	// `<cloudRegion>-<i>` so the on-disk filename is
 	// `<id>-<cloudRegion>-<i>.yaml`. Operators + verifiers commonly call
 	// with just the bare `cloudRegion` (`?region=hel1`) because that's
@@ -488,16 +496,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-
-	// Extract bearer token. RFC 6750 §2.1 — case-insensitive scheme,
-	// single space separator. We trim aggressively to tolerate
-	// trailing whitespace from curl variants.
-	bearer := extractBearer(r.Header.Get("Authorization"))
-	if bearer == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{
-			"error":  "missing-bearer",
-			"detail": "Authorization: Bearer <token> header is required",
-		})
+	if refuseReleased(w, dep) {
 		return
 	}
 
@@ -510,7 +509,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// secondary region it means the secondaryKubeconfigPaths[region]
 	// entry is already populated.
 	dep.mu.Lock()
-	persistedHash := dep.kubeconfigBearerHash
+	persistedHash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, region, h.kubeconfigsDir, secondaryKubeconfigsDir())
 	alreadySet := false
 	if region == "" {
 		alreadySet = dep.Result != nil && dep.Result.KubeconfigPath != ""
@@ -521,32 +520,10 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.mu.Unlock()
 
-	if persistedHash == "" {
-		// CreateDeployment always mints a hash, so a missing one
-		// means this deployment was created before #183 landed (or
-		// some upstream bug). Refuse — accepting a kubeconfig
-		// against an unverifiable bearer would silently accept
-		// arbitrary YAML.
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "no-bearer-hash",
-			"detail": "this deployment has no bearer hash on record; refusing to accept a kubeconfig",
-		})
+	if !admitBearer(h, w, r, id, persistedHash, "to accept a kubeconfig") {
 		return
 	}
-
-	// Constant-time compare on the SHA-256 hex strings. We hash
-	// the inbound bearer first so timing differences in the
-	// comparison can't leak the prefix of the persisted hash.
-	inboundHash := hashBearerToken(bearer)
-	if subtle.ConstantTimeCompare([]byte(inboundHash), []byte(persistedHash)) != 1 {
-		h.log.Warn("kubeconfig PUT rejected: bearer mismatch",
-			"id", id,
-			"sovereignFQDN", dep.Request.SovereignFQDN,
-		)
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "invalid-bearer",
-			"detail": "bearer token does not match the deployment's expected hash",
-		})
+	if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, region) {
 		return
 	}
 
@@ -576,6 +553,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 			"error":  "empty-body",
 			"detail": "kubeconfig body is empty",
 		})
+		return
+	}
+	if kubeconfigroute.RefuseDocument(w, h.log, id, region, body) {
 		return
 	}
 
@@ -664,12 +644,8 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		dep.Error = ""
 		dep.FinishedAt = time.Time{}
 		dep.phase1Started = false
-		// The done/eventsCh channels were closed by runProvisioning
-		// when it called close(dep.eventsCh) / close(dep.done) at
-		// the end of the original run — see deployments.go after
-		// the runPhase1Watch invocation. Allocate fresh ones so the
-		// new watch's emits + SSE consumers + the close(...) in our
-		// goroutine below all see a live channel pair (mirrors
+		// runProvisioning closed both channels at the end of the first run:
+		// the new watch and its SSE consumers need a live pair (mirrors
 		// resumePhase1Watch).
 		dep.eventsCh = make(chan provisioner.Event, 256)
 		dep.done = make(chan struct{})
@@ -677,6 +653,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)
+	if relaunchAfterTerminalKubeconfigMissing {
+		takeUpDelegation(h, dep) // one that stopped after the last watch ended
+	}
 
 	h.log.Info("kubeconfig received from cloud-init",
 		"id", id,
@@ -686,7 +665,11 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		"relaunchAfterKubeconfigMissing", relaunchAfterTerminalKubeconfigMissing,
 	)
 
-	// Anthropic seed + Phase-1 watch launch happen ONCE per deployment, on
+	// Every region's kubeconfig renews the child's right to send notices: its
+	// keys are read through it. This does not wait (ADR-0044).
+	registerNotifyCaller(h, dep)
+
+	// The Phase-1 watch launch happens ONCE per deployment, on
 	// the primary CP's PUT. Secondary-region PUTs just deposit the
 	// per-region kubeconfig file; runPhase1Watch's per-region
 	// helmwatch.Bridge spawner picks them up at its next refresh.
@@ -696,23 +679,6 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// catalyst-system/sovereign-smtp-credentials in the cluster, and the
 	// parent's mailbox credential is never copied into a Sovereign.
 	if region == "" {
-		// Issues #4277 / #4111 — seed the Sovereign-side
-		// catalyst-system/sovereign-anthropic-credentials Secret from the
-		// mothership's own Anthropic credential.
-		//
-		// Before this, that Secret had two readers and NO writer anywhere
-		// in the repo: it came into existence only when a human ran
-		// `kubectl create secret` on that one Sovereign. Every Sovereign
-		// therefore started life with its Agenity workspaces unable to
-		// reach Anthropic, and the gap re-opened on every fresh prov.
-		//
-		// The seed cannot invent a credential the mothership does not
-		// hold — that branch skips loudly and provisioning continues
-		// exactly as before. What it removes is the per-Sovereign manual
-		// step for every Sovereign after the founder's one-time edit.
-		anthropicSeedOutcome := h.seedSovereignAnthropicCredentials(r.Context(), dep, string(body))
-		h.emitSovereignAnthropicSeedEvent(dep, anthropicSeedOutcome)
-
 		// Launch the helmwatch goroutine in the background.
 		//
 		// phase1WatchWG (test-only; nil in production) lets a test
@@ -746,24 +712,6 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// extractBearer returns the bearer plaintext from an Authorization
-// header value. Empty string indicates "no bearer present" — every
-// caller treats that as 401 unauthenticated.
-func extractBearer(authHeader string) string {
-	authHeader = strings.TrimSpace(authHeader)
-	if authHeader == "" {
-		return ""
-	}
-	const prefix = "bearer "
-	if len(authHeader) <= len(prefix) {
-		return ""
-	}
-	if !strings.EqualFold(authHeader[:len(prefix)], prefix) {
-		return ""
-	}
-	return strings.TrimSpace(authHeader[len(prefix):])
-}
-
 // writeFileAtomic0600 writes data to path atomically with mode 0600.
 // Same temp-file + rename pattern store.Save uses for the JSON
 // records, applied to the kubeconfig file.
@@ -795,4 +743,78 @@ func writeFileAtomic0600(path string, data []byte) error {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
+}
+
+// notifyJWKS reads the published signing keys of the cluster behind a
+// kubeconfig file. A test replaces it: a fake clientset has no raw request.
+var notifyJWKS = func(ctx context.Context, h *Handler, path string) ([]byte, error) {
+	cs, err := h.clientsetFromKubeconfigPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return cs.Discovery().RESTClient().Get().AbsPath("/openid/v1/jwks").DoRaw(ctx)
+}
+
+func notifyRegistrar(h *Handler) notifycallers.Registrar {
+	return notifycallers.Registrar{Log: h.log, Keys: func(ctx context.Context, path string) ([]byte, error) { return notifyJWKS(ctx, h, path) }}
+}
+
+// notifyChild shows dep to the registrar: whether it is gone, and the stored
+// kubeconfig of each region (the recorded ones and those a restart left on disk).
+func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
+	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode, Regions: dep.Request.Regions,
+		Gone: func() bool {
+			// dep may be out of date: a release puts another record in its place.
+			val, ok := h.deployments.Load(dep.ID)
+			if !ok {
+				return true
+			}
+			now := val.(*Deployment)
+			now.mu.Lock()
+			defer now.mu.Unlock()
+			return now.wipeInFlight || notifycallers.Ended(now.Status)
+		},
+		Kubeconfigs: func() map[string]string {
+			paths := map[string]string{}
+			for _, region := range onDiskSecondaryKubeconfigKeys(h.kubeconfigsDir, dep.ID) {
+				paths[region] = filepath.Join(h.kubeconfigsDir, dep.ID+"-"+region+".yaml")
+			}
+			dep.mu.Lock()
+			maps.Copy(paths, dep.secondaryKubeconfigPaths)
+			dep.mu.Unlock()
+			if path, ok := h.resolvePrimaryKubeconfigPath(dep); ok {
+				paths[notifycallers.PrimaryCluster] = path
+			}
+			return paths
+		}}
+}
+
+// registerNotifyCaller makes a child a caller of this Sovereign's notification
+// service (ADR-0044) and does not wait. A console never registers itself.
+func registerNotifyCaller(h *Handler, dep *Deployment) {
+	if !h.chrootServesDeployment(dep) {
+		notifyRegistrar(h).Register(notifyChild(h, dep))
+	}
+}
+
+// StartNotificationCallers registers every child whose kubeconfig is stored here.
+func StartNotificationCallers(h *Handler) {
+	h.deployments.Range(func(_, val any) bool {
+		if dep, ok := val.(*Deployment); ok {
+			registerNotifyCaller(h, dep)
+		}
+		return true
+	})
+}
+
+// RegisterNotificationCaller serves POST /api/v1/deployments/{id}/notification-caller
+// for a sovereign-admin: the registration of an existing child, made now.
+func RegisterNotificationCaller(h *Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		val, _ := h.deployments.Load(chi.URLParam(r, "id"))
+		dep, _ := val.(*Deployment)
+		if !notifycallers.Refused(w, callerIsSovereignAdmin(r), dep != nil) && !refuseReleased(w, dep) {
+			notifyRegistrar(h).Serve(w, r, notifyChild(h, dep))
+		}
+	}
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,70 +11,36 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgtenantrepos"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-// fakeGitOps records overlay writes/deletes and returns deterministic
-// SHAs.
+// fakeGitOps records the renders of the initial Applications' values and
+// renders none, as a Sovereign without the console's create function:
+// CTL-208, the API commits nothing to Git for an Organization.
 type fakeGitOps struct {
-	mu       sync.Mutex
-	writes   []store.OrganizationProvisionRecord
-	deletes  []store.OrganizationProvisionRecord
-	failNext bool
-	terminal bool // when true return a terminal-class error
+	mu      sync.Mutex
+	renders []store.OrganizationProvisionRecord
 }
 
-func (f *fakeGitOps) WriteTenantOverlay(_ context.Context, rec store.OrganizationProvisionRecord) (string, error) {
+func (f *fakeGitOps) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failNext {
-		f.failNext = false
-		if f.terminal {
-			return "", errors.New("terminal-config-error")
-		}
-		return "", errors.New("transient-network-error")
-	}
-	f.writes = append(f.writes, rec)
-	return "sha-" + rec.OrganizationID, nil
+	f.renders = append(f.renders, rec)
+	return nil, errNoInitialApplicationRenderer
 }
 
-func (f *fakeGitOps) DeleteTenantOverlay(_ context.Context, rec store.OrganizationProvisionRecord) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.deletes = append(f.deletes, rec)
-	return "sha-del-" + rec.OrganizationID, nil
-}
-
-// fakeDNS records calls + returns canned responses.
+// fakeDNS records the BYO CNAME checks + returns canned responses.
 type fakeDNS struct {
-	mu             sync.Mutex
-	provisionCalls []string
-	deproviCalls   []string
-	cnameCalls     []string
-	provisionErr   error
-	deprovisionErr error
-	cnameErr       error
-}
-
-func (f *fakeDNS) ProvisionFreeSubdomain(_ context.Context, sub, parent, ip, _ string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.provisionCalls = append(f.provisionCalls, sub+":"+parent+":"+ip)
-	return f.provisionErr
-}
-
-func (f *fakeDNS) DeprovisionFreeSubdomain(_ context.Context, sub, parent string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.deproviCalls = append(f.deproviCalls, sub+":"+parent)
-	return f.deprovisionErr
+	mu         sync.Mutex
+	cnameCalls []string
+	cnameErr   error
 }
 
 func (f *fakeDNS) ValidateBYOCNAME(_ context.Context, byo, legacy string, accepted ...string) error {
@@ -84,20 +49,6 @@ func (f *fakeDNS) ValidateBYOCNAME(_ context.Context, byo, legacy string, accept
 	tail := strings.Join(accepted, ",")
 	f.cnameCalls = append(f.cnameCalls, byo+"->"+legacy+"|"+tail)
 	return f.cnameErr
-}
-
-// fakeKCClients tracks calls.
-type fakeKCClients struct {
-	mu    sync.Mutex
-	calls []string
-	err   error
-}
-
-func (f *fakeKCClients) ProvisionOrganizationClients(_ context.Context, rec store.OrganizationProvisionRecord) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, rec.OrganizationID)
-	return f.err
 }
 
 // fakeTenantEmitter records events.
@@ -127,40 +78,37 @@ func (f *fakeTenantEmitter) EmitOrganizationDeleted(_ context.Context, r store.O
 	return nil
 }
 
-func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *TenantIndex) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
 	gitops := &fakeGitOps{}
 	dns := &fakeDNS{}
-	kc := &fakeKCClients{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
-		KeycloakClients:  kc,
 		Events:           emitter,
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		MaxRetryCount:    5,
 	})
 	wireOrgFluxSim(t, h, nil)
-	return h, gitops, dns, kc, emitter, registry
+	return h, gitops, dns, emitter, registry
 }
 
 func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
-	h, gitops, dns, kc, emitter, registry := newTestHandlerWithOrganizationDeps(t)
+	h, gitops, dns, emitter, registry := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -181,8 +129,9 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	// #5501 — the happy path is that every ORCHESTRATOR-side side effect ran
-	// (asserted below: overlay committed, DNS written, Keycloak clients
-	// created, registry row present). It is NOT that the Organization is
+	// (asserted below: registry row present; the DNS
+	// records and the console callback are the organization-controller's,
+	// CTL-202 and CTL-203). It is NOT that the Organization is
 	// provisioned: the boundary is authored downstream by the org-controller
 	// and this handler has no in-cluster client here, so the substrate was
 	// never observed. Terminal success over an unobserved substrate is the
@@ -195,20 +144,11 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	if got.ConsoleHost != "console.acme.otech.example" {
 		t.Errorf("console_host: %s", got.ConsoleHost)
 	}
-	if got.CommitSHA == "" {
-		t.Errorf("commit_sha empty")
-	}
-	if len(gitops.writes) != 1 {
-		t.Errorf("gitops writes: want 1 got %d", len(gitops.writes))
-	}
-	if len(dns.provisionCalls) != 1 {
-		t.Errorf("dns provision calls: want 1 got %d", len(dns.provisionCalls))
-	}
-	if got := dns.provisionCalls[0]; got != "acme:otech.example:192.0.2.10" {
-		t.Errorf("dns call shape: %s", got)
-	}
-	if len(kc.calls) != 1 {
-		t.Errorf("kc calls: want 1 got %d", len(kc.calls))
+	_ = gitops // CTL-208: nothing is committed to Git; the org-controller reconciles the Organization
+	// CTL-202: the pipeline writes no DNS record (the organization-controller
+	// does) and checks no CNAME for a free subdomain.
+	if len(dns.cnameCalls) != 0 {
+		t.Errorf("dns calls of a free subdomain: want none got %v", dns.cnameCalls)
 	}
 	if len(emitter.created) != 1 || len(emitter.changed) < 5 {
 		t.Errorf("events: created=%d changed=%d", len(emitter.created), len(emitter.changed))
@@ -232,7 +172,7 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 }
 
 func TestCreateOrganization_BYOValidationSuccess(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, dns, _, registry := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -261,7 +201,7 @@ func TestCreateOrganization_BYOValidationSuccess(t *testing.T) {
 }
 
 func TestCreateOrganization_BYOValidationFailureMarksTerminal(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, dns, _, registry := newTestHandlerWithOrganizationDeps(t)
 	dns.cnameErr = errBYOCNAMEMismatch
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
@@ -291,10 +231,13 @@ func TestCreateOrganization_BYOValidationFailureMarksTerminal(t *testing.T) {
 	}
 }
 
-func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
-	h, gitops, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
-	// First call fails transiently; reconcile should retry and succeed.
-	gitops.failNext = true
+// TestCreateOrganization_PendingAtTheRollIsCompleted — CTL-208: an
+// Organization the previous API left Pending (its overlay commit failed, or
+// the roll stopped it mid-pipeline) is completed by the new API, which
+// commits nothing: the reconcile pass advances it past the vCluster step to
+// the end of the orchestrator's ladder and clears the old error.
+func TestCreateOrganization_PendingAtTheRollIsCompleted(t *testing.T) {
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -304,22 +247,21 @@ func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.HandleCreateOrganization(w, req)
-
 	var first orgTenantResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &first)
-	if first.State == store.STSDone {
-		t.Fatalf("expected partial state on first call")
+
+	// The record as the previous API left it at the roll.
+	rec, ok := h.orgTenantDeps.Store.Get(first.OrganizationID)
+	if !ok {
+		t.Fatalf("precondition: record %s not stored", first.OrganizationID)
 	}
-	// Transient gitops failure leaves State=STSPending (retry budget not yet exhausted)
-	// + LastError populated. The reconciler picks this up on the next pass.
-	if first.State != store.STSPending {
-		t.Errorf("first state: want pending got %s", first.State)
-	}
-	if !strings.HasPrefix(first.LastError, "vcluster:transient:") {
-		t.Errorf("last_error prefix: %s", first.LastError)
+	rec.State = store.STSPending
+	rec.LastError = "vcluster:transient:transient-network-error"
+	rec.RetryCount = 2
+	if err := h.orgTenantDeps.Store.Save(&rec); err != nil {
+		t.Fatalf("seed the Pending record: %v", err)
 	}
 
-	// Now run reconciler — gitops returns SHA on second call.
 	h.ReconcileAllPending(context.Background())
 
 	r2 := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/"+first.OrganizationID, nil)
@@ -331,24 +273,23 @@ func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
 	h.HandleGetOrganization(w2, r2)
 	var second orgTenantResponse
 	_ = json.Unmarshal(w2.Body.Bytes(), &second)
-	// The retry is proven by the record having MOVED PAST the failing gitops
-	// step to the end of the orchestrator's own ladder. It does not reach
-	// STSDone here because no in-cluster client exists to observe the
-	// boundary (#5501) — the terminal promotion is exercised against an
-	// observed-Ready CR in org_create_fake_green_5501_test.go.
+	// The record MOVED PAST the vCluster step to the end of the orchestrator's
+	// own ladder. It does not reach STSDone here because no in-cluster client
+	// exists to observe the boundary (#5501) — the terminal promotion is
+	// exercised against an observed-Ready CR in org_create_fake_green_5501_test.go.
 	if second.State != store.STSTenantRegistered {
 		t.Fatalf("after reconcile: want %s got %s lastError=%s", store.STSTenantRegistered, second.State, second.LastError)
 	}
 	if second.LastError != "" {
-		t.Errorf("after a successful retry last_error must be cleared, got %q", second.LastError)
+		t.Errorf("the completed record keeps the old error %q", second.LastError)
 	}
-	if second.CommitSHA == "" {
-		t.Errorf("after a successful retry the overlay commit SHA must be recorded")
+	if got, _ := h.orgTenantDeps.Store.Get(first.OrganizationID); got.RetryCount != 0 {
+		t.Errorf("the completed record keeps retry count %d", got.RetryCount)
 	}
 }
 
 func TestCreateOrganization_ValidationErrors(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 	cases := []struct {
 		name string
 		body string
@@ -404,7 +345,7 @@ func TestCreateOrganization_OTECHFQDNUnconfiguredReturns503(t *testing.T) {
 }
 
 func TestListOrganizations(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 	for _, sub := range []string{"acme", "globex"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 			bytes.NewReader([]byte(`{"subdomain":"`+sub+`","admin_email":"admin@`+sub+`.test"}`)))
@@ -424,7 +365,7 @@ func TestListOrganizations(t *testing.T) {
 }
 
 func TestDeleteOrganization_RemovesFromRegistry(t *testing.T) {
-	h, gitops, _, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, registry := newTestHandlerWithOrganizationDeps(t)
 
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{"subdomain":"acme","admin_email":"a@b.test"}`)))
@@ -451,9 +392,6 @@ func TestDeleteOrganization_RemovesFromRegistry(t *testing.T) {
 	}
 	if _, ok := registry.Get("console.acme.otech.example"); ok {
 		t.Errorf("registry should be cleared after delete")
-	}
-	if len(gitops.deletes) != 1 {
-		t.Errorf("expected 1 gitops delete got %d", len(gitops.deletes))
 	}
 }
 
@@ -574,6 +512,7 @@ func TestRenderOrganizationOverlay_AgenityOIDCGateWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"oidcGate:",
+		"allowedGroups:\n        - acme",
 		"clientId: agenity-acme",
 	} {
 		if !strings.Contains(body, want) {
@@ -597,30 +536,27 @@ func TestRenderOrganizationOverlay_FreeSubdomain_AllChartsPresent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	for _, name := range []string{
-		"kustomization.yaml",
-		"namespace.yaml",
-		// vcluster.yaml deliberately absent (#4188): the per-Org vCluster
-		// is owned by the CRD org-controller, not this overlay.
-		"bp-keycloak.yaml",
-		"bp-newapi.yaml",
+	// CTL-208: only the initial Applications' values; the Organization's
+	// substrate (namespace, Keycloak, Certificate) is the org-controller's.
+	// AIP-181: no per-Organization gateway (bp-newapi) and no proxy shell
+	// (bp-openclaw) — the exact-length check below fails if either returns.
+	want := []string{
 		"bp-wordpress-tenant.yaml",
-		"bp-openclaw.yaml",
 		"bp-stalwart-tenant.yaml",
-		"certificate.yaml",
-	} {
+		"bp-agenity.yaml",
+	}
+	for _, name := range want {
 		body, ok := files[name]
 		if !ok {
 			t.Errorf("file %s missing", name)
 			continue
 		}
 		if !strings.Contains(body, "acme") && !strings.Contains(body, "t-acme") {
-			t.Errorf("file %s has no tenant identifier", name)
+			t.Errorf("file %s has no Organization identifier", name)
 		}
 	}
-	// Free-subdomain mode must NOT emit a Certificate.
-	if strings.Contains(files["certificate.yaml"], "kind: Certificate") {
-		t.Errorf("free-subdomain should not emit a Certificate; got: %s", files["certificate.yaml"])
+	if len(files) != len(want) {
+		t.Errorf("render wrote %v, want only %v", fileNames(files), want)
 	}
 }
 
@@ -665,11 +601,11 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	//    the rancher/k3s distro, the bare `chart: vcluster` ref, or a loft
 	//    sourceRef — any of those reintroduces the duplicate.
 	banned := []string{
-		"vc-acme",            // the legacy vc-<subdomain> HelmRelease name
-		"rancher/k3s",        // the un-mirrorable distro image
-		"chart: vcluster",    // the upstream vcluster chart
-		"name: loft",         // the loft HelmRepository sourceRef
-		`version: "0.19`,     // the stale 0.19.x pin
+		"vc-acme",         // the legacy vc-<subdomain> HelmRelease name
+		"rancher/k3s",     // the un-mirrorable distro image
+		"chart: vcluster", // the vcluster chart
+		"name: loft",      // the loft HelmRepository sourceRef
+		`version: "0.19`,  // the stale 0.19.x pin
 	}
 	for name, body := range files {
 		for _, b := range banned {
@@ -679,13 +615,7 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 		}
 	}
 
-	// 3. The kustomization resource list must not reference vcluster.yaml.
-	if strings.Contains(files["kustomization.yaml"], "vcluster.yaml") {
-		t.Errorf("#4188 regression: kustomization.yaml still lists vcluster.yaml:\n%s", files["kustomization.yaml"])
-	}
-
-	// 4. Re-rendering the SAME record is byte-identical and STILL carries
-	//    no vCluster — idempotency across repeated provision re-runs.
+	// 3. Re-rendering the SAME record STILL carries no vCluster.
 	files2, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {
 		t.Fatalf("re-render: %v", err)
@@ -693,480 +623,42 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	if _, ok := files2["vcluster.yaml"]; ok {
 		t.Errorf("#4188 regression: re-render re-introduced vcluster.yaml")
 	}
-	if files["kustomization.yaml"] != files2["kustomization.yaml"] {
-		t.Errorf("#4188: kustomization.yaml not idempotent across re-render")
-	}
 }
 
-// TestOrgTenantSharedHelmRepositories_NoLoft pins the shared
-// HelmRepository set to NOT reference the upstream loft chart repo. The
-// loft repo was the only source the legacy vc-<subdomain> overlay pulled
-// from; with the vCluster removed (#4188) it is dead weight and its
-// presence would imply the duplicate could come back.
-func TestOrgTenantSharedHelmRepositories_NoLoft(t *testing.T) {
-	if strings.Contains(orgtenantrepos.Template, "charts.loft.sh") {
-		t.Errorf("#4188 regression: shared HelmRepositories still reference charts.loft.sh:\n%s", orgtenantrepos.Template)
-	}
-	if strings.Contains(orgtenantrepos.Template, "name: loft") {
-		t.Errorf("#4188 regression: shared HelmRepositories still declare the loft HelmRepository:\n%s", orgtenantrepos.Template)
-	}
-}
-
-// TestOrgTenantSharedHelmRepositories_DeclaresAgenity pins the #4180/#4239
-// gap: the per-Org overlay emits a bp-agenity HelmRelease whose sourceRef
-// is HelmRepository/bp-agenity/flux-system, but the shared HelmRepository
-// set declared blocks ONLY for keycloak/cnpg/newapi/wordpress-tenant/
-// openclaw/stalwart-tenant — no bp-agenity. A fresh per-Org prov therefore
-// failed `HelmRepository bp-agenity not found`, only resolving when someone
-// hand-applied the HelmRepository (the forbidden kubectl patch). This test
-// asserts the block is present and shape-matches its siblings, and that
-// EVERY chart the overlay sourceRefs into has a declared HelmRepository.
-func TestOrgTenantSharedHelmRepositories_DeclaresAgenity(t *testing.T) {
-	// 1. bp-agenity must be declared.
-	if !strings.Contains(orgtenantrepos.Template, "name: bp-agenity") {
-		t.Fatalf("#4180 regression: shared HelmRepositories missing bp-agenity block:\n%s", orgtenantrepos.Template)
-	}
-
-	// 2. Every chart whose overlay HelmRelease pins
-	//    sourceRef: HelmRepository/bp-* MUST have a matching block, or the
-	//    rendered HR fails `HelmRepository <name> not found` on a fresh Org.
-	for _, want := range []string{
-		"name: bp-keycloak",
-		"name: bp-newapi",
-		"name: bp-wordpress-tenant",
-		"name: bp-openclaw",
-		"name: bp-stalwart-tenant",
-		"name: bp-agenity",
-	} {
-		if !strings.Contains(orgtenantrepos.Template, want) {
-			t.Errorf("shared HelmRepositories missing %q", want)
-		}
-	}
-	// #4920 — the per-Org bp-cnpg operator was removed; its HelmRepository
-	// must no longer be declared in the shared block.
-	if strings.Contains(orgtenantrepos.Template, "name: bp-cnpg") {
-		t.Errorf("#4920 regression: shared HelmRepositories still declares bp-cnpg (the per-Org operator was removed)")
-	}
-
-	// 3. Shape parity with the siblings: the bp-agenity block must carry
-	//    the canonical oci type + ghcr url + ghcr-pull secretRef + the
-	//    flux-system namespace, so Flux owns it (GitOps-managed, never a
-	//    hand-applied patch).
-	idx := strings.Index(orgtenantrepos.Template, "name: bp-agenity")
-	block := orgtenantrepos.Template[idx:]
-	for _, want := range []string{
-		"namespace: flux-system",
-		"type: oci",
-		"url: oci://ghcr.io/openova-io",
-		"name: ghcr-pull",
-	} {
-		if !strings.Contains(block, want) {
-			t.Errorf("bp-agenity HelmRepository block missing %q\n--- block ---\n%s", want, block)
-		}
-	}
-}
-
-// TestRenderOrganizationOverlay_AgenityHRResolvesToDeclaredRepo proves the
-// fresh-prov fix end-to-end: a rendered per-Org overlay emits the
-// bp-agenity HelmRelease AND its sourceRef HelmRepository is declared in
-// the shared set written alongside it (#4180).
-func TestRenderOrganizationOverlay_AgenityHRResolvesToDeclaredRepo(t *testing.T) {
+// TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond: the render
+// of one record is the same bytes at any time. The kustomization.yaml header
+// carried the wall clock to the second, so two renders that straddled a
+// second differed, and the idempotence check above failed about one run in
+// a few hundred. The second render here starts after the next whole second,
+// so a clock in any file of the overlay fails this test on every run.
+func TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond(t *testing.T) {
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID:  "t-acme",
 		Subdomain:       "acme",
 		DomainMode:      store.OrganizationDomainFreeSubdomain,
 		AdminEmail:      "admin@acme.test",
+		CompanyName:     "Acme Corp",
 		OTECHFQDN:       "otech.example",
 		VClusterName:    "vc-acme",
 		TenantNamespace: "org-t-acme",
 	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
+	first, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-
-	hr, ok := files["bp-agenity.yaml"]
-	if !ok {
-		t.Fatalf("bp-agenity.yaml missing from rendered overlay")
-	}
-	// The HR pins this exact source.
-	for _, want := range []string{
-		"kind: HelmRepository",
-		"name: bp-agenity",
-		"namespace: flux-system",
-	} {
-		if !strings.Contains(hr, want) {
-			t.Errorf("rendered bp-agenity HR missing sourceRef line %q\n--- rendered ---\n%s", want, hr)
-		}
-	}
-	// And that source is declared in the shared set written to the same
-	// overlay parent, so Flux resolves it (no `not found`, no hand-patch).
-	if !strings.Contains(orgtenantrepos.Template, "name: bp-agenity") {
-		t.Fatalf("#4180: rendered HR sourceRefs HelmRepository/bp-agenity but the shared set never declares it")
-	}
-}
-
-func TestRenderOrganizationOverlay_BYO_EmitsCertificate(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainBYO,
-		BYODomain:       "acme.com",
-		AdminEmail:      "admin@acme.com",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
+	now := time.Now()
+	time.Sleep(now.Truncate(time.Second).Add(time.Second + 50*time.Millisecond).Sub(now))
+	second, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {
-		t.Fatalf("render: %v", err)
+		t.Fatalf("re-render: %v", err)
 	}
-	body := files["certificate.yaml"]
-	if !strings.Contains(body, "kind: Certificate") {
-		t.Errorf("byo mode: Certificate missing")
+	if len(first) != len(second) {
+		t.Fatalf("re-render wrote %d files, the first render %d", len(second), len(first))
 	}
-	if !strings.Contains(body, "console.acme.com") {
-		t.Errorf("byo cert: dnsNames missing console.acme.com — got %s", body)
-	}
-}
-
-func TestRenderOrganizationOverlay_VersionsApplied(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@acme.test",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	versions := OrganizationChartVersions{
-		Keycloak: "1.2.3", CNPG: "0.5.0", WordPress: "0.1.0", OpenClaw: "0.1.0", Stalwart: "0.1.0",
-	}
-	files, err := renderOrganizationOverlay(rec, versions)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if !strings.Contains(files["bp-keycloak.yaml"], `version: "1.2.3"`) {
-		t.Errorf("keycloak version missing: %s", files["bp-keycloak.yaml"])
-	}
-	// #4920 — the per-Org bp-cnpg operator overlay was removed; no bp-cnpg.yaml
-	// is rendered (the cluster-wide platform operator reconciles Org Clusters).
-	if _, ok := files["bp-cnpg.yaml"]; ok {
-		t.Errorf("#4920 regression: bp-cnpg.yaml must not be rendered")
-	}
-}
-
-func TestRenderOrganizationOverlay_NoVersionsDefaultsToStar(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-acme",
-		Subdomain:       "acme",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@acme.test",
-		OTECHFQDN:       "otech.example",
-		VClusterName:    "vc-acme",
-		TenantNamespace: "org-t-acme",
-	}
-	files, _ := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if !strings.Contains(files["bp-keycloak.yaml"], `version: "*"`) {
-		t.Errorf("expected default '*' version: %s", files["bp-keycloak.yaml"])
-	}
-}
-
-// TestRenderOrganizationOverlay_OpenClawOIDCAndLLMBlocks asserts that the
-// bp-openclaw HelmRelease emits the canonical oidc.{issuerURL,clientId,
-// clientSecret} + llm.{baseURL,apiKey,defaultModel} blocks per umbrella
-// epic openova-io/openova#915. These blocks pre-wire OpenClaw to:
-//   - per-tenant Keycloak (alice's users log in via alice's Keycloak)
-//   - per-tenant NewAPI as the OpenAI-compatible LLM gateway
-//     (alice's OpenClaw chats route through alice's NewAPI which
-//     proxies to the configured channel — partner-hosted Qwen wired
-//     by C4 of #915).
-func TestRenderOrganizationOverlay_OpenClawOIDCAndLLMBlocks(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-alice",
-		Subdomain:       "alice",
-		ParentDomain:    "omantel.omani.works",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@alice.test",
-		CompanyName:     "Alice Corp",
-		OTECHFQDN:       "otech107.omani.works",
-		VClusterName:    "vc-alice",
-		TenantNamespace: "org-t-alice",
-	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	body, ok := files["bp-openclaw.yaml"]
-	if !ok {
-		t.Fatalf("bp-openclaw.yaml missing from rendered overlay")
-	}
-	// OIDC block (canonical).
-	wantOIDC := []string{
-		"    oidc:",
-		"      issuerURL: https://keycloak.alice.omantel.omani.works/realms/org-alice",
-		"      clientId: openclaw",
-		"      clientSecret:",
-		"        name: openclaw-oidc-client-secret",
-		"        key: OIDC_CLIENT_SECRET",
-	}
-	for _, line := range wantOIDC {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-openclaw oidc block missing line %q\n--- rendered ---\n%s", line, body)
+	for name, body := range first {
+		if second[name] != body {
+			t.Errorf("%s differs between two renders of the same record a second apart:\nfirst:\n%s\nsecond:\n%s", name, body, second[name])
 		}
-	}
-	// LLM block (canonical) — per-tenant NewAPI endpoint, NOT direct
-	// OpenAI; defaultModel is the placeholder NewAPI maps to the
-	// partner-hosted Qwen channel C4 wires at tenant-create time.
-	wantLLM := []string{
-		"    llm:",
-		"      baseURL: https://api.alice.omantel.omani.works/v1",
-		"      defaultModel: qwen3.6",
-	}
-	for _, line := range wantLLM {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-openclaw llm block missing line %q\n--- rendered ---\n%s", line, body)
-		}
-	}
-	// #6114 — the llm block must NOT pin a controller-side api-key Secret.
-	// It used to name `openclaw-newapi-controller-token`, which nothing in
-	// the repo has ever created, for a chart `secretKeyRef` that is now gone
-	// and a controller binary that never read the env. Assert on the SHAPE
-	// (an apiKey secret reference under llm:) rather than on the dead name,
-	// so reintroducing the same defect under a different name still fails.
-	if strings.Contains(body, "      apiKey:") {
-		t.Errorf("bp-openclaw llm block pins an apiKey Secret reference, but no producer for a "+
-			"controller-side NewAPI token exists (#6114). The end-user path is the per-user "+
-			"newapi-key-{uuid} Secret (ADR-0003 §3.3), not a chart-level token.\n--- rendered ---\n%s", body)
-	}
-	// Per-tenant LLM endpoint MUST be the Organization's own api.<sub>.<parent>,
-	// NEVER the otech-wide newapi.<otech-fqdn> (that would route every
-	// Organization's traffic through one shared gateway, defeating per-tenant
-	// channel routing).
-	if strings.Contains(body, "https://newapi.otech107.omani.works") {
-		t.Errorf("bp-openclaw llm.baseURL must be per-tenant api.<sub>.<parent>, not otech-wide newapi: %s", body)
-	}
-}
-
-// TestRenderOrganizationOverlay_NewAPIEmitted asserts the Organization tenant
-// overlay emits a per-tenant bp-newapi HelmRelease (#945). Without it
-// the bp-openclaw HR points at https://api.<sub>.<parent>/v1 with no
-// chart materialising that ingress — alice's OpenClaw boots and gets
-// NXDOMAIN on every chat request.
-//
-// The chart values must:
-//   - dependsOn bp-keycloak (admin-UI OIDC). Postgres is reconciled by the
-//     cluster-wide platform cnpg-system operator (#4920 removed the per-Org
-//     bp-cnpg operator); the chart still OWNS its CNPG Cluster via cnpg.enabled.
-//   - Emit ingress.host = api.<sub>.<parent> + ingress.adminHost =
-//     admin.<sub>.<parent> so OpenClaw's llm.baseURL resolves.
-//   - Wire auth.adminUI to the per-tenant Keycloak realm
-//     (alice's tenant Keycloak), NOT a shared otech-level IdP.
-//   - Enable defaultChannels.qwenPartner so the chart's channel-seed
-//     post-install Job auto-seeds the partner-hosted Qwen at install time
-//     (canonical first-otech default per #915 C4 PR #919).
-//   - NOT pin database.existingSecret / credentials.existingSecret to
-//     names nothing creates (#3858) — leave them unset so the chart's
-//     own cnpg.enabled + database-secret-sync-job + credentials.
-//     autoProvision path converges, and set valkey.enabled: false
-//     (the default cross-vCluster Redis is unreachable from the Org vc).
-func TestRenderOrganizationOverlay_NewAPIEmitted(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-alice",
-		Subdomain:       "alice",
-		ParentDomain:    "omantel.omani.works",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@alice.test",
-		CompanyName:     "Alice Corp",
-		OTECHFQDN:       "otech113.omani.works",
-		VClusterName:    "vc-alice",
-		TenantNamespace: "org-t-alice",
-	}
-	files, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	body, ok := files["bp-newapi.yaml"]
-	if !ok {
-		t.Fatalf("bp-newapi.yaml missing from rendered overlay")
-	}
-
-	// HelmRelease metadata.
-	for _, want := range []string{
-		"kind: HelmRelease",
-		"name: bp-newapi",
-		"namespace: org-t-alice",
-		"chart: bp-newapi",
-		`version: "*"`,    // unconfigured chart version falls back to "*"
-		"name: bp-newapi", // sourceRef.name
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("bp-newapi.yaml missing %q\n--- rendered ---\n%s", want, body)
-		}
-	}
-
-	// dependsOn: bp-keycloak only. #4920 removed the per-Org bp-cnpg operator;
-	// Postgres is reconciled by the cluster-wide platform cnpg-system operator,
-	// so bp-newapi must NOT dependsOn a (non-existent) per-Org bp-cnpg HR.
-	wantDependsOn := []string{
-		"  dependsOn:",
-		"    - name: bp-keycloak",
-		"      namespace: org-t-alice",
-	}
-	for _, line := range wantDependsOn {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-newapi.yaml dependsOn missing line %q\n--- rendered ---\n%s", line, body)
-		}
-	}
-	if strings.Contains(body, "name: bp-cnpg") {
-		t.Errorf("#4920 regression: bp-newapi.yaml must not dependsOn a per-Org bp-cnpg HR\n--- rendered ---\n%s", body)
-	}
-
-	// #4246 — install.disableWait + upgrade.disableWait MUST be set. The Pod
-	// gates on a non-empty SQL_DSN that the chart's POST-INSTALL db-dsn-sync hook
-	// PATCHes in; with wait enabled Helm blocks on Pod-Ready before running that
-	// hook → permanent deadlock + 15m install timeout. disableWait breaks it.
-	for _, line := range []string{
-		"  install:",
-		"  upgrade:",
-		"    disableWait: true",
-	} {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-newapi.yaml missing disableWait line %q (#4246 DSN deadlock)\n--- rendered ---\n%s", line, body)
-		}
-	}
-
-	// Ingress hosts — customer-API + admin UI.
-	wantIngress := []string{
-		"      host: api.alice.omantel.omani.works",
-		"      adminHost: admin.alice.omantel.omani.works",
-		"        issuer: letsencrypt-prod",
-	}
-	for _, line := range wantIngress {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-newapi.yaml ingress missing line %q\n--- rendered ---\n%s", line, body)
-		}
-	}
-
-	// Admin UI gated by the PER-TENANT Keycloak realm (NOT otech-wide).
-	wantAdminAuth := []string{
-		"        mode: keycloak",
-		"          issuer: https://keycloak.alice.omantel.omani.works/realms/org-alice",
-		"          clientId: newapi-admin",
-		"          existingSecret: newapi-oidc-client-secret",
-	}
-	for _, line := range wantAdminAuth {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-newapi.yaml auth.adminUI missing line %q\n--- rendered ---\n%s", line, body)
-		}
-	}
-
-	// Customer-API issuer = catalyst (Catalyst mints per-user keys; the
-	// upstream's self-serve portal stays OFF on Catalyst Sovereigns).
-	if !strings.Contains(body, "        keyIssuer: catalyst") {
-		t.Errorf("bp-newapi.yaml customerAPI.keyIssuer must be 'catalyst' to disable the self-serve portal")
-	}
-
-	// #3858 / #3374 — DB/credentials/Valkey convergence.
-	//
-	// The overlay MUST NOT pin database.existingSecret / credentials.
-	// existingSecret to names nothing creates. On a real Org the in-vCluster
-	// CNPG renders `bp-newapi-newapi-pg-app` (key `uri`), NOT a
-	// `newapi-pg-app`/SQL_DSN Secret, and nothing creates `newapi-credentials`.
-	// Pinning either crashed the Pod (FailedMount / CreateContainerConfigError).
-	// Leaving both UNSET lets the chart's canonical auto-provision path own
-	// them: cnpg.enabled + database-secret-sync-job for the
-	// `postgres://...?sslmode=require` DSN, credentials.autoProvision for the
-	// random SESSION/CRYPTO secret. Validated live on the omantel.biz demo Org
-	// (newapi 3/3 Running, GET /api/status → 200).
-	// Scan only ACTIVE (non-comment) YAML lines — the rationale comments
-	// intentionally name the old broken values, so a naive substring search
-	// over the whole body would false-positive on the documentation itself.
-	forbiddenSecretValues := []string{
-		"existingSecret: newapi-pg-app",     // nothing creates this name
-		"existingSecret: newapi-credentials", // nothing creates this name
-	}
-	for _, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "#") { // skip rationale comments
-			continue
-		}
-		for _, bad := range forbiddenSecretValues {
-			if strings.Contains(line, bad) {
-				t.Errorf("bp-newapi.yaml must NOT pin a never-created Secret (%q) (#3858) — let the chart auto-provision\n--- rendered ---\n%s", bad, body)
-			}
-		}
-	}
-	// Valkey MUST be disabled for the per-Org overlay: the chart default
-	// valkey.url is a host-synced rtz-vCluster Redis, unreachable from inside
-	// an Org vCluster → NewAPI FATALs on the Redis ping probe.
-	if !strings.Contains(body, "    valkey:\n      enabled: false") {
-		t.Errorf("bp-newapi.yaml must set valkey.enabled: false for the per-Org overlay (#3858 — cross-vCluster Redis is unreachable)\n--- rendered ---\n%s", body)
-	}
-
-	// defaultChannels.qwenPartner — channel #1 auto-seeded by the
-	// chart's post-install Helm hook Job (per #915 C4 PR #919).
-	wantChannel := []string{
-		"      qwenPartner:",
-		"        enabled: true",
-		"        name: qwen",
-		// endpoint defaults to empty in the generated template; the
-		// per-Sovereign overlay populates it via the operator-supplied
-		// `newapi-channel-qwen-partner` Secret. See
-		// docs/RUNBOOKS.md §Operator-setup.
-		`        endpoint: ""`,
-		"          - qwen3.6",
-		"          - qwen3-coder",
-		"        existingSecret: newapi-channel-qwen-partner",
-		"        existingSecretKey: API_KEY",
-		"          kind: commercial-contract",
-	}
-	for _, line := range wantChannel {
-		if !strings.Contains(body, line) {
-			t.Errorf("bp-newapi.yaml defaultChannels.qwenPartner missing line %q\n--- rendered ---\n%s", line, body)
-		}
-	}
-
-	// MUST NOT point at the otech-wide newapi.<otech-fqdn> — that would
-	// defeat per-tenant channel routing (alice + bob would share a
-	// single channel set, audit log, and commercial-contract).
-	if strings.Contains(body, "newapi.otech113.omani.works") {
-		t.Errorf("bp-newapi.yaml must be per-tenant api.<sub>.<parent>, not otech-wide newapi: %s", body)
-	}
-
-	// ADR-0015 D5 — bp-newapi is an Application CR now (installFunnelApplications);
-	// the overlay kustomization must NOT list it as a bare HelmRelease.
-	kust, ok := files["kustomization.yaml"]
-	if !ok {
-		t.Fatalf("kustomization.yaml missing")
-	}
-	if strings.Contains(kust, "bp-newapi.yaml") {
-		t.Errorf("kustomization.yaml still lists bp-newapi.yaml as a bare HelmRelease — got:\n%s", kust)
-	}
-}
-
-// TestRenderOrganizationOverlay_NewAPIChartVersion asserts the NewAPI
-// chart version is overridable via OrganizationChartVersions.NewAPI (per
-// Inviolable Principle 4 — never hardcode versions in source).
-func TestRenderOrganizationOverlay_NewAPIChartVersion(t *testing.T) {
-	rec := store.OrganizationProvisionRecord{
-		OrganizationID:  "t-alice",
-		Subdomain:       "alice",
-		ParentDomain:    "omantel.omani.works",
-		DomainMode:      store.OrganizationDomainFreeSubdomain,
-		AdminEmail:      "admin@alice.test",
-		OTECHFQDN:       "otech113.omani.works",
-		VClusterName:    "vc-alice",
-		TenantNamespace: "org-t-alice",
-	}
-	versions := OrganizationChartVersions{NewAPI: "1.3.0"}
-	files, err := renderOrganizationOverlay(rec, versions)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if !strings.Contains(files["bp-newapi.yaml"], `version: "1.3.0"`) {
-		t.Errorf("bp-newapi version override missing — got:\n%s", files["bp-newapi.yaml"])
 	}
 }
 
@@ -1223,7 +715,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 		}
 	}
 	// Per-tenant realm URL MUST be the per-Organization Keycloak, not a shared
-	// otech-level IdP. Same guardrail as the OpenClaw/Stalwart tests.
+	// otech-level IdP. Same guardrail as the Stalwart test.
 	bad := "https://keycloak.otech107.omani.works"
 	if strings.Contains(body, bad) {
 		t.Errorf("bp-wordpress-tenant issuerURL must be per-tenant, not otech-wide: %s", body)
@@ -1280,7 +772,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 		t.Fatalf("WordPress HR must proxy images via global.imageRegistry harbor.openova.io/proxy-dockerhub\n--- rendered ---\n%s", body)
 	}
 
-	// Operator override (Principle #4) → the post-cutover Harbor host.
+	// Operator override (Principle #4).
 	t.Setenv("CATALYST_VCLUSTER_IMAGE_REGISTRY", "harbor.alice.omantel.omani.works")
 	files2, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {
@@ -1354,17 +846,21 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 	if !strings.Contains(body, wantRealmURL) {
 		t.Errorf("realmURL missing — want %s in body", wantRealmURL)
 	}
-	// Confidential client ID + the OIDC ExternalSecret-store remoteRef path.
-	// (The OIDC client secret IS materialised on a fresh Org — it is created by
-	// the per-Org Keycloak SSO bridge — so sourcing it from the store is valid.)
+	// Confidential client ID + the Secret the per-Org Keycloak writes into the
+	// Organization namespace. No OpenBao path: nothing writes one for this
+	// client, and an ExternalSecret on it holds the release not ready. The
+	// parameter-level contract is TestFunnelStalwartTakesItsOIDCSecretFromThePerOrgKeycloak
+	// of internal/mailsignon.
 	for _, want := range []string{
 		"clientID: stalwart",
 		"clientSecretName: stalwart-oidc-client-secret",
-		"sovereign/omantel.omani.works/stalwart/t-acme/oidc",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected %q in bp-stalwart-tenant.yaml — got:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "sovereign/omantel.omani.works/stalwart/t-acme/oidc") {
+		t.Errorf("the OIDC OpenBao path must NOT be emitted — no component writes it; the per-Org Keycloak writes the Secret directly")
 	}
 	// SEC-242 — the chart seeds ADMIN_PASSWORD into the store itself and reads
 	// no admin.* value, so the overlay passes no admin block and names no
@@ -1438,41 +934,6 @@ func TestStepsForState(t *testing.T) {
 	}
 }
 
-// Verify Keycloak client probe handles 404 + present clients correctly.
-func TestVerifyKeycloakClients_Present(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/admin/realms/org-acme/clients") {
-			http.Error(w, "wrong path", http.StatusNotFound)
-			return
-		}
-		_, _ = w.Write([]byte(`[{"clientId":"catalyst-ui"},{"clientId":"wordpress"},{"clientId":"openclaw"},{"clientId":"stalwart"}]`))
-	}))
-	defer srv.Close()
-	missing, err := verifyKeycloakClients(context.Background(), srv.Client(), srv.URL, "org-acme", "tok",
-		[]string{"catalyst-ui", "wordpress", "openclaw", "stalwart"})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if len(missing) != 0 {
-		t.Errorf("missing: %v", missing)
-	}
-}
-
-func TestVerifyKeycloakClients_Missing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"clientId":"catalyst-ui"}]`))
-	}))
-	defer srv.Close()
-	missing, err := verifyKeycloakClients(context.Background(), srv.Client(), srv.URL, "org-acme", "tok",
-		[]string{"catalyst-ui", "wordpress"})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if len(missing) != 1 || missing[0] != "wordpress" {
-		t.Errorf("missing: %v", missing)
-	}
-}
-
 // Verifies the BYO CNAME validator's success/failure shapes against a
 // stub Resolver.
 type stubResolver struct {
@@ -1485,14 +946,14 @@ func (s stubResolver) LookupCNAME(_ context.Context, _ string) (string, error) {
 }
 
 func TestValidateBYOCNAME_Success(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.otech.example."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.otech.example."}}
 	if err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example"); err != nil {
 		t.Errorf("expected nil err got %v", err)
 	}
 }
 
 func TestValidateBYOCNAME_Mismatch(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "elsewhere.invalid."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "elsewhere.invalid."}}
 	if err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example"); err == nil {
 		t.Errorf("expected error for mismatched CNAME")
 	}
@@ -1503,7 +964,7 @@ func TestValidateBYOCNAME_Mismatch(t *testing.T) {
 func TestValidateBYOCNAME_MultiDomainAccepted(t *testing.T) {
 	// Resolver returns a CNAME ending in omani.trade — one of the
 	// pool entries, not the legacy primary OTECHFQDN.
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.omani.trade."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.omani.trade."}}
 	err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example",
 		"otech.example", "omani.works", "omani.trade")
 	if err != nil {
@@ -1513,125 +974,11 @@ func TestValidateBYOCNAME_MultiDomainAccepted(t *testing.T) {
 
 // And: a CNAME pointing at NONE of the parents in the pool fails.
 func TestValidateBYOCNAME_MultiDomainRejected(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.attacker.invalid."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.attacker.invalid."}}
 	err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example",
 		"otech.example", "omani.works", "omani.trade")
 	if err == nil {
 		t.Errorf("expected mismatch error when CNAME doesn't match any pool entry")
-	}
-}
-
-// Quick sanity that the PowerDNS writer returns a graceful error
-// when the upstream PATCH 4xx's (no panic, useful detail).
-func TestPowerDNSWriter_PATCH_NonOK(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "no zone", http.StatusNotFound)
-	}))
-	defer srv.Close()
-	w := NewPowerDNSWriter(srv.URL, "key")
-	if w == nil {
-		t.Fatal("writer nil")
-	}
-	err := w.PatchRRSets(context.Background(), "otech.example", []pdnsRRSet{
-		{Name: "console.acme.otech.example.", Type: "A", TTL: 300, ChangeType: "REPLACE"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "404") {
-		t.Errorf("expected 404 error got %v", err)
-	}
-}
-
-// TestProvisionFreeSubdomain_WritesWildcardREPLACE locks the #4075 fix:
-// the per-Org DNS write MUST emit an explicit `*.<sub>.<parent>` A record
-// (so the Org's whole subtree shadows any stale apex pool wildcard left by
-// a wiped prior env) AND must use ChangeType=REPLACE on every record so a
-// same-name stale record is overwritten rather than skipped.
-func TestProvisionFreeSubdomain_WritesWildcardREPLACE(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "omani.homes", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-
-	// The explicit per-Org wildcard pinned to the current ingress IP — the
-	// record that shadows a stale `*.omani.homes` apex wildcard.
-	if !strings.Contains(gotBody, `"name":"*.demo.omani.homes."`) {
-		t.Errorf("regression (#4075): missing explicit `*.demo.omani.homes.` wildcard A record\nbody: %s", gotBody)
-	}
-	// The console host itself.
-	if !strings.Contains(gotBody, `"name":"console.demo.omani.homes."`) {
-		t.Errorf("missing console A record\nbody: %s", gotBody)
-	}
-	// Pinned to THIS Sovereign's ingress, not a stale IP.
-	if !strings.Contains(gotBody, `"content":"212.72.24.33"`) {
-		t.Errorf("records not pinned to the supplied ingress IP\nbody: %s", gotBody)
-	}
-	// Every write is an unconditional upsert.
-	if strings.Contains(gotBody, `"changetype":"CREATE"`) || !strings.Contains(gotBody, `"changetype":"REPLACE"`) {
-		t.Errorf("expected ChangeType=REPLACE on every rrset (upsert/overwrite stale)\nbody: %s", gotBody)
-	}
-}
-
-// TestProvisionFreeSubdomain_PrefersPoolWriter locks the #4218 fix: when a
-// dedicated PoolWriter (central pdns.openova.io) is wired, the pool-domain
-// console A-record write MUST go to the pool server, NOT the Sovereign-local
-// Writer (powerdns.powerdns.svc) — which has no omani.* zone and would 404.
-// The local Writer must receive ZERO requests for this pool write.
-func TestProvisionFreeSubdomain_PrefersPoolWriter(t *testing.T) {
-	var localHits, poolHits int
-	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localHits++
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer localSrv.Close()
-	var poolBody string
-	poolSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolHits++
-		poolBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer poolSrv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{
-		Writer:     NewPowerDNSWriter(localSrv.URL, "local-key"),
-		PoolWriter: NewPowerDNSWriter(poolSrv.URL, "central-key"),
-	}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "f4179close", "omani.works", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if poolHits != 1 {
-		t.Errorf("expected exactly 1 write to the CENTRAL pool pdns, got %d", poolHits)
-	}
-	if localHits != 0 {
-		t.Errorf("regression (#4218): pool-domain write leaked to the Sovereign-LOCAL pdns (%d hits) — would 404 (no omani.works zone)", localHits)
-	}
-	if !strings.Contains(poolBody, `"name":"console.f4179close.omani.works."`) {
-		t.Errorf("central pdns did not receive the console A record\nbody: %s", poolBody)
-	}
-}
-
-// TestProvisionFreeSubdomain_FallsBackToLocalWriter locks the single-PowerDNS
-// Sovereign back-compat path: with no PoolWriter wired, the free-subdomain
-// write uses the local Writer (the pool IS the local zone there).
-func TestProvisionFreeSubdomain_FallsBackToLocalWriter(t *testing.T) {
-	var localHits int
-	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localHits++
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer localSrv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(localSrv.URL, "local-key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "t01.omani.works", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if localHits != 1 {
-		t.Errorf("expected the single-PowerDNS fallback to write to the local pdns, got %d hits", localHits)
 	}
 }
 
@@ -1649,37 +996,34 @@ var _ = readAll
 // newTestHandlerWithMultiDomainPool spins up a Handler whose Organization
 // deps include a 2-entry org-pool (omani.works ready + omani.trade
 // ready) plus a primary OTECHFQDN — exercising the full #828 path.
-func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *TenantIndex) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
 	gitops := &fakeGitOps{}
 	dns := &fakeDNS{}
-	kc := &fakeKCClients{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
-		KeycloakClients:  kc,
 		Events:           emitter,
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		ParentDomains:    pool,
 		MaxRetryCount:    5,
 	})
 	wireOrgFluxSim(t, h, nil)
-	return h, gitops, dns, kc, emitter, registry
+	return h, gitops, dns, emitter, registry
 }
 
 // TestCreateOrganization_MultiDomain_OperatorPicksPool — the operator
@@ -1687,7 +1031,7 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 // console.acme.omani.trade and the DNS provisioner writes under that
 // zone (NOT the primary OTECHFQDN).
 func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "otech.example", Role: "primary", NSFlipReady: true},
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
@@ -1717,9 +1061,6 @@ func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
 	if got.ConsoleHost != "console.acme.omani.trade" {
 		t.Errorf("console_host: %q want console.acme.omani.trade", got.ConsoleHost)
 	}
-	if len(dns.provisionCalls) != 1 || dns.provisionCalls[0] != "acme:omani.trade:192.0.2.10" {
-		t.Errorf("dns provision call shape: %v", dns.provisionCalls)
-	}
 	if _, ok := registry.Get("console.acme.omani.trade"); !ok {
 		t.Errorf("registry lookup miss for console.acme.omani.trade")
 	}
@@ -1729,7 +1070,7 @@ func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
 // operator omits parent_domain on a multi-entry pool the orchestrator
 // picks the first NS-flip-ready org-pool entry.
 func TestCreateOrganization_MultiDomain_DefaultsToFirstReady(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "otech.example", Role: "primary", NSFlipReady: true},
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
@@ -1758,7 +1099,7 @@ func TestCreateOrganization_MultiDomain_DefaultsToFirstReady(t *testing.T) {
 // TestCreateOrganization_MultiDomain_RejectsUnknownParent — picking a
 // parent that isn't in the org-pool list = 400.
 func TestCreateOrganization_MultiDomain_RejectsUnknownParent(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 	})
 
@@ -1784,7 +1125,7 @@ func TestCreateOrganization_MultiDomain_RejectsUnknownParent(t *testing.T) {
 // TestCreateOrganization_MultiDomain_RejectsNotReady — picking a parent
 // whose NS-flip is still pending returns 503 + Retry-After.
 func TestCreateOrganization_MultiDomain_RejectsNotReady(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: false},
 	})
@@ -1808,207 +1149,6 @@ func TestCreateOrganization_MultiDomain_RejectsNotReady(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "ns-flip-pending") {
 		t.Errorf("body: %s", w.Body.String())
-	}
-}
-
-// TestLoadOrganizationParentDomainsFromEnv_StubFallback — when the env
-// knob is unset and OTECH_FQDN is set, the env loader returns the
-// hardcoded 4-domain stub (omani.homes + omani.rest + omani.trade +
-// omani.works) per DoD D30 (issue #1830). The pool entries mirror
-// core/services/domain/store.AllowedTLDs and the marketplace
-// /addons subdomain picker. The historical 2-entry stub (#828, MD-1
-// in flight) was widened on 2026-05-18 to surface every TLD the
-// customer-facing UI offers — keeping seed + UI + AllowedTLDs locked
-// together prevents 422s on signup when the picker lists a TLD the
-// catalyst-api validator doesn't recognise.
-func TestLoadOrganizationParentDomainsFromEnv_StubFallback(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "")
-	t.Setenv("CATALYST_OTECH_FQDN", "otech.example")
-	got := LoadOrganizationParentDomainsFromEnv()
-
-	primary := 0
-	pool := 0
-	for _, p := range got {
-		switch p.Role {
-		case "primary":
-			primary++
-		case "org-pool":
-			pool++
-		}
-	}
-	if primary != 1 {
-		t.Errorf("primary: want 1 got %d (%v)", primary, got)
-	}
-	if pool != 4 {
-		t.Errorf("org-pool: want 4 got %d (%v)", pool, got)
-	}
-}
-
-// TestLoadOrganizationParentDomainsFromEnv_Custom — operator-supplied
-// CATALYST_ORG_POOL_DOMAINS overrides the stub.
-func TestLoadOrganizationParentDomainsFromEnv_Custom(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "acme.io:primary,acme.shop,acme.cloud")
-	got := LoadOrganizationParentDomainsFromEnv()
-	if len(got) != 3 {
-		t.Fatalf("items: want 3 got %d (%v)", len(got), got)
-	}
-	if got[0].Name != "acme.io" || got[0].Role != "primary" {
-		t.Errorf("primary entry: %+v", got[0])
-	}
-	for _, p := range got[1:] {
-		if p.Role != "org-pool" {
-			t.Errorf("non-primary entry should be org-pool: %+v", p)
-		}
-	}
-}
-
-// TestDeleteOrganization_DeprovisionsDNS (#4459) — an Org delete must remove
-// the per-Org pool DNS records the provision path wrote, so a later same-slug
-// re-prov does not inherit a stale console/app A-record → Console 000.
-func TestDeleteOrganization_DeprovisionsDNS(t *testing.T) {
-	h, _, dns, _, _, _ := newTestHandlerWithOrganizationDeps(t)
-
-	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
-		bytes.NewReader([]byte(`{"subdomain":"acme","admin_email":"a@b.test"}`)))
-	createReq.Header.Set("Content-Type", "application/json")
-	createW := httptest.NewRecorder()
-	h.HandleCreateOrganization(createW, createReq)
-	var created orgTenantResponse
-	_ = json.Unmarshal(createW.Body.Bytes(), &created)
-
-	delReq := httptest.NewRequest(http.MethodDelete,
-		"/api/v1/organizations/"+created.OrganizationID, nil)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("id", created.OrganizationID)
-	delReq = delReq.WithContext(context.WithValue(delReq.Context(), chi.RouteCtxKey, rctx))
-	delW := httptest.NewRecorder()
-	h.HandleDeleteOrganization(delW, delReq)
-
-	dns.mu.Lock()
-	defer dns.mu.Unlock()
-	if len(dns.deproviCalls) != 1 {
-		t.Fatalf("delete must call DeprovisionFreeSubdomain exactly once (#4459 — stale DNS poisons re-prov); got %d: %v", len(dns.deproviCalls), dns.deproviCalls)
-	}
-	if !strings.HasPrefix(dns.deproviCalls[0], "acme:") {
-		t.Errorf("deprovision must target the Org subdomain 'acme'; got %q", dns.deproviCalls[0])
-	}
-}
-
-// TestProvisionFreeSubdomain_ConsoleTargetsConsoleIPv4 locks #4732 item 3:
-// the `console.<slug>.<parent>` record must target the DEDICATED console
-// gateway/ELB EIP (consoleIPv4). Writing the console record with the shared IP
-// is the nstar failure (pool-wildcard cert + 404 — the shared gateway has no
-// console listener for the Org zone).
-//
-// UAT rows 90 + 234 — the app-host half of this test was INVERTED and is
-// corrected here. It previously required `*`, `wordpress` and `keycloak` to
-// stay on the shared-gateway ingress IP, which pinned the very defect those
-// rows record. The premise it encoded ("app hosts ride the shared gateway")
-// does not hold on this platform:
-//
-//   - The ONLY writer of a per-Org wildcard listener is
-//     core/controllers/organization/internal/controller/tenant_console_tls.go:307,
-//     which appends `console-https-<slug>` / `console-http-<slug>` for
-//     `*.<slug>.<parent>` to the CONSOLE gateway. Nothing appends a per-Org
-//     listener to the shared gateway, and the wildcard cert is mounted only
-//     there — so an app host pointed at the shared gateway is reset at the TLS
-//     handshake, before any HTTP status.
-//   - The org-controller writes the SAME `*` record at
-//     core/controllers/organization/internal/controller/tenant_dns.go:182-192
-//     and targets consoleIP. Two writers disagreeing on one RRset is the
-//     defect; this test was holding the losing side.
-//
-// The console assertion below is unchanged — #4732 item 3 is still correct and
-// is what the shared expectation now extends to the rest of the subtree.
-func TestProvisionFreeSubdomain_ConsoleTargetsConsoleIPv4(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "nstar", "omani.homes", "212.72.24.14", "212.72.24.33"); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-
-	// Decode the rrsets and assert per-record targeting.
-	var body struct {
-		RRSets []struct {
-			Name    string `json:"name"`
-			Records []struct {
-				Content string `json:"content"`
-			} `json:"records"`
-		} `json:"rrsets"`
-	}
-	if err := json.Unmarshal([]byte(gotBody), &body); err != nil {
-		t.Fatalf("unmarshal PATCH body: %v\nbody: %s", err, gotBody)
-	}
-	byName := map[string]string{}
-	for _, rr := range body.RRSets {
-		if len(rr.Records) > 0 {
-			byName[rr.Name] = rr.Records[0].Content
-		}
-	}
-	if got := byName["console.nstar.omani.homes."]; got != "212.72.24.33" {
-		t.Errorf("console record = %q, want console ELB EIP 212.72.24.33", got)
-	}
-	for _, appHost := range []string{"*.nstar.omani.homes.", "wordpress.nstar.omani.homes.", "keycloak.nstar.omani.homes."} {
-		if got := byName[appHost]; got != "212.72.24.33" {
-			t.Errorf("%s = %q, want console gateway EIP 212.72.24.33 — the only gateway carrying a *.nstar.omani.homes listener + cert; the shared ingress 212.72.24.14 resets these SNIs at the TLS handshake", appHost, got)
-		}
-	}
-}
-
-// TestProvisionFreeSubdomain_EmptyConsoleIPFallsBack locks the back-compat
-// contract: consoleIPv4=="" keeps the pre-#4732 single-IP behaviour.
-func TestProvisionFreeSubdomain_EmptyConsoleIPFallsBack(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "omani.rest", "212.72.24.14", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if strings.Contains(gotBody, `"content":"212.72.24.33"`) {
-		t.Errorf("unexpected console IP with empty consoleIPv4\nbody: %s", gotBody)
-	}
-	if c := strings.Count(gotBody, `"content":"212.72.24.14"`); c != len(theFreeSubdomainPrefixes) {
-		t.Errorf("expected every rrset on the ingress IP (%d), got %d\nbody: %s", len(theFreeSubdomainPrefixes), c, gotBody)
-	}
-}
-
-// TestResolveSovereignConsoleIPv4 locks the console-EIP discovery seam: the
-// Sovereign's own `console.<fqdn>` A record is the zero-config source of
-// truth for the console front door; failures degrade to "" (caller falls
-// back to the shared ingress IP).
-func TestResolveSovereignConsoleIPv4(t *testing.T) {
-	orig := lookupHostFn
-	defer func() { lookupHostFn = orig }()
-
-	lookupHostFn = func(_ context.Context, host string) ([]string, error) {
-		if host != "console.hw220.omani.works" {
-			t.Errorf("lookup host = %q, want console.hw220.omani.works", host)
-		}
-		return []string{"2a01:db8::1", "212.72.24.33"}, nil
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "hw220.omani.works."); got != "212.72.24.33" {
-		t.Errorf("resolve = %q, want first IPv4 212.72.24.33", got)
-	}
-
-	lookupHostFn = func(_ context.Context, _ string) ([]string, error) {
-		return nil, errors.New("nx")
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "hw220.omani.works"); got != "" {
-		t.Errorf("resolve on lookup error = %q, want empty", got)
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "  "); got != "" {
-		t.Errorf("resolve on blank fqdn = %q, want empty", got)
 	}
 }
 

@@ -35,5 +35,17 @@ spec:
   # user_data_worst_case.py.
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
+  identity: {mode: supplied, ownKey: {keyIdField: access_key, keySecretField: secret_key}}
   capabilities: {multiRegion: true, multiCloudRegion: false}
-  day2: {contracts: []}
+  # The Object Storage Service of the cloud (bp-object-bucket-managed) and its managed PostgreSQL
+  # service (bp-postgres-managed; offered per the lab outcome docs/ledger/plan/spikes/SVC-315.md).
+  # An installation without one sets services.<key> {available: false, reason: ...}.
+  services: {objectbuckets: {available: true}, postgresinstances: {available: true}}
+  # objectbucket: the unit day2/objectbucket and the Composition
+  # objectbucket-native of the pack's overlay (CLD-221). postgresinstance: the
+  # unit day2/postgresinstance and the Composition postgresinstance-native
+  # (CLD-222). virtualmachinesnapshot: the unit day2/virtualmachinesnapshot and
+  # the Composition virtualmachinesnapshot-native (INF-470); it captures the
+  # system disk, crash-consistent.
+  machines: {snapshot: true}
+  day2: {contracts: [virtualmachine, objectbucket, postgresinstance, virtualmachinesnapshot]}

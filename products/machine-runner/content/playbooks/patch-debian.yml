@@ -1,0 +1,551 @@
+# The task patch of the machine runner on a machine of the Debian family, for a
+# sovereign-admin who patches with Ansible. TestPatchPlaybooksRunTheCommandsOfTheRunner in
+# runner/patch_test.go of the bootstrap API holds this against the runner (runner/patch.go
+# and runner/health.go): the command line of every command task and that it runs with sudo
+# (become) as the runner's does; the texts of an index error; the security origins, the
+# distributions and the patterns by which apt's output is read; the rules of the health
+# checks; the time budgets; that this playbook and patch-rhel.yml write patch.log with one
+# template; and that no step hides its error. The content test content/tests/patch-debian.yml
+# runs this playbook against a container.
+#
+# Variables: classifications, a list of security and bugfix, or [all] (default [security]);
+# reboot_policy, IfRequired or Never (default IfRequired); health_checks, a list of {type,
+# port, path, expectStatus, timeout} as the runner's --health-checks; evidence_dir, the
+# folder on the controller that receives patch.log and patch.completed.
+- name: patch-debian
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_remote_tmp: /tmp
+    scan_budget: "1200"
+    apply_budget: "3600"
+    reboot_command_budget: "60"
+    reboot_timeout: "900"
+    classifications: [security]
+    reboot_policy: IfRequired
+    health_checks: []
+    health_host: "{{ ansible_host | default(inventory_hostname) }}"
+    health_max_checks: 20
+    health_max_timeout_seconds: 1800
+    health_max_path: 1024
+    health_path_pattern: "^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*$"
+    health_timeout_pattern: '^[1-9][0-9]*[sm]$'
+    boot_id_pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    apt_name_pattern: '^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?$'
+    apt_file_pattern: '^ {0,3}-?[0-9]+ (\S.*)$'
+    apt_release_field_pattern: '(?:^|,)([a-z])=([^,]*)'
+    index_errors: ["Err:", GPG error, NO_PUBKEY, EXPKEYSIG, BADSIG, KEYEXPIRED, is not signed, Failed to fetch,
+                   failed to download, signature verification failed, Hash Sum mismatch, is expired, is not valid yet,
+                   Failed to download metadata, GPG check FAILED, repomd.xml signature could not be verified,
+                   Errors during downloading metadata]
+    # A source is a security one when its Origin (o) is the origin and, when they are set,
+    # its Label (l) is the label and its Archive (a) is its Codename (n) and the suffix. The
+    # security pocket of a third-party repository is none of them: its updates are kept
+    # only by the classification all.
+    apt_security_origins:
+      - {origin: Debian, label: Debian-Security, archive_suffix: ""}
+      - {origin: Ubuntu, label: "", archive_suffix: "-security"}
+      - {origin: UbuntuESM, label: "", archive_suffix: "-infra-security"}
+      - {origin: UbuntuESMApps, label: "", archive_suffix: "-apps-security"}
+    apt_distributions: [Debian, Ubuntu, UbuntuESM, UbuntuESMApps]
+    # apt_classification reads apt_listed (apt list --upgradable), apt_files (apt-cache
+    # policy) and apt_versions (apt-cache policy <names>) and gives "ok:" and the packages of
+    # the classifications, or the error that stops the run.
+    apt_classification: |-
+      {%- set ns = namespace(names=[], error='', source='', stop=false, files={}, cur=none, installed={}, newer={}, keep=[], class='', done=false, sec=false) -%}
+      {%- for line in apt_listed.stdout_lines -%}
+        {%- if '[upgradable from:' in line and not ns.error -%}
+          {%- set slash = line.find('/') -%}
+          {%- set space = line.find(' ') -%}
+          {%- if slash <= 0 or space < slash or line[:slash] is not match(apt_name_pattern) -%}
+            {%- set ns.error = 'the line ' ~ (line | to_json) ~ ' is not a package of apt list' -%}
+          {%- else -%}
+            {%- set ns.names = ns.names + [line[:slash]] -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- set names = ns.names | unique(case_sensitive=true) | sort(case_sensitive=true) -%}
+      {%- if not ns.error and names | length > 0 and 'all' not in classifications -%}
+        {%- for line in apt_files.stdout_lines | default([]) -%}
+          {%- if line.startswith('Pinned packages:') -%}
+            {%- set ns.stop = true -%}
+          {%- endif -%}
+          {%- if not ns.stop and line.startswith('     release ') and ns.source != '' -%}
+            {%- set ns.files = ns.files | combine({ns.source: dict(line[13:] | regex_findall(apt_release_field_pattern))}) -%}
+          {%- elif not ns.stop and line is match(apt_file_pattern) -%}
+            {%- set ns.source = line | regex_replace(apt_file_pattern, '\\1') | trim -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- for line in apt_versions.stdout_lines | default([]) -%}
+          {%- if line == '' -%}
+          {%- elif line[0] != ' ' and line.endswith(':') -%}
+            {%- set ns.cur = line[:-1] -%}
+            {%- set ns.installed = ns.installed | combine({ns.cur: false}) -%}
+            {%- set ns.newer = ns.newer | combine({ns.cur: []}) -%}
+          {%- elif ns.cur is none -%}
+          {%- elif line.startswith(' *** ') -%}
+            {%- set ns.installed = ns.installed | combine({ns.cur: true}) -%}
+          {%- elif line.startswith('       ') and not ns.installed[ns.cur] and ' ' in line.lstrip(' ') -%}
+            {%- set ns.newer = ns.newer | combine({ns.cur: ns.newer[ns.cur] + [line.lstrip(' ').split(' ', 1)[1] | trim]}) -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- for name in names -%}
+          {%- if ns.error -%}
+          {%- elif name not in ns.installed -%}
+            {%- set ns.error = 'apt-cache policy did not report the package ' ~ name -%}
+          {%- elif not ns.installed[name] -%}
+            {%- set ns.error = 'apt-cache policy reports no installed version of ' ~ name -%}
+          {%- else -%}
+            {%- set ns.class = '' -%}
+            {%- set ns.done = false -%}
+            {%- for source in ns.newer[name] -%}
+              {%- if ns.done or ns.error -%}
+              {%- elif source not in ns.files -%}
+                {%- set ns.error = 'the source ' ~ (source | to_json) ~ ' of ' ~ name ~ ' is not a package file of apt-cache policy' -%}
+              {%- else -%}
+                {%- set release = ns.files[source] -%}
+                {%- set ns.sec = false -%}
+                {%- for o in apt_security_origins -%}
+                  {%- if release.get('o', '') == o.origin and (o.label == '' or release.get('l', '') == o.label)
+                        and (o.archive_suffix == '' or (release.get('n', '') != '' and release.get('a', '') == release.get('n', '') ~ o.archive_suffix)) -%}
+                    {%- set ns.sec = true -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if ns.sec -%}
+                  {%- set ns.class = 'security' -%}
+                  {%- set ns.done = true -%}
+                {%- elif release.get('o', '') in apt_distributions -%}
+                  {%- set ns.class = 'bugfix' -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- if 'all' in classifications or (ns.class != '' and ns.class in classifications) -%}
+              {%- set ns.keep = ns.keep + [name] -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- else -%}
+        {%- set ns.keep = names -%}
+      {%- endif -%}
+      {{- ns.error if ns.error else (['ok:'] + ns.keep) | join(' ') -}}
+  tasks:
+    - name: Patch
+      block:
+        - name: Read the operating system
+          ansible.builtin.setup:
+            gather_subset:
+              - min
+        - name: Refuse a family this playbook does not patch
+          ansible.builtin.fail:
+            msg: "not-supported: the family {{ ansible_facts['os_family'] }} is patched by another playbook"
+          when: ansible_facts['os_family'] != 'Debian'
+        - name: Verify the classifications, the reboot policy and the health checks
+          ansible.builtin.assert:
+            that:
+              - classifications | length > 0
+              - classifications | difference(['security', 'bugfix', 'all']) | length == 0
+              - classifications | unique | length == classifications | length
+              - "'all' not in classifications or classifications | length == 1"
+              - reboot_policy in ['IfRequired', 'Never']
+              - health_checks | length <= health_max_checks
+              - health_checks | map('dict2items') | flatten | map(attribute='key') | difference(['type', 'port', 'path', 'expectStatus', 'timeout']) | length == 0
+              - health_checks | rejectattr('type', 'in', ['tcp', 'http']) | list | length == 0
+              - health_checks | map(attribute='port') | reject('integer') | list | length == 0
+              - health_checks | map(attribute='port') | select('lt', 1) | list | length == 0
+              - health_checks | map(attribute='port') | select('gt', 65535) | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'tcp') | map(attribute='path', default='') | reject('equalto', '') | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'tcp') | map(attribute='expectStatus', default=0) | reject('equalto', 0) | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'http') | map(attribute='path', default='/') | map('default', '/', true) | reject('match', health_path_pattern) | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'http') | map(attribute='path', default='/') | map('length') | select('gt', health_max_path) | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'http') | map(attribute='expectStatus', default=200) | map('default', 200, true) | reject('integer') | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'http') | map(attribute='expectStatus', default=200) | map('default', 200, true) | select('lt', 100) | list | length == 0
+              - health_checks | selectattr('type', 'equalto', 'http') | map(attribute='expectStatus', default=200) | map('default', 200, true) | select('gt', 599) | list | length == 0
+              - health_checks | map(attribute='timeout', default='5m') | map('default', '5m', true) | reject('match', health_timeout_pattern) | list | length == 0
+              - health_checks | map(attribute='timeout', default='5m') | map('default', '5m', true) | map('regex_replace', '[sm]$', '') | map('int') | select('gt', health_max_timeout_seconds) | list | length == 0
+              - health_checks | map(attribute='timeout', default='5m') | map('default', '5m', true) | select('match', '^[0-9]+m$') | map('regex_replace', 'm$', '') | map('int') | select('gt', health_max_timeout_seconds // 60) | list | length == 0
+              - ((health_checks | map(attribute='path', default='/') | list) + (health_checks | map(attribute='timeout', default='5m') | list)) | select('search', '\n') | list | length == 0
+
+        - name: Audit the package database
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, dpkg, --audit]
+          become: true
+          register: audit
+          changed_when: false
+          failed_when: audit.rc not in [0, 1]
+        - name: Fail on a package database left interrupted
+          ansible.builtin.fail:
+            msg: >-
+              package-database-interrupted: the package database was left interrupted by an earlier run:
+              {{ (audit.stdout | trim).split('\n')[0] | trim }}; repair it with dpkg --configure -a; this run did not repair it
+          when: audit.stdout | trim | length > 0 or audit.rc != 0
+
+        - name: Refresh the package index
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, DEBIAN_FRONTEND=noninteractive, LC_ALL=C, apt-get, -o, "DPkg::Lock::Timeout=600", -q, update]
+          become: true
+          register: refresh
+          changed_when: false
+          failed_when: false
+        - name: Fail on an index that could not be read
+          ansible.builtin.fail:
+            msg: >-
+              the package index could not be read: {{
+              ('the refresh of the package index exited ' ~ refresh.rc ~ ': ' ~ ((refresh.stdout ~ '\n' ~ refresh.stderr) | trim).split('\n')[-1] | trim)
+              if refresh.rc != 0 else
+              ((refresh.stdout ~ '\n' ~ refresh.stderr).split('\n') | select('search', index_errors | map('regex_escape') | join('|')) | first | trim) }}
+          when: >-
+            refresh.rc != 0
+            or index_errors | select('in', refresh.stdout ~ '\n' ~ refresh.stderr) | list | length > 0
+
+        - name: List the upgradable packages
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt, list, --upgradable]
+          become: true
+          register: listed
+          changed_when: false
+        - name: Name the upgradable packages
+          ansible.builtin.set_fact:
+            upgradable_names: "{{ listed.stdout_lines | select('search', '\\[upgradable from:') | map('regex_replace', '/.*$', '') | unique(case_sensitive=true) | sort(case_sensitive=true) }}"
+        - name: Read the package files
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt-cache, policy]
+          become: true
+          register: policy_files
+          changed_when: false
+          when: upgradable_names | length > 0 and 'all' not in classifications
+        - name: Read the versions of the upgradable packages
+          vars:
+            prefix: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt-cache, policy]
+          ansible.builtin.command:
+            argv: "{{ prefix + upgradable_names }}"
+          become: true
+          register: policy_versions
+          changed_when: false
+          when: upgradable_names | length > 0 and 'all' not in classifications
+        - name: Choose the updates of the classifications
+          vars:
+            apt_listed: "{{ listed }}"
+            apt_files: "{{ policy_files }}"
+            apt_versions: "{{ policy_versions }}"
+          ansible.builtin.set_fact:
+            classified: "{{ apt_classification }}"
+        - name: Fail on an upgradable package that cannot be classified
+          ansible.builtin.fail:
+            msg: "{{ classified }}"
+          when: not classified.startswith('ok:')
+        - name: Keep the updates of the classifications
+          ansible.builtin.set_fact:
+            pending: "{{ classified.split()[1:] }}"
+
+        - name: List the held packages
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", apt-mark, showhold]
+          become: true
+          register: held
+          changed_when: false
+        - name: Leave out the held packages
+          ansible.builtin.set_fact:
+            apply_names: "{{ pending | difference(held.stdout.split()) }}"
+        - name: List the installed packages
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", dpkg-query, -W, -f, '${Package}:${Architecture} ${Version}\n']
+          become: true
+          register: installed_before
+          changed_when: false
+        - name: List the automatically installed packages
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", apt-mark, showauto]
+          become: true
+          register: auto_before
+          changed_when: false
+          when: apply_names | length > 0
+        - name: Apply the updates
+          vars:
+            prefix: [timeout, "{{ apply_budget }}", env, DEBIAN_FRONTEND=noninteractive, LC_ALL=C, apt-get, -o, "DPkg::Lock::Timeout=600",
+                     -q, -y, -o, "Dpkg::Options::=--force-confdef", -o, "Dpkg::Options::=--force-confold", --no-remove, install, --only-upgrade]
+          ansible.builtin.command:
+            argv: "{{ prefix + apply_names }}"
+          become: true
+          register: applied
+          changed_when: true
+          failed_when: false
+          when: apply_names | length > 0
+        - name: List the installed packages again
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", dpkg-query, -W, -f, '${Package}:${Architecture} ${Version}\n']
+          become: true
+          register: installed_after
+          changed_when: false
+        - name: Count the changed packages
+          ansible.builtin.set_fact:
+            packages_changed: >-
+              {{ installed_after.stdout_lines | map('trim') | reject('equalto', '')
+                 | symmetric_difference(installed_before.stdout_lines | map('trim') | reject('equalto', '') | list)
+                 | map('regex_replace', ' .*$', '') | unique(case_sensitive=true) | sort(case_sensitive=true) }}
+        - name: Fail on an apply that failed
+          ansible.builtin.fail:
+            msg: "the apply of the updates exited {{ applied.rc }}: {{ ((applied.stdout ~ '\n' ~ applied.stderr) | trim).split('\n')[-1] | trim }}"
+          when: applied.rc | default(0) != 0
+        - name: List the automatically installed packages again
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", apt-mark, showauto]
+          become: true
+          register: auto_after
+          changed_when: false
+          when: auto_before.stdout | default('') | length > 0
+        - name: Name the packages that lost their automatic mark
+          ansible.builtin.set_fact:
+            auto_lost: "{{ apply_names | select('in', (auto_before.stdout | default('')).split()) | reject('in', (auto_after.stdout | default('')).split()) | list }}"
+        - name: Restore the automatic marks
+          vars:
+            prefix: [timeout, "{{ scan_budget }}", apt-mark, auto]
+          ansible.builtin.command:
+            argv: "{{ prefix + auto_lost }}"
+          become: true
+          register: auto_restored
+          changed_when: true
+          when: auto_lost | length > 0
+
+        - name: List the upgradable packages again
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt, list, --upgradable]
+          become: true
+          register: listed_after
+          changed_when: false
+        - name: Name the upgradable packages again
+          ansible.builtin.set_fact:
+            upgradable_names_after: "{{ listed_after.stdout_lines | select('search', '\\[upgradable from:') | map('regex_replace', '/.*$', '') | unique(case_sensitive=true) | sort(case_sensitive=true) }}"
+        - name: Read the package files again
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt-cache, policy]
+          become: true
+          register: policy_files_after
+          changed_when: false
+          when: upgradable_names_after | length > 0 and 'all' not in classifications
+        - name: Read the versions of the upgradable packages again
+          vars:
+            prefix: [timeout, "{{ scan_budget }}", env, LC_ALL=C, apt-cache, policy]
+          ansible.builtin.command:
+            argv: "{{ prefix + upgradable_names_after }}"
+          become: true
+          register: policy_versions_after
+          changed_when: false
+          when: upgradable_names_after | length > 0 and 'all' not in classifications
+        - name: Choose the updates of the classifications again
+          vars:
+            apt_listed: "{{ listed_after }}"
+            apt_files: "{{ policy_files_after }}"
+            apt_versions: "{{ policy_versions_after }}"
+          ansible.builtin.set_fact:
+            classified_after: "{{ apt_classification }}"
+        - name: Fail on an upgradable package that cannot be classified after the patch
+          ansible.builtin.fail:
+            msg: "{{ classified_after }}"
+          when: not classified_after.startswith('ok:')
+        - name: Keep the packages still upgradable
+          ansible.builtin.set_fact:
+            pending_after: "{{ classified_after.split()[1:] }}"
+
+        - name: Check for a required reboot
+          ansible.builtin.command:
+            argv: [timeout, "{{ scan_budget }}", test, -e, /var/run/reboot-required]
+          become: true
+          register: reboot_check
+          changed_when: false
+          failed_when: reboot_check.rc not in [0, 1]
+        - name: Fail on packages still upgradable
+          ansible.builtin.fail:
+            msg: >-
+              {{ pending_after | length }} packages are still upgradable after the patch: {{ pending_after | join(' ') }}{{
+              (' (held: ' ~ (pending_after | select('in', held.stdout.split()) | join(' ')) ~ ')')
+              if pending_after | select('in', held.stdout.split()) | list | length > 0 else '' }}
+          when: pending_after | length > 0
+
+        - name: Run the TCP health checks after the patch
+          vars:
+            seconds: "{{ (item.timeout | default('5m', true))[:-1] | int * (60 if (item.timeout | default('5m', true))[-1] == 'm' else 1) }}"
+          ansible.builtin.wait_for:
+            host: "{{ health_host }}"
+            port: "{{ item.port }}"
+            timeout: "{{ seconds | int }}"
+          register: health_patch_tcp
+          loop: "{{ health_checks | selectattr('type', 'equalto', 'tcp') | list }}"
+          delegate_to: localhost
+        - name: Run the HTTP health checks after the patch
+          vars:
+            seconds: "{{ (item.timeout | default('5m', true))[:-1] | int * (60 if (item.timeout | default('5m', true))[-1] == 'm' else 1) }}"
+          ansible.builtin.uri:
+            url: "http://{{ health_host }}:{{ item.port }}{{ item.path | default('/', true) }}"
+            status_code: "{{ item.expectStatus | default(200, true) | int }}"
+            follow_redirects: none
+            use_proxy: false
+            validate_certs: true
+            timeout: 10
+          register: health_patch_http
+          until: health_patch_http.status == (item.expectStatus | default(200, true) | int)
+          retries: "{{ (seconds | int / 5) | round(0, 'ceil') | int }}"
+          delay: 5
+          loop: "{{ health_checks | selectattr('type', 'equalto', 'http') | list }}"
+          delegate_to: localhost
+
+        - name: Reboot
+          when: reboot_check.rc == 0 and reboot_policy == 'IfRequired'
+          block:
+            - name: Read the boot id before the reboot
+              ansible.builtin.command:
+                argv: [timeout, "{{ scan_budget }}", cat, /proc/sys/kernel/random/boot_id]
+              become: true
+              register: boot_id_before
+              changed_when: false
+            - name: Read the start time of process 1 before the reboot
+              ansible.builtin.command:
+                argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, ps, -o, lstart=, -p, "1"]
+              become: true
+              register: pid1_start_before
+              changed_when: false
+            - name: Fail on a boot marker of an unexpected shape
+              ansible.builtin.fail:
+                msg: >-
+                  {{ ('the boot id of the machine has an unexpected shape: ' ~ (boot_id_before.stdout | trim | to_json))
+                     if boot_id_before.stdout | trim is not match(boot_id_pattern)
+                     else 'the start time of process 1 is empty' }}
+              when: boot_id_before.stdout | trim is not match(boot_id_pattern) or pid1_start_before.stdout | trim | length == 0
+            - name: Reboot and wait for SSH
+              block:
+                - name: Reboot the machine
+                  ansible.builtin.reboot:
+                    reboot_command: "timeout {{ reboot_command_budget }} systemctl reboot"
+                    boot_time_command: >-
+                      timeout {{ scan_budget }} cat /proc/sys/kernel/random/boot_id && timeout {{ scan_budget }} env LC_ALL=C ps -o lstart= -p 1
+                    reboot_timeout: "{{ reboot_timeout | int }}"
+                  become: true
+                  register: rebooted
+              rescue:
+                - name: Read the boot id once the reboot failed
+                  ansible.builtin.command:
+                    argv: [timeout, "{{ scan_budget }}", cat, /proc/sys/kernel/random/boot_id]
+                  become: true
+                  register: boot_id_failed
+                  changed_when: false
+                  failed_when: false
+                  ignore_unreachable: true
+                - name: Fail on a machine that did not reboot or did not come back
+                  ansible.builtin.fail:
+                    msg: >-
+                      {{ ('did-not-reboot: the boot marker of the machine did not change within ' ~ reboot_timeout ~ 's: it did not reboot')
+                         if boot_id_failed.rc | default(-1) == 0 and (boot_id_failed.stdout | trim) == (boot_id_before.stdout | trim)
+                         else ('not-back: the machine did not come back within ' ~ reboot_timeout ~ 's: ' ~ ansible_failed_result.msg | default('')) }}
+            - name: Read the boot id after the reboot
+              ansible.builtin.command:
+                argv: [timeout, "{{ scan_budget }}", cat, /proc/sys/kernel/random/boot_id]
+              become: true
+              register: boot_id_after
+              changed_when: false
+            - name: Read the start time of process 1 after the reboot
+              ansible.builtin.command:
+                argv: [timeout, "{{ scan_budget }}", env, LC_ALL=C, ps, -o, lstart=, -p, "1"]
+              become: true
+              register: pid1_start_after
+              changed_when: false
+            - name: Verify the boot marker changed
+              ansible.builtin.assert:
+                that:
+                  - boot_id_after.stdout | trim is match(boot_id_pattern)
+                  - ((boot_id_before.stdout | trim) ~ ' ' ~ (pid1_start_before.stdout | trim)) != ((boot_id_after.stdout | trim) ~ ' ' ~ (pid1_start_after.stdout | trim))
+                fail_msg: "the boot marker of the machine did not change: it did not reboot"
+            - name: Run the TCP health checks after the reboot
+              vars:
+                seconds: "{{ (item.timeout | default('5m', true))[:-1] | int * (60 if (item.timeout | default('5m', true))[-1] == 'm' else 1) }}"
+              ansible.builtin.wait_for:
+                host: "{{ health_host }}"
+                port: "{{ item.port }}"
+                timeout: "{{ seconds | int }}"
+              register: health_reboot_tcp
+              loop: "{{ health_checks | selectattr('type', 'equalto', 'tcp') | list }}"
+              delegate_to: localhost
+            - name: Run the HTTP health checks after the reboot
+              vars:
+                seconds: "{{ (item.timeout | default('5m', true))[:-1] | int * (60 if (item.timeout | default('5m', true))[-1] == 'm' else 1) }}"
+              ansible.builtin.uri:
+                url: "http://{{ health_host }}:{{ item.port }}{{ item.path | default('/', true) }}"
+                status_code: "{{ item.expectStatus | default(200, true) | int }}"
+                follow_redirects: none
+                use_proxy: false
+                validate_certs: true
+                timeout: 10
+              register: health_reboot_http
+              until: health_reboot_http.status == (item.expectStatus | default(200, true) | int)
+              retries: "{{ (seconds | int / 5) | round(0, 'ceil') | int }}"
+              delay: 5
+              loop: "{{ health_checks | selectattr('type', 'equalto', 'http') | list }}"
+              delegate_to: localhost
+      always:
+        - name: Write patch.log
+          ansible.builtin.copy:
+            content: |-
+              {%- macro run(r, quiet) -%}
+                {%- if r.cmd is defined -%}
+                  {{- "$ sudo -n '" ~ (r.cmd | map('replace', "'", "'\\''") | join("' '")) ~ "'\n" -}}
+                  {{- (r.stdout ~ '\n') if r.stdout | default('') != '' and not quiet else '' -}}
+                  {{- (r.stderr ~ '\n') if r.stderr | default('') != '' else '' -}}
+                  {{- 'exit ' ~ (r.rc | default(-1)) ~ '\n' -}}
+                {%- endif -%}
+              {%- endmacro -%}
+              {%- macro health(when, tcp, http) -%}
+                {%- if tcp | length > 0 and health_checks | length == 0 -%}
+                  {{- '# health checks ' ~ when ~ ': none is set\n' -}}
+                {%- elif tcp | length > 0 -%}
+                  {%- set bad = (tcp.results | default([]) + http.results | default([])) | selectattr('failed', 'defined') | selectattr('failed') | list -%}
+                  {%- if bad | length > 0 -%}
+                    {{- '# health checks ' ~ when ~ ': the health check ' ~ bad[0].item.type ~ ' ' ~ bad[0].item.port
+                        ~ ((bad[0].item.path | default('/', true)) if bad[0].item.type == 'http' else '')
+                        ~ ' did not pass: ' ~ bad[0].msg | default('') ~ '\n' -}}
+                  {%- elif http | length > 0 -%}
+                    {{- '# health checks ' ~ when ~ ': ' ~ (health_checks | length) ~ ' passed\n' -}}
+                  {%- endif -%}
+                {%- endif -%}
+              {%- endmacro -%}
+              {{- run(audit | default({}), false) -}}
+              {{- run(refresh | default({}), false) -}}
+              {{- run(listed | default({}), false) -}}
+              {{- run(policy_files | default({}), false) -}}
+              {{- run(policy_versions | default({}), false) -}}
+              {{- run(held | default({}), false) -}}
+              {{- run(installed_before | default({}), true) -}}
+              {{- run(auto_before | default({}), true) -}}
+              {{- run(applied | default({}), false) -}}
+              {{- run(installed_after | default({}), true) -}}
+              {%- if packages_changed is defined -%}
+                {{- '# changed packages (' ~ (packages_changed | length) ~ '): ' ~ (packages_changed | join(' ')) ~ '\n' -}}
+              {%- endif -%}
+              {{- run(auto_after | default({}), true) -}}
+              {{- run(auto_restored | default({}), false) -}}
+              {%- if auto_restored.cmd is defined -%}
+                {{- '# auto marks restored (' ~ (auto_lost | length) ~ '): ' ~ (auto_lost | join(' ')) ~ '\n' -}}
+              {%- endif -%}
+              {{- run(listed_after | default({}), false) -}}
+              {{- run(policy_files_after | default({}), false) -}}
+              {{- run(policy_versions_after | default({}), false) -}}
+              {{- run(reboot_check | default({}), false) -}}
+              {{- health('after the patch', health_patch_tcp | default({}), health_patch_http | default({})) -}}
+              {{- run(boot_id_before | default({}), false) -}}
+              {{- run(pid1_start_before | default({}), false) -}}
+              {%- if rebooted is defined -%}
+                {{- "$ sudo -n 'timeout' '" ~ reboot_command_budget ~ "' 'systemctl' 'reboot'\nexit " ~ (rebooted.rc | default(-1)) ~ '\n' -}}
+              {%- endif -%}
+              {{- run(boot_id_after | default({}), false) -}}
+              {{- run(pid1_start_after | default({}), false) -}}
+              {%- if pid1_start_after.stdout is defined -%}
+                {{- '# boot marker before ' ~ ((boot_id_before.stdout | trim) ~ ' ' ~ (pid1_start_before.stdout | trim)) | to_json
+                    ~ ', after ' ~ ((boot_id_after.stdout | trim) ~ ' ' ~ (pid1_start_after.stdout | trim)) | to_json ~ '\n' -}}
+              {%- endif -%}
+              {{- health('after the reboot', health_reboot_tcp | default({}), health_reboot_http | default({})) -}}
+            dest: "{{ evidence_dir }}/patch.log"
+            mode: "0600"
+          delegate_to: localhost
+    - name: Write the completion marker
+      ansible.builtin.copy:
+        content: "patch\n"
+        dest: "{{ evidence_dir }}/patch.completed"
+        mode: "0600"
+      delegate_to: localhost

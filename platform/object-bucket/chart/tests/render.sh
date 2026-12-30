@@ -9,7 +9,8 @@
 #    helm template has no cluster, so the removal Job (lookup of the live list) is not rendered;
 #    S8 runs the same script with MODE=remove. The weed stub refuses what weed 4.22 refuses
 #    (-collection on a /buckets/ prefix, a ttl outside 1-255) and can lose a write of the rule
-#    file to another Job (S9).
+#    file to another Job (S9). The curl stub refuses a write with cas 0 on a path that holds a
+#    binding, as OpenBao's KV v2 does, so a binding is never written over (S10, S11).
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -38,14 +39,16 @@ refused() {  # refused <message> <buckets JSON> [helm flags]
 q() { yq ea "[$1] | .[]" "$2"; }   # q <expression> <render>: every result, one document read as one list
 count() { yq ea "[select(.kind == \"$2\")] | length" "$1"; }
 jobenv() { q "select(.kind == \"Job\") | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
-expected_bucket() {  # the chart's rule: <name cut to 54>-<first 8 hex of sha256 of ns/name/alias>
+expected_bucket() {  # the chart's rule: <name cut to 54>-<first 8 hex of sha256 of ns/name/alias, with /locked under objectLock>
   local digest
-  digest=$(printf '%s/%s/%s' "$1" "$2" "$3" | sha256sum | cut -c1-8)
+  digest=$(printf '%s/%s/%s%s' "$1" "$2" "$3" "${4:-}" | sha256sum | cut -c1-8)
   printf '%s-%s' "$(printf '%s' "$2" | cut -c1-54 | sed 's/-$//')" "$digest"
 }
 
 echo "R  render"
+SLOT=$(cd "$CHART/../../.." && pwd)/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
 B1=$(expected_bucket acme probe objects)
+BL=$(expected_bucket acme probe objects /locked)
 render "$TMP/one.yaml" "[$(ctx acme probe objects)]"
 check "R1 one Context renders exactly one Job" test "$(count "$TMP/one.yaml" Job)" = 1
 check "R1 and no Secret object" test "$(count "$TMP/one.yaml" Secret)" = 0
@@ -58,6 +61,13 @@ check "R1 it runs as service account object-bucket, the identity producer bindin
 check "R1 the list of Contexts names that bucket and path" \
   test "$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"ob-contexts\") | .data[\"$B1\"]" "$TMP/one.yaml" | jq -r '.bucket + " " + .path + " " + .key')" = "$B1 mounted/data/acme/shared/binding-objects/e1 acme/probe/objects"
 
+check "R1 its Job never gives up: the kubelet restarts the script, with no last try and no deadline" \
+  test "$(yq ea -o=json -I=0 '[select(.kind == "Job")] | .[0].spec | [.template.spec.restartPolicy, .backoffLimit, .activeDeadlineSeconds, .template.spec.containers[0].terminationMessagePolicy]' "$TMP/one.yaml")" = '["OnFailure",2147483647,null,"FallbackToLogsOnError"]'
+check "R1 its name is not the one of the chart that gave up after 4 tries, so an upgrade replaces such a Failed Job" \
+  grep -q -F '|until-done" (toJson $ctx) $settings $script)' "$CHART/templates/jobs.yaml"
+check "R1 slot 63 tries a failed upgrade (its removal Job) again without an end, with a rollback that waits for no workload" \
+  test "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.upgrade.remediation, .rollback]' "$SLOT")" = '[{"retries":-1},{"disableWait":true}]'
+
 render "$TMP/two.yaml" "[$(ctx acme probe objects),$(ctx beta probe objects)]"
 B2=$(expected_bucket beta probe objects)
 check "R2 two Contexts of one name in two namespaces render two Jobs and two buckets" \
@@ -66,6 +76,12 @@ render "$TMP/versioned.yaml" "[$(ctx acme probe objects ',"versioning":true,"ret
 check "R3 a changed Context runs a new Job (its name changes) on the same bucket" \
   test "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/one.yaml") $B1" != "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/versioned.yaml") $(jobenv "$TMP/versioned.yaml" BUCKET)" \
   -a "$(jobenv "$TMP/versioned.yaml" BUCKET),$(jobenv "$TMP/versioned.yaml" VERSIONING),$(jobenv "$TMP/versioned.yaml" RETENTION_DAYS)" = "$B1,true,7"
+render "$TMP/locked.yaml" "[$(ctx acme probe objects ',"versioning":true,"objectLock":true')]"
+check "R3 objectLock true reaches the Job, and is false when the Context does not ask for it" \
+  test "$(jobenv "$TMP/locked.yaml" BUCKET),$(jobenv "$TMP/locked.yaml" VERSIONING),$(jobenv "$TMP/locked.yaml" OBJECT_LOCK),$(jobenv "$TMP/one.yaml" OBJECT_LOCK)" = "$BL,true,true,false"
+check "R3 a locked bucket has a name of its own, so the one made without the lock is never taken for it" \
+  test "$(jobenv "$TMP/locked.yaml" BUCKET)" != "$(jobenv "$TMP/one.yaml" BUCKET)" \
+  -a "$(jobenv "$TMP/locked.yaml" USER_NAME) $(jobenv "$TMP/locked.yaml" BINDING_PATH)" = "$BL $(jobenv "$TMP/one.yaml" BINDING_PATH)"
 LONG=a-very-long-application-name-that-runs-past-fifty-four-c
 render "$TMP/long.yaml" "[$(ctx acme "$LONG" objects)]"
 check "R4 a long name is cut, the bucket name stays within 63 characters" \
@@ -96,6 +112,67 @@ check "R6 refuses a release with Contexts outside the SeaweedFS namespace" \
   bash -c '! helm template ob "$1" --namespace acme --set-json "buckets=[$2]" >/dev/null 2>"$3" && grep -q -F "a release with Contexts runs in namespace seaweedfs (seaweedfs.namespace), not acme" "$3"' \
   _ "$CHART" "$(ctx acme probe objects)" "$TMP/err"
 
+echo "R8 the Organizations' sections (organizationContexts) beside slot 63's inline buckets"
+yq '.spec.values' "$SLOT" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' >"$TMP/slot-values.yaml"
+printf '{"organizationContexts":{"acme":{"acme-prod":[%s]}}}' "$(ctx acme-prod probe objects)" >"$TMP/section.json"
+# Flux applies valuesFrom (the ConfigMap's values.yaml) first and the slot's values over it.
+helm template ob "$CHART" --namespace seaweedfs -f "$TMP/section.json" -f "$TMP/slot-values.yaml" >"$TMP/merged.yaml"
+check "R8 the slot's two Contexts and the section's one render three Jobs" test "$(count "$TMP/merged.yaml" Job)" = 3
+check "R8 the section's Context writes its own binding path" \
+  bash -c 'grep -qx "mounted/data/acme-prod/shared/binding-objects/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
+check "R8 the slot's Contexts stay" \
+  bash -c 'grep -qx "mounted/data/machine-ops/shared/binding-evidence/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
+# The writer of the recordings puts every object with a compliance lock (core/controllers/access/internal/recording/store.go).
+check "R8 the slot asks for an object lock on the recordings bucket, and on no other" \
+  test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env | map(select(.name == "CONTEXT" or .name == "VERSIONING" or .name == "OBJECT_LOCK") | .value) | join(" ")' "$TMP/merged.yaml" | sort | tr '\n' ',')" \
+  = "acme-prod/probe/objects false false,guacamole/guacamole/recordings true true,machine-ops/machine-operations/evidence false false,"
+check "R8 refuses a section entry of another namespace" refused "consumer.namespace \"acme\" is not the section's namespace other" '[]' \
+  --set-json "organizationContexts={\"o\":{\"other\":[$(ctx acme probe objects)]}}"
+check "R8 refuses a Context in buckets and in a section" refused 'the Context acme/probe/objects is listed twice' "[$(ctx acme probe objects)]" \
+  --set-json "organizationContexts={\"o\":{\"acme\":[$(ctx acme probe objects)]}}"
+check "R8 refuses a section that is not a list" refused 'organizationContexts.o.acme is not a list' '[]' \
+  --set-json 'organizationContexts={"o":{"acme":{"name":"x"}}}'
+check "R8 refuses a section entry whose path lies outside its namespace key" \
+  refused 'binding.path "mounted/data/other/shared/binding-objects/e1" is not mounted/data/acme/shared/binding-objects/e<N>' '[]' \
+  --set-json "organizationContexts={\"o\":{\"acme\":[$(ctx acme probe objects | sed 's#mounted/data/acme#mounted/data/other#')]}}"
+check "R8 slot 63 reads the sections from the optional ConfigMap's values.yaml" test \
+  "$(yq -o=json -I=0 '.spec.valuesFrom[0] | [.kind, .name, .valuesKey, .optional]' "$SLOT")" = '["ConfigMap","bp-object-bucket-organization-contexts","values.yaml",true]'
+
+# R9 The cases the install route's Go check reads too (tests/contexts.json): the same verdict, the same message.
+CASES=$(dirname "$0")/contexts.json
+for i in $(seq 0 $(($(jq '.cases | length' "$CASES") - 1))); do
+  name=$(jq -r ".cases[$i].case" "$CASES")
+  want=$(jq -r ".cases[$i][\"bp-object-bucket\"]" "$CASES")
+  entry=$(jq -c ".base * .cases[$i].set" "$CASES")
+  if [ -z "$want" ]; then check "R9 renders $name" render "$TMP/case.yaml" "[$entry]"
+  else check "R9 refuses $name" refused ": $want" "[$entry]"; fi
+done
+
+# R10 The whole documents of tests/contexts.json (documents), which the API's CheckDocument reads too: the
+#     shape, the section's namespace, a Context listed twice, the release.
+DOCUMENT='.base as $b | .documents[$i] as $d
+  | ($d.document | if type == "object" then with_entries(.value |= (if type == "object" then with_entries(.value |=
+      (if type == "array" then map(if type == "object" then $b * . else . end) else . end)) else . end)) else . end) as $doc
+  | reduce (($d.fill // {}) | to_entries[]) as $f ($doc; .[$f.key][$f.key] += [range(1; $f.value + 1) | $b * {name: "c\(.)",
+      alias: "a\(.)", consumer: {namespace: $f.key}, binding: {path: "mounted/data/\($f.key)/shared/binding-a\(.)/e1"}}])'
+for i in $(seq 0 $(($(jq '.documents | length' "$CASES") - 1))); do
+  name=$(jq -r ".documents[$i].case" "$CASES")
+  want=$(jq -r ".documents[$i][\"bp-object-bucket\"]" "$CASES")
+  doc=$(jq -c --argjson i "$i" "$DOCUMENT" "$CASES")
+  release=(--namespace "$(jq -r ".documents[$i].release // \"seaweedfs\"" "$CASES")")
+  if [ -z "$want" ]; then check "R10 renders $name" render "$TMP/doc.yaml" '[]' --set-json "organizationContexts=$doc" "${release[@]}"
+  else check "R10 refuses $name" refused "bp-object-bucket: $want" '[]' --set-json "organizationContexts=$doc" "${release[@]}"; fi
+done
+
+# R11 Every document the API projects for a case of the shared file, tests/projected.json (written and checked by
+#     the API's Go test TestProjectedDocumentsAreCommitted), renders: a document the API writes, the chart accepts.
+PROJECTED=$(dirname "$0")/projected.json
+for i in $(seq 0 $(($(jq '.documents | length' "$PROJECTED") - 1))); do
+  doc=$(jq -c ".documents[$i].organizationContexts" "$PROJECTED")
+  check "R11 renders the projection of $(jq -r ".documents[$i].case" "$PROJECTED")" render "$TMP/doc.yaml" '[]' \
+    --set-json "organizationContexts=$doc" --namespace seaweedfs
+done
+
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
 mkdir -p "$STUB/bin"
@@ -108,7 +185,23 @@ flag() { sed -n "s/.* -$1[= ]\([^ ]*\).*/\1/p" <<<" $rest"; }
 [ -e "$STATE/fail-$cmd" ] && { echo "error: stub refuses $cmd" >&2; exit 0; }
 case $cmd in
 s3.bucket.list) for b in "$STATE"/buckets/*; do [ -e "$b" ] && printf '  %s\tsize:0\tchunk:0\n' "$(basename "$b")"; done ;;
-s3.bucket.create) touch "$STATE/buckets/$(flag name)" ;;
+s3.bucket.create)
+  # As weed 4.22 (weed/shell/command_s3_bucket_create.go): -withLock sets the lock and versioning.
+  b=$(flag name)
+  touch "$STATE/buckets/$b"
+  case " $rest " in *" -withLock "*) touch "$STATE/locks/$b" "$STATE/versioning/$b" ;; esac ;;
+s3.bucket.lock)
+  # As weed 4.22 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
+  # versioning, and never unlocks; no -enable prints the state.
+  b=$(flag name)
+  [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 0; }
+  case " $rest " in
+  *" -enable "*) touch "$STATE/locks/$b" "$STATE/versioning/$b"; echo "Object Lock enabled successfully." ;;
+  *)
+    echo "Bucket: $b"
+    if [ -e "$STATE/locks/$b" ]; then echo "Object Lock: Enabled"
+    else printf 'Object Lock: Disabled\n\nTo enable Object Lock, run:\n  s3.bucket.lock -name %s -enable\n' "$b"; fi ;;
+  esac ;;
 fs.configure)
   # As weed 4.22 (weed/shell/command_fs_configure.go): an unknown flag prints the usage and changes
   # nothing; -collection on a /buckets/ prefix and a ttl outside 1-255 of one unit are errors; a
@@ -155,7 +248,9 @@ s3.bucket.versioning)
   b=$(flag name)
   case " $rest " in
   *" -enable "*) touch "$STATE/versioning/$b" ;;
-  *" -suspend "*) rm -f "$STATE/versioning/$b" ;;
+  *" -suspend "*)
+    [ -e "$STATE/locks/$b" ] && { echo "error: cannot suspend versioning on bucket $b: Object Lock is enabled" >&2; exit 0; }
+    rm -f "$STATE/versioning/$b" ;;
   *) if [ -e "$STATE/versioning/$b" ]; then echo "Versioning: Enabled"; else echo "Versioning: Unconfigured"; fi ;;
   esac ;;
 s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 0; }; echo '{"name":"x"}' ;;
@@ -196,7 +291,16 @@ fi
 grep -q -x 'X-Vault-Token: tok-1' "$header" || { printf 403; exit 0; }
 case $method/$path in
 GET/mounted/metadata/*) [ -e "$STATE/kv/${path#mounted/metadata/}" ] && printf 200 || printf 404 ;;
-POST/mounted/data/*) mkdir -p "$(dirname "$STATE/kv/${path#mounted/data/}")"; cp "$body" "$STATE/kv/${path#mounted/data/}"; printf 200 ;;
+POST/mounted/data/*)
+  f=$STATE/kv/${path#mounted/data/}
+  mkdir -p "$(dirname "$f")"
+  # Another writer writes the path between the run's read of the metadata and its write.
+  [ -e "$STATE/write-between" ] && echo '{"data":{"access-key-id":"FOREIGN"}}' >"$f"
+  # KV v2 check-and-set: cas 0 is refused on a path that holds a version; no cas overwrites.
+  if [ -e "$f" ] && [ "$(jq -r '.options.cas // "none"' "$body")" = 0 ]; then
+    echo '{"errors":["check-and-set parameter did not match the current version"]}' >"$out"; printf 400; exit 0
+  fi
+  cp "$body" "$f"; printf 200 ;;
 DELETE/mounted/metadata/*) if [ -e "$STATE/kv/${path#mounted/metadata/}" ]; then rm "$STATE/kv/${path#mounted/metadata/}"; printf 204; else printf 404; fi ;;
 *) printf 405 ;;
 esac
@@ -210,7 +314,7 @@ jobvars() {  # jobvars <render> -> export lines of the Job's environment
   q 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | "export " + .name + "='"'"'" + .value + "'"'"'"' "$1"
 }
 STATE=$TMP/state
-reset_state() { rm -rf "$STATE" "$TMP/work"; mkdir -p "$STATE/buckets" "$STATE/rules" "$STATE/versioning" "$STATE/users" "$STATE/kv"; : >"$STATE/weed.log"; : >"$STATE/curl.log"; }
+reset_state() { rm -rf "$STATE" "$TMP/work"; mkdir -p "$STATE/buckets" "$STATE/rules" "$STATE/versioning" "$STATE/locks" "$STATE/users" "$STATE/kv"; : >"$STATE/weed.log"; : >"$STATE/curl.log"; }
 runs() {  # runs <render> <out> [VAR=value...] -> exit code of the script
   local r=$1 o=$2
   shift 2
@@ -247,6 +351,7 @@ check "S1 the binding holds exactly the nine keys of object-storage v1, with tha
     '{type:"s3",provider:"bp-object-bucket",endpoint:"http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333",region:"us-east-1",bucket:$b,"path-style":"true","access-key-id":$k,"secret-access-key":$s,"ca.crt":""}')"
 check "S1 no key value is printed" bash -c '! grep -q -F -e "$1" -e "$2" "$3"' _ "$ukey" "$usecret" "$TMP/s1.out"
 check "S1 no request reads a value of OpenBao" bash -c '! grep -q "^GET mounted/data/" "$1"' _ "$STATE/curl.log"
+check "S1 the binding is written only where none is: cas 0" test "$(jq -c .options "$KV" 2>/dev/null)" = '{"cas":0}'
 
 check "S2 a second run exits 0" runs "$TMP/one.yaml" "$TMP/s2.out"
 check "S2 it keeps the bucket and the key whose binding exists" \
@@ -269,6 +374,48 @@ check "S4 versioning false on a versioned bucket: the run suspends it" runs "$TM
 check "S4 and the bucket is no longer versioned" test ! -e "$STATE/versioning/$B1"
 
 reset_state
+check "S12 objectLock true: the run exits 0" runs "$TMP/locked.yaml" "$TMP/s12.out"
+check "S12 the bucket is made with its lock and versioning, before the key and the binding" \
+  test -e "$STATE/locks/$BL" -a -e "$STATE/versioning/$BL" -a -e "$KV" \
+  -a "$(grep -E '^s3\.(bucket\.(create|lock)|configure)' "$STATE/weed.log" | cut -d' ' -f1-4 | tr '\n' ',')" \
+  = "s3.bucket.create -name $BL -withLock,s3.bucket.lock -name $BL -enable,s3.bucket.lock -name $BL,s3.configure -user=$BL -buckets=$BL -actions=Read,Write,List,Tagging,"
+check "S12 a second run keeps the locked bucket and its key" runs "$TMP/locked.yaml" "$TMP/s12b.out"
+check "S12 and says so, with no second lock" \
+  test "$(tail -n 1 "$TMP/s12b.out") $(grep -c -e '-enable' "$STATE/weed.log")" = "OBJECT-BUCKET pass acme/probe/objects bucket $BL kept, key of $BL kept, binding $P 1"
+reset_state
+runs "$TMP/one.yaml" "$TMP/s12c.out" VERSIONING=true || true
+check "S12 a bucket without a lock takes none: no Context but one with objectLock gets it" test -e "$STATE/buckets/$B1" -a ! -e "$STATE/locks/$B1"
+# The upgrade of a Sovereign that has the bucket without a lock: first the removal of the Context that
+# is gone from the list, then the Job of the Context with the lock, on the same binding path.
+check "S12 upgrade: the removal of the unlocked Context exits 0" runs "$TMP/one.yaml" "$TMP/s12g.out" MODE=remove
+check "S12 upgrade: the run with the lock exits 0" runs "$TMP/locked.yaml" "$TMP/s12h.out"
+check "S12 upgrade: a new bucket holds the lock; the old one is kept, with no lock and no key" \
+  test -e "$STATE/locks/$BL" -a -e "$STATE/buckets/$B1" -a ! -e "$STATE/locks/$B1" -a ! -e "$STATE/users/$B1" -a -e "$STATE/users/$BL"
+check "S12 upgrade: the binding at the same path names the new bucket" \
+  test "$(jq -r '(.data // .).bucket' "$KV")" = "$BL"
+# A bucket of the locked name that somebody made without the lock is not taken for a locked one.
+reset_state
+runs "$TMP/one.yaml" "$TMP/s12i.out" BUCKET="$BL" VERSIONING=true || true
+rm -f "$KV"
+check "S12 objectLock true on a kept bucket that has no lock: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12d.out"
+check "S12 it says the bucket must be made again, locks nothing and writes no binding" \
+  test "$(tail -n 1 "$TMP/s12d.out")" = "OBJECT-BUCKET fail acme/probe/objects bucket $BL exists without object lock: the objects in it are not locked, it must be deleted and made again" \
+  -a ! -e "$STATE/locks/$BL" -a ! -e "$KV"
+for bad in ',"objectLock":true|true needs versioning true: a lock holds one version of an object' \
+  ',"versioning":true,"objectLock":"yes"|yes is not true or false'; do
+  reset_state
+  render "$TMP/badlock.yaml" "[$(ctx acme probe objects "${bad%%|*}")]"
+  check "S12 a Context with ${bad%%|*}: the run fails" fails runs "$TMP/badlock.yaml" "$TMP/s12f.out"
+  check "S12 it says why and makes no bucket" \
+    test "$(tail -n 1 "$TMP/s12f.out")" = "OBJECT-BUCKET fail acme/probe/objects objectLock ${bad#*|}" -a -z "$(ls -A "$STATE/buckets")"
+done
+reset_state
+touch "$STATE/fail-s3.bucket.lock"
+check "S12 a lock that weed refuses: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12e.out"
+check "S12 it names the lock and writes no binding" \
+  test "$(tail -n 1 "$TMP/s12e.out")" = "OBJECT-BUCKET fail acme/probe/objects lock bucket $BL: error: stub refuses s3.bucket.lock " -a ! -e "$KV"
+
+reset_state
 check "S5 retentionDays 7: the run exits 0" runs "$TMP/one.yaml" "$TMP/s5.out" RETENTION_DAYS=7
 check "S5 the storage rule expires objects after 7 days" \
   test "$(cat "$STATE/rules/$B1" 2>/dev/null)" = "1 7d" -a "$(grep -c -x -F "fs.configure -locationPrefix=/buckets/$B1/ -volumeGrowthCount=1 -ttl=7d -apply" "$STATE/weed.log")" = 1
@@ -288,13 +435,18 @@ check "S5 it says why and makes no bucket" \
 reset_state
 check "S6 a refused login: the run fails" fails runs "$TMP/one.yaml" "$TMP/s6.out" WANT_ROLE=someone-else
 check "S6 it names the login and its HTTP code, and calls no weed command" \
-  test "$(tail -n 1 "$TMP/s6.out")" = "OBJECT-BUCKET fail acme/probe/objects OpenBao login as producer-binding at http://openbao.openbao.svc.cluster.local:8200: HTTP 403 " -a ! -s "$STATE/weed.log"
+  test "$(tail -n 1 "$TMP/s6.out")" = "OBJECT-BUCKET fail acme/probe/objects OpenBao login as producer-binding at https://openbao.openbao.svc.cluster.local:8202: HTTP 403 " -a ! -s "$STATE/weed.log"
+check "S6 the cause is gone: the next run of the same container exits 0 and the binding is there" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s6b.out"; echo $?),$(test -e "$KV" && echo binding)" = 0,binding
 
 reset_state
 touch "$STATE/fail-s3.bucket.create"
 check "S7 a weed command that prints an error: the run fails" fails runs "$TMP/one.yaml" "$TMP/s7.out"
 check "S7 it names the command, and writes no binding" \
   test "$(tail -n 1 "$TMP/s7.out")" = "OBJECT-BUCKET fail acme/probe/objects create bucket $B1: error: stub refuses s3.bucket.create " -a ! -e "$KV"
+rm "$STATE/fail-s3.bucket.create"
+check "S7 the cause is gone: the next run of the same container exits 0 and the binding is there" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s7b.out"; echo $?),$(test -e "$KV" && echo binding)" = 0,binding
 
 reset_state
 runs "$TMP/one.yaml" "$TMP/s8a.out" || true
@@ -316,6 +468,21 @@ check "S9 it says so after 5 writes, and makes no key and no binding" \
   test "$(tail -n 1 "$TMP/s9b.out")" = "OBJECT-BUCKET fail acme/probe/objects storage rule of bucket $B1: not held by the filer after 5 writes" -a ! -e "$STATE/users/$B1" -a ! -e "$KV"
 check "S9 the stub refuses -collection on a /buckets/ prefix, as weed 4.22 does" \
   test "$(printf 'fs.configure -locationPrefix=/buckets/x/ -collection=x -apply\n' | STATE=$STATE "$STUB/bin/weed" shell 2>&1 >/dev/null)" = "error: one s3 bucket goes to one collection and not customizable"
+
+# One writer per binding path: a binding is never written over.
+reset_state
+mkdir -p "$(dirname "$KV")"
+echo '{"data":{"access-key-id":"FOREIGN"}}' >"$KV"
+check "S10 a binding at the path and no identity of this Context: the run fails" fails runs "$TMP/one.yaml" "$TMP/s10.out"
+check "S10 it says the binding is never written over, makes no key and leaves the binding" \
+  test "$(tail -n 1 "$TMP/s10.out")" = "OBJECT-BUCKET fail acme/probe/objects binding $P exists but user $B1 does not: a binding is never written over, a new key needs a new binding path" \
+  -a ! -e "$STATE/users/$B1" -a "$(jq -r '.data["access-key-id"]' "$KV")" = FOREIGN
+reset_state
+touch "$STATE/write-between"
+check "S11 another writer writes the path between the read and the write: the run fails" fails runs "$TMP/one.yaml" "$TMP/s11.out"
+check "S11 the store refuses the write (cas 0) and the other writer's binding stays" \
+  test "$(tail -n 1 "$TMP/s11.out")" = "OBJECT-BUCKET fail acme/probe/objects write binding $P: refused, the path already holds a binding (cas 0), nothing is written over" \
+  -a "$(jq -r '.data["access-key-id"]' "$KV")" = FOREIGN
 
 if [ "$FAIL" -ne 0 ]; then
   for o in "$TMP"/s*.out; do echo "── $(basename "$o")"; cat "$o"; done

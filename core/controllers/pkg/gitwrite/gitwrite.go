@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -74,6 +75,11 @@ const (
 	// opens a pull request from it into main. Nothing is committed to
 	// main: a person merges the pull request, or nobody does.
 	ModePullRequest Mode = "pull-request"
+	// ModeOwnBranch commits to the branch of Repo, which must be named and
+	// not main, and creates it from main when it does not exist. It is for
+	// state that is not intent: no Flux source follows such a branch, so a
+	// commit there is no revision that anything has to apply.
+	ModeOwnBranch Mode = "own-branch"
 )
 
 // Change is one atomic commit.
@@ -86,7 +92,7 @@ type Change struct {
 	ChangeID string            // required; from NewChangeID
 	Via      Via               // required
 	Trailers map[string]string // extra trailers; keys match ^[A-Z][A-Za-z-]*$; default nil
-	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest: see Mode
+	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest, ModeOwnBranch: see Mode
 }
 
 // FileResult is the state of one file after Commit.
@@ -234,6 +240,34 @@ func SharedTokenSource(token string) TokenSource {
 	return sharedTokenSource{value: token}
 }
 
+type sharedTokenFile struct {
+	path string
+}
+
+func (s sharedTokenFile) Token(context.Context, string) (string, error) {
+	b, err := os.ReadFile(s.path)
+	if err != nil {
+		return "", fmt.Errorf("read the token file: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// SharedTokenFile is SharedTokenSource for a token in a mounted file. The file
+// is read for each request, so a token that is written or changed after the
+// process started is used without a restart.
+func SharedTokenFile(path string) TokenSource {
+	return sharedTokenFile{path: path}
+}
+
+// oneToken says whether every robot gets the same token from s.
+func oneToken(s TokenSource) bool {
+	switch s.(type) {
+	case sharedTokenSource, sharedTokenFile:
+		return true
+	}
+	return false
+}
+
 // Config configures a Client.
 type Config struct {
 	BaseURL     string        // Gitea base URL, in-cluster; required
@@ -241,6 +275,10 @@ type Config struct {
 	RobotDomain string        // e-mail domain of robot identities; required; "robots.<sovereign-fqdn>"
 	HTTPTimeout time.Duration // default 15s
 	MaxRetries  int           // default 3; used only when no FileChange has IfMatch set
+	// Transport carries the requests to Gitea; nil means
+	// http.DefaultTransport. gitwrite/fake sets it to answer from its
+	// in-memory Gitea inside the process, without a socket.
+	Transport http.RoundTripper
 }
 
 // Client is the Writer that talks to Gitea.
@@ -268,8 +306,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
 	}
-	_, shared := cfg.Tokens.(sharedTokenSource)
-	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout}, shared: shared}, nil
+	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport}, shared: oneToken(cfg.Tokens)}, nil
 }
 
 // crockford is the alphabet of a ULID.

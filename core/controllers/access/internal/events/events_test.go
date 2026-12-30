@@ -30,6 +30,40 @@ func TestEnvelope(t *testing.T) {
 				`"ticket":"","notBefore":"2026-11-20T14:00:00Z","notAfter":"2026-11-20T15:00:00Z","approvers":[]}`},
 		SubjectGrantEnded: {GrantEnded{Namespace: "acme", Grant: "g", Subject: "jane.roe@example.org", Reason: ReasonExpired},
 			`{"namespace":"acme","grant":"g","subject":"jane.roe@example.org","reason":"expired"}`},
+		SubjectSessionOpened: {SessionOpened{OpeningID: "01J", Namespace: "acme", Target: "shell", Kind: "pod", Subject: "jane.roe@example.org",
+			ClientAddress: "203.0.113.24", BreakGlass: true, NotAfter: Time(at)},
+			`{"openingID":"01J","namespace":"acme","target":"shell","kind":"pod","grant":"","subject":"jane.roe@example.org","account":"",` +
+				`"clientAddress":"203.0.113.24","breakGlass":true,"notAfter":"2026-11-20T14:00:00Z"}`},
+		SubjectSessionClosed: {SessionClosed{OpeningID: "01J", SessionUID: "u", Namespace: "acme", Session: "s-1", Subject: "jane.roe@example.org",
+			EndedAt: Time(at), EndReason: "idle"},
+			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","subject":"jane.roe@example.org","startedAt":"",` +
+				`"endedAt":"2026-11-20T14:00:00Z","endReason":"idle","manifestSHA256":""}`},
+		SubjectRecordingSealed: {RecordingSealed{OpeningID: "01J", SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
+			ManifestSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Signature: "vault:v1:AAAA", SealedAt: Time(at),
+			RetainUntil: Time(at.AddDate(0, 0, 365))},
+			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/",` +
+				`"manifestSHA256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"vault:v1:AAAA",` +
+				`"sealedAt":"2026-11-20T14:00:00Z","retainUntil":"2027-11-20T14:00:00Z"}`},
+		SubjectRecordingRemoved: {RecordingRemoved{SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
+			RetainUntil: Time(at), RemovedAt: Time(at.AddDate(0, 0, 1)), RemovedBy: "access-controller", Reason: "keeping-time-ended"},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/","retainUntil":"2026-11-20T14:00:00Z",` +
+				`"removedAt":"2026-11-21T14:00:00Z","removedBy":"access-controller","reason":"keeping-time-ended"}`},
+		SubjectRecordingReplayed: {RecordingReplayed{SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
+			Stream: "screen-0", By: "omar.said@example.org", ClientAddress: "203.0.113.24", Live: true},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/","stream":"screen-0",` +
+				`"by":"omar.said@example.org","clientAddress":"203.0.113.24","live":true}`},
+		SubjectSessionFinding: {SessionFinding{SessionUID: "u", Namespace: "acme", Session: "s-1", Subject: "jane.roe@example.org",
+			Finding: Finding{ID: "history-wiped-42", RuleID: "history-wiped", Severity: "medium", OffsetSeconds: 42, Clock: "session",
+				Evidence: "keys", Source: "rule", Action: "hold", Excerpt: "history -c"}},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","subject":"jane.roe@example.org","finding":{"id":"history-wiped-42",` +
+				`"ruleId":"history-wiped","severity":"medium","offsetSeconds":42,"clock":"session","evidence":"keys","source":"rule",` +
+				`"action":"hold","excerpt":"history -c"}}`},
+		SubjectFindingDisposed: {FindingDisposed{SessionUID: "u", Namespace: "acme", Session: "s-1", FindingID: "history-wiped-42",
+			By: "omar.said@example.org", Decision: "confirmed"},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","findingId":"history-wiped-42","by":"omar.said@example.org","decision":"confirmed"}`},
+		SubjectBreakGlassUsed: {BreakGlassUsed{OpeningID: "01J", Namespace: "acme", Target: "shell", Subject: "jane.roe@example.org",
+			Reason: "the database is down", ClientAddress: "203.0.113.24"},
+			`{"openingID":"01J","namespace":"acme","target":"shell","subject":"jane.roe@example.org","reason":"the database is down","clientAddress":"203.0.113.24"}`},
 	} {
 		ce, err := Envelope(subject, "access-controller/t1.omani.works/region-a", c.data)
 		if err != nil {

@@ -65,10 +65,10 @@ func TestHandoverSessionClaims_IssuerFollowsTheSovereign_UAT96(t *testing.T) {
 			"A cut-over Sovereign that signs a session with its own key must not label it as issued by the mothership.",
 			handoverIss, sovereignIssuer)
 	}
-	if handoverIss == handoverjwt.MothershipIssuer() {
+	if handoverIss == "https://console.openova.io" {
 		t.Errorf("handover session iss is still the mothership origin %q on a Sovereign whose "+
 			"CATALYST_PIN_ISSUER is %q — this is the #5614 hardcode, one leg further down the same request path",
-			handoverjwt.MothershipIssuer(), sovereignIssuer)
+			"https://console.openova.io", sovereignIssuer)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestHandoverSessionClaims_PreCutoverIssuerIsUnchanged_UAT96(t *testing.T) {
 	signer := newTestSigner(t)
 	iss := issuerOf(t, signer, mintHandoverSessionForTest(t, signer, "emrah.baysal@openova.io"))
 
-	if want := handoverjwt.MothershipIssuer(); iss != want {
+	if want := "https://console.openova.io"; iss != want {
 		t.Errorf("env-unset: handover session iss=%q, want %q — a pre-cutover Sovereign's session shape must not change", iss, want)
 	}
 	if strings.TrimSpace(iss) == "" {

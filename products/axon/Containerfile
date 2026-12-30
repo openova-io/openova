@@ -9,6 +9,8 @@ RUN npm run build
 
 FROM node:22-slim
 
+# Killed children leave helper processes behind; as PID 1, tini reaps them, which node does not.
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
 RUN groupadd -g 1001 axon && useradd -u 1001 -g axon -m axon
 WORKDIR /app
 COPY package.json package-lock.json* ./
@@ -16,9 +18,10 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 
 # The root filesystem is read-only in the chart (bp-axon): HOME and TMPDIR are a
-# memory-backed emptyDir at /home/axon, below which the child processes share
-# one empty HOME, made at the first run. Port 3000 serves the model contract,
-# port 3001 the admin routes (/healthz, /health, /stats).
+# memory-backed emptyDir at /home/axon, below which each child process gets an
+# empty HOME. Port 3000 serves the OpenAI-compatible API, port 3001 the admin
+# routes (/healthz, /health, /stats, /metrics).
 USER 1001:1001
 EXPOSE 3000 3001
+ENTRYPOINT ["tini", "--"]
 CMD ["node", "dist/index.js"]

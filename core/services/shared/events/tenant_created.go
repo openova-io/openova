@@ -17,12 +17,12 @@ package events
 // A single canonical type here is the seam the producer-side
 // unification rides — the Organization CR is minted from THIS shape, the
 // same one every door emits. Lives in the shared module both the
-// tenant-service and provisioning-service already import (alongside
-// UsageRecordedPayload).
+// tenant-service and provisioning-service already import.
 //
 // Only the fields the Organization CR needs are modelled; unused
-// store.Tenant fields (Apps, AddOns, CustomDomains, …) are intentionally
-// omitted so schema drift on them is non-blocking. The producer maps its
+// store.Tenant fields (AddOns, CustomDomains, …) are intentionally
+// omitted so schema drift on them is non-blocking. Apps is carried only by a
+// launch again (see LaunchRun). The producer maps its
 // store.Tenant onto this via NewTenantCreatedPayload; the consumer decodes
 // straight into it.
 
@@ -101,6 +101,15 @@ type TenantCreatedPayload struct {
 	// package the checkout collected is never charged twice. omitempty: a
 	// legacy producer emits the exact pre-change bytes.
 	PrepaidAmount string `json:"prepaid_amount,omitempty"`
+
+	// LaunchRun is the mark of a launch again (milliseconds, 13 digits, so marks
+	// compare as text): the same paid order, launched once more after it was
+	// refused. The events that end the launch carry it back, and an end with an
+	// older mark judges nothing. Empty for the first launch.
+	LaunchRun string `json:"launch_run,omitempty"`
+	// Apps are the applications of the order, only on a launch again: its
+	// workflow starts from this event, because order.placed is sent once.
+	Apps []string `json:"apps,omitempty"`
 }
 
 // Overage modes an order may carry.

@@ -1,0 +1,9 @@
+# The source parts of the slots only a Hetzner Sovereign runs (55, the cloud
+# controller, and 55a, the storage driver).
+# The overlay one folder up lists this folder, so the release parts stay its
+# only bootstrap-kit entries and the shared kit lists nothing of these slots.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../bootstrap-kit/55-bp-hcloud-ccm-source.yaml
+  - ../../../bootstrap-kit/55a-bp-hcloud-csi-source.yaml

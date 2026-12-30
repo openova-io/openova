@@ -65,8 +65,8 @@ q() { yq ea "$1" "$2"; }   # one expression over every document of a render, col
 path1="mounted/data/org-services/sa/auth/jwt-refresh-secret/e1"
 pod='[select(.kind == "Deployment" and .metadata.name == "auth" and .metadata.namespace == "org-services")] | .[0].spec.template'
 spc='[select(.kind == "SecretProviderClass" and .metadata.name == "auth" and .metadata.namespace == "org-services")]'
-job='[select(.kind == "Job" and .metadata.namespace == "org-services" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))]'
-plan='[select(.kind == "ConfigMap" and .metadata.namespace == "org-services" and (.metadata.name | test("^secrets-birth-")))] | .[0].data.plan'
+job='[select(.kind == "Job" and .metadata.namespace == "org-services" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))]'
+plan='[select(.kind == "ConfigMap" and .metadata.namespace == "org-services" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))] | .[0].data.plan'
 f="${tmp}/on.yaml"
 
 echo "[auth-refresh-secret-mounted] SEC-212"
@@ -85,7 +85,7 @@ check "2 volume openova-secrets is the read-only CSI volume of SecretProviderCla
 check "3 one SecretProviderClass auth in org-services" "$(q "${spc}"' | length' "${f}")" 1
 check "3 provider, role, audience and address" \
   "$(q "${spc}"' | .[0].spec | .provider + " " + .parameters.roleName + " " + .parameters.audience + " " + .parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 check "3 one object: jwt-refresh-secret from key password of the e1 path" \
   "$(q "${spc}"' | .[0].spec.parameters.objects' "${f}" | yq '[.[] | .objectName + " " + .secretPath + " " + .secretKey] | join(";")')" \
   "jwt-refresh-secret ${path1} password"

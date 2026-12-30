@@ -325,10 +325,18 @@ func removeParentDomainByName(dep *Deployment, name string) bool {
 // the function falls back to the env-var-based primary synthesis path
 // so single-Sovereign sandboxes + tests keep rendering the implicit
 // primary row.
+//
+// `?role=org-pool` (the console's Create Organization form) answers exactly
+// the domains the create handler accepts. The full list shows a domain once,
+// so an own domain recorded as the primary hides there that it is bookable.
 func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	dep := h.activeDeployment()
 
 	items := listParentDomainsFromActive(dep)
+	bookableOnly := r.URL.Query().Get("role") == string(RoleOrgPool)
+	if bookableOnly {
+		items = []ParentDomain{}
+	}
 
 	// Fold in the org-pool the CREATE handler actually accepts.
 	//
@@ -339,7 +347,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// Deployment's Request.ParentDomains and left the CREATE side reading
 	// poolDomainsForOrgCreate, whose FIRST rung is the startup seed
 	// OrganizationDeps.ParentDomains (LoadOrganizationParentDomainsFromEnv →
-	// CATALYST_ORG_POOL_DOMAINS, or the four canonical .omani.X entries).
+	// CATALYST_ORG_POOL_DOMAINS).
 	// Nothing re-joined them.
 	//
 	// On a post-handover Sovereign the two sources are not merely different,
@@ -350,7 +358,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// role=org-pool rows. The console's parent-domain select renders from
 	// exactly those rows, so it came up disabled with one empty option and the
 	// operator could not pick a parent the server would have accepted
-	// (UAT row 8, hw293).
+	// (UAT row 8, one Sovereign).
 	//
 	// poolDomainsForOrgCreate IS the acceptance contract — reusing it here,
 	// rather than re-deriving the pool, is what keeps the two sides from
@@ -397,7 +405,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// CATALYST_PRIMARY_DOMAIN). Idempotent against an already-listed
 	// primary entry.
 	primaryName := h.lookupPrimaryDomain()
-	if primaryName != "" {
+	if primaryName != "" && !bookableOnly {
 		alreadyListed := false
 		for _, it := range items {
 			if strings.EqualFold(it.Name, primaryName) {
@@ -665,7 +673,7 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		"domain", req.Name,
 		"target", "ConfigMap/sovereign-tls-vars in flux-system on Sovereign",
 		"field", ".data.PARENT_DOMAINS_LISTENERS_YAML",
-		"reason", "hcloud_server user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
+		"reason", "the server resource's user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
 	)
 	out := ParentDomain{Name: name, Role: ParentDomainRole(role), RegistrarKind: strings.ToLower(req.RegistrarKind), FlipStatus: FlipStatusReady, AddedAt: now, FlippedAt: &flippedAt}
 	if !parent { // SOV-330: no registrar call was made: the operator sets these name servers
@@ -1120,20 +1128,6 @@ func (h *Handler) nsAlreadyMatches(ctx context.Context, domain string, expected 
 	return true
 }
 
-// pdmBasicAuth reads the basic-auth credentials for the PDM public
-// ingress out of the Pod env. Returns ("", "") when unset — callers
-// then skip SetBasicAuth and rely on the in-cluster Service path
-// (unauthenticated). Read every call so a Secret rotation propagates
-// without a Pod restart (Reloader handles the env reload).
-//
-// Per Inviolable Principle #10, this is the ONE call site that touches
-// the credentials — they never enter a struct that gets logged.
-func pdmBasicAuth() (string, string) {
-	user := strings.TrimSpace(os.Getenv("CATALYST_PDM_BASIC_AUTH_USER"))
-	pass := os.Getenv("CATALYST_PDM_BASIC_AUTH_PASS")
-	return user, pass
-}
-
 // pdmCreatePowerDNSZone — runtime PowerDNS zone-create for the
 // admin-console "Add another parent domain" flow.
 //
@@ -1206,11 +1200,9 @@ func (h *Handler) pdmCreatePowerDNSZone(ctx context.Context, domain string) erro
 		return fmt.Errorf("build-request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	// Same basic-auth treatment as pdmFlipNS — the public PDM ingress
-	// requires the Authorization header. Issue #879 Bug 2 follow-up.
-	if user, pass := pdmBasicAuth(); user != "" {
-		httpReq.SetBasicAuth(user, pass)
-	}
+	// SOV-331: no Authorization header. The pool-domain manager's login
+	// belongs to the parent's client (internal/pdm); this handler serves a
+	// child Sovereign too, and reads no login of the manager.
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("pdm-unreachable: %w", err)

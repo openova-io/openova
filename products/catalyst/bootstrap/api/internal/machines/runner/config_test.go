@@ -76,7 +76,7 @@ func TestParseArgsRefusesWhatIsNotWellFormed(t *testing.T) {
 		args []string
 		want string
 	}{
-		"an unknown task":                 {replace(TaskInventory, "--task", "enrol"), "--task must be one of"},
+		"an unknown task":                 {replace(TaskInventory, "--task", "provision"), "--task must be one of"},
 		"an unknown mode":                 {replace(TaskInventory, "--mode", "agent"), "--mode must be one of"},
 		"a machine without a namespace":   {replace(TaskInventory, "--machine", "ledger-db-1"), "--machine must be"},
 		"a run in capitals":               {replace(TaskInventory, "--run", "ops/Scan"), "--run must be"},
@@ -92,7 +92,7 @@ func TestParseArgsRefusesWhatIsNotWellFormed(t *testing.T) {
 		"a release that is not exact":     {hardening("--content-release=0.1"), "--content-release must be"},
 		"a disabled rule that is no rule": {hardening("--disabled-rules=accounts_tmout"), `"accounts_tmout" is not an XCCDF rule identifier`},
 		"a profile on an inventory run":   {nodeArgs(TaskInventory, "--profile-id=xccdf_org.ssgproject.content_profile_p"), "belong to the task hardening"},
-		"an unknown flag":                 {nodeArgs(TaskInventory, "--reboot=true"), "flag provided but not defined"},
+		"an unknown flag":                 {nodeArgs(TaskInventory, "--reboot-now=true"), "flag provided but not defined"},
 		"a stray argument":                {nodeArgs(TaskInventory, "extra"), `unexpected argument "extra"`},
 	}
 	for name, c := range cases {

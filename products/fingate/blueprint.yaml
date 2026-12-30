@@ -1,0 +1,139 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-fingate
+spec:
+  version: 0.1.9
+  class: application
+  lifecycle: experimental
+  visibility: listed
+  card:
+    title: Open banking
+    summary: The open-banking resource server of one Organization, with its partner registry, serving accounts, payments, funds confirmation and recurring payments to approved partners.
+  # Tokens are issued by the Organization's sign-in realm; partners authenticate by their client
+  # certificates, so the host is served by TLS passthrough and the program terminates TLS itself
+  # with a serving certificate of the OpenBao partner CA. The install writes the label fingate into
+  # the Organization's passthrough hosts (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
+  requires:
+    - capability: postgres
+      contract: v1
+      alias: db
+  manifests:
+    chart: bp-fingate
+  topology:
+    supported: [singleton]
+    defaults: {single-region: singleton, multi-region: singleton}
+  endpoints:
+    - name: api
+      hostnameTemplate: 'fingate.{{.OrgDomain}}'
+      port: 443
+      protocol: tcp
+      tls: true
+      visibility: public
+  # The parameters of an Application of bp-fingate: the definitions document the program reads
+  # (products/fingate/internal/definitions). The released families are accounts, payments,
+  # funds-confirmation, vrp (recurring payments) and events, the list Released of that package.
+  # Payments, recurring payments and events answer 503 until signing names the OpenBao transit key
+  # that signs their answers; funds confirmation needs no signature. With signing given and events
+  # served, the chart runs fingate-relay, which pushes the signed events to the partners' callbacks.
+  # The application controller refuses an Application whose parameters do not match.
+  configSchema:
+    type: object
+    required: [definitions]
+    additionalProperties: false
+    properties:
+      bindings:
+        type: object
+        description: "Written by the application controller from the bound capabilities."
+      definitions:
+        type: object
+        required: [profile, host, ledger]
+        additionalProperties: false
+        properties:
+          profile: {type: string, pattern: '^[a-z0-9.-]{1,40}$', description: "The API profile the server conforms to."}
+          host:
+            type: string
+            maxLength: 253
+            pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+            description: "The host partners call: fingate.<the Organization's domain>."
+          ledger:
+            type: object
+            required: [target, serverName]
+            additionalProperties: false
+            properties:
+              target: {type: string, pattern: '^dns:///[a-z0-9.-]+:[0-9]{2,5}$', description: "The core-banking ledger's gRPC address."}
+              serverName: {type: string, minLength: 1, maxLength: 253, description: "The name the ledger's certificate carries."}
+          products:
+            type: array
+            description: "The API families served; unset: every released family."
+            items: {type: string, enum: [accounts, payments, funds-confirmation, vrp, events]}
+          partners:
+            type: array
+            maxItems: 1000
+            items:
+              type: object
+              required: [id, legalName, contacts, state, applications]
+              additionalProperties: false
+              properties:
+                id: {type: string, pattern: '^[a-z][a-z0-9-]{1,40}$'}
+                legalName: {type: string, minLength: 1, maxLength: 200}
+                contacts:
+                  type: array
+                  minItems: 1
+                  items: {type: string, pattern: '^[^\s@]{1,64}@[^\s@]{1,253}$'}
+                state: {type: string, enum: [approved, suspended, revoked]}
+                applications:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [id, clientAuth, redirectUris, products]
+                    additionalProperties: false
+                    properties:
+                      id: {type: string, pattern: '^[a-z][a-z0-9-]{1,40}$'}
+                      clientAuth: {type: string, enum: [tls_client_auth, private_key_jwt]}
+                      redirectUris:
+                        type: array
+                        minItems: 1
+                        items: {type: string, pattern: '^https://[^\s]{1,2000}$'}
+                      jwksUri: {type: string, pattern: '^https://[^\s]{1,2000}$'}
+                      webhook: {type: string, pattern: '^https://[^\s]{1,2000}$'}
+                      certificates:
+                        type: array
+                        items:
+                          type: object
+                          required: [sha256, notAfter]
+                          additionalProperties: false
+                          properties:
+                            sha256: {type: string, pattern: '^[A-Za-z0-9_-]{43}$', description: "The certificate's SHA-256 thumbprint, base64url."}
+                            notAfter: {type: string, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$', description: "The last day the certificate is valid."}
+                      products:
+                        type: array
+                        minItems: 1
+                        items: {type: string, enum: [accounts, payments, funds-confirmation, vrp, events]}
+      portal:
+        type: object
+        additionalProperties: false
+        description: "The developer portal at fingate-portal.<the Organization's domain>. platformURL and sovereign together turn on the bank-admin screens."
+        properties:
+          clientId: {type: string, pattern: '^[a-z][a-z0-9-]{1,62}$', description: "The portal's sign-in client in the Organization's realm."}
+          trialURL: {type: string, pattern: '^https://[^\s]{1,2000}$', description: "The sandbox the portal's trial calls; empty leaves the trial out."}
+          platformURL: {type: string, pattern: '^https://[^\s]{1,2000}$', description: "The Sovereign console whose Application route the bank admin's approval commits through."}
+          sovereign: {type: string, pattern: '^[A-Za-z0-9-]{1,64}$', description: "The deployment id the console holds this Sovereign under."}
+      signing:
+        type: object
+        required: [key, version, kid, issuer, trustAnchor]
+        additionalProperties: false
+        description: "The signature of the answers of payments, recurring payments and events, and of the events fingate-relay pushes, all of it or none: without it they answer 503 and no relay runs. fingate-api and fingate-relay sign with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
+        properties:
+          key: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$', description: "The key's own name, the last part of the transit key's name."}
+          version: {type: integer, minimum: 1, maximum: 999999999, description: "The version of the key that signs."}
+          kid: {type: string, pattern: '^[A-Za-z0-9._-]{1,200}$', description: "The kid of the key in the bank's published key set."}
+          issuer: {type: string, pattern: '^[^\s]{1,200}$', description: "The iss of the signatures, the bank."}
+          trustAnchor: {type: string, pattern: '^[^\s]{1,200}$', description: "The tan of the signatures, which a partner's signature carries too."}
+      events:
+        type: object
+        additionalProperties: false
+        description: "The pushed event notifications of fingate-relay."
+        properties:
+          financialId: {type: string, pattern: '^[^\s]{1,200}$', description: "The x-fapi-financial-id header of every push, the bank's id at the partners; unset: signing.issuer."}

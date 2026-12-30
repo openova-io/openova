@@ -21,7 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	esv1beta1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1beta1"
+	esv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	ctest "github.com/external-secrets/external-secrets/pkg/controllers/commontest"
 )
 
@@ -39,10 +39,10 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 		ns, err = ctest.CreateNamespace("x3", k8sClient)
 		Expect(err).ToNot(HaveOccurred())
 		fakeProvider.Reset()
-		Expect(k8sClient.Create(ctx, &esv1beta1.SecretStore{
+		Expect(k8sClient.Create(ctx, &esv1.SecretStore{
 			ObjectMeta: metav1.ObjectMeta{Name: "openbao", Namespace: ns},
-			Spec: esv1beta1.SecretStoreSpec{Provider: &esv1beta1.SecretStoreProvider{
-				AWS: &esv1beta1.AWSProvider{Service: esv1beta1.AWSServiceSecretsManager},
+			Spec: esv1.SecretStoreSpec{Provider: &esv1.SecretStoreProvider{
+				AWS: &esv1.AWSProvider{Service: esv1.AWSServiceSecretsManager},
 			}},
 		})).To(Succeed())
 	})
@@ -71,34 +71,34 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 	}
 	// externalSecret creates the library's ExternalSecret <name>: target <name>,
 	// creationPolicy Owner, key password from openova/apps/<ns>/<name>/e1.
-	externalSecret := func(tpl *esv1beta1.ExternalSecretTemplate) {
-		Expect(k8sClient.Create(ctx, &esv1beta1.ExternalSecret{
+	externalSecret := func(tpl *esv1.ExternalSecretTemplate) {
+		Expect(k8sClient.Create(ctx, &esv1.ExternalSecret{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec: esv1beta1.ExternalSecretSpec{
+			Spec: esv1.ExternalSecretSpec{
 				RefreshInterval: &metav1.Duration{Duration: time.Hour},
-				SecretStoreRef:  esv1beta1.SecretStoreRef{Kind: "SecretStore", Name: "openbao"},
-				Target:          esv1beta1.ExternalSecretTarget{Name: name, CreationPolicy: esv1beta1.CreatePolicyOwner, Template: tpl},
-				Data: []esv1beta1.ExternalSecretData{{
+				SecretStoreRef:  esv1.SecretStoreRef{Kind: "SecretStore", Name: "openbao"},
+				Target:          esv1.ExternalSecretTarget{Name: name, CreationPolicy: esv1.CreatePolicyOwner, Template: tpl},
+				Data: []esv1.ExternalSecretData{{
 					SecretKey: "password",
-					RemoteRef: esv1beta1.ExternalSecretDataRemoteRef{Key: "openova/apps/" + ns + "/" + name + "/e1", Property: "password"},
+					RemoteRef: esv1.ExternalSecretDataRemoteRef{Key: "openova/apps/" + ns + "/" + name + "/e1", Property: "password"},
 				}},
 			},
 		})).To(Succeed())
 	}
 	// ready is the Ready condition of the ExternalSecret, "<status>/<reason>".
 	ready := func() string {
-		var es esv1beta1.ExternalSecret
+		var es esv1.ExternalSecret
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, &es); err != nil {
 			return "get: " + err.Error()
 		}
-		c := GetExternalSecretCondition(es.Status, esv1beta1.ExternalSecretReady)
+		c := GetExternalSecretCondition(es.Status, esv1.ExternalSecretReady)
 		if c == nil {
 			return "no condition"
 		}
 		return string(c.Status) + "/" + c.Reason
 	}
 	esUID := func() types.UID {
-		var es esv1beta1.ExternalSecret
+		var es esv1.ExternalSecret
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, &es)).To(Succeed())
 		return es.UID
 	}
@@ -129,28 +129,28 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 		Expect(s.Data).To(Equal(map[string][]byte{"password": []byte(newVal)}))
 		Expect(s.Type).To(Equal(v1.SecretTypeOpaque))
 		Expect(s.Labels).To(HaveKeyWithValue("app.kubernetes.io/managed-by", "Helm"))
-		Expect(s.Labels).To(HaveKey(esv1beta1.LabelOwner))
+		Expect(s.Labels).To(HaveKey(esv1.LabelOwner))
 		Expect(s.Annotations).To(HaveKeyWithValue("helm.sh/resource-policy", "keep"))
 		Expect(s.Annotations).To(HaveKeyWithValue("meta.helm.sh/release-name", "fx"))
 	})
 
-	It("T2 with template data: the template's keys are set, a key only Helm wrote stays", func() {
+	It("T2 with template data: the template's keys only, a key only Helm wrote is dropped", func() {
 		keptSecret(v1.SecretTypeOpaque, map[string][]byte{"password": []byte(oldVal), "stale": []byte("x")})
 		fakeProvider.WithGetSecret([]byte(newVal), nil)
-		externalSecret(&esv1beta1.ExternalSecretTemplate{
-			EngineVersion: esv1beta1.TemplateEngineV2, Type: v1.SecretTypeOpaque,
+		externalSecret(&esv1.ExternalSecretTemplate{
+			EngineVersion: esv1.TemplateEngineV2, Type: v1.SecretTypeOpaque,
 			Data: map[string]string{"password": "{{ .password }}", "user": "app"},
 		})
 		Eventually(ready, timeout, interval).Should(Equal("True/SecretSynced"))
-		Expect(secret().Data).To(Equal(map[string][]byte{"password": []byte(newVal), "user": []byte("app"), "stale": []byte("x")}))
+		Expect(secret().Data).To(Equal(map[string][]byte{"password": []byte(newVal), "user": []byte("app")}))
 	})
 
-	It("T3 a template without the kept Secret's type is refused (a Secret's type is immutable): not ready, the Secret stays Helm's", func() {
+	It("T3 a template with another type than the kept Secret's is refused (a Secret's type is immutable): not ready, the Secret stays Helm's", func() {
 		before := keptSecret(v1.SecretTypeBasicAuth, map[string][]byte{"username": []byte("app"), "password": []byte(oldVal)})
 		fakeProvider.WithGetSecret([]byte(newVal), nil)
-		externalSecret(&esv1beta1.ExternalSecretTemplate{
-			EngineVersion: esv1beta1.TemplateEngineV2,
-			Data:          map[string]string{"username": "app", "password": "{{ .password }}"},
+		externalSecret(&esv1.ExternalSecretTemplate{
+			EngineVersion: esv1.TemplateEngineV2, Type: v1.SecretTypeOpaque,
+			Data: map[string]string{"username": "app", "password": "{{ .password }}"},
 		})
 		Eventually(ready, timeout, interval).Should(Equal("False/SecretSyncedError"))
 		Consistently(ready, 3*time.Second, interval).Should(Equal("False/SecretSyncedError"))
@@ -160,8 +160,8 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 	It("T4 a template with the kept Secret's type takes it over", func() {
 		before := keptSecret(v1.SecretTypeBasicAuth, map[string][]byte{"username": []byte("app"), "password": []byte(oldVal)})
 		fakeProvider.WithGetSecret([]byte(newVal), nil)
-		externalSecret(&esv1beta1.ExternalSecretTemplate{
-			EngineVersion: esv1beta1.TemplateEngineV2, Type: v1.SecretTypeBasicAuth,
+		externalSecret(&esv1.ExternalSecretTemplate{
+			EngineVersion: esv1.TemplateEngineV2, Type: v1.SecretTypeBasicAuth,
 			Data: map[string]string{"username": "app", "password": "{{ .password }}"},
 		})
 		Eventually(ready, timeout, interval).Should(Equal("True/SecretSynced"))
@@ -173,7 +173,7 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 
 	It("T5 an absent store path: not ready, the kept Secret keeps Helm's value and owner", func() {
 		before := keptSecret(v1.SecretTypeOpaque, map[string][]byte{"password": []byte(oldVal)})
-		fakeProvider.WithGetSecret(nil, esv1beta1.NoSecretError{})
+		fakeProvider.WithGetSecret(nil, esv1.NoSecretError{})
 		externalSecret(nil)
 		Eventually(ready, timeout, interval).Should(Equal("False/SecretSyncedError"))
 		Consistently(ready, 3*time.Second, interval).Should(Equal("False/SecretSyncedError"))
@@ -181,12 +181,27 @@ var _ = Describe("SEC-228 X3", Label("sec228"), func() {
 	})
 
 	It("T6 an absent store path and no Secret: not ready, no Secret is created", func() {
-		fakeProvider.WithGetSecret(nil, esv1beta1.NoSecretError{})
+		fakeProvider.WithGetSecret(nil, esv1.NoSecretError{})
 		externalSecret(nil)
 		Eventually(ready, timeout, interval).Should(Equal("False/SecretSyncedError"))
 		Consistently(func() bool {
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, &v1.Secret{})
 			return apierrors.IsNotFound(err)
 		}, 3*time.Second, interval).Should(BeTrue())
+	})
+
+	It("T7 a template without a type takes the kept Secret over and keeps its type", func() {
+		before := keptSecret(v1.SecretTypeBasicAuth, map[string][]byte{"username": []byte("app"), "password": []byte(oldVal)})
+		fakeProvider.WithGetSecret([]byte(newVal), nil)
+		externalSecret(&esv1.ExternalSecretTemplate{
+			EngineVersion: esv1.TemplateEngineV2,
+			Data:          map[string]string{"username": "app", "password": "{{ .password }}"},
+		})
+		Eventually(ready, timeout, interval).Should(Equal("True/SecretSynced"))
+		s := secret()
+		Expect(s.UID).To(Equal(before.UID))
+		Expect(metav1.GetControllerOf(s)).ToNot(BeNil())
+		Expect(s.Type).To(Equal(v1.SecretTypeBasicAuth))
+		Expect(s.Data).To(Equal(map[string][]byte{"username": []byte("app"), "password": []byte(newVal)}))
 	})
 })

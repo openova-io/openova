@@ -10,11 +10,15 @@ State today: the module holds the identifiers (`internal/ids`), the health route
 (`internal/health`), the store interface with an in-memory store and a PostgreSQL store
 (`internal/store`), migration 0001 of the schema, the contract test every store must pass,
 the tool endpoint (`internal/mcp`), the console routes (`internal/api`) and the program
-`cmd/ops-records`. Nothing installs the service yet: it has no chart, no
-Blueprint file and no bootstrap-kit slot.
+`cmd/ops-records`. The chart `chart/` (bp-ops-records), the Blueprint file `blueprint.yaml`
+and bootstrap-kit slot 83 install it on the Sovereign itself, in the namespace `ops-records`,
+with its own CloudNativePG cluster; the image is built from `Containerfile` by
+`.github/workflows/build-ops-records.yaml`.
 
 Records: one database schema, `ops`, with the tables `signals`, `incidents`, `incident_events`,
-`problems`, `judgements`, `feedback` and `outbox`. Every row carries its Organization, and a
+`problems`, `judgements`, `feedback`, `outbox` and `change_links` (migration 0002: the pull
+request an agent proposed for an incident, on branch `change/<id>` of
+`<organization>/catalyst-tenant`, which a person merges). Every row carries its Organization, and a
 read for one Organization sees only that Organization's rows. The rules every store keeps are
 written at the top of `internal/store/store.go`.
 
@@ -28,7 +32,9 @@ stopped run left undecided, serves `GET /healthz`, `GET /readyz` (ready when the
 answers) and the tool endpoint `POST /mcp` (agent tokens only; rules at the top of
 `internal/mcp/server.go`), serves the console routes `/api/v1/ops/*` on a second address for
 catalyst-api only (rules at the top of `internal/api/api.go`), and decides the batches of
-pending signals (`cmd/ops-records/decide.go`). It runs as one replica. `ops-records migrate`
+pending signals (`cmd/ops-records/decide.go`); with the judge `fixer` in the policy it asks the
+fixer agent once about each open root incident and records the pull request it answers with
+(`internal/judge/fixer.go`). It runs as one replica. `ops-records migrate`
 applies the migrations and exits; `ops-records version` prints the version. Configuration:
 
 - `OPS_RECORDS_DATABASE_URL` (required): the database, as a `postgres://` URL with no password.

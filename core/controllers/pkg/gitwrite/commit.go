@@ -40,7 +40,8 @@ type current struct {
 // refuses the call because a file moved after the read, Commit returns
 // *ConflictError if any file has IfMatch, and otherwise starts again
 // from the read, at most MaxRetries times. A change in ModePullRequest
-// goes to commitPullRequest after the Secret scan.
+// goes to commitPullRequest after the Secret scan; one in ModeOwnBranch
+// has its branch created, when it is missing, before the read.
 func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
 	if err := Check(ch); err != nil {
 		return Result{}, err
@@ -60,6 +61,11 @@ func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
 	message := commitMessage(ch, requestedBy)
 	if ch.Mode == ModePullRequest {
 		return commitPullRequest(ctx, gc, ch, message, author, committer)
+	}
+	if ch.Mode == ModeOwnBranch {
+		if err := gc.EnsureBranch(ctx, ch.Repo.Owner, ch.Repo.Name, branch); err != nil {
+			return Result{}, fmt.Errorf("gitwrite: create the branch %s: %w", branch, classify(ctx, err))
+		}
 	}
 	withIfMatch := false
 	for _, f := range ch.Files {
@@ -135,28 +141,51 @@ func Check(ch Change) error {
 // Read returns the file at path and its blob SHA. The scope selects the
 // robot whose token is used; the path is not checked against its prefixes.
 func (c *Client) Read(ctx context.Context, s Scope, r Repo, path string) ([]byte, string, error) {
-	if s.Robot == "" || r.Owner == "" || r.Name == "" || path == "" {
-		return nil, "", fmt.Errorf("%w: Read needs a scope robot, a repository and a path", ErrInvalid)
-	}
-	if !validPath(path) {
-		return nil, "", fmt.Errorf("%w: %q", ErrForbiddenPath, path)
-	}
-	gc, err := c.gitea(ctx, s.Robot)
+	f, err := c.file(ctx, s, r, path, "Read")
 	if err != nil {
 		return nil, "", err
-	}
-	f, err := gc.GetFile(ctx, r.Owner, r.Name, branchOf(r), path)
-	if err != nil {
-		if errors.Is(err, gitea.ErrFileNotFound) || errors.Is(err, gitea.ErrRepoNotFound) {
-			return nil, "", fmt.Errorf("%w: %s: %w", ErrNotFound, path, err)
-		}
-		return nil, "", fmt.Errorf("gitwrite: read %s: %w", path, classify(ctx, err))
 	}
 	content, err := f.Decoded()
 	if err != nil {
 		return nil, "", fmt.Errorf("gitwrite: decode %s: %w", path, err)
 	}
 	return content, f.SHA, nil
+}
+
+// LastCommit returns the SHA of the commit that last changed the file at
+// path on the branch, taken from the repository's history as Gitea's
+// contents API reports it. A missing file returns ErrNotFound.
+func (c *Client) LastCommit(ctx context.Context, s Scope, r Repo, path string) (string, error) {
+	f, err := c.file(ctx, s, r, path, "LastCommit")
+	if err != nil {
+		return "", err
+	}
+	if f.LastCommitSHA == "" {
+		return "", fmt.Errorf("gitwrite: last commit of %s: the server names none", path)
+	}
+	return f.LastCommitSHA, nil
+}
+
+// file reads the file at path for op (Read or LastCommit).
+func (c *Client) file(ctx context.Context, s Scope, r Repo, path, op string) (gitea.File, error) {
+	if s.Robot == "" || r.Owner == "" || r.Name == "" || path == "" {
+		return gitea.File{}, fmt.Errorf("%w: %s needs a scope robot, a repository and a path", ErrInvalid, op)
+	}
+	if !validPath(path) {
+		return gitea.File{}, fmt.Errorf("%w: %q", ErrForbiddenPath, path)
+	}
+	gc, err := c.gitea(ctx, s.Robot)
+	if err != nil {
+		return gitea.File{}, err
+	}
+	f, err := gc.GetFile(ctx, r.Owner, r.Name, branchOf(r), path)
+	if err != nil {
+		if errors.Is(err, gitea.ErrFileNotFound) || errors.Is(err, gitea.ErrRepoNotFound) {
+			return gitea.File{}, fmt.Errorf("%w: %s: %w", ErrNotFound, path, err)
+		}
+		return gitea.File{}, fmt.Errorf("gitwrite: read %s: %w", path, classify(ctx, err))
+	}
+	return f, nil
 }
 
 // List returns the entries directly under dir, in the order Gitea gives.
@@ -250,8 +279,12 @@ func checkFields(ch Change) error {
 		if branchOf(ch.Repo) != "main" {
 			return invalid("mode pull-request opens pull requests into main only, not into %q", ch.Repo.Branch)
 		}
+	case ModeOwnBranch:
+		if branchOf(ch.Repo) == "main" {
+			return invalid("mode own-branch needs a branch other than main")
+		}
 	default:
-		return invalid("mode %q is not direct or pull-request", ch.Mode)
+		return invalid("mode %q is not direct, pull-request or own-branch", ch.Mode)
 	}
 	if (ch.Author.Name == "") != (ch.Author.Email == "") {
 		return invalid("the author needs both a name and an e-mail, or neither")

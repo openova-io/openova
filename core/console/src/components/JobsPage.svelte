@@ -4,6 +4,8 @@
     getApps, getProvisionStatus, getJobs, getMyOrgs,
     type User, type Org, type CatalogApp, type Provision, type ProvisionStep, type Job, type JobStep,
   } from '../lib/api';
+  import { API_BASE } from '../lib/config';
+  import { latest, openOrgStream } from '../lib/orgStream';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
 
   const ACTIVE_ORG_KEY = 'org-active-org';
@@ -27,7 +29,6 @@
   let provision = $state<Provision | null>(null);
   let loading = $state(true);
   let activeOrg = $state<Org | null>(null);
-  let provPollTimer: ReturnType<typeof setInterval> | null = null;
   let expandedIds = $state<Record<string, boolean>>({});
   // Shared store — jobs now flow through the same source as AppsPage /
   // AppDetail so a newly queued uninstall appears here within the fast
@@ -55,39 +56,50 @@
         store = getAppStateStore(picked.id);
         const dispose = store.subscribe();
         // Initial Org provision is a separate backend model from day-2
-        // jobs; poll it on its own cadence only while it's in-flight.
+        // jobs; it is read again only while it is in flight (below).
         loadProvisionInitial(picked.id);
         loading = false;
         return () => dispose();
       }
       loading = false;
     }).catch(() => { loading = false; });
-    return () => { if (provPollTimer) clearInterval(provPollTimer); };
   });
 
+  // Each read is numbered (latest): a late answer never overwrites a newer one.
+  const provisionRead = latest();
   function loadProvisionInitial(orgId: string) {
+    const current = provisionRead();
     getProvisionStatus(orgId)
-      .then((p) => {
-        provision = p;
-        if (p && (p.status === 'pending' || p.status === 'provisioning')) {
-          startProvPolling(orgId);
-        }
-      })
-      .catch(() => { provision = null; });
+      .then((p) => { if (current()) provision = p; })
+      .catch(() => { if (current()) provision = null; });
   }
 
-  function startProvPolling(orgId: string) {
-    if (provPollTimer) clearInterval(provPollTimer);
-    provPollTimer = setInterval(async () => {
-      try {
-        const p = await getProvisionStatus(orgId).catch(() => null);
-        provision = p;
-        if (!p || (p.status !== 'pending' && p.status !== 'provisioning')) {
-          if (provPollTimer) { clearInterval(provPollTimer); provPollTimer = null; }
-        }
-      } catch {}
-    }, 3000);
-  }
+  // While the initial provision is pending or provisioning, the state stream
+  // of the Organization (CTL-710) says when the Organization, an
+  // Application, a HelmRelease or a pod of it changed, and each change reads
+  // the provision again: no timer while the stream is connected, a read every
+  // 60 seconds while it is not (lib/orgStream.ts). The stream closes when the
+  // provision is completed or failed; it opens only when the first read found
+  // a record in flight (that read decides whether to follow, so it stays; the
+  // ready frame reads once more, after the subscription holds), and a failed
+  // read keeps the last record.
+  const STREAM_KINDS = ['organization', 'application', 'helmrelease', 'pod'];
+  const activeOrgId = $derived(activeOrg?.id ?? null);
+  const provisionInFlight = $derived(provision?.status === 'pending' || provision?.status === 'provisioning');
+  $effect(() => {
+    const orgId = activeOrgId;
+    if (!orgId || !provisionInFlight) return;
+    return openOrgStream({
+      apiBase: API_BASE,
+      orgId,
+      kinds: STREAM_KINDS,
+      token: () => localStorage.getItem('org-token'),
+      onChange: () => {
+        const current = provisionRead();
+        getProvisionStatus(orgId).then((p) => { if (current()) provision = p; }).catch(() => {});
+      },
+    });
+  });
 
   function isRealTs(ts?: string): boolean {
     if (!ts) return false;

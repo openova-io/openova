@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -353,6 +355,32 @@ func TestCommitIdentity(t *testing.T) {
 	}
 }
 
+// A token file is read for each request: a token that arrives after the client
+// was made is used without a restart, and the committer is the shared robot.
+func TestSharedTokenFile_ATokenThatArrivesLaterIsUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	d, c := setup(t, gitwrite.SharedTokenFile(path), 0)
+	ch := func() gitwrite.Change { return change(upsert(p("a.yaml"), "a: 1\n")) }
+	if _, err := c.Commit(context.Background(), ch()); err == nil || !strings.Contains(err.Error(), "read the token file") {
+		t.Fatalf("without the file: err = %v, want one that names the token file", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Commit(context.Background(), ch()); err == nil || !strings.Contains(err.Error(), "empty token") {
+		t.Fatalf("with an empty file: err = %v, want the empty token refused", err)
+	}
+	if err := os.WriteFile(path, []byte("late-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Commit(context.Background(), ch()); err != nil {
+		t.Fatalf("with the token written: %v", err)
+	}
+	if got := d.Commits(); len(got) != 1 || got[0].Token != "late-value" || got[0].CommitterName != gitwrite.SharedRobot {
+		t.Errorf("commits = %+v, want one with the late token by the shared robot", got)
+	}
+}
+
 // TestCommitInvalid: every missing or malformed field is ErrInvalid and
 // makes no network call.
 func TestCommitInvalid(t *testing.T) {
@@ -464,6 +492,59 @@ func TestReadAndList(t *testing.T) {
 	empty, err := c.List(context.Background(), s, repo, p("organizations"))
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("missing dir: %+v %v", empty, err)
+	}
+}
+
+// TestLastCommit: the commit that last changed a file stays its answer
+// when an unrelated commit moves the head; a Put is its own last commit;
+// a missing file is ErrNotFound and a bad path is refused.
+func TestLastCommit(t *testing.T) {
+	d, c := setup(t, robotTokens{}, 0)
+	ctx := context.Background()
+	s := gitwrite.FleetIntent(fqdn)
+	d.Put("openova", "sovereign-regions", "main", p("put.yaml"), []byte("p: 1\n"))
+	put := d.Head("openova", "sovereign-regions", "main")
+	moved, err := c.Commit(ctx, change(upsert(p("a.yaml"), "a: 1\n")))
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	other, err := c.Commit(ctx, change(upsert(p("b.yaml"), "b: 1\n")))
+	if err != nil || other.Commit == moved.Commit {
+		t.Fatalf("unrelated commit = %+v, %v", other, err)
+	}
+	for path, want := range map[string]string{p("a.yaml"): moved.Commit, p("b.yaml"): other.Commit, p("put.yaml"): put} {
+		if got, err := c.LastCommit(ctx, s, repo, path); err != nil || got != want {
+			t.Errorf("LastCommit(%s) = %q, %v; want %q", path, got, err, want)
+		}
+	}
+	if _, err := c.Commit(ctx, change(gitwrite.FileChange{Path: p("a.yaml"), Op: gitwrite.OpDelete})); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := c.LastCommit(ctx, s, repo, p("a.yaml")); !errors.Is(err, gitwrite.ErrNotFound) {
+		t.Fatalf("deleted file: got %v", err)
+	}
+	if _, err := c.LastCommit(ctx, s, repo, "a/../b"); !errors.Is(err, gitwrite.ErrForbiddenPath) {
+		t.Fatalf("bad path: got %v", err)
+	}
+	if _, err := c.LastCommit(ctx, gitwrite.Scope{}, repo, p("b.yaml")); !errors.Is(err, gitwrite.ErrInvalid) {
+		t.Fatalf("no robot: got %v", err)
+	}
+}
+
+// TestLastCommitUnnamed: a server that names no last commit is an error,
+// never an empty answer.
+func TestLastCommitUnnamed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"path":"x","type":"file","sha":"abc","content":""}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := gitwrite.New(gitwrite.Config{BaseURL: srv.URL, Tokens: robotTokens{}, RobotDomain: "robots." + fqdn})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if got, err := c.LastCommit(context.Background(), gitwrite.FleetIntent(fqdn), repo, p("a.yaml")); err == nil || got != "" {
+		t.Fatalf("LastCommit = %q, %v; want an error", got, err)
 	}
 }
 

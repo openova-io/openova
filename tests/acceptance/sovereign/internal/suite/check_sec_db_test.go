@@ -245,6 +245,7 @@ func (f *dbFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, args
 		return []byte("aaa.bbb." + args[4]), nil
 	case line == "-n openbao exec -i openbao-0 -c openbao -- sh -s":
 		b, _ := io.ReadAll(stdin)
+		wantBaoTLS(f.t, string(b))
 		if !strings.HasSuffix(string(b), secDBBaoScript) {
 			f.t.Errorf("the OpenBao pod runs another script")
 		}

@@ -49,7 +49,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -78,6 +78,10 @@ spec:
   # catalyst-system would widen those Roles onto the umbrella's Secrets.
   targetNamespace: chargeback
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-catalyst-platform
@@ -96,8 +100,8 @@ spec:
       # 0.1.3 — #6819: the egress policy gains a dedicated kube-apiserver rule.
       #   Without it the DSN-sync Job's apiserver call was DROPPED (:443 DNATs
       #   to the node's :6443, which the workload rule does not allow), curl
-      #   timed out, and the app never left Init:0/1 on hw307.
-      version: 0.1.77
+      #   timed out, and the app never left Init:0/1 on a test Sovereign.
+      version: 0.1.104
       sourceRef:
         kind: HelmRepository
         name: bp-chargeback
@@ -118,6 +122,18 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   # Per-Sovereign overlay surface. ${SOVEREIGN_FQDN} is interpolated at
   # Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute hook.
@@ -128,6 +144,7 @@ spec:
     # file — the sed matches `^      imageRegistry:`, so the 6-space
     # indent is REQUIRED. Empty default = verbatim ghcr.io.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     sovereignFqdn: ${SOVEREIGN_FQDN}
     # #7909 — this HR is primary-only, but the gate of slot 13c serves
@@ -149,17 +166,19 @@ spec:
     # ran ONE instance where the others run two. A drain of its node was then
     # a full stop: Postgres' smart shutdown waits up to CNPG's default 180 s
     # for the app's idle pooled connections, then the volume moves and the
-    # instance starts. Measured on hw307 on 23 Nov 2026: 0 of 1 Ready 191 s
+    # database starts. Measured on a test Sovereign on 23 Nov 2026: 0 of 1 Ready 191 s
     # after its Pod left the worker; the other databases on that worker, all
     # of two or three instances, were back in 20 to 29 s. With two, CNPG
     # switches the primary over to the replica before the drain evicts it
     # (CNPG 1.29, Kubernetes upgrade and maintenance) and keeps its budgets.
-    # The chart's default spread for two or more is topology.kubernetes.io/
-    # region, which spreads nothing here: this release lives in ONE regional
-    # cluster whose nodes all carry the same region label (the hw126 fallacy,
+    # A spread by topology.kubernetes.io/region (the default of the older
+    # chart releases) separates nothing here: this release lives in ONE regional
+    # cluster whose nodes all carry the same region label (the fallacy seen on a test Sovereign,
     # platform/postgres/chart/templates/cluster.yaml), so both instances could
     # share the node a drain empties. They are spread by node instead.
     cnpg:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         affinity:
@@ -191,7 +210,7 @@ spec:
     # for the standalone and operator-central profiles that never touch a
     # cluster — but this slot IS the Sovereign profile and never turned it on.
     #
-    # Measured on hw307 before this: `"openova adapter off","reason":"no
+    # Measured on a test Sovereign before this: `"openova adapter off","reason":"no
     # in-cluster Kubernetes configuration"` and `sources:0` on every collect
     # tick. The chart ships the read-only ClusterRole and the ServiceAccount
     # for the adapter, but `automountServiceAccountToken` follows
@@ -200,9 +219,13 @@ spec:
     # INFO level. A signed-in operator sees an app with no customers in it.
     adapter:
       enabled: true
+      # On a Sovereign the order's wallet in the billing service pays each
+      # issued invoice (BSS-122): the engine debits it with its projected
+      # token of audience billing-wallet; billing admits only this release's
+      # ServiceAccount (system:serviceaccount:chargeback:chargeback).
       billingHook:
-        # Secret with key BILLING_HOOK_CALLBACK_SECRET: the gateway signs its callbacks with it (#6867).
-        callbackSecret: chargeback-gateway-callback
+        walletProvider: commerce
+        url: http://billing.org-services.svc.cluster.local:8085
     # #6867 — the DOCUMENT RENDERER (DESIGN.md §14). A Sovereign issues
     # invoices and credit notes of its own, so the customer must be able to
     # download the document rather than a JSON body: `GET /statements/{id}.pdf`
@@ -212,27 +235,23 @@ spec:
     # service with no new perimeter.
     docrender:
       enabled: true
-    # #6867 — platform ENFORCEMENT. Without this the collections Enforcer is
-    # a Nop: a customer escalated, at zero prepaid balance, or suspended by
-    # the operator flips to `suspended` inside chargeback while its
-    # Organization keeps reconciling. With it chargeback POSTs the in-cluster
-    # sovereign-admin API — /api/v1/internal/organizations/{slug}/suspend |
-    # /resume, the same catalyst-api Service the cutover auto-trigger dials —
-    # presenting the projected ServiceAccount token the chart mounts at
-    # /var/run/secrets/platform-api/token. catalyst-api verifies it with a
-    # TokenReview against its allow-list (system:serviceaccount:chargeback:
-    # chargeback — this release, this namespace) and stamps spec.suspended on
-    # the Organization CR; the org-controller parks the per-Org Flux
-    # Kustomizations. The umbrella's baseline-allow-chargeback-enforcement
-    # CNP admits this namespace to catalyst-api:8080 (the default-deny in
-    # catalyst-system otherwise drops the call).
-    #
-    # tokenAudience stays empty: catalyst-api reviews the token with no
-    # audience set (the apiserver default), exactly as it does the cutover
-    # runner's standard mount.
-    platformApi:
-      url: http://catalyst-api.catalyst-system.svc.cluster.local:8080
-      tokenAudience: ""
+    # #6867 — platform ENFORCEMENT, over the bus. A customer escalated, at
+    # zero prepaid balance, or suspended by the operator flips to
+    # `suspended` inside chargeback, which records the decision and
+    # publishes it on the bus of this region (nats, below). catalyst-api
+    # consumes it, writes the Organization file in the fleet repository with
+    # the commit trailer Decision-Id, and the org-controller parks the
+    # per-Org Flux Kustomizations. chargeback calls no API of the Sovereign.
+    enforcement:
+      transport: events
+    # BSS-090 — the bus of this region (slot 07, bp-nats-jetstream): the
+    # relay of the engine's event outbox publishes there, with the adapter on
+    # (above). The chart opens its egress to nats-system on 4222 while this
+    # is set, and allow/nats-system.yaml of bp-network-policies admits the
+    # engine's pods. A bus that is down fails no request: the events wait in
+    # the outbox, so no dependsOn on slot 07 is needed.
+    nats:
+      url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
     # #6843 — without this chargeback runs in "dev mode": Mail.Send returns nil,
     # the API answers 200, and the invite link or statement is written to a pod
     # log instead of being delivered. The caller cannot tell that from success.
@@ -249,3 +268,11 @@ spec:
       # already knows for its handover mail.
       operatorEmails: ${SOVEREIGN_OWNER_EMAIL:-}
       profile: sovereign
+      # The cloud's endpoint pattern (service, region) and whether its
+      # certificate is checked, from the Sovereign's variables the cloud's
+      # substitutes write out of the installation document: CLOUD_API_DOMAIN
+      # and CLOUD_API_INSECURE_TLS (contract docs/contracts/c5-kit-keys.txt).
+      # No default on purpose: an empty domain renders https://%s.%s. and the
+      # engine refuses to start, and an empty flag checks the certificate.
+      cloudApiEndpointTemplate: "https://%s.%s.${CLOUD_API_DOMAIN}"
+      cloudApiInsecureTls: "${CLOUD_API_INSECURE_TLS}"

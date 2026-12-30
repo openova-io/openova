@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000018",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/18",
+      "reason": "The export is ended at its deadline of 600 s while it needs up to 900 s; the change raises the deadline of the Application to 1800 s."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000018",
+      "openedAt": "2026-12-01T18:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "the nightly export fails"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "cronjob",
+        "entityRef": "acme/export",
+        "kind": "job-failed",
+        "state": "open",
+        "title": "the export job is ended at its deadline of 600 s; the last 10 runs took 700 to 900 s"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The export is ended at its deadline of 600 s while it needs up to 900 s; the change raises the deadline of the Application to 1800 s.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

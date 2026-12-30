@@ -25,3 +25,7 @@ bp-kyverno-policies
 # sovereign-tls never builds; it carries the pack's mesh layer, so without it scripts/local-pack.sh
 # up cannot connect the two regions (the same root as infra/providers/local/kit-roots.txt).
 bp-sovereign-tls-vars
+# Slot 60, the source of every Organization's vcluster: the local pack's own kit lists it
+# (infra/providers/local/kit-roots.txt), and prune_tree of handover.sh builds that kit after it
+# removed every slot file this kit does not hold.
+bp-vcluster-helmrepo

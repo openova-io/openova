@@ -1,17 +1,18 @@
 <script lang="ts">
-  import { getAddons, getApps, getPlans, checkSlug, type AddOn, type App, type Plan } from '../lib/api';
-  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, writeCart, DEFAULT_TLD } from '../lib/cart';
+  import { untrack } from 'svelte';
+  import { getApps, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
+  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart } from '../lib/cart';
+  import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, settleDomain, type AddressCheck, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
-  import { chargebackBaseURL } from '../lib/config';
   import {
     addonsLadderFor,
-    catalogPlanIdForPackage,
     clampGrowCeiling,
     drTopologyFor,
     funnelAddonsFor,
     growModelFor,
     growSelectionFor,
     growUpgradeHint,
+    hideOnError,
     isLadderDocument,
     isPackageCeiling,
     documentOf,
@@ -19,6 +20,7 @@
     minorUnits,
     normalizeSpendLimit,
     packageForCart,
+    planIdForPackage,
     pruneAddonsForPackage,
     stepGrow,
     stepUpHint,
@@ -32,21 +34,20 @@
   } from '../lib/packages';
 
   let addons = $state<AddOn[]>([]);
-  // #6971 — when the Sovereign's BSS publishes the package document, the
-  // chosen package's INCLUDED boolean features render here read-only, above
-  // the optional extras (which are then its OPTIONAL features). Empty without
-  // the document, so this step is exactly today's.
+  // #6971 — the chosen package's INCLUDED boolean features render here
+  // read-only, above the optional extras (which are its OPTIONAL features).
+  // Empty without the offer.
   let bssIncluded = $state<IncludedFeature[]>([]);
   let packageName = $state('');
   // #6971, v2 document — the ladder's three blocks for the chosen package:
   // "In your package" (block A), "Add-ons" (block B: the optional cells and
   // the next-level add-ons, the tiles below), "Not on <pkg>" (block C: the
   // teaser / not-offered features with the rung that has them), plus the
-  // step-up hint and the running total. Null with a v1 document or none, so
-  // this step is then exactly as before.
+  // step-up hint and the running total. Null with a v1 document or none.
   let doc = $state<PublicPackages | null>(null);
-  let catalogAddons = $state<AddOn[]>([]);
-  let plans = $state<Plan[]>([]);
+  // Why the add-on list is empty: the offer could not be read, or the cart
+  // names no package of it (a deep link to /addons). Null when it is listed.
+  let addonsNotice = $state<string | null>(null);
   let ladder = $state<AddonsLadder | null>(null);
   let allApps = $state<App[]>([]);
   let cart = $state(readCart());
@@ -74,42 +75,52 @@
   // forward, then came back, sees their choice — not the default. The
   // change handler below persists every flip immediately (no blur required)
   // so /review + /checkout always read the latest value.
-  let selectedTLD = $state(cart.tld || DEFAULT_TLD);
+  let selectedTLD = $state(cart.tld);
   let byodDomain = $state('');
 
-  const tlds = ['omani.rest', 'omani.works', 'omani.trade', 'omani.homes'];
+  // The domains on offer are the installation's own (lib/address.ts). A stored
+  // choice it does not serve is settled on its first one, with a sentence.
+  let pool = $state<Pool>({ state: 'loading' });
+  let domainNotice = $state<string | null>(null);
+  function readPool() {
+    pool = { state: 'loading' };
+    void loadPool().then(p => {
+      if (p.state === 'ready') {
+        const settled = settleDomain(p.domains, selectedTLD);
+        selectedTLD = settled.tld;
+        domainNotice = settled.notice;
+        // The settled domain is stored with the name it belongs to; a cart
+        // without a name stores it with the name (saveSubdomain).
+        if (settled.tld !== cart.tld && (settled.notice || cart.subdomain)) cart = setTLD(settled.tld);
+      }
+      pool = p;
+    });
+  }
+  $effect(() => { untrack(readPool); });
 
   function persistTLD() {
+    domainNotice = null;
     cart = setTLD(selectedTLD);
   }
 
   // Subdomain availability check (same logic as CheckoutStep so the state is
   // consistent — user doesn't re-learn at checkout that their subdomain is taken).
-  let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  let slugCheck = $state<AddressCheck>({ status: 'idle' });
   let slugChecked = $state('');
   let slugTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function normalizeSlug(s: string): string {
-    return s.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-  }
-
   $effect(() => {
-    void subdomain; // re-run when subdomain changes
+    // Re-run when the subdomain or the domain changes.
+    const tld = selectedTLD;
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = normalizeSlug(subdomain);
-    if (!s) { slugStatus = 'idle'; slugChecked = ''; return; }
-    if (s.length < 3) { slugStatus = 'invalid'; slugChecked = s; return; }
-    slugStatus = 'checking';
+    if (!s || pool.state !== 'ready') { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
     slugChecked = s;
+    if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
+    slugCheck = { status: 'checking' };
     slugTimer = setTimeout(async () => {
-      try {
-        const { available } = await checkSlug(s);
-        if (slugChecked !== s) return;
-        slugStatus = available ? 'available' : 'taken';
-      } catch {
-        if (slugChecked !== s) return;
-        slugStatus = 'idle';
-      }
+      const answer = await checkAddress(s, tld);
+      if (slugChecked === s && selectedTLD === tld) slugCheck = answer;
     }, 400);
   });
 
@@ -117,52 +128,29 @@
     getApps().then(apps => { allApps = apps; }).catch(() => {});
   });
 
-  // The stand-in when BOTH the catalog and the package document are down.
-  // Price-free: a catalog add-on carries no price of its own (the catalog's
-  // add-ons are free; only a BSS add-on from the package document shows a
-  // price anywhere in the journey), so nothing here can put a number on the
-  // page that is not in the price book.
-  const FALLBACK_ADDONS: AddOn[] = [
-    { id: 'daily-backup', name: 'Daily Backup', slug: 'daily-backup', tagline: 'Scheduled backups of your sites and databases', icon: '🛡️', monthly_price: 0, included: false },
-    { id: 'ips', name: 'Intrusion Prevention', slug: 'ips', tagline: 'Community-powered threat intelligence — CrowdSec', icon: '🚨', monthly_price: 0, included: false },
-    { id: 'vuln-scan', name: 'Vulnerability Scanner', slug: 'vuln-scan', tagline: 'Scheduled CVE scans + remediation reports', icon: '🔍', monthly_price: 0, included: false },
-    { id: 'custom-domain', name: 'Custom Domain', slug: 'custom-domain', tagline: 'Your brand, your domain — with automatic TLS', icon: '🌐', monthly_price: 0, included: false },
-    { id: 'log-management', name: 'Log Management', slug: 'log-management', tagline: 'Search and analyze all your app logs — Grafana Loki', icon: '📋', monthly_price: 0, included: false },
-  ];
-
-  // #6971 — the catalog list as today; then, when the BSS package document is
-  // available and the cart stands on one of its packages, that package's
-  // OPTIONAL features become the add-ons (BSS `addon.*` SKUs, same AddOn shape),
-  // its INCLUDED boolean features render read-only, not-offered ones never
-  // appear, and a catalog add-on that twins a BSS feature yields to it. No
-  // document → `addons` is the catalog list, exactly as before.
+  // #6971 — the add-ons are the offer's: the chosen package's OPTIONAL
+  // features and next-level add-ons (BSS `addon.*` SKUs, AddOn shape), its
+  // INCLUDED boolean features read-only, not-offered ones never. The stored
+  // cart is first settled against the offer (cart.ts::settleCart): a cart
+  // from before the storefront read the offer is re-priced to its package or
+  // emptied with a plain sentence. No offer, or no package in the cart → no
+  // add-on list, and the sentence says why.
   $effect(() => {
-    Promise.all([
-      getAddons().catch(() => FALLBACK_ADDONS),
-      loadPublicPackages(chargebackBaseURL()).then(documentOf),
-      getPlans().catch(() => [] as Plan[]),
-    ]).then(([catalog, d, pl]) => {
-      catalogAddons = catalog;
+    loadPublicPackages().then(documentOf).then(d => {
       doc = d;
-      plans = pl;
-      const pkg = d ? packageForCart(d, cart) : null;
-      if (d && pkg) {
-        // With a document the cart's add-ons are BSS SKUs this package sells;
-        // a catalog id left from a session before the document existed is
-        // carried over to its BSS twin or dropped — it is not in the price
-        // book, so it is not in the journey.
-        const pruned = pruneAddonsForPackage(d, pkg.sku, cart.addons, catalog);
-        if (pruned.join('\u0000') !== cart.addons.join('\u0000')) {
-          cart = setPackage({
-            planId: cart.plan || catalogPlanIdForPackage(pkg, pl),
-            planName: pkg.name,
-            packageSku: pkg.sku,
-            addons: pruned,
-          });
-        }
+      if (!d) {
+        addonsNotice = PS.pricesUnavailable;
+        loading = false;
+        return;
+      }
+      const settled = settleCart(d);
+      cart = settled.cart;
+      const pkg = packageForCart(d, cart);
+      if (pkg) {
+        addonsNotice = null;
         applyPackage(d, pkg.sku);
       } else {
-        addons = catalog;
+        addonsNotice = settled.reset ? settled.message : NO_PACKAGE_MESSAGE;
       }
       loading = false;
     });
@@ -187,18 +175,19 @@
   }
 
   // Block C's "Upgrade to L" and the step-up card both switch the package in
-  // the cart the way step 1 does — catalog plan id + sku — keeping the chosen
-  // apps and every add-on the new package still offers (a BSS add-on it
-  // includes as standard is dropped: billing would refuse it as redundant).
+  // the cart the way step 1 does — the sku and its tail as the plan id —
+  // keeping the chosen apps and every add-on the new package still offers (a
+  // BSS add-on it includes as standard is dropped: billing would refuse it as
+  // redundant).
   function switchPackage(sku: string) {
     if (!doc) return;
     const pkg = doc.packages.find(p => p.sku === sku);
     if (!pkg) return;
     cart = setPackage({
-      planId: catalogPlanIdForPackage(pkg, plans),
+      planId: planIdForPackage(pkg),
       planName: pkg.name,
       packageSku: pkg.sku,
-      addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons, catalogAddons),
+      addons: pruneAddonsForPackage(doc, pkg.sku, cart.addons),
     });
     applyPackage(doc, pkg.sku);
   }
@@ -287,17 +276,17 @@
     // Belt-and-braces: TLD is already persisted on <select> onchange, but
     // also flush here so a leftover stale value in localStorage from a
     // pre-fix session can't outlive a fresh subdomain save.
-    if (cart.tld !== selectedTLD) cart = setTLD(selectedTLD);
+    if (selectedTLD && cart.tld !== selectedTLD) cart = setTLD(selectedTLD);
   }
 
   // #85 — shared helper renders "OMR 3.000". Previously we rounded to whole
   // OMR here while Review and Checkout used different precision; now every
   // addon price on every step shows the same baisa-precise value.
 
-  // Icons: nothing visual is keyed by feature key in this tree. A BSS add-on
-  // or feature shows the icon the document publishes (`image` / `icon`,
-  // validated and resolved by packages.ts::parseIcon) or none at all; only a
-  // catalog add-on (no document) shows the catalog's own `icon` glyph.
+  // Icons: nothing visual is keyed by feature key in this tree. An add-on or
+  // feature shows the icon the offer publishes (`image` / `icon`, validated
+  // and resolved by packages.ts::parseIcon) or none at all; an icon that
+  // fails to load is hidden (packages.ts::hideOnError).
 
   // The step bar's real height, measured: the page is padded by it and the
   // document's scroll-padding matches, so the bar never covers the last block
@@ -346,26 +335,45 @@
               placeholder="my-company"
               class="domain-input"
             />
-            <select bind:value={selectedTLD} onchange={persistTLD} class="domain-tld">
-              {#each tlds as tld}
-                <option value={tld}>.{tld}</option>
-              {/each}
-            </select>
+            {#if pool.state === 'ready'}
+              <select bind:value={selectedTLD} onchange={persistTLD} class="domain-tld" aria-label="Domain">
+                {#each pool.domains as tld (tld)}
+                  <option value={tld}>.{tld}</option>
+                {/each}
+              </select>
+            {/if}
           </div>
-          {#if subdomain}
+          {#if pool.state === 'loading'}
+            <p class="slug-status" role="status"><span class="ss-dim">{AS.loading}</span></p>
+          {:else if pool.state === 'empty'}
+            <p class="slug-status" role="status" data-testid="domains-empty"><span class="ss-err">{AS.empty}</span></p>
+          {:else if pool.state === 'error'}
+            <p class="slug-status" role="alert" data-testid="domains-error">
+              <span class="ss-err">{AS.unreadable}</span>
+              <button type="button" class="domain-retry" onclick={readPool}>{AS.retry}</button>
+            </p>
+          {/if}
+          {#if domainNotice}
+            <p class="slug-status" role="status" data-testid="domain-notice"><span class="ss-err">{domainNotice}</span></p>
+          {/if}
+          {#if subdomain && pool.state === 'ready'}
             <p class="domain-preview">
               Your URL: <span class="domain-url">{slugChecked || normalizeSlug(subdomain)}.{selectedTLD}</span>
             </p>
           {/if}
           <div class="slug-status">
-            {#if slugStatus === 'checking'}
+            {#if slugCheck.status === 'checking'}
               <span class="ss-dim">Checking availability…</span>
-            {:else if slugStatus === 'available'}
+            {:else if slugCheck.status === 'available'}
               <span class="ss-ok">✓ {slugChecked}.{selectedTLD} is available</span>
-            {:else if slugStatus === 'taken'}
-              <span class="ss-err">✗ {slugChecked}.{selectedTLD} is already taken</span>
-            {:else if slugStatus === 'invalid'}
-              <span class="ss-err">Subdomain must be at least 3 characters</span>
+            {:else if slugCheck.status === 'yours'}
+              <span class="ss-ok">✓ {slugChecked}.{selectedTLD} {AS.yours}</span>
+            {:else if slugCheck.status === 'taken'}
+              <span class="ss-err">✗ {slugCheck.reason}</span>
+            {:else if slugCheck.status === 'invalid'}
+              <span class="ss-err">{AS.tooShort}</span>
+            {:else if slugCheck.status === 'error'}
+              <span class="ss-err">{AS.checkFailed}</span>
             {/if}
           </div>
         </div>
@@ -426,7 +434,7 @@
             <li class="in-pkg-item" data-testid="addons-included-{f.key}" title={f.blurb}>
               {#if f.icon}
                 <span class="ico-tile chip" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                  <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" />
+                  <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="in-pkg-tick" aria-hidden="true">✓</span>
@@ -446,7 +454,7 @@
                 <li class="in-pkg-item" data-testid="addons-floor-{f.key}" title={f.blurb ?? ''}>
                   {#if f.icon}
                     <span class="ico-tile chip" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                      <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" />
+                      <img src={f.icon.src} alt="" width="14" height="14" loading="lazy" decoding="async" use:hideOnError />
                     </span>
                   {:else}
                     <span class="in-pkg-tick" aria-hidden="true">✓</span>
@@ -472,7 +480,7 @@
             <div class="extra-tile svc-tile" data-testid="addons-included-{f.key}">
               {#if f.icon}
                 <span class="ico-tile" style={f.icon.bg ? `background: ${f.icon.bg}` : ''}>
-                  <img src={f.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={f.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="extra-icon in-pkg-tick" aria-hidden="true">✓</span>
@@ -494,6 +502,9 @@
         <h2>{ladder ? PS.ladder.addons : 'Optional extras'}</h2>
         <span class="ao-note">{ladder ? PS.ladder.addonsHint : "Skip any you don't need"}</span>
       </div>
+      {#if addonsNotice}
+        <p class="bs-hint" data-testid="addons-notice" role="status">{addonsNotice}</p>
+      {/if}
       <div class="extras-grid">
         {#each paidAddons as addon (addon.id)}
           {@const isChecked = cart.addons.includes(addon.id)}
@@ -507,10 +518,8 @@
             <span class="addon-card-head">
               {#if addon.image}
                 <span class="ico-tile" style={addon.image.bg ? `background: ${addon.image.bg}` : ''}>
-                  <img src={addon.image.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={addon.image.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
-              {:else if !doc && addon.icon}
-                <span class="extra-icon" aria-hidden="true">{addon.icon}</span>
               {/if}
               <!-- The name takes the row's width; the price sits on its own
                    line under it, so a long name never wraps beside it. -->
@@ -709,7 +718,7 @@
             <div class="extra-tile missing-tile" data-testid="addons-missing-{m.key}" data-state={m.state}>
               {#if m.icon}
                 <span class="ico-tile missing-ico" style={m.icon.bg ? `background: ${m.icon.bg}` : ''}>
-                  <img src={m.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" />
+                  <img src={m.icon.src} alt="" width="18" height="18" loading="lazy" decoding="async" use:hideOnError />
                 </span>
               {:else}
                 <span class="extra-icon missing-icon" aria-hidden="true">—</span>
@@ -823,6 +832,16 @@
     font-size: 0.85rem;
   }
   .domain-input:focus { outline: 2px solid var(--color-accent); border-color: transparent; }
+  .domain-retry {
+    margin-left: 0.5rem;
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--color-accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .domain-tld {
     padding: 0.55rem 0.5rem;
     background: var(--color-bg);

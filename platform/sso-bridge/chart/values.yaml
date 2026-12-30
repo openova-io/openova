@@ -71,34 +71,83 @@ reconcile:
   # underlying calls are idempotent.
   timeoutSeconds: 120
 
-# Keycloak admin endpoint.
-# Re-uses the existing catalyst-kc-sa-credentials Secret (reflected from
-# `keycloak` ns into `catalyst-system` by emberstack/reflector — see
-# platform/keycloak/chart/templates/configmap-sovereign-realm.yaml).
-# bp-sso-bridge runs in its own `sso-bridge` ns so the reflector annotation
-# on that Secret must allow `sso-bridge` too — this chart applies an
-# auto-mirror Secret in `sso-bridge` ns that picks up from the upstream
-# reflector chain. See templates/secret-kc-credentials-mirror.yaml.
+# Keycloak admin endpoint (SEC-224). The address, realm, client id, master
+# realm and admin user are plain values. The two secret values are files:
+# the client secret of the catalyst-api-server service account and the
+# master realm's admin password, mounted from the Secrets catalyst-api-server
+# and keycloak-admin of this namespace (generatedSecrets below). The
+# reconciler reads both files at the start of every tick, so a changed value
+# reaches it without a Pod roll (the kubelet refreshes a mounted Secret).
 keycloak:
+  # The in-cluster Keycloak Service of bp-keycloak (release keycloak in
+  # namespace keycloak).
+  addr: "http://keycloak.keycloak.svc.cluster.local"
   # Realm name. Default matches platform/keycloak default
   # (configmap-sovereign-realm.yaml `$realmName := default "sovereign"`).
   realm: sovereign
-  # The Secret-key map of the reflected catalyst-kc-sa-credentials.
-  # Keys: addr / realm / client-id / client-secret.
-  credentialsSecretName: catalyst-kc-sa-credentials
-  # G117.5-followup #2914 (2026-06-03): master-realm admin credentials
-  # used ONLY by provision_org_realm's POST /admin/realms call (master-
-  # realm-only `create-realm` role). Sourced from bp-keycloak 1.4.18+
-  # which emits catalyst-kc-master-admin-credentials looking up the
-  # bitnami-generated admin password via Helm lookup. Mirrored into
-  # sso-bridge ns by reflector. Keys: addr / master-realm /
-  # master-realm-admin-user / master-realm-admin-password.
-  masterAdminCredentialsSecretName: catalyst-kc-master-admin-credentials
+  # The service-account client of the sovereign realm.
+  serviceAccountClientId: catalyst-api-server
+  # G117.5-followup #2914: the master realm and its admin user, used ONLY by
+  # provision_org_realm's POST /admin/realms call (master-realm-only
+  # `create-realm` role).
+  masterRealm: master
+  masterAdminUser: admin
+
+# Which namespaces may register sign-in clients in the platform's own realm
+# (keycloak.realm) with a ConfigMap labelled sso.openova.io/app-registration.
+# An Organization's namespace needs no entry: it registers in the realm of its
+# Organization. The list is closed: values.schema.json names every namespace it
+# may hold, and a namespace that carries the label openova.io/organization is
+# never treated as a platform namespace, listed or not.
+appRegistration:
+  platformNamespaces:
+    # bp-cilium: the Hubble UI gate.
+    - kube-system
+    # bp-oidc-gate: the gates in front of the platform's own consoles.
+    - oidc-gate
+  # A HelmRelease with values.sso gets its client only from these namespaces
+  # (the namespace of the HelmRelease itself, not its targetNamespace).
+  releaseNamespaces:
+    # The platform's own releases of the bootstrap kit.
+    - flux-system
+  # A ConfigMap that creates an Organization's realm is read only from these.
+  realmNamespaces:
+    # bp-keycloak renders the per-Organization realm ConfigMaps here.
+    - keycloak
+
+# SEC-224: the two keycloak values this reconciler reads, each a reader copy
+# that bp-keycloak's seed Job writes in every region
+# (openova/apps/sso-bridge/<name>/e<epoch>); here they are only read (source
+# external) into Secrets of this namespace and mounted as files. The epochs
+# equal the ones of bp-keycloak's values catalyst-api-server and
+# keycloak-admin.
+generatedSecrets:
+  catalyst-api-server:
+    delivery: synced
+    source: external
+    registerId: catalyst-api-server-sso-bridge-reader
+    writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-api-server"
+    epoch: 1
+    template:
+      type: Opaque
+      data:
+        client-secret: "{{ .password }}"
+  keycloak-admin:
+    delivery: synced
+    source: external
+    registerId: keycloak-admin-sso-bridge-reader
+    writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/keycloak-admin"
+    epoch: 2
+    template:
+      type: Opaque
+      data:
+        password: "{{ .password }}"
 
 # OpenBao endpoint. Default matches platform/external-secrets-stores
 # values.yaml `clusterSecretStore.server`.
 openbao:
-  addr: "http://openbao.openbao.svc.cluster.local:8200"
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  addr: ""
   # KV v2 mount path under which we write `secret/sso/<clientId>` entries.
   # Defaults to the `secret` mount the bp-openbao chart sets up at
   # bootstrap time (clusterSecretStore.path).

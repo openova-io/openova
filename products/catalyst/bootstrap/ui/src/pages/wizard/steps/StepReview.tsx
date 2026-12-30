@@ -16,7 +16,7 @@
  *                           (GET /api/v1/providers/{provider}). The footer
  *                           sums the display prices when every flavor has one.
  *   4. Credentials        — the credential fields of the profile (secret
- *                           ones masked) + SSH key
+ *                           ones masked)
  *   5. Components         — product-family overview + per-component cards
  *   6. Domain             — pool subdomain + FQDN OR BYO; Sovereign
  *                            owner row reads from session.email since
@@ -36,8 +36,7 @@
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #10 (credential hygiene) every secret
  * credential field and any registrar token are rendered as a fixed-length mask plus
- * the character count — never the plaintext. Same posture as the SSH
- * private key.
+ * the character count — never the plaintext.
  */
 
 import { useState } from 'react'
@@ -323,14 +322,6 @@ function maskToken(token: string): string {
   return `••••••••••••  (${token.length} chars)`
 }
 
-function shortFingerprint(fp: string): string {
-  if (!fp) return ''
-  // Server-generated SSH fingerprints are SHA256:<base64>, ~50 chars.
-  // Truncate to prefix + last 8 for the review row.
-  if (fp.length <= 24) return fp
-  return `${fp.slice(0, 12)}…${fp.slice(-8)}`
-}
-
 function dimIfMissing(value: string | null | undefined, fallback = '— not configured —'): React.ReactNode {
   if (value === null || value === undefined || value === '') {
     return <span style={{ color: 'var(--wiz-text-hint)' }}>{fallback}</span>
@@ -538,8 +529,8 @@ export function StepReview() {
           // #4706/#5661 — deliberate single-region declaration; undefined
           // (and therefore absent from the wire) for multi-region.
           bcpTopology,
-          // SSH key
-          sshPublicKey: store.sshPublicKey,
+          // No SSH key is sent: catalyst-api plants a key on the nodes
+          // whose private half no one holds.
           // Marketplace mode (issue #710 wave 3a) — captured by
           // StepMarketplace. The catalyst-api Request struct already
           // accepts `marketplaceEnabled` and threads it through to
@@ -738,43 +729,6 @@ export function StepReview() {
                   <span style={{ color: '#4ADE80' }}>Yes</span>
                 ) : (
                   <span style={{ color: 'var(--wiz-text-hint)' }}>No — provisioner re-checks at apply time</span>
-                )
-              }
-            />
-          </FieldGrid>
-        </Section>
-
-        {/* ── SSH ──────────────────────────────────────────────── */}
-        <Section title="SSH Access" testId="review-section-ssh">
-          <FieldGrid minColumnWidth={220}>
-            <Field
-              label="Source"
-              value={
-                store.sshKeyGeneratedThisSession
-                  ? (
-                    <span>
-                      Auto-generated this session{' '}
-                      <span style={{ color: 'var(--wiz-text-hint)' }}>(private key downloaded once)</span>
-                    </span>
-                  )
-                  : store.sshPublicKey
-                    ? 'Pasted by operator'
-                    : <span style={{ color: 'var(--wiz-text-hint)' }}>— no key configured —</span>
-              }
-            />
-            <Field
-              label="Fingerprint"
-              value={
-                store.sshFingerprint ? (
-                  <code style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
-                    {shortFingerprint(store.sshFingerprint)}
-                  </code>
-                ) : store.sshPublicKey ? (
-                  <span style={{ color: 'var(--wiz-text-hint)' }}>
-                    not pre-computed — server will derive at apply time
-                  </span>
-                ) : (
-                  <span style={{ color: 'var(--wiz-text-hint)' }}>—</span>
                 )
               }
             />

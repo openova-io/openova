@@ -26,6 +26,7 @@ func (f refusal) label() string {
 type verdict struct {
 	enforcing, mutating, exceptions, known int
 	refusals                               []refusal
+	mutations                              []mutation
 }
 
 // policySet is what the guard gives the CLI: the enforcing and the mutating
@@ -197,6 +198,9 @@ func (e *env) judge(objects []obj) (*verdict, error) {
 			if f, ok := ps.refusal(r); ok {
 				v.refusals = append(v.refusals, f)
 			}
+			if m, ok := ps.mutation(r); ok {
+				v.mutations = append(v.mutations, m)
+			}
 		}
 	}
 	return v, nil
@@ -235,8 +239,15 @@ func (ps *policySet) refusal(r result) (refusal, bool) {
 	if !enforcing {
 		return refusal{}, false
 	}
+	// Only a legacy policy has rules. From v1.20 the CLI fills the rule of a
+	// ValidatingPolicy result with the fixed word "validation", which names
+	// nothing the policy declares.
+	rule := r.Rule
+	if r.Source != "kyverno" {
+		rule = ""
+	}
 	res := r.Resources[0]
-	return refusal{Kind: res.Kind, Namespace: res.Namespace, Name: res.Name, Policy: r.Policy, Rule: r.Rule, Message: oneLine(r.Message)}, true
+	return refusal{Kind: res.Kind, Namespace: res.Namespace, Name: res.Name, Policy: r.Policy, Rule: rule, Message: oneLine(r.Message)}, true
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

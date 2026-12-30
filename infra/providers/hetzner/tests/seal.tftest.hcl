@@ -8,7 +8,9 @@
 # key identifier is the first 16 hexadecimal characters of the SHA-256 of the
 # key's base64 text; the stanza names the key file and never holds key bytes;
 # the node file is the key file under /var/lib/catalyst/seal, mode 0400,
-# owner 100:1000; this pack has no separate seal volume, so the volume device is empty.
+# owner 100:1000; every control-plane node of this pack carries a seal volume
+# (CLD-183), so the volume device is the node's second disk, /dev/sdb, and
+# never "".
 
 run "hook_one_region" {
   command = apply
@@ -27,8 +29,8 @@ run "hook_one_region" {
   }
 
   assert {
-    condition     = output.volume_device == ""
-    error_message = "SEC-150: the hook's output volume_device of this pack must be \"\"."
+    condition     = output.volume_device == "/dev/sdb"
+    error_message = "CLD-183: the hook's output volume_device of this pack must be /dev/sdb, the seal volume of the control-plane node, so the key file does not rest on the system disk."
   }
 
   assert {

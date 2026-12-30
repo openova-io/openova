@@ -95,6 +95,11 @@ export const EN = {
   'shell.signOut': 'Sign out',
   /** The banner a non-default profile shows across the top of every page. */
   'shell.profileBanner': 'profile: {profile}',
+  /** GET /api/v1/me failed with anything but "not signed in". */
+  'shell.menuUnreadable': 'The menu could not be read: {error}',
+  'shell.retry': 'Try again',
+  /** The engine did not list its provider modules (BSS-150). */
+  'shell.modulesUnreadable': 'The provider modules could not be read, so none of their pages is shown. Reload the page to try again.',
 
   // ---- shared components (components/ui.tsx) ----------------------------
   'ui.delta.title': 'change versus the previous period of the same length',

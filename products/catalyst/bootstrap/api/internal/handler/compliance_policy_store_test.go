@@ -44,22 +44,21 @@ func mkOrgPolicy(ns, ruleAction string) *unstructured.Unstructured {
 	}}
 }
 
-// blockingNATS holds its first Put until release is closed, and tells entered
-// when that Put begins: the handler's watch loop then reads no event.
-type blockingNATS struct {
+// blockingScores holds the first score written until release is closed, and
+// tells entered when it holds it: the handler's watch loop then reads no event.
+type blockingScores struct {
 	once    sync.Once
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingNATS) Put(context.Context, string, []byte) error {
+func (b *blockingScores) hold(string, Score) {
 	first := false
 	b.once.Do(func() { first = true })
 	if first {
 		close(b.entered)
 		<-b.release
 	}
-	return nil
 }
 
 // storeFactory builds a Factory that holds cluster acme over a fake client
@@ -164,9 +163,10 @@ func routeModes(t *testing.T, h *Handler) map[string]string {
 	return out
 }
 
-func startStoreHandler(t *testing.T, f *k8scache.Factory, pub PolicyRollupPublisher) *Handler {
+func startStoreHandler(t *testing.T, f *k8scache.Factory, scored func(string, Score)) *Handler {
 	t.Helper()
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f, pub)
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
+	c.scored = scored
 	h := NewWithPDM(quietComplianceLogger(), &fakePDM{})
 	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
 	h.SetComplianceHandler(c)
@@ -205,24 +205,24 @@ func TestCompliance_PoliciesModeFromStore_EventsBeforeSubscribe(t *testing.T) {
 
 // The flip of a policy to enforce reaches the handler's full buffer and is
 // dropped (Factory.fanout drops the oldest event): its watch loop is held in
-// a Put while three policies flip, one after the other through one informer.
-// The route shows the mode the store holds for each.
+// the write of a score while three policies flip, one after the other through
+// one informer. The route shows the mode the store holds for each.
 func TestCompliance_PoliciesModeFromStore_DroppedFlip(t *testing.T) {
 	names := []string{"flux-managed", "harbor-proxy-pull", "image-tag-pinned"}
 	objs := []*unstructured.Unstructured{}
 	for _, n := range names {
 		objs = append(objs, mkValidatingPolicy(n, "Audit"))
 	}
-	pub := &blockingNATS{entered: make(chan struct{}), release: make(chan struct{})}
+	held := &blockingScores{entered: make(chan struct{}), release: make(chan struct{})}
 	f, dyn, probe := storeFactory(t, 1, objs...)
-	h := startStoreHandler(t, f, pub)
+	h := startStoreHandler(t, f, held.hold)
 
-	// A report whose subject is published holds the watch loop in Put.
+	// A report whose subject is scored holds the watch loop in that write.
 	f.Publish(k8scache.Event{Cluster: "acme", Kind: "policyreport", Type: k8scache.EventAdded, At: time.Now(),
 		Object: mkPolicyReport("ns1", "pr", []map[string]any{{"policy": "flux-managed", "rule": "r", "result": "fail",
 			"resources": []any{map[string]any{"kind": "Deployment", "namespace": "ns1", "name": "web"}}}})})
 	select {
-	case <-pub.entered:
+	case <-held.entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the watch loop never published the report's subject")
 	}
@@ -234,7 +234,7 @@ func TestCompliance_PoliciesModeFromStore_DroppedFlip(t *testing.T) {
 	// The informer sends the three flips in order: the second one dropped
 	// the first from the held loop's buffer of one before the third began.
 	probe.await(t, k8scache.EventModified, objs[2])
-	close(pub.release)
+	close(held.release)
 
 	// The released loop takes the last flip in: the metadata the events gave
 	// agrees with the store the route reads.

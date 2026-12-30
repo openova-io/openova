@@ -103,13 +103,13 @@ if ! grep -q 'value: "https://keycloak.acme.omantel.omani.works/realms/sme-acme"
 fi
 
 # Client secret references the K8s Secret PR #918 emits.
-if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/canonical.yaml" | grep -q "name: wordpress-oidc-client-secret"; then
+if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/canonical.yaml" | grep "name: wordpress-oidc-client-secret" >/dev/null; then
   echo "FAIL: KC_CLIENT_SECRET must come from Secret 'wordpress-oidc-client-secret' (PR #918)" >&2
   echo "--- KC_CLIENT_SECRET context ---" >&2
   grep -A5 'name: KC_CLIENT_SECRET' "$TMP/canonical.yaml" >&2
   exit 1
 fi
-if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/canonical.yaml" | grep -q "key: client-secret"; then
+if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/canonical.yaml" | grep "key: client-secret" >/dev/null; then
   echo "FAIL: KC_CLIENT_SECRET must read 'client-secret' key from the Secret" >&2
   exit 1
 fi
@@ -131,7 +131,7 @@ if ! grep -q 'value: "https://auth.acme.example.local/realms/sme"' "$TMP/legacy.
   exit 1
 fi
 # Legacy clientSecretName must propagate.
-if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/legacy.yaml" | grep -q "name: wordpress-oidc$"; then
+if ! grep -A5 'name: KC_CLIENT_SECRET' "$TMP/legacy.yaml" | grep "name: wordpress-oidc$" >/dev/null; then
   echo "FAIL: legacy keycloak.clientSecretName not folded" >&2
   echo "--- KC_CLIENT_SECRET context (legacy) ---" >&2
   grep -A5 'name: KC_CLIENT_SECRET' "$TMP/legacy.yaml" >&2
@@ -164,12 +164,12 @@ fi
 echo "  PASS"
 
 echo "[oidc-config] Case 5: defaultRole written to wp_options"
-if ! grep -A3 'name: OIDC_DEFAULT_ROLE' "$TMP/canonical.yaml" | grep -q 'value: "subscriber"'; then
+if ! grep -A3 'name: OIDC_DEFAULT_ROLE' "$TMP/canonical.yaml" | grep 'value: "subscriber"' >/dev/null; then
   echo "FAIL: OIDC_DEFAULT_ROLE env not rendered (default 'subscriber')" >&2
   exit 1
 fi
 helm template smoke-wp . "${COMMON_SET[@]}" --set "oidc.defaultRole=editor" > "$TMP/role-editor.yaml"
-if ! grep -A3 'name: OIDC_DEFAULT_ROLE' "$TMP/role-editor.yaml" | grep -q 'value: "editor"'; then
+if ! grep -A3 'name: OIDC_DEFAULT_ROLE' "$TMP/role-editor.yaml" | grep 'value: "editor"' >/dev/null; then
   echo "FAIL: oidc.defaultRole=editor not propagated" >&2
   exit 1
 fi

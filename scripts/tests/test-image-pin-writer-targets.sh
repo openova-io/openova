@@ -24,6 +24,10 @@
 #       mode is load-bearing rather than decorative.                -> GREEN
 #   H7  an empty coverage map. A guard with nothing to check must refuse,
 #       not print PASS.                                             -> RED
+#   H8  services-build.yaml since FND-143: deploy-bump (held on
+#       release/pending) fed a block-scalar list of two paths, the
+#       values file and the org-services directory                 -> GREEN
+#   H8b the same list naming a path that does not exist            -> RED
 #
 # Hermetic: no network, no token, no live cluster.
 #
@@ -281,6 +285,52 @@ expect green "${FX}" "orgTag|flat|services-build.yaml" \
   "H6 hand-rolled 'git add products/' publisher is GREEN"
 
 # ---------------------------------------------------------------------------
+# H8 — services-build.yaml's shape since FND-143: deploy-bump (commit held on
+# release/pending) fed a BLOCK-SCALAR list of two paths, one per line: the
+# values file and the org-services directory. The guard reads each line as one
+# path, as deploy-bump reads the list.
+# ---------------------------------------------------------------------------
+write_services_workflow_list() {
+  local root="$1" second="$2"
+  cat > "${root}/products/catalyst/chart/values.yaml" <<'YAML'
+images:
+  registry: "ghcr.io"
+  orgTag: "d1607c4"
+YAML
+  cat > "${root}/.github/workflows/services-build.yaml" <<YAML
+name: Build & Deploy Organization services
+on:
+  push:
+    paths: ['core/services/**']
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Commit and push manifest updates
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: |
+            products/catalyst/chart/values.yaml
+            ${second}
+          commit-message: "deploy: update org service images"
+YAML
+}
+FX="${WORK}/h8"
+build_fixture "${FX}"
+write_services_workflow_list "${FX}" products/catalyst/chart/templates/org-services
+expect green "${FX}" "orgTag|flat|services-build.yaml" \
+  "H8 deploy-bump list 'values.yaml org-services/' (services-build since FND-143) is GREEN"
+
+# H8b — the same list with a second path that does not exist must stay RED: a
+# list of two paths may not hide a missing one.
+FX="${WORK}/h8b"
+build_fixture "${FX}"
+write_services_workflow_list "${FX}" products/catalyst/chart/templates/org-services-renamed
+expect red "${FX}" "orgTag|flat|services-build.yaml" \
+  "H8b list naming a path that does not exist is RED"
+
+# ---------------------------------------------------------------------------
 # H7 — an empty map must refuse
 # ---------------------------------------------------------------------------
 FX="${WORK}/h7"
@@ -317,7 +367,7 @@ images:
 YAML
   if bash "${BUMP}" "${V}" console 1a2b3c4 >/dev/null 2>&1 \
      && grep -q '^    tag: "1a2b3c4"$' "${V}" \
-     && grep -c '^    tag: "3c2f7e4"$' "${V}" | grep -qx 1; then
+     && grep -c '^    tag: "3c2f7e4"$' "${V}" | grep -x 1 >/dev/null; then
     pass "B1 bump moves images.console.tag and leaves images.admin.tag alone"
   else
     fail "B1 — bump did not move exactly one field. File now:"; cat "${V}" >&2

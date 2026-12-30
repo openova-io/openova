@@ -60,7 +60,7 @@ slots:
     # cert-manager subchart that registers their CRD (the cached RESTMapper,
     # built before the CRD exists, never refreshes → `no matches for kind
     # "ClusterIssuer"` on the in-release hook → InstallFailed loop, live
-    # hw157). A separate HR gets a fresh reconcile after bp-cert-manager is
+    # on a test Sovereign). A separate HR gets a fresh reconcile after bp-cert-manager is
     # Ready whose RESTMapper maps the kind. Mirrors bp-external-secrets ↔
     # bp-external-secrets-stores and bp-crossplane ↔ bp-crossplane-claims.
     depends_on: [bp-cert-manager]
@@ -72,6 +72,13 @@ slots:
   - slot: 4
     name: bp-crossplane
     depends_on: [bp-flux]
+    wave: present
+  - slot: "4a"
+    name: bp-system-upgrade-controller
+    # Kubernetes upgrades (chart bp-system-upgrade-controller, SOV-720). The
+    # controller talks to the API server and its Jobs drain nodes; both need
+    # the CNI.
+    depends_on: [bp-cilium]
     wave: present
   - slot: "4b"
     name: bp-kured
@@ -100,7 +107,8 @@ slots:
     # is hostNetwork and the P2P mesh rides the pod network (CNI must be Ready).
     # Self-contained per cluster — no cross-plane/cross-region image path. The
     # post-cutover registry-pivot (ghcr → local Harbor) is a SEPARATE later step.
-    depends_on: [bp-cilium]
+    # Its bundled mysql and redis bind volumes: storage-ready.
+    depends_on: [bp-cilium, storage-ready]
     wave: present
   - slot: 7
     name: bp-nats-jetstream
@@ -110,7 +118,7 @@ slots:
     # kubeconfig Secret doesn't exist and helm-controller errors).
     # storage-ready (slot 15b): every server keeps its JetStream store on a
     # volume of the default StorageClass; installed before it the servers stay
-    # Pending and the function test finds none (hw307, 21 Nov 2026).
+    # Pending and the function test finds none (a test Sovereign, 21 Nov 2026).
     depends_on: [storage-ready]
     wave: present
   - slot: 8
@@ -130,7 +138,12 @@ slots:
     # the runtime edge is back (the vc-mgmt Secret must be Ready first). The
     # route + SSO ExternalSecret are HOST-rendered by the host-bridge, so no
     # loft.sh license is needed.
-    depends_on: [bp-gateway-api, bp-cnpg]
+    # SEC-330: the listener certificate is a cert-manager Certificate, so the
+    # CRDs and controller (bp-cert-manager) are Ready first. Its authority is
+    # the chart's own (templates/listener-tls.yaml): no edge to
+    # bp-cert-manager-issuers, which would pull that release into the local
+    # pack's kit. No cycle: bp-cert-manager does not reach bp-openbao.
+    depends_on: [bp-gateway-api, bp-cnpg, bp-cert-manager]
     wave: present
   - slot: 9
     name: bp-keycloak
@@ -172,7 +185,7 @@ slots:
     # #3373 (2026-06-13): restored (placement-as-data; see slot 09 note).
     # bp-secrets-store-csi dep (SEC-342): SecretProviderClass gitea-sso. No
     # cycle: bp-secrets-store-csi ← bp-openbao.
-    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi]
+    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: 11
     name: bp-powerdns
@@ -185,7 +198,10 @@ slots:
     # "secret pdns-pg-app not found" (caught live during otech28).
     # bp-external-secrets-stores dep (SEC-235): the chart renders an
     # ExternalSecret, a SecretStore and a seed Job that writes into OpenBao.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (NET-200): SecretProviderClass
+    # powerdns-zone-transfer, rendered for an own zone in two or more regions.
+    # No cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: "11a"
     name: bp-powerdns-admin
@@ -249,7 +265,7 @@ slots:
     # enable_shared_pg contract); harmless empty-Ready edge otherwise.
     # bp-secrets-store-csi (SEC-218): the chart renders a SecretProviderClass
     # (SEC-212), whose kind slot 15b installs (tools/guards/cmd/kit-spc-depends).
-    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi]
+    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: 14
     name: bp-crossplane-claims
@@ -301,9 +317,11 @@ slots:
     name: storage-ready
     # The neutral storage gate (chart bp-storage-ready). Its hook Job exits 0
     # when the StorageClass named by SOVEREIGN_CNPG_STORAGE_CLASS is the
-    # cluster default; it waits at most 10 minutes, then Flux retries. Only
-    # Flux is needed to install it.
-    depends_on: [bp-flux]
+    # cluster default; it waits at most 10 minutes, then Flux retries. It
+    # starts after the release that brings the class: the slot names it by the
+    # variable STORAGE_DRIVER_RELEASE, whose value each provider pack states.
+    # check-bootstrap-deps.sh puts the value of every pack here.
+    depends_on: [bp-flux, "${STORAGE_DRIVER_RELEASE}"]
     wave: W2.K1
   - slot: 15b
     name: bp-secrets-store-csi
@@ -333,7 +351,9 @@ slots:
     # peer stores). No cycle: bp-external-secrets-stores ←
     # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
     # bp-cnpg}; none of those reaches bp-postgres-shared.
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (SEC-292): the function test's
+    # SecretProviderClass; 15b waits only for bp-openbao.
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   # bp-cnpg-pair (slot 16b) — Pillar-3 cross-region DR primitive (#3195,
   # Refs #3189). Depends on bp-cnpg (slot 16) which provides the
@@ -344,7 +364,7 @@ slots:
   # dependsOn (the gate is a values-substitute, orthogonal to the DAG).
   - slot: 16b
     name: bp-cnpg-pair
-    depends_on: [bp-cnpg]
+    depends_on: [bp-cnpg, bp-reflector]
     wave: present
   # bp-postgres-shared-b (slot 16c) + bp-postgres-shared-c (slot 16d) —
   # instances B + C of the #3188 three-instance model (founder NS-2):
@@ -353,14 +373,28 @@ slots:
   # (flipped, slot 25) + powerdns/powerdns-admin (ready-to-adopt); C
   # (shared-pg-c) carries the Organization mesh (ready-to-adopt). Same edges as
   # 16a: bp-cnpg (operator + CRDs), bp-reflector (hub-Secret push),
-  # bp-external-secrets-stores (the role passwords, SEC-231).
+  # bp-external-secrets-stores (the role passwords, SEC-231),
+  # bp-secrets-store-csi (the function test's SecretProviderClass, SEC-292).
   - slot: 16c
     name: bp-postgres-shared-b
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
+  # bp-postgres-shared-retire (slot 16c, second release, SEC-292): retires
+  # the owner logins of the three shared instances once Keycloak, Harbor,
+  # Grafana and PowerDNS-Admin log in as static roles of OpenBao's database
+  # engine. Its edges are the upgrade order of the foundation ring: after
+  # the three instances, Keycloak and Harbor, so the removal never
+  # reconciles before one of them is Ready. Grafana and PowerDNS-Admin are
+  # rings a sovereign-admin may switch off, which a foundation release may not
+  # depend on (ADR-0020): the gate's hook orders them by its own check
+  # (platform/postgres/chart/tests/retire-order.sh). Nothing depends on it.
+  - slot: 16c
+    name: bp-postgres-shared-retire
+    depends_on: [bp-postgres-shared, bp-postgres-shared-b, bp-postgres-shared-c, bp-keycloak, bp-harbor]
+    wave: present
   - slot: 16d
     name: bp-postgres-shared-c
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   - slot: 17
     name: bp-valkey
@@ -369,7 +403,7 @@ slots:
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
     # storage-ready (slot 15b): valkey-primary keeps its data on a volume of
-    # the default StorageClass (hw307, 20 Nov 2026: test failed in both regions).
+    # the default StorageClass (a test Sovereign, 20 Nov 2026: test failed in both regions).
     depends_on: [bp-flux, storage-ready]
     wave: W2.K1
   - slot: 18
@@ -378,7 +412,7 @@ slots:
     # (placement.yaml) — the generator adds the bp-rtz-vcluster runtime edge
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
-    depends_on: [bp-flux, bp-cert-manager]
+    depends_on: [bp-flux, bp-cert-manager, storage-ready]
     wave: W2.K1
   - slot: 19
     name: bp-harbor
@@ -407,7 +441,7 @@ slots:
     # bp-secrets-store-csi dep (SEC-343): the chart renders SecretProviderClass
     # objects for the pods that mount their inputs as files from OpenBao. No
     # cycle: bp-secrets-store-csi ← bp-openbao.
-    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
+    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi, bp-reflector]
     wave: W2.K1
   - slot: 6a
     name: bp-self-sovereign-cutover
@@ -425,11 +459,11 @@ slots:
     # is now enforced upstream by the cloud-init / Kustomization
     # graph rather than by an entry in this list.
     #
-    # #4639: + bp-dragonfly. The cutover registry-pivot (step-04, the
+    # #4639: + bp-dragonfly. The cutover registry-pivot (the
     # Dragonfly rewrite) flips the bp-dragonfly dfdaemon mesh's upstream
     # ghcr -> local Harbor + adds the registry.<fqdn> -> cilium-gateway
     # hostAlias. The dfdaemon DaemonSet + seed-peer + their ConfigMaps
-    # (slot 06) must exist before step-04 can patch them, so the cutover
+    # (slot 06) must exist before registry-pivot can patch them, so the cutover
     # HR depends on bp-dragonfly being Ready.
     depends_on: [bp-gitea, bp-harbor, bp-dragonfly]
     wave: W2.K1
@@ -464,19 +498,19 @@ slots:
   # a FALSE coupling that gated the LGTM stack — and grafana (which
   # dependsOn loki/mimir/tempo) — on the rtz-vCluster seaweedfs HR reaching
   # Ready, needlessly wedging convergence in the SECONDARY region when
-  # seaweedfs is slow/not-Ready there (hw159 region-b 41/55). A future
+  # seaweedfs is slow/not-Ready there (a test Sovereign's region-b 41/55). A future
   # overlay that flips any of them to SeaweedFS S3 MUST re-add the edge.
   - slot: 22
     name: bp-loki
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 23
     name: bp-mimir
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 24
     name: bp-tempo
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 25
     name: bp-grafana
@@ -487,7 +521,7 @@ slots:
     # references it (envFromSecrets, optional=false in shared mode).
     # Harmless in the default path (empty-Ready release).
     # bp-external-secrets dep (#3374, 2026-06-14): grafana's chart guards on
-    # the ESO CRD (.Capabilities .Has "external-secrets.io/v1beta1") and gates
+    # the ESO CRD (.Capabilities .Has "external-secrets.io/v1") and gates
     # on bp-external-secrets so the ESO webhook is serving before grafana's
     # ExternalSecret applies — lockstep with the live 25-grafana.yaml edge.
     # bp-mgmt-vcluster edge RE-ADDED (#3642 integration): grafana host→mgmt
@@ -521,6 +555,14 @@ slots:
     # baseline this tightens per-component).
     depends_on: [bp-cilium, bp-network-policies]
     wave: W2.K3
+  - slot: 26c
+    name: bp-site-tunnel
+    # The site tunnel: a WireGuard link between the gateway node of this
+    # region and the gateway node of the paired region on the other cloud.
+    # The DaemonSet sets the link and its routes on the node beside the CNI,
+    # so it waits for bp-cilium only. One provider renders nothing.
+    depends_on: [bp-cilium]
+    wave: W2.K3
   # ---- Tier 7: security + policy (W2.K3, slots 27-34) -----------------------
   - slot: 27
     name: bp-kyverno
@@ -550,28 +592,16 @@ slots:
     name: bp-falco
     depends_on: [bp-cilium]
     wave: W2.K3
-  - slot: 32
-    name: bp-sigstore
-    depends_on: [bp-cert-manager]
-    wave: W2.K3
   - slot: 34
     name: bp-velero
-    # No dependsOn — Velero on Hetzner Sovereigns writes DIRECTLY to
-    # Hetzner Object Storage per ADR-0001 §13 + WBS §3 (S3-aware app
-    # rule). The previous SeaweedFS dependency was retired in #384;
-    # Velero's BackupStorageLocation now consumes flux-system/hetzner-
-    # object-storage Secret (issue #371) via Flux valuesFrom, populated
-    # at HelmRelease apply time — no in-cluster prerequisite Blueprint.
-    depends_on: []
-    wave: W2.K3
-  - slot: 34a
-    name: bp-velero-hcs
-    # Wave 6 follow-up to PR #2846/#2847 (2026-06-02). HCS-native Velero
-    # variant — provider-keyed via HUAWEI_HR_SUSPEND substitute, defaults
-    # to suspended on Hetzner (where slot 34 is active) and active on
-    # Huawei (where slot 34's bp-velero is suspended via HCLOUD_HR_SUSPEND).
-    # Writes to Huawei OBS via S3-compatible endpoint per ADR-0001 §13.
-    # No dependsOn — same S3-aware-app pattern as bp-velero.
+    # Velero writes DIRECTLY to the cloud's object store per ADR-0001 §13
+    # + WBS §3 (S3-aware app rule), on every cloud (one chart since
+    # CLD-143; slot 34a is deleted). The previous SeaweedFS dependency was
+    # retired in #384; Velero's BackupStorageLocation consumes the
+    # flux-system/object-storage Secret (issues #371, #425) via Flux
+    # valuesFrom, populated at HelmRelease apply time.
+    # No dependency: the release renders the credentials Secret itself, so
+    # nothing of bp-external-secrets or bp-openbao is needed first.
     depends_on: []
     wave: W2.K3
 
@@ -604,7 +634,7 @@ slots:
     # (placement.yaml) — the generator adds the bp-rtz-vcluster runtime edge
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K4
   - slot: 40
     name: bp-llm-gateway
@@ -614,10 +644,13 @@ slots:
     name: bp-anthropic-adapter
     depends_on: [bp-llm-gateway]
     wave: W2.K4
+  # Slot 42 — bp-bge, embeddings and reranking of the model plane (PRD-208).
+  # storage-ready (slot 15b): its weights claim binds a volume of the default
+  # class. It keeps no database, so not bp-cnpg.
   - slot: 42
     name: bp-bge
-    depends_on: [bp-cnpg]
-    wave: W2.K4
+    depends_on: [storage-ready]
+    wave: present
   - slot: 43
     name: bp-nemo-guardrails
     depends_on: [bp-llm-gateway, bp-bge, bp-cnpg]
@@ -640,7 +673,7 @@ slots:
     wave: W2.K4
   - slot: 48
     name: bp-librechat
-    depends_on: [bp-llm-gateway, bp-vllm, bp-bge, bp-keycloak]
+    depends_on: [bp-keycloak]
     wave: W2.K4
 
   # ---- Slot 49 — DNS-01 wildcard TLS solvers: the central PowerDNS, and the
@@ -657,14 +690,13 @@ slots:
   # ---- Slot 50 — Cluster Autoscaler (Hetzner). Issue #767.
   # Adds/removes Hetzner workers in response to FailedScheduling events,
   # bounded by per-Sovereign min/max node-group config the operator picks
-  # at launch. Hetzner token wired from flux-system/cloud-credentials —
-  # the same Secret Crossplane provider-hcloud reads, so no sibling-
-  # blueprint dep at install time. Lands AFTER slot 49 (the existing
-  # forward-declared cohort fills slots 36-49) to avoid colliding with
-  # the W2.K4 numbering plan.
+  # at launch. Lands AFTER slot 49 (the existing forward-declared cohort
+  # fills slots 36-49) to avoid colliding with the W2.K4 numbering plan.
+  # bp-external-secrets-stores dep (SEC-247): the chart renders an
+  # ExternalSecret and a SecretStore for the cloud API token.
   - slot: 50
     name: bp-cluster-autoscaler-hcloud
-    depends_on: []
+    depends_on: [bp-external-secrets-stores]
     wave: present
 
   # ---- Slots 51 + 52 — exec fan-out (qa-loop iter-7 Fix #39).
@@ -710,6 +742,12 @@ slots:
       # vcluster:mgmt + hostBridge:); the route + CNPG Cluster are HOST-rendered
       # (the OIDC client secret is a chart-managed lookup Secret that stays
       # in-vCluster). The runtime edge gates on the vc-mgmt Secret Ready first.
+      # ACC-111: the recordings bucket's binding, written to OpenBao by slot
+      # 63 and mounted by the CSI driver (slot 15b), and the OpenBao role that
+      # signs each manifest. No edge to bp-object-bucket: it is in the ring
+      # operations (G8 of scripts/check-service-model.py).
+      - bp-openbao
+      - bp-secrets-store-csi
     wave: present
 
   # ---- Slot 53 — bp-netbird WireGuard zero-trust mesh + remote-access overlay.
@@ -744,7 +782,7 @@ slots:
     wave: present
 
   # ---- Slot 55b — bp-huawei-evs-csi (Huawei EVS CSI driver, #3971 follow-up).
-  # The Huawei (HCS / kom4dc) STORAGE sibling of slot 55a. Installs the
+  # The Huawei (HCS / the second cloud) STORAGE sibling of slot 55a. Installs the
   # open-source huaweicloud-csi-driver EVS plugin (evs.csi.huaweicloud.com) +
   # the durable evs-ssd default StorageClass so Huawei PVCs land on real EVS
   # block volumes (local-path FORBIDDEN by --disable=local-storage).
@@ -753,7 +791,7 @@ slots:
   # pod spec carries imagePullSecrets:[ghcr-pull]; that secret is MIRRORED into
   # huawei-evs-csi by the emberstack reflector (slot 5a), so the reflector must
   # be Ready before the CSI pods are created — otherwise they pull anonymously,
-  # 401, ImagePullBackOff, and never self-heal once the secret lands (live hw179
+  # 401, ImagePullBackOff, and never self-heal once the secret lands (live on a test Sovereign
   # 2026-06-21). Same rationale as bp-external-dns above. cloud-credentials for
   # AK/SK is still seeded by cloud-init pre-Flux (no Flux dep there).
   # Default-suspended on Hetzner (HUAWEI_HR_SUSPEND); the Huawei cloud-init flips
@@ -761,6 +799,36 @@ slots:
   - slot: 55b
     name: bp-huawei-evs-csi
     depends_on: [bp-reflector]
+    wave: present
+
+  # ---- Slot 55c — bp-huawei-cloud-controller (CLD-151). The Huawei cloud
+  # controller: the VPC route reconciler of the nodes' pod address ranges,
+  # moved unchanged out of bp-cilium. Only the Huawei provider overlay lists
+  # the release. No dependsOn: the image is a public toolbox through the
+  # registry proxy (no pull secret), and cloud-credentials is seeded by
+  # cloud-init before Flux.
+  - slot: 55c
+    name: bp-huawei-cloud-controller
+    depends_on: []
+    wave: present
+
+  # ---- Slot 55d — bp-aws-ebs-csi. The AWS EBS CSI driver and the default
+  # StorageClass (encrypted gp3, WaitForFirstConsumer) of the third cloud.
+  # Only the AWS provider overlay lists the release and its source part. No
+  # dependsOn: the images are public by digest through the registry proxy, and
+  # the driver uses the node's instance profile, so no credential Secret.
+  - slot: 55d
+    name: bp-aws-ebs-csi
+    depends_on: []
+    wave: present
+
+  # ---- Slot 55e — bp-aws-cloud-controller. The AWS cloud controller with the
+  # cloud-node and cloud-node-lifecycle controllers only (no Service or route
+  # controller). Only the AWS provider overlay lists the release and its
+  # source part. No dependsOn, for the same reasons as 55d.
+  - slot: 55e
+    name: bp-aws-cloud-controller
+    depends_on: []
     wave: present
 
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
@@ -815,7 +883,7 @@ slots:
     # it only needs the gateway.networking.k8s.io CRDs (bp-gateway-api).
     # bp-cert-manager + bp-sovereign-tls-vars: what the sovereign-tls
     # Kustomization needs before it applies the console Gateway, the parent of
-    # every route here (hw307, 21 Nov 2026: routes unaccepted for 14 minutes).
+    # every route here (a test Sovereign, 21 Nov 2026: routes unaccepted for 14 minutes).
     depends_on: [bp-gateway-api, bp-cert-manager, bp-sovereign-tls-vars]
     wave: present
 
@@ -836,6 +904,7 @@ slots:
     name: bp-chargeback
     depends_on:
       - bp-cnpg
+      - bp-reflector
       - bp-catalyst-platform
       - bp-secrets-store-csi
     wave: present
@@ -871,30 +940,6 @@ slots:
     depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi]
     wave: present
 
-  # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
-  # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never
-  # collides with the AI-runtime / observability / livekit cohort. The
-  # HelmRelease's dependsOn pins install order to AFTER bp-openbao(08),
-  # bp-keycloak(09), and bp-cnpg(16) Ready=True regardless of slot order:
-  #   - bp-openbao: backs the catalyst-newapi-admin-token ExternalSecret
-  #     consumed by unified-rbac (ADR-0003 §3.2 + §6).
-  #   - bp-keycloak: OIDC issuer for the ops-staff admin UI.
-  #   - bp-cnpg: Postgres for users/credits/channels/audit (claim-driven).
-  # #3642 (2026-06-17): bp-mgmt-vcluster edge added — newapi re-homes into the
-  # mgmt vCluster via the OSS host-bridge (placement.yaml vcluster:mgmt +
-  # hostBridge:); the route + 2 ExternalSecrets + CNPG Cluster are HOST-rendered
-  # so no loft.sh license is needed. The runtime edge gates on the vc-mgmt
-  # Secret being Ready first.
-  # #3831 (2026-06-19): newapi is the CNPG-OWNER mgmt-vCluster app. The chart now
-  # render-splits (placement.role): slot 80 runs the app workload INSIDE vc-mgmt
-  # (vcluster-app), slot 80a renders the CNPG-owner seams host-side (host-seams).
-  # The app HR gains a bp-newapi-host-seams edge so the host CNPG Cluster + the
-  # database-secret-sync Job PATCH the DSN before the app's SQL_DSN gate waits.
-  - slot: 80
-    name: bp-newapi
-    depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
-    wave: present
-
   # ---- Slots 81 and 81a — bp-model-gateway, the front door of the model plane
   # (AIP-141): one chart, two releases. 81a renders the agentgateway CRDs and
   # controller: bp-gateway-api serves the Gateway kinds, bp-cilium the network.
@@ -902,11 +947,12 @@ slots:
   # enforces its CiliumNetworkPolicies and publishes the global Service,
   # bp-nats-jetstream is the bus of the meter, bp-axon the simulation back end,
   # bp-secrets-store-csi the driver that mounts the parent's key when the back
-  # end upstream is on. Not bp-catalyst-platform: it is suspended outside the
-  # primary region.
+  # end upstream is on, bp-catalyst-platform the release that brings the
+  # definition the meter lists; its readyExpr passes outside the primary region,
+  # where that release is suspended and no meter runs.
   - slot: 81
     name: bp-model-gateway
-    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi]
+    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi, bp-catalyst-platform]
     wave: present
   - slot: 81a
     name: bp-model-gateway-controller
@@ -922,6 +968,50 @@ slots:
     depends_on: [bp-openbao, bp-secrets-store-csi, bp-cilium]
     wave: present
 
+  # ---- Slot 83 — bp-ops-records, the operations records of the agent plane
+  # (AIP-226). bp-cnpg runs the chart's own CloudNativePG cluster, bp-openbao
+  # holds the database engine and the db-binder role of the binder Job,
+  # bp-secrets-store-csi mounts the credential as files, bp-cilium enforces
+  # the chart's CiliumNetworkPolicy, and bp-catalyst-platform is catalyst-api,
+  # the issuer of the judges' agent tokens and the console's one door. No slot
+  # depends on it.
+  - slot: 83
+    name: bp-ops-records
+    depends_on: [bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform, bp-reflector]
+    wave: present
+
+  # ---- Slot 85 — bp-speech, transcription of the model plane (PRD-306).
+  # bp-bge creates and owns the Namespace model-serving, which this chart does
+  # not render; storage-ready (slot 15b): its weights claim binds a volume of
+  # the default class.
+  - slot: 85
+    name: bp-speech
+    depends_on: [bp-bge, storage-ready]
+    wave: present
+
+  # ---- Slot 86 — bp-kagent, the agent platform's cluster mode (AIP-204), in
+  # three releases of one chart in ate-system: the definitions (bp-kagent-crds,
+  # after bp-cilium), the Substrate's node agent (bp-kagent-atelet, after the
+  # definitions) and the Substrate (bp-kagent), whose Pod Certificate CA pools
+  # mount from OpenBao by the CSI driver (bp-openbao, bp-secrets-store-csi) and
+  # whose secret store and its secrets need the kinds of External Secrets
+  # (bp-external-secrets-stores), and whose database is a CloudNativePG Cluster
+  # (bp-cnpg) that archives with the reflected bucket key (bp-reflector). The
+  # first two render nothing that reads
+  # OpenBao, so they do not wait for it.
+  - slot: 86
+    name: bp-kagent-crds
+    depends_on: [bp-cilium]
+    wave: present
+  - slot: 86
+    name: bp-kagent-atelet
+    depends_on: [bp-kagent-crds]
+    wave: present
+  - slot: 86
+    name: bp-kagent
+    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores, bp-cnpg, bp-reflector]
+    wave: present
+
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It
   # sends the console's sign-in codes. The chart renders a cert-manager
   # Certificate (bp-cert-manager) and keeps its mail store on a volume
@@ -930,4 +1020,13 @@ slots:
   - slot: 95
     name: bp-stalwart-sovereign
     depends_on: [bp-cert-manager, storage-ready]
+    wave: present
+
+  # ---- Slot 99 — bp-conformance (FND-152), the conformance suite run on the
+  # Sovereign itself. Its Job runs as catalyst-system/catalyst-conformance,
+  # which bp-catalyst-platform creates. The release does not wait for the Job
+  # and no slot depends on it.
+  - slot: 99
+    name: bp-conformance
+    depends_on: [bp-catalyst-platform]
     wave: present

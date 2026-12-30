@@ -1,0 +1,34 @@
+{{- /*
+One VirtualMachine, named as the Application, in the Application's namespace. The definition's
+default Composition chooses the pack of the region's cloud; this chart names no provider, no ring
+and no endpoint. deletionProtection true is the annotation helm.sh/resource-policy keep: removing
+the Application leaves the VirtualMachine, and so the machine, in place. The value ring, when set,
+is the one label machines.openova.io/ring: the patch ring of a PatchPolicy the machine is in. A
+machine with adoptCloudId adopts that running server and carries the annotation
+machines.openova.io/adopted "true"; while adoptObserveOnly is true its Workspace only observes the
+server.
+*/ -}}
+{{- with (include "virtualMachine.machine" .) }}
+{{- $m := fromJson . }}
+apiVersion: compose.openova.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: {{ $m.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "virtualMachine.labels" $ | nindent 4 }}
+    {{- with $.Values.ring }}
+    machines.openova.io/ring: {{ . | quote }}
+    {{- end }}
+  {{- if or $m.keep $m.adopted }}
+  annotations:
+    {{- if $m.keep }}
+    helm.sh/resource-policy: keep
+    {{- end }}
+    {{- if $m.adopted }}
+    machines.openova.io/adopted: "true"
+    {{- end }}
+  {{- end }}
+spec:
+  {{- toYaml $m.spec | nindent 2 }}
+{{- end }}

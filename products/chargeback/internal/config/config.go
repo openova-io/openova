@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +51,15 @@ type Config struct {
 	SMTPPass string
 	SMTPFrom string
 
+	// The cloud's endpoint pattern, CLOUD_API_ENDPOINT_TEMPLATE: an https URL
+	// of a host alone with two %s, the service and the region, such as
+	// https://%s.%s.<API domain>. Required, with no default: the installation
+	// gives it (slot 13f builds it from the Sovereign's variable
+	// CLOUD_API_DOMAIN), and FromEnv refuses the start when it is absent,
+	// empty or not such a URL. The second field is CLOUD_API_INSECURE_TLS:
+	// false (the default) checks the endpoint's certificate; true is for an
+	// on-premises CA outside the image's trust store, and the installation
+	// says so (the Sovereign's variable CLOUD_API_INSECURE_TLS).
 	HuaweiEndpointTemplate string
 	HuaweiInsecureTLS      bool
 	CollectInterval        time.Duration
@@ -87,15 +97,21 @@ type Config struct {
 	// is sovereign AND in-cluster Kubernetes configuration is available),
 	// truthy = force on, falsy = force off — openova.Decide holds the rule.
 	AdapterEnabled string
-	// BillingHookURL is the billing service base URL for the D6 seam;
-	// unset ⇒ the statement-issued hook is off. BillingHookToken is the
-	// superadmin bearer token the metering endpoint requires.
-	BillingHookURL   string
-	BillingHookToken string
-	// BillingHookCallbackSecret signs the billing service's payment
-	// callbacks to POST /api/v1/gateways/stripe/callback (DESIGN.md §9.2);
-	// unset ⇒ that route refuses every callback for the stripe gateway.
-	BillingHookCallbackSecret string
+	// WalletProvider (WALLET_PROVIDER) says who owns a billed Organization's
+	// wallet: "internal" (the default) keeps every payment and top-up in this
+	// engine; "commerce" hands the wallet to the platform's order service,
+	// so an issued invoice is settled by a debit of the wallet of the order
+	// that created the Organization, and this engine takes no top-up itself.
+	WalletProvider string
+	// BillingHookURL (BILLING_HOOK_URL) is the base URL of the billing
+	// service whose debit port settles invoices under WalletProvider
+	// "commerce"; it is required there and refused under "internal".
+	BillingHookURL string
+	// BillingHookBearerFile (BILLING_HOOK_BEARER_FILE) is the path of the
+	// projected service-account token (audience billing-wallet) the debit
+	// port admits. It is read on every call, so a rotated token is picked up
+	// without a restart, and the token itself is never kept in memory here.
+	BillingHookBearerFile string
 
 	// CommercialExportDir is where the csvfile exporter writes rated bills
 	// when the Sovereign invoices through the operator's own billing system
@@ -109,29 +125,6 @@ type Config struct {
 	// (DESIGN.md §9.1): a directory the billing system drops command files
 	// in. Unset ⇒ no poller.
 	CommercialImportDir string
-
-	// PlatformAPIURL reaches the sovereign-admin API's ServiceAccount-
-	// authenticated Organization suspend / resume routes (DESIGN.md §9.6,
-	// /api/v1/internal/organizations/{slug}/suspend | /resume). Unset ⇒ a
-	// suspension flips the customer here and is recorded as not executed
-	// at the platform.
-	//
-	// The bearer is one of two: PlatformAPITokenFile names a file — the
-	// chart's projected ServiceAccount token at
-	// /var/run/secrets/platform-api/token — that is re-read on EVERY call,
-	// because projected tokens rotate; PlatformAPIToken is a literal for
-	// the cases where no file exists (a local run against a Sovereign).
-	// The file wins when both are set.
-	//
-	// The file's env is PLATFORM_API_BEARER_FILE. It was
-	// PLATFORM_API_TOKEN_FILE through chart 0.1.32; a path is not a secret,
-	// but the Sovereign's Kyverno `secret-not-in-env` policy flags any env
-	// whose NAME matches `(?i)(PASSWORD|TOKEN|KEY|SECRET)` and carries a
-	// literal value, so the chart renders the new name and the old one is
-	// read as a deprecated alias for one release (the new name wins).
-	PlatformAPIURL       string
-	PlatformAPIToken     string
-	PlatformAPITokenFile string
 
 	// DocRenderURL reaches the document renderer (EPIC #6867), the
 	// stateless in-cluster service that turns a statement into a PDF:
@@ -161,8 +154,8 @@ type Config struct {
 	// `secret-not-in-env` policy flags any env whose NAME matches
 	// (?i)(PASSWORD|TOKEN|KEY|SECRET) carrying a LITERAL value. That match
 	// is on a SUBSTRING, so a _FILE suffix does not save a name containing
-	// KEY: EINVOICE_SIGNING_KEY_FILE is refused on a Sovereign exactly as
-	// PLATFORM_API_TOKEN_FILE was. The chart therefore renders
+	// KEY: EINVOICE_SIGNING_KEY_FILE is refused on a Sovereign for that
+	// reason. The chart therefore renders
 	// EINVOICE_SIGNER_PATH / EINVOICE_SIGNER_ID — the same treatment as
 	// catalyst-api's CATALYST_HANDOVER_SIGNER_PATH — and the binary reads
 	// the old names as deprecated aliases for one release. The literal PEM
@@ -222,58 +215,80 @@ type Config struct {
 	// unbounded loop, and the SMS channel has nothing to configure until a
 	// gateway specification exists to configure it against.
 	NotificationRetention time.Duration
+
+	// The platform's bus (BSS-090, internal/bus). NATSURL is NATS_URL: empty
+	// (the default) = no bus, and the engine opens no connection and starts
+	// no relay. Set, the engine connects only when the OpenOva adapter is on
+	// too (cmd/chargeback): every writer of the outbox sits behind the
+	// adapter. NATSCredsFile is NATS_CREDS_FILE, the path of a NATS
+	// credentials file (a mounted file, never a literal); empty = no
+	// credentials. EventSource is EVENT_SOURCE, the CloudEvents source of
+	// every event the engine sends, chargeback/<sovereign-fqdn> on a
+	// Sovereign; default "chargeback".
+	NATSURL       string
+	NATSCredsFile string
+	EventSource   string
+
+	// EnforcementTransport is ENFORCEMENT_TRANSPORT, how a decision to
+	// suspend or resume an Organization, or to stop or resume its overage,
+	// reaches the platform (internal/platform, Choose): events (the default)
+	// records the decision and publishes it on the bus (only while the bus
+	// is on); none does neither. The engine makes no call to the
+	// sovereign-admin API: catalyst-api consumes the event. Any other value,
+	// the retired http among them, is refused at start.
+	EnforcementTransport string
 }
 
 // FromEnv builds the configuration; it fails only on values that would make
-// the process unsafe to run (a malformed duration falls back with a warning).
+// the process unsafe to run and on a required value that is absent (a
+// malformed duration falls back with a warning).
 func FromEnv() (Config, error) {
 	c := Config{
-		DatabaseURL:               get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
-		DatabaseOpenBaoRole:       strings.TrimSpace(os.Getenv("DATABASE_OPENBAO_ROLE")),
-		OperatorEmails:            splitList(os.Getenv("OPERATOR_EMAILS")),
-		PublicURL:                 strings.TrimRight(get("PUBLIC_URL", "http://localhost:8080"), "/"),
-		ListenAddr:                get("LISTEN_ADDR", ":8080"),
-		Profile:                   get("PROFILE", "sovereign"),
-		SMTPHost:                  os.Getenv("SMTP_HOST"),
-		SMTPPort:                  intEnv("SMTP_PORT", 587),
-		SMTPUser:                  os.Getenv("SMTP_USER"),
-		SMTPPass:                  os.Getenv("SMTP_PASS"),
-		SMTPFrom:                  get("SMTP_FROM", "chargeback@localhost"),
-		HuaweiEndpointTemplate:    get("HUAWEI_ENDPOINT_TEMPLATE", "https://%s.%s.kom4dc.nationalcloud.om"),
-		HuaweiInsecureTLS:         boolEnv("HUAWEI_INSECURE_TLS", true),
-		CollectInterval:           durEnv("COLLECT_INTERVAL", 15*time.Minute),
-		CTSPollInterval:           durEnv("CTS_POLL_INTERVAL", 5*time.Minute),
-		CESInterval:               durEnv("CES_INTERVAL", time.Hour),
-		CollectorEnabled:          boolEnv("COLLECTOR_ENABLED", true),
-		CostRollupEnabled:         boolEnv("COST_ROLLUP_ENABLED", true),
-		PackageIncludedLines:      boolEnv("PACKAGE_INCLUDED_LINES", true),
-		CostRollupInterval:        durEnv("COST_ROLLUP_INTERVAL", time.Minute),
-		NotificationRetention:     daysEnv("NOTIFICATION_RETENTION_DAYS", DefaultNotificationRetention),
-		AdapterEnabled:            strings.ToLower(strings.TrimSpace(os.Getenv("ADAPTER_ENABLED"))),
-		BillingHookURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("BILLING_HOOK_URL")), "/"),
-		BillingHookToken:          strings.TrimSpace(os.Getenv("BILLING_HOOK_TOKEN")),
-		BillingHookCallbackSecret: strings.TrimSpace(os.Getenv("BILLING_HOOK_CALLBACK_SECRET")),
-		CommercialExportDir:       strings.TrimSpace(os.Getenv("COMMERCIAL_EXPORT_DIR")),
-		CommercialImportSecret:    strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_SECRET")),
-		CommercialImportDir:       strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_DIR")),
-		PlatformAPIURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("PLATFORM_API_URL")), "/"),
-		DocRenderURL:              strings.TrimRight(strings.TrimSpace(os.Getenv("DOCRENDER_URL")), "/"),
-		DocRenderToken:            strings.TrimSpace(os.Getenv("DOCRENDER_TOKEN")),
-		EInvoiceProfile:           strings.ToLower(strings.TrimSpace(os.Getenv("EINVOICE_PROFILE"))),
-		EInvoiceSigningKey:        os.Getenv("EINVOICE_SIGNING_KEY"),
+		DatabaseURL:            get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
+		DatabaseOpenBaoRole:    strings.TrimSpace(os.Getenv("DATABASE_OPENBAO_ROLE")),
+		OperatorEmails:         splitList(os.Getenv("OPERATOR_EMAILS")),
+		PublicURL:              strings.TrimRight(get("PUBLIC_URL", "http://localhost:8080"), "/"),
+		ListenAddr:             get("LISTEN_ADDR", ":8080"),
+		Profile:                get("PROFILE", "sovereign"),
+		SMTPHost:               os.Getenv("SMTP_HOST"),
+		SMTPPort:               intEnv("SMTP_PORT", 587),
+		SMTPUser:               os.Getenv("SMTP_USER"),
+		SMTPPass:               os.Getenv("SMTP_PASS"),
+		SMTPFrom:               get("SMTP_FROM", "chargeback@localhost"),
+		HuaweiEndpointTemplate: strings.TrimSpace(os.Getenv("CLOUD_API_ENDPOINT_TEMPLATE")),
+		HuaweiInsecureTLS:      boolEnv("CLOUD_API_INSECURE_TLS", false),
+		CollectInterval:        durEnv("COLLECT_INTERVAL", 15*time.Minute),
+		CTSPollInterval:        durEnv("CTS_POLL_INTERVAL", 5*time.Minute),
+		CESInterval:            durEnv("CES_INTERVAL", time.Hour),
+		CollectorEnabled:       boolEnv("COLLECTOR_ENABLED", true),
+		CostRollupEnabled:      boolEnv("COST_ROLLUP_ENABLED", true),
+		PackageIncludedLines:   boolEnv("PACKAGE_INCLUDED_LINES", true),
+		CostRollupInterval:     durEnv("COST_ROLLUP_INTERVAL", time.Minute),
+		NotificationRetention:  daysEnv("NOTIFICATION_RETENTION_DAYS", DefaultNotificationRetention),
+		AdapterEnabled:         strings.ToLower(strings.TrimSpace(os.Getenv("ADAPTER_ENABLED"))),
+		WalletProvider:         strings.ToLower(get("WALLET_PROVIDER", WalletInternal)),
+		BillingHookURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("BILLING_HOOK_URL")), "/"),
+		BillingHookBearerFile:  strings.TrimSpace(os.Getenv("BILLING_HOOK_BEARER_FILE")),
+		CommercialExportDir:    strings.TrimSpace(os.Getenv("COMMERCIAL_EXPORT_DIR")),
+		CommercialImportSecret: strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_SECRET")),
+		CommercialImportDir:    strings.TrimSpace(os.Getenv("COMMERCIAL_IMPORT_DIR")),
+		DocRenderURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("DOCRENDER_URL")), "/"),
+		DocRenderToken:         strings.TrimSpace(os.Getenv("DOCRENDER_TOKEN")),
+		EInvoiceProfile:        strings.ToLower(strings.TrimSpace(os.Getenv("EINVOICE_PROFILE"))),
+		EInvoiceSigningKey:     os.Getenv("EINVOICE_SIGNING_KEY"),
 		// New names first; EINVOICE_SIGNING_KEY_FILE / EINVOICE_KEY_ID are
 		// the deprecated aliases (see the field comment).
 		EInvoiceSigningKeyFile: get("EINVOICE_SIGNER_PATH", strings.TrimSpace(os.Getenv("EINVOICE_SIGNING_KEY_FILE"))),
 		EInvoiceKeyID:          get("EINVOICE_SIGNER_ID", strings.TrimSpace(os.Getenv("EINVOICE_KEY_ID"))),
-		PlatformAPIToken:       strings.TrimSpace(os.Getenv("PLATFORM_API_TOKEN")),
-		// New name first; PLATFORM_API_TOKEN_FILE is the deprecated alias
-		// (see the field comment).
-		PlatformAPITokenFile: get("PLATFORM_API_BEARER_FILE", strings.TrimSpace(os.Getenv("PLATFORM_API_TOKEN_FILE"))),
 		TrustedForwardAuthHeader: http.CanonicalHeaderKey(
 			strings.TrimSpace(os.Getenv("TRUSTED_FORWARD_AUTH_HEADER"))),
 		TrustedForwardGroupsHeader:    http.CanonicalHeaderKey(get("TRUSTED_FORWARD_GROUPS_HEADER", "X-Forwarded-Groups")),
 		PublicCalculatorOrigins:       splitList(os.Getenv("PUBLIC_CALCULATOR_ORIGINS")),
 		PublicCalculatorRatePerMinute: intEnv("PUBLIC_CALCULATOR_RATE_PER_MINUTE", 60),
+		NATSURL:                       strings.TrimSpace(os.Getenv("NATS_URL")),
+		NATSCredsFile:                 strings.TrimSpace(os.Getenv("NATS_CREDS_FILE")),
+		EventSource:                   get("EVENT_SOURCE", "chargeback"),
+		EnforcementTransport:          strings.ToLower(get("ENFORCEMENT_TRANSPORT", "events")),
 	}
 	key, err := secretfile.Read(EncryptionKeyFile)
 	switch {
@@ -290,17 +305,84 @@ func FromEnv() (Config, error) {
 			return c, errors.New("DATABASE_URL must name only the server and the database when DATABASE_OPENBAO_ROLE is set: the user comes from OpenBao")
 		}
 	}
-	if c.PlatformAPITokenFile != "" && strings.TrimSpace(os.Getenv("PLATFORM_API_BEARER_FILE")) == "" {
-		slog.Warn("PLATFORM_API_TOKEN_FILE is a deprecated alias read for one release only; set PLATFORM_API_BEARER_FILE to the same path")
+	switch c.EnforcementTransport {
+	case "events", "none":
+	default:
+		return c, fmt.Errorf("ENFORCEMENT_TRANSPORT must be events or none, got %q", c.EnforcementTransport)
+	}
+	if err := checkWallet(c); err != nil {
+		return c, err
 	}
 	if c.Profile != "sovereign" && c.Profile != "operator-central" {
 		return c, fmt.Errorf("PROFILE must be sovereign or operator-central, got %q", c.Profile)
 	}
 	c.DefaultOffer = boolEnv("DEFAULT_OFFER", c.Profile == "sovereign")
-	if strings.Count(c.HuaweiEndpointTemplate, "%s") != 2 {
-		return c, fmt.Errorf("HUAWEI_ENDPOINT_TEMPLATE must contain two %%s placeholders (service, region)")
+	if err := checkEndpointTemplate(c.HuaweiEndpointTemplate); err != nil {
+		return c, err
 	}
 	return c, nil
+}
+
+// The two owners of a billed Organization's wallet (WALLET_PROVIDER).
+const (
+	WalletInternal = "internal"
+	WalletCommerce = "commerce"
+)
+
+// checkWallet refuses a wallet configuration the engine cannot run: an
+// unknown owner, the commerce owner without the debit port's address or the
+// token it admits, and a debit port named while this engine owns the wallet
+// (a debit nobody asked for is money moved twice).
+func checkWallet(c Config) error {
+	switch c.WalletProvider {
+	case WalletInternal:
+		if c.BillingHookURL != "" {
+			return errors.New("BILLING_HOOK_URL is set but WALLET_PROVIDER is internal: the debit port settles invoices only when commerce owns the wallet; set WALLET_PROVIDER=commerce or unset BILLING_HOOK_URL")
+		}
+	case WalletCommerce:
+		if c.BillingHookURL == "" {
+			return errors.New("WALLET_PROVIDER is commerce but BILLING_HOOK_URL is unset: the engine cannot reach the debit port that settles invoices")
+		}
+		if c.BillingHookBearerFile == "" {
+			return errors.New("WALLET_PROVIDER is commerce but BILLING_HOOK_BEARER_FILE is unset: the debit port admits only the engine's projected service-account token")
+		}
+	default:
+		return fmt.Errorf("WALLET_PROVIDER must be internal or commerce, got %q", c.WalletProvider)
+	}
+	return nil
+}
+
+// checkEndpointTemplate refuses a cloud endpoint pattern the engine cannot
+// call: absent or empty, without exactly two %s and no other verb (service,
+// region), or whose rendering is not an https URL of a host alone, every
+// label of the host a name (the slot gives https://%s.%s. when the
+// Sovereign's variable CLOUD_API_DOMAIN is empty, and that is refused).
+// Any ? or # is refused: net/url reads a bare one as an empty query or
+// fragment, and the collector appends its API path after it.
+func checkEndpointTemplate(tpl string) error {
+	if tpl == "" {
+		return errors.New("CLOUD_API_ENDPOINT_TEMPLATE is required and has no default: the cloud's endpoint pattern https://%s.%s.<API domain> (service, region), which the installation gives")
+	}
+	if strings.Count(tpl, "%s") != 2 || strings.Count(tpl, "%") != 2 {
+		return fmt.Errorf("CLOUD_API_ENDPOINT_TEMPLATE %q must contain two %%s placeholders (service, region) and no other %%", tpl)
+	}
+	u, err := url.Parse(fmt.Sprintf(tpl, "service", "region"))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || strings.ContainsAny(tpl, "?#") || !hostName(u.Hostname()) {
+		return fmt.Errorf("CLOUD_API_ENDPOINT_TEMPLATE %q is not an https URL of a host alone, such as https://%%s.%%s.<API domain>", tpl)
+	}
+	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+
+// hostName reports whether every dot-separated label of h is a DNS label.
+func hostName(h string) bool {
+	for _, l := range strings.Split(h, ".") {
+		if !dnsLabel.MatchString(l) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsOperator reports whether an email is in OPERATOR_EMAILS (case-insensitive).

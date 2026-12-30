@@ -309,6 +309,9 @@ func (h *Handler) RefreshWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+		return
+	}
 
 	// Already-running short-circuit. We hold dep.mu for the read so a
 	// concurrent /refresh-watch + the runPhase1Watch path can't both
@@ -532,6 +535,9 @@ func (h *Handler) GetComponentsState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 
 	dep.mu.Lock()
 	watcher := dep.liveWatcher

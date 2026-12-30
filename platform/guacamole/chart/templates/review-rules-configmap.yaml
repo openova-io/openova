@@ -1,0 +1,18 @@
+{{- /*
+The review rules of the access controller (ACC-202): files/review-rules.yaml
+as it is, mounted at /etc/access/review of the controller, which reads it
+once at start (--review-rules-file) and refuses to start without it. The
+Deployment carries the file's checksum, so a changed rule file rolls the
+controller.
+*/ -}}
+{{- if include "bp-guacamole.controllerRendered" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: access-review-rules
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+data:
+  rules.yaml: {{ .Files.Get "files/review-rules.yaml" | quote }}
+{{- end }}

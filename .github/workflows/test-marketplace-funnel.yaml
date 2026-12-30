@@ -16,16 +16,23 @@ name: Test — Marketplace Funnel (vitest)
 # is the same gap #5439 closed for core/services/provisioning, applied to the
 # funnel. Adding the #5646 rendered-copy guard without this file would have
 # reproduced exactly that defect — a banned-term check nothing ever executes.
+#
+# CTL-710 — core/console/src/lib/orgStream.ts is a byte-identical copy of the
+# storefront's stream client (src/lib/orgStream.test.ts holds the two equal),
+# and src/components/streamPages.test.ts mounts the console's AppsPage and
+# JobsPage, so a change under core/console/src alone runs this suite too.
 
 on:
   push:
     paths:
       - 'core/marketplace/**'
+      - 'core/console/src/**'
       - '.github/workflows/test-marketplace-funnel.yaml'
     branches: [main]
   pull_request:
     paths:
       - 'core/marketplace/**'
+      - 'core/console/src/**'
       - '.github/workflows/test-marketplace-funnel.yaml'
   workflow_dispatch:
 

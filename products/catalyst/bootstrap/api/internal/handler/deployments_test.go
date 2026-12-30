@@ -8,13 +8,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -45,11 +50,11 @@ func TestCreateDeployment_ManagedPoolReservesViaPDM(t *testing.T) {
 		"sovereignDomainMode":    "pool",
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@omantel.om",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
 		"objectStorageRegion":    "fsn1",
@@ -58,7 +63,7 @@ func TestCreateDeployment_ManagedPoolReservesViaPDM(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	// 201 — deployment row created. The runProvisioning goroutine is
@@ -111,11 +116,11 @@ func TestCreateDeployment_PDMConflictBlocksDeployment(t *testing.T) {
 		"sovereignDomainMode":    "pool",
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@omantel.om",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
 		"objectStorageRegion":    "fsn1",
@@ -124,7 +129,7 @@ func TestCreateDeployment_PDMConflictBlocksDeployment(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	if w.Code != http.StatusConflict {
@@ -146,11 +151,11 @@ func TestCreateDeployment_BYODoesNotReserve(t *testing.T) {
 		"sovereignDomainMode":    "byo",
 		"sovereignPoolDomain":    "acme.io",
 		"sovereignSubdomain":     "k8s",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Acme",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@acme.io",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
 		"objectStorageRegion":    "fsn1",
@@ -159,7 +164,7 @@ func TestCreateDeployment_BYODoesNotReserve(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	if w.Code != http.StatusCreated {
@@ -194,11 +199,11 @@ func TestCreateDeployment_DerivesObjectStorageBucketFromFQDN(t *testing.T) {
 		"sovereignFQDN":          "k8s.acme.io",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "k8s",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Acme",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 		"orgEmail":               "ops@acme.io",
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
 		"objectStorageRegion":    "fsn1",
@@ -208,7 +213,7 @@ func TestCreateDeployment_DerivesObjectStorageBucketFromFQDN(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -273,11 +278,11 @@ func TestCreateDeployment_MarketplaceEnabledDefaultsTrue(t *testing.T) {
 				"sovereignFQDN":          "k8s.acme.io",
 				"sovereignDomainMode":    "byo",
 				"sovereignSubdomain":     "k8s",
-				"provider": "hetzner",
+				"provider":               "hetzner",
 				"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 				"region":                 "fsn1",
 				"orgName":                "Acme",
-				"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+				"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 				"orgEmail":               "ops@acme.io",
 				"sshPublicKey":           "ssh-ed25519 AAAA test",
 				"objectStorageRegion":    "fsn1",
@@ -290,7 +295,7 @@ func TestCreateDeployment_MarketplaceEnabledDefaultsTrue(t *testing.T) {
 			raw, _ := json.Marshal(body)
 
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
+			r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
 			h.CreateDeployment(w, r)
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -349,11 +354,11 @@ func TestCreateDeployment_EnableSharedPostgresDefaultsTrue(t *testing.T) {
 				"sovereignFQDN":          "k8s.acme.io",
 				"sovereignDomainMode":    "byo",
 				"sovereignSubdomain":     "k8s",
-				"provider": "hetzner",
+				"provider":               "hetzner",
 				"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 				"region":                 "fsn1",
 				"orgName":                "Acme",
-				"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+				"bcpTopology":            "single-region", // #4706 — implicit 1-region is rejected
 				"orgEmail":               "ops@acme.io",
 				"sshPublicKey":           "ssh-ed25519 AAAA test",
 				"objectStorageRegion":    "fsn1",
@@ -366,7 +371,7 @@ func TestCreateDeployment_EnableSharedPostgresDefaultsTrue(t *testing.T) {
 			raw, _ := json.Marshal(body)
 
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
+			r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
 			h.CreateDeployment(w, r)
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -408,7 +413,7 @@ func TestCreateDeployment_RejectsMismatchedOrgEmail(t *testing.T) {
 		"sovereignDomainMode":    "pool",
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
@@ -460,11 +465,11 @@ func TestCreateDeployment_AcceptsMatchingOrgEmail(t *testing.T) {
 		"sovereignDomainMode":    "pool",
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
-		"provider": "hetzner",
+		"provider":               "hetzner",
 		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
-		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
+		"bcpTopology":            "single-region",  // #4706 — implicit 1-region is rejected
 		"orgEmail":               "Me@Example.com", // mixed-case match
 		"sshPublicKey":           "ssh-ed25519 AAAA test",
 		"objectStorageRegion":    "fsn1",
@@ -473,7 +478,8 @@ func TestCreateDeployment_AcceptsMatchingOrgEmail(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r = r.WithContext(context.WithValue(r.Context(), auth.ClaimsKey, &auth.Claims{Email: "me@example.com", Tier: "owner"}))
 	r.Header.Set("X-User-Email", "me@example.com")
 	h.CreateDeployment(w, r)
 
@@ -621,5 +627,120 @@ func TestCreateDeployment_RejectsImplicitSingleRegion(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "multi-region") {
 		t.Fatalf("rejection must explain the multi-region BCP default, got: %s", w.Body.String())
+	}
+}
+
+// SOV-810: a create reads the parent's own variables document once, before
+// anything is stored, and decides the zone delegation and the Organization
+// names from that one read; a read that fails refuses the create.
+//
+// Every create of this package reads the parent's document (CreateDeployment
+// refuses an unwired reader with 503): the parent of these tests has none.
+func init() {
+	provisioner.OwnVariables = func(context.Context) (upstream.Variables, bool, error) {
+		return upstream.Variables{}, false, nil
+	}
+}
+
+// parentDocument is the document of a parent in mode mothership that serves
+// its own registry.
+func parentDocument() upstream.Variables {
+	v := upstream.Served("t06.omani.works", upstream.Variables{
+		LocalRegistryHost: "registry.t06.omani.works", PathCharts: "openova-io", PathRelease: "openova-io/release",
+		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "openova-io/tofu-providers",
+		PathNodeArtifacts: "node-artifacts", ProxyProjects: map[string]string{"ghcr.io": "proxy-ghcr"},
+		ReleaseChannel: "stable", ReleasePublicKeyB64: upstream.ReleasePublicKeyB64(),
+	})
+	v.Mode, v.LocalRegistryHost, v.K3sVersion = "mothership", "registry.t07.omani.works", "v1.33.1+k3s1"
+	v.MailMode, v.CloudCredentialMode = "local", "supplied"
+	return v
+}
+
+// readsOf wires the reader of the parent's document for the test: the read
+// numbered n (from 1) answers answer(n). It returns the count of reads. The
+// reader is restored after every run the test started has ended, so it is
+// set before createHandler, whose cleanup waits for those runs.
+func readsOf(t *testing.T, answer func(n int32) (upstream.Variables, bool, error)) *atomic.Int32 {
+	t.Helper()
+	saved := provisioner.OwnVariables
+	t.Cleanup(func() { provisioner.OwnVariables = saved })
+	reads := &atomic.Int32{}
+	provisioner.OwnVariables = func(context.Context) (upstream.Variables, bool, error) {
+		return answer(reads.Add(1))
+	}
+	return reads
+}
+
+// A create whose read of the parent's document fails is answered 503 and
+// stores nothing; the same create with the document readable passes, its zone
+// delegation and Organization names agree, the stored record keeps no read,
+// the run it starts reads nothing more, and a retry of the run reads the
+// document again.
+func TestACreateWhoseParentDocumentCannotBeReadIsRefused(t *testing.T) {
+	reads := readsOf(t, func(n int32) (upstream.Variables, bool, error) {
+		if n == 1 {
+			return upstream.Variables{}, false, errors.New("the API server does not answer")
+		}
+		return parentDocument(), true, nil
+	})
+	h := createHandler(t, &fakePDM{})
+
+	w := createOn(h, createBody("k8s.acme.io"))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"variables-document-unreadable"`) ||
+		!strings.Contains(w.Body.String(), "the API server does not answer") {
+		t.Fatalf("create with an unreadable document: status=%d body=%s, want 503 variables-document-unreadable naming the cause", w.Code, w.Body.String())
+	}
+	if n := count(h); n != 0 {
+		t.Fatalf("%d deployments stored after the refused create, want none", n)
+	}
+
+	dep := createAccepted(t, h, createBody("k8s.acme.io"))
+	dep.mu.Lock()
+	zone, kept := dep.Request.ZoneDelegation, dep.Request.OwnDoc
+	dep.mu.Unlock()
+	names := keptOrgNames(dep)
+	if !zone.Delegated() || zone.Delegated() != names.Local {
+		t.Fatalf("zone delegation %+v and Organization names %+v disagree, want both delegated and local", zone, names)
+	}
+	if !reflect.DeepEqual(names, local("omani.homes", false)) {
+		t.Fatalf("the created deployment keeps %+v, want local names with the pool zone omani.homes", names)
+	}
+	if kept != nil {
+		t.Fatalf("the stored deployment keeps the create's read %+v, want none: a later run reads again", kept)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("%d reads after the second create, want 2 (one per create)", n)
+	}
+	waitForProvisioningRuns(t, h)
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("%d reads after the create's run, want 2: the run uses the create's read", n)
+	}
+
+	if rr, body := postRetryPhase(t, h, dep.ID, "tofu-apply"); rr.Code != http.StatusOK {
+		t.Fatalf("retry tofu-apply: status=%d body=%v, want 200", rr.Code, body)
+	}
+	waitForProvisioningRuns(t, h)
+	if n := reads.Load(); n != 3 {
+		t.Fatalf("%d reads after the retry, want 3: a retry is a new run and reads again", n)
+	}
+}
+
+// A parent whose document says it is not a mothership refuses the create with
+// 409, names SOVEREIGN_MODE, and stores nothing.
+func TestACreateOnAParentThatIsNotAMothershipIsRefused(t *testing.T) {
+	readsOf(t, func(int32) (upstream.Variables, bool, error) {
+		v := parentDocument()
+		v.Mode = "sovereign"
+		return v, true, nil
+	})
+	h := createHandler(t, &fakePDM{})
+
+	w := createOn(h, createBody("k8s.acme.io"))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"error":"parent-not-a-mothership"`) ||
+		!strings.Contains(w.Body.String(), `SOVEREIGN_MODE is \"sovereign\"`) {
+		t.Fatalf("create on a sovereign parent: status=%d body=%s, want 409 parent-not-a-mothership naming SOVEREIGN_MODE", w.Code, w.Body.String())
+	}
+	if n := count(h); n != 0 {
+		t.Fatalf("%d deployments stored after the refused create, want none", n)
 	}
 }

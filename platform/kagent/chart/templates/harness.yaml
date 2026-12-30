@@ -1,0 +1,52 @@
+{{- include "kagent.validate" . }}
+{{- /*
+Where the Organization's agents run: the Harness kagent-default (the kagent
+runtime) on the WorkerPool kagent-default, in the Organization's namespace, as
+the upstream chart writes them. The workers run under gVisor
+(the cluster-wide configuration gvisor-default of the Substrate); the pool's placement labels
+name this pool and namespace, so the ActorTemplates of another Organization do
+not select its workers. The workers' Pods carry policy.cilium.io/enforced, so
+the worker network policy below is what admits their traffic.
+*/ -}}
+{{- if not .Values.cluster }}
+{{- $wp := .Values.workerPool }}
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: kagent-default
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+spec:
+  kagent: {}
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: kagent-default
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+    kagent.dev/worker-pool-name: kagent-default
+    kagent.dev/worker-pool-namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ int $wp.replicas }}
+  workerImage: {{ printf "%s@%s" $wp.image.repository $wp.image.digest | quote }}
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+  template:
+    labels:
+      policy.cilium.io/enforced: "true"
+    serviceAccountName: kagent-default
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+{{- end }}

@@ -42,6 +42,7 @@ func huaweiTfvarsRequest(t *testing.T) Request {
 	r.SetCredential("region", "me-east-215")
 	r.Region = "me-east-215-a"
 	r.ControlPlaneSize = "s7n.large.4"
+	r.Installation = testInstallation // CLD-162: a Huawei request names its installation
 	return *r
 }
 

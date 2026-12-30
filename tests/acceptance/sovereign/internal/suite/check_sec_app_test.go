@@ -230,6 +230,8 @@ func TestSecAppFails(t *testing.T) {
 
 // TestSecAppRegister: the entry is read from the register file, and a
 // register without it, or with another class or removal, fails the check.
+// Each case changes a line inside entry wordpress-db-owner, found by its own
+// id line, so no case depends on where the entry stands in the list.
 func TestSecAppRegister(t *testing.T) {
 	real, err := os.ReadFile(filepath.Join(appRepo, secAppRegister))
 	if err != nil {
@@ -237,29 +239,106 @@ func TestSecAppRegister(t *testing.T) {
 	}
 	cases := []struct{ name, from, to, want string }{
 		{"no entry", "  - id: wordpress-db-owner\n", "  - id: wordpress-db-gone\n", "has no entry wordpress-db-owner"},
-		{"class T", "    class: U\n    consumer: \"spec.bootstrap.initdb.secret", "    class: T\n    consumer: \"spec.bootstrap.initdb.secret", `class "T"`},
+		{"class T", "    class: U\n", "    class: T\n", `class "T"`},
 		{"a name that does not match", `"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-app-credentials$"`, `"^wordpress-db-app-credentials$"`, "does not match the owner Secret " + appOwner},
-		{"the removal before the engine moved to SEC-291", "    removal: SEC-291\n    reviewBy: \"2027-11-01\"\nmetadataAccess:", "    removal: SEC-290\n    reviewBy: \"2027-11-01\"\nmetadataAccess:", `removal "SEC-290"`},
+		{"the removal before the engine moved to SEC-291", "    removal: SEC-291\n", "    removal: SEC-290\n", `removal "SEC-290"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if !strings.Contains(string(real), tc.from) {
-				t.Fatalf("the register holds no %q to change", tc.from)
+			text, ok := changeRegisterEntry(string(real), secAppEntry, tc.from, tc.to)
+			if !ok {
+				t.Fatalf("entry %s of the register holds no %q to change", secAppEntry, tc.from)
 			}
-			root := t.TempDir()
-			path := filepath.Join(root, filepath.FromSlash(secAppRegister))
-			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(strings.Replace(string(real), tc.from, tc.to, 1)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			failed, _ := runApp(t, goodApp(t), root)
+			failed, _ := runApp(t, goodApp(t), appRegisterRoot(t, text))
 			if all := strings.Join(failed, "\n"); !strings.Contains(all, tc.want) {
 				t.Errorf("no failed step says %q; failed: %q", tc.want, failed)
 			}
 		})
 	}
+}
+
+// TestSecAppRegisterEntryAnywhere: the change of the removal finds entry
+// wordpress-db-owner and changes it inside that entry both when the entry is
+// the last of the list and when another entry follows it; the same line of
+// the entries around it stays as it is.
+func TestSecAppRegisterEntryAnywhere(t *testing.T) {
+	head := "schema: openova.io/secret-object-register/v1\nallowedUnmatched: 432\nentries:\n"
+	other := func(id string) string {
+		return "  - id: " + id + "\n    namespace: velero\n    name: \"^" + id + "$\"\n    class: U\n    consumer: \"a pod\"\n    reason: \"an upstream chart\"\n    removal: SEC-291\n    reviewBy: \"2027-11-01\"\n"
+	}
+	owner := func(removal string) string {
+		return "  - id: wordpress-db-owner\n    namespace: \"<organization>\"\n    name: \"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-app-credentials$\"\n    class: U\n    consumer: \"spec.bootstrap.initdb.secret\"\n    reason: \"the database operator\"\n    removal: " + removal + "\n    reviewBy: \"2027-11-01\"\n"
+	}
+	tail := "metadataAccess: []\n"
+	for _, tc := range []struct {
+		name     string
+		register func(removal string) string
+	}{
+		{"the entry is the last", func(r string) string { return head + other("before") + owner(r) + tail }},
+		{"an entry follows the entry", func(r string) string { return head + other("before") + owner(r) + other("after") + tail }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := changeRegisterEntry(tc.register("SEC-291"), secAppEntry, "    removal: SEC-291\n", "    removal: SEC-290\n")
+			if !ok {
+				t.Fatal("entry wordpress-db-owner holds no removal SEC-291 to change")
+			}
+			if want := tc.register("SEC-290"); got != want {
+				t.Fatalf("the changed register is\n%s\nwant\n%s", got, want)
+			}
+			if _, ok := changeRegisterEntry(tc.register("SEC-291"), secAppEntry, "    namespace: velero\n", "    namespace: x\n"); ok {
+				t.Error("a line of another entry was changed as a line of entry wordpress-db-owner")
+			}
+			if failed, _ := runApp(t, goodApp(t), appRegisterRoot(t, tc.register("SEC-291"))); len(failed) != 0 {
+				t.Errorf("the unchanged register fails the check: %q", failed)
+			}
+			failed, _ := runApp(t, goodApp(t), appRegisterRoot(t, got))
+			if all := strings.Join(failed, "\n"); !strings.Contains(all, `removal "SEC-290"`) {
+				t.Errorf(`no failed step says removal "SEC-290"; failed: %q`, failed)
+			}
+		})
+	}
+}
+
+// changeRegisterEntry replaces from with to, once, inside entry id of the
+// register text: from the entry's "  - id: <id>" line to the next "  - id: "
+// line or the next top-level key, whichever comes first, wherever the entry
+// stands in the list. It answers false when the register has no entry id or
+// the entry holds no from.
+func changeRegisterEntry(text, id, from, to string) (string, bool) {
+	head := "  - id: " + id + "\n"
+	start := strings.Index("\n"+text, "\n"+head)
+	if start < 0 {
+		return "", false
+	}
+	end := len(text)
+	for i := start + len(head); i < len(text); {
+		line, _, _ := strings.Cut(text[i:], "\n")
+		if strings.HasPrefix(line, "  - id: ") || (line != "" && line[0] != ' ' && line[0] != '#') {
+			end = i
+			break
+		}
+		i += len(line) + 1
+	}
+	block := text[start:end]
+	if !strings.Contains(block, from) {
+		return "", false
+	}
+	return text[:start] + strings.Replace(block, from, to, 1) + text[end:], true
+}
+
+// appRegisterRoot writes text as the register of a new checkout and answers
+// the checkout's root.
+func appRegisterRoot(t *testing.T, text string) string {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, filepath.FromSlash(secAppRegister))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
 }
 
 func TestSecAppObjectPath(t *testing.T) {

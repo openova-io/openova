@@ -12,7 +12,10 @@ Input (environment of the Job):
                        mounted/data/<ns>/*, read on mounted/metadata/<ns>/*)
   LOGIN_WAIT_SECONDS   optional, default 30: the pause between two logins
                        while this region's store does not bind the Job's
-                       ServiceAccount (below)
+                       ServiceAccount, or while a peer does not accept the
+                       login of this region (below)
+  EPOCH_WAIT_SECONDS   optional, default 60: the pause between two reads of
+                       the epoch a received value's Secret holds (below)
   SELF_REGION PEERS    this region's id and "<peer>=<address> ..." of the
                        peer regions; a peer is reached through the existing
                        peer trust: a token of identity role
@@ -41,6 +44,15 @@ Input (environment of the Job):
                        reader line: source "reader:<chart>:<keys>", a path of
                        another namespace that takes the value of the line
                        before; only then is the reader code rendered.
+                       "received" <bool> (SEC-224) is true when the plan has
+                       a line of source "received:<file>": the value the
+                       primary pushed to that path of this region, whose
+                       Secret is mounted at <file>, or of source
+                       "epoch:<file>": a copy of such a value, taken from
+                       <file>; only then is that code rendered.
+                       "peers" <bool> is true when a value of the plan reaches
+                       a peer region; only then is the wait for the peers
+                       rendered, so a plan without one runs the same text.
 
 Per value, in order: this region first, then each peer.
   - Here the metadata is readable: version 1 or more is present and is not
@@ -52,8 +64,8 @@ Per value, in order: this region first, then each peer.
     missing it: it now holds a different value. The Job fails and names it.
 Before anything is written every region is logged in to and must grant
 `create` on every path, and the Secret of every seed whose path is absent here
-must answer with its key or not exist, so an unreachable region or a refused
-seed fails the run while nothing is written (exit 1, the Job retries). A seed
+must answer with its key or not exist, so a missing right or a refused seed
+fails the run while nothing is written (exit 1, the Job retries). A seed
 is read only when its path is absent here: a value the store holds is never
 compared with the Secret and never replaced. Once a value is written, a
 failure ends the Job (exit 3, podFailurePolicy FailJob): raise the epoch to
@@ -65,7 +77,17 @@ token read anew: a bp-openbao from before the account was named
 <release>-secrets-birth binds only secrets-birth, and its reconciler writes
 the new binding once it is upgraded, in whatever order the charts arrive.
 Nothing is written before that login, and the Job has no deadline, so the run
-goes on when the store catches up. Any other refusal fails the run (exit 1).
+goes on when the store catches up. Any other refusal by this region's store
+fails the run (exit 1).
+A peer is waited for in the same way. The regions of one installation start on
+their own, so a peer's store may not answer yet, may not be initialised, or may
+not trust this region yet: its reconciler makes auth/jwt-peer-<self> only once
+it can read this region's keys. Its answers to these cases (no connection, 503,
+403, 400) are also those of a peer that will never accept the login, so no
+answer ends the run. Until every peer gives a token the run logs, on every try,
+the region, its address, its answer and what must be true there, drops its own
+tokens, and after LOGIN_WAIT_SECONDS logs in again everywhere, this region
+first: no token gets old during the wait.
 A second run writes nothing and fails on no region.
 A reader's path (SEC-225) is never read: before anything is written it is
 probed in each region the line reaches with a create whose check-and-set
@@ -74,6 +96,16 @@ check-and-set (400) where the path holds no value and refuses it (403) where
 it holds one. It must agree with the value's own path here (both absent, or
 both present), else the run fails (exit 1). Where both are absent it takes the
 value written for the line before; where both are present nothing is written.
+A received line (SEC-224) is never written: its path must hold a value here,
+and the readers after it take the content of its file, created only where a
+reader's path is absent (a reader's path that holds a value is not written,
+whatever the value's path holds: the agreement above holds for every other
+line). Its Secret holds the epoch it was read at, file epoch beside the file
+(so does that of an epoch: line, a copy of such a value: the same wait holds);
+before any login, read or write the run waits, every EPOCH_WAIT_SECONDS and
+without end, until that is the epoch of the line's path (e<epoch>), and logs
+both: a Secret of another epoch is "not yet", never a failure and never a
+value written.
 */ -}}
 {{- define "openova.birthScript" -}}
 #!/bin/sh
@@ -97,15 +129,15 @@ last() { printf '%s\n' "$1" | tail -n 1; }
 req() {
   _h="$1"; _m="$2"; _u="$3"; shift 3
   if [ "$_h" = - ]; then
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   else
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   fi
 }
 revoke() {
   for _r in $REGIONS; do
     _f="$WORK_DIR/tok-$_r"
-    [ -f "$_f" ] && curl -sS --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    [ -f "$_f" ] && curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
     rm -f "$_f"
   done
 }
@@ -163,6 +195,10 @@ probe() {
 }
 # The path of the last line that is not a reader's, and its state here.
 lpath=""; lst=""
+{{- if .received }}
+# 1 while the lines are the readers of a received line (SEC-224).
+lrecv=0
+{{- end }}
 {{- end }}
 # value <length> <symbols> <source>: a new random value, the empty string of
 # a placeholder, or the file's content.
@@ -244,8 +280,27 @@ seed() {
 
 [ -r "$PLAN_FILE" ] || die "$HERE" "the plan $PLAN_FILE is not mounted"
 [ -r "$JWT_FILE" ] || die "$HERE" "the service-account token $JWT_FILE is not mounted"
+{{- if .received }}
+# 0. A received value is taken only at the epoch of its path: until its Secret
+# holds that epoch, nothing is read or written, without a deadline.
+while read -r path len sym src reach key; do
+  case "$src" in received:*|epoch:*) ;; *) continue ;; esac
+  f="${src#*:}"; f="${f%/*}/epoch"
+  until h="$(cat "$f" 2>/dev/null)" && [ "$h" = "${path##*/e}" ]; do
+    say "$path: its Secret holds epoch ${h:-none}, this run writes epoch ${path##*/e}: not yet, again in ${EPOCH_WAIT_SECONDS:-60} s"
+    sleep "${EPOCH_WAIT_SECONDS:-60}"
+  done
+done < "$PLAN_FILE"
+{{- end }}
 # 1. Log in here, and at every peer when a value reaches all regions. While the
 # store's role does not bind this ServiceAccount (an older bp-openbao), wait.
+{{- if .peers }}
+# While a peer does not accept the login, wait too: nothing is written yet, and
+# each try logs in anew in every region.
+try=0
+while :; do
+late=""; try=$((try + 1))
+{{- end }}
 while :; do
   out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
     | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
@@ -264,11 +319,28 @@ if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}
     [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_OIDC_ROLE for peer $id (HTTP $(last "$out"))"
     out="$(printf '{"role":"%s","jwt":"%s"}' "$PEER_ROLE" "$jwt" \
       | req - POST "$addr/v1/auth/jwt-peer-$SELF/login" --data-binary @-)" || true
+{{- if .peers }}
+    if ! printf '%s' "$out" | grep -q '"client_token":"[^"]'; then
+      case "$(last "$out")" in
+        ""|000) late="its store does not answer at $addr" ;;
+        *) late="its store at $addr answers HTTP $(last "$out") ($(printf '%s' "$out" | tr -d '\n' | sed -n 's/.*"errors":\[\([^]]*\)\].*/\1/p'))" ;;
+      esac
+      say "waiting for region $id, try $try: $late to the login as $PEER_ROLE on auth/jwt-peer-$SELF. That store must run, be initialised and trust region $SELF. Nothing is written; trying again in ${LOGIN_WAIT_SECONDS:-30} s"
+      break
+    fi
+{{- end }}
     REGIONS="$REGIONS $id"
     keep "$id" "$addr" "$out" || die "$id" "login as $PEER_ROLE on auth/jwt-peer-$SELF refused (HTTP $(last "$out"))"
     PEER_IDS="$PEER_IDS $id"
   done
 fi
+{{- if .peers }}
+[ -n "$late" ] || break
+revoke
+REGIONS="self"
+sleep "${LOGIN_WAIT_SECONDS:-30}"
+done
+{{- end }}
 # 2. Every region must grant create on every path before anything is written.
 while read -r path len sym src reach key; do
   [ -n "$path" ] || continue
@@ -278,6 +350,13 @@ while read -r path len sym src reach key; do
   fi
 {{- if .readers }}
   case "$src" in
+{{- if .received }}
+    received:*)
+      # The value the primary pushed here: its path holds it, its Secret is mounted.
+      lpath="$path"; lst="$(state "$path")"; lrecv=1
+      [ "$lst" = present ] || die "$HERE" "$MOUNT/data/$path is $lst: the value the primary pushes here has not arrived"
+      continue ;;
+{{- end }}
     reader:*)
       # A reader's path holds a value exactly where the value's path here does.
       case "$lst" in present|absent) ;; *) die "$HERE" "reading $MOUNT/metadata/$lpath failed ($lst)" ;; esac
@@ -286,12 +365,21 @@ while read -r path len sym src reach key; do
         at="$id"; [ "$id" != self ] || at="$HERE"
         r="$(probe "$id" "$path")"
         case "$r" in
+{{- if .received }}
+          # After a received line a reader's path may be absent: it is created below.
+          present|absent) [ "$r" = "$lst" ] || [ "$lrecv" = 1 ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;
+{{- else }}
           present|absent) [ "$r" = "$lst" ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;
+{{- end }}
           *) die "$at" "probing $MOUNT/data/$path failed ($r)" ;;
         esac
       done
       continue ;;
+{{- if .received }}
+    *) lpath="$path"; lst="$(state "$path")"; lrecv=0 ;;
+{{- else }}
     *) lpath="$path"; lst="$(state "$path")" ;;
+{{- end }}
   esac
 {{- end }}
 {{- if .readsApi }}
@@ -311,6 +399,29 @@ while read -r path len sym src reach key; do
   [ -n "$path" ] || continue
 {{- if .readers }}
   case "$src" in
+{{- if .received }}
+    received:*)
+      # Never written here: the value in hand is the pushed one, from its Secret.
+      lrecv=1
+      v="$(value 0 0 "${src#received:}")" || die "$HERE" "the Secret of $path is not mounted at ${src#received:} or is empty"
+      continue ;;
+    reader:*)
+      if [ "$lrecv" = 1 ]; then
+        # Create-only from the value received: a reader's path that holds a value is not written.
+        r="$(put self "$path" password "$v")"
+        f="${src#reader:}"
+        case "$r" in
+          written) WROTE=1; say "$path: written in $HERE for ${f%%:*} (keys ${f#*:}) from the value received" ;;
+          refused) say "$path: present in $HERE" ;;
+          *) die "$HERE" "writing $MOUNT/data/$path failed ($r)" ;;
+        esac
+        continue
+      fi
+      ;;
+    *) lrecv=0 ;;
+  esac
+  case "$src" in
+{{- end }}
     reader:*)
       # The value in hand (v) of the line before, where its path was absent here (st).
       ids=self; if [ "$reach" = all ]; then ids="self $PEER_IDS"; fi
@@ -327,6 +438,9 @@ while read -r path len sym src reach key; do
       done
       continue ;;
   esac
+{{- end }}
+{{- if .received }}
+  src="${src#epoch:}"
 {{- end }}
   key="${key:-password}"
   st="$(state "$path")"

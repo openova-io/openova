@@ -20,7 +20,7 @@ global:
 
 catalystBlueprint:
   # The upstream chart this Blueprint bundles: the dependency of Chart.yaml.
-  upstream: { chart: cilium, version: "1.19.3", repo: "https://helm.cilium.io" }
+  upstream: { chart: cilium, version: "1.20.4", repo: "https://helm.cilium.io" }
 
 # Catalyst-curated Cilium values per platform/cilium/README.md.
 #
@@ -106,17 +106,21 @@ cilium:
   # DO NOT remove it or set 0 (auto-detect, #4467).
   #
   # Cilium reads this key as the MTU of the underlying network and takes the
-  # WireGuard overhead off itself (Cilium 1.19.3 pkg/mtu: WireguardOverhead
-  # = 80; the route MTU of the pods and the MTU of cilium_wg0 are MTU - 80).
-  # cilium_net and cilium_host get the value itself, and with WireGuard node
-  # encryption every decrypted packet for the host goes through cilium_net
-  # (bpf_wireguard.c, ipv4_host_delivery). So 1500 here gives the pods and
-  # cilium_wg0 1420 and lets a full-size host packet from a peer node in.
+  # WireGuard overhead off itself (Cilium 1.20.4 pkg/mtu: WireguardOverhead
+  # = 95, 80 before cilium/cilium#45940; the route MTU of the pods and the
+  # MTU of cilium_wg0 are MTU - 95).
+  # cilium_net and cilium_host get the value itself. So 1500 here gives the
+  # pods and cilium_wg0 1405, and a full-size encrypted packet (1405 + 95)
+  # fits the 1500 link.
   #
-  # Measured on a two-region install on 21 Nov 2026 (eth0 1500): the
-  # former value 1420 took the overhead twice (cilium_wg0 and pods 1340,
-  # cilium_net/cilium_host 1420) and the receiving kernel dropped every
-  # decrypted host packet above 1420. The largest do-not-fragment packet
+  # Measured with Cilium 1.19.3 on a two-region install on 21 Nov 2026 (eth0
+  # 1500): the former value 1420 took the overhead twice (cilium_wg0 and pods
+  # 1340, cilium_net/cilium_host 1420) and the receiving kernel dropped every
+  # decrypted host packet above 1420, because 1.19.3 hands it to cilium_net by
+  # an egress redirect, which checks the MTU of the veth. 1.20.4 hands it to
+  # cilium_host by an ingress redirect (bpf/lib/local_delivery.h,
+  # ipv4_host_delivery), which does not, so there a smaller value costs only
+  # the smaller MTU. The largest do-not-fragment packet
   # from a worker to a peer worker was 1424 bytes, in a region and across
   # regions; a 35 KB answer from a peer worker's host port never arrived
   # (cilium_net TX dropped rose); image copies between workers took 64 to
@@ -124,7 +128,7 @@ cilium:
   # across them, cilium_wg0 was 1420 and the same copies took 0.4 to 0.6 s.
   #
   # What the pin protects (#4467, #4656): a full-size pod packet plus its
-  # WireGuard header fits the link (pod 1420 + 80 = 1500), which Cilium's own
+  # WireGuard header fits the link (pod 1405 + 95 = 1500), which Cilium's own
   # subtraction keeps. Native routing (below) adds no VXLAN header; the old
   # VXLAN-over-WireGuard datapath was unfixable by any MTU (#4656).
   #
@@ -147,6 +151,28 @@ cilium:
   # and no range fails to render (templates/native-routing-range.yaml).
   routingMode: native
   autoDirectNodeRoutes: true
+
+  # Cilium 1.20 upgrade notes: the five items that touch this platform and
+  # where each holds.
+  #   1. Mesh certificates now default to one year, and the chart's own
+  #      (helm) method renews them only on a re-render. Here cert-manager
+  #      issues and renews every mesh certificate: the mesh layer below sets
+  #      tls.auto.method certmanager, and tests/mesh-values-layer.sh asserts
+  #      that the chart generates none.
+  #   2. clustermesh.enableMCSAPISupport is removed (now clustermesh.mcsapi);
+  #      neither is set.
+  #   3. Gateway API v1.6.1 is the minimum, and TLSRoute must be served at v1
+  #      with v1alpha2 kept (the experimental definition). bp-gateway-api
+  #      carries the v1.6.1 experimental definitions;
+  #      platform/gateway-api/chart/tests/crd-render.sh asserts both versions.
+  #      templates/gateway-api-kinds-required.yaml refuses to render while the
+  #      cluster lacks v1 for one of the seven kinds the operator needs.
+  #   4. The Envoy Go extensions (proxylib) are removed; none is configured.
+  #   5. Kafka-aware policy (toPorts rules kafka, l7, l7proto) and
+  #      hubble.redact.kafka are removed; no policy or value uses them.
+  #   tests/cilium-1-20-removed-options.sh fails on any option 1.20 removed
+  #   (items 2, 4 and 5 and the strict-mode, ipsec and preflight keys) set
+  #   here or in the slot values.
 
   # ClusterMesh — off by default (NET-131). A Sovereign turns it on only
   # through the mesh layer: ConfigMap flux-system/cilium-mesh-values
@@ -199,13 +225,35 @@ cilium:
   # `metrics.enabled: null` (NOT [] and NOT a populated list) is the
   # exact value that makes the upstream Cilium chart skip the metrics
   # ServiceMonitor template branch — verified by reading the upstream
-  # cilium 1.19.3 chart's _hubble.tpl.
+  # cilium 1.20.4 chart's templates/hubble/servicemonitor.yaml, which renders
+  # only on (or .Values.hubble.metrics.enabled .Values.hubble.metrics.dynamic.enabled).
   #
   # Operator opts in via clusters/<sovereign>/bootstrap-kit/01-cilium.yaml
   # values overlay once bp-kube-prometheus-stack reconciles (issue #182).
   hubble:
     enabled: true
+    # What a flow record of an HTTP request may hold: the names of its headers,
+    # never their values, and never the query. An empty allow list hides the
+    # value of EVERY header (upstream, pkg/hubble/parser/seven/http.go). No
+    # consumer of the records in this repository reads a header; one that does
+    # adds the name of a harmless header here. The path cannot be hidden by a
+    # value: envoy.log.accessLogEnabled below keeps such records from existing.
+    redact:
+      enabled: true
+      http:
+        urlQuery: true
+        userInfo: true
+        headers:
+          allow: []
+          deny: []
     relay:
+      # The relay serves over TLS and asks its caller for a certificate of the
+      # Hubble authority. The page (hubble-ui) is its one caller; the upstream
+      # chart issues both certificates beside those of the agents.
+      tls:
+        server:
+          enabled: true
+          mtls: true
       # Default false — every Sovereign in production runs without the relay.
       # EPIC-5 (#1100) flips this on per-Sovereign via clusters/<sov>/bootstrap-kit/01-cilium.yaml
       # values overlay alongside the catalystOverlay.hubbleUI block below.
@@ -222,6 +270,16 @@ cilium:
   # Gateway API — replaces traditional ingress controllers
   gatewayAPI:
     enabled: true
+    # HTTP/2 to clients. Upstream default false: the gateway then names no
+    # protocol in the TLS handshake, every client stays on HTTP/1.1 and no gRPC
+    # call passes. True offers h2, then http/1.1, on every TLS listener of every
+    # Gateway. Backends keep HTTP/1.1: the proxy speaks HTTP/2 only to a backend
+    # of a GRPCRoute or a Service port with appProtocol kubernetes.io/h2c, which
+    # is what enableAppProtocol switches on (enableAlpn implies it; stated so
+    # that neither is lost without the other). cilium-operator reads both at its
+    # start: see operator.rollOutPods below.
+    enableAlpn: true
+    enableAppProtocol: true
     gatewayClass:
       # Force GatewayClass creation regardless of CRD presence at Helm
       # render time. Upstream default is "auto" which skips creation when
@@ -272,9 +330,31 @@ cilium:
     hostNetwork:
       enabled: false
 
+  # Node IPAM gives a Gateway on host ports its address (the addresses of the
+  # nodes that listen). Set it true wherever gatewayAPI.hostNetwork is on,
+  # otherwise the Gateway stays Programmed=False, AddressNotAssigned; see
+  # templates/gateway-service-without-node-ports.yaml. It serves only Services
+  # of the class io.cilium/node.
+  nodeIPAM:
+    enabled: false
+
   # L7 proxy via Envoy — for HTTPRoute, gRPCRoute, L7 NetworkPolicy
   envoy:
     enabled: true
+    # Seconds a stream may stay without a byte in either direction before the
+    # gateway closes it. Upstream default 300 cut control streams and quiet
+    # WebSockets every five minutes. It holds for every listener of every
+    # Gateway: this Cilium version translates no idle time of a single route.
+    # Not 0: the operator then leaves the setting out and Envoy's own five
+    # minutes return. A client that vanished is found by the TCP keepalive of
+    # the listener, not by this value.
+    streamIdleTimeoutDurationSeconds: 3600
+    # The proxy writes no record of a request into Hubble: not for a listener of
+    # a Gateway, not for an HTTP rule of a network policy. Nothing in this
+    # repository reads such a record. Flows, drops, policy verdicts and DNS
+    # queries do not come from this log and stay.
+    log:
+      accessLogEnabled: false
     # #4706 — REQUIRED for the gateway-api hostNetwork host bind on
     # privileged ports (node:443/:80). Two knobs, both live-proven on hw217:
     #   1. NET_BIND_SERVICE must be ADDED to the envoy container caps (the
@@ -292,6 +372,16 @@ cilium:
           - SYS_ADMIN
           - NET_BIND_SERVICE
         keepCapNetBindService: true
+    # The Coraza filter file, placed on the edge nodes by the coraza-filter
+    # DaemonSet (catalystOverlay.corazaFilter), read here from the node,
+    # read-only, at the path the placer writes. The render fails when this
+    # item is missing or writable while the placer is on.
+    extraHostPathMounts:
+      - name: coraza-filter
+        mountPath: /var/lib/openova/coraza-filter
+        hostPath: /var/lib/openova/coraza-filter
+        hostPathType: DirectoryOrCreate
+        readOnly: true
 
   # L2 LoadBalancer announcements (alternative to MetalLB for bare-metal)
   l2announcements:
@@ -300,12 +390,24 @@ cilium:
   # Operator HA — single replica is fine for solo, bump to 2-3 for HA
   operator:
     replicas: 1
+    # The operator reads ConfigMap cilium-config once, at its start. True puts
+    # the checksum of that ConfigMap on the operator's pod template, so an
+    # upgrade that changes a setting also restarts the operator that applies it.
+    # nodeIPAM and gatewayAPI are such settings: without the restart they have
+    # no effect.
+    # The same switch of the agent and of envoy stays off: it would restart the
+    # agent or the proxy on every node.
+    rollOutPods: true
 
-  # Pod resource requests/limits — tuned for k3s on cx32 (8 vCPU / 16 GB)
+  # Pod resource requests/limits. The agent uses 54m CPU and 310Mi at the
+  # most: the memory request stands above that use, because a Pod above its
+  # request is evicted first when a machine runs short, and the machine's
+  # network goes with it (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
+  # The values cloud-init and the first boot install Cilium with are the same.
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
+      memory: 384Mi
     limits:
       memory: 1Gi
 
@@ -387,6 +489,11 @@ catalystOverlay:
     gatewayRef:
       name: cilium-gateway
       namespace: kube-system
+      # The port of the Gateway's https listeners (NET-623). This route lives in
+      # the Gateway's own namespace, the one namespace the plain-HTTP listeners
+      # admit, so without a port it would answer over plain HTTP there instead
+      # of the redirect to https.
+      port: 443
     # Authentication mode at the gateway boundary.
     #
     # G117.5 W3.D1 #2744 (2026-06-02) — DECORATIVE-GATE REMOVED. Pre-fix
@@ -486,7 +593,9 @@ catalystOverlay:
       replicas: 1
       image:
         repository: quay.io/oauth2-proxy/oauth2-proxy
-        tag: v7.6.0
+        # Before v7.15.5 the proxy writes the cookies and the authorization header
+        # of a failed sign-in to its log; the gate of bp-agenity runs the same version.
+        tag: v7.15.6
         pullPolicy: IfNotPresent
       resources:
         requests:
@@ -550,45 +659,18 @@ catalystOverlay:
       # mesh stub only. Any other value fails the render.
       role: primary
 
-  # #4656/#4854 — vpc-podcidr-route-reconciler: per-node pod-CIDR VPC routes
-  # on no-CCM Huawei. #4807's whole-/16 peering routes only carry pod traffic
-  # INTO the peer VPC; with no per-/24 entry in the VPC's OWN table, delivery
-  # to the owning node depends on Huawei-fabric learning and black-holes
-  # PER-NODE (hw228 wab0925, grafana 326× crashloop — #4854). A CronJob
-  # reconciles one `type=ecs` route per node (`node.spec.podCIDR` ->
-  # node's ECS id) in this cluster's own VPC route table; the peer region's
-  # instance mirrors it for its side. podCIDRs are runtime data (k3s assigns
-  # at registration), so this CANNOT live in tofu — and there is deliberately
-  # no Huawei CCM/route-controller on these clusters.
-  #
-  # Enabled per-provider by the slot-01 HelmRelease substitute
-  # HUAWEI_VPC_ROUTES_ENABLED (true on Huawei via cloud-init, absent on
-  # Hetzner). The four huawei* creds are lifted from
-  # flux-system/cloud-credentials via valuesFrom — never committed.
-  vpcPodcidrRouteReconciler:
-    enabled: false
-    schedule: "*/5 * * * *"
-    # alpine/k8s toolbox (bash + kubectl + jq + curl), proxied. NOTE (#4875):
-    # this image does NOT ship the openssl CLI — the reconcile script apk-adds it
-    # at start (the Huawei SDK-HMAC-SHA256 signer needs `openssl dgst`).
-    image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0"
-    # HCS endpoint domain — service endpoints derive as
-    # https://vpc.<huaweiRegion>.<cloud>/ (same derivation as
-    # platform/huawei-evs-csi values `cloud`).
-    cloud: "kom4dc.nationalcloud.om"
-    huaweiAccessKey: ""
-    huaweiSecretKey: ""
-    huaweiProjectId: ""
-    huaweiRegion: ""
-
   # #6255 — gateway-api-controller-watchdog. cilium-operator decides ONCE, at
   # process start, whether to run its Gateway-API controller, and gives up after
-  # a HARDCODED 30s (upstream v1.19.3 operator/pkg/gateway-api/cell.go:135,
-  # `context.WithTimeout(context.Background(), 30*time.Second)` — no pflag
-  # behind it, so operator.extraArgs cannot widen it). On expiry it logs
+  # a HARDCODED 30s (upstream v1.20.4 operator/pkg/gateway-api/cell.go:95,
+  # `crdDiscoveryTimeout = 30 * time.Second` — no pflag behind it, so
+  # operator.extraArgs cannot widen it). 1.20.4 returns an ERROR, and so
+  # restarts the operator, only when the 30s run out while the apiserver gave
+  # TRANSIENT errors (cell.go:152-160). When the CRDs, or the v1 version of a
+  # required kind, are simply ABSENT at start (cell.go:163-169) it still logs
   # "Required GatewayAPI resources are not found" and returns
-  # `{Enabled:false}, nil` — a NIL error, so the operator stays alive and
-  # healthy with the controller permanently off and nothing ever re-invokes it.
+  # `{Enabled:false}, nil` — a NIL error, so the operator stays alive with the
+  # controller permanently off and nothing ever re-invokes it. The watchdog
+  # therefore stays on.
   #
   # hw296, 2026-08-13: region B `Invoked duration=30.024306733s` (its own
   # apiserver was `connection refused` at boot) vs region A `16.84419141s` on
@@ -622,5 +704,32 @@ catalystOverlay:
     restartCooldownSeconds: 300
     gatewayClass: "cilium"
     # alpine/k8s toolbox (bash + kubectl + jq), proxied — same image/tag as the
-    # sibling vpcPodcidrRouteReconciler above.
+    # VPC route reconciler of the cloud's controller chart.
     image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.30.0"
+
+  # The Coraza filter file on every edge node (templates/coraza-filter.yaml):
+  # coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0), the file
+  # /plugin.wasm of its image, placed at
+  # <hostPath>/coraza-proxy-wasm-<version>.wasm only when its SHA-256 is
+  # sha256. cilium-envoy mounts hostPath read-only (cilium.envoy
+  # .extraHostPathMounts, the same path). No front listener is written here.
+  corazaFilter:
+    enabled: true
+    version: "0.6.0"
+    # ghcr.io/corazawaf/coraza-proxy-wasm:0.6.0 through the registry mirror,
+    # by the digest of its image index (one linux/amd64 image).
+    image: "harbor.openova.io/proxy-ghcr/corazawaf/coraza-proxy-wasm@sha256:d66f944831428ea27039207fa4019bea55f9ea0a876d7b0dc8cc7c9e385fa4b1"
+    # SHA-256 of /plugin.wasm in that image, 18565738 bytes: the module of the
+    # coraza-proxy-wasm 0.6.0 release.
+    sha256: "f36e710529167482df820b790981230092da098d26d21aebb16f1d9c8c4e26d5"
+    hostPath: /var/lib/openova/coraza-filter
+    # The program that places the file. The sovereign-ops build moves this tag
+    # with its other pins.
+    placer:
+      repository: "ghcr.io/openova-io/openova/sovereign-ops"
+      tag: "3fa92a2"  # sovereign-ops pin
+    # The placer image is in the private project openova-io of the Sovereign's
+    # registry after the cutover: the pod pulls it with ghcr-pull, which the
+    # reflector mirrors into kube-system.
+    imagePullSecrets:
+      - name: ghcr-pull

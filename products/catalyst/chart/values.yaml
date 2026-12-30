@@ -62,16 +62,21 @@ global:
   wildcardCertIssuer: ""
   # sovereignMode (SOVEREIGN_MODE): only `mothership` renders POOL_DOMAIN_MANAGER_URL.
   sovereignMode: sovereign
+  # parentAdminEmails (CATALYST_PARENT_ADMIN_EMAILS, rendered for a `mothership`
+  # only): the mailboxes, comma-separated, whose sign-in on this parent has the
+  # sovereign-admin tier. Only that tier may create with the parent's own
+  # credentials or open a deployment record without an owner. Empty = nobody.
+  parentAdminEmails: ""
   # orgPoolDomains (ORG_POOL_DOMAINS): the pool domains this Sovereign serves,
   # comma-separated; empty serves the apps pool only on a local Sovereign, and
   # orgServices.provisioning.seededPoolDomains on a central one recorded before.
   orgPoolDomains: ""
   # defaultStorageClass — the storage class of this Sovereign (CLD-030).
   # The bootstrap-kit slot 13 sets it from the kit key
-  # SOVEREIGN_CNPG_STORAGE_CLASS. The provisioning Deployment passes it as
-  # DEFAULT_STORAGE_CLASS, and the per-Organization CNPG pair names it on
-  # the PVCs of both sides. Empty: the field is left out and the cluster's
-  # default class applies.
+  # SOVEREIGN_CNPG_STORAGE_CLASS. No template reads it since CTL-207 deleted
+  # the provisioning service's renderer (DEFAULT_STORAGE_CLASS); the
+  # per-Organization CNPG pair takes the cluster's default class until its
+  # owning story names the class again.
   defaultStorageClass: ""
   # cloud — the provider pack and the installation of the Sovereign that the
   # catalyst-api runs on (contract C2: infra/providers/<pack>/profile.yaml).
@@ -80,7 +85,6 @@ global:
   # bootstrap-kit slot 13 sets it from the ${PROVIDER} substitute. installation:
   # metadata.name of the installation document, kept in the ConfigMap
   # catalyst-system/cloud-installation-<name>; empty = the pack profile alone.
-  # global.defaultStorageClass above is the provisioning service's own value.
   cloud:
     provider: ""
     installation: ""
@@ -153,33 +157,11 @@ sovereign:
     # send (operator console PIN-login "could not deliver code"); the in-cluster
     # svc resolves reliably with no external hairpin. Per-Sovereign overlays may
     # still repoint via the sovereign-smtp-credentials Secret (source-wins).
-    host: stalwart-web.stalwart.svc.cluster.local
+    # Empty: on the parent the chart fills in that Service and its sender; on
+    # a Sovereign it stays empty, because neither exists there.
+    host: ""
     port: "587"
-    from: noreply@openova.io
-  # ── Anthropic credential for the per-Org agentic agent (#4277) ──
-  # Consumed by the auto-provisioned `catalyst-openova-kc-credentials`
-  # Secret (anthropic-api-key / anthropic-credentials-json keys) → the
-  # catalyst-api env (CATALYST_ANTHROPIC_*) → the producer seedAnthropicToken,
-  # which writes the Sovereign OpenBao `secret/catalyst/anthropic/token` at
-  # Org-create so every Org's bp-agenity ExternalSecret resolves and the
-  # spawned claude-code authenticates zero-touch.
-  #
-  # 🛑 EMPTY by default — FOUNDER-SUPPLIED-SECRET GAP. The platform ships no
-  # Anthropic credential (Principle #4: never hardcode secrets). To make the
-  # agentic journey zero-touch on every Org, the operator supplies the
-  # credential ONCE per Sovereign via one of:
-  #   (a) the operator-rotatable `catalyst-system/sovereign-anthropic-credentials`
-  #       Secret (keys `apiKey` / `credentialsJson`) — source-wins, the seam
-  #       to re-seed the EXPIRING OAuth blob without a chart upgrade; OR
-  #   (b) a per-Sovereign overlay setting these values.
-  # `credentialsJson` is the full `{"claudeAiOauth":{...}}` blob the OAuth
-  # journey needs (the channel claude-code actually authenticates with);
-  # `apiKey` is the bare `sk-ant-…` key-only fallback. Until supplied, the
-  # seed loud-skips and agenity stays offline (the ExternalSecret renders,
-  # the key is simply absent — the correct pre-seed state).
-  anthropic:
-    apiKey: ""
-    credentialsJson: ""
+    from: ""
   # ── Configured-but-not-active regions (qa-loop iter-16 Fix #88) ──
   # Hetzner regions the operator declared at provision time. The
   # provisioner's tofu module currently materialises the *first* entry
@@ -303,39 +285,14 @@ giteaWait:
   intervalSeconds: 5
 
 # ─── Keycloak credentials host bridge (#3813, Refs #3642) ──────────────
-# #3642 moved bp-keycloak INTO the mgmt vCluster (vc-mgmt). The keycloak
-# chart emits three credential Secrets the HOST control plane needs —
-# catalyst-kc-sa-credentials (catalyst-api OIDC SA + the two host KC
-# lookup-templates + bp-sso-bridge), catalyst-pin-broker-credentials
-# (catalyst-api /oidc/* broker backing), catalyst-kc-master-admin-
-# credentials (bp-sso-bridge POST /admin/realms) — into its OWN namespace
-# inside vc-mgmt, relying on the emberstack reflector to mirror them to the
-# HOST catalyst-system + sso-bridge. After #3642 BOTH the Secrets AND that
-# reflector run inside vc-mgmt, so the host copies never appear → host
-# catalyst-system is missing all of them → catalyst-api CATALYST_KC_REALM
-# empty → /auth/handover 401 (zero-login dead); organization-controller
-# CrashLoops; sso-bridge-reconciler CreateContainerConfigError (root-caused
-# live hw163, 2026-06-18).
-#
-# templates/catalyst-keycloak-credentials-host-bridge.yaml re-creates the
-# three Secrets directly in the HOST `keycloak` ns (slot-09, host-side)
-# carrying the reflector annotations the keycloak chart already uses, so the
-# running HOST reflector mirrors them to catalyst-system + sso-bridge and
-# every downstream host lookup renders exactly as pre-#3642. The SA + pin-
-# broker client secrets are derived with the SAME deterministic sha256 seeds
-# bp-keycloak 1.4.33 uses (so the value byte-matches what the in-vCluster
-# realm import baked into Keycloak — no cross-cluster read); the master
-# password is read from the host-mirrored bitnami secret via lookup.
-# SEC-060: the salt of the client secrets the host bridge derives. It must equal
-# bp-keycloak's sso.tier1ClientSecretSalt (slot 09), or the derived secrets
-# differ from the ones Keycloak holds; bootstrap-kit slots 09 and 13 both read
-# key KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed. Empty =
-# no salt (a Sovereign installed before SEC-060). requireSalt: an install of
-# this release by Flux without a salt fails; slot 13 sets it true.
-sso:
-  tier1ClientSecretSalt: ""
-  requireSalt: false
-
+# templates/catalyst-keycloak-credentials-host-bridge.yaml writes ONE Secret,
+# catalyst-openova-kc-credentials in catalyst-system: the Keycloak address,
+# realm, client id and audience catalyst-api's sign-in reads, plus the
+# Sovereign mail server settings. It carries no client secret and no admin
+# password (SEC-224): the catalyst-api-server client secret, the pin broker's
+# client secret and the Keycloak admin password are values bp-keycloak
+# generates in the secret store, and catalyst-api reads its reader copies as
+# files (catalystApi.generatedSecrets). No value here is derived from a salt.
 keycloakHostBridge:
   # Master gate. When false the bridge renders nothing — set false on
   # Catalyst-Zero (contabo, keycloak-zero host-side) or any topology where
@@ -343,44 +300,12 @@ keycloakHostBridge:
   # would otherwise collide with the chart's own output). On a franchised
   # Sovereign (keycloak in vc-mgmt) leave true.
   enabled: true
-  # #3848 — the namespace the bridge writes the organization-controller's
-  # KC service-account Secret (catalyst-organization-controller-keycloak)
-  # into. MUST equal the org-controller Deployment's namespace
-  # (.Release.Namespace = catalyst-system) so its secretKeyRef resolves.
-  # When the bridge is enabled it emits this Secret directly (deterministic
-  # SA bytes, no cluster lookup), superseding the lookup-based
-  # templates/secret-organization-controller-keycloak.yaml which now renders
-  # only when the bridge is DISABLED (contabo / host-side keycloak).
-  orgControllerSecretNamespace: catalyst-system
-  # #3906 — the namespace the bridge writes the catalyst-api PIN-LOGIN Secret
-  # (catalyst-openova-kc-credentials) into. MUST equal the catalyst-api
-  # Deployment's namespace (.Release.Namespace = catalyst-system) so its
-  # PIN-auth secretKeyRef block resolves. When the bridge is enabled it emits
-  # this Secret directly (deterministic SA bytes + SMTP from sovereign-smtp-
-  # credentials, no lookup of the same-apply keycloak/catalyst-kc-sa-
-  # credentials), superseding the lookup-based templates/catalyst-openova-kc-
-  # credentials-secret.yaml which now renders only when the bridge is DISABLED
-  # (contabo / host-side keycloak). Without this fix the PIN login 503s
-  # "CATALYST_OPENOVA_KC_SA_CLIENT_SECRET not set" on every fresh #3642 prov
-  # (root-caused live hw170, 2026-06-19).
+  # #3906 — the namespace of catalyst-openova-kc-credentials. MUST equal the
+  # catalyst-api Deployment's namespace (.Release.Namespace = catalyst-system)
+  # so its PIN sign-in secretKeyRef block resolves.
   openovaKcSecretNamespace: catalyst-system
-  # The HOST namespace the bridge writes the three Secrets into — MUST be
-  # the namespace the keycloak chart's reflector source + the host
-  # catalyst-openova-kc-credentials / catalyst-organization-controller-
-  # keycloak lookups expect (`keycloak`). Created host-side by bootstrap-kit
-  # slot 09 before this chart installs.
-  destNamespace: keycloak
-  # ── Keycloak release coordinates (deterministic-secret seed inputs) ────
-  # The SA + pin-broker secrets are sha256(<release>|<namespace>|<label>),
-  # the SAME seed bp-keycloak derives. These MUST match the keycloak HR's
-  # releaseName + targetNamespace (bootstrap-kit slot 09: both `keycloak`).
-  # If a topology renames the keycloak release/namespace, move these in
-  # lockstep with the slot-09 releaseName/targetNamespace + the bp-keycloak
-  # helper inputs, or catalyst-api's client_credentials grant fails
-  # invalid_client.
-  keycloakReleaseName: keycloak
-  keycloakReleaseNamespace: keycloak
-  # The sovereign realm name baked into catalyst-kc-sa-credentials.realm —
+  # The sovereign realm name in catalyst-openova-kc-credentials.kc-realm and
+  # catalyst-api's CATALYST_KC_REALM —
   # MUST match bp-keycloak slot-09 sovereignRealm.name (default `sovereign`;
   # a tenant-short-name Sovereign sets SOVEREIGN_REALM_NAME). The
   # bootstrap-kit slot-13 HR `values:` block overrides this with
@@ -401,43 +326,9 @@ keycloakHostBridge:
   # master-password lookup but missed THIS addr). Browsers are unaffected
   # (they use auth.<fqdn> via the host Gateway, slot-09 bridged).
   keycloakAddr: http://keycloak.keycloak.svc.cluster.local
-  # ── Source of the master admin password (the one non-derivable value) ──
-  # #4389/#4344: post-#4325 the master admin password comes from the host
-  # `keycloak/keycloak-admin` Secret (the bridge's PRIMARY source, see the
-  # template's $stable lookup). These bitnami* coords are the back-compat
-  # FALLBACK; point them at the host `keycloak/keycloak` bitnami Secret so the
-  # fallback resolves host-side too (the old `mgmt`/`keycloak-x-...` syncer
-  # name is NXDOMAIN after de-vcluster).
-  bitnamiSecretNamespace: keycloak
-  bitnamiSecretName: keycloak
-  masterAdminUser: admin
-# ─── Pool-domain PowerDNS credential bridge (#4218) ────────────────────
-# The org-tenant DNS provisioner writes the per-Org pool subdomain A-record
-# (console.<slug>.<omani-pool>) on the CENTRAL authoritative PowerDNS
-# (pdns.openova.io), NOT the Sovereign-LOCAL one. It needs the CENTRAL pool
-# key in `catalyst-system` (catalyst-api's namespace). That key lives on every
-# Sovereign as `cert-manager/powerdns-api-credentials` (the ${POWERDNS_API_KEY}
-# central key) but is NOT present in catalyst-system. This bridge ships a
-# reflector PULL-stub that renames + mirrors it as
-# `catalyst-system/pool-powerdns-api-credentials`, which the catalyst-api
-# Deployment consumes via CATALYST_POOL_POWERDNS_API_KEY (optional secretKeyRef).
-# See templates/pool-powerdns-credentials-host-bridge.yaml for the full rationale.
-poolPowerdnsBridge:
-  # Master gate. true on a franchised Sovereign (the omani.* funnel runs
-  # there). Flip false on Catalyst-Zero / contabo (no separate central pool
-  # key to pull; no pool funnel).
-  enabled: true
-  # Source — the CENTRAL pdns.openova.io key, seeded into cert-manager by the
-  # sovereign-tls Kustomization (clusters/_template/sovereign-tls/
-  # powerdns-api-credentials.yaml). That source carries the matching
-  # reflection-allowed opt-in for catalyst-system.
-  sourceNamespace: cert-manager
-  sourceSecretName: powerdns-api-credentials
-  # Destination — catalyst-api's namespace + a NAME distinct from the
-  # Sovereign-LOCAL `powerdns-api-credentials` so the local-vs-central write
-  # targets stay unambiguous.
-  destNamespace: catalyst-system
-  destSecretName: pool-powerdns-api-credentials
+# (No poolPowerdnsBridge: SOV-311 removed the copy of the parent's PowerDNS
+# key into a Sovereign; every Organization name is written into the
+# Sovereign's own PowerDNS, global.orgDNS: local.)
 # (No giteaAdminBridge: gitea/gitea-admin-secret is written by the
 # ExternalSecret of bp-gitea alone, SEC-233; this chart only reads it, in
 # templates/catalyst-gitea-token-secret.yaml. The #3811 bridge hook that
@@ -450,7 +341,7 @@ poolPowerdnsBridge:
 # via the admin console (#829). The wildcard Certificate template
 # (templates/sovereign-wildcard-certs.yaml) renders ONE Certificate
 # resource per entry below, each requesting `*.<zone>` + apex from the
-# `letsencrypt-dns01-prod-powerdns` ClusterIssuer (shipped by
+# `letsencrypt-dns01-prod-own-zone` ClusterIssuer (shipped by
 # bp-cert-manager-powerdns-webhook). Each cert renews independently;
 # a stalled DNS-01 challenge on `omani.trade` does not block the
 # `omani.works` cert from rolling.
@@ -479,7 +370,7 @@ parentZones: []
 # Rendered into templates/sovereign-wildcard-certs.yaml. One Certificate
 # per entry in `parentZones` (or single fallback from
 # global.sovereignFQDN). Each Certificate uses the
-# `letsencrypt-dns01-prod-powerdns` ClusterIssuer shipped by
+# `letsencrypt-dns01-prod-own-zone` ClusterIssuer shipped by
 # bp-cert-manager-powerdns-webhook (bootstrap-kit slot 49).
 wildcardCert:
   # Toggle the entire render. Default true so a Sovereign install
@@ -492,16 +383,19 @@ wildcardCert:
   # by the Gateway's listener. kube-system is the canonical home of
   # cilium-gateway (clusters/_template/sovereign-tls/cilium-gateway.yaml).
   namespace: kube-system
-  # ClusterIssuer to request from. `letsencrypt-dns01-prod-powerdns`
-  # is shipped by bp-cert-manager-powerdns-webhook. Operators may
-  # override to a per-cluster issuer (e.g. a private ACME) via
-  # cluster overlay.
-  issuerName: letsencrypt-dns01-prod-powerdns
+  # ClusterIssuer to request from. `letsencrypt-dns01-prod-own-zone`
+  # is shipped by bp-cert-manager-powerdns-webhook: it answers DNS-01 in
+  # the Sovereign's own PowerDNS, for the Sovereign's zone and every
+  # Organization pool domain (SOV-330). The parent's issuer pair is not
+  # rendered on a Sovereign (SOV-311: the parent's DNS key never reaches
+  # one). A cluster overlay may name a per-cluster issuer (e.g. a
+  # private ACME).
+  issuerName: letsencrypt-dns01-prod-own-zone
   # ─── Let's Encrypt staging fallback (Fix #123) ─────────────────────
   # When `useStaging: true`, the rendered Certificate(s) reference the
   # staging issuer (`issuerNameStaging`, default
-  # `letsencrypt-dns01-staging-powerdns` shipped by
-  # bp-cert-manager-powerdns-webhook 1.1.0+) instead of `issuerName`.
+  # `letsencrypt-dns01-staging-own-zone` shipped by
+  # bp-cert-manager-powerdns-webhook) instead of `issuerName`.
   # The staging issuer hits Let's Encrypt's staging ACME directory
   # (https://acme-staging-v02.api.letsencrypt.org/directory), which
   # has separate, generous rate limits — the production 5-certs/168h
@@ -520,12 +414,12 @@ wildcardCert:
   # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every Sovereign
   # may flip this independently from a per-cluster overlay.
   useStaging: false
-  # Name of the staging ClusterIssuer. Defaults to the canonical name
-  # shipped by bp-cert-manager-powerdns-webhook 1.1.0+. Operators that
-  # wire a private staging ACME (e.g. internal Smallstep CA) override
-  # both this and the bp-cert-manager-powerdns-webhook staging block
-  # via the per-cluster overlay.
-  issuerNameStaging: letsencrypt-dns01-staging-powerdns
+  # Name of the staging ClusterIssuer: the staging half of the own-zone
+  # pair shipped by bp-cert-manager-powerdns-webhook. A private staging
+  # ACME (e.g. internal Smallstep CA) overrides both this and the
+  # bp-cert-manager-powerdns-webhook staging block via the per-cluster
+  # overlay.
+  issuerNameStaging: letsencrypt-dns01-staging-own-zone
   # Cert renew window. cert-manager defaults are conservative; we
   # match the per-Sovereign cilium-gateway-cert.yaml legacy values.
   duration: ""        # empty = cert-manager default (90d for LE)
@@ -546,9 +440,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "ef54be4"
+    tag: "3fa92a2"
   catalystUi:
-    tag: "ef54be4"
+    tag: "3fa92a2"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -568,7 +462,7 @@ images:
   # scripts/check-image-pin-writer-targets.sh gates the writer→pin coupling and
   # scripts/check-controller-image-tag-freshness.sh now covers these pins too.
   console:
-    tag: "efe8973"
+    tag: "3fa92a2"
   # Admin pod has a separate tag from the orgTag bundle because the admin
   # image build is decoupled from the Organization microservices CI run — when
   # orgTag is bumped, admin may not have published for that SHA. Caught
@@ -577,7 +471,7 @@ images:
   # Organization services did). Default to a known-published tag; bump in lockstep
   # with marketplaceApi/console when admin's UI changes.
   admin:
-    tag: "efe8973"
+    tag: "cfff723"
   # All 10 Organization microservices share one SHA tag (built from the same mono-repo commit).
   # 2026-06-09: 41e02c8 → c96f998 (#3157 merge SHA). 41e02c8 (built 2026-06-05)
   # predates the #3157 marketplace-plans fix, so services-catalog:41e02c8 lacks
@@ -608,7 +502,7 @@ images:
   # (verified live on g8mail). 903eed4 is the image built from main AFTER
   # #4390 merged — it carries #4387 (per-Org <slug>/catalyst-tenant commit) for
   # the HR-app path too. Pin it so the cart HR apps land in the per-Org repo.
-  orgTag: "fae484d"
+  orgTag: "fe646e9"
   # Marketplace storefront image tag (the `marketplace` frontend, distinct from
   # the `marketplaceApi` backend). Bumped by .github/workflows/marketplace-build.yaml
   # on every push to core/marketplace/**. Kept as a flat, uniquely-named field
@@ -618,7 +512,7 @@ images:
   # templates/org-services/marketplace.yaml, which now honours global.imageRegistry
   # for the #4885 cutover step-07 pivot (mirrors the 9 templated org-services
   # siblings + ui-deployment.yaml's #4563 split).
-  marketplaceTag: "495fbc1"
+  marketplaceTag: "3fa92a2"
 
 # ─── Runtime service coordinates (qa-loop iter-1, cluster
 # `catalyst-runtime-config-missing`) ────────────────────────────────────
@@ -781,7 +675,7 @@ controllers:
       # re-apply, NOT the sweep). 89993b2 is a direct DESCENDANT of b23af68 so it
       # CONTAINS the #4393 Guaranteed-QoS LimitRange fix AS WELL AS #4455 + #4462.
       # Durable fix to the deploy-bump whole-file clobber tracked in #4464.
-      tag: "48d9708"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -792,6 +686,12 @@ controllers:
         memory: 128Mi
       limits:
         memory: 512Mi
+    # AIP-204: the agent-space Deployment (organization-agent-space-deployment.yaml)
+    # writes each Organization's space on the agent platform of kit slot 86.
+    # It is the only Pod that mounts the slot-86 Pod certificate, so the
+    # organization-controller starts and reconciles without slot 86.
+    agentSpace:
+      enabled: true
     # Optional Gitea base URL override. Empty = in-cluster default.
     giteaURL: ""
     # Namespace where per-Org UserAccess Claim CRs are written. Crossplane
@@ -868,8 +768,8 @@ controllers:
     fluxGiteaSecretRef: "openova-org-tenants-git-auth"
     # MIRROR-EVERYTHING (#3760, Refs #3376 #3754 — hw158 funnel blocker)
     # ---------------------------------------------------------------------
-    # The Sovereign-local Harbor host the per-Org vCluster images pull
-    # through (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
+    # The registry host the per-Org vCluster images pull through until the
+    # cutover (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
     # the StatefulSet initContainers — the `loft-sh/kubernetes` k8s distro
     # AND the `loft-sh/vcluster-oss` syncer — both of which the
     # harbor-proxy-pull Kyverno ClusterPolicy (Enforce) DENIES because they
@@ -878,27 +778,28 @@ controllers:
     # platform's own bp-dmz/mgmt/rtz-vcluster charts (proven live: without
     # this the StatefulSet is blocked at `/spec/template/spec/initContainers/
     # 0/image/` and the customer's purchased app never runs). Default
-    # `harbor.openova.io` for bootstrap; cutover Step-04 (ADR-0002) flips a
-    # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
-    # Inviolable Principle #4 it stays operator-overridable.
+    # `harbor.openova.io`, the origin's. After the cutover the controllers and
+    # the API take the Sovereign's own host from flux-system/sovereign-variables
+    # whatever stands here; nothing changes this value. Per Inviolable
+    # Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
-    # The exact vcluster chart version of every per-Org vCluster HelmRelease
+    # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
-    # Sovereign resolve a different patch. It equals the cutover chart's
-    # helmRepositories.vclusterLoftPivot.chartVersion and the controller's
-    # built-in default.
-    vclusterChartVersion: "0.33.4"
-    # #4236 (the #4179 final layer) — per-Org pool-DNS A-record write.
-    # poolPowerdnsURL: the CENTRAL pdns.openova.io endpoint the controller PATCHes
-    # `console.<slug>.<parentDomain>` + the per-Org wildcard into, so a fresh
-    # MARKETPLACE-funnel signup's console host resolves (#4222 wired this only into
-    # the catalyst-api BSS pipeline; the org-controller covers both doors).
-    # poolPowerdnsSecretName: the catalyst-system Secret holding the central pool
-    # key (api-key), mirrored by the #4218 reflector PULL-stub
-    # (pool-powerdns-credentials-host-bridge.yaml) — the same secret catalyst-api
-    # reads. Per docs/INVIOLABLE-PRINCIPLES.md #4, both runtime-configurable.
-    poolPowerdnsURL: "https://pdns.openova.io"
-    poolPowerdnsSecretName: "pool-powerdns-api-credentials"
+    # Sovereign resolve a different patch. It equals the version of
+    # platform/vcluster (the one a release carries, never the version of the
+    # upstream chart it wraps) and the controller's built-in default:
+    # platform/vcluster/chart/tests/version-lockstep.sh.
+    vclusterChartVersion: "0.33.401"
+    # An OVERRIDE of the bp-keycloak version of every Organization's own
+    # Keycloak HelmRelease the controller renders (env
+    # CATALYST_ORG_BP_KEYCLOAK_VER; CTL-208). Empty (the default) is the normal
+    # state: the controller reads spec.chart.spec.version of the bootstrap
+    # kit's HelmRelease flux-system/bp-keycloak
+    # (clusters/_template/bootstrap-kit/09-keycloak.yaml), the ONE source,
+    # so the two never differ. Never a range and never "*". The organization
+    # controller's TestOrgKeycloakVersionHasOneSource fails when this default
+    # is not empty.
+    keycloakChartVersion: ""
     # CTL-130 — the input of openova.generatedSecrets of platform/secrets-lib
     # (rendered by templates/controllers/organization-controller-webhook-token.yaml
     # into namespace flux-system). gitea-webhook-token is the token of the Flux
@@ -942,7 +843,7 @@ controllers:
       # 0c717f6 (2026-07-02, #4685) — freshness sweep: 8c532a7 had drifted 311
       # commits behind latest GHCR (0c717f6), surfaced the moment #4685 un-masked
       # the blanket false-red. Image published + main-reachable (verified).
-      tag: "48d9708"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -997,7 +898,7 @@ controllers:
       # 6d7aacd (2026-06-24, #4236) — freshness sweep on the funnel pool-DNS PR:
       # 34ff594 had drifted 183 commits behind latest GHCR (no code change here,
       # just clearing the staleness gate so the chart ships the current binary).
-      tag: "fc397e5"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1066,7 +967,7 @@ controllers:
       # #2851 closed the drift gap (auto-bump + sweep + freshness guard).
       # 34ff594 (2026-06-21, #4053) — freshness sweep on the console-gateway-
       # isolation PR: 01db043 had drifted 437 commits behind latest GHCR.
-      tag: "48d9708"
+      tag: "e9378ce"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1145,7 +1046,7 @@ services:
       # SHA. Auto-bump didn't fire because the catalyst-catalog-image-
       # built repository_dispatch hop isn't wired into catalyst-build.yaml's
       # sweep step (same #2851 class of bug — followup tracked).
-      tag: "f6f603d"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     # Gitea endpoint — empty defaults to in-cluster Service URL.
@@ -1304,9 +1205,23 @@ agentTokens:
 # Each entry is an IPv4 network in CIDR form, such as 192.0.2.10/32; never
 # 0.0.0.0/0. The template joins each list with commas into the env vars
 # CATALYST_EGRESS_CIDRS and CATALYST_DEFAULT_ADMIN_CIDRS.
+#
+# The pinned node content, passed to every deployment as the module inputs
+# node_content_digest and node_content_version (env vars
+# CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION):
+#   nodeContentDigest     the digest of the node content that
+#                         .github/workflows/build-node-content.yaml published.
+#   nodeContentVersion    the content version it built: the contentVersion of
+#                         infra/node-content/manifest.yaml.
+# The build's pin step records both, held on the pending-release branch; the
+# release cut applies them here. Both empty: every module renders the shell
+# first boot and a module that boots its control plane only from that content
+# refuses the control plane by name before anything is created.
 provisioner:
   egressCIDRs: []
   defaultAdminCIDRs: []
+  nodeContentDigest: "sha256:954e15e3f783f7f12e4a9149cf99247c99a4e641d8445a46d07ae037dbbd32d5"
+  nodeContentVersion: "v1.35.10-k3s1-7"
 
 # ─── catalyst-api runtime config ──────────────────────────────────────────
 # Knobs the api-deployment.yaml template threads as env vars. Empty values
@@ -1315,17 +1230,79 @@ provisioner:
 # operator-overridable from the per-Sovereign overlay without rebuilding
 # the chart.
 catalystApi:
+  # ── Notification service (ADR-0044) ──────────────────────────────────
+  # url: this Sovereign's own service (bp-notification), called with a
+  # projected token of audience notification. offerDomain: the mail domain
+  # the service sends from for the Sovereigns this one creates; set, a new
+  # Sovereign gets that address in its variables, and its API sends its sign-in
+  # codes there (ADR-0045). "" offers nothing. publicURL: the https://<host> they reach it under,
+  # without port, path or closing slash (anything else fails the render);
+  # "" is https://notification.<global.sovereignFQDN>. recordsConfigMap: the
+  # ConfigMap in namespace platform in which the mail server's release (slot
+  # 95) leaves the DNS records of offerDomain, <release>-dns-records-required.
+  notification:
+    url: "http://notification.notification.svc.cluster.local:8080"
+    offerDomain: ""
+    publicURL: ""
+    recordsConfigMap: bp-stalwart-sovereign-dns-records-required
+    # parentURL: the https://<host> of the notification service this Sovereign's
+    # parent offers it (ORIGIN_PARENT_NOTIFY_URL). With mailMode (MAIL_MODE)
+    # local and no offerDomain, catalyst-api sends the sign-in codes for
+    # mailboxes outside its own mail server there, with a projected token of the
+    # audience <parentURL>/callers/<global.sovereignSelfDeploymentId>
+    # (ADR-0045). "" keeps every code on the own mail server.
+    parentURL: ""
+    mailMode: local
   # ── Operator cloud credentials (CLD-106) ─────────────────────────────
   # The name of a SecretProviderClass (provider openbao, role workload) in
   # the release namespace whose objects are the operator's own cloud
   # credentials, each named cloud-credential.<provider>.<key>. The Secrets
   # Store CSI driver mounts them at /var/run/secrets/openova, the default of
   # catalyst-api's flag --cloud-credentials-dir. "" mounts nothing: a
-  # Sovereign provisions with no operator credential. The mothership's
-  # literal manifest (api-deployment-kustomize.yaml) names
-  # catalyst-api-cloud-credentials.
+  # Sovereign provisions with no operator credential, unless
+  # global.sovereignMode is mothership, which mounts the class
+  # catalyst-api-cloud-credentials (SOV-810). The mothership's literal
+  # manifest (api-deployment-kustomize.yaml) names the same class.
   cloudCredentials:
     secretProviderClass: ""
+  # ── Values catalyst-api reads from the store (SEC-224) ───────────────
+  # Rendered by platform/secrets-lib (templates/catalyst-api-pin-broker.yaml)
+  # in catalyst-system.
+  #
+  # catalyst-pin-broker: the client secret of Keycloak's catalyst-pin broker.
+  # bp-keycloak births it with pushToPeers and its seed Job writes this
+  # reader copy (openova/apps/catalyst-system/catalyst-pin-broker/e<epoch>)
+  # in every region; here it is only read (source external) into the Secret
+  # catalyst-pin-broker, mounted as /var/run/secrets/pin-broker/client-secret.
+  # The epoch equals the one of bp-keycloak's value catalyst-pin-broker.
+  #
+  # catalyst-api-server: the client secret of Keycloak's catalyst-api-server
+  # service account, the same way (reader copy
+  # openova/apps/catalyst-system/catalyst-api-server/e<epoch>), into the
+  # Secret catalyst-api-server, mounted as
+  # /var/run/secrets/catalyst-api-server/client-secret. The organization
+  # controller of this namespace reads the same Secret.
+  generatedSecrets:
+    catalyst-pin-broker:
+      delivery: synced
+      source: external
+      registerId: pin-broker-reader
+      writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-pin-broker"
+      epoch: 1
+      template:
+        type: Opaque
+        data:
+          client-secret: "{{ .password }}"
+    catalyst-api-server:
+      delivery: synced
+      source: external
+      registerId: catalyst-api-server-reader
+      writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-api-server"
+      epoch: 1
+      template:
+        type: Opaque
+        data:
+          client-secret: "{{ .password }}"
   # ── Janitor configuration (#4466, UAT row 228) ───────────────────────
   # The janitor reads SEVEN env vars, and until now the chart emitted NONE
   # of them: a repo-wide grep for `CATALYST_JANITOR_DESTRUCTIVE` across
@@ -1426,13 +1403,31 @@ catalystApi:
   # convergence Pod (priority 0) and below the system-cluster-critical /
   # system-node-critical band (2_000_000_000+) so kube-system add-ons still win.
   priorityClassValue: 100000000
+  # ── No autoscaler, a modest processor request (SVC-620) ─────────────────
+  # The API has one writer and no leader election, so one replica is all there
+  # is (templates/api-hpa.yaml). An autoscaler with a maximum of one never
+  # acts, and nothing reads the figure it publishes: it is off.
+  hpa:
+    enabled: false
+  # The request is what a worker must have free before the API starts, not what
+  # the API may use: the limit stays 2000m. The strategy is Recreate, so a
+  # request that no worker has free leaves the Sovereign without its API after
+  # a roll. The smallest worker offered has 2 vCPU, and the pods of every node
+  # run on it too: the request stays within a quarter of it
+  # (tests/api-single-writer-dr-contract.sh reads the size from
+  # infra/providers/*/profile.yaml). Slot 13 sets it from
+  # CATALYST_API_CPU_REQUEST.
+  resources:
+    requests:
+      cpu: 250m
   # OpenBao address for the bare-URL SSO shim (#3374). Rendered into
   # CATALYST_OPENBAO_ADDR on Sovereign installs only (gated on
-  # global.sovereignFQDN in api-deployment.yaml). Empty = the canonical
-  # in-cluster default http://openbao.openbao.svc.cluster.local:8200
-  # (same value as bp-openbao autoUnseal.baoAddress / sso-configure
-  # BAO_ADDR). The shim uses only the unauthenticated oidc auth_url
-  # endpoint — no token is wired here.
+  # global.sovereignFQDN in api-deployment.yaml). Empty = the address of
+  # the listener stage global.openbaoListenerStage (secrets-lib
+  # openova.openbao.address; https://openbao.openbao.svc.cluster.local:8202
+  # at the stage tls), trusted through CATALYST_OPENBAO_CA_FILE (SEC-330).
+  # The shim uses only the unauthenticated oidc auth_url endpoint — no
+  # token is wired here.
   openbaoAddr: ""
   # OpenBao Kubernetes-auth role (#3376) the catalyst-api logs in with to
   # seal the phase0 tofu archive (ReceiveTofuArchive). Rendered into
@@ -1456,20 +1451,12 @@ catalystApi:
   # (uncommon; the bp-nats-jetstream Blueprint deploys an in-cluster
   # broker by default).
   natsURL: ""
-  # #4784 — the etcd port catalyst-api dials for a peer's clustermesh-apiserver
-  # endpoint (CLUSTERMESH_APISERVER_DIAL_PORT). Empty → clustermesh.go defaults
-  # to 2379 (canonical Hetzner hcloud-ccm path). no-CCM Huawei sets this to the
-  # bp-cilium clustermesh-proxy hostPort (dodges the CP-node k3s-etcd :2379
-  # host collision — proven live hw225). MUST equal cilium.clustermeshProxy.
-  # hostPort + infra clustermesh_proxy_port. A NodePort value is forbidden.
-  clusterMeshDialPort: ""
-  # NET-131 — the mode of catalyst-api's mesh step, CATALYST_CLUSTERMESH_MODE
-  # (internal/meshstatus): "observe" only reads the mesh; "establish" writes
-  # the mesh trust material itself. The mesh comes from Git (the mesh layer,
-  # clusters/_template/sovereign-tls/cilium-mesh-values.yaml), so the API
-  # observes. Any other value stops catalyst-api at start-up.
-  clustermesh:
-    mode: observe
+  # ACC-204 — the internal listener of the access broker that the finding
+  # disposition route forwards to (CATALYST_ACCESS_BROKER_URL). Empty = the
+  # canonical in-cluster default
+  # `http://access-controller.guacamole.svc.cluster.local:8081`
+  # (bp-guacamole's access-controller Service, port internal).
+  accessBrokerURL: ""
   # Whether the child catalyst-api auto-fires the self-sovereignty cutover
   # engine the instant the mothership completes handover (#4061). Wires
   # CATALYST_FIRE_CUTOVER_ON_HANDOVER on Sovereign installs only (gated on
@@ -1648,166 +1635,30 @@ ingress:
     # construction.
     tenantSlugs: []
 
-# ─── Organization overlay reconciler (issue #882) ─────────────────────────
-# Flux Kustomization shipped by templates/org-services/org-repo-
-# kustomization.yaml. Watches the path the catalyst-api Organization
-# orchestrator (organization_gitops.go::WriteTenantOverlay) commits
-# per-tenant overlays to:
-#
-#   ./clusters/<global.sovereignFQDN>/org-tenants
-#
-# Without it, every POST /api/v1/organizations reaches state=done
-# optimistically but the per-tenant K8s resources (Namespace, vCluster,
-# bp-keycloak / bp-cnpg / bp-wordpress-tenant / bp-openclaw /
-# bp-stalwart-tenant HRs) never materialise. Caught live on otech103,
-# 2026-05-04.
-#
-# Gated on ingress.marketplace.enabled (non-marketplace Sovereigns
-# don't run the Organization tenant pipeline).
-#
-# Per Inviolable Principle #4 (never hardcode), every operationally-
-# meaningful value is operator-overridable. Defaults match the
-# canonical bootstrap-kit conventions documented in
-# clusters/_template/bootstrap-kit/03-flux.yaml + the cloud-init
-# flux-bootstrap.yaml block (which seeds flux-system/openova
-# GitRepository).
-orgTenants:
-  kustomization:
-    # Resource name. Default `org-tenants` — short, ops-readable,
-    # appears in `kubectl get kustomization -n flux-system`.
-    name: org-tenants
-    # Lives in flux-system alongside the cluster's other Kustomizations
-    # (bootstrap-kit, sovereign-tls, infrastructure-config) so operator
-    # tooling can discover it via the standard `-n flux-system` flag.
+# ─── Flux basic-auth Secret for the local Gitea (#3454, #4286) ────────────
+# bp-gitea sets REQUIRE_SIGNIN_VIEW=true, so every Flux GitRepository that
+# clones the local Gitea needs basic auth. The sovereign-region sources
+# (clusters/_template/sovereign-region/base) and the env-controller's
+# per-Environment sources reference the Secret named here; the
+# gitea-flux-auth-secrets-sync Job mints it in flux-system from the
+# catalyst-gitea-token PAT, and org-repo-gitrepo-auth-secret.yaml renders
+# its first copy. These values used to sit under the org-tenants Flux
+# source, which is deleted (CTL-208): the org-controller applies each
+# Organization's objects itself.
+giteaFluxAuth:
+  secretRef:
+    name: openova-org-tenants-git-auth
     namespace: flux-system
-    # TBD-C18e (2026-05-18): default flipped from `openova` to the
-    # dedicated `openova-org-tenants` GitRepository (rendered by sibling
-    # template org-tenants-gitrepository.yaml), tracking the
-    # `org-tenants` branch. The bootstrap GitRepository (`openova`)
-    # continues to read `main` so chart upgrades + infra fixes reconcile
-    # as before — only this Kustomization reads from the protected
-    # branch. Operator may flip back to `openova` for a single-branch
-    # debug session without losing the rest of the Organization-tenant pipeline.
-    sourceRef:
-      name: openova-org-tenants
-      namespace: flux-system
-    # Reconcile cadence. 1m matches the orchestrator's documented
-    # "Flux on the OTECH cluster reconciles within ~1 min" SLA at the
-    # top of sme_tenant_gitops.go.
-    interval: 1m
-    # Same as interval — failed reconciles release the revision lock
-    # quickly so a per-tenant fix lands on the next poll.
-    retryInterval: 1m
-    # Per-tenant overlays each install ~5 bp-* HelmReleases that take
-    # multiple minutes to roll. 5m bounds the apply attempt without
-    # falsely declaring readiness or holding the lock too long. Each
-    # tenant's full readiness is owned by the orchestrator's watcher
-    # loop, not this Kustomization (wait: false below).
-    timeout: 5m
-    # DELETE /api/v1/organizations/<id> removes the per-tenant overlay
-    # directory. Flux GCs the corresponding K8s resources via the
-    # Kustomization's prune contract.
-    prune: true
-    # Each tenant overlay's HelmReleases install asynchronously and
-    # have their own readiness watcher in the Organization-tenant orchestrator.
-    # Blocking this top-level Kustomization on every tenant's full
-    # readiness would let one stuck tenant gate every other tenant's
-    # reconcile — a single CrashLooping bp-keycloak in tenant A would
-    # prevent tenant B from being created.
-    wait: false
-  # ─── Dedicated GitRepository for tenant overlays (TBD-C18e) ─────────
-  # Rendered by templates/org-services/org-repo-gitrepository.yaml.
-  # Tracks a SEPARATE branch from the bootstrap GitRepository so the
-  # cutover-gitea-mirror Job (which `git push --mirror --force`s `main`
-  # from upstream every ≤10 min) cannot clobber per-tenant overlays
-  # committed by the provisioning service. The org-tenants Kustomization
-  # above defaults to sourceRef.name = `openova-org-tenants` to consume
-  # this CR; flip it back to `openova` for a single-branch debug session.
-  gitRepository:
-    name: openova-org-tenants
-    namespace: flux-system
-    # Branch the provisioning service writes per-tenant overlays to and
-    # this GitRepository pulls from. MUST stay in sync with the
-    # provisioning Deployment's GITHUB_BRANCH env (see
-    # templates/org-services/provisioning.yaml — defaults to
-    # `org-tenants` on Sovereign install, `main` on Catalyst-Zero).
-    branch: org-tenants
-    # In-cluster Gitea base URL. Matches what
-    # platform/self-sovereign-cutover/chart/templates/
-    # 05-flux-gitrepository-patch-job.yaml patches into the existing
-    # `openova` GitRepository at cutover time. Hardcoded here so the
-    # new CR is correct on first apply (no second cutover step
-    # required).
-    apiURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-    org: openova
-    repo: openova
-    interval: 1m
-    # #3454 — Flux MUST authenticate to clone the local Gitea even when
-    # openova/openova is PUBLIC, because bp-gitea sets
-    # service.REQUIRE_SIGNIN_VIEW=true (platform/gitea/chart/values.yaml)
-    # which makes ANONYMOUS git clone return 401 (proven live on hw133: a
-    # fresh public repo's info/refs?service=git-upload-pack = 401 anon, 200
-    # authed). The bp-gitea values comment confirms the intent: "Git/Flux/
-    # API clients are unaffected (token auth)". So the openova-org-tenants
-    # GitRepository carries a secretRef to a Flux basic-auth Secret holding
-    # the catalyst-gitea-token PAT (rendered by org-tenants-gitrepo-auth-
-    # secret.yaml). Without this the GitRepository sits "authentication
-    # required" forever and every sub-org hangs in Provisioning.
-    secretRef:
-      # Name of the Flux basic-auth Secret in this GitRepository's namespace
-      # (flux-system). Rendered by org-tenants-gitrepo-auth-secret.yaml.
-      name: openova-org-tenants-git-auth
-      # Gitea account the PAT belongs to (matches CATALYST_GITOPS_USER in
-      # api-deployment.yaml). The PAT is sourced from catalyst-gitea-token.
-      username: gitea_admin
-      patSourceSecretName: catalyst-gitea-token
-      patSourceKey: token
-      # ─── #4286 mechanism D — cross-namespace reflection ──────────────
-      # The env-controller's per-Environment GitRepository
-      # (core/controllers/environment/internal/gitops/render.go) is
-      # committed to Gitea and reconciled into the env-controller source
-      # namespace (controllers.environment.fluxNamespace, default
-      # flux-system) — but its spec.secretRef.name points at THIS secret,
-      # which the gitea-flux-auth-secrets-sync Job mints ONLY in
-      # flux-system. Any env-controller source that lands in a DIFFERENT
-      # namespace (a per-env / per-vCluster flux namespace) would resolve
-      # the secretRef as "secret not found" and 401. Mechanism A/C make
-      # the source carry a non-empty secretRef BY CONSTRUCTION (#4288);
-      # mechanism B injects it by admission (#4301); mechanism D guarantees
-      # the referenced secret is actually PRESENT in every source-bearing
-      # namespace by mirroring it there via emberstack/reflector — the same
-      # cross-namespace seam org-services-secrets.yaml / cnpg-cluster.yaml /
-      # provisioning-github-token.yaml already use.
-      #
-      # reflectNamespaces is the reflector allow-list (a comma-separated
-      # list of namespace names and/or RE2 regexes — emberstack-reflector
-      # semantics). Defaults cover the env-controller source namespace
-      # (flux-system, already the mint namespace — a same-ns no-op) plus
-      # the per-Org / per-env namespace families the keystone vcluster EPIC
-      # lands sources into. Per Inviolable Principle #4 the operator may
-      # narrow or widen this; empty string disables reflection (the
-      # flux-system mint still happens).
-      reflectNamespaces: "flux-system,tenant-.*,org-.*"
-  # ─── Pre-cutover local-Gitea repo bootstrap (#3454, Refs #3376) ─────
-  # The Organization-tenant gitops chain (catalyst-api push target + the
-  # openova-org-tenants GitRepository above) targets the local Gitea
-  # repo `openova/openova`@`org-tenants`. PRE-cutover that repo does not
-  # exist — bp-self-sovereign-cutover Step 01 (the gitea-mirror Job)
-  # creates it only POST-handover, so the GitRepository sits in
-  # "authentication required" (missing-repo → Gitea 401) and every
-  # sub-org hangs in Provisioning. The pre-install hook Job rendered by
-  # templates/org-services/gitea-org-repo-bootstrap-job.yaml seeds
-  # the org/repo/branch via the Gitea API (admin creds from
-  # gitea/gitea-admin-secret) so the chain is live from first
-  # convergence; cutover Step 01 later mirrors the full upstream content
-  # over the same coordinates (idempotent). MUST stay in sync with
-  # gitRepository.{org,repo,branch} above and the catalyst-api
-  # CATALYST_GITOPS_REPO_URL/BRANCH env (templates/api-deployment.yaml).
-  repoBootstrap:
-    giteaInternalURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-    org: openova
-    repo: openova
-    branch: org-tenants
+    # Gitea account the PAT belongs to (matches CATALYST_GITOPS_USER in
+    # api-deployment.yaml).
+    username: gitea_admin
+    patSourceSecretName: catalyst-gitea-token
+    patSourceKey: token
+    # Mechanism D (#4286): the reflector allow-list (comma-separated
+    # namespace names and/or RE2 regexes) that mirrors the Secret into every
+    # namespace holding a Flux source; an empty string disables reflection
+    # (the flux-system copy is still minted).
+    reflectNamespaces: "flux-system,tenant-.*,org-.*"
 
 # ─── catalog-sovereign Flux source (#3668 / #4285 leg C) ──────────────
 # The `openova-catalog-sovereign` GitRepository
@@ -1822,7 +1673,7 @@ orgTenants:
 # required" forever, even though the sibling secret
 # `openova-catalog-sovereign-git-auth` already exists (minted by
 # catalog-sovereign-flux/gitea-flux-auth-secrets-sync-job.yaml). Defining the
-# block — byte-for-byte mirroring orgTenants.gitRepository.secretRef above —
+# block — byte-for-byte mirroring giteaFluxAuth.secretRef above —
 # makes the source clone WITH auth. The sync Job already reads this same
 # `.Values.catalogSovereign.gitRepository.secretRef` ($catGR); the explicit
 # block keeps the secret name single-sourced rather than relying on two
@@ -1925,6 +1776,22 @@ marketplace:
 # overlays can right-size storage / instances / pgVersion without forking
 # the chart.
 orgPostgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   # ── #3370 embedded-DB elimination seams ───────────────────────────────
   # externalHost — when set (slot 13 in shared mode), every Organization service
   # + FerretDB dials this host instead of the bundled org-pg-rw Service
@@ -1950,7 +1817,7 @@ orgPostgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"                 # tracks contabo data/postgresql.yaml + ADR-0003
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a" # one version, never a floating tag; major 16 per ADR-0003
     database: org_auth              # primary DB owned by the `org` user; secondary DBs below
     owner: org                      # role name + secret username
     # Secondary DBs created via postInitApplicationSQL (1.4.4 — added
@@ -2025,10 +1892,14 @@ orgSecrets:
     # these fallbacks. Until A5 ships full host/port/from coverage
     # the chart-level fallback keeps gate 2 (PIN delivery) working.
     # Issue #934 follow-up.
-    host: "stalwart-web.stalwart.svc.cluster.local"   # #4696: reliable in-cluster Stalwart svc (matches auth.go default); not flaky-DNS mail.openova.io
+    # Empty: on the parent (no global.sovereignFQDN) the chart fills in the
+    # parent's mail Service and sender. On a Sovereign auth and notification
+    # read the login of its own mail server from the mounted Secret above on
+    # every send; a name that exists only on the parent is never rendered.
+    host: ""
     port: "587"
-    from: "noreply@openova.io"
-    user: "noreply@openova.io"                # SMTP submission username (often == from)
+    from: ""
+    user: ""                                  # SMTP submission username (often == from)
     # SMTP_PASS is sensitive — never inline it. Reference an existing
     # Secret in the `org-services` namespace (the per-Sovereign overlay typically
     # creates this from cloud-init or via OpenBao + ExternalSecret).
@@ -2287,23 +2158,6 @@ orgServices:
       # the spine; the #3763 lesson).
       patPollAttempts: 60
       patPollIntervalSeconds: 5
-    # ─── Provisioning service GitOps env (issues #940 + #944) ──────────
-    # The Organization provisioning service Deployment env block is rendered from
-    # these keys. Every value is operator-overridable per Inviolable
-    # Principle #4. Defaults are topology-aware:
-    #   - Sovereign install (global.sovereignFQDN non-empty) defaults
-    #     gitBasePath to clusters/<sovereignFQDN>/org-tenants and points
-    #     git.{apiURL,owner} at the local Gitea bp-gitea installs.
-    #   - Catalyst-Zero install (global.sovereignFQDN empty) keeps the
-    #     legacy contabo-mkt write target.
-    #
-    # gitBasePath: filesystem prefix under the cloned repo root. When
-    # non-empty, takes precedence over the topology default. The
-    # provisioning binary's startup guard (validateGitBasePath in
-    # core/services/provisioning/main.go) rejects values that don't
-    # start with `clusters/<SOVEREIGN_FQDN>/` on Sovereigns — the
-    # cross-cluster pollution defence (#944 critical).
-    gitBasePath: ""
     # tenantParentDomain (#3859, Refs #3376): the Sovereign's tenant-pool
     # parent domain that seeds spec.tenantPublic.{parentDomain,subdomain} on
     # every per-Org Organization CR → the per-Org console + app HTTPRoutes
@@ -2317,85 +2171,9 @@ orgServices:
     # per-Org public route).
     tenantParentDomain: ""
     # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
+    # The tenant, provisioning and domain services read one pool; the storefront
+    # offers exactly that pool and an order outside it is refused.
     seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
-    # vclusterImageRegistry (#3760, Refs #3376 #3754): the Sovereign-local
-    # Harbor host the per-tenant vCluster images pull through (proxy-cache).
-    # vcluster 0.33.x renders TWO ghcr.io images in the StatefulSet
-    # initContainers — the loft-sh/kubernetes k8s distro AND the
-    # loft-sh/vcluster-oss syncer — both DENIED by the harbor-proxy-pull
-    # Kyverno ClusterPolicy (Enforce, */proxy-*/* glob). The provisioning
-    # generator re-tags both to `<registry>/proxy-ghcr/loft-sh/...`, lockstep
-    # with bp-dmz/mgmt/rtz-vcluster (without it the tenant vCluster
-    # StatefulSet is blocked and the tenant's app never runs). Default
-    # harbor.openova.io for bootstrap; cutover Step-04 (ADR-0002) flips it to
-    # harbor.<sovereign-fqdn> post-handover. Operator-overridable (Principle #4).
-    vclusterImageRegistry: "harbor.openova.io"
-    # githubToken: Secret name + key the Deployment reads GITHUB_TOKEN
-    # from. Defaults match the chart-emitted
-    # templates/org-services/provisioning-github-token.yaml output
-    # (issue #866). Operator may swap to a per-Sovereign ExternalSecret
-    # by setting both fields here.
-    githubToken:
-      secretName: provisioning-github-token
-      secretKey: GITHUB_TOKEN
-    # waitForCutoverToken: gate the provisioning Pod on the GITHUB_TOKEN in
-    # provisioning-github-token being a Gitea token Gitea ACCEPTS — a DATA
-    # probe (#3376, Refs #3689), NOT the old annotation probe (#2002/TBD-V11).
-    # Without this gate, the Pod could start with a token Gitea rejects →
-    # 401 on the FIRST tenant Org CR creation. The init container GETs
-    # ${giteaInternalURL}/api/v1/user with the token and proceeds only on
-    # HTTP 200.
-    #
-    # WHY a DATA probe and not the annotation: the previous gate polled for
-    # `catalyst.openova.io/token-source: self-sovereign-cutover-step-09`,
-    # but that contract was SPLIT (the cutover Step-09 mint Job's re-run
-    # no-op path exits BEFORE stamping the annotation since #3122 made the
-    # bootstrap token a valid PAT, and the chart's bootstrap branch strips
-    # it) → the Pod stuck Init:0/1 forever on a fully cut-over Sovereign
-    # (hw150). Validating the token directly is immune to both: the
-    # bootstrap catalyst-gitea-token PAT and the cutover-minted token are
-    # BOTH real 200-valid Gitea tokens, so the Pod boots zero-touch on a
-    # fresh prov AND a cut-over Sovereign.
-    #
-    # On Sovereigns: leave enabled. On Catalyst-Zero (contabo): set
-    # enabled=false in clusters/contabo-mkt/ overlay — there the
-    # SealedSecret-provisioned token is already valid, so the gate is a
-    # harmless one-shot 200 either way, but disabling skips the init.
-    waitForCutoverToken:
-      enabled: true
-      # image: kubectl/curl client used by the init container. Default tracks
-      # platform/self-sovereign-cutover/chart/values.yaml's kubectl image
-      # so a platform-wide bump only needs to land in one place at a time.
-      image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
-      # giteaInternalURL: the in-cluster Gitea REST base the probe hits.
-      # Same default as the rest of the Organization bundle's Gitea coordinates.
-      giteaInternalURL: "http://gitea-http.gitea.svc.cluster.local:3000"
-      # intervalSeconds + timeoutSeconds: poll cadence + wall-clock cap.
-      # Default 10s × 180 iters = 1800s (30m) — covers the slowest cutover
-      # observed on Hetzner cold-start (~18 min) with 12 min safety margin.
-      # The Pod stays in Init: until a valid token lands; failing closed is
-      # the correct behaviour because serving 401s blocks every tenant journey.
-      intervalSeconds: 10
-      timeoutSeconds: 1800
-    # git.{apiURL,owner,repo,branch}: Git host coordinates. The
-    # provisioning binary uses GITHUB_API_URL when non-empty (Sovereign
-    # path → in-cluster Gitea REST API) and otherwise falls back to the
-    # canonical https://api.github.com (contabo path). All four values
-    # are operator-overridable.
-    git:
-      apiURL: ""
-      owner: ""
-      repo: openova
-      # branch: leave empty to inherit topology-aware default from the
-      # provisioning Deployment template (TBD-C18e, 2026-05-18):
-      #   - Sovereign install (global.sovereignFQDN non-empty) → "org-tenants"
-      #   - Catalyst-Zero install (global.sovereignFQDN empty)  → "main"
-      # The dedicated `org-tenants` branch on Sovereigns prevents the
-      # cutover-gitea-mirror Job's force-push of main from clobbering
-      # per-tenant overlays committed by this service. The paired
-      # Flux GitRepository (openova-org-tenants) + Kustomization read
-      # the same branch.
-      branch: ""
 
 # ─── Catalog (qa-loop iter-16 Fix #65) ─────────────────────────────────
 # `openova-catalog` Flux HelmRepository — the named source ref every
@@ -2699,17 +2477,18 @@ qaFixtures:
     enabled: true
 
 # ─── Security — baseline CNP bundle (issue #1746, WBS row C12-009) ────────
-# Two-CNP baseline shipped on EVERY Sovereign install, independent of
-# qaFixtures. Both CNPs are NAMESPACED (no CiliumClusterwideNetworkPolicy)
-# per the architecture ruling on issue #1746 — Sovereign uses namespaced
-# CNP only.
+# Two-policy baseline shipped on EVERY Sovereign install, independent of
+# qaFixtures. The policy of catalyst-system is NAMESPACED, per the
+# architecture ruling on issue #1746. The policy of the gateway is
+# cluster-wide, because the gateway's endpoint belongs to no namespace and a
+# namespaced policy cannot select it.
 #
 #   - templates/network-policies/baseline-catalyst-system.yaml renders a
 #     CiliumNetworkPolicy in catalyst-system with default-deny + explicit
 #     allow for cilium-gateway ingress + control-plane egress.
 #   - templates/network-policies/baseline-cilium-gateway.yaml renders a
-#     CiliumNetworkPolicy in kube-system scoped to the cilium-gateway
-#     reserved:ingress endpoint allowing world ingress + envoy egress.
+#     CiliumClusterwideNetworkPolicy on the gateway's reserved:ingress
+#     endpoint allowing world ingress + envoy egress; no default deny.
 #
 # Operators may disable the bundle by flipping `enabled: false`, or tune
 # the platform-namespace allow list on the catalyst-system CNP via
@@ -2757,18 +2536,17 @@ security:
       # the entry the CNP dropped the traffic and the Console 503'd with
       # `context deadline exceeded`.
       - org-services
-      # TBD-A43 (issue #1920): catalyst-system → newapi east-west for
-      # the customer-journey D29 NewAPI v2 calls (`newapi-*.newapi.svc`).
-      # Companion fix to #1919 — PR #1912 was titled "fix catalyst-system
-      # → sme/newapi egress" but only touched the world-egress TCP/6443
-      # block; this PR closes the `newapi` half of that theater.
-      - newapi
       # SOV-322: catalyst-system → platform for the sign-in codes. The
       # Sovereign's own mail server (bootstrap-kit slot 95) listens on 587
       # behind a ClusterIP Service; the world egress rule below covers only
       # addresses outside the cluster, so without this entry the catalyst-api
       # could not submit a code to it.
       - platform
+      # AIP-204: catalyst-system → ate-system for the Organization controller,
+      # the bootstrap owner of the agent Substrate (bootstrap-kit slot 86); its
+      # agent-space Deployment (catalyst-organization-agent-space) creates each
+      # Organization's space on api.ate-system.svc:443.
+      - ate-system
     # Adjacent namespaces whose Pods are allowed to INGRESS into
     # catalyst-system. Defaults cover:
     #   - catalyst — bp-self-sovereign-cutover Jobs (incl. the
@@ -2779,8 +2557,8 @@ security:
     #     Service readiness for HelmRelease health rollups.
     #   - kube-system — Cilium operator + hcloud-ccm + CoreDNS that
     #     do cluster introspection calls into catalyst-system. The
-    #     reserved.ingress gateway endpoint also in kube-system is
-    #     matched by a separate rule via reserved.ingress: "" label.
+    #     gateway's proxy is not one of them: a separate rule admits it
+    #     by the entity `ingress`.
     #   - oidc-gate — the bp-oidc-gate auth-proxy host namespace
     #     (placement.yaml slot 13c, #3374). The per-app oauth2-proxy
     #     reverse-proxies authenticated traffic to its upstream Service
@@ -2841,7 +2619,7 @@ security:
     # the Sovereign's public EIP. Before that split Keycloak arrived as the
     # reserved `ingress` (cilium-gateway) identity rule 1 already admits;
     # after it, the leg had no allow at all and every brokered login —
-    # grafana, gitea, openbao, guacamole, newapi, hubble, and the Keycloak
+    # grafana, gitea, openbao, guacamole, hubble, and the Keycloak
     # admin console itself — died with
     # `ConnectTimeoutException: Connect to
     #  catalyst-api.catalyst-system.svc.cluster.local:8080 ... timed out`
@@ -2926,11 +2704,12 @@ intentLock:
     organizations: audit
     access: audit
     environments: audit
-    policy: audit
+    policy: deny
     blueprints: deny
     topology: audit
     flux: audit
     machine-ops: audit
+    infrastructure: audit
   resources:
     applications:
       - apiGroup: apps.openova.io
@@ -2965,3 +2744,10 @@ intentLock:
     machine-ops:
       - apiGroup: machines.openova.io
         resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes, machineimages]
+    # The composite resources of bp-crossplane-claims that are born in Git.
+    # Crossplane writes spec.crossplane of each (the Composition it chose,
+    # the resources it composed); policy.yaml admits that writer for that
+    # field alone.
+    infrastructure:
+      - apiGroup: compose.openova.io
+        resources: [nodepools, virtualmachines]

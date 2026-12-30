@@ -108,9 +108,10 @@ openova/
 │   ├── axon/          # SaaS LLM Gateway (default upstream for Cortex)
 │   ├── fingate/       # Open Banking (PSD2/FAPI sandbox)
 │   ├── fabric/        # Data & Integration (event-driven + lakehouse)
-│   └── relay/         # Communication (email, video, chat, WebRTC)
-│                      # (specter is a deliverable service, not a Blueprint in this layout —
-│                      #  docs/ARCHITECTURE.md §3.5 + docs/STATUS.md §1 agree; there is no products/specter/)
+│   ├── relay/         # Communication (email, video, chat, WebRTC)
+│   │                  # (specter is a deliverable service, not a Blueprint in this layout —
+│   │                  #  docs/ARCHITECTURE.md §3.5 + docs/STATUS.md §1 agree; there is no products/specter/)
+│   └── vm-migration/  # bp-vm-migration — brownfield VM migration (design; not built)
 └── docs/              # Platform documentation
 ```
 

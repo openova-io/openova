@@ -1,0 +1,14 @@
+# The name of the Organization the agents serve, as the prompts call it.
+# Empty: the prompts name the Organization of each request.
+organizationName: ""
+
+# The IANA time zone the agents write times in (the requests carry UTC).
+timeZone: UTC
+
+# The BCP 47 language tag the agents write their free text in.
+language: en
+
+# The ModelConfig of the operations Organization the agents run on: an alias
+# of the model gateway, named as bp-kagent names its aliases
+# (^[a-z][a-z0-9-]{0,30}[a-z0-9]$). The conformance run sets conformance-echo.
+modelAlias: agent-default

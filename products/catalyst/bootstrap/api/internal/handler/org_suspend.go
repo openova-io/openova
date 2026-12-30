@@ -9,24 +9,22 @@
 //	POST /api/v1/organizations/{id}/suspend   {"reason": "..."}
 //	POST /api/v1/organizations/{id}/resume
 //
-// The chargeback application has no operator session, so the same decisions,
-// and the overage stop, are ALSO reachable on the ServiceAccount-authenticated
-// internal routes of org_suspend_internal.go and org_overage_stop_internal.go.
-// All six run applyOrganizationDecision below: it builds an intent.Decision
-// and calls intent.ApplyEntitlementDecision, which commits the Organization's
+// The chargeback application has no operator session and no HTTP route here:
+// its decisions, the overage stop among them, arrive as events on the bus and
+// intent.HandleEntitlementEvent commits them (BSS-112). Both operator routes
+// run applyOrganizationDecision below: it builds an intent.Decision and calls
+// the same intent.ApplyEntitlementDecision, which commits the Organization's
 // file clusters/<fqdn>/intent/organizations/<slug>.yaml of the fleet
-// repository (spec.suspended and the reason, or the overage stop, the actor
-// annotation and the decision's identifier and sequence). The Kustomization
-// sovereign-intent applies it, and the org-controller parks the per-Org Flux
-// Kustomizations of a suspended Organization and surfaces a Suspended
-// condition. Nothing is written to the cluster here.
+// repository (spec.suspended and the reason, the actor annotation and the
+// decision's identifier and sequence). The Kustomization sovereign-intent
+// applies it, and the org-controller parks the per-Org Flux Kustomizations of
+// a suspended Organization and surfaces a Suspended condition. Nothing is
+// written to the cluster here.
 //
-// `{id}` is the provision-record id OR the Organization slug (the chargeback
-// application knows the slug). The decision's identifier is
-// <decision>-<slug>-<request id> and its sequence the current time in Unix
-// milliseconds (nextDecisionSequence); an internal route takes both from the
-// body when the caller sends decisionId and sequence. A decision whose
-// sequence the file has already passed commits nothing (noop). The answer is
+// `{id}` is the provision-record id OR the Organization slug. The decision's
+// identifier is <decision>-<slug>-<request id> and its sequence the current
+// time in Unix milliseconds (nextDecisionSequence). A decision whose sequence
+// the file has already passed commits nothing (noop). The answer is
 // the route's body with changeId, commit and noop when the cluster shows the
 // change within the sync wait, 202 with the change when it does not; 404 for
 // an Organization that has neither a file nor a live object; 400 for a
@@ -58,8 +56,7 @@ type orgSuspendResponse struct {
 	Suspended     bool   `json:"suspended"`
 	SuspendReason string `json:"suspend_reason,omitempty"`
 	Generation    int64  `json:"generation,omitempty"`
-	// Actor is who decided: the operator session's email on the operator
-	// routes, the ServiceAccount username on the internal ones.
+	// Actor is who decided: the operator session's email.
 	Actor string `json:"actor,omitempty"`
 }
 
@@ -80,12 +77,12 @@ func sessionActor(r *http.Request) string {
 
 // HandleSuspendOrganization — POST /api/v1/organizations/{id}/suspend.
 func (h *Handler) HandleSuspendOrganization(w http.ResponseWriter, r *http.Request) {
-	h.applyOrganizationDecision(w, r, intent.DecisionSuspend, sessionActor(r), false)
+	h.applyOrganizationDecision(w, r, intent.DecisionSuspend, sessionActor(r))
 }
 
 // HandleResumeOrganization — POST /api/v1/organizations/{id}/resume.
 func (h *Handler) HandleResumeOrganization(w http.ResponseWriter, r *http.Request) {
-	h.applyOrganizationDecision(w, r, intent.DecisionResume, sessionActor(r), false)
+	h.applyOrganizationDecision(w, r, intent.DecisionResume, sessionActor(r))
 }
 
 // organizationSlugFor resolves `{id}` to the Organization slug: a provision
@@ -100,13 +97,9 @@ func (h *Handler) organizationSlugFor(id string) string {
 	return strings.ToLower(id)
 }
 
-// decisionBody is the body of the six routes: until is read on overage-stop
-// only, decisionId and sequence on the internal routes only.
+// decisionBody is the body of the two routes; resume needs none.
 type decisionBody struct {
-	Reason     string `json:"reason"`
-	Until      string `json:"until"`
-	DecisionID string `json:"decisionId"`
-	Sequence   int64  `json:"sequence"`
+	Reason string `json:"reason"`
 }
 
 // decisionRequestID is the request's identifier (chi's RequestID) when it is
@@ -134,12 +127,10 @@ func nextDecisionSequence() int64 {
 	return decisionClock.last
 }
 
-// applyOrganizationDecision is the shared body of the six routes: resolve
-// `{id}` to a slug, read the body, build the decision and commit it. With
-// internal the caller is a ServiceAccount: it may name the decision's
-// identifier and sequence, and the commit is the robot's, Via event; an
-// operator route commits as the session's person, Via api.
-func (h *Handler) applyOrganizationDecision(w http.ResponseWriter, r *http.Request, decision, actor string, internal bool) {
+// applyOrganizationDecision is the shared body of the two routes: resolve
+// `{id}` to a slug, read the body, build the decision and commit it as the
+// session's person, Via api.
+func (h *Handler) applyOrganizationDecision(w http.ResponseWriter, r *http.Request, decision, actor string) {
 	d, err := intent.OrganizationsReady(r.Context(), h.orgIntent)
 	if err != nil {
 		intent.WriteRefusal(w, err)
@@ -158,25 +149,9 @@ func (h *Handler) applyOrganizationDecision(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	dec := intent.Decision{DecisionID: body.DecisionID, Sequence: body.Sequence, Organization: slug, Decision: decision,
-		Reason: body.Reason, Actor: actor, Via: gitwrite.ViaEvent}
-	if !internal || (body.DecisionID == "" && body.Sequence == 0) {
-		dec.DecisionID, dec.Sequence = decision+"-"+slug+"-"+decisionRequestID(r), nextDecisionSequence()
-	}
-	if !internal {
-		dec.Author, dec.Via = intentAuthor(r.Context()), gitwrite.ViaAPI
-	}
-	if decision == intent.DecisionOverageStop {
-		t, err := time.Parse(time.RFC3339, strings.TrimSpace(body.Until))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error":  "invalid-until",
-				"detail": "until must be an RFC3339 instant — the next billing-period start the stop lifts at, e.g. 2026-11-01T00:00:00Z",
-			})
-			return
-		}
-		dec.Until = &t
-	}
+	dec := intent.Decision{DecisionID: decision + "-" + slug + "-" + decisionRequestID(r), Sequence: nextDecisionSequence(),
+		Organization: slug, Decision: decision, Reason: body.Reason, Actor: actor,
+		Author: intentAuthor(r.Context()), Via: gitwrite.ViaAPI}
 	out, err := intent.ApplyEntitlementDecision(r.Context(), d, dec)
 	switch {
 	case errors.Is(err, gitwrite.ErrNotFound):
@@ -194,18 +169,14 @@ func (h *Handler) applyOrganizationDecision(w http.ResponseWriter, r *http.Reque
 		"sequence", dec.Sequence, "change_id", out.ChangeID, "noop", out.Noop, "actor", actor)
 	var legacy any
 	if obj := intent.Object(d, out); obj != nil {
-		legacy = decisionResponse(slug, decision, actor, obj)
+		legacy = decisionResponse(slug, actor, obj)
 	}
 	intent.Answer(w, out, intent.OfferRepo, out.Status(http.StatusOK), legacy)
 }
 
 // decisionResponse is the route's own body, read from the Organization as
 // the cluster holds it after the decision.
-func decisionResponse(slug, decision, actor string, obj *unstructured.Unstructured) any {
-	if decision == intent.DecisionOverageStop || decision == intent.DecisionOverageResume {
-		until, _, _ := unstructured.NestedString(obj.Object, "spec", "overageStoppedUntil")
-		return orgOverageStopResponse{Slug: slug, OverageStoppedUntil: until, Actor: actor}
-	}
+func decisionResponse(slug, actor string, obj *unstructured.Unstructured) any {
 	got, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspended")
 	why, _, _ := unstructured.NestedString(obj.Object, "spec", "suspendReason")
 	return orgSuspendResponse{Slug: slug, Suspended: got, SuspendReason: why, Generation: obj.GetGeneration(), Actor: actor}

@@ -30,11 +30,9 @@ package handler
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,13 +42,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -112,7 +113,7 @@ const phase1ReachabilityBudgetEnv = "CATALYST_PHASE1_REACHABILITY_BUDGET"
 // Phase-1 watch Lists bp-* HelmReleases directly against the Sovereign
 // apiserver, re-runs the same sentinel-gated OutcomeReady decision the
 // informer path uses, and emits one structured heartbeat log line — so
-// a quiesced/hung informer event stream (the hw278 wedge: sentinel
+// a quiesced/hung informer event stream (the #5269 wedge, 2026-07-20: sentinel
 // Ready=True for 66min, watch never concluded, whole prov stranded at
 // phase1-watching ~80min with handover/mesh/cutover all gated behind
 // it) can no longer strand a converged prov, and a future wedge is
@@ -124,7 +125,7 @@ const phase1RecensusIntervalEnv = "CATALYST_PHASE1_RECENSUS_INTERVAL"
 // stall window (#5283). Past the soft WatchTimeout the watch concludes
 // OutcomeTimeout only once readyHRs has been flat for this long with no
 // failed HR; while readyHRs climbed within the window it defers instead
-// of stamping a still-converging prov failed (hw279: an intermittent
+// of stamping a still-converging prov failed (#5284, 2026-07-20: an intermittent
 // external xpkg.upbound.io 503 delayed the bp-crossplane →
 // bp-catalyst-platform chain past 120m while readyHRs kept climbing).
 // Empty/invalid falls back to helmwatch's WatchTimeout/4 default (30m).
@@ -201,7 +202,7 @@ const fluxCRDProbePollIntervalEnv = "CATALYST_PHASE1_FLUX_CRD_PROBE_POLL_INTERVA
 // flux-install only runs AFTER gateway-api CRDs + the helm binary download +
 // the cilium helm install + the FULL cilium DaemonSet rollout across every
 // node in the region. On a healthy Huawei 6-node region that is ~6-9 minutes
-// of legitimate bootstrap AFTER the kubeconfig arrives. hw255 (#5012
+// of legitimate bootstrap AFTER the kubeconfig arrives. #5012 (a
 // recurrence, dep 5762118f63abef96, 2026-07-15): region-b PUT ~04:13 UTC,
 // flux CRDs landed ~04:21 UTC — a healthy 8-minute gap that the 5m budget
 // classified as a positive flux-CRD-absent, permanently freezing the region's
@@ -218,15 +219,10 @@ const DefaultFluxCRDProbeBudget = 15 * time.Minute
 // CRD-presence probe poll cadence (#5042).
 const DefaultFluxCRDProbePollInterval = 15 * time.Second
 
-// handoverCertWaitTimeoutEnv — env var override for how long the
-// handover auto-fire waits for the new Sovereign's wildcard TLS
-// cert (`sovereign-wildcard-tls` in `kube-system`) to reach
-// Ready=True before emitting the handoverURL anyway. Issue #780:
-// Phase-1 ready does NOT imply the cert has issued — DNS-01 with
-// PowerDNS typically takes 30s-3min after Phase-1 terminates.
-// Without this gate the wizard renders the redirect button at a
-// console URL that fails TLS for ~90s, breaking the operator's
-// first impression.
+// handoverCertWaitTimeoutEnv — env var override for how long the hand-over
+// waits for the new Sovereign's wildcard TLS certificate. Phase-1 ready does
+// not imply that it was issued: DNS-01 typically takes 30s-3min more, and
+// until then the console's address fails TLS. Issue #780.
 const handoverCertWaitTimeoutEnv = "CATALYST_HANDOVER_CERT_WAIT_TIMEOUT"
 
 // handoverCertPollIntervalEnv — env var override for the cadence
@@ -273,39 +269,25 @@ const sovereignWildcardCertNamespace = "kube-system"
 // "deployment finished" semantics consistent: a deployment is done
 // only when both Phase 0 AND Phase 1 watch have terminated.
 func (h *Handler) runPhase1Watch(dep *Deployment) {
-	// At-most-once guard. Two callers can race to launch the watch:
-	// runProvisioning (after `tofu apply`) and PutKubeconfig (after
-	// the cloud-init postback). The first one through claims the
-	// goroutine; the second is a no-op. Without this, a duplicate
-	// run would spin up a second informer + emit a duplicate set of
-	// per-component events into the SSE buffer.
-	//
-	// Issue #538 nuance: PutKubeconfig clears phase1Started AND
-	// resets the terminal kubeconfig-missing markers BEFORE
-	// re-launching, so the belt-and-braces kick-the-watch path
-	// can run a fresh watch even after a previous attempt
-	// terminated kubeconfig-missing. See PutKubeconfig in
-	// kubeconfig.go for the reset logic.
+	// At-most-once guard: runProvisioning (after `tofu apply`) and
+	// PutKubeconfig (after the cloud-init postback) both launch the watch. The
+	// first claims it; the second only starts the links between the regions
+	// when the first came before the end of the apply. After a
+	// kubeconfig-missing end PutKubeconfig clears phase1Started (#538).
 	dep.mu.Lock()
 	if dep.phase1Started {
 		dep.mu.Unlock()
-		h.log.Info("phase 1 watch already running for this deployment; skipping duplicate launch",
-			"id", dep.ID,
-		)
+		h.log.Info("phase 1 watch already running for this deployment; skipping duplicate launch", "id", dep.ID)
+		dep.startRegionLinks()
 		return
 	}
 	dep.phase1Started = true
 	dep.mu.Unlock()
 
-	// Wait for the kubeconfig file to appear on disk. The path
-	// pointer (dep.Result.KubeconfigPath) is set by PutKubeconfig
-	// when cloud-init's postback succeeds. While waiting, dep.Status
-	// stays "phase1-watching" — markPhase1Done is only called on
-	// timeout. Issue #538: previously the watch terminated on the
-	// first miss, so when runProvisioning launched it moments before
-	// cloud-init's PUT landed, the deployment latched terminal-failed
-	// and the wizard showed Install X jobs PENDING forever even when
-	// the new Sovereign was actually healthy.
+	// Wait for the kubeconfig file, whose path PutKubeconfig records when
+	// cloud-init's postback succeeds; the status changes only on a timeout.
+	// #538: a watch that ended on the first miss latched a healthy Sovereign
+	// as failed when it was launched moments before the PUT landed.
 	kubeconfig, ok := h.waitForKubeconfig(dep)
 	if !ok {
 		// Timeout elapsed — surface kubeconfig-missing as before.
@@ -391,10 +373,20 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 	// typically race within ~10s of each other but not always).
 	stopSecondaries := h.spawnSecondaryRegionWatchers(dep)
 	defer stopSecondaries()
+	// What the regions need of each other starts with the watch of the
+	// primary region: that region's own releases wait for it.
+	dep.markRegionGate(true, func() {
+		h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) })
+		h.spawnPostHandoverHook(lifecycle.DeliverRegistryWhile(
+			h.log, provisioner.New().WorkDir,
+			lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}, h.k8sCache,
+			func() bool { return dep.meshLoopStatus() == statusEveryRegionGate }))
+	})
+	dep.startRegionLinks()
+	defer dep.markRegionGate(false, nil)
 
-	// Use the background context so a finished HTTP request from the
-	// caller doesn't cancel a multi-minute Phase-1 watch. The watch
-	// has its own configured timeout via cfg.WatchTimeout.
+	// The background context: a finished HTTP request must not cancel the
+	// watch, which has its own timeout (cfg.WatchTimeout).
 	finalStates, watchErr := watcher.Watch(context.Background())
 	if watchErr != nil {
 		h.log.Error("phase 1 watch returned error",
@@ -402,12 +394,8 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 			"err", watchErr,
 		)
 	}
-	// Read the watch's terminal classification BEFORE markPhase1Done
-	// — Outcome() must be called after Watch returns so the watcher
-	// has set its final value. The Sovereign Admin's wizard banner
-	// reads dep.Result.Phase1Outcome to render the right
-	// operator-actionable diagnostic (e.g. "Flux on the new cluster
-	// isn't reconciling the bootstrap-kit Kustomization").
+	// Outcome() has its final value once Watch returned. The wizard banner
+	// reads dep.Result.Phase1Outcome to render the diagnostic.
 	outcome := watcher.Outcome()
 	// #7902: ready means every region; a wait that ends short is a timeout.
 	if outcome == helmwatch.OutcomeReady && !h.everyRegionInstalled(dep) {
@@ -417,8 +405,32 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 }
 
 // statusEveryRegionGate is what the cross-region loop reads as the status of
-// a deployment that is still `phase1-watching` while the #7902 gate waits.
+// a deployment of several regions that is still `phase1-watching`.
 const statusEveryRegionGate = "phase1-every-region"
+
+// markRegionGate notes whether a deployment of several regions waits for them,
+// and what starts the links between them.
+func (d *Deployment) markRegionGate(on bool, links func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.regionGateActive, d.regionLinks = on && len(d.Request.Regions) > 1, links
+}
+
+// startRegionLinks starts the links once per watch, when the watch runs and the
+// apply is complete, whichever comes last: on two clouds the first region
+// reports in while the other one is still being created.
+func (d *Deployment) startRegionLinks() {
+	if d.meshLoopStatus() != statusEveryRegionGate {
+		return
+	}
+	d.mu.Lock()
+	links := d.regionLinks
+	d.regionLinks = nil
+	d.mu.Unlock()
+	if links != nil {
+		links()
+	}
+}
 
 // meshLoopStatus is the status the cross-region loop judges by.
 func (d *Deployment) meshLoopStatus() string {
@@ -435,21 +447,17 @@ func (d *Deployment) meshLoopStatus() string {
 // (one region, or no follower reported in), or every region is installed.
 func (h *Handler) everyRegionInstalled(dep *Deployment) bool {
 	dep.mu.Lock()
-	recorded, multi, provider := maps.Clone(dep.secondaryKubeconfigPaths), len(dep.Request.Regions) > 1, dep.Request.Provider
+	recorded, multi := maps.Clone(dep.secondaryKubeconfigPaths), len(dep.Request.Regions) > 1
 	dep.regionGate = nil // the verdict of an earlier watch does not speak for this one
 	dep.mu.Unlock()
 	followers := crossregion.FollowerKubeconfigs(h.kubeconfigsDir, dep.ID, recorded)
 	if !multi || len(followers) == 0 {
 		return true
 	}
-	dep.mu.Lock()
-	dep.regionGateActive = true
-	dep.mu.Unlock()
 	h.setPhase1Substate(dep, crossregion.SubstateEveryRegion)
-	h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) }) // it used to start after `ready`
 	primaryPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 	v := crossregion.Gate{
-		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers, Provider: provider,
+		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers,
 		Budget: crossregion.Budget(h.phase1RegionGateBudget), Landed: dep.crossRegionLanded.Done(), CallTimeout: clusterMeshCallTimeout,
 		Watching:    func() bool { return dep.meshLoopStatus() == statusEveryRegionGate },
 		Dynamic:     h.clusterMeshDynamicClient,
@@ -557,7 +565,7 @@ func (h *Handler) phase1WatchConfigForDeployment(dep *Deployment, kubeconfig str
 		// OnHeartbeat — one structured log line per re-census
 		// evaluation cycle (#5269): dep id, HR ready count, sentinel
 		// state, all-terminal verdict, informer-event age. This is the
-		// forensic surface the hw278 wedge lacked — 80 minutes of
+		// forensic surface the #5269 wedge lacked — 80 minutes of
 		// silence between "informer synced" and the operator's manual
 		// rollout-restart. Secondary-region watchers re-wire this with
 		// a region tag in spawnSecondaryRegionWatchers.
@@ -635,7 +643,7 @@ func (h *Handler) setPhase1Substate(dep *Deployment, substate string) {
 //
 // Level policy: Info for a healthy cycle; Warn when the cycle's direct
 // List failed (transient apiserver blip — no census update applied) or
-// when the informer event stream has gone stale (the hw278 signature —
+// when the informer event stream has gone stale (the #5269 signature —
 // the re-census is then the only thing driving the conclusion).
 func (h *Handler) phase1HeartbeatLogger(dep *Deployment, region string) func(helmwatch.Heartbeat) {
 	return func(hb helmwatch.Heartbeat) {
@@ -748,7 +756,7 @@ func (h *Handler) spawnSecondaryRegionWatchers(dep *Deployment) func() {
 			// Result.SecondaryFluxCRDAbsentRegions + a nil census slot). The
 			// slot stays reserved.
 			//
-			// hw255 recurrence (#5012, dep 5762118f63abef96): the verdict must
+			// #5012 recurrence (dep 5762118f63abef96): the verdict must
 			// be a SURFACE, not a terminal — the #3129 PUT-early invariant puts
 			// the kubeconfig on the mothership minutes BEFORE the secondary's
 			// cloud-init reaches flux-install (gateway-api CRDs + helm download
@@ -942,14 +950,14 @@ func (h *Handler) spawnSecondaryRegionWatchers(dep *Deployment) func() {
 // slow 2-region prov: the phase1 watch's ready-census is narrow, so OutcomeReady
 // fires while the console's own server chain (bp-catalyst-platform → bp-gitea →
 // bp-keycloak, whose HR alone has a 30m install budget) is still installing.
-// Live evidence: hw221 fired OutcomeReady at T+24m but the console only answered
+// Live evidence (#4746, 2026-07-04): a prov fired OutcomeReady at T+24m but the console only answered
 // at T+48m — a 23-MINUTE gap during which the 90s gate falsely stamped a
-// perfectly healthy prov `status=failed` (hw222 repro'd identically). A false
+// perfectly healthy prov `status=failed` (a second prov repro'd identically). A false
 // "failed" is not cosmetic: it invites a wrong wipe of a converging env.
 // The budget now covers keycloak's full install budget + the downstream
 // gitea/catalyst-platform/cert chain with margin. The gate stays HARD (a
 // genuinely dead console still fails — just after a realistic wait, not 90s),
-// so the hw217/hw218 false-GREEN this probe exists to kill is unaffected. The
+// so the #4706 false-GREEN this probe exists to kill is unaffected. The
 // probe holds no lock while waiting (see markPhase1Done), so a long wait never
 // blocks State() readers.
 const (
@@ -966,11 +974,11 @@ const (
 //   - "/auth/handover" — the catalyst-api-registered handover route every
 //     Sovereign console serves (auth_handover.go): a browser-shaped GET
 //     without a token answers 302 to the SPA error page. This is the #5253
-//     false-negative killer — hw276's healthy console answered 404 at its
+//     false-negative killer — the #5254 prov's healthy console answered 404 at its
 //     bare SPA root, and the single-path probe misread the whole front door
 //     as dead, tipping a fully-converged Sovereign to "failed". A route the
 //     console BACKEND owns still answers < 400 in that shape, while the
-//     hw218 no-vhost envoy 404 (#4715 — envoy up, NO route to the console
+//     the no-vhost envoy 404 (#4715 — envoy up, NO route to the console
 //     backend) keeps failing on EVERY path, so the false-green bar #4706
 //     exists for is unchanged.
 var consoleProbePaths = []string{"/", "/auth/handover"}
@@ -1032,9 +1040,9 @@ func consoleProbeAttempt(ctx context.Context, client *http.Client, base string) 
 // redirect-following (the console front door actually SERVES) or the budget
 // expires. It returns nil on reachable, a descriptive error otherwise.
 //
-// STATUS BAR < 400 (tightened from the original < 500 — hw218 evidence, #4706):
+// STATUS BAR < 400 (tightened from the original < 500 — #4706 evidence, 2026-07-03):
 // the catalyst console is silent-SSO — its entry routes answer 200 or 302,
-// never a 4xx, when the front door routes to the console backend. hw218
+// never a 4xx, when the front door routes to the console backend. #4706
 // (2026-07-03) exposed the hole in the old < 500 bar: its console gateway
 // answered HTTP 404 (envoy up, but NO vhost/route to the console backend — the
 // #4715 listener collision), and the < 500 gate mislabelled that broken front
@@ -1042,7 +1050,7 @@ func consoleProbeAttempt(ctx context.Context, client *http.Client, base string) 
 // EVERY probed path or 5xx or a transport error (connection refused / timeout
 // / NXDOMAIN) counts as down. #5253 widened a pass to the multi-path +
 // redirect-following decision above so a healthy console whose bare SPA root
-// answers 404 (hw276) is no longer misread as a dead front door.
+// answers 404 (#5254) is no longer misread as a dead front door.
 func defaultConsoleReachable(fqdn string) error {
 	fqdn = strings.TrimSpace(fqdn)
 	if fqdn == "" {
@@ -1127,7 +1135,7 @@ func (h *Handler) runConsoleReachabilityReprobe(dep *Deployment) {
 // reachability probe (#4706). Once called, markPhase1Done refuses to flip a
 // converged deployment to "ready" until https://console.<fqdn>/ actually
 // answers — closing the false-green where the mothership claimed "ready" while
-// the console was TCP-dead (hw217). Call once from main; unit tests leave the
+// the console was TCP-dead (#4706). Call once from main; unit tests leave the
 // gate off and inject a stub via h.consoleProbe when they need to exercise it.
 func (h *Handler) EnableConsoleReachabilityGate() {
 	h.consoleProbe = defaultConsoleReachable
@@ -1145,6 +1153,42 @@ func (h *Handler) spawnPostHandoverHook(fn func()) {
 		return
 	}
 	go fn()
+}
+
+// runPostHandoverStateDelivery delivers, to every region, what the Sovereign
+// reads after the hand-over: the installation document of its cloud and, from
+// the deploy workdir's terraform.tfstate, the network registry (SOV-175) and
+// the infrastructure facts (CLD-173). Only it writes the document and the
+// facts; the registry also travels earlier (DeliverRegistryWhile,
+// DeliverRegistryOnce). It creates no cloud claim, never fails the hand-over.
+// It lifts the quarantine an earlier failed verdict left (#5285); no caller does.
+// It returns once every region holds the document (lifecycle.InstallationLoop).
+func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
+	defer func() {
+		if r := recover(); r != nil {
+			h.log.Error("state-delivery: panic recovered", "id", dep.ID, "panic", r)
+		}
+	}()
+	if h.kubeconfigsDir == "" {
+		h.log.Warn("state-delivery: kubeconfigsDir unset; skipping", "id", dep.ID)
+		return
+	}
+	if h.k8sCache != nil {
+		h.k8sCache.UnquarantineDeployment(dep.ID)
+		latehandover.AwaitClusters(h.k8sCache.Clusters, dep.ID, len(dep.Request.Regions))
+	}
+	installationLoop(h, dep).Run(func() { deliverStateFacts(h, dep) })
+}
+
+// deliverStateFacts delivers what the deploy workdir's terraform.tfstate holds.
+func deliverStateFacts(h *Handler, dep *Deployment) {
+	stateRaw, statePath, err := providergroup.DeliveredState(provisioner.New().WorkDir, dep.ID, dep.Request)
+	if err != nil {
+		h.log.Warn("state-delivery: read terraform.tfstate failed; skipping", "id", dep.ID, "path", statePath, "err", err)
+		return
+	}
+	h.log.Info("network-registry", "id", dep.ID, "regions", lifecycle.DeliverNetworkRegistry(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyConfigMap))
+	h.log.Info("infrastructure-facts", "id", dep.ID, "regions", lifecycle.DeliverInfrastructureFacts(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyInfrastructureFacts))
 }
 
 func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string, outcome string) {
@@ -1168,7 +1212,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	// ConsoleDegraded stayed zero-valued and `omitempty` dropped it from
 	// the JSON entirely. The record then read "no console problem" about a
 	// console nobody had looked at — a verdict reported from absent
-	// evidence. Measured on hw293: dep a0077ba47e3720e5 sat `status:
+	// evidence. Measured live (#6024): dep a0077ba47e3720e5 sat `status:
 	// failed` with consoleDegraded absent while https://console.<fqdn>/
 	// answered 200 from the public internet.
 	//
@@ -1230,7 +1274,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	// on each secondary watcher, which takes only the watcher's own lock
 	// (never dep.mu), so there is no lock-ordering hazard.
 	dep.Result.Regions, dep.Result.SecondaryDegraded = provisioner.ComputeRegionHealth(
-		dep.Request.Provider, // #4086 — exclude provider-inapplicable HRs from the census
 		primaryRegionKey(&dep.Request),
 		finalStates,
 		dep.regionGate.OverlayStates(snapshotSecondaryStatesLocked(dep)), // #7902: the gate's own List of a follower wins
@@ -1309,7 +1352,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		}
 	case outcome == helmwatch.OutcomeReady:
 		if consoleReachErr != nil {
-			// #5253 (family #4486/#4706, root-caused live on hw276) — Flux
+			// #5253 (family #4486/#4706, root-caused live 2026-07-19) — Flux
 			// converged (every PRIMARY HelmRelease installed) but the #4706
 			// external console probe did not observe https://console.<fqdn>/
 			// serving within its budget. The former handling latched
@@ -1317,13 +1360,13 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 			// the EXACT architectural fault the #4486 comment below documents
 			// for the absent-secondary cause: finalStatus=="failed" makes the
 			// OutcomeReady terminal block skip fireHandover +
-			// runAutoEstablishClusterMesh + the spine/adoption/policy hooks,
+			// runAutoEstablishClusterMesh + the spine/state-delivery/policy hooks,
 			// and BOTH heal paths (clusterMeshReconcileStatusGate,
-			// shouldConvergedLateRescue) structurally excluded the
+			// convergedLateCandidate) structurally excluded the
 			// failed+OutcomeReady shape — so a fully-converged primary never
 			// meshed, region-b never converged (no mesh → no CNPG-pair flip →
 			// hub secrets never sync → keycloak + the SSO charts wedge). On
-			// hw276 the trigger was additionally a FALSE NEGATIVE: the
+			// the #5254 prov the trigger was additionally a FALSE NEGATIVE: the
 			// console stack was healthy, its SPA root just answered 404 while
 			// the front door served fine one redirect later.
 			//
@@ -1394,9 +1437,9 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       ARCHITECTURAL FAULT — `finalStatus=="failed"` makes the
 	//       OutcomeReady terminal block below skip `fireHandover`, so
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
-	//       producer chain (spine Applications, adoption-apply, policy-flip,
-	//       ClusterMesh) is permanently inert, with NO level-triggered heal
-	//       (`runConvergedLateRescue` + `shouldStartupSpineReconcile` both
+	//       producer chain (spine Applications, state delivery, ClusterMesh)
+	//       is permanently inert, with NO level-triggered heal
+	//       (`convergedLateLoop` + `shouldStartupSpineReconcile` both
 	//       gate on `HandoverFiredAt != nil`). A single-region-up
 	//       multi-region prov could never enroll even its degraded spine.
 	//       The honest, self-healing outcome is to STAY `ready`, fire the
@@ -1412,7 +1455,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	// secondary HAS an observed watcher → it is counted → it does NOT trip
 	// this gate at all (its slowness rides the #3611 SecondaryDegraded
 	// surface independently). Only a GENUINELY-ABSENT region (no cluster, no
-	// kubeconfig, zero observed secondary — the hw150 shape) reaches the
+	// kubeconfig, zero observed secondary — the #3698 shape) reaches the
 	// branch here. Generic: keys on Request.BcpTopology + region counts, no
 	// app name.
 	if dep.Status == "ready" {
@@ -1536,7 +1579,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	// reflectors 404-flood ("the server could not find the requested
 	// resource"), spike catalyst-api CPU, and starve the /wipe +
 	// /deployments control endpoints the operator needs to recover the env
-	// — a self-inflicted DoS with a chicken-and-egg on the wipe (hw279 dep
+	// — a self-inflicted DoS with a chicken-and-egg on the wipe (dep
 	// 059126bb). QuarantineDeployment stops every `<id>` / `<id>-<region>`
 	// reflector AND suppresses the rescan loop from re-registering the
 	// lingering (kept-for-wipe) kubeconfig; the quarantine self-clears once
@@ -1551,23 +1594,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	if finalStatus == "failed" && h.k8sCache != nil && !regionShort {
 		h.k8sCache.QuarantineDeployment(dep.ID)
 	}
-
-	// #6015 — start the durable secondary-kubeconfig delivery loop for EVERY
-	// multi-region deployment, whatever Phase-1 concluded. This deliberately
-	// sits OUTSIDE the `finalStatus == "ready"` branch below.
-	//
-	// Before this line, both producers of the chroot's
-	// `/var/lib/catalyst/kubeconfigs` hung off that branch: the one-shot export
-	// inside fireHandover, and the level-triggered re-forward buried in
-	// runClusterMeshSteadyStateHeal (itself only reachable after full mesh +
-	// cnpg-pair convergence). On hw293 a single failed HelmRelease — the
-	// DORMANT-by-design `self-sovereign-cutover` chart — latched
-	// finalStatus=failed, so neither producer ever ran and the Sovereign never
-	// received region B's kubeconfig even though region B's apiserver was
-	// healthy throughout. A HelmRelease census is not a statement about
-	// apiserver reachability, and it must not decide whether a Sovereign is
-	// allowed to see its own peer region.
-	h.spawnPostHandoverHook(func() { h.runSecondaryKubeconfigDelivery(dep) })
 
 	// Issues #764 + #768 — auto-fire the handover JWT mint immediately
 	// after Phase-1 reaches OutcomeReady. Until this landed, the
@@ -1649,36 +1675,9 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// the watchers as soon as markPhase1Done returns.
 		h.runHandoverJobSweep(dep)
 
-		// Wave 5.90 phase 2b (#2441): post-handover flip of bp-kyverno-
-		// policies bootstrapMode from true (fresh-prov default — every
-		// ClusterPolicy renders Audit) → false (canonical per-policy
-		// action restored; 6 policies upgrade to Enforce target state).
-		// Without this hook, every Sovereign stays at Audit forever
-		// because the chart-side default never gets flipped.
-		//
-		// Background goroutine so the Phase-1 terminate path's own SSE
-		// event ordering is not blocked by the 30s per-request REST
-		// timeout. Failures log + emit SSE warn but don't fail the
-		// handover (Audit-stuck is non-catastrophic; operators can
-		// manually patch per #2441 fallback). See post_handover_policy_
-		// enforce.go for the full helper.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverPolicyEnforceFlip(dep) })
-
-		// #4212 (Path B of #4018; un-gates #4002): carry the real-id
-		// Observe-first CloudAdoption claims from the deploy workdir's
-		// terraform.tfstate onto the Sovereign cluster, so Crossplane
-		// actually OBSERVES the OpenTofu-provisioned ELB/server/network/
-		// eip by external-name (instead of sitting inert with only the
-		// `PENDING-GENERATION` placeholder). Observe-first → never
-		// re-provisions the running platform. Background goroutine +
-		// internal retry budget: the CloudAdoption CRD (bp-crossplane-
-		// claims slot 14) + provider-opentofu (infrastructure-providers Flux
-		// Kustomization, LAYER 1 of the #4521 two-layer crossplane bootstrap)
-		// may still be installing at first OutcomeReady, so
-		// this must NOT block the terminate path. Failures log + emit SSE
-		// warn but never fail the handover (adoption is a day-2
-		// observability surface). See post_handover_adoption_apply.go.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverAdoptionApply(dep) })
+		// Deliver the installation document, the network registry (again, idempotent) and
+		// the infrastructure facts. Background: a failure logs, never fails the hand-over.
+		h.spawnPostHandoverHook(func() { h.runPostHandoverStateDelivery(dep) })
 
 		// #4212 Seam 3 (folds #3829): enroll the DR-capable bootstrap spine
 		// (openbao/keycloak/harbor/gitea) into the object model by stamping
@@ -1693,19 +1692,8 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// object-model surface). See post_handover_spine_apps.go.
 		h.spawnPostHandoverHook(func() { h.runPostHandoverSpineApplications(dep) })
 
-		// #4690 / #4686: on the CCM-less Huawei provider, reconcile the Huawei
-		// gateway ELB's pool MEMBER SET to the live cluster's node IPs at the
-		// durable ports (public :443/:80 → node:443/:80, the cilium-envoy
-		// hostNetwork host ports — §854, no nodePort anywhere; the former
-		// discover-nodePort shape of #4690/#4691 was retired by the cilium
-		// 1.19.3 bump). Without this, autoscaler-added nodes are missing from
-		// the pools and replaced/removed nodes leave stale members. Background
-		// goroutine + internal retry budget: the node set may still be settling
-		// at first OutcomeReady, so this must NOT block the terminate path.
-		// No-op on Hetzner (hcloud-ccm programs node:443 directly). Failures
-		// log + emit SSE warn but never fail the handover. See
-		// post_handover_gateway_elb.go.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverGatewayELB(dep) })
+		// The members of the load balancers follow the nodes from inside the
+		// Sovereign (cmd/cloud-controller); no hook here calls the cloud.
 
 		// #5253 — when the #4706 console probe did NOT confirm reachability,
 		// the record is ready with the non-fatal ConsoleDegraded surface set
@@ -1717,25 +1705,24 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 			h.spawnPostHandoverHook(func() { h.runConsoleReachabilityReprobe(dep) })
 		}
 	} else if (outcome == helmwatch.OutcomeTimeout || outcome == helmwatch.OutcomeFailed) && len(dep.Request.Regions) >= 2 {
-		// #3285/hw130 (2026-06-12): a Phase-1 TIMEOUT is the
+		// #3285 (2026-06-12): a Phase-1 TIMEOUT is the
 		// recoverable classification ("components observed, none
 		// hard-failed, not all converged") — Flux keeps reconciling
 		// the cluster long after the watch budget expires, and the
 		// doctrine forbids wiping such envs. But the mesh orchestrator
 		// previously fired ONLY on OutcomeReady, so a timeout record
 		// was permanently abandoned: no mesh, no cnpg-pair flip, no
-		// Pillar-3 — witnessed live on hw130, fully converged at the
+		// Pillar-3 — witnessed live in #3285, fully converged at the
 		// cluster level with 0/0 mesh forever. Kick the level-trigger
 		// for timeouts too: its first attempts may fail while the
 		// cluster catches up (warn-and-retry is the loop's design) and
-		// it converges exactly when the env does. Handover, the job
-		// sweep, and the policy flip stay ready-only — this rescues
-		// the TOPOLOGY, not the lifecycle.
+		// it converges exactly when the env does. This rescues the
+		// TOPOLOGY; the hand-over follows from convergedLateLoop below.
 		//
 		// #6040 folds OutcomeFailed into the SAME arm. A component-census
 		// failure means Phase 1 ran and WATCHED every component to a terminal
 		// state — only possible while both regions' apiservers answer — so it
-		// is a statement about HelmReleases, not about reachability. On hw293
+		// is a statement about HelmReleases, not about reachability. On the #6024 prov
 		// (dep a0077ba47e3720e5) exactly ONE of 67 components failed: the
 		// DORMANT-by-design self-sovereign-cutover chart, over the #6004 1 MiB
 		// release-Secret ceiling. That single row left BOTH regions reporting
@@ -1750,7 +1737,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) })
 		// #3277 (founder, 2026-06-12): the secondary-region job rows
 		// freeze at their last-seen state forever on a timeout record
-		// (witnessed live: 9 "running" rows on hw130 with every
+		// (witnessed live: 9 "running" rows in #3285 with every
 		// component long Ready) because the C10-003 backfill ran only
 		// on OutcomeReady. The informer-cache reseed is read-only and
 		// converges each install-<region>:<chart> row to the CLUSTER-
@@ -1759,6 +1746,10 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// deferred stopSecondaries clears the watcher map the moment
 		// markPhase1Done returns.
 		h.runSecondaryBridgeBackfill(dep)
+	}
+	// The budget ended, the cluster did not: ask it until it has converged.
+	if lateHandoverDue(h, dep) {
+		h.spawnPostHandoverHook(convergedLateLoop(h, dep).Run)
 	}
 }
 
@@ -1817,7 +1808,7 @@ func (h *Handler) evaluateStorageDurabilityGate(dep *Deployment, kubeconfigPath 
 		h.log.Error("phase 1 storage gate: NO default StorageClass on the new Sovereign — every PVC without an explicit storageClassName will hang Pending (#3971)",
 			"id", dep.ID,
 		)
-		return "Phase 1 storage durability gate failed: the new Sovereign has NO default StorageClass. Every PVC that omits storageClassName (cnpg, openbao, keycloak, gitea, harbor) will stay Pending forever. The bootstrap-kit's cloud block-storage CSI (bp-hcloud-csi on Hetzner) did not install or did not flip the cluster default. Operator: inspect `kubectl get sc` and `flux get helmrelease bp-hcloud-csi -n flux-system` on the new cluster (#3971)."
+		return "Phase 1 storage durability gate failed: the new Sovereign has NO default StorageClass. Every PVC that omits storageClassName (cnpg, openbao, keycloak, gitea, harbor) will stay Pending forever. The bootstrap-kit's cloud block-storage CSI (the provider's CSI Blueprint) did not install or did not flip the cluster default. Inspect `kubectl get sc` and `flux get helmrelease -n flux-system` on the new cluster (#3971)."
 	}
 
 	if info.Ephemeral {
@@ -1826,7 +1817,7 @@ func (h *Handler) evaluateStorageDurabilityGate(dep *Deployment, kubeconfigPath 
 			"defaultStorageClass", info.Name,
 			"provisioner", info.Provisioner,
 		)
-		return fmt.Sprintf("Phase 1 storage durability gate failed: the new Sovereign's default StorageClass is %q (%s) — ephemeral node-local disk with NO cloud block volume behind it. Every PVC (prod Postgres 3×100Gi, openbao secrets, customer-Org DB, keycloak/gitea/harbor) would be destroyed by a node replacement, invalidating the BCP/DR model. The bootstrap-kit's cloud block-storage CSI (bp-hcloud-csi slot 55a on Hetzner) did not install or did not flip the cluster default to a durable cloud volume. Operator: inspect `kubectl get sc` and `flux get helmrelease bp-hcloud-csi -n flux-system` on the new cluster (#3971).", info.Name, info.Provisioner)
+		return fmt.Sprintf("Phase 1 storage durability gate failed: the new Sovereign's default StorageClass is %q (%s) — ephemeral node-local disk with NO cloud block volume behind it. Every PVC (prod Postgres 3×100Gi, openbao secrets, customer-Org DB, keycloak/gitea/harbor) would be destroyed by a node replacement, invalidating the BCP/DR model. The bootstrap-kit's cloud block-storage CSI (the provider's CSI Blueprint) did not install or did not flip the cluster default to a durable cloud volume. Inspect `kubectl get sc` and `flux get helmrelease -n flux-system` on the new cluster (#3971).", info.Name, info.Provisioner)
 	}
 
 	// Durable default (cloud CSI). PASS. Log the success so the condition
@@ -1888,8 +1879,8 @@ func snapshotSecondaryStatesLocked(dep *Deployment) map[string]map[string]string
 }
 
 // formatRegionHealth renders the #3611 per-region census as a compact
-// log-friendly string, e.g. "me-east-215-a=60/63(primary)
-// me-east-215-b=48/63(DEGRADED)". Used only for structured-log values.
+// log-friendly string, e.g. "<region-a>=60/63(primary)
+// <region-b>=48/63(DEGRADED)". Used only for structured-log values.
 func formatRegionHealth(regions []provisioner.RegionHealth) string {
 	if len(regions) == 0 {
 		return ""
@@ -2032,7 +2023,7 @@ func (h *Handler) runHandoverJobSweep(dep *Deployment) {
 // (#3241). Centralising the recover() + ctx bound + retry loop here
 // keeps both call sites one line.
 //
-// Level-triggered, not edge-triggered. hw126 (c986326a77d391d4)
+// Level-triggered, not edge-triggered. #3243 (dep c986326a77d391d4)
 // proved the prior one-shot shape loses the race against LB-IPAM: the
 // primary's clustermesh-apiserver LB IP landed seconds AFTER the
 // single 3-second fan-out gave up, nothing ever re-ran the establish
@@ -2058,7 +2049,7 @@ func (h *Handler) runHandoverJobSweep(dep *Deployment) {
 // keeps re-running the SAME idempotent establish at the much slower
 // clusterMeshSteadyStateInterval, bounded ONLY by the deployment staying
 // status=ready (its own context.Background()-derived ctx, NOT the retry
-// budget — the budget only governs the bounded convergence phase). hw144
+// budget — the budget only governs the bounded convergence phase). #3585
 // proved why a permanent exit was wrong: the 6 shared-pg replica-auth
 // `<name>-replication`/`-ca` Secrets were copied primary→replica at
 // convergence, the loop converged + exited, then convergence churn
@@ -2075,17 +2066,18 @@ func (h *Handler) runHandoverJobSweep(dep *Deployment) {
 func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 	// #4811 — one establish+heal loop per deployment. A second concurrent
 	// trigger (the startup retry racing markPhase1Done / converged-late, or two
-	// restore passes) LoadOrStores the same dep ID and becomes a no-op instead
+	// restore passes) finds the loop in h.loops and becomes a no-op instead
 	// of spinning a competing loop that thrashes the same idempotent Secret
-	// writes. Cleared on return so a later legitimate re-trigger (the next
+	// writes. Removed on return so a later legitimate re-trigger (the next
 	// catalyst-api roll) still runs.
-	if _, active := h.clusterMeshLoopActive.LoadOrStore(dep.ID, struct{}{}); active {
+	wake, started := h.loops.Start(dep.ID, loopClusterMesh)
+	if !started {
 		h.log.Info("clustermesh: establish loop already active for deployment — skipping duplicate start",
 			"id", dep.ID,
 		)
 		return
 	}
-	defer h.clusterMeshLoopActive.Delete(dep.ID)
+	defer h.loops.Stop(dep.ID, loopClusterMesh)
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -2137,6 +2129,25 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 
 	backoff := initialBackoff
 	for attempt := 1; ; attempt++ {
+		// SOV-340: on the parent the loop ends at the Sovereign's hand-over
+		// and dials nothing while that state is not known (parentLoopPass, clustermesh.go).
+		switch h.parentLoopPass(dep, loopClusterMesh) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			if status := dep.meshLoopStatus(); !clusterMeshLoopMayContinue(status) {
+				h.log.Info("clustermesh: reconcile loop stopped — deployment left the meshable lifecycle statuses",
+					"id", dep.ID, "status", status, "attempt", attempt)
+				return
+			}
+			if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
+				h.log.Warn("clustermesh: reconcile loop retry budget exhausted while the hand-over state was not known",
+					"id", dep.ID, "attempts", attempt, "err", sleepErr)
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		statuses, cnpgPairConverged, err := h.autoEstablishClusterMesh(attemptCtx, dep)
 		cancelAttempt()
@@ -2144,15 +2155,9 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		fullyMeshed := countFullyMeshedRegions(statuses)
 		meshConverged := len(statuses) >= 2 && fullyMeshed == len(statuses)
 		// Convergence for a multi-region deployment requires BOTH the mesh
-		// fully established AND the #3236 cnpg-pair flip landed. hw126 at
-		// 22:38 was mesh-fully-established (2/2) yet the flip correctly
-		// REFUSED because the primary's replica-auth Secrets weren't minted
-		// for another 10 minutes — the prior `fullyMeshed == regions` exit
-		// declared victory anyway and STOPPED, so nothing ever re-ran the
-		// copy+flip and a manual catalyst-api restart was needed. Treating
-		// "meshed but flip not landed" as NOT-converged keeps the loop
-		// retrying on the existing backoff until the flip lands (or the
-		// budget exhausts).
+		// fully established AND the #3236 cnpg-pair flip landed (#3243: the
+		// flip is refused until the primary's replica-auth Secrets are minted,
+		// and a loop that ended at "meshed" never re-ran it).
 		if err == nil && meshConverged && cnpgPairConverged {
 			h.emitClusterMeshProgress(dep, "info",
 				fmt.Sprintf("ClusterMesh reconcile: fully meshed (%d/%d regions) + cnpg-pair flip landed on attempt %d — reconcile loop complete", fullyMeshed, len(statuses), attempt))
@@ -2164,11 +2169,11 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 			dep.crossRegionLanded.Set() // #7902: the every-region gate waits for this
 			// #3583: do NOT exit on first convergence — transition into the
 			// steady-state heal phase so a collaterally-deleted replica-auth
-			// Secret is re-copied on the next pass (hw144). The success event
+			// Secret is re-copied on the next pass (#3585). The success event
 			// above fires exactly once (the operator's "converged" signal);
 			// the heal phase runs on its own long-lived ctx (not the retry
 			// budget) and ends only when the deployment leaves status=ready.
-			h.runClusterMeshSteadyStateHeal(dep)
+			h.runClusterMeshSteadyStateHeal(dep, wake)
 			return
 		}
 		if err != nil {
@@ -2205,14 +2210,14 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		}
 		// Distinguish the two not-yet-converged shapes so the operator
 		// watches the right thing: a partial mesh vs a fully-meshed
-		// cluster still waiting on the cnpg-pair flip (the hw126 state).
+		// cluster still waiting on the cnpg-pair flip (the #3243 state).
 		progress := fmt.Sprintf("%d/%d regions fully meshed", fullyMeshed, total)
 		if meshConverged && !cnpgPairConverged {
 			progress = fmt.Sprintf("%d/%d regions fully meshed but the cnpg-pair flip has not landed (primary replica-auth Secrets likely still pending)", fullyMeshed, total)
 		}
 		h.emitClusterMeshProgress(dep, "warn",
 			fmt.Sprintf("ClusterMesh reconcile: attempt %d ended with %s — retrying in %s", attempt, progress, backoff))
-		if sleepErr := sleepCtx(ctx, backoff); sleepErr != nil {
+		if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
 			h.emitClusterMeshProgress(dep, "warn",
 				fmt.Sprintf("ClusterMesh reconcile: retry budget exhausted after %d attempt(s) with %s — next trigger is a catalyst-api restart or the post-handover finalisation", attempt, progress))
 			h.log.Warn("clustermesh: reconcile loop retry budget exhausted",
@@ -2224,9 +2229,8 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 			)
 			return
 		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
+		if status != statusEveryRegionGate { // phase 1 waits for each pass: no longer pause
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 }
@@ -2237,7 +2241,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 // landed) it does NOT exit; it re-runs the idempotent
 // autoEstablishClusterMesh at the slow clusterMeshSteadyStateInterval for
 // as long as the deployment stays status=ready, so a replica-auth Secret
-// that gets collaterally deleted out of the replica's namespace (hw144:
+// that gets collaterally deleted out of the replica's namespace (#3585:
 // the shared-pg `<name>-replication`/`-ca` Secrets, deleted by convergence
 // churn's gitea/harbor uninstall-remediation loops) is re-copied on the
 // next pass instead of dangling until the next catalyst-api restart.
@@ -2258,7 +2262,10 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 //     caller; steady-state stays quiet (debug-level log) on the common
 //     no-drift pass and only emits a clustermesh-progress event when a
 //     pass actually re-heals or regresses.
-func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
+//   - On the parent it ends at the Sovereign's hand-over (SOV-340): wake is
+//     the channel h.loops gave the loop, which the hand-over signals; nil
+//     waits the full interval.
+func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan struct{}) {
 	interval := h.clusterMeshSteadyStateInterval
 	if interval <= 0 {
 		interval = clusterMeshSteadyStateIntervalDefault
@@ -2289,7 +2296,7 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 			return
 		}
 
-		if sleepErr := sleepCtx(ctx, interval); sleepErr != nil {
+		if sleepErr := lifecycle.Wait(ctx, interval, wake); sleepErr != nil {
 			// ctx cancelled (process shutdown) — stop quietly.
 			h.log.Info("clustermesh: steady-state heal phase stopped — context cancelled",
 				"id", dep.ID,
@@ -2308,19 +2315,15 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 			)
 			return
 		}
-
-		// #4000 — DURABLE secondary-kubeconfig delivery. Re-forward every
-		// on-disk secondary kubeconfig to the chroot's
-		// /api/v1/sovereign/secondary-kubeconfig endpoint on every steady-state
-		// pass. The one-shot handover export (exportSecondaryKubeconfigsToChild)
-		// fires only at fireHandover + operator re-mint; if both windows missed
-		// the chroot's `api.<fqdn>` backend, the chroot's kubeconfigs dir stays
-		// EMPTY forever and the placement resolver collapses every multi-region
-		// app to a false `singleton` (the hw174 ea30d1d816f2eee2 root cause).
-		// The chroot's handler is idempotent (overwrite + AddCluster no-op) and
-		// applies the #3991/#4000 EIP→private-IP heal, so this level-triggered
-		// re-forward makes a fresh prov converge to active-active zero-touch.
-		h.reforwardSecondaryKubeconfigsToChild(dep)
+		// SOV-340: on the parent the heal ends at the Sovereign's hand-over
+		// (the hand-over wakes the wait above) and dials nothing while that
+		// state is not known (parentLoopPass, clustermesh.go).
+		switch h.parentLoopPass(dep, loopClusterMesh) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			continue
+		}
 
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		statuses, cnpgPairConverged, err := h.autoEstablishClusterMesh(attemptCtx, dep)
@@ -2350,7 +2353,7 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 		}
 		// A drift was found and (idempotently) re-healed by this pass — the
 		// copy re-created the deleted Secret(s) / the flip was re-applied.
-		// Surface it so the operator sees the self-heal fire (hw144 shape).
+		// Surface it so the operator sees the self-heal fire (#3585 shape).
 		h.emitClusterMeshProgress(dep, "info",
 			fmt.Sprintf("ClusterMesh steady-state heal: re-reconciled a drift (%d/%d regions meshed, cnpg-pair flip landed=%t) — replica-auth Secrets / gate re-applied", fullyMeshed, len(statuses), cnpgPairConverged))
 		h.log.Info("clustermesh: steady-state heal pass re-reconciled a drift",
@@ -2362,57 +2365,24 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 	}
 }
 
-// fireHandover mints a handover JWT, persists handoverFiredAt +
-// handoverURL onto the deployment record, and emits a typed SSE event
-// `event: handover-ready, data: { handoverURL, expiresAt }` so the
-// wizard's provision page can render the "Open your Sovereign console
-// →" button + auto-redirect immediately (issues #764 + #768).
+// fireHandover proves that this parent can sign the owner in, persists the
+// time of the hand-over onto the deployment record, and emits the SSE event
+// `handover-ready`, on which the wizard shows "Open your Sovereign console"
+// and redirects (issues #764, #768). The link itself is minted per reader
+// (mintHandoverLink), never stored. The Signer is the one of the manual
+// POST /deployments/{id}/mint-handover-token (claims: internal/handoverjwt).
 //
-// The mint goes through h.handoverSigner — the same Signer that backs
-// the manual POST /deployments/{id}/mint-handover-token endpoint
-// (handover_jwt.go). Token claims contract is documented on
-// internal/handoverjwt/signer.go (RS256, 5-minute TTL,
-// aud=https://console.<sovereignFqdn>). The same private key the
-// manual endpoint uses signs the auto-fire token, so Sovereign-side
-// /auth/handover (already live on every otech9X provision) accepts it
-// without any new key distribution.
+// Idempotent: Result.HandoverFiredAt is checked under dep.mu, so a second
+// terminal event of a re-attached watch fires nothing.
 //
-// Idempotency: the function checks dep.Result.HandoverFiredAt ==
-// nil under dep.mu before minting, so a double-fire from a helmwatch
-// flake (informer disconnect + reattach + re-emit terminal event)
-// does NOT mint a second JWT. The first mint wins; the second call
-// returns silently without emitting a duplicate SSE event.
-//
-// Issue #780 — before minting, fireHandover blocks on the new
-// Sovereign's `sovereign-wildcard-tls` Certificate reaching
-// Ready=True via waitForWildcardCert. Phase-1 ready means 38/38
-// HRs are installed but the cert's DNS-01 challenge is a separate
-// downstream watch — it can take 30s-3min to land. Without the
-// gate, the handoverURL points at https://console.<fqdn> while
-// TLS is still self-signed/issuing, and the operator's first
-// click on their new Sovereign hits a browser security warning.
-//
-// Failure modes:
-//   - h.handoverSigner is nil — log + skip. Production catalyst-api
-//     always has a wired Signer (cmd/api/main.go LoadOrGenerate's the
-//     keypair on first boot); a nil Signer is the test-only or
-//     misconfigured-CI path. The wizard falls back to the manual
-//     mint-handover-token endpoint that the operator can hit via the
-//     existing "Open Sovereign console" button on the AdminPage.
-//   - dep.Request.SovereignFQDN empty — log + skip. Same fallback.
-//   - h.handoverSigner.MintToken returns an error — log + skip. The
-//     UI's status=ready + handoverURL=="" branch renders a manual-
-//     mint button so the operator is never silently stranded.
-//   - sovereign-wildcard-tls never reaches Ready=True within
-//     DefaultHandoverCertWaitTimeout — log + emit a warn event +
-//     proceed with the mint. Per issue #780 spec we'd rather emit a
-//     handoverURL the operator can retry than leave them stuck with
-//     status=ready and no redirect at all.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #10 the JWT itself is NEVER logged
-// — only the deployment id + the post-mint expiry timestamp lands in
-// structured logs.
-func (h *Handler) fireHandover(dep *Deployment) {
+// It waits for the wildcard certificate first (waitForWildcardCert, #780) and
+// goes on with a warn event when that wait runs out. Without a Signer, without
+// a SovereignFQDN or when the mint fails it logs and fires nothing: the manual
+// mint endpoint stays. The JWT is never logged (INVIOLABLE-PRINCIPLES.md #10).
+func (h *Handler) fireHandover(dep *Deployment) { fireHandoverOf(h, dep, holdsRecord(h, dep)) }
+
+// fireHandoverOf: held = this parent has to hold the record still when it fires.
+func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 	if h.handoverSigner == nil {
 		h.log.Warn("handover auto-fire: signer not configured; skipping mint",
 			"id", dep.ID,
@@ -2424,18 +2394,16 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	if dep.Result == nil || dep.Result.HandoverFiredAt != nil {
 		// Already fired (a duplicate markPhase1Done from an informer
 		// reattach raced this path) — leave it alone. The original
-		// handoverURL + handoverFiredAt remain on the record.
+		// handoverFiredAt remains on the record.
 		dep.mu.Unlock()
 		return
 	}
 	fqdn := dep.Request.SovereignFQDN
 	depID := dep.ID
+	// Records older than #689 name no owner. The organisation's address may
+	// stand in here only, because this token never leaves the function.
 	owner := dep.OwnerEmail
-	if owner == "" {
-		// Fall back to OrgEmail — pre-#689 deployments may have an
-		// empty OwnerEmail but still carry a valid OrgEmail (e.g.
-		// the wizard's PIN-auth flow stamps both with the same
-		// session.email value at CreateDeployment time).
+	if strings.TrimSpace(owner) == "" {
 		owner = dep.Request.OrgEmail
 	}
 	dep.mu.Unlock()
@@ -2457,24 +2425,14 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		return
 	}
 
-	// Issue #780 — block the mint until the new Sovereign's wildcard
-	// TLS cert (`sovereign-wildcard-tls` in `kube-system`) reaches
-	// Ready=True. Phase-1 ready means 38/38 HRs are installed, but
-	// the DNS-01 challenge for the wildcard cert is a separate
-	// downstream watch — it can take 30s-3min to land after Phase-1
-	// terminates. Without this gate the wizard renders the redirect
-	// button at a console URL whose TLS handshake fails for ~90s,
-	// making the operator's first contact with their new Sovereign a
-	// browser security warning.
-	//
-	// Bounded timeout (DefaultHandoverCertWaitTimeout, 10m): if the
-	// cert never lands, we emit the handoverURL anyway with a warn
-	// event. The operator can retry the redirect in their browser
-	// once TLS settles. This is the lesser evil vs leaving the
-	// deployment stuck with status=ready but no redirect URL.
+	// Bounded: a certificate that never lands delays the hand-over, it does
+	// not stop it (#780).
 	h.waitForWildcardCert(dep)
 
-	tokenStr, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
+	// The hand-over fires only when this parent can sign the owner in. The
+	// token itself is dropped: it lives five minutes and the record for good,
+	// so each reader gets its own (mintHandoverLink).
+	_, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
 	if err != nil {
 		h.log.Error("handover auto-fire: MintToken failed",
 			"id", depID,
@@ -2484,21 +2442,38 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		return
 	}
 	now := time.Now().UTC()
-	expiresAt := now.Add(handoverjwt.DefaultTTL)
-	handoverURL := "https://console." + fqdn + "/auth/handover?token=" + url.QueryEscape(tokenStr)
 
-	// Persist the URL and the timestamps under the lock, BEFORE the SSE
+	// Persist the timestamps under the lock, BEFORE the SSE
 	// emit, so a GET that races the event sees the same values. Nothing
 	// below returns early: the hand-over is complete from here on, and
 	// the wipe route then asks for confirmation (internal/lifecycle).
 	dep.mu.Lock()
-	if dep.Result != nil {
+	if dep.Status != "ready" || dep.wipeAskedAt != nil || (held && !holdsRecord(h, dep)) || (dep.Result != nil && dep.Result.HandoverFiredAt != nil) {
+		// The certificate wait took minutes: a retry, a wipe, a deletion or
+		// another run of this function came first. Writing now would undo it.
+		dep.mu.Unlock()
+		h.log.Warn("handover auto-fire: the record changed during the certificate wait; nothing is handed over", "id", depID)
+		return
+	}
+	completed := dep.Result != nil
+	if completed {
 		dep.Result.HandoverFiredAt = &now
-		dep.Result.HandoverURL = handoverURL
 		dep.Result.HandoverCompletedAt = &now
+		dep.installation.Owe()
+		// The post-back bearer was for the installation. It ends here; only
+		// a region the export below still waits for may use it, for as long
+		// as that wait lasts (kubeconfigroute).
+		if !kubeconfigroute.AwaitsRegion(&dep.Request, dep.ID, now, h.kubeconfigsDir, secondaryKubeconfigsDir()) {
+			dep.kubeconfigBearerHash = ""
+		}
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)
+	if completed {
+		// SOV-340: the parent's standing loops for this Sovereign read the
+		// record now and end (parentLoopPass, clustermesh.go).
+		h.loops.Wake(dep.ID)
+	}
 
 	// Mother → child cutover data transfer. POST the full deployment
 	// record to the child's catalyst-api so its `/api/v1/deployments/{id}/*`
@@ -2512,35 +2487,30 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	go h.exportDeploymentToChild(dep, fqdn)
 
 	// #3376 — ship the phase0 tofu archive to the child so its
-	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive, which
-	// un-gates the cutover (425→fires) → Step 09 patches
+	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive and
+	// records phase HandedOver, which un-gates the cutover (425→fires) → its token mint patches
 	// secret/org-services/provisioning-github-token → the org-services/provisioning init
 	// container proceeds → the tenant-Org funnel completes. Before this,
-	// the archive push lived ONLY in the synchronous FinaliseHandover
-	// wizard path; auto-handover never pushed it, so every fresh prov's
+	// the archive push lived ONLY in the synchronous wizard finalise
+	// path; auto-handover never pushed it, so every fresh prov's
 	// funnel wedged. Fire-and-forget with its own retry, same as the jobs
 	// + deployment exports above.
 	go h.exportTofuArchiveToChild(depID, fqdn)
 
 	// Emit the typed SSE event. The Message field IS the data payload
-	// (see writeSSEEvent in deployments.go) — a JSON object the
-	// wizard parses verbatim. Per #768's contract the payload is
-	// `{handoverURL, expiresAt}`.
-	payload, _ := json.Marshal(map[string]string{
-		"handoverURL": handoverURL,
-		"expiresAt":   expiresAt.Format(time.RFC3339),
-	})
+	// (see writeSSEEvent in deployments.go). It is stored in the event
+	// history, so it carries the fact and no link; the live tail adds a
+	// link for a page that is open now (StreamLogs).
 	h.emitWatchEvent(dep, provisioner.Event{
 		Time:    now.Format(time.RFC3339),
 		Phase:   PhaseHandoverReady,
 		Level:   "info",
-		Message: string(payload),
+		Message: handoverlink.FiredPayload(now.Format(time.RFC3339)),
 	})
 
-	h.log.Info("handover auto-fire: minted + staged",
+	h.log.Info("handover auto-fire: fired",
 		"id", depID,
 		"fqdn", fqdn,
-		"expiresAt", expiresAt.Format(time.RFC3339),
 	)
 }
 
@@ -2960,7 +2930,7 @@ func (h *Handler) recordSecondaryFluxCRDAbsent(dep *Deployment, region string) {
 
 // waitFluxCRDServableForRegion keeps polling a SECONDARY region's apiserver for
 // the Flux HelmRelease CRD AFTER probeFluxCRDAbsentForRegion classified it
-// absent-at-budget (#5012, hw255 recurrence). Under the #3129 PUT-early
+// absent-at-budget (#5012 recurrence, 2026-07-15). Under the #3129 PUT-early
 // invariant a healthy secondary legitimately installs flux minutes after its
 // kubeconfig lands on the mothership (gateway-api CRDs + helm download + the
 // full cilium DaemonSet rollout run in between), so an absent-at-budget verdict
@@ -2998,7 +2968,7 @@ func (h *Handler) waitFluxCRDServableForRegion(ctx context.Context, dep *Deploym
 }
 
 // clearSecondaryFluxCRDAbsent reverses recordSecondaryFluxCRDAbsent for a
-// SECONDARY region whose Flux CRD landed after the probe budget (#5012, hw255
+// SECONDARY region whose Flux CRD landed after the probe budget (#5012
 // recurrence): removes the region from Result.SecondaryFluxCRDAbsentRegions,
 // releases the nil census slot (the caller registers the REAL watcher next, so
 // the #3611 census reports true HR counts instead of a frozen 0/0), and emits
@@ -3045,36 +3015,17 @@ var certificateGVR = schema.GroupVersionResource{
 	Resource: "certificates",
 }
 
-// waitForWildcardCert polls the new Sovereign's apiserver for the
-// `sovereign-wildcard-tls` Certificate's status.conditions[type=Ready]
-// = True before the handover auto-fire mints the JWT. Returns when
-// the cert is Ready OR when the timeout elapses (whichever first).
+// waitForWildcardCert returns when the new Sovereign's `sovereign-wildcard-tls`
+// Certificate is Ready, or when the timeout elapses, whichever comes first: the
+// hand-over never waits for ever; on the timeout it goes on with a log line and
+// a warn event (#780).
 //
-// The function NEVER blocks the handover indefinitely — the timeout
-// is bounded (DefaultHandoverCertWaitTimeout = 10 minutes by default)
-// and on timeout we log + emit a warn event but proceed with the
-// mint. Per issue #780 spec: "If cert doesn't land in 5 min, log +
-// emit handoverURL anyway (operator can retry)".
+// Without a readable kubeconfig or a dynamic client the wait is skipped. A
+// certificate that is not there yet and a transient apiserver error are looked
+// at again: bp-catalyst-platform's templates may land seconds after Phase-1.
 //
-// Graceful degradation when the cert can't be queried:
-//
-//   - dep.Result.KubeconfigPath empty / unreadable → skip the wait.
-//     Sovereign-side / test paths that don't drive a real Sovereign
-//     cluster fall through here. The mint proceeds immediately.
-//   - dynamic client construction fails → log + skip. Same fallback.
-//   - cert not found (404 / NotFound) → keep polling. The cert
-//     resource may not have been applied yet — bp-catalyst-platform's
-//     templates land it once the chart is installed but we may
-//     observe Phase-1 Ready a few seconds before the apply completes.
-//   - apiserver transient error → keep polling. Single-shot blips
-//     (informer disconnect mid-poll) are recovered by the next tick.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4 timeout + poll cadence are
-// runtime-configurable via CATALYST_HANDOVER_CERT_WAIT_TIMEOUT and
-// CATALYST_HANDOVER_CERT_POLL_INTERVAL. Tests inject sub-second
-// values via Handler.handoverCertWaitTimeout +
-// Handler.handoverCertPollInterval so the wait path is exercised
-// deterministically.
+// Timeout and cadence come from CATALYST_HANDOVER_CERT_WAIT_TIMEOUT and
+// CATALYST_HANDOVER_CERT_POLL_INTERVAL; tests set the Handler's fields.
 func (h *Handler) waitForWildcardCert(dep *Deployment) {
 	timeout := h.handoverCertWaitTimeout
 	if timeout == 0 {
@@ -3124,7 +3075,7 @@ func (h *Handler) waitForWildcardCert(dep *Deployment) {
 
 	for {
 		getCtx, cancelGet := context.WithTimeout(context.Background(), pollEvery)
-		ready, observed, certErr := wildcardCertReady(getCtx, dyn)
+		ready, observed, certErr := lifecycle.WildcardCertReady(getCtx, dyn.Resource(certificateGVR).Namespace(sovereignWildcardCertNamespace), sovereignWildcardCertName)
 		cancelGet()
 		if certErr == nil && ready {
 			h.emitWatchEvent(dep, provisioner.Event{
@@ -3187,75 +3138,6 @@ func (h *Handler) sovereignDynamicClientForCertWait(dep *Deployment) (dynamic.In
 		return h.dynamicFactory(string(raw))
 	}
 	return helmwatch.NewDynamicClientFromKubeconfig(string(raw))
-}
-
-// wildcardCertReady inspects the `sovereign-wildcard-tls` Certificate
-// in `kube-system` and returns (ready, observedStatus, err). `ready`
-// is true iff status.conditions has an entry with type=Ready,
-// status=True. `observedStatus` is the raw Ready condition status
-// string (or "<not-found>" / "<no-conditions>" / "<missing-ready>")
-// for telemetry.
-func wildcardCertReady(ctx context.Context, dyn dynamic.Interface) (bool, string, error) {
-	u, err := dyn.Resource(certificateGVR).
-		Namespace(sovereignWildcardCertNamespace).
-		Get(ctx, sovereignWildcardCertName, metav1.GetOptions{})
-	if err == nil {
-		return certificateReady(u)
-	}
-	// PR N (2026-05-17 t143 LE rate-limit incident): when the canonical
-	// `sovereign-wildcard-tls` cert is unavailable (404 / 429 LE rate
-	// limit on the parent domain / DNS01 propagation lag), fall back to
-	// ANY per-FQDN sibling cert matching `sovereign-wildcard-tls-*`
-	// that's already Ready=True. The chart renders both names in
-	// multi-zone configurations (sovereign-wildcard-tls per-zone +
-	// sovereign-wildcard-tls-<fqdn> per-FQDN); either reaching Ready
-	// proves the operator's console.<fqdn> TLS handshake will succeed.
-	// Without this fallback, handover waits the full 10-min budget
-	// before firing degraded — operator browser can't reach the new
-	// Sovereign for that whole window.
-	list, listErr := dyn.Resource(certificateGVR).
-		Namespace(sovereignWildcardCertNamespace).
-		List(ctx, metav1.ListOptions{})
-	if listErr == nil && list != nil {
-		for i := range list.Items {
-			item := &list.Items[i]
-			name := item.GetName()
-			if !strings.HasPrefix(name, sovereignWildcardCertName+"-") {
-				continue
-			}
-			ok, _, _ := certificateReady(item)
-			if ok {
-				return true, "True (via fallback " + name + ")", nil
-			}
-		}
-	}
-	return false, "<not-found>", err
-}
-
-// certificateReady — returns (ready, observedStatus, nil) for a
-// cert-manager.io/v1.Certificate's status.conditions[type=Ready]
-// entry. Mirrors helmReleaseReady's Ready-True scan but on the
-// Certificate shape. Pulled out so the wait helper + a future
-// cutover-time check can share one parser.
-func certificateReady(u *unstructured.Unstructured) (bool, string, error) {
-	conds, ok, err := unstructured.NestedSlice(u.Object, "status", "conditions")
-	if err != nil {
-		return false, "<status-parse-error>", err
-	}
-	if !ok || len(conds) == 0 {
-		return false, "<no-conditions>", nil
-	}
-	for _, c := range conds {
-		m, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		if m["type"] == "Ready" {
-			status, _ := m["status"].(string)
-			return status == "True", status, nil
-		}
-	}
-	return false, "<missing-ready>", nil
 }
 
 // probeReachableForTest runs defaultConsoleReachable's real status-bar

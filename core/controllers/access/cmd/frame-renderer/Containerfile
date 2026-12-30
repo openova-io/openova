@@ -1,0 +1,42 @@
+# access-frame-renderer (ACC-205), the renderer of the review tool
+# access_session_frame, built only by
+# .github/workflows/build-access-frame-renderer.yaml. Headless Chromium and the
+# static Go binary that drives it over the DevTools protocol, with the page
+# frame.html and the vendored player embedded in that binary. No Node, no
+# Playwright, no Python and no shell script in the image or its build: every
+# RUN is in exec form. The Alpine base still carries its busybox. It runs as
+# the numeric non-root user 10001 (the Deployment's) and writes only to the
+# pod's memory /tmp, where Chromium keeps its profile.
+#
+# The stage `test` is the frame package's test binary on the same browser: the
+# workflow runs it for the keyframe test on a 32 MB recording.
+# The build context is the repository root: one go.mod at core/controllers.
+
+FROM docker.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS build
+WORKDIR /workspace/core/controllers
+COPY core/controllers/go.mod core/controllers/go.sum ./
+RUN ["go", "mod", "download"]
+COPY core/controllers/access /workspace/core/controllers/access
+WORKDIR /workspace/core/controllers/access
+ENV CGO_ENABLED=0 GOOS=linux
+RUN ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", "/out/frame-renderer", "./cmd/frame-renderer"]
+RUN ["go", "test", "-c", "-trimpath", "-o", "/out/frame.test", "./internal/frame"]
+
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS browser
+# The packages are pinned to their versions in the base image's Alpine (3.24),
+# the browser the same as the session image's (core/cmd/access-session-agent).
+RUN ["apk", "add", "--no-cache", "chromium=158.0.8127.107-r0", "font-dejavu=2.37-r6", "ca-certificates"]
+RUN ["test", "-x", "/usr/lib/chromium/chromium"]
+# The root is read-only: the browser's home is the memory /tmp as well.
+ENV HOME=/tmp
+USER 10001:10001
+
+FROM browser AS test
+COPY --from=build /out/frame.test /frame.test
+ENV ACCESS_FRAME_CHROME=/usr/lib/chromium/chromium
+ENTRYPOINT ["/frame.test"]
+
+FROM browser
+COPY --from=build /out/frame-renderer /frame-renderer
+EXPOSE 8090
+ENTRYPOINT ["/frame-renderer"]

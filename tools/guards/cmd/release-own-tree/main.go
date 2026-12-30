@@ -28,19 +28,23 @@
 //
 // The chart tests (run 44832081080, commit 7dff3b89f). The release writer fetches
 // origin/main; tests/step6490-secondary-gitea-mirror.sh of
-// platform/self-sovereign-cutover compared the chart with that tip, which already
-// held #8549, and failed on #8549's change. Checks:
+// platform/self-sovereign-cutover (since deleted with its step) compared the chart
+// with that tip, which already held #8549, and failed on #8549's change. Checks:
 //
 //	charttests  no chart test (platform/*/chart/tests/*.sh, products/*/chart/tests/*.sh)
 //	            reads a tree at origin/main with git on one line (archive, show,
 //	            diff, ls-tree, cat-file, checkout, switch, restore, read-tree,
 //	            worktree); a test that needs a second tree takes
-//	            `git merge-base HEAD origin/main`. And step6490 runs in fixture
+//	            `git merge-base HEAD origin/main`. And the chart test of that chart
+//	            that compares its single-region render with the main its tree left,
+//	            tests/step6764-secondary-harbor-prewarm.sh, runs in fixture
 //	            repositories built from the chart: a release checkout (depth 1) of
 //	            a commit after main moved on with a change of the single-region
 //	            render, and a pull request's merge ref after main moved on the same
-//	            way, must pass with the comparison made; a merge ref whose own change
-//	            alters that render must fail.
+//	            way, must pass and find the render the same; a merge ref whose own
+//	            change alters that render must report the difference (the test
+//	            notes it and goes on: most pull requests that touch the chart
+//	            change the render, and its token checks are the no-op proof).
 //
 // Not seen: a tree named through a variable (`ref=origin/main; git archive "$ref"`).
 //
@@ -58,7 +62,7 @@
 //	          And the release writer writes 1.0.2 when the registry holds 1.0.0 with
 //	          other files and 1.0.1, and 1.0.1 when it holds only 1.0.0.
 //
-// It needs bash, git, tar, yq, the python3 the release writer and step6490 call,
+// It needs bash, git, tar, yq, the python3 the release writer calls,
 // and the Helm that blueprint-release.yaml installs (another version stops it).
 //
 // Exit 0: every check holds. Exit 1: findings. Exit 2: could not be prepared.
@@ -90,8 +94,9 @@ const (
 	commitStep   = "Commit + push bootstrap-kit pin bump + blueprint.yaml lockstep"
 	againStep    = "Release writer: release main again when main changed the chart"
 	cutoverChart = "platform/self-sovereign-cutover/chart"
-	cutoverTest  = "tests/step6490-secondary-gitea-mirror.sh"
-	// The pass line of step6490's comparison: without it the comparison was skipped.
+	cutoverTest  = "tests/step6764-secondary-harbor-prewarm.sh"
+	// The two lines of step6764's comparison with the main its tree left: the
+	// render is the same, or it differs. Without either the comparison was skipped.
 	comparedLine = "the ENTIRE single-region render is byte-identical"
 	differsLine  = "single-region render DIFFERS"
 )
@@ -941,7 +946,7 @@ func tipReads(name, text string) []string {
 	return findings
 }
 
-// runCutoverShapes runs step6490 in three fixture repositories built from the chart.
+// runCutoverShapes runs step6764 in three fixture repositories built from the chart.
 func runCutoverShapes(o options, dir string, out io.Writer) ([]string, error) {
 	files, err := lsFiles(o.root, cutoverChart)
 	if err != nil {
@@ -1028,20 +1033,22 @@ func runCutoverShapes(o options, dir string, out io.Writer) ([]string, error) {
 	return findings, nil
 }
 
-// shape runs step6490 in clone: pass says whether it must pass with the
-// comparison made, or fail on the comparison.
-func shape(clone, label string, pass bool, out io.Writer) []string {
+// shape runs step6764 in clone: same says whether it must pass and find the
+// render the same as the main its tree left, or report the difference.
+func shape(clone, label string, same bool, out io.Writer) []string {
 	chart := filepath.Join(clone, cutoverChart)
 	text, err := combined(clone, baseEnv(), filepath.Join(chart, cutoverTest), chart)
 	switch {
-	case pass && err != nil:
+	case same && err != nil:
 		return []string{fmt.Sprintf("charttests: %s: %s failed (%v); it must judge the tree of its own commit:\n%s", label, cutoverTest, err, around(text, differsLine, 12))}
-	case pass && !strings.Contains(text, comparedLine):
+	case same && strings.Contains(text, differsLine):
+		return []string{fmt.Sprintf("charttests: %s: %s compared with a tree other than the one its commit left main at; it must judge the tree of its own commit:\n%s", label, cutoverTest, around(text, differsLine, 12))}
+	case same && !strings.Contains(text, comparedLine):
 		return []string{fmt.Sprintf("charttests: %s: %s passed without making its comparison (no line %q):\n%s", label, cutoverTest, comparedLine, tail(text, 12))}
-	case !pass && (err == nil || !strings.Contains(text, differsLine)):
-		return []string{fmt.Sprintf("charttests: %s: %s did not fail on the change (%v); its comparison cannot fail:\n%s", label, cutoverTest, err, tail(text, 12))}
+	case !same && !strings.Contains(text, differsLine):
+		return []string{fmt.Sprintf("charttests: %s: %s did not report the change (%v); its comparison cannot fail:\n%s", label, cutoverTest, err, tail(text, 12))}
 	}
-	say(out, "ok   charttests: %s: %s %s\n", label, cutoverTest, map[bool]string{true: "passed with its comparison made", false: "failed on the change"}[pass])
+	say(out, "ok   charttests: %s: %s %s\n", label, cutoverTest, map[bool]string{true: "passed with its comparison made", false: "reported the change"}[same])
 	return nil
 }
 

@@ -132,3 +132,63 @@ func TestPaths(t *testing.T) {
 		t.Fatal("lease file must live outside regions/ so no Flux applies it")
 	}
 }
+
+func TestApplicationOwner_StampsEveryHelmReleaseAndReadsItBack(t *testing.T) {
+	hr := func(name string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{}
+		o.SetKind("HelmRelease")
+		o.SetName(name)
+		return o
+	}
+	cm := &unstructured.Unstructured{}
+	cm.SetKind("ConfigMap")
+	cm.SetName("carrier")
+	labelled := hr("obs-mgmt-a")
+	labelled.SetLabels(map[string]string{"catalyst.openova.io/app": "obs"})
+	objs := []*unstructured.Unstructured{labelled, hr("obs-mgmt-b"), cm}
+
+	if n := SetApplicationOwner(objs, "obs", "acme"); n != 2 {
+		t.Fatalf("stamped %d objects, want the 2 HelmReleases", n)
+	}
+	for _, o := range objs[:2] {
+		ns, name, ok := ApplicationOwner(o)
+		if !ok || ns != "acme" || name != "obs" {
+			t.Errorf("%s: owner = %q/%q ok=%v, want acme/obs", o.GetName(), ns, name, ok)
+		}
+	}
+	if got := labelled.GetLabels()["catalyst.openova.io/app"]; got != "obs" {
+		t.Errorf("an existing label was lost: %q", got)
+	}
+	if len(cm.GetLabels()) != 0 {
+		t.Errorf("a ConfigMap was stamped: %v", cm.GetLabels())
+	}
+	// The labels survive the file format.
+	data, err := Marshal(objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns, name, ok := ApplicationOwner(back[1]); !ok || ns != "acme" || name != "obs" {
+		t.Errorf("after Marshal and Parse: %q/%q ok=%v", ns, name, ok)
+	}
+}
+
+func TestApplicationOwner_BothLabelsRequired(t *testing.T) {
+	for _, labels := range []map[string]string{
+		nil,
+		{ApplicationLabel: "obs"},
+		{ApplicationNamespaceLabel: "acme"},
+		{ApplicationLabel: "", ApplicationNamespaceLabel: "acme"},
+		{"catalyst.openova.io/app": "obs"},
+	} {
+		o := &unstructured.Unstructured{}
+		o.SetKind("HelmRelease")
+		o.SetLabels(labels)
+		if ns, name, ok := ApplicationOwner(o); ok {
+			t.Errorf("labels %v: owner %q/%q, want none", labels, ns, name)
+		}
+	}
+}

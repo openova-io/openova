@@ -120,14 +120,16 @@ $(sed 's|/work/egress-deny.yaml|'"${TMP}"'/work/egress-deny.yaml|g' "${block}")
 echo \"POLICY_APPLIED=[\${POLICY_APPLIED}]\"" ) 2>&1
 }
 
-# ── run_verdict <block-file> <POLICY_APPLIED> <ENFORCE_CIDR_BLOCK> ───────────
+# ── run_verdict <block-file> <POLICY_APPLIED> <ENFORCE_CIDR_BLOCK> [<DEFAULT_DENY_EGRESS>]
 #    The verdict deletes step 03's pull-credential copy and releases kured's hold
 #    (#7938, #7903): the stub answers those calls, never a real cluster.
 run_verdict() {
   local block="$1" applied="$2" enforce="$3"
   ( export PATH="${TMP}:${PATH}"
     sh -c "${SHELL_OPTS}
-new_failures=0
+new_failures=0; RUN_ID=7
+status_record() { echo \"RECORD \$1=\$2\"; }
+DEFAULT_DENY_EGRESS='${4:-true}'
 POLICY_APPLIED='${applied}'
 ENFORCE_CIDR_BLOCK='${enforce}'
 DURATION_SECONDS=600
@@ -167,16 +169,16 @@ else
   fail "ClusterRole does NOT grant ciliumclusterwidenetworkpolicies verb(s):${MISSING_VERBS} (granted: ${CCNP_VERBS:-none}) — an apply over an existing hold is a PATCH and would 403 (#6309)"
 fi
 
-# ── Case 3 — region A must delete before it applies, like the secondary leg ──
+# ── Case 3 — a hold that an earlier run left goes before region A applies ────
 extract_block "${TMP}/render.yaml" 'if [ -f /work/egress-deny.yaml ]; then' "${TMP}/apply.sh" >/dev/null || {
   fail "could not extract the region-A apply block from the render"; echo "RESULT: FAIL (${FAILURES})"; exit 1
 }
-if grep -q 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true' "${TMP}/apply.sh" \
-   && [ "$(grep -n 'kubectl delete ciliumclusterwidenetworkpolicy' "${TMP}/apply.sh" | head -1 | cut -d: -f1)" \
-        -lt "$(grep -n 'kubectl apply -f /work/egress-deny.yaml' "${TMP}/apply.sh" | head -1 | cut -d: -f1)" ]; then
-  pass "region-A leg deletes a stale cutover-egress-block BEFORE applying"
+release_at="$(grep -n 'hold_release || step_fail' "${TMP}/render.yaml" | sed -n 1p | cut -d: -f1)"
+apply_at="$(grep -n 'kubectl apply -f /work/egress-deny.yaml' "${TMP}/render.yaml" | sed -n 1p | cut -d: -f1)"
+if [ -n "${release_at}" ] && [ -n "${apply_at}" ] && [ "${release_at}" -lt "${apply_at}" ]; then
+  pass "a stale cutover-egress-block is removed BEFORE the apply (tests/egress-hold-is-true.sh runs it)"
 else
-  fail "region-A leg applies without deleting first — a leaked hold turns the apply into a PATCH (#6309)"
+  fail "region-A leg applies without a release first — a leaked hold stands through the part before the hold (#6309)"
 fi
 
 # ── Case 4 — apply FAILURE must be fatal, not a WARN that keeps going ───────
@@ -236,6 +238,15 @@ elif [ "${RC_OPTOUT}" -eq 0 ]; then
   pass "explicit enforceCIDRBlock=false opt-out still exits 0, but is never called a proof"
 else
   fail "the documented enforceCIDRBlock=false opt-out now fails the step (rc=${RC_OPTOUT}) — that is a different change than #6309 asked for"
+fi
+
+V_BLOCKLIST="$(run_verdict "${TMP}/verdict.sh" "yes" "true" "false")"; RC_BLOCKLIST=$?
+if [ "${RC_BLOCKLIST}" -eq 0 ] && ! grep -q 'PASSED' <<<"${V_BLOCKLIST}" \
+  && grep -q 'egressTest.defaultDenyEgress=false, .* NOT the ADR-0002 sovereignty proof' <<<"${V_BLOCKLIST}" \
+  && grep -q '^RECORD step.egress-block-test.notAProof=7:egressTest.defaultDenyEgress=false' <<<"${V_BLOCKLIST}"; then
+  pass "defaultDenyEgress=false denied a list of addresses only: the log and the report say it is no proof"
+else
+  fail "defaultDenyEgress=false is reported as a proof (rc=${RC_BLOCKLIST}): ${V_BLOCKLIST}"
 fi
 
 V_HELD="$(run_verdict "${TMP}/verdict.sh" "yes" "true")"; RC_HELD=$?

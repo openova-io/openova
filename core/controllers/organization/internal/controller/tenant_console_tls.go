@@ -4,7 +4,7 @@
 // 4635277cae4ffed9): a customer Organization that picks a free-subdomain
 // hostname under a pool parent zone — e.g. `console.demo.omani.works`
 // under the `omani.works` org-pool parent — resolves in DNS to the
-// console LoadBalancer (212.72.24.33) and routes over HTTP, but the
+// console LoadBalancer and routes over HTTP, but the
 // HTTPS handshake fails the cert SAN match:
 //
 //	curl: (60) SSL: no alternative certificate subject name matches
@@ -71,6 +71,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -107,11 +108,13 @@ var gatewayGVK = schema.GroupVersionKind{
 // Console-TLS defaults (overridable via the Reconciler's env-configured
 // fields). They match the canonical console Gateway placement
 // (clusters/_template/sovereign-tls/cilium-gateway-console.yaml) and the
-// DNS-01 ClusterIssuer every Sovereign installs.
+// own-zone DNS-01 ClusterIssuer, which answers in the Sovereign's own
+// PowerDNS for every Organization pool domain (SOV-330); the parent's
+// issuer pair is not rendered on a Sovereign (SOV-311).
 const (
 	consoleGatewayDefaultName      = "cilium-gateway-console"
 	consoleGatewayDefaultNamespace = "kube-system"
-	consoleTLSDefaultClusterIssuer = "letsencrypt-dns01-prod-powerdns"
+	consoleTLSDefaultClusterIssuer = "letsencrypt-dns01-prod-own-zone"
 	consoleTLSDefaultCertNamespace = "kube-system"
 
 	// Per-Org console HTTPRoute backend defaults (#4186). The route + these
@@ -340,66 +343,98 @@ func (r *Reconciler) reconcileTenantConsoleTLS(ctx context.Context, org *orgapi.
 	if !ok {
 		return false, nil
 	}
+	out := r.consoleTLS(ctx, org, names)
+	if out.certErr != nil {
+		return false, fmt.Errorf("org wildcard cert for %q: %w", names.WildcardHost, out.certErr)
+	}
+	errs := append(append([]string(nil), out.errs...), out.waitErrs...)
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return out.changed, fmt.Errorf("console listener for %q: %s", names.WildcardHost, strings.Join(errs, "; "))
+	}
+	return out.changed, nil
+}
 
-	certChanged, err := r.reconcileOrgWildcardCert(ctx, org, names)
-	if err != nil {
-		return false, fmt.Errorf("org wildcard cert for %q: %w", names.WildcardHost, err)
+// consoleTLSOutcome is what one write of the console TLS objects did: the live
+// Certificate, the error of its write, whether anything changed, the failures
+// of the regions and, apart, the copies that wait for the host Secret to be
+// issued (waitErrs: not a failure while the Certificate is not Ready).
+type consoleTLSOutcome struct {
+	cert     *unstructured.Unstructured
+	certErr  error
+	changed  bool
+	waiting  bool
+	errs     []string
+	waitErrs []string
+}
+
+// regionErr joins the failures of the regions, sorted; nil when there is none.
+func (o consoleTLSOutcome) regionErr() error {
+	if len(o.errs) == 0 {
+		return nil
+	}
+	errs := append([]string(nil), o.errs...)
+	sort.Strings(errs)
+	return errors.New(strings.Join(errs, "; "))
+}
+
+// consoleTLS writes the Certificate in the host region, then, in every region,
+// the copy of its issued Secret (every region but the host) and the listener
+// pair. The TLS step (tlsStep) reads its outcome.
+func (r *Reconciler) consoleTLS(ctx context.Context, org *orgapi.Organization, names orgConsoleTLSNames) consoleTLSOutcome {
+	var out consoleTLSOutcome
+	out.cert, out.changed, out.certErr = r.reconcileOrgWildcardCert(ctx, org, names)
+	if out.certErr != nil {
+		return out
 	}
 
 	// #5246 — the listener pair goes into EVERY region the Sovereign serves.
 	// The organization-controller Deployment exists in region A only, so the
 	// manager's client can structurally only ever reach region A; the console
 	// ELB pool forwards customer TLS to every region's nodes. A region with no
-	// per-Org listener resets the handshake, which is the measured hw292
+	// per-Org listener resets the handshake, which is the measured
 	// 5/10-vs-10/10 split. See tenant_console_tls_regions.go.
 	res := r.consoleRegionTargets(ctx)
-	changed := certChanged
-	var errs []string
 	for _, tgt := range res.Targets {
 		if !tgt.Host {
 			// The Certificate is issued once, in the host region; the peer
 			// region gets the ISSUED Secret mirrored so its listener has
 			// material to terminate on (one LE issuance per Org, not N).
 			mirrored, mirrorErr := r.mirrorConsoleOrgCertSecret(ctx, tgt.Client, names)
-			if mirrorErr != nil {
-				errs = append(errs, fmt.Sprintf("region %q cert mirror: %s", tgt.Region, mirrorErr))
+			switch {
+			case errors.Is(mirrorErr, errSecretNotIssued):
+				out.waiting = true
+				out.waitErrs = append(out.waitErrs, fmt.Sprintf("region %q cert mirror: %s", tgt.Region, mirrorErr))
+			case mirrorErr != nil:
+				out.errs = append(out.errs, fmt.Sprintf("region %q cert mirror: %s", tgt.Region, mirrorErr))
 			}
-			changed = changed || mirrored
+			out.changed = out.changed || mirrored
 		}
 		listenerChanged, listenerErr := r.ensureConsoleOrgListener(ctx, tgt.Client, names)
 		if listenerErr != nil {
-			errs = append(errs, fmt.Sprintf("region %q listener: %s", tgt.Region, listenerErr))
+			out.errs = append(out.errs, fmt.Sprintf("region %q listener: %s", tgt.Region, listenerErr))
 			continue
 		}
-		changed = changed || listenerChanged
+		out.changed = out.changed || listenerChanged
 	}
 	// A region we could not even resolve a client for was never written and
 	// must never be silently absent from the outcome — that is the exact shape
 	// (#5246) in which a "wrote it everywhere" claim is made over a region set
 	// the same step already lost.
-	for _, u := range res.Unwired {
-		errs = append(errs, "unwired secondary region: "+u)
-	}
-	for _, u := range res.Unreachable {
-		errs = append(errs, "unreachable secondary region: "+u)
-	}
-	for _, u := range res.Undecidable {
-		errs = append(errs, "undecidable secondary-region count: "+u)
-	}
-	if len(errs) > 0 {
-		sort.Strings(errs)
-		return changed, fmt.Errorf("console listener for %q: %s", names.WildcardHost, strings.Join(errs, "; "))
-	}
-	return changed, nil
+	out.errs = append(out.errs, res.unreachedErrors()...)
+	return out
 }
 
 // reconcileOrgWildcardCert create-or-updates the per-Org cert-manager
 // Certificate for `*.<slug>.<parentDomain>` + `<slug>.<parentDomain>`
 // (the 2-label SAN that covers `console.<slug>.<parentDomain>` — the
-// apex pool wildcard `*.<parentDomain>` cannot, #4241). Idempotent:
-// re-applies the desired spec only when it drifts (cert-manager treats
-// an unchanged spec as a no-op, so this does not trigger re-issuance).
-func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.Organization, names orgConsoleTLSNames) (bool, error) {
+// apex pool wildcard `*.<parentDomain>` cannot, #4241), and returns the live
+// Certificate. Idempotent: re-applies the desired spec only when it drifts
+// (cert-manager treats an unchanged spec as a no-op, so this does not trigger
+// re-issuance); a Certificate whose spec is right but which lacks a label of
+// ours (one catalyst-api wrote before CTL-204) gets the labels only, which
+// requests no certificate.
+func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.Organization, names orgConsoleTLSNames) (*unstructured.Unstructured, bool, error) {
 	ns := r.consoleTLSCertNamespace()
 	name := names.CertName
 
@@ -407,6 +442,7 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 		"app.kubernetes.io/managed-by":      "catalyst",
 		"openova.io/managed-by":             "organization-controller",
 		"openova.io/sovereign":              org.Spec.SovereignRef,
+		OrganizationLabel:                   org.Name,
 		"catalyst.openova.io/component":     "cilium-gateway-console",
 		"catalyst.openova.io/parent-zone":   names.ParentDomain,
 		"catalyst.openova.io/org-subdomain": names.Slug,
@@ -437,28 +473,41 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &current)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("get Certificate %s/%s: %w", ns, name, err)
+			return nil, false, fmt.Errorf("get Certificate %s/%s: %w", ns, name, err)
 		}
 		if err := r.Create(ctx, &desired); err != nil {
 			if apierrors.IsAlreadyExists(err) {
-				return true, nil
+				return &desired, true, nil
 			}
-			return false, fmt.Errorf("create Certificate %s/%s: %w", ns, name, err)
+			return nil, false, fmt.Errorf("create Certificate %s/%s: %w", ns, name, err)
 		}
-		return true, nil
+		return &desired, true, nil
 	}
 
 	// Update only if the spec actually drifted, to avoid needless
-	// re-issuance churn on a busy reconcile loop.
-	if specEqual(current.Object["spec"], desiredSpec) {
-		return false, nil
+	// re-issuance churn on a busy reconcile loop; labels alone are merged
+	// without touching the spec.
+	specOK := specEqual(current.Object["spec"], desiredSpec)
+	merged, labelsOK := current.GetLabels(), true
+	if merged == nil {
+		merged = map[string]string{}
 	}
-	current.Object["spec"] = desiredSpec
-	current.SetLabels(labels)
+	for k, v := range labels {
+		if merged[k] != v {
+			merged[k], labelsOK = v, false
+		}
+	}
+	if specOK && labelsOK {
+		return &current, false, nil
+	}
+	if !specOK {
+		current.Object["spec"] = desiredSpec
+	}
+	current.SetLabels(merged)
 	if err := r.Update(ctx, &current); err != nil {
-		return false, fmt.Errorf("update Certificate %s/%s: %w", ns, name, err)
+		return nil, false, fmt.Errorf("update Certificate %s/%s: %w", ns, name, err)
 	}
-	return true, nil
+	return &current, true, nil
 }
 
 // ensureConsoleOrgListener appends the per-Org `*.<slug>.<parentDomain>`
@@ -477,7 +526,11 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 // pool spans every region's nodes, so the pair must be appended to every
 // region's console Gateway; the caller fans this over consoleRegionTargets.
 //
-// NET-191 — both listeners admit HTTPRoutes only from the Organization's
+// The plain listener admits only the Gateway's own namespace, and the redirect
+// route to https is written there first (tenant_http_redirect.go): nothing an
+// Organization runs is served unencrypted.
+//
+// NET-191 — the HTTPS listener admits HTTPRoutes only from the Organization's
 // namespace and the console route namespace (orglistener.AllowedRoutes), so a
 // route of another Organization never attaches to this Organization's host
 // names. The Organization's namespace is names.Slug: every door that creates
@@ -539,8 +592,15 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 			"hostname":      hostname,
 			"port":          httpPort,
 			"protocol":      "HTTP",
-			"allowedRoutes": orglistener.AllowedRoutes(names.Slug, r.consoleRouteNamespace()),
+			"allowedRoutes": orglistener.RedirectOnlyRoutes(),
 		},
+	}
+
+	// The redirect is written before the listener that admits nothing else, so
+	// port 80 goes from the former answer to the 301 with no 404 in between.
+	redirectChanged, err := r.ensureHTTPRedirectRoute(ctx, c, names)
+	if err != nil {
+		return false, fmt.Errorf("redirect to https of %q: %w", hostname, err)
 	}
 
 	// Pass 1 — repair drift IN PLACE on a listener we already own.
@@ -595,8 +655,8 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	if !changed {
 		// Both listeners present AND already carrying the desired hostname,
 		// port, protocol and certificateRef, and the passthrough listeners as
-		// listed — idempotent no-op.
-		return false, nil
+		// listed — no write to the Gateway.
+		return redirectChanged, nil
 	}
 
 	if err := unstructured.SetNestedSlice(gw.Object, listeners, "spec", "listeners"); err != nil {
@@ -628,10 +688,17 @@ func (r *Reconciler) teardownTenantConsoleTLS(ctx context.Context, org *orgapi.O
 	if !ok {
 		return false, nil
 	}
+	return r.teardownConsoleTLSNames(ctx, names, true)
+}
 
+// teardownConsoleTLSNames removes, in every region, the listener pair of the
+// names (when withListeners) and the copy of the Secret, then the Certificate
+// and its Secret in the host region. The TLS step calls it without the
+// listeners for a former host whose listener names are the current ones.
+func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConsoleTLSNames, withListeners bool) (bool, error) {
 	// #5246 — strip the pair in EVERY region the up-path may have written it
 	// into. A region-A-only teardown is what leaves a deleted Org's listeners
-	// on a peer region's Gateway forever: measured on hw292, region B's
+	// on a peer region's Gateway forever: as measured, region B's
 	// console Gateway still carried `console-https-r17probe` /
 	// `console-http-r17probe` days after that Org was deleted, while carrying
 	// nothing for either LIVE Org.
@@ -639,12 +706,20 @@ func (r *Reconciler) teardownTenantConsoleTLS(ctx context.Context, org *orgapi.O
 	listenerChanged := false
 	var errs []string
 	for _, tgt := range res.Targets {
-		removed, err := r.removeConsoleOrgListener(ctx, tgt.Client, names)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("region %q listener: %s", tgt.Region, err))
-			continue
+		if withListeners {
+			removed, err := r.removeConsoleOrgListener(ctx, tgt.Client, names)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q listener: %s", tgt.Region, err))
+				continue
+			}
+			listenerChanged = listenerChanged || removed
+			gone, err := deleteRouteNamed(ctx, tgt.Client, r.consoleGatewayNamespace(), httpRedirectRouteName(names))
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q redirect to https: %s", tgt.Region, err))
+				continue
+			}
+			listenerChanged = listenerChanged || gone
 		}
-		listenerChanged = listenerChanged || removed
 		if tgt.Host {
 			continue
 		}
@@ -676,10 +751,10 @@ func (r *Reconciler) teardownTenantConsoleTLS(ctx context.Context, org *orgapi.O
 	// "cert-manager-GC'd with it". That is only true when cert-manager runs with
 	// `--enable-certificate-owner-ref`, which stamps an ownerRef from the Secret
 	// to its Certificate. That flag is OFF by default and is absent from the
-	// cert-manager Deployment args on hw292, so deleting the Certificate leaves
+	// cert-manager Deployment args, so deleting the Certificate leaves
 	// the Secret behind with no owner and nothing to collect it.
 	//
-	// Measured on hw292 2026-08-08, Org `r17probe` deleted 4d21h earlier:
+	// Measured on 2026-08-08, Org `r17probe` deleted 4d21h earlier:
 	//   Certificate org-wildcard-tls-r17probe-omani-homes   -> 0 (teardown worked)
 	//   Secret      org-wildcard-tls-r17probe-omani-homes   -> 1 (survived)
 	// with a live-Org control still showing both, so this is a real orphan and

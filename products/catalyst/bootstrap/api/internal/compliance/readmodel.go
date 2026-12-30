@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,10 +42,13 @@ type SourceKeyer interface {
 }
 
 type clusterState struct {
-	bySource map[ObjectRef][]Finding // the findings of each source object
-	dropped  map[ObjectRef]int       // the results of each source object that no producer of the model owns
-	refs     map[SubjectKey]int      // how many findings name each subject
-	subjects map[SubjectKey]Subject  // every subject with a finding
+	bySource  map[ObjectRef][]SubjectKey     // the subjects that the findings of each source object name, each once
+	bySubject map[SubjectKey]subjectFindings // the findings of each subject, in their fixed order
+	dropped   map[ObjectRef]int              // the results of each source object that no producer of the model owns
+	subjects  map[SubjectKey]Subject         // every subject with a finding
+	// conformance holds each source object that has results of the conformance
+	// suite: never findings of a subject, listed by route R18 (CMP-150)
+	conformance map[ObjectRef]bool
 }
 
 // ReadModel holds, per cluster, the model loaded from the cluster's own
@@ -60,6 +64,10 @@ type ReadModel struct {
 	waivers  Waivers // the active waivers of each cluster (WaiversFrom); nil: none
 	// benchmarks lists the scanner's benchmark reports of a cluster for route R15 (BenchmarksFrom, CMP-121); nil: none is read
 	benchmarks func(cluster string) ([]NativeReport, error)
+	// runtime is the source of rule R (RuntimeFrom, CMP-101); nil: no cluster has runtime data
+	runtime RuntimeSource
+	// usage is the read of the memory usage of the measure memory-efficiency (UsageFrom, CMP-170); nil: none is read
+	usage *Usage
 
 	mu       sync.RWMutex
 	models   map[string]*Model // the valid model of each cluster
@@ -113,10 +121,13 @@ type Waivers interface {
 }
 
 // DecisionRef is a decision whose target holds a subject: its check, name and
-// state, and its row of route R8.
+// state, and its row of route R8. Remediation marks a remediation request
+// (CMP-085): it is listed with the subject's decisions, and a finding row
+// never names it as its waiver.
 type DecisionRef struct {
 	Check, Name, State string
 	Row                any
+	Remediation        bool
 }
 
 // WaiversFrom makes w the source of the waivers of every cluster, and
@@ -253,9 +264,14 @@ func ChangeKind(kind string) string {
 	return KindFinding
 }
 
-// Current returns every subject of the cluster that has a finding, in key order.
-func (rm *ReadModel) Current(cluster string) []Subject {
-	return rm.subjectsOf(cluster)
+// Current returns every subject of the cluster that has a finding, in key
+// order; only those of the namespaces, when any are given.
+func (rm *ReadModel) Current(cluster string, namespaces ...string) []Subject {
+	all := rm.subjectsOf(cluster)
+	if len(namespaces) > 0 {
+		all = slices.DeleteFunc(all, func(s Subject) bool { return !slices.Contains(namespaces, s.Key.Namespace) })
+	}
+	return all
 }
 
 // Handles reports whether the read model consumes events of kind: the kinds
@@ -333,7 +349,11 @@ func sourceKey(a Adapter, ev k8scache.Event) ObjectRef {
 // Apply replaces every finding of the event's object with what its adapter
 // now returns. It returns the subjects the change touched that still have a
 // finding, and those that lost their last one, both in key order. A finding
-// whose source no producer owns is dropped and counted. An event of kind
+// whose source no producer owns is dropped and counted. A result of the
+// conformance suite (SourceConformance) is neither kept nor dropped: while an
+// object has or had such results, current holds a subject of kind
+// ConformanceKind named after the object, which has no finding (CMP-150).
+// An event of kind
 // k8scache.KindComplianceModel goes to ApplyModel; an object that does not
 // load is logged with warn and changes nothing. After it the objects of a
 // ModelReader's kinds are applied again (reapply). An event of kind
@@ -358,9 +378,13 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	}
 	ref := sourceKey(a, ev)
 	var kept []Finding
-	dropped := 0
+	dropped, conformance := 0, false
 	facts := map[SubjectKey]Subject{}
 	for _, f := range a.Apply(ev, rm.resolver) {
+		if f.Source == SourceConformance {
+			conformance = true // neither a finding nor dropped: route R18 reads it from the cache
+			continue
+		}
 		if !rm.owned(ev.Cluster, f.Source) {
 			dropped++
 			continue
@@ -375,22 +399,26 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	defer rm.mu.Unlock()
 	cs := rm.clusters[ev.Cluster]
 	if cs == nil {
-		cs = &clusterState{bySource: map[ObjectRef][]Finding{}, dropped: map[ObjectRef]int{}, refs: map[SubjectKey]int{}, subjects: map[SubjectKey]Subject{}}
+		cs = &clusterState{bySource: map[ObjectRef][]SubjectKey{}, bySubject: map[SubjectKey]subjectFindings{}, dropped: map[ObjectRef]int{}, subjects: map[SubjectKey]Subject{}, conformance: map[ObjectRef]bool{}}
 		rm.clusters[ev.Cluster] = cs
 	}
 	touched := map[SubjectKey]bool{}
-	for _, f := range cs.bySource[ref] {
-		touched[f.Subject] = true
-		cs.refs[f.Subject]--
+	for _, k := range cs.bySource[ref] {
+		touched[k] = true
 	}
+	perSubject := map[SubjectKey][]Finding{}
 	for _, f := range kept {
 		touched[f.Subject] = true
-		cs.refs[f.Subject]++
+		perSubject[f.Subject] = append(perSubject[f.Subject], f)
 	}
 	if len(kept) == 0 {
 		delete(cs.bySource, ref)
 	} else {
-		cs.bySource[ref] = kept
+		named := make([]SubjectKey, 0, len(perSubject))
+		for k := range perSubject {
+			named = append(named, k)
+		}
+		cs.bySource[ref] = named
 	}
 	if dropped == 0 {
 		delete(cs.dropped, ref)
@@ -398,20 +426,33 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 		cs.dropped[ref] = dropped
 	}
 	for k := range touched {
-		if cs.refs[k] <= 0 {
+		sf := cs.bySubject[k].with(ref, perSubject[k])
+		if len(sf.findings) == 0 {
 			s, ok := cs.subjects[k]
 			if !ok {
 				s = Subject{Key: k}
 			}
-			delete(cs.refs, k)
+			delete(cs.bySubject, k)
 			delete(cs.subjects, k)
 			gone = append(gone, s)
 			continue
 		}
+		cs.bySubject[k] = sf
 		if s, ok := facts[k]; ok {
 			cs.subjects[k] = s
 		}
 		current = append(current, cs.subjects[k])
+	}
+	// A change of the conformance results of the object names the object as a
+	// subject of kind ConformanceKind that has no finding, so the change frame
+	// names the Sovereign, whose route R18 lists them.
+	if conformance || cs.conformance[ref] {
+		current = append(current, Subject{Key: SubjectKey{Cluster: ev.Cluster, Kind: ConformanceKind, Name: ref.Name}})
+	}
+	if conformance {
+		cs.conformance[ref] = true
+	} else {
+		delete(cs.conformance, ref)
 	}
 	sortSubjects(current)
 	sortSubjects(gone)
@@ -516,28 +557,41 @@ type view struct {
 	subjects  []Subject
 	bySubject map[SubjectKey][]Finding
 	covers    Covers
+	runtime   runtimeView // rule R (CMP-101)
+	usage     usageView   // the measure memory-efficiency (CMP-170)
 }
 
 func (rm *ReadModel) view(cluster string) view {
-	m, covers := rm.modelOf(cluster), rm.coversOf(cluster)
-	rm.mu.RLock()
-	cs := rm.clusters[cluster]
-	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers}
-	var all []Finding
-	if cs != nil {
+	return rm.viewOf(cluster, func(cs *clusterState) []Subject {
+		subjects := make([]Subject, 0, len(cs.subjects))
 		for _, s := range cs.subjects {
-			v.subjects = append(v.subjects, s)
+			subjects = append(subjects, s)
 		}
-		for _, fs := range cs.bySource {
-			all = append(all, fs...)
+		return subjects
+	})
+}
+
+// viewOf is the view of the subjects of the cluster that pick returns; pick
+// runs under the read lock. The findings are already in order (Apply), so the
+// work is that of the picked subjects.
+func (rm *ReadModel) viewOf(cluster string, pick func(*clusterState) []Subject) view {
+	m, covers := rm.modelOf(cluster), rm.coversOf(cluster)
+	rv, uv := rm.runtimeOf(m, covers), rm.usage.of(m) // before the lock: each source has a lock of its own
+	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers, runtime: rv, usage: uv}
+	rm.mu.RLock()
+	if cs := rm.clusters[cluster]; cs != nil {
+		v.subjects = pick(cs)
+		for i := range v.subjects {
+			s := &v.subjects[i]
+			sf := cs.bySubject[s.Key]
+			v.bySubject[s.Key] = slices.Clip(sf.findings)
+			if sf.exposure != "" { // a finding that names its subject's exposure is its one writer
+				s.Exposure = sf.exposure
+			}
 		}
 	}
 	rm.mu.RUnlock()
 	sortSubjects(v.subjects)
-	sort.SliceStable(all, func(i, j int) bool { return findingLess(all[i], all[j]) })
-	for _, f := range all {
-		v.bySubject[f.Subject] = append(v.bySubject[f.Subject], f)
-	}
 	return v
 }
 
@@ -555,13 +609,13 @@ func (v view) posture(scope, id, cluster string, subjects []Subject) (Posture, s
 	if v.model == nil {
 		return Posture{Scope: scope, ID: id, Cluster: cluster}, ReasonModelNotLoaded
 	}
-	return ScopePosture(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), v.covers), ""
+	return ScopePostureMeasured(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), v.covers, v.measure), ""
 }
 
 // Checks returns the checks the cluster is scored with, in model order; nil
 // when the cluster has no model.
 func (rm *ReadModel) Checks(cluster string) []Check {
-	m := rm.view(cluster).model
+	m := rm.modelOf(cluster)
 	if m == nil {
 		return nil
 	}
@@ -672,15 +726,26 @@ func subjectView(v view, s Subject) SubjectView {
 }
 
 // Subject returns the view of subject k, and false when k has no finding.
-// The kind is matched without regard to case.
+// The kind is matched without regard to case; the kind as written goes first.
+// Only the findings of k are read: the change frames of an event ask for one
+// view per subject.
 func (rm *ReadModel) Subject(k SubjectKey) (SubjectView, bool) {
-	v := rm.view(k.Cluster)
-	for _, s := range v.subjects {
-		if s.Key.Namespace == k.Namespace && s.Key.Name == k.Name && strings.EqualFold(s.Key.Kind, k.Kind) {
-			return subjectView(v, s), true
+	v := rm.viewOf(k.Cluster, func(cs *clusterState) []Subject {
+		if s, ok := cs.subjects[k]; ok {
+			return []Subject{s}
 		}
+		var found []Subject
+		for _, s := range cs.subjects {
+			if s.Key.Namespace == k.Namespace && s.Key.Name == k.Name && strings.EqualFold(s.Key.Kind, k.Kind) {
+				found = append(found, s)
+			}
+		}
+		return found
+	})
+	if len(v.subjects) == 0 {
+		return SubjectView{}, false
 	}
-	return SubjectView{}, false
+	return subjectView(v, v.subjects[0]), true
 }
 
 // Subjects returns the view of every subject of the cluster, in key order.
@@ -699,11 +764,5 @@ func sortKey(k SubjectKey) string {
 }
 
 func sortSubjects(ss []Subject) {
-	sort.Slice(ss, func(i, j int) bool { return sortKey(ss[i].Key) < sortKey(ss[j].Key) })
-}
-
-// findingLess is a total order of findings: subject, check, evidence, message.
-func findingLess(a, b Finding) bool {
-	ka := strings.Join([]string{sortKey(a.Subject), a.Check, fmt.Sprint(a.Evidence), a.Message}, "\x00")
-	return ka < strings.Join([]string{sortKey(b.Subject), b.Check, fmt.Sprint(b.Evidence), b.Message}, "\x00")
+	slices.SortFunc(ss, func(a, b Subject) int { return compareKeys(a.Key, b.Key) })
 }

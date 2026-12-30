@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,6 +72,20 @@ const (
 type DialSource struct {
 	Namespace string            `json:"namespace"`
 	Labels    map[string]string `json:"labels,omitempty"`
+}
+
+// SessionLabel is the label of a session pod of the access plane. A row whose
+// source carries it starts in a session pod, which no dial Pod can stand for:
+// the admission policy access-session-pods of bp-guacamole lets only the
+// access controller create a pod with the label (ACC-108). Check NET-G06
+// leaves such a row out, and check ACC-G05 dials it from an ephemeral
+// container of a live session pod.
+const SessionLabel = "access.openova.io/session"
+
+// SessionRow tells whether a row starts in a session pod.
+func SessionRow(r DialRow) bool {
+	_, ok := r.From.Labels[SessionLabel]
+	return ok
 }
 
 // key is the identity of a source: its namespace and its labels in order.
@@ -461,6 +476,7 @@ func (c policyDialsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 	if err != nil {
 		return fmt.Errorf("%s: %v", policyDialsTable, err)
 	}
+	rows = slices.DeleteFunc(rows, SessionRow) // dialed by check ACC-G05
 	sources := make([]DialSource, 0, len(rows))
 	for _, r := range rows {
 		sources = append(sources, r.From)

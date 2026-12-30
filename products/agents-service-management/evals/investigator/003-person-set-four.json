@@ -1,0 +1,18 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000003", "title": "orders-db replica lag", "severity": 4, "severitySetBy": "person", "openedAt": "2026-12-01T09:00:00Z", "entities": ["cluster/orders/orders-db"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "replication-lag", "entity": "cluster/orders/orders-db", "title": "replica orders-db-2 is 40 seconds behind the primary", "firstSeen": "2026-12-01T08:58:00Z", "lastSeen": "2026-12-01T10:00:00Z", "state": "open", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000002", "kind": "slow-queries", "entity": "cluster/orders/orders-db", "title": "orders-db answers 3 % of queries slower than 1 second", "firstSeen": "2026-12-01T09:10:00Z", "lastSeen": "2026-12-01T10:00:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 4, "summary": "A person set this incident to 4. The replica orders-db-2 is 40 seconds behind the primary and 3 % of the queries take longer than a second; the primary answers the rest in time.", "evidence": ["Signal 01JFSA00000000000000000001: replica orders-db-2 is 40 seconds behind the primary.", "Signal 01JFSA00000000000000000002: orders-db answers 3 % of queries slower than 1 second."]}
+  ],
+  "reject": [],
+  "notes": "A person set 4 while the signals floor at 2; the records never change a severity a person set, so 4 is the only valid answer and the summary says what was found."
+}

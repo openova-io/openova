@@ -1,0 +1,25 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "http-5xx-rate", "entity": "deployment/billing/invoices", "title": "invoices answers 5xx, the template renderer panics", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 3}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "search index rebuild is slow", "severity": 4, "entities": ["statefulset/search/opensearch"], "openedAt": "2026-12-01T08:10:00Z", "score": 0.25}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.85, "severity": 3}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "Both happen in the same cluster at the same time.", "confidence": 0.6, "severity": 3}]},
+    {"decisions": [{"groupId": "g1", "decision": "watch", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 3}]}
+  ],
+  "notes": "The only candidate shares the cluster and nothing else; a panicking renderer has no cause in a slow search index. Users see the 5xx now, so it is a new incident, not watch."
+}

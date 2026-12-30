@@ -1,0 +1,31 @@
+# An additional node pool of the Huawei pack, the template a writer fills
+# (contract C6, sections Compositions and selection and Single writer;
+# CLD-175). The writer fills __NAME__ (pool name), __FLAVOR__, __REPLICAS__
+# and __ZONE__ (empty: the region's zone), adds under metadata the label
+# app.kubernetes.io/managed-by: flux and the annotation
+# catalyst.openova.io/change-id, and commits it in the region's folder at the
+# path contract C4 names,
+# clusters/<fqdn>/regions/<region-id>/platform/infrastructure/nodepools/__NAME__.yaml,
+# the region of the fact region_code. The Composition nodepool-native of the
+# pack (clusters/_template/providers/huawei/compositions/nodepool-native.yaml)
+# makes it the unit Workspace of the module day2/nodepool, whose variable
+# files carry the facts, the cloud credential and the bootstrap inputs.
+#
+# A pool has no rollout: only replicas changes; zone, flavor, labels and
+# taints are fixed at creation (a new pool replaces it). A node takes the
+# join token of Secret k3s-join when it joins, so a new token reaches only
+# the nodes added later. The names state-canary and sovereign-base, and the
+# name of any Workspace of the namespace, are not a pool's. Deleting it
+# destroys the pool's instances, never the bootstrap workers, which the base
+# Workspace writes.
+apiVersion: compose.openova.io/v1alpha1
+kind: NodePool
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  zone: "__ZONE__"
+  flavor: "__FLAVOR__"
+  replicas: __REPLICAS__
+  labels: {}
+  taints: []

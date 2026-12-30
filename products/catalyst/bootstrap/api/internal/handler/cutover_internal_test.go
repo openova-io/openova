@@ -39,12 +39,15 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
-// withHandoverArchive points the Handler's OpenBao client at a fake
-// server that serves the tofu-phase0-archive secret — i.e. simulates a
-// Sovereign that HAS been handed over, so the cutover handover-gate
-// (sovereignHandoverComplete) opens. Torn down at test end.
+// withHandoverArchive simulates a Sovereign that HAS been handed over and
+// whose cutover seal is stored: the cutover status records phase
+// HandedOver (what markHandedOver writes at the hand-over), so the
+// hand-over gate (statusHandedOver) opens, and the Handler's OpenBao
+// client points at a fake server that answers every KV read, the
+// cutover-complete seal included. Torn down at test end.
 func withHandoverArchive(t *testing.T, h *Handler) {
 	t.Helper()
+	recordHandedOver(t, h)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// KV-v2 read envelope: {"data":{"data":{...}}}.
 		w.Header().Set("Content-Type", "application/json")
@@ -52,6 +55,19 @@ func withHandoverArchive(t *testing.T, h *Handler) {
 	}))
 	t.Cleanup(srv.Close)
 	h.openbao = &openbao.Client{Addr: srv.URL, Token: "test-token", HTTP: srv.Client()}
+}
+
+// recordHandedOver writes phase HandedOver into the Handler's cutover
+// status ConfigMap through markHandedOver, the hand-over's own writer.
+func recordHandedOver(t *testing.T, h *Handler) {
+	t.Helper()
+	deps, err := h.cutoverDepsFor()
+	if err != nil {
+		t.Fatalf("cutoverDepsFor: %v", err)
+	}
+	if err := markHandedOver(context.Background(), deps); err != nil {
+		t.Fatalf("markHandedOver: %v", err)
+	}
 }
 
 // installTokenReviewReactor wires a reactor that approves any
@@ -97,8 +113,8 @@ func TestHandleCutoverInternalTrigger_HappyPath(t *testing.T) {
 	// — matches what TokenReview returns from the chart's mounted
 	// SA token in production.
 	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
-	// A handed-over Sovereign: the tofu-phase0-archive is sealed, so the
-	// handover-completion gate opens and the auto-trigger runs the engine.
+	// A handed-over Sovereign: the status records phase HandedOver, so the
+	// hand-over gate opens and the auto-trigger runs the engine.
 	withHandoverArchive(t, h)
 
 	rec := httptest.NewRecorder()
@@ -236,7 +252,7 @@ func TestHandleCutoverInternalTrigger_WrongMethodReturns405(t *testing.T) {
 
 // TestHandleCutoverInternalTrigger_DefersWhenNotHandedOver is the core
 // fresh-prov regression guard: a valid auto-trigger on a Sovereign that
-// has NOT been handed over (no tofu-phase0-archive in OpenBao) must
+// has NOT been handed over (no phase in the cutover status) must
 // REFUSE to start the engine — 425 Too Early, zero Jobs created. Without
 // this gate the bootstrap auto-trigger half-pivots the registry and
 // wedges bootstrap-kit (hw93 2026-06-04).
@@ -247,7 +263,7 @@ func TestHandleCutoverInternalTrigger_DefersWhenNotHandedOver(t *testing.T) {
 	}
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
-	// h.openbao is nil → sovereignHandoverComplete returns false → gate closed.
+	// No phase recorded → statusHandedOver returns false → gate closed.
 
 	jobCreates := 0
 	client.PrependReactor("create", "jobs", func(_ clienttesting.Action) (bool, k8sruntime.Object, error) {
@@ -279,7 +295,7 @@ func TestHandleCutoverInternalTrigger_EnvOverrideBypassesGate(t *testing.T) {
 	h, client := fakeHandlerWithCutover(t, objs...)
 	installJobReactor(t, client, batchv1.JobComplete)
 	installTokenReviewReactor(t, client, "system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner")
-	// openbao nil + env override=false → gate skipped, engine runs.
+	// No phase recorded + env override=false → gate skipped, engine runs.
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/cutover/trigger", nil)

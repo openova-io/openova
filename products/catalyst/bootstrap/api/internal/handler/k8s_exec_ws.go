@@ -1,6 +1,6 @@
-// k8s_exec_ws.go — EPIC-4 Slice E2 (#1099). The pod shell of the
-// console: the ExecPanel opens this WebSocket directly (ACC-101); no
-// session is created first and no remote-desktop gateway is involved.
+// k8s_exec_ws.go — EPIC-4 Slice E2 (#1099). The direct pod shell of the
+// console. When the cluster serves the access kinds a pod shell is an
+// access session, and this route is break-glass (package execaccess).
 //
 // Endpoint:
 //
@@ -15,7 +15,7 @@
 // The route sits behind `auth.RequireSession` (same group as
 // /k8s/logs), and the handler itself refuses a request that carries no
 // claims or a tier below developer (execSessionCallerAuthorized).
-// Nothing is recorded on this path.
+// Package execaccess then decides whether the shell opens and what it records.
 package handler
 
 import (
@@ -31,6 +31,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	catauth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/execaccess"
 )
 
 // k8sExecUpgrader is the WebSocket upgrader of the exec route.
@@ -108,17 +109,16 @@ func (h *Handler) HandleK8sExecWebSocket(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "exec stream not wired", http.StatusServiceUnavailable)
 		return
 	}
+	finish, ok := execaccess.Open(w, r, h.k8sCache, h.auditBus, sovereignID, ns, pod, container)
+	if !ok {
+		return
+	}
 
-	// G95.1 (Refs #2642) — thread the resolved cluster ID through the
-	// request context so the ExecStreamFactory closure can resolve the
-	// matching rest.Config via k8scache.Factory.RestConfigFor. Without
-	// this, the closure would either need a separate path-param parse
-	// (duplicating chi-param logic + breaking the resolveChrootClusterID
-	// alias) or accept the cluster id as a positional argument (which
-	// changes every test-side fake factory). Context-threaded ID keeps
-	// the factory signature stable for tests + production.
+	// G95.1 (Refs #2642): the factory resolves the cluster's rest.Config
+	// (k8scache.Factory.RestConfigFor) from the resolved ID on the context.
 	ctx := contextWithExecClusterID(r.Context(), sovereignID)
 	stream, err := factory(ctx, ns, pod, container, cmd)
+	finish(ctx, err)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("exec stream: %v", err), http.StatusBadGateway)
 		return

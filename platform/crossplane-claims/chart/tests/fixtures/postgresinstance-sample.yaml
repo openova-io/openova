@@ -1,0 +1,25 @@
+# PostgresInstance sample fixture (contract C6, SVC-330): the server of the
+# Application shop with the database of the Context orders of the consumer
+# namespace o1, epoch 1, as a writer fills the pack's template
+# infra/providers/<pack>/workspaces/postgresinstance.yaml.
+apiVersion: compose.openova.io/v1alpha1
+kind: PostgresInstance
+metadata:
+  name: pg-shop
+  namespace: catalyst-infra
+  labels:
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    catalyst.openova.io/change-id: sample-0001
+spec:
+  version: "17"
+  size: medium
+  storageGiB: 100
+  highAvailability: false
+  backupRetentionDays: 14
+  databases:
+    - name: orders_1a2b3c4d
+      owner: orders_1a2b3c4d
+      extensions: [pgcrypto]
+      binding:
+        path: mounted/data/o1/shared/binding-orders/e1

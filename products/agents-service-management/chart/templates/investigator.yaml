@@ -1,0 +1,54 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The investigator: ops-records asks it, for one open incident and every signal
+of it, the severity the incident should have, a summary and the evidence behind
+them. Its prompt is agent-prompts investigator.md, its answer schema
+agent-schemas investigator.json (strict), and its tools the read tools of the
+Organization's RemoteMCPServer ops-records; add_incident_note, the one tool of
+the server that writes, is not among them.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: investigator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "investigator" "ctx" .) | nindent 4 }}
+spec:
+  description: Reads one open incident and its signals and answers its severity, a summary and the evidence.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: investigator.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: investigator.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - get_problem
+          - list_incidents
+          - list_signals
+          - search_problems
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: investigator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "investigator" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: investigator

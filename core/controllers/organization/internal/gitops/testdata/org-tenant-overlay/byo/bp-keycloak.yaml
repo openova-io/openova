@@ -1,0 +1,194 @@
+# bp-keycloak per-tenant (issue #800/#803/#804/#910) — the Organization's
+# own Keycloak instance. Each tenant runs its own Keycloak Pod +
+# PostgreSQL backend in its tenant Namespace; per Inviolable Principle 7
+# (K8s-native tenancy) the realm namespace is internal to that one
+# Keycloak (no cross-tenant collision).
+#
+# Values contract (issue #910 / B3 fix):
+# The bp-keycloak chart (platform/keycloak/chart/values.yaml) consumes
+# the canonical Catalyst-side keys below. Earlier orchestrator versions
+# emitted a different shape (`topology`, `realm.*`, `bootstrap.*`, `ingress.*`)
+# that the chart did NOT honour — result: tenant Keycloak Pod ran but
+# no HTTPRoute was rendered (`gateway.host` was unset), so tenant
+# users could not reach their own Keycloak and downstream WordPress /
+# OpenClaw / Stalwart OIDC integration broke.
+#
+# Chart contract (current):
+#   - sovereignFQDN          : the per-tenant identity zone, used by
+#                              configmap-sovereign-realm.yaml to render
+#                              redirect/origin URIs as
+#                              https://console.<sovereignFQDN>/*
+#   - sovereignRealm.enabled : when true (default), the chart emits its
+#                              realm-import ConfigMap + service-account
+#                              Secret. Keep true so the keycloak-config-cli
+#                              post-install Job runs and the realm is
+#                              materialised idempotently.
+#   - gateway.enabled        : true (chart default)
+#   - gateway.host           : the tenant Keycloak's public hostname.
+#                              Without this the templates/httproute.yaml
+#                              guard renders nothing → no exposure.
+#   - smtp.{host,port,from,user,password,ssl,starttls,auth}
+#                              SMTP for realm email (host/port: MAIL_MODE relay).
+#
+# realmConfig.tenant.* — forward-looking marker (chart does not yet
+# consume; Helm silently ignores unknown values). Once the chart adds a
+# tenant-mode realm template these keys carry the per-tenant realm name,
+# OIDC client list (wordpress/openclaw/stalwart), and group bootstrap.
+# Tracked under the bp-keycloak tenant-mode follow-up.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-keycloak
+  namespace: beta
+spec:
+  interval: 10m
+  chart:
+    spec:
+      chart: bp-keycloak
+      version: "*"
+      sourceRef:
+        kind: HelmRepository
+        name: bp-keycloak
+        namespace: flux-system
+  install:
+    timeout: 15m
+  upgrade:
+    timeout: 15m
+    cleanupOnFail: true
+  # SMTP credentials reference: Phase-1 routes through the mothership
+  # Stalwart relay. The per-tenant Secret is reflected from
+  # catalyst-system/sovereign-smtp-credentials by the bootstrap-kit
+  # reflector setup; until that lands the chart keeps smtp.user /
+  # smtp.password empty (chart accepts empty values; outbound mail
+  # silently no-ops, login flows still work).
+  valuesFrom:
+    - kind: Secret
+      name: org-tenant-smtp-credentials
+      valuesKey: smtp-user
+      targetPath: smtp.user
+      optional: true
+    - kind: Secret
+      name: org-tenant-smtp-credentials
+      valuesKey: smtp-pass
+      targetPath: smtp.password
+      optional: true
+  values:
+    # #4739 W-2: per-Org namespaces enforce Guaranteed-only QoS via the
+    # plan-limits LimitRange (maxLimitRequestRatio {cpu:1, memory:1} —
+    # #4389/#4292). Every pod this release renders in the Org namespace
+    # must ship requests==limits or it is FORBIDDEN at admission (live on
+    # hw220 nstar: postgresql primary ratio 1.5 rejected → bp-keycloak
+    # Stalled → all dependent funnel apps DependencyNotReady). Sizes keep
+    # the chart's existing ceilings (no OOM/throttle regression): the JVM
+    # ceiling stays 2Gi, postgresql gets the Bitnami small profile, the
+    # config-cli one-shot Job is tiny.
+    keycloak:
+      resources:
+        requests:
+          cpu: "1"
+          memory: 2Gi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+      postgresql:
+        primary:
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      keycloakConfigCli:
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+    # Per-tenant identity zone — drives realm import redirect/origin URIs.
+    sovereignFQDN: beta.omani.homes
+    # Realm import is owned by the chart's keycloak-config-cli post-
+    # install Job; the chart materialises a "sovereign" realm and the
+    # catalyst-kc-sa-credentials Secret idempotently. Keep enabled so
+    # the realm exists from t=0 and SSE/SSO probes find it.
+    sovereignRealm:
+      enabled: true
+    # HTTPRoute exposure for the per-Org Keycloak. Without a non-empty
+    # gateway.host the chart's templates/httproute.yaml guard renders
+    # nothing — that was the user-visible regression in #910.
+    gateway:
+      enabled: true
+      host: keycloak.beta.omani.homes
+      # backendService defaults to .Release.Name; with releaseName=
+      # bp-keycloak the bitnami fullname helper trims the chart suffix
+      # and returns "bp-keycloak", matching the default.
+      parentRef:
+        # console-isolation (#4054/#4070): keycloak.<slug>.<pool-zone>
+        # resolves to the dedicated console-ELB EIP which fronts the
+        # ISOLATED cilium-gateway-console (NOT the apps cilium-gateway /
+        # apps-ELB). Parenting the apps gateway made envoy on the console
+        # ELB return 404 for keycloak.<slug>.<zone> → all Org SSO broke.
+        # Per-Org (pool-domain) Keycloak MUST parent cilium-gateway-console.
+        # The dedicated Gateway lives in kube-system alongside the apps
+        # cilium-gateway (clusters/_template/sovereign-tls/cilium-gateway-
+        # console.yaml:54 + org_console_tls.go consoleGatewayNamespace).
+        name: cilium-gateway-console
+        namespace: kube-system
+        # sectionName omitted — the console Gateway exposes a single
+        # apex-bound HTTPS listener per Org zone, matched by hostname
+        # filter. The bp-keycloak chart template guards the sectionName
+        # output with a 'with' conditional, so a blank value drops the
+        # field entirely. See #4053 / org_console_tls.go.
+        sectionName: ""
+    # Outbound realm email: the Sovereign's MAIL_MODE relay; local and none commit no host.
+    smtp:
+      host: smtp.relay.alpha.example.org
+      port: "2525"
+      from: noreply@beta.omani.homes
+      ssl: "false"
+      starttls: "true"
+      auth: "true"
+    # Forward-looking tenant-mode marker (issue #910 / B3). Chart does
+    # not yet consume — Helm silently accepts unknown values. The
+    # canonical realm + clients shape the orchestrator wants once the
+    # chart's tenant template lands.
+    realmConfig:
+      tenant:
+        enabled: true
+        # subdomain — the Org slug. bp-keycloak >= 1.5.0's
+        # configmap-tenant-realm.yaml HARD-REQUIRES this when
+        # tenant.enabled=true ("realmConfig.tenant.enabled=true requires
+        # realmConfig.tenant.subdomain — Inviolable Principle #4"). Earlier
+        # orchestrator versions omitted it because the realmConfig.tenant.*
+        # block was a forward-looking marker the chart silently ignored;
+        # once the chart's tenant-mode realm template landed, a missing
+        # subdomain wedged the per-Org Keycloak install and cascaded to
+        # every dependent HR (bp-newapi/openclaw/stalwart/wordpress-tenant).
+        # Refs #4099.
+        subdomain: beta
+        realmName: org-beta
+        displayName: Beta Logistics
+        adminEmail: owner@beta.example
+        groups:
+          - org-admin
+          - org-user
+        clients:
+          - id: catalyst-ui
+            publicClient: true
+            redirectURIs:
+              - https://console.beta.example/*
+          - id: wordpress
+            publicClient: false
+            redirectURIs:
+              - https://wordpress.beta.example/*
+          - id: openclaw
+            publicClient: false
+            redirectURIs:
+              - https://openclaw.beta.example/*
+          - id: stalwart
+            publicClient: false
+            redirectURIs:
+              - https://mail.beta.example/*
+        parentDomain: omani.homes

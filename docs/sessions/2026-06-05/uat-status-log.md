@@ -632,7 +632,7 @@ These are dev-team evidence procedures that accompany specific TCs. They never r
 
 | Item | Why excluded | Tracking |
 |---|---|---|
-| Pillar 4 — Sandbox + `openova-sandbox-mcp` (Phase 2b–2e, D32/D33) | **Founder ruling 2026-06-03**: out of this UAT's scope | DoD §1 Pillar 4; regression contract: `tests/e2e/sandbox-mcp-contract.sh` (#2930) |
+| Pillar 4 — Sandbox + `openova-sandbox-mcp` (Phase 2b–2e, D32/D33) | **Founder decided 2026-06-03**: out of this UAT's scope | DoD §1 Pillar 4; regression contract: `tests/e2e/sandbox-mcp-contract.sh` (#2930) |
 | Corporate Git journeys (J7–J9: Blueprint authoring, promotion approvals — Layla §5.7) | Git surface is design-stage per STATUS.md §5 — not walkable | DoD §5.7 |
 | Compliance scorecard depth (EPIC-1 dashboards beyond render) | Needs policy/Falco data seeded; tertiary operator-debugger surface per CLAUDE.md §pillar-rules | `/sre/compliance`, `/sec/compliance` routes exist |
 | Voucher rate-limit/entropy hardening beyond the bad-code row | Rate-limit behavior not UI-observable deterministically | #2941 |

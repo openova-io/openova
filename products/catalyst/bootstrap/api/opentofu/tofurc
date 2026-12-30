@@ -1,0 +1,22 @@
+# The OpenTofu CLI configuration of every tofu run of the catalyst-api image
+# (CLD-172; ../Containerfile sets TF_CLI_CONFIG_FILE to it). One method, the
+# form of the provider pod's (clusters/_template/infrastructure/providers/base/
+# opentofu-cli-config.yaml): the OCI provider mirror at the origin, no direct
+# method, no other mirror, so a provider the mirror lacks fails tofu init and
+# is never fetched from the public registry. The mirror refuses an anonymous
+# pull: the image's helper docker-credential-catalyst-ghcr serves the engine's
+# GHCR pull token for ghcr.io; no Docker-style file is searched.
+provider_installation {
+  oci_mirror {
+    repository_template = "ghcr.io/openova-io/tofu-providers/${namespace}/${type}"
+    include             = ["registry.opentofu.org/*/*"]
+  }
+}
+
+oci_credentials "ghcr.io" {
+  docker_credentials_helper = "catalyst-ghcr"
+}
+
+oci_default_credentials {
+  discover_ambient_credentials = false
+}

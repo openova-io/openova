@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,23 +25,15 @@ import (
 //   - 400 bad input — missing/invalid slug
 //   - 404           — app not in catalog
 //   - 409 capacity  — install would exceed plan limits; body includes
-//                     upgrade_suggestion with the next tier's slug
+//     upgrade_suggestion with the next tier's slug
 //   - 501           — catalog client unavailable at startup
+//   - 503 not queued — the event bus did not take the change; nothing
+//     changed, Retry-After asks the caller to try again
 func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.PathValue("id")
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
 		return
 	}
-	// Serialize day-2 writes per-tenant so concurrent install calls see
-	// consistent tenant.Apps. Storage-layer $addToSet is the primary defense,
-	// this in-process mutex is belt-and-braces against FerretDB 1.24 edge
-	// cases observed in dod-chaos scenario7 where 3 concurrent installs
-	// ended up with only 2 ids recorded. Issue #110.
-	if h.DayTwoLocks != nil {
-		release := h.DayTwoLocks.acquire(tenantID)
-		defer release()
-	}
-
 	if h.Catalog == nil {
 		respond.Error(w, http.StatusNotImplemented, "catalog client not configured — day-2 installs unavailable")
 		return
@@ -57,6 +51,14 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
 		return
 	}
+
+	// "Already installed" and the capacity of the plan are decided from the
+	// record as it is read here, so no other change of it comes in between.
+	org, ok := h.lockOrganization(w, r, tenantID)
+	if !ok {
+		return
+	}
+	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
 	if err != nil || tenant == nil {
@@ -120,53 +122,42 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		toDeploy = append(toDeploy, dep.ID)
 	}
 
-	// Capacity check: sum existing footprint + new deployables vs plan.
-	plan, err := h.Catalog.GetPlan(r.Context(), tenant.PlanID)
-	if err != nil {
-		slog.Error("install: get plan", "error", err, "plan_id", tenant.PlanID)
-		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+	// Capacity check: sum existing footprint + new deployables vs the plan
+	// package of the committed offer. It answers before the only write below,
+	// so a refusal commits nothing.
+	if !h.planAllows(r.Context(), w, tenant.PlanID, tenant.PackageSKU, tenant.Apps, toDeploy, byID, apps) {
 		return
-	}
-	if plan != nil {
-		limits := plan.ParsedLimits()
-		if over, suggest := overCapacity(tenant.Apps, toDeploy, byID, limits, apps); over {
-			respond.JSON(w, http.StatusConflict, map[string]any{
-				"error":              "plan capacity exceeded",
-				"message":            "Installing this app and its dependencies would exceed your plan's resources.",
-				"upgrade_suggestion": suggest,
-			})
-			return
-		}
 	}
 
 	// Commit: append to tenant.Apps and mark each as installing so the
 	// console UI can render a progress state until provisioning confirms
 	// readiness (via provision.app_ready event).
-	//
-	// Atomic $addToSet + $set avoids the lost-update race where N concurrent
-	// InstallApp calls on the same tenant all read the same tenant.Apps,
-	// append, and overwrite each other. dod-chaos scenario7 reproduces it:
-	// 3 concurrent installs → only 2 recorded. Issue discovered 2026-04-20.
 	appStates := make(map[string]string, len(toDeploy))
 	for _, id := range toDeploy {
 		appStates[id] = "installing"
 	}
-	if err := h.Store.AtomicAppendApps(r.Context(), tenantID, toDeploy, appStates); err != nil {
+	wait, endWait := personWait(r)
+	defer endWait()
+	if err := org.AtomicAppendApps(wait, tenantID, toDeploy, appStates); err != nil {
+		if waitedInVain(wait, err) {
+			stillChanging(w, tenantID, err)
+			return
+		}
 		slog.Error("install: atomic append failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
 	}
-	// Re-read to get the definitive post-update Apps list — other concurrent
-	// callers may have appended their ids too, and the payload / event need
-	// to reflect reality.
-	fresh, err := h.Store.GetTenant(r.Context(), tenantID)
+	// Read the record again: the payload, the event and the answer carry the
+	// app list and the app states as they are stored.
+	after, cancel := afterTheWrite(r.Context())
+	defer cancel()
+	fresh, err := h.Store.GetTenant(after, tenantID)
 	if err == nil && fresh != nil {
 		tenant = fresh
 	}
 
-	// Hand the K8s work off to provisioning. HTTP is the primary path —
-	// works even when the event bus is down. The event is fired as a
-	// best-effort notification for any future observers.
+	// Hand the change to provisioning: the event carries it (queueDayTwo),
+	// the HTTP call is the fast path.
 	deploySlugs := make([]string, 0, len(toDeploy))
 	for _, id := range toDeploy {
 		if a, ok := byID[id]; ok {
@@ -179,7 +170,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	idempotencyKey := uuid.NewString()
 	payload := map[string]any{
 		"tenant_id":       tenantID,
-		"tenant_slug":     tenant.Subdomain,
+		"tenant_slug":     tenant.Slug,
 		"plan_id":         tenant.PlanID,
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,
@@ -192,15 +183,22 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		// same TLD as the per-Org console (console==apps invariant).
 		"parent_domain": tenant.ParentDomain,
 	}
-	if err := h.callProvisioning(r.Context(), "/provisioning/apps/install", payload); err != nil {
-		slog.Error("install: provisioning HTTP call", "error", err, "tenant_id", tenantID)
+	installEvent := func() (*events.Event, error) {
+		return events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload)
 	}
-	if evt, err := events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload); err == nil {
-		pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if err := h.queueDayTwo(after, installEvent, "/provisioning/apps/install", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+		slog.Error("install: the change is not queued", "error", err, "tenant_id", tenantID)
+		// Nothing carries the change: undo the mark, so the retry the 503
+		// asks for is not answered "already_installed" without an event.
+		undoing, cancel := afterTheWrite(r.Context())
 		defer cancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Debug("install: event publish (best-effort)", "error", pubErr, "tenant_id", tenantID)
+		for _, id := range toDeploy {
+			if undoErr := org.RemoveAppFromTenant(undoing, tenantID, id); undoErr != nil {
+				slog.Error("install: undo the installing mark", "error", undoErr, "tenant_id", tenantID, "app_id", id)
+			}
 		}
+		notQueued(w)
+		return
 	}
 
 	respond.OK(w, map[string]any{
@@ -213,23 +211,24 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 
 // UninstallApp handles DELETE /tenant/orgs/{id}/apps/{slug} — removes an app
 // from an existing workspace. If other installed apps depend on this one and
-// the caller hasn't set ?force=true, responds 409 listing the dependents.
+// the caller hasn't set ?force=true, responds 409 listing the dependents. A
+// change the event bus does not take answers 503 and leaves the state as read.
 func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.PathValue("id")
 	slug := r.PathValue("slug")
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
 		return
 	}
-	// Same per-tenant serialization as InstallApp. Issue #110.
-	if h.DayTwoLocks != nil {
-		release := h.DayTwoLocks.acquire(tenantID)
-		defer release()
-	}
-
 	if h.Catalog == nil {
 		respond.Error(w, http.StatusNotImplemented, "catalog client not configured — day-2 removals unavailable")
 		return
 	}
+
+	org, ok := h.lockOrganization(w, r, tenantID)
+	if !ok {
+		return
+	}
+	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
 	if err != nil || tenant == nil {
@@ -289,10 +288,14 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// renders a "Removing…" state instead of misleading the user into
 	// thinking the workload is already gone.
 	//
-	// SetAppState writes only the single app_states.<id> entry, so a
-	// sibling install / uninstall on a different app can't trample us.
-	// Matches the race fix landed in InstallApp above.
-	if err := h.Store.SetAppState(r.Context(), tenantID, target.ID, "uninstalling"); err != nil {
+	// SetAppState changes only the single app_states.<id> entry.
+	wait, endWait := personWait(r)
+	defer endWait()
+	if err := org.SetAppState(wait, tenantID, target.ID, "uninstalling"); err != nil {
+		if waitedInVain(wait, err) {
+			stillChanging(w, tenantID, err)
+			return
+		}
 		slog.Error("uninstall: set app state failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
@@ -312,25 +315,71 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	idempotencyKey := uuid.NewString()
 	payload := map[string]any{
 		"tenant_id":       tenantID,
-		"tenant_slug":     tenant.Subdomain,
+		"tenant_slug":     tenant.Slug,
 		"plan_id":         tenant.PlanID,
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,
 		"idempotency_key": idempotencyKey,
 		"apps":            postApps,
 	}
-	if err := h.callProvisioning(r.Context(), "/provisioning/apps/uninstall", payload); err != nil {
-		slog.Error("uninstall: provisioning HTTP call", "error", err, "tenant_id", tenantID)
+	uninstallEvent := func() (*events.Event, error) {
+		return events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload)
 	}
-	if evt, err := events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload); err == nil {
-		pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	after, cancel := afterTheWrite(r.Context())
+	defer cancel()
+	if err := h.queueDayTwo(after, uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+		slog.Error("uninstall: the change is not queued", "error", err, "tenant_id", tenantID)
+		// Nothing carries the change: put the state back as it was read.
+		undoing, cancel := afterTheWrite(r.Context())
 		defer cancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Debug("uninstall: event publish (best-effort)", "error", pubErr, "tenant_id", tenantID)
+		undo := org.ClearAppState(undoing, tenantID, target.ID)
+		if prev := tenant.AppStates[target.ID]; prev != "" {
+			undo = org.SetAppState(undoing, tenantID, target.ID, prev)
 		}
+		if undo != nil {
+			slog.Error("uninstall: undo the uninstalling mark", "error", undo, "tenant_id", tenantID, "app_id", target.ID)
+		}
+		notQueued(w)
+		return
 	}
 
 	respond.OK(w, map[string]any{"status": "queued", "apps": tenant.Apps, "app_states": tenant.AppStates})
+}
+
+// afterTheWrite is the context of what has to follow a change that is written:
+// a caller who hangs up does not end it, its own time limit does.
+func afterTheWrite(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+}
+
+// queueDayTwo hands a day-2 change to provisioning. The event is the change's
+// durable carrier: provisioning's subscriber retries it while catalyst-api is
+// unavailable (its rule for a transient failure), so a failure to publish it
+// is an error returned to the caller, and the HTTP fast path is not taken —
+// nothing is queued. Then the HTTP call, which provisioning dedups with the
+// event by idempotency_key; its failure leaves the event to carry the change.
+// newEvent builds the event: each caller's closure names the event type as a
+// literal at its NewEvent call, where the service-model guard reads it.
+func (h *Handler) queueDayTwo(ctx context.Context, newEvent func() (*events.Event, error), path, authorization, tenantID string, payload map[string]any) error {
+	evt, err := newEvent()
+	if err != nil {
+		return fmt.Errorf("build the day-2 event: %w", err)
+	}
+	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := h.Producer.Publish(pubCtx, "org.tenant.events", evt); err != nil {
+		return fmt.Errorf("publish %s: %w", evt.Type, err)
+	}
+	if err := h.callProvisioning(ctx, path, authorization, payload); err != nil {
+		slog.Error("day-2: the provisioning HTTP fast path failed; the event carries the change", "error", err, "tenant_id", tenantID, "event", evt.Type)
+	}
+	return nil
+}
+
+// notQueued answers a day-2 change that queueDayTwo could not queue.
+func notQueued(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	respond.Error(w, http.StatusServiceUnavailable, "the change is not queued: the event bus did not take it; nothing changed, try again")
 }
 
 // UninstallPreview handles GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview.
@@ -441,6 +490,84 @@ func (h *Handler) UninstallPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respond.OK(w, preview)
+}
+
+// planUnknownMessage is the one sentence of a 409 plan-unknown: it names the
+// way out for an Organization whose stored plan is not a plan of the offer.
+const planUnknownMessage = "The plan of this organization is not a plan of the offer; an owner or admin of the organization sets a plan of the offer with PUT /api/organizations/{id}."
+
+// rowPlanSlug is the plan of an Organization's row. The row's package_sku is
+// the authority, as billing treats it: a package_sku "plan.<slug>" gives the
+// slug. Otherwise plan_id gives it through planSlug, so a stored "m" and a
+// stored "plan.m" resolve alike. An empty result for a row that is not empty
+// is a plan the offer cannot have.
+func rowPlanSlug(planID, packageSKU string) string {
+	if sku := strings.ToLower(strings.TrimSpace(packageSKU)); strings.HasPrefix(sku, catalog.PlanPrefix) {
+		return strings.TrimPrefix(sku, catalog.PlanPrefix)
+	}
+	return planSlug(planID)
+}
+
+// planAllows is the plan capacity decision of an install, taken before any
+// write. It answers the request itself and returns false when the install
+// must not go on:
+//
+//   - a row whose plan_id AND package_sku are both EMPTY is the internal
+//     Organization: no cap, and the offer is not read;
+//   - otherwise the plan is rowPlanSlug: the package_sku "plan.<slug>" when
+//     the row has one, else the slug of plan_id;
+//   - an offer that cannot be read answers 502, never "no limit";
+//   - a plan that is not a plan package of the offer answers 409 with the
+//     reason plan-unknown and the way out (planUnknownMessage), never
+//     "no limit";
+//   - an install over the package's capacity answers 409 with the upgrade
+//     suggestion.
+func (h *Handler) planAllows(
+	ctx context.Context,
+	w http.ResponseWriter,
+	planID string,
+	packageSKU string,
+	existing []string,
+	toDeploy []string,
+	byID map[string]*catalog.App,
+	apps []catalog.App,
+) bool {
+	if strings.TrimSpace(planID) == "" && strings.TrimSpace(packageSKU) == "" {
+		return true
+	}
+	slug := rowPlanSlug(planID, packageSKU)
+	var pkg *catalog.Package
+	if slug != "" {
+		if h.Offer == nil {
+			slog.Error("install: no offer reader configured", "plan_id", planID, "package_sku", packageSKU)
+			respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+			return false
+		}
+		var err error
+		pkg, err = h.Offer.PlanBySlug(ctx, slug)
+		if err != nil {
+			slog.Error("install: read offer", "error", err, "plan_id", planID, "package_sku", packageSKU)
+			respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+			return false
+		}
+	}
+	if pkg == nil {
+		slog.Warn("install: the plan of the organization is not a plan of the offer", "plan_id", planID, "package_sku", packageSKU)
+		respond.JSON(w, http.StatusConflict, map[string]any{
+			"error":   "plan-unknown",
+			"message": planUnknownMessage,
+		})
+		return false
+	}
+	if over, suggest := overCapacity(existing, toDeploy, byID, pkg.Limits(), apps); over {
+		respond.JSON(w, http.StatusConflict, map[string]any{
+			"error":              "plan capacity exceeded",
+			"message":            "Installing this app and its dependencies would exceed your plan's resources.",
+			"upgrade_suggestion": suggest,
+		})
+		return false
+	}
+	return true
 }
 
 // overCapacity returns (true, suggestedNextPlan) when the union of

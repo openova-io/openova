@@ -20,7 +20,7 @@ package bootstrapkit
 // Each slot gives spec.healthCheckExprs for those two kinds. The tests judge
 // objects with the slot's expressions as the helm-controller does
 // (fluxcd/pkg runtime/cel, StatusEvaluator), under the status External
-// Secrets 0.10.7 gives them before the mesh:
+// Secrets 0.16.2 gives them before the mesh:
 //
 //	P1  the slot keeps Helm's wait: no install or upgrade disableWait, and the
 //	    wait strategy is the poller (unset, or poller).
@@ -109,12 +109,18 @@ func pgwSubstitute(s string, vars map[string]string) string {
 // pgwRelease reads the HelmRelease of a slot file, substituted for one side.
 func pgwRelease(t *testing.T, slot, side string) map[string]any {
 	t.Helper()
+	return pgwReleaseWith(t, slot, pgwVars(side))
+}
+
+// pgwReleaseWith reads the HelmRelease of a slot file, substituted with vars.
+func pgwReleaseWith(t *testing.T, slot string, vars map[string]string) map[string]any {
+	t.Helper()
 	path := filepath.Join(repoRoot(t), "clusters", "_template", "bootstrap-kit", slot)
 	raw, err := os.ReadFile(path) //nolint:gosec // a slot file of this repository
 	if err != nil {
 		t.Fatalf("read %s: %v", slot, err)
 	}
-	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), pgwVars(side))))
+	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), vars)))
 	for {
 		var doc map[string]any
 		if err := dec.Decode(&doc); err != nil {
@@ -266,13 +272,14 @@ func pgwReady(status, reason, message string) map[string]any {
 	return map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status, "reason": reason, "message": message}}}
 }
 
-// The statuses External Secrets 0.10.7 writes before the mesh, as the
-// install measured them, and once synced.
+// The statuses External Secrets writes before the mesh, as the install
+// measured them under 0.10.7 (0.16.2 keeps those reasons and messages), and
+// once synced (0.16.2's message).
 var (
 	pgwPushRefused = pgwReady("False", "Errored", "set secret failed: could not get secrets client for store "+pgwPeerStore+
 		": Put \"http://openbao-local-region-b-rtz-prod.openbao.svc.cluster.local:8200/v1/auth/jwt-peer-local-region-a-rtz-prod/login\": dial tcp 10.96.82.192:8200: connect: connection refused")
 	pgwExternalAbsent = pgwReady("False", "SecretSyncedError", "could not get secret data from provider")
-	pgwSynced         = pgwReady("True", "SecretSynced", "Secret was synced")
+	pgwSynced         = pgwReady("True", "SecretSynced", "secret synced")
 )
 
 // pgwWithStatus is a copy of obj with status st (none when st is nil).
@@ -304,7 +311,7 @@ func pgwPush(refs ...[2]string) map[string]any {
 
 // pgwExternal is an ExternalSecret of the library's shape.
 var pgwExternal = map[string]any{
-	"apiVersion": "external-secrets.io/v1beta1", "kind": "ExternalSecret",
+	"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret",
 	"metadata": map[string]any{"name": "shared-pg-harbor", "namespace": "shared-data"},
 	"spec":     map[string]any{"secretStoreRef": map[string]any{"kind": "SecretStore", "name": "openbao"}},
 }
@@ -455,8 +462,9 @@ func TestSharedPgPeerWait_OnTheRender(t *testing.T) {
 	}
 }
 
-// pgwRender renders the slot's chart with its values, as the release does.
-func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[string]any, error) {
+// pgwRender renders the slot's chart with its values, as the release does, on
+// a cluster that serves the CNPG API and the given ones.
+func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any, apis ...string) ([]map[string]any, error) {
 	t.Helper()
 	values, _ := ftbDig(hr, "spec", "values").(map[string]any)
 	text, err := yaml.Marshal(ftbWithoutBareVariables(values))
@@ -469,7 +477,11 @@ func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[stri
 	}
 	release, _ := ftbDig(hr, "spec", "releaseName").(string)
 	ns, _ := ftbDig(hr, "spec", "targetNamespace").(string)
-	out, err := exec.Command(helmBin, "template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
+	args := []string{"template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file}
+	for _, a := range apis {
+		args = append(args, "--api-versions", a)
+	}
+	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

@@ -67,7 +67,7 @@ func TestCreateOrganizationCommitsItsFileToTheFleetRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	commits := f.Commits()
-	if len(commits) != 1 || !reflect.DeepEqual(commits[0].Paths, []string{orgDir + "/acme.yaml"}) || commits[0].Repo.Owner != "openova" ||
+	if len(commits) != 1 || !reflect.DeepEqual(commits[0].Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) || commits[0].Repo.Owner != "openova" ||
 		commits[0].Repo.Name != "sovereign-regions" || commits[0].Author != testUser ||
 		!strings.HasPrefix(commits[0].Message, "Create Organization acme\n") || !strings.Contains(commits[0].Message, "Requested-Via: api") ||
 		!strings.Contains(commits[0].Message, "Change-Id: "+out.ChangeID) {
@@ -86,6 +86,50 @@ func TestCreateOrganizationCommitsItsFileToTheFleetRepository(t *testing.T) {
 	}
 	if want, _, _ := unstructured.NestedMap(organization("acme").Object, "spec"); !reflect.DeepEqual(file.Object["spec"], want) {
 		t.Fatalf("the spec of the file: %v; want %v", file.Object["spec"], want)
+	}
+	grant := scheduleFileAt(t, f, acmeOwnerGrant)
+	if grant == nil || !OwnerGrant(grant) || grant.GetLabels()[ManagedByLabel] != ManagedByValue ||
+		!reflect.DeepEqual(grant.Object["spec"], ownerGrantSpec("acme", "owner@acme.test", "admin")) {
+		t.Fatalf("the grant file of acme's owner: %v", grant)
+	}
+	if live := c.Get(testCluster, "useraccess", "", "acme-owner-at-acme-test"); live == nil || live.GetAnnotations()[ChangeIDAnnotation] != out.ChangeID {
+		t.Fatalf("the owner grant in the cache: %v; want the change %s", live, out.ChangeID)
+	}
+}
+
+// One commit holds the Organization and one grant per owner; an owner whose
+// e-mail makes no object name refuses the create, and nothing is committed.
+func TestCreateOrganizationCommitsAGrantPerOwnerInTheSameCommit(t *testing.T) {
+	f, _, d := newTest(t)
+	org := organization("beta")
+	org.Object["spec"].(map[string]interface{})["owners"] = []interface{}{
+		map[string]interface{}{"email": "ceo@beta.test", "role": "owner"},
+		map[string]interface{}{"email": "dev@beta.test", "role": "developer"},
+	}
+	if _, err := CreateOrganization(context.Background(), d, org, testUser, gitwrite.ViaEvent); err != nil {
+		t.Fatal(err)
+	}
+	access := "clusters/example.invalid/intent/access/"
+	want := []string{orgDir + "/beta.yaml", access + "beta-ceo-at-beta-test.yaml", access + "beta-dev-at-beta-test.yaml"}
+	if commits := f.Commits(); len(commits) != 1 || !reflect.DeepEqual(commits[0].Paths, want) {
+		t.Fatalf("commits %+v; want one commit of %v", commits, want)
+	}
+	if g := scheduleFileAt(t, f, access+"beta-dev-at-beta-test.yaml"); !reflect.DeepEqual(g.Object["spec"], ownerGrantSpec("beta", "dev@beta.test", "editor")) {
+		t.Fatalf("the developer's grant: %v", g.Object["spec"])
+	}
+	// The pass over the Organizations finds the files of the create equal to
+	// what it derives and commits nothing.
+	if names, err := CommitOwnerGrants(context.Background(), d, org); err != nil || len(names) != 0 || len(f.Commits()) != 1 {
+		t.Fatalf("the pass after the create: %v, %v, %d commits; want nothing committed", names, err, len(f.Commits()))
+	}
+	bad := organization("gamma")
+	bad.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "o'brien@gamma.test", "role": "owner"}}
+	var schema *SchemaError
+	if _, err := CreateOrganization(context.Background(), d, bad, testUser, gitwrite.ViaEvent); !errors.As(err, &schema) {
+		t.Fatalf("an owner whose e-mail makes no object name: %v; want a SchemaError", err)
+	}
+	if n := len(f.Commits()); n != 1 {
+		t.Fatalf("%d commits; want the first create alone", n)
 	}
 }
 
@@ -177,6 +221,45 @@ func TestDeleteOrganizationDeletesTheFileAndFluxPrunesIt(t *testing.T) {
 	commits := f.Commits()
 	if len(commits) != 2 || !strings.HasPrefix(commits[1].Message, "Delete Organization acme\n") || c.Get(testCluster, "organization", "", "acme") != nil || !out.Applied {
 		t.Fatalf("commits %+v, outcome %+v; want the delete committed and the Organization pruned", commits, out)
+	}
+	// The owner's grant goes in the same commit: its file has no owner
+	// reference, so no garbage collector would delete it. The grant of another
+	// Organization whose name begins the same stays.
+	if !reflect.DeepEqual(commits[1].Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) || scheduleFileAt(t, f, acmeOwnerGrant) != nil ||
+		c.Get(testCluster, "useraccess", "", "acme-owner-at-acme-test") != nil {
+		t.Fatalf("the delete changes %v; want the file of acme and of its owner's grant, the grant pruned", commits[1].Paths)
+	}
+}
+
+// The delete takes only the owner grants of the Organization: not a grant of
+// the access routes, nor the owner grant of an Organization whose slug begins
+// with the same letters.
+func TestDeleteOrganizationKeepsTheGrantsOfOthers(t *testing.T) {
+	f, _, d := newTest(t)
+	ctx := context.Background()
+	for _, slug := range []string{"acme", "acme-labs"} {
+		if _, err := CreateOrganization(ctx, d, organization(slug), testUser, gitwrite.ViaAPI); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A grant of the access routes may name the Organization too: it is not an
+	// owner grant and stays.
+	reader := grant("acme-reader", "reader", "viewer")
+	reader.SetLabels(map[string]string{"catalyst.openova.io/tier": "viewer", OrganizationLabel: "acme"})
+	if _, err := CreateAccess(ctx, d, reader, testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeleteOrganization(ctx, d, "acme", testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	commits := f.Commits()
+	if last := commits[len(commits)-1]; !reflect.DeepEqual(last.Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) {
+		t.Fatalf("the delete changes %v; want acme and its owner's grant alone", last.Paths)
+	}
+	for _, kept := range []string{"acme-labs-owner-at-acme-labs-test", "acme-reader"} {
+		if scheduleFileAt(t, f, AccessPath(d.FQDN, kept)) == nil {
+			t.Errorf("the file of %s is gone; want it kept", kept)
+		}
 	}
 }
 

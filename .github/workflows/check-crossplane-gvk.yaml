@@ -9,7 +9,9 @@ name: check — crossplane adoption-seam GVK pinned (#4788)
 #     adopt-* Workspace Synced=False "ProviderConfig ... default not found"
 #     (live-proven hw225, UAT rows 206/207/239).
 # A GVK on an unregistered group passes yaml lint but can never be served
-# live, so only a CI pairing check catches it pre-merge.
+# live, so only a CI pairing check catches it pre-merge. (SOV-450 deleted
+# that adoption path; the consumers left are the ClusterProviderConfig cloud
+# and the state canary Workspace.)
 #
 # scripts/check-crossplane-gvk.sh runs two phases: a live-line scan for any
 # non-allowlisted *.upbound.io API group, plus a pairing assertion between

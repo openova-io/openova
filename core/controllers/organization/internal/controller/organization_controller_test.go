@@ -19,11 +19,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -37,10 +39,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/offer"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -54,6 +58,9 @@ type fakeKeycloak struct {
 	calls     int
 	groupID   string
 	groupPath string
+
+	members    map[string][]string // group id -> e-mails last given
+	membersErr error               // when set, EnsureGroupMembers returns it
 
 	// Per-Org realm surface (#3084 Part 2).
 	realms           map[string]bool // realm name -> exists
@@ -74,6 +81,38 @@ type fakeKeycloak struct {
 	consoleRegisterCalls   int
 	consoleDeregisterCalls int
 	consoleRegisterErr     error // when set, RegisterOrgConsoleRedirectURI returns it
+
+	// Realm profile surface: the profile last applied per realm.
+	profileApplyCalls int
+	profiles          map[string]RealmProfile
+	profileApplyErr   error // when set, ApplyRealmProfile returns it
+}
+
+func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.membersErr != nil {
+		return f.membersErr
+	}
+	if f.members == nil {
+		f.members = map[string][]string{}
+	}
+	f.members[groupID] = emails
+	return nil
+}
+
+func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.profileApplyCalls++
+	if f.profileApplyErr != nil {
+		return f.profileApplyErr
+	}
+	if f.profiles == nil {
+		f.profiles = map[string]RealmProfile{}
+	}
+	f.profiles[realm] = p
+	return nil
 }
 
 func (f *fakeKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {
@@ -205,6 +244,13 @@ type giteaServer struct {
 	// assert zero post-steady-state writes.
 	createOrgs, createRepos, createFiles, updateFiles int
 
+	// batches records every batch commit that landed, one "op key" entry per
+	// file; reads counts the GETs of each file key (NET-171: the deletes and
+	// the index edit land in one commit, and a steady state reads no retired
+	// file).
+	batches [][]string
+	reads   map[string]int
+
 	server *httptest.Server
 }
 
@@ -220,6 +266,7 @@ func newGiteaServer(t *testing.T) *giteaServer {
 		repos:       map[string]gitea.Repo{},
 		files:       map[string]fileEntry{},
 		collideOnce: map[string]bool{},
+		reads:       map[string]int{},
 	}
 	gs.server = httptest.NewServer(http.HandlerFunc(gs.handle))
 	t.Cleanup(gs.server.Close)
@@ -312,6 +359,12 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var written []map[string]string
+		batch := make([]string, 0, len(body.Files))
+		for _, f := range body.Files {
+			key := ownerRepo + "/" + f.Path
+			batch = append(batch, f.Operation+" "+key)
+		}
+		g.batches = append(g.batches, batch)
 		for _, f := range body.Files {
 			key := ownerRepo + "/" + f.Path
 			switch f.Operation {
@@ -410,6 +463,7 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 
 		switch r.Method {
 		case http.MethodGet:
+			g.reads[key]++
 			f, ok := g.files[key]
 			if !ok {
 				http.Error(w, "not found", http.StatusNotFound)
@@ -523,6 +577,17 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 	// (environment_ensure_test.go).
 	scheme.AddKnownTypeWithName(environmentGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(environmentGVK.GroupVersion().WithKind(environmentGVK.Kind+"List"), &unstructured.UnstructuredList{})
+	// Register the kinds Reconcile lists as unstructured: the Certificates of
+	// the console (the TLS step) and the HTTPRoutes of a teardown. On each List
+	// of an unstructured kind its scheme does not know, the fake client of
+	// controller-runtime v0.19 adds the list kind to that scheme, under a lock
+	// its Get does not take; a test that reads the fake while a manager
+	// reconciles then races on the scheme's map. Known here, before Build, the
+	// scheme is never written again.
+	for _, gvk := range []schema.GroupVersionKind{certificateGVK, httpRouteGVK} {
+		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -549,6 +614,10 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		VClusterHelmRepoNamespace: "vcluster-system",
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
+		Offer:                     staticOffer{doc: offer.Default()},
+		Registry:                  &variablesDocument{},
+
+		OpenBaoListenerStage: "tls",
 	}
 	return r, gs, kc
 }
@@ -659,9 +728,25 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 5 {
-		t.Fatalf("expected 5 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned), got %d: %+v",
+	if len(got.Status.Conditions) != 10 {
+		t.Fatalf("expected 10 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
+	}
+	// The owner grants are catalyst-api's to commit; none runs in this fake
+	// cluster, so the condition names them as pending.
+	if c := got.Status.Conditions[9]; c.Type != OwnerGrantsReadyCondition || c.Status != "False" || c.Reason != "OwnerGrantPending" ||
+		!strings.Contains(c.Message, "acme-ceo-at-acme-com") || !strings.Contains(c.Message, "acme-ops-at-acme-com") {
+		t.Errorf("expected OwnerGrantsReady=False/OwnerGrantPending naming both grants at index 9, got %+v", c)
+	}
+	// CTL-203: the identity step ran; the Organization has no console host of
+	// its own, so it registered nothing.
+	if c := got.Status.Conditions[6]; c.Type != "IdentityReady" || c.Status != "Unknown" || c.Reason != "NotAttempted" {
+		t.Errorf("expected IdentityReady=Unknown/NotAttempted at index 6, got %+v", c)
+	}
+	// CTL-204: the TLS step ran; the Organization has no host of its own, so it
+	// requested no certificate.
+	if c := got.Status.Conditions[7]; c.Type != "TLSReady" || c.Status != "Unknown" || c.Reason != "NotAttempted" {
+		t.Errorf("expected TLSReady=Unknown/NotAttempted at index 7, got %+v", c)
 	}
 	// #3687 (fold #3669): Ready is honestly False until the vCluster HR
 	// is Ready AND the namespace is Active. In this fake cluster neither
@@ -689,7 +774,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 			got.Status.Conditions[2])
 	}
 
-	// UserAccess: 2 CRs (one per owner).
+	// UserAccess: none. The controller writes no grant (catalyst-api commits
+	// them to Git).
 	uaList := unstructured.UnstructuredList{}
 	uaList.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
@@ -697,14 +783,25 @@ func TestReconcile_HappyPath(t *testing.T) {
 	if err := r.List(context.Background(), &uaList); err != nil {
 		t.Fatalf("list UserAccess: %v", err)
 	}
-	if len(uaList.Items) != 2 {
-		t.Errorf("expected 2 UserAccess CRs, got %d", len(uaList.Items))
+	if len(uaList.Items) != 0 {
+		t.Errorf("expected no UserAccess written by the controller, got %d", len(uaList.Items))
 	}
-	for _, ua := range uaList.Items {
-		if !strings.HasPrefix(ua.GetName(), "acme-") {
-			t.Errorf("UserAccess name should be acme-prefixed, got %q", ua.GetName())
-		}
+}
+
+// ownerGrantsOf are the grants of the owners of org as Flux applies them from
+// the files catalyst-api commits: cluster-scoped, named <slug>-<sanitized
+// e-mail>, with no owner reference.
+func ownerGrantsOf(org *orgapi.Organization) []client.Object {
+	var out []client.Object
+	for _, o := range org.Spec.Owners {
+		ua := &unstructured.Unstructured{}
+		ua.SetGroupVersionKind(userAccessGVK)
+		ua.SetName(ownerGrantName(org.Spec.Slug, o.Email))
+		ua.SetLabels(map[string]string{"openova.io/organization": org.Spec.Slug, "openova.io/managed-by": "organization-controller", "app.kubernetes.io/managed-by": "flux"})
+		ua.Object["spec"] = map[string]any{"user": map[string]any{"keycloakSubject": o.Email}, "sovereignRef": org.Spec.Slug}
+		out = append(out, ua)
 	}
+	return out
 }
 
 // TestReconcile_ReadyOnlyWhenVClusterHRReady — #3687 (fold #3669) C4
@@ -737,8 +834,9 @@ func TestReconcile_ReadyOnlyWhenVClusterHRReady(t *testing.T) {
 		map[string]any{"type": "Ready", "status": "True"},
 	}, "status", "conditions")
 
-	r, _, _ := makeReconciler(t, org, ns, hr,
-		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme"))
+	objs := append([]client.Object{org, ns, hr,
+		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme")}, ownerGrantsOf(org)...)
+	r, _, _ := makeReconciler(t, objs...)
 
 	res, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "acme"},
@@ -747,7 +845,7 @@ func TestReconcile_ReadyOnlyWhenVClusterHRReady(t *testing.T) {
 		t.Fatalf("reconcile error: %v", err)
 	}
 	if res.RequeueAfter != 0 {
-		t.Errorf("a Ready vCluster HR must stop the requeue, got %v", res)
+		t.Errorf("a Ready vCluster HR with every owner grant present must stop the requeue, got %v", res)
 	}
 
 	var got orgapi.Organization
@@ -883,10 +981,14 @@ func TestReconcile_SlugMetadataMismatch(t *testing.T) {
 	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if len(got.Status.Conditions) != 1 ||
+	if len(got.Status.Conditions) != 4 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
-		got.Status.Conditions[0].Reason != "SlugMetadataMismatch" {
+		got.Status.Conditions[0].Reason != "SlugMetadataMismatch" ||
+		got.Status.Conditions[2].Type != "IdentityReady" ||
+		got.Status.Conditions[2].Reason != "NotAttempted" ||
+		got.Status.Conditions[3].Type != "TLSReady" ||
+		got.Status.Conditions[3].Reason != "NotAttempted" {
 		t.Errorf("expected SlugMetadataMismatch False condition, got %+v",
 			got.Status.Conditions)
 	}
@@ -906,105 +1008,100 @@ func TestReconcile_Missing_NoError(t *testing.T) {
 	}
 }
 
-// TestUpsertUserAccess_ClusterScoped — Refs #4773.
-//
-// UserAccess flipped from a namespaced Crossplane Claim to a plain
-// CLUSTER-scoped CRD (the useraccess-controller owns cross-namespace
-// RoleBindings + cluster-scoped ClusterRoleBindings via ownerRefs, which
-// a namespaced owner cannot do). The upsert path therefore writes the CR
-// with NO metadata.namespace and Get/Create route to the cluster path.
-//
-// This test asserts:
-//  1. Upsert writes the UserAccess CR cluster-scoped (Get with
-//     `client.ObjectKey{Name: name}`, no namespace).
-//  2. The CR carries an EMPTY metadata.namespace.
-//  3. The owner-per-CR mapping holds (1 owner = 1 CR).
-func TestUpsertUserAccess_ClusterScoped(t *testing.T) {
-	t.Parallel()
-	org := sampleOrg()
-	r, _, _ := makeReconciler(t, org)
-
-	res, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
+// refuseUserAccessWrites wraps the fake client of r so that every create,
+// update and patch of a UserAccess is refused as the lock of stage access
+// refuses it at deny, and counts them; other objects pass.
+func refuseUserAccessWrites(t *testing.T, r *Reconciler) *atomic.Int32 {
+	t.Helper()
+	var writes atomic.Int32
+	isUA := func(obj client.Object) bool {
+		return obj.GetObjectKind().GroupVersionKind().GroupKind() == userAccessGVK.GroupKind()
+	}
+	refused := func(obj client.Object) error {
+		writes.Add(1)
+		return apierrors.NewForbidden(userAccessGVR.GroupResource(), obj.GetName(), errors.New("desired state of UserAccess is owned by Git"))
+	}
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Patch(ctx, obj, p, opts...)
+		},
 	})
-	if err != nil {
-		t.Fatalf("reconcile failed: %v", err)
-	}
-	// #3687 (fold #3669): the reconcile requeues while the vCluster HR is
-	// still provisioning (no HR/namespace seeded in this fake cluster).
-	// That is correct convergence behavior — the UserAccess writes below
-	// still happen on this pass; this test asserts their scope, not the
-	// requeue cadence.
-	_ = res
-
-	// Assert every UserAccess CR is cluster-scoped (empty namespace).
-	uaList := unstructured.UnstructuredList{}
-	uaList.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList); err != nil {
-		t.Fatalf("list UserAccess: %v", err)
-	}
-	if len(uaList.Items) != 2 {
-		t.Fatalf("expected 2 UserAccess CRs (one per owner), got %d", len(uaList.Items))
-	}
-	for _, ua := range uaList.Items {
-		if ua.GetNamespace() != "" {
-			t.Errorf("UserAccess %s: namespace = %q, want %q (cluster-scoped CR carries no namespace)",
-				ua.GetName(), ua.GetNamespace(), "")
-		}
-	}
-
-	// Idempotency: a second reconcile MUST not error (would error if the
-	// Get path still used the empty-namespace key).
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
-	}); err != nil {
-		t.Fatalf("second reconcile errored (regression — empty-namespace key on Get path?): %v", err)
-	}
-
-	// Listing must still see exactly 2 (no duplicates from a re-create
-	// path triggered by an empty-namespace Get returning IsNotFound on
-	// the live API server).
-	uaList2 := unstructured.UnstructuredList{}
-	uaList2.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList2); err != nil {
-		t.Fatalf("list UserAccess (post-second-reconcile): %v", err)
-	}
-	if len(uaList2.Items) != 2 {
-		t.Errorf("post-second-reconcile expected 2 UserAccess CRs, got %d (duplicates indicate the find-or-create path re-creates)", len(uaList2.Items))
-	}
+	return &writes
 }
 
-// TestUpsertUserAccess_ClusterScopedRegardlessOfNamespaceField — Refs
-// #4773. UserAccess is cluster-scoped, so the upsert path writes the CR
-// with NO namespace regardless of the (now-vestigial) UserAccessNamespace
-// field. Setting it must not leak a namespace onto the cluster-scoped CR.
-func TestUpsertUserAccess_ClusterScopedRegardlessOfNamespaceField(t *testing.T) {
+// TestReconcile_WritesNoUserAccessAndGoesOn: with every write of a UserAccess
+// refused (the lock of stage access at deny), a reconcile of an otherwise
+// fully provisioned Organization whose owners have no grant yet sends no such
+// write, reaches federation and status, and holds OwnerGrantsReady False with
+// no timer: the grant's create wakes it (organization_watches.go). Once Flux
+// has applied the grants catalyst-api commits, the condition is True.
+func TestReconcile_WritesNoUserAccessAndGoesOn(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
-	r, _, _ := makeReconciler(t, org)
-	r.UserAccessNamespace = "catalyst-system" // vestigial; must be ignored
+	r, _, _ := makeReconciler(t, org, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}, readyVClusterHR("acme"),
+		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme"))
+	writes := refuseUserAccessWrites(t, r)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
-	}); err != nil {
-		t.Fatalf("reconcile must succeed: %v", err)
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}})
+	if err != nil {
+		t.Fatalf("reconcile error: %v", err)
 	}
-	uaList := unstructured.UnstructuredList{}
-	uaList.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList); err != nil {
-		t.Fatalf("list UserAccess: %v", err)
+	if n := writes.Load(); n != 0 {
+		t.Fatalf("the reconcile sent %d writes of UserAccess; want none", n)
 	}
-	for _, ua := range uaList.Items {
-		if ua.GetNamespace() != "" {
-			t.Errorf("UserAccess %s: namespace = %q, want %q (cluster-scoped — the UserAccessNamespace field must not leak onto the CR)",
-				ua.GetName(), ua.GetNamespace(), "")
+	if res.RequeueAfter != 0 || res.Requeue {
+		t.Errorf("a pending owner grant must set no timer (the watch wakes the Organization), got %v", res)
+	}
+	var got orgapi.Organization
+	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.ObservedGeneration != 1 {
+		t.Errorf("observedGeneration = %d; want 1: the status step must run", got.Status.ObservedGeneration)
+	}
+	if c := conditionOf(&got, "IdentityProviderConfigured"); c == nil || c.Reason != "NoFederation" {
+		t.Errorf("IdentityProviderConfigured = %+v; want the federation step to have run", c)
+	}
+	if c := conditionOf(&got, "Ready"); c == nil || c.Reason == "UserAccessFailed" {
+		t.Errorf("Ready = %+v; a missing grant must not fail the reconcile", c)
+	}
+	if c := conditionOf(&got, OwnerGrantsReadyCondition); c == nil || c.Status != "False" || c.Reason != "OwnerGrantPending" {
+		t.Errorf("OwnerGrantsReady = %+v; want False/OwnerGrantPending", c)
+	}
+
+	// The grants appear (Flux applies the files): the next reconcile reads
+	// them, still writes none, and the condition is True.
+	for _, ua := range ownerGrantsOf(org) {
+		if err := r.Client.(client.WithWatch).Create(context.Background(), ua); err == nil {
+			t.Fatal("the interceptor let a UserAccess create through")
 		}
+	}
+	writes.Store(0)
+	r2, _, _ := makeReconciler(t, append([]client.Object{sampleOrg()}, ownerGrantsOf(org)...)...)
+	writes2 := refuseUserAccessWrites(t, r2)
+	if _, err := r2.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+		t.Fatalf("reconcile with the grants present: %v", err)
+	}
+	if err := r2.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if c := conditionOf(&got, OwnerGrantsReadyCondition); c == nil || c.Status != "True" || writes2.Load() != 0 {
+		t.Errorf("OwnerGrantsReady = %+v with %d writes; want True and none", c, writes2.Load())
 	}
 }
 
@@ -1082,28 +1179,36 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if pr["name"] != "cilium-gateway-console" || pr["namespace"] != "kube-system" {
 		t.Errorf("parentRef: got %+v, want cilium-gateway-console/kube-system", pr)
 	}
-	// #4186 console-route shape: 5 rules. The catch-all `/` → catalyst-ui
+	// #4186 console-route shape: 6 rules. The catch-all `/` → catalyst-ui
 	// is LAST; the auth/api/catalyst rules → catalyst-api. Crucially the
 	// /auth/org-handover endpoint (the secure marketplace→console session
 	// handoff, #4182) is routed to catalyst-api.
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("rules: got %d, want 5 (health/handover/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
 	}
 	// Last rule is the catch-all `/` → catalyst-ui.
-	lastBrs, _, _ := unstructured.NestedSlice(rules[4].(map[string]any), "backendRefs")
+	lastBrs, _, _ := unstructured.NestedSlice(rules[5].(map[string]any), "backendRefs")
 	if len(lastBrs) != 1 || lastBrs[0].(map[string]any)["name"] != "catalyst-ui" {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
 	// The handover rule (rule[1]) routes BOTH /auth/handover and
-	// /auth/org-handover to catalyst-api.
+	// /auth/org-handover to catalyst-api, and the browser step of the sign-in
+	// bridge, which reads the member's session on this host.
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
-	var sawOrgHandover bool
+	var sawOrgHandover, sawBridge bool
 	for _, m := range handoverMatches {
 		p, _, _ := unstructured.NestedString(m.(map[string]any), "path", "value")
+		kind, _, _ := unstructured.NestedString(m.(map[string]any), "path", "type")
 		if p == "/auth/org-handover" {
 			sawOrgHandover = true
 		}
+		if p == "/oidc/auth" && kind == "Exact" {
+			sawBridge = true
+		}
+	}
+	if !sawBridge {
+		t.Errorf("console route must route exactly /oidc/auth to catalyst-api, matches=%v", handoverMatches)
 	}
 	if !sawOrgHandover {
 		t.Errorf("console route MUST route /auth/org-handover to catalyst-api (#4182), matches=%v", handoverMatches)
@@ -1124,6 +1229,46 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if labels["catalyst.openova.io/component"] != "catalyst-ui" {
 		t.Errorf("expected component=catalyst-ui label, got %q",
 			labels["catalyst.openova.io/component"])
+	}
+}
+
+// TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
+// — CTL-205: the console route of an Organization holds exactly one rule for
+// the prefix /api/v1/internal/organizations, and it has no backendRefs, so the
+// gateway forwards nothing under it (the longest prefix wins over /api/);
+// every other rule keeps its backend.
+func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath(t *testing.T) {
+	t.Parallel()
+	org := sampleOrg()
+	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{ParentDomain: "omani.homes"}
+	r, _, _ := makeReconciler(t, org)
+	scheme := r.Scheme()
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}, &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRouteList"}, &unstructured.UnstructuredList{})
+	reconcileTwice(t, r, "acme")
+	hr := unstructured.Unstructured{}
+	hr.SetGroupVersionKind(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"})
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "catalyst-system", Name: "catalyst-ui-console-acme-omani-homes"}, &hr); err != nil {
+		t.Fatalf("get the console route: %v", err)
+	}
+	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
+	internal := 0
+	for i, rule := range rules {
+		m := rule.(map[string]any)
+		matches, _, _ := unstructured.NestedSlice(m, "matches")
+		_, hasBackends := m["backendRefs"]
+		value, _, _ := unstructured.NestedString(matches[0].(map[string]any), "path", "value")
+		switch {
+		case value == "/api/v1/internal/organizations" && (hasBackends || len(matches) != 1):
+			t.Errorf("rule %d = %v: the internal prefix must have one match and no backendRefs", i, m)
+		case value == "/api/v1/internal/organizations":
+			internal++
+		case !hasBackends:
+			t.Errorf("rule %d = %v lost its backend", i, m)
+		}
+	}
+	if internal != 1 {
+		t.Fatalf("rules for /api/v1/internal/organizations = %d, want 1: %v", internal, rules)
 	}
 }
 
@@ -1192,8 +1337,8 @@ func TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails(t *testi
 	}
 	// The route wires /auth/org-handover → catalyst-api (the sign-in path).
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("console route rules: got %d, want 5 (health/handover/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("console route rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
 	}
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
 	var sawOrgHandover bool
@@ -1247,8 +1392,8 @@ func TestReconcile_TenantPublic_DisabledByDefault(t *testing.T) {
 // TestReconcile_TenantPublic_ParentDomainSet_BackendPending covers the
 // #3376 ordering case: the funnel mints the Organization CR with
 // spec.tenantPublic.{parentDomain,subdomain} set but NO backendService
-// (the provisioning service patches backendService LATER, once the
-// purchased product is Ready — tenant_public_patch.go). The reconciler
+// (before CTL-205 the provisioning service patched backendService later,
+// once the purchased product was Ready; nothing writes it now). The reconciler
 // MUST still succeed (NOT fail with TenantRouteFailed), and — #4186 —
 // the console HTTPRoute MUST now be rendered EVEN WHILE backendService is
 // pending. The console host (console.<slug>.<pool>) is served by
@@ -1265,8 +1410,8 @@ func TestReconcile_TenantPublic_DisabledByDefault(t *testing.T) {
 func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
-	// parentDomain + subdomain set (exactly what organization_create.go
-	// seeds on the funnel path), but backendService deliberately empty.
+	// parentDomain + subdomain set (exactly what the storefront's
+	// Organization file carries, CTL-205), and no backendService.
 	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{
 		ParentDomain: "omani.homes",
 		Subdomain:    "acme",
@@ -1308,8 +1453,8 @@ func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 		t.Fatalf("console route MUST render while backendService is pending (#4186); get catalyst-system/%s: %v", wantName, err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("rules: got %d, want 5 console-route rules", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("rules: got %d, want 6 console-route rules", len(rules))
 	}
 }
 
@@ -1437,10 +1582,12 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 	}
 	// The Ready condition is downgraded to False/PerOrgRealmFailed (realm
 	// is auth-critical — unlike iac-bootstrap which is non-fatal).
-	if len(got.Status.Conditions) != 1 ||
+	if len(got.Status.Conditions) != 4 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
-		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" {
+		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" ||
+		got.Status.Conditions[2].Type != "IdentityReady" ||
+		got.Status.Conditions[3].Type != "TLSReady" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
 	}
 }
@@ -1530,6 +1677,9 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	}
 
 	r, _, _ := makeReconciler(t, org)
+	// The issuer the chart passes (SOV-311): the central pair of the default
+	// is no longer rendered on a Sovereign.
+	r.ConsoleTLSClusterIssuer = "letsencrypt-dns01-prod-own-zone"
 	scheme := r.Scheme()
 	// Register Certificate + Gateway GVKs (+ Lists) so the fake client
 	// can serialise the unstructured objects the reconciler writes.
@@ -1585,8 +1735,8 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 	if secret, _, _ := unstructured.NestedString(cert.Object, "spec", "secretName"); secret != "org-wildcard-tls-acme-omani-homes" {
 		t.Errorf("cert secretName: got %q, want org-wildcard-tls-acme-omani-homes", secret)
 	}
-	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-powerdns" {
-		t.Errorf("cert issuerRef.name: got %q, want letsencrypt-dns01-prod-powerdns", issuer)
+	if issuer, _, _ := unstructured.NestedString(cert.Object, "spec", "issuerRef", "name"); issuer != "letsencrypt-dns01-prod-own-zone" {
+		t.Errorf("cert issuerRef.name: got %q, want the configured letsencrypt-dns01-prod-own-zone", issuer)
 	}
 
 	// Assert the Gateway listeners: apex preserved + two per-Org listeners.
@@ -1675,12 +1825,13 @@ func keysOf(m map[string]map[string]any) []string {
 //     SHARED console Gateway (without removal these dead listeners ACCUMULATE),
 //  2. the per-Org wildcard Certificate (kube-system),
 //  3. the per-Org console HTTPRoute (catalyst-system),
-//  4. the central-PowerDNS pool A-records (off-cluster),
+//  4. the pool A-records in the Sovereign's own PowerDNS,
 //
 // while leaving the apex listener AND a SECOND Org's listeners byte-for-byte
-// intact (selectivity), and being idempotent on a repeated teardown.
+// intact (selectivity), and being idempotent on a repeated teardown. It sets
+// the one switch to local through the environment, so it does not run in
+// parallel.
 func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
-	t.Parallel()
 	org := sampleOrg() // slug "acme"
 	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{ParentDomain: "omani.homes"}
 
@@ -1693,12 +1844,11 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
 
-	// Stub the central PowerDNS so the DNS-DELETE is captured.
+	// Stub the Sovereign's own PowerDNS so the DNS-DELETE is captured.
 	var cap capturedPatch
 	pdns := newPDNSStub(t, &cap)
 	defer pdns.Close()
-	r.PoolPowerDNSURL = pdns.URL
-	r.PoolPowerDNSAPIKey = "central-pool-key"
+	localSwitch(t, pdns.URL, "local-key")
 	r.TenantConsoleLBIPv4 = "212.72.24.33"
 
 	ctx := context.Background()
@@ -1786,20 +1936,20 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 		t.Errorf("HTTPRoute should be deleted, get err = %v (want NotFound)", err)
 	}
 
-	// 4. DNS: two rrsets PATCHed with changetype=DELETE on the pool zone.
+	// 4. DNS: six rrsets PATCHed with changetype=DELETE on the pool zone.
 	if want := "/api/v1/servers/localhost/zones/omani.homes."; cap.path != want {
 		t.Errorf("PATCH path: got %q, want %q", cap.path, want)
 	}
 	rrsets, _ := cap.body["rrsets"].([]any)
-	if len(rrsets) != 2 {
-		t.Fatalf("DNS rrsets: got %d, want 2 (console + wildcard DELETE)", len(rrsets))
+	if len(rrsets) != 6 {
+		t.Fatalf("DNS rrsets: got %d, want 6 (console, wildcard and the four Application hosts DELETE)", len(rrsets))
 	}
 	dnsNames := map[string]map[string]any{}
 	for _, rs := range rrsets {
 		m := rs.(map[string]any)
 		dnsNames[m["name"].(string)] = m
 	}
-	for _, wantName := range []string{"console.acme.omani.homes.", "*.acme.omani.homes."} {
+	for _, wantName := range []string{"console.acme.omani.homes.", "*.acme.omani.homes.", "wordpress.acme.omani.homes.", "openclaw.acme.omani.homes.", "mail.acme.omani.homes.", "keycloak.acme.omani.homes."} {
 		m, ok := dnsNames[wantName]
 		if !ok {
 			t.Fatalf("missing DELETE rrset %q (have %v)", wantName, keysOf(dnsNames))

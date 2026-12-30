@@ -152,6 +152,24 @@ describe('the grow additions are parsed at the boundary (#6971)', () => {
     expect(parseOverageRates(null)).toEqual([]);
   });
 
+  // The document the billing engine publishes from its default plans book,
+  // written by the engine's own builder (products/chargeback/internal/offerpub,
+  // TestDefaultBook_PublishesWhatTheContractAccepts). Its quantity features name
+  // no add-on (the offer contract's addon_sku is an add-on); a unit above a
+  // package is priced, as before, by the meter in the package's grow.
+  it('the engine\'s default document prices a GB of disk and an Mbps above every package at 0.035 and 1.253 a month', () => {
+    const engine = join(__dirname, '..', '..', '..', '..', 'products', 'chargeback', 'internal', 'offerpub', 'testdata', 'published-default-offer.json');
+    const d = doc(JSON.parse(readFileSync(engine, 'utf8')));
+    expect(d.features.filter(f => f.kind === 'quantity').map(f => [f.key, f.addon_sku])).toEqual([['bandwidth', undefined], ['disk', undefined]]);
+    const g = buildLadder(d).growGroup!;
+    expect(g.rows.find(r => r.key === 'grow-disk-bandwidth')!.cells.map(c => c.label)).toEqual(Array(4).fill('+0.035 / GB · +1.253 / Mbps'));
+    const m = growModelFor(d, 'plan.m')!;
+    expect(m.dims.filter(x => x.key === 'disk_gb' || x.key === 'bandwidth_mbps').map(x => [x.key, x.rate.price_month])).toEqual([
+      ['disk_gb', '0.035'],
+      ['bandwidth_mbps', '1.253'],
+    ]);
+  });
+
   it('drops a grow that is not allowed or whose ceiling is partial or negative; grow_only only on an optional cell', () => {
     const raw = clone(RAW_V4);
     raw.packages[0].grow = { allowed: false, ceiling: raw.packages[0].grow.ceiling };

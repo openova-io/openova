@@ -67,7 +67,8 @@ for tok in \
 done
 
 echo "[step6764] (b) genuine BYTE-IDENTICAL OFF render against the main this tree left (when git is available)"
-# The merge base with origin/main, never main's tip (see step6490-secondary-gitea-mirror.sh).
+# The merge base with origin/main, never main's tip: tools/guards/cmd/release-own-tree
+# runs this comparison in a release checkout and on merge refs and reads its two lines.
 BASE_TREE="$(git -C "${REPO_ROOT}" merge-base HEAD origin/main 2>/dev/null || true)"
 if [ -n "${BASE_TREE}" ]; then
   git -C "${REPO_ROOT}" archive "${BASE_TREE}" platform/self-sovereign-cutover/chart 2>/dev/null \
@@ -80,10 +81,11 @@ if [ -n "${BASE_TREE}" ]; then
     sed -E 's|helm.sh/chart: [^ ]+|helm.sh/chart: NORMALISED|g' "${TMP}/off.yaml"  >"${TMP}/off.norm"
     sed -E 's|helm.sh/chart: [^ ]+|helm.sh/chart: NORMALISED|g' "${TMP}/main.yaml" >"${TMP}/main.norm"
     if diff -q "${TMP}/off.norm" "${TMP}/main.norm" >/dev/null 2>&1; then
-      pass "single-region OFF render is byte-identical to origin/main (modulo chart-version label)"
+      pass "the ENTIRE single-region render is byte-identical to the main this tree left (${BASE_TREE}), modulo the chart-version label"
     else
-      # Non-fatal: origin/main may carry unrelated in-flight changes to the chart.
-      echo "  note — OFF render differs from origin/main (unrelated chart drift; not a #6764 regression)"
+      # Non-fatal: a change of this tree to the chart changes the render; the
+      # token checks of (a) are the proof that the leg adds nothing to it.
+      echo "  note — single-region render DIFFERS from the main this tree left (${BASE_TREE}): a change of this tree, not of the #6764 leg"
     fi
   fi
 else
@@ -111,7 +113,7 @@ fi
 
 echo
 if [ "${FAILURES}" -eq 0 ]; then
-  echo "[step6764] all assertions passed — single-region renders byte-identical (no-op proven by token-absence + origin/main diff), and with prewarmSecondaryHarbor on the leg renders the region-local Harbor-prewarm ConfigMap+Job carrying the kyverno flux-managed escape and the region-local registry destination."
+  echo "[step6764] all assertions passed — single-region renders byte-identical (no-op proven by token-absence + the diff with the main this tree left), and with prewarmSecondaryHarbor on the leg renders the region-local Harbor-prewarm ConfigMap+Job carrying the kyverno flux-managed escape and the region-local registry destination."
   exit 0
 fi
 echo "[step6764] ${FAILURES} assertion(s) FAILED"

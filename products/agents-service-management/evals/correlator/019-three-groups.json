@@ -1,0 +1,31 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "pod-crash-loop", "entity": "deployment/shop/web", "title": "web exits at start, DATABASE_URL is not set", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 2}
+      ]},
+      {"groupId": "g2", "signals": [
+        {"signalId": "01JFSA00000000000000000002", "kind": "probe-failed", "entity": "deployment/tools/wiki", "title": "wiki probe failed twice and passed again", "firstSeen": "2026-12-01T10:02:00Z", "severityFloor": 4}
+      ]},
+      {"groupId": "g3", "signals": [
+        {"signalId": "01JFSA00000000000000000003", "kind": "volume-filling", "entity": "cluster/billing/billing-db", "title": "billing-db volume 90 % full", "firstSeen": "2026-12-01T10:05:00Z", "severityFloor": 2}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "shop web config change at 09:45 broke the start", "severity": 2, "entities": ["configmap/shop/web-config", "deployment/shop/web"], "openedAt": "2026-12-01T09:50:00Z", "score": 0.9}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "web exits at start because the 09:45 config change dropped DATABASE_URL.", "confidence": 0.85, "severity": 2}, {"groupId": "g2", "decision": "watch", "incidentId": "", "causalChain": "", "confidence": 0.7, "severity": 4}, {"groupId": "g3", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 2}]},
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "web exits at start because the 09:45 config change dropped DATABASE_URL.", "confidence": 0.85, "severity": 2}, {"groupId": "g2", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 4}, {"groupId": "g3", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 2}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 2}, {"groupId": "g2", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 4}, {"groupId": "g3", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.8, "severity": 2}]}
+  ],
+  "notes": "Three groups, three decisions. The web crash follows from the config change; the filling volume has its own cause and opens an incident. The wiki warning cleared itself: watch is right and new at 4 is acceptable."
+}

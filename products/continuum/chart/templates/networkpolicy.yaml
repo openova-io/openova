@@ -6,8 +6,11 @@ regions' Continuum over ClusterMesh — read-only native status, so the port is
 open to any peer; the source is a pod in another cluster of the mesh, which a
 namespace/pod selector does not reliably match across clusters).
 Egress: Kubernetes API, DNS, the writer Gitea (local gitea-http, or
-gitea-<writer-id> over ClusterMesh), peers' observations port. Nothing else:
-Continuum calls no PowerDNS, CNPG or NATS endpoint.
+gitea-<writer-id> over ClusterMesh), peers' observations port, and this region's
+gateway on 443 and 8443 (does an application serve?). Nothing else:
+Continuum calls no PowerDNS, CNPG or NATS endpoint. With the writer lease on,
+the witness is reached on HTTPS (443, already open for the API server) and each
+region's Gitea on 3000 (already open).
 */ -}}
 {{- if and .Values.continuum.enabled .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
@@ -57,6 +60,12 @@ spec:
     # Writer Gitea (gitea-http locally; gitea-<writer-id> over ClusterMesh).
     - ports:
         - port: 3000
+          protocol: TCP
+    # This region's console gateway, at its load balancer address: an edge
+    # node's own address or a cloud balancer's, so no peer is named. The shared
+    # gateway is asked on 443, open above.
+    - ports:
+        - port: 8443
           protocol: TCP
     # Peer regions' observations (continuum-<region-id> over ClusterMesh).
     - ports:

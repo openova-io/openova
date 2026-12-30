@@ -1,0 +1,20 @@
+# Fixture of check ACC-G03: a session under the grant ${GRANT} on the target
+# g13-shell, created as the access controller. The check fills in ${NAME},
+# ${NAMESPACE}, ${GRANT} and ${NOT_AFTER}.
+apiVersion: access.openova.io/v1alpha1
+kind: AccessSession
+metadata:
+  name: ${NAME}
+  namespace: ${NAMESPACE}
+spec:
+  targetRef:
+    name: g13-shell
+  grantRef:
+    name: ${GRANT}
+  subject:
+    email: g13-subject@example.org
+  notAfter: "${NOT_AFTER}"
+  controls:
+    keystrokes: false
+    clipboardCopy: false
+    clipboardPaste: true

@@ -17,11 +17,16 @@ Secrets reach the container ONLY as secretKeyRefs or mounted files:
   - the master key     ← the file /var/run/secrets/openova/app-encryption-key,
                          a mounted value of the secret store (SEC-257,
                          templates/generated-secrets.yaml); no variable.
+  - the wallet bearer  ← with adapter.billingHook.walletProvider commerce, the
+                         projected token /var/run/secrets/billing-wallet/token
+                         (audience billing-wallet) the billing service's debit
+                         port reviews; no Secret.
 The binary applies its migrations at startup (spec §1), so the
 wait-for-database initContainer holds the Pod until the database accepts
 connections; the binary then waits for its first user (internal/baocreds,
 cmd/chargeback) while the binder Job writes the role.
 */ -}}
+{{- $wallet := .Values.adapter.billingHook.walletProvider | default "internal" | lower }}
 {{- if not .Values.cnpg.enabled }}
 {{- fail "cnpg.enabled=false is not supported: the engine logs in as users that OpenBao issues for its own CNPG Cluster (SEC-300)" }}
 {{- end }}
@@ -88,7 +93,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        # NUMERIC uid/gid beside runAsNonRoot (#5114 hw256 lesson): the
+        # NUMERIC uid/gid beside runAsNonRoot (#5114 lesson from a test Sovereign): the
         # kubelet cannot prove a string USER non-root. 65532 = distroless
         # nonroot; the Containerfile pins the same numerically.
         runAsUser: 65532
@@ -99,7 +104,7 @@ spec:
       initContainers:
         # Holds the Pod until the database ACCEPTS CONNECTIONS: on a fresh
         # install the binary started while <fullname>-pg-rw had no ready
-        # endpoint and exited on `connection refused` (hw307, 19 Nov 2026: 4
+        # endpoint and exited on `connection refused` (a test Sovereign, 19 Nov 2026: 4
         # restarts in each Pod). pg_isready asks the server itself at the
         # chart's own address of the Cluster's -rw Service and sends no
         # credentials. `-U postgres` is load-bearing: the Pod's uid 65532 has
@@ -165,7 +170,11 @@ spec:
             - name: DATABASE_OPENBAO_ROLE
               value: {{ include "chargeback.dbRole" . | quote }}
             - name: OPENBAO_ADDR
-              value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+              value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) | quote }}
+            # SEC-330: the CA an https OPENBAO_ADDR is verified with, from the
+            # ConfigMap openbao-listener-ca bp-openbao writes and copies here.
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
             {{- with .Values.forwardAuth.header }}
             - name: TRUSTED_FORWARD_AUTH_HEADER
               value: {{ . | quote }}
@@ -174,10 +183,10 @@ spec:
               value: {{ .Values.config.operatorEmails | quote }}
             - name: PUBLIC_URL
               value: {{ include "chargeback.publicUrl" . | quote }}
-            - name: HUAWEI_ENDPOINT_TEMPLATE
-              value: {{ .Values.config.huaweiEndpointTemplate | quote }}
-            - name: HUAWEI_INSECURE_TLS
-              value: {{ .Values.config.huaweiInsecureTls | toString | quote }}
+            - name: CLOUD_API_ENDPOINT_TEMPLATE
+              value: {{ .Values.config.cloudApiEndpointTemplate | quote }}
+            - name: CLOUD_API_INSECURE_TLS
+              value: {{ .Values.config.cloudApiInsecureTls | toString | quote }}
             - name: COLLECT_INTERVAL
               value: {{ .Values.config.collectInterval | quote }}
             - name: CTS_POLL_INTERVAL
@@ -203,28 +212,24 @@ spec:
             {{- if .Values.adapter.enabled }}
             - name: ADAPTER_ENABLED
               value: "true"
-            {{- if .Values.adapter.billingHook.url }}
+            {{- end }}
+            # Who owns a billed Organization's wallet (DESIGN.md §9.2). With
+            # commerce the engine settles each issued invoice by one debit at
+            # the billing service's wallet port, presenting the projected
+            # ServiceAccount token mounted below; the binary refuses to
+            # start on a provider with no URL, a URL with no provider, or
+            # commerce with the adapter off. Rendered whatever adapter.enabled
+            # says, so a broken pair fails at start instead of going quiet.
+            - name: WALLET_PROVIDER
+              value: {{ $wallet | quote }}
+            {{- with .Values.adapter.billingHook.url }}
             - name: BILLING_HOOK_URL
-              value: {{ .Values.adapter.billingHook.url | quote }}
+              value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.adapter.billingHook.tokenSecret }}
-            - name: BILLING_HOOK_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . }}
-                  key: BILLING_HOOK_TOKEN
-                  optional: true
-            {{- end }}
-            {{- with .Values.adapter.billingHook.callbackSecret }}
-            # The billing service's payment-callback signing secret
-            # (DESIGN.md §9.2). A Secret NAME, never a literal.
-            - name: BILLING_HOOK_CALLBACK_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . }}
-                  key: BILLING_HOOK_CALLBACK_SECRET
-                  optional: true
-            {{- end }}
+            {{- if eq $wallet "commerce" }}
+            # A PATH, named without TOKEN/KEY/SECRET (Kyverno secret-not-in-env).
+            - name: BILLING_HOOK_BEARER_FILE
+              value: /var/run/secrets/billing-wallet/token
             {{- end }}
             {{- if .Values.docrender.enabled }}
             # Document renderer (EPIC #6867). With this set,
@@ -249,21 +254,28 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
-            {{- if .Values.platformApi.url }}
-            # Platform enforcement (DESIGN.md §9.6): the sovereign-admin API
-            # and the projected ServiceAccount token the binary re-reads on
-            # every suspend/resume call (volume `platform-api-token` below).
-            - name: PLATFORM_API_URL
-              value: {{ .Values.platformApi.url | quote }}
-            # A PATH, not a credential — but named without TOKEN/KEY/SECRET:
-            # the Sovereign's Kyverno `secret-not-in-env` policy flags any env
-            # whose NAME matches `(?i)(PASSWORD|TOKEN|KEY|SECRET)` and carries
-            # a literal `value:` (hw307 2026-09-11, as PLATFORM_API_TOKEN_FILE).
-            # Same treatment as catalyst-api's CATALYST_HANDOVER_SIGNER_PATH.
-            # The binary reads the old name as a deprecated alias for one
-            # release (internal/config).
-            - name: PLATFORM_API_BEARER_FILE
-              value: /var/run/secrets/platform-api/token
+            # Platform enforcement (DESIGN.md §9.6): events records each
+            # decision and publishes it on the bus; none records nothing at
+            # the platform. The engine calls no API of the Sovereign.
+            - name: ENFORCEMENT_TRANSPORT
+              value: {{ .Values.enforcement.transport | quote }}
+            {{- with .Values.nats.url }}
+            # BSS-090 — the platform's bus: the relay of the event outbox
+            # (internal/bus). The binary connects only when the adapter is on
+            # as well; the egress policy opens the bus while this is set.
+            - name: NATS_URL
+              value: {{ . | quote }}
+            {{- with $.Values.sovereignFqdn }}
+            # The CloudEvents source of every event the engine sends.
+            - name: EVENT_SOURCE
+              value: {{ printf "chargeback/%s" . | quote }}
+            {{- end }}
+            {{- if $.Values.nats.credsSecret }}
+            # A PATH to the mounted credentials file (volume nats-creds), never
+            # the credentials themselves.
+            - name: NATS_CREDS_FILE
+              value: /var/run/secrets/nats/nats.creds
+            {{- end }}
             {{- end }}
             {{- with .Values.einvoice.profile }}
             # E-invoicing (DESIGN.md §17). Empty = OFF and nothing about
@@ -333,14 +345,23 @@ spec:
             - name: openova-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
-            {{- if .Values.platformApi.url }}
-            - name: platform-api-token
-              mountPath: /var/run/secrets/platform-api
+            # The OpenBao listener CA (SEC-330).
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            {{- if eq $wallet "commerce" }}
+            - name: billing-wallet-token
+              mountPath: /var/run/secrets/billing-wallet
               readOnly: true
             {{- end }}
             {{- if .Values.einvoice.signingKey.existingSecret }}
             - name: einvoice-signing-key
               mountPath: /var/run/secrets/einvoice
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.nats.url .Values.nats.credsSecret }}
+            - name: nats-creds
+              mountPath: /var/run/secrets/nats
               readOnly: true
             {{- end }}
       volumes:
@@ -369,6 +390,12 @@ spec:
                   path: token
                   audience: openbao
                   expirationSeconds: 3600
+        # SEC-330: the listener CA, a public certificate; optional so the pod
+        # schedules on the plain stage before bp-openbao copies it here.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- if .Values.einvoice.signingKey.existingSecret }}
         # The e-invoice signing key (DESIGN.md §17.4). Mounted read-only and
         # owner-readable only; read once at start-up, never logged, never
@@ -379,19 +406,27 @@ spec:
             secretName: {{ .Values.einvoice.signingKey.existingSecret }}
             defaultMode: 0400
         {{- end }}
-        {{- if .Values.platformApi.url }}
-        # The bearer for the sovereign-admin API's internal suspend/resume
-        # routes: a projected ServiceAccount token, rotated by the kubelet
-        # (expirationSeconds), re-read by the binary on every call. Audience
-        # only when platformApi.tokenAudience names one — the API reviews the
-        # token against the apiserver's default audience otherwise.
-        - name: platform-api-token
+        {{- if and .Values.nats.url .Values.nats.credsSecret }}
+        # The NATS credentials file of the bus (BSS-090), read by the client
+        # at every connect; owner-readable only.
+        - name: nats-creds
+          secret:
+            secretName: {{ .Values.nats.credsSecret }}
+            defaultMode: 0400
+            items:
+              - key: nats.creds
+                path: nats.creds
+        {{- end }}
+        {{- if eq $wallet "commerce" }}
+        # The bearer of the wallet debit (DESIGN.md §9.2): a projected
+        # ServiceAccount token of audience billing-wallet, the one audience the
+        # billing service's TokenReview accepts on its debit port; rotated by
+        # the kubelet, re-read by the engine on every debit.
+        - name: billing-wallet-token
           projected:
             sources:
               - serviceAccountToken:
                   path: token
+                  audience: billing-wallet
                   expirationSeconds: 3600
-                  {{- with .Values.platformApi.tokenAudience }}
-                  audience: {{ . | quote }}
-                  {{- end }}
         {{- end }}

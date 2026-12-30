@@ -5,7 +5,7 @@ Seven metrics, counted per file (hidden folders skipped). The scope and the rule
 the constants and the metric functions below: node-auto-reboot (infra/), moving-image-tag
 (infra/providers/*/main.tf), forbidden-tool, unpinned-runner-tool and host-key-check-disabled
 (the machine runner and its code), free-text-target and machine-credential-field (schema
-properties of the machine kinds, the virtual-machine definitions and their values schema;
+properties of the machine kinds, the virtual-machine definitions and their Blueprint's configSchema;
 {{ ... }} spans are removed from a YAML file before it is read). node-auto-reboot is a hard zero
 since #7922: no node reboots itself; kured alone restarts nodes.
 
@@ -214,8 +214,7 @@ def free_text_target(root):
 
 def machine_credential_field(root):
     files = (pattern(root, CRDS + "/*.yaml")
-             + pattern(root, "platform/crossplane-claims/chart/templates/xrds/virtualmachine*.yaml")
-             + pattern(root, "platform/virtual-machine/chart/values.schema.json"))
+             + pattern(root, "platform/crossplane-claims/chart/templates/xrds/virtualmachine*.yaml") + pattern(root, VM_BLUEPRINT))
     return {p: properties_named(root, p, CREDENTIAL) for p in files}
 
 MEASURE = dict(zip(METRICS, (node_auto_reboot, moving_image_tag, forbidden_tool, unpinned_runner_tool,
@@ -348,7 +347,7 @@ TESTSCOPES = CRDS + "/testscopes.yaml"
 MACHINERUNS = CRDS + "/machineruns.yaml"
 MACHINES = CRDS + "/machines.yaml"
 XRD = "platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml"
-SCHEMAJSON = "platform/virtual-machine/chart/values.schema.json"
+VM_BLUEPRINT = "platform/virtual-machine/blueprint.yaml"
 
 def crd(props):
     body = "".join("                %s:\n                  type: string\n" % p for p in props)
@@ -379,7 +378,7 @@ FIXTURE = {
     MACHINERUNS: crd(["machineRef", "task"]),
     MACHINES: crd(["primaryAddress", "address", "osFamily"]),
     XRD: "{{- if .Values.virtualMachine.enabled }}\n" + crd(["flavor", "image"]) + "{{- end }}\n",
-    SCHEMAJSON: "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"flavor\": {\"type\": \"string\"}\n  }\n}\n",
+    VM_BLUEPRINT: "apiVersion: catalyst.openova.io/v1\nkind: Blueprint\nmetadata:\n  name: bp-virtual-machine\nspec:\n  configSchema:\n    type: object\n    properties:\n      flavor:\n        type: string\n  multiInstance:\n    namingTemplate: '{{.AppName}}-{{.InstanceID}}'\n",
     "docs/notes.md": "Unattended-Upgrade::Automatic-Reboot \"true\";\n",
 }
 
@@ -486,7 +485,8 @@ def self_test():
         ("a password property in a run fails", prop(MACHINERUNS, "password"), False, 1, "FAIL machine-credential-field: %s has 1" % MACHINERUNS),
         ("a keyPair property in another kind fails", prop(MACHINES, "keyPair"), False, 1, "FAIL machine-credential-field: %s has 1" % MACHINES),
         ("a privateKey property in the virtual machine definition fails", edit(XRD, "{{- end }}", "                privateKey:\n                  type: string\n{{- end }}"), False, 1, "FAIL machine-credential-field: %s has 1" % XRD),
-        ("a token property in the values schema fails", edit(SCHEMAJSON, "\"flavor\":", "\"Token\": {\"type\": \"string\"},\n    \"flavor\":"), False, 1, "FAIL machine-credential-field: %s has 1" % SCHEMAJSON),
+        ("a password property in the Blueprint's configSchema fails", edit(VM_BLUEPRINT, "      flavor:\n", "      password:\n        type: string\n      flavor:\n"), False, 1, "FAIL machine-credential-field: %s has 1" % VM_BLUEPRINT),
+        ("a privateKey property inside a configSchema value fails", edit(VM_BLUEPRINT, "        type: string\n  multiInstance", "        type: object\n        properties:\n          privateKey:\n            type: string\n  multiInstance"), False, 1, "FAIL machine-credential-field: %s has 1" % VM_BLUEPRINT),
         ("an allow entry covers a moving tag", both(new_tag, set_allow(entry())), False, 0, "moving-image-tag=2"),
         ("an allow entry without a reason fails", both(new_tag, set_allow(entry(reason="short"))), False, 1, "reason must be ten characters or more"),
         ("an allow entry without an owner fails", both(new_tag, set_allow(entry(owner="cld"))), False, 1, "owner must be an area prefix"),

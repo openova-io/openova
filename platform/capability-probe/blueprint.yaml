@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-capability-probe
 spec:
-  version: 0.1.1
+  version: 0.1.6
   class: application
   lifecycle: experimental
   visibility: unlisted
@@ -16,6 +16,10 @@ spec:
     - capability: object-storage
       contract: v1
       alias: objects
+      optional: true
+    - capability: postgres
+      contract: v1
+      alias: database
       optional: true
   manifests:
     chart: bp-capability-probe

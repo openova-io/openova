@@ -18,15 +18,15 @@ import (
 // (Inputs.ClasslessPlatformCredit): on a new Organization that is the
 // identity provider bp-keycloak (1 CPU) and its PostgreSQL (500m), whose
 // release the funnel applies before the boundary tree that carries the
-// Kyverno Policy, so they start without the class (hw311, 2026-11-21:
+// Kyverno Policy, so they start without the class (measured on 2026-11-21:
 // bp-keycloak-0 created 04:08:29, the boundary's vcluster HelmRelease
 // 04:09:49; both keycloak pods ran with no priorityClassName).
 //
-// What every Organization is given: the funnel installs five applications
+// What every Organization is given: the funnel installs three applications
 // for every new Organization (products/catalyst/bootstrap/api/internal/
 // handler/organization_funnel_apps.go funnelApplicationFiles, all rendered
-// by renderOrganizationOverlay, none chosen by the customer). Three of them
-// (bp-newapi, bp-openclaw, bp-agenity) are platform scope (platformScope).
+// by renderOrganizationOverlay, none chosen by the customer). One of them
+// (bp-agenity) is platform scope (platformScope).
 // The other two are not, so their pods are charged to plan-quota:
 // bp-wordpress-tenant (the website, with its CNPG database) and
 // bp-stalwart-tenant (the mail server, with its webmail). They are the
@@ -39,7 +39,7 @@ import (
 // capacity the plan's 1 vCPU / 167m pays for, exactly as the identity
 // provider is not.
 //
-// Measured on hw311 (release candidate rc/20261121T000707Z-9a080ac, check
+// Measured on a fresh install (release candidate rc/20261121T000707Z-9a080ac, check
 // NET-G07 step 9, 2026-11-21): plan S's plan-quota hard requests.cpu 1687m =
 // plan 167m + coredns 20m + the 1500m classless credit; the funnel's
 // WordPress and Stalwart sat in the same 167m, about 62m was left, and the
@@ -71,8 +71,7 @@ import (
 // its unsized inits' LimitRange defaults, 167m / 683Mi and 1 / 2Gi.
 //
 // An Organization that does not run the bundle (none is created that way
-// today: the funnel installs it for every Organization unless
-// TENANT_GITOPS_PER_ORG=true, which no chart sets) gets this room as unused
+// today: the funnel installs it for every Organization) gets this room as unused
 // headroom; a static credit is needed because a quota cannot reserve room for
 // a pod that does not exist yet (the first install, a rollout's surge).
 
@@ -141,7 +140,7 @@ var includedTransients = []platformTransient{
 		Containers: []containerShape{{RequestsCPU: "17m", RequestsMemory: "22Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"}},
 	},
 	{
-		Name: "secrets-seed-<hash>", Release: "stalwart-tenant",
+		Name: "<release>-secrets-seed-<hash>", Release: "stalwart-tenant",
 		Source:     "platform/stalwart-tenant/chart/templates/generated-secrets.yaml openova.generatedSecrets: the birth container of platform/secrets-lib/chart/templates/_generated-secrets.tpl (inline)",
 		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "200m", LimitsMemory: "64Mi"}},
 	},

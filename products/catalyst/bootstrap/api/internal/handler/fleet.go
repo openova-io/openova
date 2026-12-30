@@ -35,8 +35,8 @@
 //	   when EPIC-1's score aggregator integrates, it pushes alerts via
 //	   the same per-Sov path. The wire shape is reserved (`alerts`).
 //	#4 (never hardcode) — region list derives from the Sovereign's own
-//	   Organization CR scopes + tenant_registry; placement.regions on
-//	   live Apps is the secondary source.
+//	   Organization CR scopes; placement.regions on live Apps is the
+//	   secondary source.
 //	#5 (least privilege) — fleetCallerVisibility gates the response.
 package handler
 
@@ -406,9 +406,7 @@ func (h *Handler) HandleFleetApplications(w http.ResponseWriter, r *http.Request
 // PVC at startup). Sorted by FQDN for deterministic pagination.
 //
 // Per ADR-0001 §2.7 — no separate fleet database. The deployments map
-// IS the source of truth on this Pod; tenant_registry is the secondary
-// source for Organization-tier Sovereigns the same map doesn't track (those are
-// collapsed into the same shape so the caller sees one fleet view).
+// IS the source of truth on this Pod, and the only one this helper reads.
 //
 // 2026-05-17 t143 (C10-002) — adopted Sovereigns INCLUDED.
 // Previously this helper filtered out every dep with AdoptedAt != nil

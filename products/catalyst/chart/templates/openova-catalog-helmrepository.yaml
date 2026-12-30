@@ -97,7 +97,7 @@ metadata:
 spec:
   type: {{ .Values.catalog.helmRepository.type | default "oci" | quote }}
   interval: {{ .Values.catalog.helmRepository.interval | default "15m" | quote }}
-  url: {{ .Values.catalog.helmRepository.url | default "oci://ghcr.io/openova-io" | quote }}
+  url: {{ .Values.catalog.helmRepository.url | quote }}
   {{- if .Values.catalog.helmRepository.secretRef }}
   secretRef:
     name: {{ .Values.catalog.helmRepository.secretRef | quote }}

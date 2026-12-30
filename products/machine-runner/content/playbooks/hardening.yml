@@ -1,0 +1,163 @@
+# The task hardening of the machine runner, in SSH mode: an OpenSCAP evaluation
+# of one ComplianceAsCode profile on a machine of the Debian or the RHEL family.
+# The runner makes the same steps over its own SSH session
+# (runner/hardening_ssh.go of the bootstrap API); a test of that package holds
+# the scanner package, the oscap command lines, the time budget and the reading
+# of the rule results in step with this playbook.
+#
+# The scanner package of the distribution is installed when it is missing; the
+# data stream and the tailoring file are copied into a work folder that is
+# removed whatever happened, its absence is checked, and only then are
+# hardening.results.json and the completion marker written on the controller.
+# Ansible's own module files go to /tmp and are removed per task.
+#
+# Variables: data_stream, the data stream file on the controller; profile_id and
+# content_release, the profile and the release of the content; tailoring_file
+# and tailored_profile_id, only when rules are disabled (the runner writes the
+# file); evidence_dir, the folder on the controller that receives the evidence.
+- name: hardening
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_remote_tmp: /tmp
+    scan_budget: "1200"
+    rule_result_pattern: '<rule-result [^>]*idref="([^"]+)"[^>]*>\s*<result>([a-z]+)</result>'
+    oscap_package: >-
+      {{ 'openscap-scanner'
+         if ansible_facts['os_family'] == 'RedHat'
+         or (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_major_version'] | int >= 24)
+         or (ansible_facts['distribution'] == 'Debian' and ansible_facts['distribution_major_version'] | int >= 13)
+         else 'libopenscap8' }}
+  tasks:
+    - name: Read the operating system
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+    - name: Refuse a family without a scanner package
+      ansible.builtin.fail:
+        msg: "not-supported: the family {{ ansible_facts['os_family'] }} has no OpenSCAP scanner package"
+      when: ansible_facts['os_family'] not in ['Debian', 'RedHat']
+    - name: Install the scanner of the Debian family
+      ansible.builtin.apt:
+        name: "{{ oscap_package }}"
+        update_cache: true
+        install_recommends: false
+        lock_timeout: 600
+      become: true
+      when: ansible_facts['os_family'] == 'Debian'
+    - name: Install the scanner of the RHEL family
+      ansible.builtin.dnf:
+        name: "{{ oscap_package }}"
+      become: true
+      when: ansible_facts['os_family'] == 'RedHat'
+    - name: Make the work folder
+      ansible.builtin.tempfile:
+        state: directory
+        path: "~"
+        prefix: machine-runner.
+        suffix: ""
+      register: scan_dir
+    - name: Evaluate
+      block:
+        - name: Copy the data stream
+          ansible.builtin.copy:
+            src: "{{ data_stream }}"
+            dest: "{{ scan_dir.path }}/{{ data_stream | basename }}"
+            mode: "0600"
+        - name: Copy the tailoring file
+          ansible.builtin.copy:
+            src: "{{ tailoring_file }}"
+            dest: "{{ scan_dir.path }}/hardening.tailoring.xml"
+            mode: "0600"
+          when: tailoring_file is defined
+        - name: Run oscap
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - "{{ scan_budget }}"
+              - oscap
+              - xccdf
+              - eval
+              - --profile
+              - "{{ profile_id }}"
+              - --results-arf
+              - "{{ scan_dir.path }}/hardening.arf.xml"
+              - "{{ scan_dir.path }}/{{ data_stream | basename }}"
+          become: true
+          register: oscap_plain
+          changed_when: false
+          failed_when: oscap_plain.rc not in [0, 2]
+          when: tailoring_file is not defined
+        - name: Run oscap with the tailoring
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - "{{ scan_budget }}"
+              - oscap
+              - xccdf
+              - eval
+              - --tailoring-file
+              - "{{ scan_dir.path }}/hardening.tailoring.xml"
+              - --profile
+              - "{{ tailored_profile_id }}"
+              - --results-arf
+              - "{{ scan_dir.path }}/hardening.arf.xml"
+              - "{{ scan_dir.path }}/{{ data_stream | basename }}"
+          become: true
+          register: oscap_tailored
+          changed_when: false
+          failed_when: oscap_tailored.rc not in [0, 2]
+          when: tailoring_file is defined
+        - name: Fetch the result document
+          ansible.builtin.fetch:
+            src: "{{ scan_dir.path }}/hardening.arf.xml"
+            dest: "{{ evidence_dir }}/hardening.arf.xml"
+            flat: true
+          become: true
+      always:
+        - name: Remove the work folder
+          ansible.builtin.file:
+            path: "{{ scan_dir.path }}"
+            state: absent
+          become: true
+    - name: Look for the work folder
+      ansible.builtin.stat:
+        path: "{{ scan_dir.path }}"
+      register: scan_dir_left
+    - name: Verify the removal
+      ansible.builtin.assert:
+        that:
+          - not scan_dir_left.stat.exists
+    - name: Read the rule results
+      ansible.builtin.set_fact:
+        hardening_rules: "{{ hardening_rules | default([]) + [{'id': item[0], 'result': item[1]}] }}"
+      loop: "{{ lookup('ansible.builtin.file', evidence_dir ~ '/hardening.arf.xml') | regex_findall(rule_result_pattern) }}"
+      when: item[1] != 'notselected'
+    - name: Write the hardening results
+      vars:
+        rules: "{{ hardening_rules | default([]) }}"
+      ansible.builtin.copy:
+        content: >-
+          {{ {'schema': 'openova.io/machine-hardening-results/v1',
+              'profileId': profile_id,
+              'contentRelease': content_release,
+              'dataStream': data_stream | basename,
+              'reason': '',
+              'counts': {'pass': rules | selectattr('result', 'in', ['pass', 'fixed']) | list | length,
+                         'fail': rules | selectattr('result', 'equalto', 'fail') | list | length,
+                         'notApplicable': rules | selectattr('result', 'equalto', 'notapplicable') | list | length,
+                         'error': rules | selectattr('result', 'in', ['error', 'unknown']) | list | length},
+              'rules': rules} | to_json }}
+        dest: "{{ evidence_dir }}/hardening.results.json"
+        mode: "0600"
+      delegate_to: localhost
+    - name: Verify the results
+      ansible.builtin.assert:
+        that:
+          - (lookup('ansible.builtin.file', evidence_dir ~ '/hardening.results.json') | from_json).schema == 'openova.io/machine-hardening-results/v1'
+    - name: Write the completion marker
+      ansible.builtin.copy:
+        content: "hardening\n"
+        dest: "{{ evidence_dir }}/hardening.completed"
+        mode: "0600"
+      delegate_to: localhost

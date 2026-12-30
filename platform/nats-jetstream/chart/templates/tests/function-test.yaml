@@ -16,7 +16,7 @@ The kit installs this release without waiting for its workloads
 it adds the stream again every 5 seconds until 60 seconds before its bound T
 (adding a stream again with the same configuration is answered as a success),
 and fails naming the stream add when no server answers by then. T is
-functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the kit states
+functionTest.timeoutSeconds, the test timeout of the release: the kit states
 the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
 without it T is 300. The names hold the time and a random number. The script
 never writes two dollar signs in a row: Kubernetes turns them into one in a
@@ -36,8 +36,8 @@ container's args before the shell reads them.
 {{- end }}
 {{- $port := dig "config" "nats" "port" 4222 $sub }}
 {{- $img := dig "natsBox" "container" "image" dict $sub }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -47,50 +47,62 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  containers:
-    - name: function-test
-      image: {{ printf "%s/%s:%s" $img.registry $img.repository (toString $img.tag) | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "64Mi"
-      env:
-        - name: NATS_URL
-          value: {{ printf "nats://%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace $port | quote }}
-      command: ["/bin/sh", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
-          start="$(date +%s)"
-          id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
-          stream="FUNCTION_TEST_${id}"
-          subject="function-test.${id}"
-          body="function test message ${id}"
-          until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas 1 --defaults 2>&1)"; do
-            [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "stream add on ${NATS_URL} failed for {{ $wait }} seconds: $(oneline "${out}")"
-            sleep 5
-          done
-          # From here every failure deletes the scratch stream, then fails.
-          undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
-          # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
-          out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
-          case "${out}" in
-            *"\"stream\":\"${stream}\""*) ;;
-            *) undo "the publish was not acknowledged by stream ${stream}: $(oneline "${out}")" ;;
-          esac
-          out="$(nats --server "${NATS_URL}" consumer add "${stream}" reader --pull --deliver all --ack explicit --defaults 2>&1)" || undo "consumer add failed: $(oneline "${out}")"
-          out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
-          [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
-          out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted"
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ printf "%s/%s:%s" $img.registry $img.repository (toString $img.tag) | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+          env:
+            - name: NATS_URL
+              value: {{ printf "nats://%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace $port | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
+              start="$(date +%s)"
+              id="${start}_$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+              stream="FUNCTION_TEST_${id}"
+              subject="function-test.${id}"
+              body="function test message ${id}"
+              until out="$(nats --server "${NATS_URL}" stream add "${stream}" --subjects "${subject}" --storage file --replicas 1 --defaults 2>&1)"; do
+                [ "$(( $(date +%s) - start ))" -lt {{ $wait }} ] || fail "stream add on ${NATS_URL} failed for {{ $wait }} seconds: $(oneline "${out}")"
+                sleep 5
+              done
+              # From here every failure deletes the scratch stream, then fails.
+              undo() { nats --server "${NATS_URL}" stream rm "${stream}" -f >/dev/null 2>&1; fail "$1"; }
+              # A request to a stream subject is answered by JetStream with its acknowledgement: {"stream":"<name>","seq":<n>}.
+              out="$(nats --server "${NATS_URL}" request "${subject}" "${body}" --raw 2>&1)" || undo "publish failed: $(oneline "${out}")"
+              case "${out}" in
+                *"\"stream\":\"${stream}\""*) ;;
+                *) undo "the publish was not acknowledged by stream ${stream}: $(oneline "${out}")" ;;
+              esac
+              out="$(nats --server "${NATS_URL}" consumer add "${stream}" reader --pull --deliver all --ack explicit --defaults 2>&1)" || undo "consumer add failed: $(oneline "${out}")"
+              out="$(nats --server "${NATS_URL}" consumer next "${stream}" reader --count 1 --raw 2>/tmp/error)" || undo "consumer next failed: $(oneline "$(cat /tmp/error)")"
+              [ "${out}" = "${body}" ] || undo "the pull consumer returned '$(oneline "${out}")', not the message published"
+              out="$(nats --server "${NATS_URL}" stream rm "${stream}" -f 2>&1)" || fail "stream rm ${stream} failed: $(oneline "${out}")"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} stream ${stream} on ${NATS_URL} acknowledged one message, a pull consumer read it back, and the stream was deleted"

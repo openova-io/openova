@@ -62,13 +62,11 @@ compliancePolicies:
   # emitting PolicyReport rows, and operators can flip individual policies
   # to enabled: false or action: Enforce per Sovereign overlay.
   #
-  # The exception (the comment-only stub hubbleFlowsSeen was deleted by
-  # CMP-066; hubble-flows-seen is judged by the evaluator
-  # products/catalyst/bootstrap/api/internal/k8scache/evaluators/hubble.go):
-  #   - cosignVerified  — verifyImages rule requires an operator-supplied
-  #     publicKey. Empty default would render an INVALID policy that fails
-  #     to install. Left false; operator opts in per Sovereign once cosign
-  #     key bundle is supplied.
+  # (The comment-only stub hubbleFlowsSeen was deleted by CMP-066;
+  # hubble-flows-seen is judged by the evaluator
+  # products/catalyst/bootstrap/api/internal/k8scache/evaluators/hubble.go.
+  # The image-signature rule is not in this block: its values are the
+  # top-level block imageVerification below.)
   multiReplica:
     enabled: true
     action: Audit
@@ -360,27 +358,6 @@ compliancePolicies:
     action: Audit
     excludeNamespaces: *complianceDefaultExcludes
 
-  cosignVerified:
-    # OFF by default — verifyImages rule requires an operator-supplied
-    # cosign publicKey (PEM). Empty publicKey renders an INVALID policy
-    # that fails to install. Per docs/INVIOLABLE-PRINCIPLES.md #4 we
-    # surface the config gap rather than silently passing. Operator
-    # opts in per Sovereign once the cosign key bundle is supplied.
-    enabled: false
-    action: Audit
-    excludeNamespaces: *complianceDefaultExcludes
-    # Cosign verifyImages rule fields. Defaults reference openova-io
-    # images only; operator extends per Sovereign.
-    imageReferences:
-      - "ghcr.io/openova-io/*"
-    # Cosign public key (PEM). Empty default means the rule emits an
-    # invalid policy until operator supplies a real key — surfaces the
-    # config gap rather than silently passing. Per
-    # docs/INVIOLABLE-PRINCIPLES.md #4 this is operator-configurable,
-    # NOT hardcoded.
-    publicKey: ""
-    rekorURL: "https://rekor.sigstore.dev"
-
   secretNotInEnv:
     enabled: true
     action: Audit
@@ -524,6 +501,15 @@ compliancePolicies:
       - owner
       - catalyst-owner
 
+  # SOV-740 — templates/baseline/27-base-workspace-maintenance-window.yaml
+  # admits a managed base Workspace (managementPolicies other than exactly
+  # [Observe]) only inside a maintenance window: the annotation
+  # catalyst.openova.io/maintenance-window-until holds an RFC 3339 time after
+  # now and at most 8 hours ahead. The action is a fixed Deny (the template
+  # reads no action) and no namespace is exempt.
+  baseWorkspaceMaintenanceWindow:
+    enabled: true
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application
@@ -612,6 +598,49 @@ compliancePolicies:
     # mirrors fluxsource.localSourceHostMarkers (`gitea`). Operator-overridable
     # for a Sovereign that renames its in-cluster Gitea host.
     giteaHostMarker: gitea
+
+# ─── Image signatures (templates/baseline/26-image-signature.yaml) ─────────
+#
+# The one verifier of image signatures: the ImageValidatingPolicy
+# cosign-verified. Every image matching a pattern must carry a cosign
+# signature made with the OpenOva release key, checked offline (no public
+# transparency log).
+#   enabled            renders the policy.
+#   action             Deny (the default) or Audit (report only). Deny is
+#                      [Deny], an image without a valid signature refused at
+#                      admission, only when bootstrapMode is false and
+#                      sovereignConsume is exactly origin. With
+#                      sovereignConsume local, or any other value, the policy
+#                      reports ([Audit], failurePolicy Ignore). Outside
+#                      [Deny] the policy fails open: a registry it cannot
+#                      reach never blocks a create. Gate check SEC-G14 still
+#                      reads the legacy ClusterPolicy, so no gate check proves
+#                      the refusal (origin) or the report (local) yet.
+#   publicKey          PEM; empty means files/release-cosign.pub, the byte
+#                      copy of keys/release-cosign.pub (guard G12).
+#   imageReferences    the image name patterns that are verified.
+#   localRegistryHost  the Sovereign's own registry host; when set, the
+#                      pattern <host>/openova-io/openova/* is verified too.
+#                      With sovereignConsume local the policy names each
+#                      image of a pattern's host at this host instead, and
+#                      verifies own-host patterns only, so it reads the own
+#                      registry, not the origin one.
+#                      The kit sets it from ${LOCAL_REGISTRY_HOST}.
+#   registryPullSecret the Secret in the Kyverno namespace that holds the
+#                      registry credential. The kit sets it from
+#                      ${REGISTRY_PULL_SECRET}.
+#   excludeNamespaces  the namespaces the rule skips; each needs a reason and
+#                      an owner in model/exemptions.yaml or the render fails.
+imageVerification:
+  enabled: true
+  action: Deny
+  publicKey: ""
+  imageReferences:
+    - "ghcr.io/openova-io/openova/*"
+    - "ghcr.io/openova-io/*"
+  localRegistryHost: ""
+  registryPullSecret: ""
+  excludeNamespaces: *complianceDefaultExcludes
 
 # ─── Cleanup (Kyverno DeletingPolicy, run by the cleanup controller) ──────
 #

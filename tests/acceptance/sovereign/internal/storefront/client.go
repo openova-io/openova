@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -151,18 +152,32 @@ func snippet(b []byte) string {
 	return s
 }
 
-// Plan is one plan of the catalog's plan list.
-type Plan struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	ProductSlug string `json:"product_slug"`
-	PriceBaisa  int64  `json:"price_baisa"`
+// PlanPrefix starts the sku of every plan package of the offer; the rest of
+// the sku is the plan's slug, the plan id the storefront sends.
+const PlanPrefix = "plan."
+
+// Package is one package of the committed commerce offer.
+type Package struct {
+	SKU        string `json:"sku"`
+	Name       string `json:"name"`
+	PriceMonth string `json:"price_month"` // decimal OMR a month, e.g. "29.000"
 }
 
-// Plans is GET /catalog/plans?product=generic, the plan step of the storefront.
-func (c *Client) Plans(ctx context.Context) ([]Plan, error) {
-	var out []Plan
-	return out, c.do(ctx, http.MethodGet, "/catalog/plans?product=generic", nil, &out)
+// Slug is the sku without "plan.": the plan id the storefront sends for a
+// plan package (core/marketplace/src/lib/packages.ts skuTail).
+func (p Package) Slug() string { return strings.TrimPrefix(p.SKU, PlanPrefix) }
+
+// Offer is the committed commerce offer the storefront reads.
+type Offer struct {
+	Currency string    `json:"currency"`
+	Packages []Package `json:"packages"`
+}
+
+// Offer is GET /billing/offer, the document the plan step of the storefront
+// reads (core/marketplace/src/lib/packages.ts OFFER_PATH).
+func (c *Client) Offer(ctx context.Context) (Offer, error) {
+	var out Offer
+	return out, c.do(ctx, http.MethodGet, "/billing/offer", nil, &out)
 }
 
 // App is one application of the catalog that the storefront lists.
@@ -179,6 +194,26 @@ type App struct {
 func (c *Client) Apps(ctx context.Context) ([]App, error) {
 	var out []App
 	return out, c.do(ctx, http.MethodGet, "/catalog/apps?published=true", nil, &out)
+}
+
+// PoolDomains is GET /order-domains.json of the storefront itself, the domains
+// its address step offers: the pool of this installation, its default first. A
+// visitor reads it before he has an account, so it is read without a token. An
+// installation that offers none cannot take an order, so that is an error.
+func (c *Client) PoolDomains(ctx context.Context) ([]string, error) {
+	var out struct {
+		Domains []string `json:"domains"`
+	}
+	page := &Client{HTTP: c.HTTP, Base: strings.TrimSuffix(c.Base, "/api")}
+	err := page.do(ctx, http.MethodGet, "/order-domains.json", nil, &out)
+	c.Calls = append(c.Calls, page.Calls...)
+	if err != nil {
+		return nil, err
+	}
+	if len(out.Domains) == 0 {
+		return nil, errors.New("GET /order-domains.json answered no domain: the storefront can offer no address")
+	}
+	return out.Domains, nil
 }
 
 // MagicLink is POST /auth/magic-link: the sign-in service mails a code to email.

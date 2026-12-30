@@ -5,11 +5,14 @@
  *
  *   • Header + "+ New user" CTA
  *   • Create form (inline) — fires POST /api/v1/org/users which
- *     orchestrates the ADR-0003 3-step hook (Keycloak → NewAPI →
- *     K8s Secret). Renders a 3-step progress bar so the Organization admin
- *     sees each step transition pending → done in real time.
- *   • List table — Email | Status (with mini step indicator) |
- *     Created | Last error | (Delete)
+ *     runs the ADR-0003 user-create hook (the Keycloak user). Renders
+ *     the step's progress so the Organization admin sees it move
+ *     pending → done.
+ *   • List table — Email | Access | Status (with mini step indicator) |
+ *     Created | (Delete). The people of the Organization's own record
+ *     (its owners) come first; they cannot be deleted here.
+ *
+ * It shows exactly one of: loading, one sentence, the empty state, the table.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every URL
  * goes through org.api.ts → apiUrl(). Per #2 (never compromise on
@@ -23,23 +26,29 @@ import { Trash2, UserPlus } from 'lucide-react'
 import {
   createOrgUser,
   deleteOrgUser,
-  listOrgUsers,
+  listOrgPeople,
+  type OrgOwner,
   type OrgUser,
   type OrgStepState,
+  type OrgUserSteps,
 } from './org.api'
 
 export interface UsersPageProps {
   /** Test seam — supplies an initial list synchronously. */
   initialItems?: OrgUser[]
+  /** Test seam — the people of the Organization's own record. */
+  initialOwners?: OrgOwner[]
   /** Test seam — disables the fetch effect entirely. */
   disableFetch?: boolean
 }
 
 export function UsersPage({
   initialItems,
+  initialOwners,
   disableFetch = false,
 }: UsersPageProps = {}) {
   const [items, setItems] = useState<OrgUser[]>(initialItems ?? [])
+  const [owners, setOwners] = useState<OrgOwner[]>(initialOwners ?? [])
   const [loading, setLoading] = useState<boolean>(!initialItems && !disableFetch)
   const [error, setError] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState<boolean>(false)
@@ -51,10 +60,11 @@ export function UsersPage({
     if (disableFetch) return
     let cancelled = false
     setLoading(true)
-    listOrgUsers()
-      .then((rows) => {
+    listOrgPeople()
+      .then((people) => {
         if (!cancelled) {
-          setItems(rows)
+          setOwners(people.owners)
+          setItems(people.users)
           setError(null)
         }
       })
@@ -88,7 +98,7 @@ export function UsersPage({
   }
 
   async function onDelete(item: OrgUser) {
-    if (!confirm(`Delete user ${item.email}? This revokes Keycloak + NewAPI access.`)) {
+    if (!confirm(`Delete user ${item.email}? The user is marked deleted; their Keycloak account is not removed.`)) {
       return
     }
     try {
@@ -99,13 +109,23 @@ export function UsersPage({
     }
   }
 
+  const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const accessOf = (u: OrgUser) => {
+    const owner = owners.find((o) => sameEmail(o.email, u.email))
+    if (owner) return owner.role
+    return u.state === 'deleted' ? 'removed' : 'member'
+  }
+  // A person of the record who was also added as a user is one row.
+  const ownersOnly = owners.filter((o) => !items.some((u) => sameEmail(o.email, u.email)))
+  const nobody = items.length === 0 && ownersOnly.length === 0
+
   return (
     <div data-testid="org-users-page" className="px-6 py-4">
       <div className="mb-4 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold text-[var(--color-text-strong)]">Users</h1>
           <p className="text-sm text-[var(--color-text-dim)]">
-            Organization-scoped user CRUD. Create fires the unified-rbac hook to materialise the user across Keycloak, NewAPI, and the K8s Secret store.
+            The people of this Organization and their access.
           </p>
         </div>
         <button
@@ -171,7 +191,7 @@ export function UsersPage({
 
       {loading ? (
         <div className="text-sm text-[var(--color-text-dim)]">Loading users…</div>
-      ) : items.length === 0 ? (
+      ) : nobody && error ? null : nobody ? (
         <div data-testid="org-users-empty" className="rounded-md border border-dashed border-[var(--color-border)] p-8 text-center text-sm text-[var(--color-text-dim)]">
           No users yet. Click "New user" to create the first one.
         </div>
@@ -180,12 +200,26 @@ export function UsersPage({
           <thead>
             <tr className="border-b border-[var(--color-border)] text-left text-[var(--color-text-dim)]">
               <th className="py-2 pr-4 font-normal">Email</th>
+              <th className="py-2 pr-4 font-normal">Access</th>
               <th className="py-2 pr-4 font-normal">Status</th>
               <th className="py-2 pr-4 font-normal">Created</th>
               <th className="py-2 pr-4 font-normal"></th>
             </tr>
           </thead>
           <tbody>
+            {ownersOnly.map((o) => (
+              <tr
+                key={o.email}
+                data-testid={`org-users-owner-${o.email}`}
+                className="border-b border-[var(--color-border)]"
+              >
+                <td className="py-2 pr-4 font-medium">{o.email}</td>
+                <td className="py-2 pr-4">{o.role}</td>
+                <td className="py-2 pr-4"></td>
+                <td className="py-2 pr-4"></td>
+                <td className="py-2 pr-4"></td>
+              </tr>
+            ))}
             {items.map((u) => (
               <tr
                 key={u.uuid}
@@ -193,6 +227,7 @@ export function UsersPage({
                 className="border-b border-[var(--color-border)]"
               >
                 <td className="py-2 pr-4 font-medium">{u.email}</td>
+                <td className="py-2 pr-4">{accessOf(u)}</td>
                 <td className="py-2 pr-4">
                   <ProgressSteps steps={u.steps} compact />
                 </td>
@@ -222,13 +257,11 @@ function ProgressSteps({
   steps,
   compact = false,
 }: {
-  steps: { kc: OrgStepState; newapi: OrgStepState; secret: OrgStepState }
+  steps: OrgUserSteps
   compact?: boolean
 }) {
   const items: { label: string; state: OrgStepState }[] = [
     { label: 'Keycloak', state: steps.kc },
-    { label: 'NewAPI', state: steps.newapi },
-    { label: 'Secret', state: steps.secret },
   ]
   return (
     <div className="flex items-center gap-2">

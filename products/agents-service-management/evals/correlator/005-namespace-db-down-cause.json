@@ -1,0 +1,24 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "correlator",
+  "input": {
+    "task": "correlate",
+    "organization": "acme",
+    "groups": [
+      {"groupId": "g1", "signals": [
+        {"signalId": "01JFSA00000000000000000001", "kind": "connection-refused", "entity": "deployment/shop/api", "title": "api cannot connect to shop-db: connection refused", "firstSeen": "2026-12-01T10:00:00Z", "severityFloor": 2}
+      ]}
+    ],
+    "candidates": [
+      {"incidentId": "INC-01JFRB00000000000000000001", "title": "shop-db primary is down", "severity": 1, "entities": ["cluster/shop/shop-db"], "openedAt": "2026-12-01T09:55:00Z", "score": 0.5}
+    ],
+    "allowed": ["attach", "new", "watch"]
+  },
+  "accept": [
+    {"decisions": [{"groupId": "g1", "decision": "attach", "incidentId": "INC-01JFRB00000000000000000001", "causalChain": "api is refused because shop-db, the database it connects to, has no primary.", "confidence": 0.85, "severity": 1}]}
+  ],
+  "reject": [
+    {"decisions": [{"groupId": "g1", "decision": "new", "incidentId": "", "causalChain": "", "confidence": 0.6, "severity": 2}]}
+  ],
+  "notes": "The score is only the namespace, so the rules alone open a new incident; but the title names the database of the open incident as the thing that refuses. The cause is the same: attach at the incident's severity 1."
+}

@@ -388,35 +388,32 @@ seaweedfsOverlay:
   # (bp-guacamole recordings PVC, future bp-loki/mimir/tempo cache PVCs)
   # binds against the class registered here.
   #
-  # #3971 — Default `provisioner: csi.hetzner.cloud` (the durable Hetzner
-  # Cloud CSI), NOT the ephemeral k3s local-path. k3s runs
-  # --disable=local-storage so local-path is FORBIDDEN (never installed; a
-  # Kyverno ENFORCE policy DENIES any local-path reference). bp-hcloud-csi
-  # (slot 55a) is a dependsOn of the stateful root slots, so the cloud CSI is
-  # Ready before any seaweedfs PVC binds. Per-Sovereign overlay flips
-  # `provisioner:` to the cloud's durable CSI on non-Hetzner clouds (Huawei:
-  # everest/EVS — #3971 follow-up). NEVER set this to local-path.
+  # CLD-146 — the chart names no cloud and has no default driver, so the
+  # list is empty here and the installer lists the classes. Each entry:
+  #   name                  the StorageClass name (required)
+  #   enabled               render it (false: nothing is rendered)
+  #   provisioner           the CSI driver of the cloud (required when
+  #                         enabled; an enabled entry without one is refused
+  #                         at render, it never falls back to a driver)
+  #   reclaimPolicy         default Delete
+  #   volumeBindingMode     default WaitForFirstConsumer (PV creation stays
+  #                         lazy, so a class can be re-tiered without
+  #                         re-binding existing PVCs)
+  #   allowVolumeExpansion  default true
+  #   tier                  default warm (label catalyst.openova.io/storage-tier)
+  #   isDefault, parameters, mountOptions, annotations
+  # The bootstrap kit (clusters/_template/bootstrap-kit/18-seaweedfs.yaml)
+  # lists `seaweedfs-storage` with the provisioner from the kit key
+  # CLOUD_STORAGE_DRIVER, which the Sovereign's provider pack writes from its
+  # profile (spec.storage.driver). #3971: never the k3s local-path
+  # provisioner on a Sovereign (FORBIDDEN: never installed, and a Kyverno
+  # ENFORCE policy DENIES any local-path reference).
   #
-  # Per docs/INVIOLABLE-PRINCIPLES.md #4 every field below is operator-
-  # tunable through `seaweedfsOverlay.storageClasses[]` — list semantics
-  # let a Sovereign register multiple tiers (`seaweedfs-storage` warm,
+  # Per docs/INVIOLABLE-PRINCIPLES.md #4 every field is operator-tunable
+  # through `seaweedfsOverlay.storageClasses[]` — list semantics let a
+  # Sovereign register multiple tiers (`seaweedfs-storage` warm,
   # `seaweedfs-cold` Glacier-backed, etc.) without bespoke chart edits.
-  storageClasses:
-    - name: seaweedfs-storage
-      enabled: true
-      # #3971 — durable cloud CSI (NOT local-path, which is FORBIDDEN).
-      # Overlay MAY override to the cloud's own durable CSI on non-Hetzner.
-      provisioner: csi.hetzner.cloud
-      reclaimPolicy: Delete
-      # WaitForFirstConsumer keeps PV creation lazy so overlay can re-tier
-      # the underlying provisioner without re-binding existing PVCs.
-      volumeBindingMode: WaitForFirstConsumer
-      allowVolumeExpansion: true
-      tier: warm
-      isDefault: false
-      parameters: {}
-      mountOptions: []
-      annotations: {}
+  storageClasses: []
   # Cold tier — per-Sovereign overlay MUST populate one of these blocks
   # (or leave both null for hot-only). Catalyst's tier-config ConfigMap is
   # rendered in the overlay PR.

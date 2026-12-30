@@ -17,7 +17,9 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_capabilities | - | - | - | - |
 | platform/_catalog | - | - | - | - |
 | platform/_schemas | - | - | - | - |
-| platform/bge | bp-bge | bp-bge | listed | - |
+| platform/aws-cloud-controller | bp-aws-cloud-controller | bp-aws-cloud-controller | unlisted | 55e |
+| platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
+| platform/bge | bp-bge | bp-bge | listed | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
 | platform/catalyst-edge-routes | bp-catalyst-edge-routes | bp-catalyst-edge-routes | unlisted | 13e |
@@ -30,6 +32,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/cluster-classes | - | - | - | - |
 | platform/cnpg | bp-cnpg | bp-cnpg | unlisted | 16 |
 | platform/cnpg-pair | bp-cnpg-pair | bp-cnpg-pair | unlisted | 16b |
+| platform/conformance | bp-conformance | bp-conformance | unlisted | 99 |
 | platform/crossplane | bp-crossplane | bp-crossplane | unlisted | 04 |
 | platform/crossplane-claims | bp-crossplane-claims | bp-crossplane-claims | unlisted | 14 |
 | platform/dragonfly | bp-dragonfly | bp-dragonfly | unlisted | 06 |
@@ -45,8 +48,10 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/harbor | bp-harbor | bp-harbor | unlisted | 19 |
 | platform/hcloud-ccm | bp-hcloud-ccm | bp-hcloud-ccm | unlisted | 55 |
 | platform/hcloud-csi | bp-hcloud-csi | bp-hcloud-csi | unlisted | 55a |
+| platform/huawei-cloud-controller | bp-huawei-cloud-controller | bp-huawei-cloud-controller | unlisted | 55c |
 | platform/huawei-evs-csi | bp-huawei-evs-csi | bp-huawei-evs-csi | unlisted | 55b |
 | platform/k8s-ws-proxy | bp-k8s-ws-proxy | bp-k8s-ws-proxy | unlisted | 51 |
+| platform/kagent | bp-kagent | bp-kagent | unlisted | 86 |
 | platform/keycloak | bp-keycloak | bp-keycloak | unlisted | 09 |
 | platform/knative | bp-knative | bp-knative | unlisted | - |
 | platform/kserve | bp-kserve | bp-kserve | unlisted | - |
@@ -68,15 +73,16 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/nemo-guardrails | bp-nemo-guardrails | bp-nemo-guardrails | unlisted | - |
 | platform/netbird | bp-netbird | bp-netbird | unlisted | - |
 | platform/network-policies | bp-network-policies | bp-network-policies | unlisted | 26 |
-| platform/newapi | bp-newapi | bp-newapi | listed | 80 |
+| platform/notification | bp-notification | bp-notification | unlisted | - |
 | platform/object-bucket | bp-object-bucket | bp-object-bucket | unlisted | 63 |
+| platform/object-bucket-managed | bp-object-bucket-managed | bp-object-bucket-managed | unlisted | - |
 | platform/oidc-gate | bp-oidc-gate | bp-oidc-gate | unlisted | 13c |
 | platform/openbao | bp-openbao | bp-openbao | unlisted | 08 |
-| platform/openclaw | bp-openclaw | bp-openclaw | listed | - |
 | platform/opentelemetry | bp-opentelemetry | bp-opentelemetry | unlisted | 20 |
 | platform/opentelemetry-operator | bp-opentelemetry-operator | bp-opentelemetry-operator | unlisted | 19c |
 | platform/plane-isolation | bp-plane-isolation | bp-plane-isolation | unlisted | 26b |
 | platform/postgres | bp-postgres | bp-postgres | listed | 16a, 16c, 16d |
+| platform/postgres-managed | bp-postgres-managed | bp-postgres-managed | unlisted | - |
 | platform/powerdns | bp-powerdns | bp-powerdns | unlisted | 11 |
 | platform/powerdns-admin | bp-powerdns-admin | bp-powerdns-admin | unlisted | 11a |
 | platform/qa-app | bp-qa-app | bp-qa-app | unlisted | - |
@@ -86,33 +92,38 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/secrets-lib | secrets-lib | - | - | - |
 | platform/secrets-store-csi | bp-secrets-store-csi | bp-secrets-store-csi | unlisted | 15b |
 | platform/self-sovereign-cutover | bp-self-sovereign-cutover | bp-self-sovereign-cutover | unlisted | 06a |
-| platform/sigstore | bp-sigstore | bp-sigstore | unlisted | 32 |
+| platform/site-tunnel | bp-site-tunnel | bp-site-tunnel | unlisted | 26c |
 | platform/sovereign-tls-vars | bp-sovereign-tls-vars | bp-sovereign-tls-vars | unlisted | 12a |
-| platform/speech | bp-speech | bp-speech | unlisted | - |
+| platform/speech | bp-speech | bp-speech | listed | 85 |
 | platform/sso-bridge | bp-sso-bridge | bp-sso-bridge | unlisted | 13b |
 | platform/stalwart-sovereign | bp-stalwart-sovereign | bp-stalwart-sovereign | unlisted | 95 |
 | platform/stalwart-tenant | bp-stalwart-tenant | bp-stalwart-tenant | listed | - |
 | platform/storage-ready | bp-storage-ready | bp-storage-ready | unlisted | 15b |
 | platform/stunner | bp-stunner | bp-stunner | unlisted | - |
+| platform/system-upgrade-controller | bp-system-upgrade-controller | bp-system-upgrade-controller | unlisted | 04a |
 | platform/tempo | bp-tempo | bp-tempo | unlisted | 24 |
 | platform/temporal | bp-temporal | bp-temporal | listed | - |
 | platform/topology-lib | topology-lib | - | - | - |
 | platform/trivy | bp-trivy | bp-trivy | unlisted | 30 |
 | platform/valkey | bp-valkey | bp-valkey | unlisted | 17 |
+| platform/vcluster | vcluster | bp-vcluster | unlisted | - |
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
-| platform/velero-hcs | bp-velero-hcs | bp-velero-hcs | unlisted | 34a |
+| platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
 | platform/vllm | bp-vllm | bp-vllm | listed | 39 |
 | platform/vpa | bp-vpa | bp-vpa | unlisted | 29 |
 | platform/wordpress-tenant | bp-wordpress-tenant | bp-wordpress-tenant | listed | - |
 | products/agenity | bp-agenity | bp-agenity | listed | - |
+| products/agents-service-management | bp-agents-service-management | bp-agents-service-management | unlisted | - |
 | products/axon | bp-axon | bp-axon | unlisted | 82 |
 | products/catalyst | bp-catalyst-platform | bp-catalyst-platform | unlisted | 13 |
 | products/catalyst-migrator | - | - | - | - |
 | products/chargeback | bp-chargeback, docrender (docrender/chart) | bp-chargeback | unlisted | 13f |
-| products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | listed | 62 |
-| products/cortex | - | - | - | - |
-| products/fingate | - | - | - | - |
+| products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | unlisted | 62 |
+| products/cortex | bp-cortex | bp-cortex | listed | - |
+| products/fingate | bp-fingate | bp-fingate | listed | - |
+| products/fingate-sandbox | bp-fingate-sandbox | bp-fingate-sandbox | listed | - |
 | products/machine-runner | - | - | - | - |
 | products/openova-flow | - | - | - | - |
 | products/openova-mcp | bp-openova-mcp | bp-openova-mcp | unlisted | 13d |
-| products/ops-records | - | - | - | - |
+| products/ops-records | bp-ops-records | bp-ops-records | unlisted | 83 |
+| products/vm-migration | bp-vm-migration | bp-vm-migration | unlisted | - |

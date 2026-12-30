@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,6 +37,7 @@ type Model struct {
 	Exemptions      []Exemption
 	Vulnerability   *VulnerabilityRules // spec.vulnerability (CMP-091); nil when the object has none
 	Frameworks      []Framework         // spec.frameworks (CMP-121), in the object's order; none when the object has none
+	Runtime         *RuntimeRules       // spec.runtime (CMP-101); nil when the object has none
 }
 
 // Level is one band of scores. A score at or above Min and below the Min
@@ -104,6 +107,7 @@ type rawModel struct {
 	Exemptions      *[]rawExemption     `json:"exemptions"`
 	Vulnerability   *rawVulnerability   `json:"vulnerability"`
 	Frameworks      []rawFramework      `json:"frameworks"`
+	Runtime         *rawRuntime         `json:"runtime"`
 }
 
 type rawLevel struct {
@@ -167,10 +171,12 @@ var (
 	validSources = map[Source]bool{
 		SourceKyverno: true, SourceEvaluator: true, SourceTrivyVulnerability: true,
 		"trivy-configaudit": true, "trivy-exposedsecret": true, "trivy-rbac": true,
+		SourceMachineHardening: true, SourceMachineVulnerability: true,
+		SourceMachinePatch: true, SourceMachineTest: true,
 	}
 	validSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
 	validOwnerSides = map[string]bool{"organization": true, "sovereign": true}
-	validMeasures   = map[string]bool{"runtime-clean": true, "memory-efficiency": true}
+	validMeasures   = map[string]bool{MeasureRuntimeClean: true, MeasureMemoryEfficiency: true}
 )
 
 // LoadModel parses and checks the spec of a ComplianceModel object. It
@@ -198,7 +204,7 @@ func LoadModel(obj *unstructured.Unstructured) (*Model, error) {
 	m := &Model{}
 	for _, step := range []func(*rawModel, *Model) error{
 		loadVersion, loadLevels, loadMandatoryCap, loadSeverityWeights,
-		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability, loadFrameworks,
+		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability, loadFrameworks, loadRuntime,
 	} {
 		if err := step(&raw, m); err != nil {
 			return nil, fmt.Errorf("compliance model: %w", err)
@@ -542,6 +548,25 @@ const (
 	CheckVulnerabilityHigh     = "vuln-high-within-deadline"
 )
 
+// The sources of the reports of the machine controller: one PolicyReport
+// per Machine and kind of run, whose scope is the Machine.
+const (
+	SourceMachineHardening     Source = "machine-hardening"
+	SourceMachineVulnerability Source = "machine-vulnerability"
+	SourceMachinePatch         Source = "machine-patch"
+	SourceMachineTest          Source = "machine-test"
+)
+
+// The checks of the machine reports. The two vulnerability checks are
+// judged by rule V, like the two checks of the scanner.
+const (
+	CheckMachineHardening             = "machine-hardening-passes"
+	CheckMachineVulnerabilityCritical = "machine-vuln-critical-within-deadline"
+	CheckMachineVulnerabilityHigh     = "machine-vuln-high-within-deadline"
+	CheckMachinePatch                 = "machine-patch-current"
+	CheckMachineTest                  = "machine-test-passes"
+)
+
 // The exposures of a subject (rule E), the keys of each deadline row.
 const (
 	ExposureInternet   = "internet"
@@ -564,14 +589,31 @@ type rawVulnerability struct {
 
 var exposures = []string{ExposureInternet, ExposureProduction, ExposureOther}
 
+// PropertyExposure is the property of a finding that names the exposure of
+// its subject when its source knows it and rule E does not: the machine
+// controller's vulnerability report names a Machine's (CMP-156). The view
+// gives the subject the strictest exposure its findings name.
+const PropertyExposure = "exposure"
+
+// StricterExposure returns the stricter of two exposures, in the order of
+// exposures; an empty or unknown b never wins.
+func StricterExposure(a, b string) string {
+	if j := slices.Index(exposures, b); j >= 0 {
+		if i := slices.Index(exposures, a); i < 0 || j < i {
+			return b
+		}
+	}
+	return a
+}
+
 // loadVulnerability reads spec.vulnerability. The object may leave it out
-// only while no check has the source trivy-vulnerability: a model of an
-// older policy chart has neither.
+// only while no check has the source trivy-vulnerability or
+// machine-vulnerability: a model of an older policy chart has neither.
 func loadVulnerability(raw *rawModel, m *Model) error {
 	rv := raw.Vulnerability
 	if rv == nil {
 		for _, c := range m.Checks {
-			if c.Source == SourceTrivyVulnerability {
+			if c.Source == SourceTrivyVulnerability || c.Source == SourceMachineVulnerability {
 				return fmt.Errorf("vulnerability: required by the check %s of source %s", c.ID, c.Source)
 			}
 		}
@@ -596,6 +638,64 @@ func loadVulnerability(raw *rawModel, m *Model) error {
 		}
 	}
 	m.Vulnerability = v
+	return nil
+}
+
+// MeasureRuntimeClean is the measure of the runtime detections (rule R, CMP-101).
+const MeasureRuntimeClean = "runtime-clean"
+
+// Priorities are the priorities of the runtime sensor, from the highest to the
+// lowest: the values of spec.runtime.minPriority.
+var Priorities = []string{"emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"}
+
+// PriorityRank is the place of a priority in Priorities, compared without
+// regard to case; -1 for a text that is none of them.
+func PriorityRank(p string) int {
+	for i, x := range Priorities {
+		if strings.EqualFold(p, x) {
+			return i
+		}
+	}
+	return -1
+}
+
+// RuntimeRules is spec.runtime of the model (rule R): the lowest priority of a
+// runtime finding that counts, and how many days a finding with no new event
+// stays open.
+type RuntimeRules struct {
+	MinPriority string // one of Priorities
+	OpenDays    int    // 1..14
+}
+
+type rawRuntime struct {
+	MinPriority *string `json:"minPriority"`
+	OpenDays    *int    `json:"openDays"`
+}
+
+// loadRuntime reads spec.runtime. The object may leave it out only while no
+// axis has the measure runtime-clean: a model of an older policy chart has
+// neither.
+func loadRuntime(raw *rawModel, m *Model) error {
+	if raw.Runtime == nil {
+		for _, a := range m.Axes {
+			if a.Measure == MeasureRuntimeClean {
+				return fmt.Errorf("runtime: required by the axis %s of measure %s", a.ID, a.Measure)
+			}
+		}
+		return nil
+	}
+	p, err := requiredString("runtime.minPriority", raw.Runtime.MinPriority)
+	if err != nil {
+		return err
+	}
+	if PriorityRank(p) < 0 || p != strings.ToLower(p) {
+		return fmt.Errorf("runtime.minPriority: %q is not one of %s", p, strings.Join(Priorities, ", "))
+	}
+	days, err := requiredInt("runtime.openDays", raw.Runtime.OpenDays, 1, 14)
+	if err != nil {
+		return err
+	}
+	m.Runtime = &RuntimeRules{MinPriority: p, OpenDays: days}
 	return nil
 }
 

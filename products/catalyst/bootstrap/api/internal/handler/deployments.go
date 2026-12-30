@@ -18,15 +18,15 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -36,10 +36,18 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -118,7 +126,7 @@ type Deployment struct {
 
 	// AdoptedAt — set by the handover finalisation flow (issue #317) once
 	// the customer has accepted operational ownership of their Sovereign.
-	// Until set, console.openova.io/sovereign/<id> renders the normal
+	// Until set, the mothership console's /sovereign/<id> renders the normal
 	// Catalyst-Zero admin shell. Once set, the UI's beforeLoad redirect
 	// (issue #319) sends the operator to https://console.<sovereign-fqdn>
 	// instead — the customer's Sovereign is now self-sufficient and
@@ -129,6 +137,9 @@ type Deployment struct {
 	// (reader). #317's handover handler stamps it; #319's redirect +
 	// decommission UI consume it.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
+
+	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
+	wipeAskedAt *time.Time
 
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
@@ -151,6 +162,8 @@ type Deployment struct {
 	// check skips with a log warning when empty so an in-place upgrade
 	// doesn't lock operators out of pre-existing rows.
 	OwnerEmail string
+
+	installation lifecycle.InstallationState // which regions hold the installation document (lifecycle.InstallationLoop)
 
 	retries retrycall.Log // the retry calls of the deployment, gate check FND-G02 (internal/retrycall)
 
@@ -202,8 +215,10 @@ type Deployment struct {
 	secondaryWatchers        map[string]*helmwatch.Watcher
 
 	// #7902 every-region gate (crossregion.Gate), in memory; mu guards the first two:
-	// the gate is waiting; its last verdict; the cross-region loop converged once.
+	// the gate is waiting (regionLinks: what is still to start, startRegionLinks);
+	// its last verdict; the cross-region loop converged once.
 	regionGateActive  bool
+	regionLinks       func()
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
@@ -220,6 +235,10 @@ type Deployment struct {
 	// THIS process, never a bare status string left over from a dead
 	// one.
 	wipeInFlight bool
+
+	// custody is the record's custody fields (SOV-430): the account, the
+	// hash of the release token, the release. Guarded by mu.
+	custody store.Custody
 
 	// lastWipeReport — the most recent wipeResponse produced by an
 	// async wipe purge (#5193), surfaced via State() so GET
@@ -240,7 +259,7 @@ type Deployment struct {
 	// ended. Everything after that is invisible to it, including all 11
 	// cutover steps (which suspend bp-catalyst-platform / bp-continuum /
 	// bp-openova-mcp / bp-self-sovereign-cutover / bp-velero on the
-	// secondary and install/patch HRs in BOTH regions). hw292 read
+	// secondary and install/patch HRs in BOTH regions). One Sovereign read
 	// "region-b 57/65, degraded" off that frozen map while the live cluster
 	// had 67 HRs with ZERO un-suspended non-Ready ones.
 	//
@@ -273,10 +292,10 @@ type Deployment struct {
 // All operational/runtime state (Result, TofuState, kubeconfig path on
 // Result.KubeconfigPath, PDM bearer hash, pdm reservation token,
 // component states, error string, finishedAt) is zeroed, but for the
-// name servers of a Sovereign whose pool delegation is owed (SOV-330). The slim
-// shape is what is persisted by FinaliseHandover (issue #453) instead
-// of deleting the record entirely — deletion would 404 the redirect
-// fetch and the customer console would never be reached.
+// name servers of a Sovereign whose pool delegation is owed (SOV-330). A
+// released child keeps a tombstone of the same purpose
+// (lifecycle.Tombstone) instead of losing its record — deletion would 404
+// the redirect fetch and the customer console would never be reached.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md §0 minimum-retention: Catalyst-Zero
 // keeps ONLY the structural breadcrumb required for the redirect to
@@ -355,11 +374,21 @@ func (d *Deployment) recordEvent(ev provisioner.Event) provisioner.Event {
 // snapshotEvents returns a copy of the durable history for safe iteration
 // outside the mutex. Used by StreamLogs (replay-on-connect) and the
 // /events endpoint.
+//
+// A hand-over link never leaves the history: its token lives five minutes,
+// the history as long as the record. Records written before the event stopped
+// carrying the link still hold one, so the event's payload is rebuilt from the
+// fact it stands for (internal/handoverlink) on the way out.
 func (d *Deployment) snapshotEvents() []provisioner.Event {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := make([]provisioner.Event, len(d.eventsBuf))
 	copy(out, d.eventsBuf)
+	for i := range out {
+		if out[i].Phase == PhaseHandoverReady {
+			out[i].Message = handoverlink.FiredPayload(out[i].Time)
+		}
+	}
 	return out
 }
 
@@ -378,8 +407,8 @@ func (d *Deployment) isDone() bool {
 // toRecord serializes the deployment for the on-disk store. Caller MUST
 // hold dep.mu — every persistence path (recordEventAndPersist on append,
 // runProvisioning on terminal state, CreateDeployment on row creation,
-// retry handlers on retry-init) calls this under the lock so the
-// snapshot is internally consistent.
+// retry handlers on retry-init) calls this under the lock. The record owns
+// a copy of Result, because store.Save encodes it after dep.mu is released.
 //
 // The credential fields are dropped via store.Redact; see
 // internal/store/store.go for the redaction list. The PDM reservation
@@ -391,7 +420,7 @@ func (d *Deployment) toRecord() store.Record {
 		ID:                   d.ID,
 		Status:               d.Status,
 		Request:              store.Redact(d.Request),
-		Result:               d.Result,
+		Result:               d.Result.Clone(),
 		Error:                d.Error,
 		StartedAt:            d.StartedAt,
 		FinishedAt:           d.FinishedAt,
@@ -401,10 +430,20 @@ func (d *Deployment) toRecord() store.Record {
 		PDMSubdomain:         d.pdmSubdomain,
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
+		WipeAskedAt:          d.wipeAskedAt,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
+		Custody:              d.custody,
+		Installation:         d.installation.Get(),
 	}
+}
+
+// bearerHashOf is the hash of a stored record's post-back bearer, or nothing
+// when the bearer has ended with the hand-over of the deployment: also for a
+// record written before that rule existed.
+func bearerHashOf(rec store.Record) string {
+	return kubeconfigroute.StoredBearerHash(rec.KubeconfigBearerHash, len(rec.Request.Regions), rec.Result)
 }
 
 // fromRecord rehydrates a Deployment from an on-disk record. Used by
@@ -445,11 +484,19 @@ func fromRecord(rec store.Record) *Deployment {
 		pdmReservationToken:  rec.PDMReservationToken,
 		pdmPoolDomain:        rec.PDMPoolDomain,
 		pdmSubdomain:         rec.PDMSubdomain,
-		kubeconfigBearerHash: rec.KubeconfigBearerHash,
+		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
+		wipeAskedAt:          rec.WipeAskedAt,
 		OwnerEmail:           rec.OwnerEmail,
+		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
+	dep.installation.Set(rec.Installation)
+	// A wipe that stopped halfway before the mark existed left only this text.
+	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
+		at := dep.FinishedAt
+		dep.wipeAskedAt = &at
+	}
 
 	// Kubeconfig file lost across restart → mark as failed. If the
 	// record claims a path but the file is missing, the helmwatch
@@ -497,7 +544,7 @@ func fromRecord(rec store.Record) *Deployment {
 	// in restoreFromStore via shouldResumePhase1 + resumePhase1Watch.
 	if isPhase0InFlightStatus(rec.Status) {
 		dep.Status = "failed"
-		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Hetzner resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (hcloud server, lb, network, firewall, ssh-key) before retrying. The wizard cannot resume — start a new deployment."
+		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Cloud resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (servers, load balancers, networks, firewalls, ssh keys) before retrying. The wizard cannot resume — start a new deployment." + rec.Request.CloudIdentity.Leftover() // SOV-405: a minted key not revoked
 		dep.FinishedAt = time.Now()
 	}
 	return dep
@@ -518,10 +565,7 @@ func isInFlightStatus(s string) bool {
 // mid-Phase-0 (a state catalyst-api cannot resume — tofu workdir lives
 // on /tmp emptyDir which dies with the Pod). These statuses get
 // rewritten to "failed" on restart so the wizard renders FailureCard.
-//
-// "phase1-watching" is deliberately EXCLUDED — Phase 1 is observational
-// and resumable across Pod restarts. See fromRecord's comment for the
-// full rationale (issue #830 Bug 3).
+// "phase1-watching" is not one: Phase 1 resumes (fromRecord, #830).
 func isPhase0InFlightStatus(s string) bool {
 	switch s {
 	case "pending", "provisioning", "tofu-applying", "flux-bootstrapping":
@@ -531,23 +575,17 @@ func isPhase0InFlightStatus(s string) bool {
 }
 
 // recordEventAndPersist appends ev to the durable history, persists the
-// deployment to disk under the lock, and returns the event. This is the
-// hot path — every emit goes through here. Persistence is best-effort:
-// if disk write fails (full PVC, unmount), we log and continue. The
-// in-memory state remains authoritative for the live SSE consumer; the
-// on-disk gap is reported through h.log so an operator can spot it.
-//
-// We persist under d.mu so concurrent emits can't tear the on-disk
-// record. The store's own mutex serializes the temp-file rename
-// against any concurrent Save (e.g. the terminal-state Save in
-// runProvisioning racing the last emitted event).
+// deployment and returns the event; every emit goes through here. A disk
+// write that fails is logged and the in-memory state stays authoritative.
+// The record is taken under d.mu, so concurrent emits cannot tear it, and
+// the store's own mutex serializes the saves.
 func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) provisioner.Event {
 	d.mu.Lock()
 	if len(d.eventsBuf) >= EventBufferCap {
 		copy(d.eventsBuf, d.eventsBuf[1:])
 		d.eventsBuf = d.eventsBuf[:len(d.eventsBuf)-1]
 	}
-	d.eventsBuf = append(d.eventsBuf, ev)
+	d.eventsBuf = append(d.eventsBuf, ev.KeepIdentity(&d.Request)) // SOV-405: the deployment keeps a minted cloud identity
 	rec := d.toRecord()
 	d.mu.Unlock()
 
@@ -578,18 +616,76 @@ func RecordRetryCall(h *Handler, dep *Deployment, id, route, target string, r *h
 // deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms them all (retrycall.Log.Deliver).
 func deliverRetryCalls(h *Handler, dep *Deployment) {
 	dep.retries.Deliver(h.store, dep.ID, func(url string, body []byte) (bool, bool) {
-		out := postHandoverExportWithRetry(retrycall.Client(), url, body, retrycall.Attempts(h.log, dep.ID))
+		dep.mu.Lock()
+		client := parentcall.Client(retrycall.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
+		dep.mu.Unlock()
+		out := postHandoverExportWithRetry(client, url, body, retrycall.Attempts(h.log, dep.ID))
 		return out == handoverExportSucceeded, out == handoverExportGaveUpBudget
 	}, func() { h.persistDeployment(dep) })
 }
 
+// heldRecord is the record the handler holds now for dep (the slim one after a
+// handover); false, with dep itself, when it holds none.
+func heldRecord(h *Handler, dep *Deployment) (*Deployment, bool) {
+	if v, ok := h.deployments.Load(dep.ID); ok {
+		return v.(*Deployment), true
+	}
+	return dep, false
+}
+
+// updateHeld changes and saves heldRecord.
+func updateHeld(h *Handler, dep *Deployment, change func(cur *Deployment)) {
+	cur, _ := heldRecord(h, dep)
+	cur.mu.Lock()
+	change(cur)
+	cur.mu.Unlock()
+	h.persistDeployment(cur)
+}
+
+// emitHeld emits ev on heldRecord; a record that was deleted is not saved again by it.
+func emitHeld(h *Handler, dep *Deployment, ev provisioner.Event) {
+	if cur, held := heldRecord(h, dep); held {
+		h.emitWatchEvent(cur, ev)
+	}
+}
+
+// delegationHolder is dep as its delegations see it: they go on while it is being installed, and one that stopped leaves
+// its reason in the error of the deployment and in the log. A record that was deleted is not being installed and is not saved again.
+func delegationHolder(h *Handler, dep *Deployment) provisioner.DelegationHolder {
+	return provisioner.DelegationHolder{Installing: func() bool {
+		cur, held := heldRecord(h, dep)
+		cur.mu.Lock()
+		defer cur.mu.Unlock()
+		return held && isInFlightStatus(cur.Status)
+	}, Reason: func(zone, text string) {
+		if text != "" {
+			h.log.Error("the parent stopped trying to delegate a zone", "id", dep.ID, "zone", zone, "reason", text)
+		}
+		if _, held := heldRecord(h, dep); held {
+			updateHeld(h, dep, func(cur *Deployment) { cur.Error = provisioner.WithDelegationReason(cur.Error, zone, text) })
+		}
+	}}
+}
+
+// takeUpDelegation starts again what is decided and not completed: the zone of dep (SOV-310) or its pool zones (SOV-330).
+func takeUpDelegation(h *Handler, dep *Deployment) {
+	dep.mu.Lock()
+	zone, pools, result := dep.Request.ZoneDelegation, dep.Request.OrgNames, dep.Result
+	dep.mu.Unlock()
+	if provisioner.DelegationOwed(zone, result) {
+		startDelegation(h, dep, result)
+	} else if len(provisioner.PoolZonesOwed(pools, result)) > 0 {
+		startPoolZoneDelegation(h, dep, result)
+	}
+}
+
 // startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.
 func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
-	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
-		dep.mu.Lock()
-		dep.Request.ZoneDelegation.WrittenInto = zone
-		dep.mu.Unlock()
-		h.persistDeployment(dep)
+	dep.mu.Lock()
+	decision := dep.Request.ZoneDelegation
+	dep.mu.Unlock()
+	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), decision, result, delegationHolder(h, dep), func(ev provisioner.Event) { emitHeld(h, dep, ev) }, func(zone string) {
+		updateHeld(h, dep, func(cur *Deployment) { cur.Request.ZoneDelegation.MarkWritten(zone, result.NameServers) })
 	})
 	startPoolZoneDelegation(h, dep, result) // SOV-330: the Organization pool domains, given whole to this Sovereign
 }
@@ -604,15 +700,10 @@ func startPoolZoneDelegation(h *Handler, dep *Deployment, result *provisioner.Re
 	if !here {
 		return
 	}
-	provisioner.StartPoolZoneDelegation(orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), names, domains, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
-		cur := dep
-		if v, ok := h.deployments.Load(dep.ID); ok {
-			cur = v.(*Deployment)
-		}
-		cur.mu.Lock()
-		cur.Request.OrgNames.Delegated = append(cur.Request.OrgNames.Delegated, zone)
-		cur.mu.Unlock()
-		h.persistDeployment(cur)
+	provisioner.StartPoolZoneDelegation(orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), names, domains, result, delegationHolder(h, dep), func(ev provisioner.Event) { emitHeld(h, dep, ev) }, func(zone string) {
+		updateHeld(h, dep, func(cur *Deployment) {
+			cur.Request.OrgNames.Delegated = append(cur.Request.OrgNames.Delegated, zone)
+		})
 	})
 }
 
@@ -645,18 +736,47 @@ func holdersBeside(h *Handler, id string) (out []provisioner.Holder) {
 // Used at terminal state (runProvisioning end), at row creation (CreateDeployment)
 // and for retry calls. Same best-effort policy as recordEventAndPersist.
 func (h *Handler) persistDeployment(d *Deployment) {
+	if err := saveDeployment(h, d); err != nil {
+		h.log.Warn("persist deployment failed", "id", d.ID, "err", err)
+	}
+}
+
+// saveDeployment is persistDeployment for a caller that must know the outcome.
+func saveDeployment(h *Handler, d *Deployment) error {
 	if h.store == nil {
-		return
+		return nil
 	}
 	d.mu.Lock()
 	rec := d.toRecord()
 	d.mu.Unlock()
-	if err := h.store.Save(rec); err != nil {
-		h.log.Warn("persist deployment failed",
-			"id", d.ID,
-			"err", err,
-		)
+	return h.store.Save(rec)
+}
+
+// wipeNotComplete begins the Error of a record whose wipe has to run again.
+const wipeNotComplete = "wipe not complete:"
+
+// markWipeAsked puts the wipe mark on disk before anything is destroyed
+// (docs/adr/0047); on an error nothing may be destroyed and a mark set here is
+// taken back. refuse is asked under the lock that sets the mark.
+func markWipeAsked(h *Handler, dep *Deployment, refuse func() bool) error {
+	dep.mu.Lock()
+	if refuse() {
+		dep.mu.Unlock()
+		return errors.New("the record is no longer there to be destroyed")
 	}
+	before := dep.wipeAskedAt
+	if before == nil {
+		now := time.Now().UTC()
+		dep.wipeAskedAt = &now
+	}
+	dep.mu.Unlock()
+	err := saveDeployment(h, dep)
+	if err != nil {
+		dep.mu.Lock()
+		dep.wipeAskedAt = before
+		dep.mu.Unlock()
+	}
+	return err
 }
 
 // restoreFromStore registers every record of h.store in h.deployments (from New()),
@@ -687,11 +807,12 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
+		if dep.Status == lifecycle.StatusReleased {
+			continue // SOV-430: the parent runs nothing for a released child; its tombstone stays as it is
+		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
-		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
-			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
-		} else if len(provisioner.PoolZonesOwed(dep.Request.OrgNames, dep.Result)) > 0 && dep.Status != "wiping" && dep.Status != "wiped" {
-			startPoolZoneDelegation(h, dep, dep.Result) // SOV-330: the pool zones decided and not delegated are taken up again
+		if dep.Status != "wiping" && dep.Status != "wiped" {
+			takeUpDelegation(h, dep)
 		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This
@@ -751,80 +872,43 @@ func (h *Handler) restoreFromStore() {
 		if h.shouldResumePhase1(dep, rec) {
 			resumed++
 			h.resumePhase1Watch(dep)
-		} else if h.shouldStartupClusterMeshReconcile(dep) {
-			// #3241 — level-triggered ClusterMesh reconcile on startup.
-			// A ready multi-region deployment whose Phase-1 terminated
-			// on a previous Pod gets the same retry loop markPhase1Done
-			// fires, so a partially-meshed Sovereign (hw126 shape: the
-			// one-shot fan-out raced LB-IPAM and gave up forever) heals
-			// zero-touch on the next catalyst-api roll. Every establish
-			// step is idempotent, and the loop's first attempt on an
-			// already-fully-meshed Sovereign confirms + exits. Resumed
-			// Phase-1 watches are excluded — their markPhase1Done fires
-			// the loop itself on termination. Deployments with missing
-			// kubeconfigs are warn-and-skipped inside the should-helper.
-			meshReconciles++
-			h.restored.Go(func() { h.runAutoEstablishClusterMesh(dep) })
-		} else if h.clusterMeshReconcileStatusGate(dep) {
-			// #4811 — the deployment IS a ready multi-region mesh candidate but
-			// shouldStartupClusterMeshReconcile returned false ONLY because the
-			// primary kubeconfig was unresolved at restore (the k8scache
-			// dir-load race: restoreFromStore runs during New(), sometimes
-			// milliseconds before the kubeconfig file lands on the PVC, so the
-			// resolvePrimaryKubeconfigPath os.Stat misses it). The old one-shot
-			// dropped the reconcile forever, so the stale cilium-clustermesh
-			// endpoint (:2379 KINE port instead of the :12379 proxy dial port) —
-			// regenerated only by the establish loop's steady-state heal — never
-			// healed and region-b's mesh stayed 0/1 across every OOM restart.
-			// Start a bounded background retry that re-checks and fires the
-			// establish the moment the kubeconfig resolves; it self-bounds so a
-			// genuinely-lost kubeconfig still stops.
-			meshRetries++
-			h.restored.Go(func() { h.retryStartupClusterMeshReconcile(dep) })
+		} else {
+			switch startLinkLoop(h, dep) {
+			case loopClusterMesh:
+				meshReconciles++
+			case loopClusterMeshStartupRetry:
+				meshRetries++
+			}
 		}
-		// #6015 — secondary-kubeconfig delivery resumes on EVERY restore of a
-		// multi-region deployment, independent of the three mesh branches
-		// above. Those branches all decline a deployment whose Phase-1
-		// concluded `failed`, which is precisely the hw293 state that left the
-		// chroot's kubeconfigs dir empty forever. The loop self-guards on
-		// region count, FQDN and a torn-down status, and de-duplicates against
-		// the markPhase1Done trigger.
-		h.restored.Go(func() { h.runSecondaryKubeconfigDelivery(dep) })
 		// #3319 (founder, 2026-06-12) — converged-late handover. MUST be
 		// an INDEPENDENT hook, not the else-arm above: #3317 made the
 		// mesh branch accept failed+TIMEOUT records too, so as an
 		// else-if this never evaluated (witnessed live: mothership
-		// logged clusterMeshReconciles=1 for hw130 and no rescue). The
+		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
 		// two are complementary — mesh reconcile AND rescue both fire
-		// for a converged-late record; each is idempotent.
-		if h.shouldConvergedLateRescue(dep) {
-			h.restored.Go(func() { h.runConvergedLateRescue(dep) })
+		// for a converged-late record, each idempotent; the rescue is a loop.
+		if lateHandoverDue(h, dep) {
+			h.restored.Go(convergedLateLoop(h, dep).Run)
+		}
+		// A region that does not hold its installation document yet gets it.
+		if installationDue(h, dep) {
+			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
-		// one-shot (Phase-1 OutcomeReady + converged-late only), so a
-		// Sovereign that handed over before the producer shipped never
-		// enrolls its DR-capable spine into the object model and mints no
-		// Continuum CR. This re-fires the idempotent producer (force:true
-		// server-side-apply) for any ready, handed-over deployment, healing
-		// the seam zero-touch on the next catalyst-api roll. Independent of
-		// the rescue hook above — a normally-handed-over record never enters
-		// the converged-late branch, so the spine would otherwise stay
-		// unenrolled forever. No-op on an already-enrolled Sovereign.
+		// one-shot, so a Sovereign that handed over before the producer shipped
+		// never enrolls its DR-capable spine and mints no Continuum CR. Independent
+		// of the rescue hook above, which a normally-handed-over record never
+		// enters. Idempotent (force:true server-side-apply).
 		if h.shouldStartupSpineReconcile(dep) {
 			spineReconciles++
 			h.restored.Go(func() { h.runPostHandoverSpineApplications(dep) })
 		}
 
-		// #1907 — bake-time top-up of the canonical .omani.X org-pool.
-		// On a Pod restart the import already ran on a prior Pod and
-		// the on-disk record may still be short of 4 entries (the
-		// situation #1907 caught on t31 — mother stamped 2 entries,
-		// catalyst-api restarted, /parent-domains kept returning 2).
-		// No-op on the mothership (SOVEREIGN_FQDN unset); idempotent
-		// when the pool is already full. See
-		// chroot_parent_domains_seed.go for the full rationale.
+		// #1907 — bake-time top-up of the canonical .omani.X org-pool: the record of
+		// an import on a prior Pod may still be short of entries. No-op on the
+		// mothership, idempotent. See chroot_parent_domains_seed.go.
 		h.chrootEnsureOrgPoolSeed(dep)
 	}
 	h.log.Info("restored deployments from PVC",
@@ -835,6 +919,22 @@ func (h *Handler) restoreFromStore() {
 		"spineReconciles", spineReconciles,
 		"dir", h.store.Dir(),
 	)
+}
+
+// startLinkLoop starts the loop that keeps the links between the regions of dep up to
+// date and names the one it started ("" for none). It runs where a record enters the
+// process: at the restore and at the import after the hand-over. h.loops keeps one loop
+// of a name per record. Without the primary login (#4811) the retry waits for it.
+func startLinkLoop(h *Handler, dep *Deployment) string {
+	if h.shouldStartupClusterMeshReconcile(dep) {
+		h.restored.Go(func() { h.runAutoEstablishClusterMesh(dep) })
+		return loopClusterMesh
+	}
+	if h.clusterMeshReconcileStatusGate(dep) {
+		h.restored.Go(func() { h.retryStartupClusterMeshReconcile(dep) })
+		return loopClusterMeshStartupRetry
+	}
+	return ""
 }
 
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
@@ -950,8 +1050,8 @@ func (h *Handler) shouldResumePhase1(dep *Deployment, rec store.Record) bool {
 	// resolvePrimaryKubeconfigPath: this path runs once at startup
 	// (restoreFromStore, before traffic), while the helper is also called
 	// from the mesh-reconcile goroutine where a Result write would race the
-	// lock-free JSON marshal of the *Result pointer State() hands out
-	// (#3241 -race regression). #3241 lifted the resolution into the shared
+	// other readers of the Result (#3241 -race regression, from when State()
+	// handed out the live pointer). #3241 lifted the resolution into the shared
 	// helper so the startup ClusterMesh reconcile path resolves the primary
 	// kubeconfig identically.
 	path, ok := h.resolvePrimaryKubeconfigPath(dep)
@@ -1150,16 +1250,19 @@ func (d *Deployment) State() map[string]any {
 		out["lastWipeReport"] = d.lastWipeReport
 	}
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
-	if d.Result != nil {
-		out["result"] = d.Result
+	if s := d.installation.Get(); s != nil {
+		out["installationDelivery"] = s
+	}
+	if r := d.Result.Clone(); r != nil {
+		out["result"] = r
 		// Lift the Phase-1 fields to the top level too — the
 		// Sovereign Admin polls /deployments/<id> and reads them
 		// without unwrapping result.
-		if len(d.Result.ComponentStates) > 0 {
-			out["componentStates"] = d.Result.ComponentStates
+		if len(r.ComponentStates) > 0 {
+			out["componentStates"] = r.ComponentStates
 		}
-		if d.Result.Phase1FinishedAt != nil {
-			out["phase1FinishedAt"] = d.Result.Phase1FinishedAt.UTC().Format(time.RFC3339)
+		if r.Phase1FinishedAt != nil {
+			out["phase1FinishedAt"] = r.Phase1FinishedAt.UTC().Format(time.RFC3339)
 		}
 		// Issue #519 — lift phase1Outcome too so the wizard's
 		// `markFailedTerminal` reducer can read it without unwrapping
@@ -1167,39 +1270,33 @@ func (d *Deployment) State() map[string]any {
 		// proof that runPhase1Watch reached its terminal classification,
 		// which in turn proves Phase 0 finished — even if the
 		// `tofu-output` event was lost in producer-channel overflow.
-		if d.Result.Phase1Outcome != "" {
-			out["phase1Outcome"] = d.Result.Phase1Outcome
+		if r.Phase1Outcome != "" {
+			out["phase1Outcome"] = r.Phase1Outcome
 		}
 		// G117 #2840 — surface the per-region materialisation breakdown
 		// at the top level so the operator-console deployments table can
-		// render "1 of 2 regions materialised: me-east-215-a (missing:
-		// me-east-215-b)" without unwrapping Result. Emitted whenever
+		// render "1 of 2 regions materialised: region-a (missing:
+		// region-b)" without unwrapping Result. Emitted whenever
 		// the slice is non-empty (i.e. for every multi-region prov, not
 		// just partial-failure rows — operator-console builds the
 		// missing-set diff against the declared Regions[]).
-		if len(d.Result.MaterializedRegions) > 0 {
-			out["materializedRegions"] = d.Result.MaterializedRegions
+		if len(r.MaterializedRegions) > 0 {
+			out["materializedRegions"] = r.MaterializedRegions
 		}
 		// Issue #923 — lift the live Phase-1 substate to the top
 		// level so the Sovereign Admin's wizard banner can render
 		// "reconnecting…" / "watching…" while Status itself stays
 		// "phase1-watching". Empty string is omitted so a UI client
 		// that pre-dates the substate field never sees a stray key.
-		if d.Result.Phase1Substate != "" {
-			out["phase1Substate"] = d.Result.Phase1Substate
+		if r.Phase1Substate != "" {
+			out["phase1Substate"] = r.Phase1Substate
 		}
-		// Issues #764 + #768 — lift the handover-fire surface to the
-		// top level so the wizard's provision-page reducer can drive
-		// the "Open your Sovereign console →" button + auto-redirect
-		// without unwrapping result. handoverURL is the canonical
-		// post-mint redirect; handoverFiredAt is the proof-of-fire
-		// timestamp the UI uses to render the toast exactly once
-		// even on a poll-after-SSE-reconnect.
-		if d.Result.HandoverURL != "" {
-			out["handoverURL"] = d.Result.HandoverURL
-		}
-		if d.Result.HandoverFiredAt != nil {
-			out["handoverFiredAt"] = d.Result.HandoverFiredAt.UTC().Format(time.RFC3339)
+		// Issues #764 + #768 — lift the proof that the hand-over fired
+		// to the top level: the provision page offers the way into the
+		// Sovereign on it. The link itself is not part of the state (its
+		// token lives five minutes); GetDeployment mints one per read.
+		if r.HandoverFiredAt != nil {
+			out["handoverFiredAt"] = r.HandoverFiredAt.UTC().Format(time.RFC3339)
 		}
 		// #3611 — per-region HelmRelease health, lifted to the top level
 		// so the operator-console deployments/jobs view can badge a
@@ -1218,7 +1315,7 @@ func (d *Deployment) State() map[string]any {
 			out["secondaryDegraded"] = secondaryDegraded
 			// #5600 — provenance, always. An operator (and a UAT walker)
 			// must be able to tell a live number from a Phase-1 relic:
-			// the frozen snapshot is what made hw292 advertise Degraded
+			// the frozen snapshot is what made one Sovereign advertise Degraded
 			// on a fully-converged, cut-over Sovereign. When the live
 			// re-derivation is unavailable we still serve the snapshot,
 			// but we say so instead of presenting it as current.
@@ -1237,7 +1334,7 @@ func (d *Deployment) State() map[string]any {
 	// top level so the UI's beforeLoad redirect (issue #319) reads it
 	// without walking nested result fields. Nil until #317's handover
 	// handler stamps it; once set, the Sovereign is operationally
-	// self-sufficient and console.openova.io/sovereign/<id> redirects
+	// self-sufficient and the mothership console's /sovereign/<id> redirects
 	// to console.<sovereign-fqdn>.
 	if d.AdoptedAt != nil {
 		out["adoptedAt"] = d.AdoptedAt.UTC().Format(time.RFC3339)
@@ -1304,7 +1401,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 		if d.Result.Phase1FinishedAt != nil {
 			snapAt = *d.Result.Phase1FinishedAt
 		}
-		return d.Result.Regions, d.Result.SecondaryDegraded,
+		return slices.Clone(d.Result.Regions), d.Result.SecondaryDegraded,
 			regionCensusSourcePhase1Snapshot, snapAt
 	}
 
@@ -1322,11 +1419,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 	}
 
 	primaryRegion := primaryRegionKey(&d.Request)
-	// #4086 — pass the deployment provider so provider-inapplicable HRs (the
-	// hcloud control-plane HRs on a Huawei Sovereign, which are suspended and
-	// never go Ready) are excluded from the census, instead of permanently
-	// degrading a healthy non-Hetzner Sovereign.
-	regions, secondaryDegraded = provisioner.ComputeRegionHealth(d.Request.Provider, primaryRegion, primaryStates, snapshotSecondaryStatesLocked(d))
+	regions, secondaryDegraded = provisioner.ComputeRegionHealth(primaryRegion, primaryStates, snapshotSecondaryStatesLocked(d))
 	// Zero derivedAt on purpose: this census IS this instant, so a timestamp
 	// would carry no information — and stamping time.Now() would make the
 	// payload differ on every poll of a completely unchanged deployment.
@@ -1340,7 +1433,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 //
 // The Phase-1 snapshot is ALWAYS stale — it is written once at Phase-1
 // termination and never refreshed, so by the time anything reads it the
-// cluster has moved on (on hw292 by an entire 11-step cutover). A live-list
+// cluster has moved on (once by an entire 11-step cutover). A live-list
 // census goes stale only after liveRegionCensusStaleAfter, which is several
 // refresh TTLs, so one failed refresh does not flap the flag. The watcher
 // path is never stale — it IS the informer cache.
@@ -1356,59 +1449,27 @@ func regionCensusIsStale(source string, derivedAt time.Time) bool {
 }
 
 func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
-	// TBD-V4 (issue #1968, 2026-05-19) — pre-initialise Request defaults
-	// BEFORE json.Decode so a body that OMITS `marketplaceEnabled`
-	// (legacy API caller, hand-crafted curl, future automation that
-	// doesn't know about the field) lands with MarketplaceEnabled=true.
-	// The encoding/json package only assigns fields present in the body,
-	// so an explicit `"marketplaceEnabled": false` from the wizard still
-	// wins (canonical pointer-bool-emulation pattern for default-true
-	// bool fields without changing the struct shape). Paired with the
-	// chart-side `${MARKETPLACE_ENABLED:-true}` slot fallback (PR #1967)
-	// and the matching variables.tf default flip.
-	//
-	// EnableSharedPostgres=true (Refs #3370) — same default-true idiom:
-	// the ADR-0010 reusable shared-Postgres model (bootstrap-kit slot
-	// 16a/16c/16d) is the founder North-Star-2 target state ('3 shared
-	// PG instances → 3 cards, 6-7 apps many-to-many'). It is ALSO the
-	// only path that lands an Application CR per shared-pg instance on a
-	// fresh prov (the bp-postgres chart self-registers it ONLY when
-	// `enabled != "false"`, the master gate fed by SOVEREIGN_ENABLE_
-	// SHARED_PG); without it `/api/v1/sovereign/apps` projects ZERO
-	// instance cards + ZERO Contexts (the #3370 surface is unreachable).
-	// Leaving the default OFF made #3370 invisible on every fresh prov
-	// (hw138). The deadlock that historically blocked SHARED_PG=true
-	// (#3283) is closed; the chart is at 0.1.10. An explicit
-	// `"enableSharedPostgres": false` in the body still wins for the
-	// byte-identical dedicated-cluster path.
+	// Both defaults are set before the decode, which assigns only the fields the body has: a body that leaves one out
+	// gets true, an explicit false wins (#1968). EnableSharedPostgres is the shared model of ADR-0010 (#3370); false
+	// builds a dedicated cluster per application.
 	req := provisioner.Request{MarketplaceEnabled: true, EnableSharedPostgres: true}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// The body is decoded twice: Request leaves out the registrar key and the
+	// registry tokens (json:"-"), which a caller may bring himself.
+	var body bytes.Buffer
+	if err := json.NewDecoder(io.TeeReader(r.Body, &body)).Decode(&req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	var brought parentadmission.Brought
+	if err := json.NewDecoder(&body).Decode(&brought); err != nil {
+		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	brought.Stamp(&req)
 
-	// Issue #748 — orgEmail MUST equal the authenticated session's email.
-	// Background: until this fix landed, a signed-in user could POST a
-	// deployment whose req.OrgEmail belonged to someone ELSE — the catalyst-
-	// api accepted the body verbatim and stamped the wrong identity onto
-	// the Sovereign-admin / Catalyst-Organization owner. Any subsequent
-	// session-scoped list (GET /deployments — issue #747) would then hide
-	// the deployment from its real creator and leak it to the typo'd
-	// recipient. The session JWT is the load-bearing identity claim; the
-	// request body's OrgEmail is no more trustworthy than any other
-	// client-provided field.
-	//
-	// Per docs/INVIOLABLE-PRINCIPLES.md #1 (never trust the client) the
-	// server-side check is the load-bearing fix. The wizard's read-only
-	// orgEmail input is defense-in-depth only.
-	//
-	// We use ClaimsFromContext (populated by auth.RequireSession) as the
-	// canonical source — when it's nil we fall back to the X-User-Email
-	// header so existing tests that build a Handler{} directly without
-	// the middleware in the chain still exercise the orgEmail-match
-	// check. When BOTH are absent (off-prod / Sovereign-side bootstrap
-	// with no auth wired), the check is skipped — the deployment row is
-	// stamped with empty OwnerEmail and the legacy passthrough applies.
+	// #748: orgEmail must equal the email of the session; the body is never trusted for it, else a deployment is listed
+	// to a stranger and hidden from its creator. The header stands in for the claims where no middleware ran (tests);
+	// without either (no auth wired) the check is skipped and OwnerEmail stays empty.
 	claims := auth.ClaimsFromContext(r.Context())
 	sessionEmail := ""
 	if claims != nil {
@@ -1423,39 +1484,6 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-	}
-
-	// Inject Dynadot credentials when the customer chose a pool domain so the
-	// OpenTofu module can write DNS records via the dynadot variables.
-	// Credentials come from environment variables mounted from the
-	// dynadot-api-credentials K8s secret in the openova-system namespace.
-	if req.SovereignDomainMode == "pool" {
-		req.DynadotAPIKey = h.dynadotAPIKey
-		req.DynadotAPISecret = h.dynadotAPISecret
-	}
-
-	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
-	// Request BEFORE Validate() so a missing-secret misconfiguration
-	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
-	// rather than 5 minutes into the runProvisioning goroutine. The
-	// provisioner.New() inside runProvisioning re-stamps the same env
-	// var as a defense-in-depth: if the env was missing here but the
-	// Pod was rolled in between, the late stamp picks it up.
-	//
-	// The wizard payload NEVER carries this field — Request.GHCRPullToken
-	// is `json:"-"` precisely so the wire format cannot inject it.
-	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" {
-		req.GHCRPullToken = tok
-	}
-	// Same fail-fast pattern for the Harbor proxy-cache robot token
-	// (issue #557). Empty token here = Validate() rejects the deployment
-	// at /api/v1/deployments POST, which is the right time to surface
-	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
-	// api Pod. Falling through to docker.io is forbidden architecturally;
-	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
-	// at Init:0/6 (caught live during otech24).
-	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" {
-		req.HarborRobotToken = tok
 	}
 
 	// Resolve the provider once, before any server-side stamp: the top-level
@@ -1473,54 +1501,66 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": fe.Field, "message": fe.Message})
 		return
 	}
+	// From here on the parent fills what the body left empty from its own
+	// credentials: for a sovereign-admin only (package parentadmission).
+	if !admitParentCredentials(h, w, r, &req) {
+		return
+	}
+
+	// Inject Dynadot credentials when the customer chose a pool domain so the
+	// OpenTofu module can write DNS records via the dynadot variables.
+	// Credentials come from environment variables mounted from the
+	// dynadot-api-credentials K8s secret in the openova-system namespace.
+	// Key and secret are one pair: a body with only one of them brings none.
+	if req.SovereignDomainMode == "pool" && (req.DynadotAPIKey == "" || req.DynadotAPISecret == "") {
+		req.DynadotAPIKey = h.dynadotAPIKey
+		req.DynadotAPISecret = h.dynadotAPISecret
+	}
+
+	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
+	// Request BEFORE Validate() so a missing-secret misconfiguration
+	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
+	// rather than 5 minutes into the runProvisioning goroutine. The
+	// provisioner.New() inside runProvisioning re-stamps the same env
+	// var as a defense-in-depth: if the env was missing here but the
+	// Pod was rolled in between, the late stamp picks it up.
+	//
+	// Request.GHCRPullToken is `json:"-"`; a token the caller brought came
+	// through parentadmission.Brought and is kept.
+	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" && req.GHCRPullToken == "" {
+		req.GHCRPullToken = tok
+	}
+	// Same fail-fast pattern for the Harbor proxy-cache robot token
+	// (issue #557). Empty token here = Validate() rejects the deployment
+	// at /api/v1/deployments POST, which is the right time to surface
+	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
+	// api Pod. Falling through to docker.io is forbidden architecturally;
+	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
+	// at Init:0/6 (caught live during otech24).
+	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" && req.HarborRobotToken == "" {
+		req.HarborRobotToken = tok
+	}
+
 	operator, err := provisioner.OperatorCredentials(req.Provider)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "operator-credentials-unreadable", "message": err.Error()})
 		return
 	}
+	operatorFilled := false // SOV-430: the child lives in the parent's account
 	for key, value := range operator {
 		if strings.TrimSpace(req.Credential(key)) == "" {
 			req.SetCredential(key, value)
+			operatorFilled = true // the files hold no blank value
 		}
 	}
-	if req.Provider == "huawei" {
-		// The worker minimum and the flavor floors are the adapter's
-		// Normalize, read from the cloud profile (CLD-103). Object Storage
-		// uses the same IAM AK/SK as compute (#2528): fill only the fields
-		// the body left empty (separate Object Storage keys in a body win).
-		if req.ObjectStorageAccessKey == "" {
-			req.ObjectStorageAccessKey = req.Credential("access_key")
-		}
-		if req.ObjectStorageSecretKey == "" {
-			req.ObjectStorageSecretKey = req.Credential("secret_key")
-		}
-		if req.ObjectStorageRegion == "" {
-			req.ObjectStorageRegion = req.Credential("region")
-		}
-	}
+	fillObjectStorageFromAccountKeys(&req)
 
-	// Mint the deployment ID NOW (before bucket-name derivation) so the
-	// per-Sovereign Object Storage bucket name (issue #371, Fix #111) can
-	// take a deterministic suffix from it. This fixes a real Hetzner
-	// global-namespace collision: bucket names are GLOBAL across every
-	// Hetzner Object Storage tenant, so two CreateDeployment calls for
-	// the same FQDN (re-provision, race, two operators on adjacent pools)
-	// would have collided on `catalyst-<fqdn>` and the second `tofu apply`
-	// would have failed with `BucketAlreadyExists`. Suffix derivation lives
-	// in hetzner.BucketNameForSovereign so the wipe handler can reproduce
-	// the same name without re-deriving here.
+	// Before the bucket's name, which ends with a part of the id: bucket names are global at a cloud, and two creates
+	// of one FQDN would else collide.
 	id := newID()
 
-	// Derive the per-Sovereign Object Storage bucket name (issue #371,
-	// Fix #111 suffix). The wizard never surfaces this as a free-form
-	// input — it's plumbing, not user-facing.
-	//
-	// Pattern: catalyst-<fqdn-with-dots-replaced-by-dashes>-<8-hex>.
-	// `catalyst-omantel-omani-works-b3b837a2` for the reference deployment
-	// with id `b3b837a22d7a8e5c`. The downstream Validate() re-checks the
-	// resulting string against the S3 bucket-naming RFC; if a future FQDN
-	// format breaks the rule the validator emits a clear error rather
-	// than letting tofu apply fail 5 minutes in.
+	// The bucket's name is plumbing, never a field of the wizard: catalyst-<fqdn with dashes>-<8 hex of the id> (#371,
+	// Fix #111). Validate() checks it against the S3 naming rules.
 	if strings.TrimSpace(req.ObjectStorageBucket) == "" && strings.TrimSpace(req.SovereignFQDN) != "" {
 		// Resolve via the providers.CloudProvider seam so a non-Hetzner
 		// deployment dispatches to its own ObjectStorageNamer impl
@@ -1528,12 +1568,10 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		// <fqdn-dashed>-<id-prefix>` shape but the namer lives in
 		// providers/huawei). Wave 4 (#2140) wires this off req.Provider
 		// so a POST with provider=huawei lands on the Huawei adapter's
-		// BucketNameForDeployment; empty/unset Provider falls back to
-		// "hetzner" for the back-compat path.
-		providerName := strings.ToLower(strings.TrimSpace(req.Provider))
-		if providerName == "" {
-			providerName = "hetzner"
-		}
+		// BucketNameForDeployment. The provider is the body's, else the one
+		// its regions name; a request that names none gets no name here and
+		// admission refuses it with 400 `provider` below.
+		providerName := provisioner.ResolveProvider(&req)
 		if cp, perr := providers.Get(providerName); perr == nil {
 			if namer, ok := cp.(providers.ObjectStorageNamer); ok {
 				req.ObjectStorageBucket = namer.BucketNameForDeployment(req.SovereignFQDN, id)
@@ -1571,7 +1609,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// Pre-fire resource preflight gate (#3889). The provisioning
 	// goroutine runs INSIDE this mothership catalyst-api process; firing
 	// a fresh prov into a disk- or memory-starved mothership node is the
-	// "take off with the tank empty" mistake that cascaded hw168
+	// "take off with the tank empty" mistake that cascaded a test Sovereign
 	// (DiskPressure → pod evictions → dead pdm ghcr token → un-persisted
 	// deployment record → orphaned Huawei infra). REFUSE the create with
 	// an actionable error instead of starting a prov that dies mid-flight.
@@ -1593,7 +1631,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// only — never on the Deployment struct, never in the on-disk
 	// JSON record. The hash is what we persist; constant-time
 	// compared on PUT to verify the inbound bearer.
-	bearerToken, bearerHash, err := newBearerToken()
+	bearerToken, bearerHash, err := deploymentbearer.New()
 	if err != nil {
 		// crypto/rand failure is exceptional — the standard library
 		// only fails this when the OS RNG is unavailable. Surface as
@@ -1623,40 +1661,36 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Stamp the owner email from the authenticated session (issue #689).
-	// auth.RequireSession sets X-User-Email after validating the session
-	// cookie AND injects Claims into the context; if both are missing,
-	// the deployment was created on a catalyst-api instance running
-	// without the auth middleware (legacy CI / Sovereign-side bootstrap)
-	// and we leave the field empty. The ownership-check helper treats
-	// empty as "legacy — skip".
-	//
-	// Issue #748: the orgEmail-match check above already guaranteed
-	// req.OrgEmail equals the session email when a session is present,
-	// so OwnerEmail is necessarily the same identity. We persist the
-	// session-derived value (not req.OrgEmail) so a future client-side
-	// bug that bypasses the check still cannot poison the durable
-	// owner field.
+	// The owner is the email of the session, never the body's (#689, #748). Empty = created without the auth middleware:
+	// the ownership check reads that as a record of an old release.
 	ownerEmail := sessionEmail
 
+	ownDoc, readErr := provisioner.ReadForCreate(r.Context())
 	orgPoolMu.Lock() // SOV-330: held from the check below to the Store of the deployment
 	defer orgPoolMu.Unlock()
-	holders := holdersBeside(h, "")
-	decided := provisioner.Decided(req, holders, canonicalOrgPoolDomains)
-	if why := provisioner.OrgPoolRefusal(decided, holders, canonicalOrgPoolDomains); why != "" { // SOV-330: refused before anything is reserved
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "org-pool-domain-taken", "detail": why + ": an Organization pool domain is given whole to one Sovereign"})
+	decided, refusal := provisioner.DecideCreate(req, ownDoc, readErr, holdersBeside(h, ""), canonicalOrgPoolDomains)
+	if refusal != nil { // SOV-330, SOV-810: refused before anything is reserved, both decisions made from the one read above
+		writeJSON(w, refusal.Status, map[string]string{"error": refusal.Error, "detail": refusal.Detail})
+		return
+	}
+
+	if refused := cloudkeyuse.AtCreate(&req, keyHolders(h), provisioner.OperatorCredentials, func(owner string) bool {
+		return callerIsSovereignAdmin(r) || sessionEmail != "" && strings.EqualFold(owner, sessionEmail)
+	}); refused != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": refused.Error, "detail": refused.Detail})
 		return
 	}
 
 	dep := &Deployment{
 		ID:                   id,
 		Status:               "provisioning",
-		Request:              req,
+		Request:              provisioner.ForNewDeployment(req),
 		StartedAt:            time.Now(),
 		eventsCh:             make(chan provisioner.Event, 256),
 		done:                 make(chan struct{}),
 		kubeconfigBearerHash: bearerHash,
 		OwnerEmail:           ownerEmail,
+		custody:              store.Custody{CloudAccount: lifecycle.CloudAccount(operatorFilled)}, // SOV-430: written once
 	}
 	dep.retries.Start()
 
@@ -1700,8 +1734,8 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		dep.pdmSubdomain = reservation.Subdomain
 	}
 
-	dep.Request.ZoneDelegation = provisioner.DecideZoneDelegation(dep.Request) // SOV-310: decided once, kept by every retry
-	dep.Request.OrgNames = decided.OrgNames                                    // SOV-330: decided once with the zone (a central one with its served set), kept by every retry
+	dep.Request.ZoneDelegation = decided.ZoneDelegation                             // SOV-310: decided once, kept by every retry
+	dep.Request.OrgNames, dep.Request.MailMode = decided.OrgNames, decided.MailMode // SOV-330, ADR-0044: decided once with the zone (a central one with its served set), kept by every retry
 	h.deployments.Store(id, dep)
 
 	// Persist the freshly-created deployment row before kicking off
@@ -1717,7 +1751,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// with this read otherwise (the goroutine takes dep.mu before mutating
 	// Status, but the response writer here reads it without the lock).
 	initialStatus := dep.Status
-	go h.runProvisioning(dep)
+	h.Provisioning.Go(func() { h.runProvisioning(dep, ownDoc) })
 
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"id":        id,
@@ -1762,7 +1796,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 //     concern; the operator console must show every deployment
 //     (including legacy rows with empty OwnerEmail) or the page
 //     renders empty the moment a prov was fired under a different
-//     operator identity — caught live on hw206 (console.openova.io
+//     operator identity — caught live on a test Sovereign (the mothership console
 //     /sovereign/deployments rendered empty for the operator). For
 //     such a session ?owner= becomes a genuine filter over ANY
 //     owner instead of a self-assertion.
@@ -1976,20 +2010,10 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	if !h.checkOwnership(w, r, dep) {
 		return
 	}
-	// D0 (handover-redirect) — caught on t132 Playwright walkthrough
-	// 2026-05-17: the handoverURL persisted at handover-fire time
-	// carries a JWT that expires per DefaultTTL (5min). Operators who
-	// click /jobs hours later get the stale token → Sovereign-side
-	// /auth/handover rejects with raw JSON {"error":"invalid token"}.
-	// Re-mint the JWT on every GetDeployment when the deployment is
-	// ready+handover-fired so the URL the wizard reads is always
-	// freshly-signed. Best-effort: on mint failure, leave the existing
-	// URL in place so a transient signer error doesn't break polling.
-	h.remintHandoverURLForReadyDeployment(dep)
 	// #5600 — re-derive the per-region HelmRelease census from LIVE cluster
 	// state before serving it. Result.Regions is written exactly once, by
 	// markPhase1Done, and never refreshed: post-cutover it describes a cluster
-	// that no longer exists, which is how hw292 advertised "Degraded /
+	// that no longer exists, which is how one Sovereign advertised "Degraded /
 	// region-b 57/65" while the live secondary had 67 HRs and ZERO
 	// un-suspended non-Ready ones. TTL-gated (liveRegionCensusTTL) and
 	// budget-bounded, so at most one poll per window pays for it and an
@@ -2003,39 +2027,33 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	// (cutover / DR-switchover group non-terminal), which lives on the
 	// Handler — so it's injected here rather than inside Deployment.State().
 	state["operationInProgress"] = h.operationInProgress(dep.ID)
+	// D0 (handover-redirect) — this read is the one place that hands out a
+	// hand-over link, minted for this read and for the owner only. Without a
+	// link the field is absent, and the page says so instead of sending the
+	// owner to a refusal.
+	if link, ok := h.mintHandoverLink(r, dep); ok {
+		state["handoverURL"] = link.URL
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	writeJSON(w, http.StatusOK, state)
 }
 
-// remintHandoverURLForReadyDeployment re-signs the handover JWT on a
-// ready deployment whose original token has expired. Idempotent + best-
-// effort. See GetDeployment caller comment for D0 context.
-func (h *Handler) remintHandoverURLForReadyDeployment(dep *Deployment) {
-	if dep == nil || h.handoverSigner == nil {
-		return
-	}
+// mintHandoverLink signs a hand-over link when the caller is the owner of a
+// ready deployment whose hand-over has fired. checkOwnership is not enough: it
+// says who may read the record. ok is false when no link can be had.
+func (h *Handler) mintHandoverLink(r *http.Request, dep *Deployment) (link handoverlink.Link, ok bool) {
 	dep.mu.Lock()
-	if dep.Result == nil || dep.Result.HandoverFiredAt == nil || dep.Status != "ready" {
-		dep.mu.Unlock()
-		return
-	}
-	fqdn := dep.Request.SovereignFQDN
-	depID := dep.ID
-	owner := dep.OwnerEmail
+	ready := dep.Result != nil && dep.Result.HandoverFiredAt != nil && dep.Status == "ready"
+	fqdn, owner := dep.Request.SovereignFQDN, dep.OwnerEmail
 	dep.mu.Unlock()
-	if fqdn == "" || depID == "" || owner == "" {
-		return
+	if !ready || h.handoverSigner == nil || !handoverlink.Entitled(auth.ClaimsFromContext(r.Context()), owner, fqdn, os.Getenv("SOVEREIGN_FQDN")) {
+		return link, false
 	}
-	tokenStr, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
+	link, err := handoverlink.Mint(h.handoverSigner, fqdn, dep.ID, owner)
 	if err != nil {
-		h.log.Warn("handover re-mint failed", "id", depID, "err", err)
-		return
+		h.log.Warn("handover link: mint failed; none served", "id", dep.ID, "err", err)
 	}
-	freshURL := "https://console." + fqdn + "/auth/handover?token=" + url.QueryEscape(tokenStr)
-	dep.mu.Lock()
-	if dep.Result != nil {
-		dep.Result.HandoverURL = freshURL
-	}
-	dep.mu.Unlock()
+	return link, err == nil
 }
 
 func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
@@ -2113,6 +2131,12 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
+			// Minted now, not at fire time: the event may have waited.
+			if ev.Phase == PhaseHandoverReady {
+				if link, ok := h.mintHandoverLink(r, dep); ok {
+					ev.Message = handoverlink.LivePayload(ev.Time, link)
+				}
+			}
 			writeSSEEvent(w, ev)
 			flusher.Flush()
 		}
@@ -2121,15 +2145,18 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 // PhaseHandoverReady — Phase value set on a synthesized provisioner.Event
 // when catalyst-api auto-fires the handover JWT mint after the Phase-1
-// watch terminates with OutcomeReady (issues #764 + #768). The event's
-// Message carries a JSON object `{"handoverURL": "...", "expiresAt":
-// "..."}` (RFC 3339 expiry, RS256 token contract — see
-// internal/handoverjwt/signer.go).
+// watch terminates with OutcomeReady (issues #764 + #768). The event is part
+// of the durable history, so its Message carries the fact only:
+// `{"handoverFiredAt": "..."}` (RFC 3339).
 //
 // StreamLogs renders this Event as a typed SSE event:
 //
 //	event: handover-ready
-//	data: {"handoverURL": "...", "expiresAt": "..."}
+//	data: {"handoverFiredAt": "..."}
+//
+// To a page that is open while the hand-over fires, the live tail adds
+// `handoverURL` and `expiresAt`, minted when the event is written to that page
+// (handoverlink.LivePayload). A replay never carries them.
 //
 // The wizard's useDeploymentEvents hook listens via
 // EventSource.addEventListener('handover-ready', ...) so the typed
@@ -2164,8 +2191,8 @@ func writeSSEEvent(w http.ResponseWriter, ev provisioner.Event) {
 		// The Message field is the canonical JSON payload —
 		// emit it verbatim under the typed event channel. No
 		// double-wrapping in the Event struct, so the Sovereign UI's
-		// addEventListener handler receives the exact shape #768
-		// specifies: {"handoverURL": "...", "expiresAt": "..."}.
+		// addEventListener handler receives the shape documented on
+		// PhaseHandoverReady.
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", PhaseHandoverReady, ev.Message)
 		return
 	}
@@ -2212,7 +2239,7 @@ func (h *Handler) GetDeploymentEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) runProvisioning(dep *Deployment) {
+func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocResult) { // SOV-810: the first run uses the create's one read; the stored record keeps none
 	// Pre-seed the 5 Phase-0 lifecycle Job rows ("provisioner" group)
 	// BEFORE prov.Provision starts. This guarantees:
 	//
@@ -2277,28 +2304,18 @@ func (h *Handler) runProvisioning(dep *Deployment) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Minute)
 	defer cancel()
 
-	result, err := prov.Provision(ctx, dep.Request, producer)
+	result, err := prov.Provision(ctx, dep.Request.WithOwnDoc(ownDoc), producer)
 	close(producer)
 	<-teeDone
 
 	// G117 #2840 — partial-region materialisation post-condition.
 	//
-	// The provisioner returns a typed PartialRegionMaterialisationError
-	// when `tofu apply` succeeded internally but the per-region readback
-	// shows fewer regions came up than the wizard declared. The error
-	// carries a non-nil Result with whatever DID land so the catalyst-
-	// api can render a meaningful "partial-failure" state instead of an
-	// opaque "failed" pill.
-	//
-	// We deliberately do NOT auto-`tofu destroy` here — that's destructive
-	// and may abandon a partial-prov the operator wants to retain (a
-	// single-region Sovereign with usable workers may be cheaper to keep
-	// than to wipe + retry against an unhealthy HCS cell). Instead we
-	// stamp Status = "partial-failure", populate Result.MaterializedRegions
-	// for the operator console, and emit a clear event. PDM commit + the
-	// Phase-1 watch are SKIPPED — the topology promise (active-hotstandby)
-	// is broken so promoting DNS or watching helm-releases would lie about
-	// the Sovereign's actual posture.
+	// A PartialRegionMaterialisationError: `tofu apply` succeeded but fewer
+	// regions came up than were declared; its non-nil Result holds what did
+	// land. Nothing is destroyed here (the operator may keep the part that
+	// works): the status is "partial-failure", with an event, and the PDM
+	// commit and the Phase-1 watch are skipped, since the topology that was
+	// promised is not there.
 	var partialErr *provisioner.PartialRegionMaterialisationError
 	isPartialFailure := errors.As(err, &partialErr)
 	if isPartialFailure && result == nil && partialErr.Result != nil {
@@ -2353,8 +2370,6 @@ func (h *Handler) runProvisioning(dep *Deployment) {
 		dep.Error = err.Error()
 		h.log.Error("provision failed", "id", dep.ID, "err", err)
 	default:
-		dep.Status = "phase1-watching"
-		dep.Result = result
 		h.log.Info("phase 0 complete; phase 1 watch starting",
 			"id", dep.ID,
 			"sovereignFQDN", result.SovereignFQDN,
@@ -2363,64 +2378,14 @@ func (h *Handler) runProvisioning(dep *Deployment) {
 		)
 	}
 	dep.mu.Unlock()
-	// Persist the Phase-0 terminal state (ready or failed). This is
-	// the line that guarantees a `status: phase1-watching` (or
-	// `failed`) deployment on disk before the Phase-1 watch starts,
-	// so a Pod kill in the gap between Phase 0 and Phase 1 can be
-	// resumed/diagnosed correctly.
-	h.persistDeployment(dep)
-
-	// PDM /commit fires HERE — between Phase 0 and Phase 1 — for two
-	// architectural reasons:
-	//
-	//   1. The Phase-0 LB IP is the ONLY data PDM needs to write the
-	//      child-zone records (NS delegation + console/api/wildcard
-	//      A records). Phase-1 outcome does NOT change DNS routing,
-	//      so deferring the commit to AFTER Phase 1 just delays the
-	//      moment console.<sub>.<pool> resolves (and previously did
-	//      so with the SSE channel already closed — failures were
-	//      invisible to the wizard).
-	//   2. The PDM reservation TTL is 10 minutes by default; Phase-0
-	//      routinely takes 8-12 min on a fresh Hetzner cluster, so
-	//      the commit can race the sweeper. CommitWithRetry handles
-	//      that by re-Reserving on 404/410/403 — and it does so while
-	//      the wizard SSE stream is still open, surfacing each
-	//      attempt as an event. See pdm/client.go:CommitWithRetry.
-	//
-	// On Phase-0 failure (no LB IP), Release is called instead so the
-	// reservation TTL doesn't have to expire to free the name.
-	//
-	// G117 #2840 — partial-failure ALSO releases the PDM reservation
-	// and skips the parent-zone write. The Sovereign's topology promise
-	// is broken; publishing DNS would point the public FQDN at a
-	// single-region cluster claiming to be multi-region, which is worse
-	// than no DNS at all. The operator decides whether to retain the
-	// partial prov + re-publish DNS manually, or wipe + retry.
+	// A failed or partial Phase 0 (G117 #2840) releases the reservation,
+	// publishes no DNS and starts no watch: with fewer regions than asked the
+	// install would fail or silently downgrade, so the operator decides.
 	if err == nil && result != nil {
-		h.commitPDMWithRetry(dep, result)
-		// Parent-zone A records of BYO Sovereigns at the primary LB (pool FQDNs:
-		// commitPDMWithRetry), best-effort; then (SOV-310) the zone is delegated
-		// to its own name servers in the background (provisioner/delegation.go).
-		h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
-		startDelegation(h, dep, result)
+		applyComplete(h, dep, result)
 	} else {
+		h.persistDeployment(dep)
 		h.releasePDMReservation(dep)
-	}
-
-	// Phase 1 — HelmRelease watch. Only runs on Phase-0 success and
-	// only when a kubeconfig is available. The watch emits per-
-	// component events into the same SSE buffer + live channel; when
-	// it terminates, it writes ComponentStates + Phase1FinishedAt
-	// onto dep.Result and flips Status to ready (or leaves failed
-	// alone if Phase 0 already failed).
-	//
-	// G117 #2840 — partial-failure ALSO skips the Phase-1 watch. The
-	// chart's bp-* HRs render under the assumption of N regions; with
-	// only 1 region materialised the install would either fail or
-	// (worse) silently downgrade to single-region CNPG. The Sovereign
-	// is operator-owned at this point — no automatic retry.
-	if err == nil && result != nil {
-		h.runPhase1Watch(dep)
 	}
 
 	// Final persist (Phase 1 terminal state; a no-op after a Phase 0
@@ -2464,6 +2429,41 @@ func (h *Handler) runProvisioning(dep *Deployment) {
 		defer func() { _ = recover() }()
 		close(dep.done)
 	}()
+}
+
+// applyComplete takes over a successful apply, the first one or a retried
+// one (#5381): record, DNS, delegation, then the phase-1 watch, which owns
+// the step to ready.
+func applyComplete(h *Handler, dep *Deployment, result *provisioner.Result) {
+	dep.mu.Lock()
+	if old := dep.Result; old != nil {
+		// The first region may have reported in while the apply still ran.
+		if result.KubeconfigPath == "" {
+			result.KubeconfigPath = old.KubeconfigPath
+		}
+		// A watch that ended before this apply judged an incomplete one:
+		// a new watch may start. One that still runs reads the new status.
+		if old.Phase1FinishedAt != nil && !dep.regionGateActive {
+			dep.phase1Started = false
+		}
+	}
+	dep.Status, dep.Error, dep.Result = "phase1-watching", "", result
+	dep.mu.Unlock()
+	// On disk before the watch starts, so that a restart resumes it.
+	h.persistDeployment(dep)
+	// A failed end shut the regions out of the cluster cache (#5285), through
+	// which they get the network registry; the next rescan registers them again.
+	if h.k8sCache != nil {
+		h.k8sCache.UnquarantineDeployment(dep.ID)
+	}
+
+	// The load balancer's address is all PDM needs, and the wizard's stream is
+	// still open to show each attempt. Parent-zone A records of BYO Sovereigns
+	// are best-effort; the delegation (SOV-310) runs in the background.
+	h.commitPDMWithRetry(dep, result)
+	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
+	startDelegation(h, dep, result)
+	h.runPhase1Watch(dep)
 }
 
 // commitPDMWithRetry promotes the deployment's PDM reservation to
@@ -2614,23 +2614,14 @@ func (h *Handler) releasePDMReservation(dep *Deployment) {
 //
 // The same call also forwards Phase-1 component events to the per-
 // deployment jobs.Bridge, which materialises Jobs / Executions / LogLines
-// into the new /api/v1/deployments/{id}/jobs surface (issue #205, sub
-// of epic #204). The bridge write is best-effort: a failure does NOT
-// abort the SSE feed (the durable buffer is the contract for
-// /api/v1/deployments/{id}/events; the jobs surface is a parallel
-// projection). Errors are logged at warn so an operator can spot
-// drift.
+// of /api/v1/deployments/{id}/jobs (issue #205). A bridge write that
+// fails is logged at warn and does not stop the SSE feed.
 func (h *Handler) emitWatchEvent(dep *Deployment, ev provisioner.Event) {
 	recorded := h.recordEventAndPersist(dep, ev)
 
-	// Synchronise channel send with the close() path in
-	// resumePhase1Watch (which closes dep.eventsCh under dep.mu after
-	// the watch loop returns). Without this guard a helmwatch
-	// goroutine still in-flight when resumePhase1Watch closes
-	// eventsCh races the close — the race detector flags the read
-	// of eventsCh against the close write. Holding dep.mu here makes
-	// the close-vs-send linearisation point unambiguous, and the
-	// `done` short-circuit prevents a panic-on-closed-channel send.
+	// resumePhase1Watch closes dep.eventsCh under dep.mu: holding it here
+	// orders the send against that close, and the `done` check prevents a
+	// send on the closed channel.
 	dep.mu.Lock()
 	closed := false
 	select {
@@ -2676,44 +2667,26 @@ func (h *Handler) emitWatchEvent(dep *Deployment, ev provisioner.Event) {
 	}
 }
 
+// fillObjectStorageFromAccountKeys fills each Object Storage field the body
+// left empty from the server-only account keys access_key, secret_key and
+// region (#2528), which a cloud whose Object Storage takes the account's own
+// keys declares. Keys in the body win; a pack declaring none keeps its fields.
+func fillObjectStorageFromAccountKeys(req *provisioner.Request) {
+	if req.ObjectStorageAccessKey == "" {
+		req.ObjectStorageAccessKey = req.Credential("access_key")
+	}
+	if req.ObjectStorageSecretKey == "" {
+		req.ObjectStorageSecretKey = req.Credential("secret_key")
+	}
+	if req.ObjectStorageRegion == "" {
+		req.ObjectStorageRegion = req.Credential("region")
+	}
+}
+
 func newID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// newBearerToken mints the cloud-init kubeconfig postback bearer
-// (issue #183, Option D). Returns (plaintextHex, sha256Hex, error).
-//
-// 32 bytes from crypto/rand → 64 hex chars. The plaintext NEVER
-// lands on disk on the catalyst-api side — it flows out via tfvars
-// into the new Sovereign's cloud-init user_data and is consumed
-// exactly once when the new control plane PUTs back its kubeconfig.
-// The SHA-256 hash is what we persist on the deployment record;
-// the PUT handler constant-time compares the inbound bearer's hash
-// to that value.
-//
-// Returns an error only when crypto/rand fails — the standard
-// library surfaces that exclusively when the OS RNG is unavailable,
-// which is catastrophic for the whole process. The
-// CreateDeployment caller translates the error into HTTP 500.
-func newBearerToken() (plaintext, hashHex string, err error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", "", fmt.Errorf("crypto/rand: %w", err)
-	}
-	plaintext = hex.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(plaintext))
-	hashHex = hex.EncodeToString(sum[:])
-	return plaintext, hashHex, nil
-}
-
-// hashBearerToken returns the hex-encoded SHA-256 of the supplied
-// bearer plaintext. Used by the PUT /kubeconfig handler to compare
-// the inbound bearer to the persisted hash.
-func hashBearerToken(plaintext string) string {
-	sum := sha256.Sum256([]byte(plaintext))
-	return hex.EncodeToString(sum[:])
 }
 
 func mustJSON(v any) string {

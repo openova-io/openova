@@ -3,14 +3,15 @@ package controller
 // platform_region_files.go — ADR-0015 D8 for PLATFORM Applications.
 //
 // The platform's own database pairs (bp-cnpg-pair `cnpg/cnpg-pair`, bp-postgres
-// `shared-data/shared-pg-b`, `shared-pg-c`) are installed by bootstrap-kit slots
-// (16b, 16c/16d), not by an Org repo: the platform databases back the very
-// Gitea that serves Git-delivered files, so their HelmReleases stay in the slot
-// — the one install path. Their Applications are bootstrap-owned
-// (spec.bootstrap, adopted, never rendered). `shared-data/shared-pg` (slot 16a)
-// is NEVER Git-delivered: it holds Gitea's own database, and a transition is a
-// series of Gitea commits — after traffic-off demotes it, the data-primary
-// commit could not be written (hostsGiteaDatabase).
+// `shared-data/shared-pg`, `shared-pg-b`, `shared-pg-c`) are installed by
+// bootstrap-kit slots (16b, 16a/16c/16d), not by an Org repo, so their
+// HelmReleases stay in the slot — the one install path. Their Applications are
+// bootstrap-owned (spec.bootstrap, adopted, never rendered). Gitea runs its own
+// database in every region (CTL-801), so `shared-data/shared-pg` (slot 16a) is
+// Git-delivered like the others (ADR-0027 R5). A pair that still declares a
+// binding consumed by bp-gitea is NEVER Git-delivered: a transition is a series
+// of Gitea commits — after traffic-off demotes it, the data-primary commit
+// could not be written (hostsGiteaDatabase).
 //
 // What is delivered from Git is the ONE per-region delta: the topology
 // contract. Each region's file in the Sovereign region repo
@@ -38,8 +39,9 @@ package controller
 // chart consumes the contract. A bootstrap-owned DR app whose chart does not
 // (the spine gitea/harbor/keycloak/openbao) gets NO Continuum: one that cannot
 // move anything would only report a transition it can never complete. The
-// former API creation of these Continuums is deleted; an API-created leftover
-// is retired.
+// former API creation of these Continuums is deleted; the controller writes and
+// deletes no Continuum through the API (ADR-0027 R8), so an API-created
+// leftover stays as it is.
 //
 // ADOPTION (first file): the initial primary is the region whose CNPG member
 // is the writer NOW, read from this region's own Cluster — never the placement
@@ -53,7 +55,6 @@ import (
 	"fmt"
 	"sort"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -234,7 +235,7 @@ func (r *Reconciler) reconcilePlatformRegionFiles(ctx context.Context, app, hr *
 	switch mode {
 	case string(bpv1alpha1.BcpActiveHotStandby), string(bpv1alpha1.BcpActivePassive):
 	default:
-		return "", r.retireAPIContinuum(ctx, app)
+		return "", nil
 	}
 	if hostsGiteaDatabase(spec) {
 		// A transition is a series of Gitea commits; once traffic-off demoted
@@ -242,12 +243,14 @@ func (r *Reconciler) reconcilePlatformRegionFiles(ctx context.Context, app, hr *
 		// could never be written. Never Git-deliver such a pair.
 		r.Log.Warn("platform Application hosts the Gitea database; its topology cannot move through Gitea commits — not delivered",
 			"app", app.GetNamespace()+"/"+app.GetName())
-		return "", r.retireAPIContinuum(ctx, app)
+		return "", nil
 	}
 	if !slotTopologyCarrier(hr) {
 		// The slot's chart does not consume the contract: nothing could move
-		// it. No Continuum (and the pre-D8 API-created one is retired).
-		return "", r.retireAPIContinuum(ctx, app)
+		// it, so no Continuum. A Continuum of the time before ADR-0015 D8 is
+		// left as it is: region loss and promotion write no Continuum outside
+		// Git (ADR-0027 R8).
+		return "", nil
 	}
 	if r.Cfg.SovereignFQDN == "" {
 		r.Log.Warn("platform Application opts into Git-delivered topology but SOVEREIGN_FQDN is unset; not delivered",
@@ -284,7 +287,7 @@ func (r *Reconciler) reconcilePlatformRegionFiles(ctx context.Context, app, hr *
 		"catalyst.openova.io/app-uid": string(app.GetUID()),
 	})
 	if !ok {
-		return "", r.retireAPIContinuum(ctx, app)
+		return "", nil
 	}
 	if org := app.GetLabels()["catalyst.openova.io/organization"]; org != "" {
 		cPlan.OwnerLabels["catalyst.openova.io/organization"] = org
@@ -326,6 +329,13 @@ func (r *Reconciler) reconcilePlatformRegionFiles(ctx context.Context, app, hr *
 		return "", err
 	}
 	if err := r.commitGovernedRegionFiles(ctx, app, owner, repo, platformBranch, layout, files); err != nil {
+		return "", err
+	}
+	// ADR-0027 R9 — the file of DNS items exists from the first platform
+	// Application on, so the Kustomization sovereign-dns-items of every
+	// region finds its path. A platform Application has no item: its names
+	// are the zone's own records.
+	if err := r.syncDNSItems(ctx, "", nil, true); err != nil {
 		return "", err
 	}
 	return app.GetNamespace() + "/" + ContinuumNameFor(app.GetName()), nil
@@ -385,23 +395,4 @@ func hostsGiteaDatabase(spec appSpec) bool {
 		}
 	}
 	return false
-}
-
-// retireAPIContinuum deletes a `dr-<app>` Continuum the pre-D8
-// application-controller created through the API. A Continuum another owner
-// applies (Helm, a Flux Kustomization) is left alone.
-func (r *Reconciler) retireAPIContinuum(ctx context.Context, app *unstructured.Unstructured) error {
-	name := ContinuumNameFor(app.GetName())
-	cur, err := r.Dynamic.Resource(ContinuumGVR).Namespace(app.GetNamespace()).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get Continuum %s/%s: %w", app.GetNamespace(), name, err)
-	}
-	l := cur.GetLabels()
-	if l["app.kubernetes.io/managed-by"] == "Helm" || l["kustomize.toolkit.fluxcd.io/name"] != "" {
-		return nil
-	}
-	return r.deleteContinuumCRIfExists(ctx, app.GetName(), app.GetNamespace())
 }

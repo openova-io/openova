@@ -202,6 +202,60 @@ func TestApplicationIntentAdoptsAnOrganizationOnceItsRepositoryExists(t *testing
 	}
 }
 
+// failOwner refuses every commit to the repositories of owner while fail is true.
+type failOwner struct {
+	*fake.Writer
+	owner string
+	fail  *atomic.Bool
+}
+
+func (g failOwner) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	if c.Repo.Owner == g.owner && g.fail.Load() {
+		return gitwrite.Result{}, errors.New("the Git of " + g.owner + " refuses the commit")
+	}
+	return g.Writer.Commit(ctx, c)
+}
+
+// The pass a catalyst-api start runs (setK8sCache, then start) removes the
+// retired files of every Organization. A removal that fails for one
+// Organization does not stop the pass for the others, leaves that
+// Organization not adopted, and the next start makes it.
+func TestApplicationIntentRetriesAFailedRemovalAtTheNextStart(t *testing.T) {
+	a, w, _ := adoptionFixture(t, true)
+	fail := &atomic.Bool{}
+	fail.Store(true)
+	d, _ := a.deps()
+	d.Git = failOwner{w, "acme", fail}
+	a.deps = func() (intent.Deps, error) { return d, nil }
+	var retired []string
+	for _, n := range intent.RetiringApplications {
+		retired = append(retired, intent.ApplicationPath(n))
+		for _, o := range []string{"acme", "globex"} {
+			w.Put(intent.TenantRepo(o), intent.ApplicationPath(n), []byte("kind: Application\n"))
+		}
+	}
+	a.start(context.Background())
+	c := w.Commits()
+	if len(c) != 1 || c[0].Repo.Owner != "globex" || !reflect.DeepEqual(c[0].Paths, append([]string{"intent/applications/shop.yaml"}, retired...)) {
+		t.Fatalf("commits %+v; want the one of globex, its adoption with the removal of its retired files, acme's refused", c)
+	}
+	if a.isAdopted("acme") || !a.isAdopted("globex") {
+		t.Fatalf("adopted acme %v, globex %v; want acme left for the next start, globex adopted", a.isAdopted("acme"), a.isAdopted("globex"))
+	}
+	fail.Store(false)
+	next := &applicationIntent{deps: a.deps, list: a.list, synced: a.synced, log: a.log, run: make(chan struct{}, 1)}
+	next.start(context.Background())
+	c = w.Commits()
+	if len(c) != 2 || c[1].Repo.Owner != "acme" || !reflect.DeepEqual(c[1].Paths, append([]string{"intent/applications/site.yaml"}, retired...)) {
+		t.Fatalf("commits %+v; want the next start to make the adoption and the removal of acme", c)
+	}
+	for _, p := range retired {
+		if _, _, err := w.Read(context.Background(), gitwrite.OrgIntent("acme"), intent.TenantRepo("acme"), p); !errors.Is(err, gitwrite.ErrNotFound) {
+			t.Fatalf("%s of acme after the next start: %v; want it removed", p, err)
+		}
+	}
+}
+
 // ── CTL-174: the platform placement ───────────────────────────────────
 
 // slotRelease is a HelmRelease of the kit in flux-system; with key it reads

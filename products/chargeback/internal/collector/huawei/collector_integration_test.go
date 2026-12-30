@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -264,6 +265,33 @@ func TestIntegrationCollectorFillsInventoryAndUsage(t *testing.T) {
 	if q, _ := sumQty(t, recs, "ecs.s6.large.2"); q != 36.5 {
 		t.Fatalf("deleted server hours = %v, want 36.5", q)
 	}
+
+	// The collector names the meter class of every line it writes, so under a
+	// book that bills nothing stopped the powered-off server's hours are free
+	// and a running server's are billed.
+	book, err := st.CreatePriceBook(ctx, store.PriceBookInput{Name: "stopped-free", Currency: "OMR", AnnualDivisor: 8760, BillStopped: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutPriceItems(ctx, book.ID, []store.PriceItem{{SKU: "ecs.s6.large.2", Unit: "instance-hour", UnitPrice: "1"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSourcePriceBook(ctx, src.ID, book.ID); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := st.Explore(ctx, store.OperatorScope, store.CostQuery{From: time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC), To: now3.Add(time.Hour),
+		GroupBy: "resource", Metric: "cost", Include: map[string][]string{"resource": {"srv-01", "srv-13"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := map[string]float64{}
+	for _, g := range ex.Groups {
+		cost[g.Key], _ = strconv.ParseFloat(string(g.Total), 64)
+	}
+	if v, ok := cost["srv-13"]; !ok || v != 0 || cost["srv-01"] <= 0 {
+		t.Fatalf("cost by server under a book that bills nothing stopped = %v; want srv-13 at 0 and srv-01 billed", cost)
+	}
+
 	if col.Metrics.Get("chargeback_usage_records_written_total", nil) == 0 {
 		t.Fatal("usage metric not incremented")
 	}

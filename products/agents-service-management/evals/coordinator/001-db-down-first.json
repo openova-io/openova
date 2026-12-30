@@ -1,0 +1,58 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "db stopped first and checkout reads it; one failure under the db incident, the rule's parent."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "statefulset/shop/db"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "statefulset/shop/db"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "db stops accepting connections"
+      },
+      {
+        "entities": [
+          "deployment/shop/checkout",
+          "statefulset/shop/db"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "checkout returns 5xx"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "db stopped first and checkout reads it; one failure under the db incident, the rule's parent.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

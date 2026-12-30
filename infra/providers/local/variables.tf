@@ -55,11 +55,18 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = "One entry per region; index 0 is the primary. Each region is one cluster: one control-plane machine and worker_count worker machines."
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry, and regions[0].role must be \"primary\" unless regions[0].index places it after the first region of the Sovereign."
+  }
+  # index is the position of the region in the whole Sovereign when more than
+  # one pack builds its regions; -1 is its place in this list.
+  validation {
+    condition     = alltrue([for r in var.regions : r.index == -1 || (r.index >= 0 && r.index <= 5 && floor(r.index) == r.index)]) && length(distinct([for i, r in var.regions : r.index >= 0 ? r.index : i])) == length(var.regions)
+    error_message = "regions[].index must be -1 or a whole number from 0 to 5, and no two regions may have the same position."
   }
   validation {
     condition     = alltrue([for r in var.regions : contains(["primary", "secondary"], r.role)])
@@ -135,23 +142,9 @@ variable "harbor_robot_token" {
   sensitive   = true
 }
 
-variable "powerdns_api_key" {
+variable "model_upstream_key" {
   type        = string
-  description = "DNS API key."
-  default     = ""
-  sensitive   = true
-}
-
-variable "pdm_basic_auth_user" {
-  type        = string
-  description = "Domain pool manager user."
-  default     = ""
-  sensitive   = true
-}
-
-variable "pdm_basic_auth_pass" {
-  type        = string
-  description = "Domain pool manager password."
+  description = "The virtual key the parent issued for this Sovereign on its model gateway; empty when the Sovereign does not use the parent's model gateway."
   default     = ""
   sensitive   = true
 }
@@ -159,7 +152,7 @@ variable "pdm_basic_auth_pass" {
 variable "k3s_version" {
   type        = string
   description = "k3s release that every machine installs."
-  default     = "v1.34.13+k3s1"
+  default     = "v1.35.10+k3s1"
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$", var.k3s_version))
     error_message = "k3s_version must look like v1.31.8+k3s1."
@@ -172,6 +165,16 @@ variable "default_storage_class" {
   validation {
     condition     = var.default_storage_class != ""
     error_message = "default_storage_class must not be empty."
+  }
+}
+
+variable "storage_driver" {
+  type        = string
+  description = "Driver of the default storage class, written from the profile (spec.storage.driver) beside default_storage_class by scripts/local-pack.sh. The module writes it as the kit key CLOUD_STORAGE_DRIVER. Null only in the contract test, which gives a pack's own inputs no value."
+  default     = null
+  validation {
+    condition     = var.storage_driver != ""
+    error_message = "storage_driver must not be empty."
   }
 }
 
@@ -225,6 +228,29 @@ variable "enable_fail2ban" {
   default     = true
 }
 
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
+  default     = false
+}
+
 variable "enable_unattended_upgrades" {
   type        = bool
   description = "Node hardening on the control-plane machines."
@@ -273,12 +299,10 @@ variable "wildcard_cert_use_staging" {
   default     = "false"
 }
 
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
-}
-
+# variables — the variables document of this region (contract C5). The keys
+# ORIGIN_PARENT_MODEL_URL, ORIGIN_PARENT_MODEL_UPSTREAM and
+# ORIGIN_PARENT_NOTIFY_URL are optional here: an absent key keeps the back end
+# upstream of the model gateway off and names no notification service.
 variable "variables" {
   type        = map(string)
   description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json, and the kit keys that the create request sets (kitKeys, SOV-761). HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."
@@ -306,6 +330,10 @@ variable "variables" {
   validation {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
+  }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
   }
 }
 
@@ -359,6 +387,16 @@ variable "registry_mirror_yaml" {
   default     = "mirrors: {}"
 }
 
+variable "machine_nameservers" {
+  type        = list(string)
+  description = "The host's upstream name servers. scripts/local-pack.sh up gives them only when the kit holds the DNS front with its host port 53 (bp-powerdns, POWERDNS_DNSDIST_HOSTPORT): every machine then writes exactly these into its /etc/resolv.conf before k3s starts (local.machine_resolver_step). Empty: nothing is rendered, and the machine keeps Docker's resolver."
+  default     = []
+  validation {
+    condition     = length(var.machine_nameservers) <= 3 && alltrue([for s in var.machine_nameservers : can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", s)) && !startswith(s, "127.") && s != "0.0.0.0"])
+    error_message = "machine_nameservers holds at most three IPv4 addresses (the resolver reads no more), none on loopback: the DNS front takes port 53 of every loopback address."
+  }
+}
+
 variable "object_storage_access_key" {
   type        = string
   description = "Access key of the in-kit object store, when it is known before the machines start. Empty: it is written after the object store has started."
@@ -378,4 +416,33 @@ variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
   type        = number
   default     = 1
+}
+
+variable "region_count_total" {
+  type        = number
+  description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet."
+  default     = 0
+  validation {
+    condition     = var.region_count_total >= 0 && var.region_count_total <= 6 && floor(var.region_count_total) == var.region_count_total
+    error_message = "region_count_total must be a whole number from 0 to 6."
+  }
+}
+
+variable "peer_registry_json" {
+  type        = string
+  description = "The network registry entries (a JSON list of regions[] entries) of the regions of the same Sovereign that other packs build. Each region's firewall admits every peer address, egressAddresses and meshEndpoint.ips, one address each, never a range; an entry whose code is a region of this pack is skipped. Empty: no peer."
+  default     = ""
+  validation {
+    condition = var.peer_registry_json == "" || try(alltrue([
+      for a in flatten([for p in jsondecode(var.peer_registry_json) : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))]) :
+      !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
+    ]), false)
+    error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. Declared for the contract; this pack does not read it yet: its labels come from its own regions. Empty: the list of this pack's own regions."
+  default     = ""
 }

@@ -18,6 +18,8 @@
 #      names, org-pool zone bound to its OWN per-zone Secret (#3376).
 #   4. consoleGateway port overrides (Huawei hostNetwork 8443/8080) flow
 #      into CONSOLE_LISTENERS_YAML (#4706).
+#   5. sharedGateway port overrides move every shared listener and no
+#      console listener; bad ports fail the render (NET-257).
 #
 # Usage: bash tests/sovereign-tls-vars-render.sh [CHART_DIR]
 #
@@ -106,6 +108,15 @@ for want in \
     exit 1
   }
 done
+# Every listener of the console Gateway names HTTPRoute as its one kind, and
+# keeps the selector of the namespaces.
+LISTENERS=$({ grep -o '\\"hostname\\":' <<<"$CONSOLE_LINE" || true; } | wc -l)
+KINDS=$({ grep -o '\\"allowedRoutes\\":{\\"kinds\\":\[{\\"kind\\":\\"HTTPRoute\\"}\],\\"namespaces\\":{\\"from\\":\\"Selector\\"' <<<"$CONSOLE_LINE" || true; } | wc -l)
+if [ "$LISTENERS" -ne 6 ] || [ "$KINDS" -ne 6 ]; then
+  echo "FAIL: $KINDS of $LISTENERS console listeners name HTTPRoute as their one kind; want 6 of 6." >&2
+  echo "$CONSOLE_LINE" >&2
+  exit 1
+fi
 # Collision guard: the console listener set must carry NO `*.<fqdn>` hostname.
 if grep -q '\\"hostname\\":\\"\*\.t99\.omani\.works\\"' <<<"$CONSOLE_LINE"; then
   echo "FAIL: CONSOLE_LISTENERS_YAML still carries a wildcard '*.t99.omani.works' hostname — the #5341 gateway collision is back." >&2
@@ -160,6 +171,103 @@ grep -q '\\"port\\":8443' "$TMP/consoleport.yaml" || {
 }
 grep -q '\\"port\\":8080' "$TMP/consoleport.yaml" || {
   echo "FAIL: CONSOLE_LISTENERS_YAML did not pick up consoleGateway.httpPort=8080." >&2
+  exit 1
+}
+echo "  PASS"
+
+# ── Case 5: sharedGateway port override (NET-257 firewall front) ────
+# The shared listeners take sharedGateway.httpsPort / .httpPort, every one
+# of them (zone pairs and the per-prov pair); the console listeners keep
+# their own ports; ports out of range or equal fail the render.
+echo "[render] Case 5: sharedGateway httpsPort/httpPort flows into every PARENT_DOMAINS_LISTENERS_YAML listener"
+shared_ports() {
+  grep -E '^  PARENT_DOMAINS_LISTENERS_YAML: ' "$1" | grep -oE '\\"port\\":[0-9]+' | sort | uniq -c | tr -s ' ' | sed 's/^ //'
+}
+helm template smoke-sovereign-tls-vars . \
+  --set global.sovereignFQDN=t99.omani.works \
+  --set 'parentZones[0].name=omani.works' \
+  --set 'parentZones[0].role=primary' \
+  --set 'parentZones[1].name=omani.homes' \
+  --set 'parentZones[1].role=org-pool' \
+  > "$TMP/shareddefault.yaml" 2> "$TMP/shareddefault.err" || {
+  echo "FAIL: sharedGateway default render errored:" >&2
+  cat "$TMP/shareddefault.err" >&2
+  exit 1
+}
+want_default=$(printf '3 \\"port\\":443\n3 \\"port\\":80')
+got=$(shared_ports "$TMP/shareddefault.yaml")
+[ "$got" = "$want_default" ] || {
+  echo "FAIL: default shared listener ports: want 3 x 443 and 3 x 80, got:" >&2
+  echo "$got" >&2
+  exit 1
+}
+helm template smoke-sovereign-tls-vars . \
+  --set global.sovereignFQDN=t99.omani.works \
+  --set 'parentZones[0].name=omani.works' \
+  --set 'parentZones[0].role=primary' \
+  --set 'parentZones[1].name=omani.homes' \
+  --set 'parentZones[1].role=org-pool' \
+  --set sharedGateway.httpsPort=8444 \
+  --set sharedGateway.httpPort=8081 \
+  > "$TMP/sharedport.yaml" 2> "$TMP/sharedport.err" || {
+  echo "FAIL: sharedGateway port-override render errored:" >&2
+  cat "$TMP/sharedport.err" >&2
+  exit 1
+}
+want_moved=$(printf '3 \\"port\\":8081\n3 \\"port\\":8444')
+got=$(shared_ports "$TMP/sharedport.yaml")
+[ "$got" = "$want_moved" ] || {
+  echo "FAIL: moved shared listener ports: want 3 x 8444 and 3 x 8081 and no other port, got:" >&2
+  echo "$got" >&2
+  exit 1
+}
+# NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
+# https one the route namespaces, and the redirect is told the plain port.
+# Each line below is one listener: its rule of admission, then its protocol.
+shared_admission() {
+  grep -E '^  PARENT_DOMAINS_LISTENERS_YAML: ' "$1" | sed 's/{\\"allowedRoutes/\n&/g' \
+    | sed -nE 's/^.*\\"from\\":\\"([A-Za-z]+)\\".*\\"protocol\\":\\"([A-Z]+)\\".*$/\1 \2/p' | sort | uniq -c | sed 's/^ *//'
+  grep -E '^  SHARED_GATEWAY_HTTP_PORT: ' "$1" || echo "  no SHARED_GATEWAY_HTTP_PORT"
+}
+for want in "shareddefault 80" "sharedport 8081"; do
+  got=$(shared_admission "$TMP/${want% *}.yaml")
+  [ "$got" = "$(printf '3 Same HTTP\n3 Selector HTTPS\n  SHARED_GATEWAY_HTTP_PORT: "%s"' "${want#* }")" ] || {
+    echo "FAIL: ${want% *}: want 3 plain listeners for the Gateway's own namespace, 3 https ones for the route namespaces and the plain port ${want#* }, got:" >&2
+    echo "$got" >&2
+    exit 1
+  }
+done
+console_ports=$(grep -E '^  CONSOLE_LISTENERS_YAML: ' "$TMP/sharedport.yaml" | grep -oE '\\"port\\":[0-9]+' | sort -u | paste -sd ' ')
+[ "$console_ports" = '\"port\":443 \"port\":80' ] || {
+  echo "FAIL: sharedGateway moved the console listeners too; they keep consoleGateway 443 / 80, got: $console_ports" >&2
+  exit 1
+}
+# Refused: out of range, not a number, equal pair, a set 0 or empty value
+# (only an absent key takes the default), and a moved port that is a
+# consoleGateway port (the Huawei console's 8443 / 8080).
+for bad in "sharedGateway.httpsPort=70000" "sharedGateway.httpPort=0x" "sharedGateway.httpsPort=8081" \
+           "sharedGateway.httpsPort=0" "sharedGateway.httpsPort=" \
+           "consoleGateway.httpsPort=8443,sharedGateway.httpsPort=8443"; do
+  if helm template smoke-sovereign-tls-vars . \
+      --set global.sovereignFQDN=t99.omani.works \
+      --set sharedGateway.httpPort=8081 \
+      --set "$bad" > /dev/null 2> "$TMP/sharedbad.err"; then
+    echo "FAIL: $bad rendered; the chart must refuse it." >&2
+    exit 1
+  fi
+  grep -q 'sharedGateway ports' "$TMP/sharedbad.err" || {
+    echo "FAIL: $bad failed without the sharedGateway sentence:" >&2
+    cat "$TMP/sharedbad.err" >&2
+    exit 1
+  }
+done
+helm template smoke-sovereign-tls-vars . \
+  --set global.sovereignFQDN=t99.omani.works \
+  --set consoleGateway.httpsPort=8443 --set consoleGateway.httpPort=8080 \
+  --set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081 \
+  > /dev/null 2> "$TMP/sharedhuawei.err" || {
+  echo "FAIL: shared 8444 / 8081 beside the console's 8443 / 8080 must render:" >&2
+  cat "$TMP/sharedhuawei.err" >&2
   exit 1
 }
 echo "  PASS"

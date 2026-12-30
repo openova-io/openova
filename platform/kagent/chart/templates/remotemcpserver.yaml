@@ -1,0 +1,26 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The platform's tool server as the Organization's one MCP server. With
+tokenPassthrough the runtime sends the caller's own bearer token as the
+Authorization header, so the tool server acts with the caller's rights and no
+key is stored here. The controller's tool discovery has no caller token, so it
+is off (label kagent.dev/discovery): an agent names the tools it uses.
+*/ -}}
+{{- if not .Values.cluster }}
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: openova-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+    kagent.dev/discovery: "disabled"
+spec:
+  description: The platform's tool server, acting with the rights of the caller.
+  url: {{ .Values.toolServer.url | quote }}
+  protocol: STREAMABLE_HTTP
+  timeout: 30s
+  sseReadTimeout: 5m0s
+  terminateOnClose: true
+  tokenPassthrough: true
+{{- end }}

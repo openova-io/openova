@@ -20,10 +20,10 @@ Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) every threshold
 is a value (.Values.complianceRules.*) so per-Sovereign overlays
 tighten/loosen without forking the chart.
 
-Per ADR-0001 §3 (5 stores) the score history lives in NATS JetStream
-KV `policy-rollup` for replay; Mimir is the time-series cut for
-trend dashboards. The two stores serve different audiences — KV is
-for replay+audit, Mimir is for ops dashboards.
+The audit history of the score is the daily posture snapshot that
+catalyst-api commits to Git (CMP-131); Mimir is the time-series cut
+for trend dashboards. The two serve different audiences — the
+snapshot is for audit, Mimir is for ops dashboards.
 */}}
 {{- /*
 Capabilities gate: bp-kube-prometheus-stack ships the

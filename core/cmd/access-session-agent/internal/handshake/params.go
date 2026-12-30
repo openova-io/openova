@@ -71,20 +71,27 @@ func expired(b []byte, now time.Time) bool {
 	}
 }
 
+// accountFile is, for a kind whose credential identifier is an account name,
+// the mounted file that holds the name: the database user OpenBao created for
+// the session (kind database), or the directory account checked out of the
+// target's library for it (kind rdp, ACC-222).
+var accountFile = map[string]string{"database": "db-username", "rdp": "rdp-username"}
+
+// accessorFile is, for a kind whose OpenBao login the controller revokes at
+// the close, the mounted file that holds the login's token accessor.
+var accessorFile = map[string]string{"database": "db-accessor", "rdp": "rdp-accessor"}
+
 // CredentialID names what was issued for the session, never a secret: the
 // serial of the client certificate (kind pod), the database user (kind
-// database) or the SSH key identifier, which is the session UID (kind ssh).
+// database), the directory account lent (kind rdp), the SSH key identifier,
+// which is the session UID (kind ssh), or the session UID (kind web), whose
+// browser holds no credential and whose only login is the session's own.
 func CredentialID(c *config.Config, dir string) (string, error) {
 	switch c.Kind {
-	case "ssh":
+	case "ssh", "web":
 		return c.SessionUID, nil
-	case "database":
-		b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "db-username")))
-		user := strings.TrimSpace(string(b))
-		if err == nil && user == "" {
-			err = errors.New("the file db-username is empty")
-		}
-		return user, err
+	case "database", "rdp":
+		return trimmedFile(dir, accountFile[c.Kind])
 	case "pod":
 		name, ok := c.ParamFiles["client-cert"]
 		if !ok {
@@ -105,6 +112,31 @@ func CredentialID(c *config.Config, dir string) (string, error) {
 		return serial(cert.SerialNumber.Bytes()), nil
 	}
 	return "", fmt.Errorf("kind %q has no credential identifier", c.Kind)
+}
+
+// TokenAccessor is, for kinds database and rdp, the accessor of the pod's
+// OpenBao token from the file db-accessor or rdp-accessor, never a secret: the
+// controller revokes the token by it at the close, and with it the session's
+// database user (ACC-132) or the check-out of its directory account, which
+// changes the account's password (ACC-222). The other kinds hold nothing a
+// revocation ends and report none.
+func TokenAccessor(c *config.Config, dir string) (string, error) {
+	name, ok := accessorFile[c.Kind]
+	if !ok {
+		return "", nil
+	}
+	return trimmedFile(dir, name)
+}
+
+// trimmedFile is the content of the file name in dir without surrounding
+// space; a missing or empty file is an error.
+func trimmedFile(dir, name string) (string, error) {
+	b, err := os.ReadFile(filepath.Clean(filepath.Join(dir, name)))
+	v := strings.TrimSpace(string(b))
+	if err == nil && v == "" {
+		err = fmt.Errorf("the file %s is empty", name)
+	}
+	return v, err
 }
 
 // serial writes a serial number as OpenBao does: hexadecimal bytes joined by colons.

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -20,30 +21,33 @@ import (
 // (SOV-310).
 //
 // The parent writes, in its own zone, the NS set of the Sovereign's zone, one
-// name server per region, and the glue of each, the ExternalIP of the region's
-// primary control-plane node (products/catalyst/bootstrap/api/internal/
-// provisioner/delegation.go); the Sovereign's PowerDNS serves the zone.
+// name server per region, and the glue of each: the region's edge address where
+// its provider module publishes one with port 53, whether or not the control
+// planes answer there too, else the outside address of its control plane (products/catalyst/bootstrap/api/internal/provisioner/
+// delegation.go); the Sovereign's PowerDNS serves the zone.
 // From the gate run's machine, outside every network of the Sovereign:
 //
-//   - each region's name-server address (the ExternalIP of its control-plane
-//     nodes, as check NET-G19 reads them) answers the SOA of the zone and its
-//     probe record, console.<zone> A, with authority: the Sovereign's own
-//     answer;
+//   - each region's name-server address (the address the delegation
+//     names, delegatedAddresses) answers the SOA of the zone and its probe record,
+//     console.<zone> A, with authority: the Sovereign's own answer;
 //   - the public resolvers 1.1.1.1 and 9.9.9.9 (the two the gate Job's
 //     NetworkPolicy admits on port 53, scripts/gate-parent-job.sh) each
 //     return, within 60 seconds: the referral as they resolve it, an NS set
-//     of one name per region whose addresses are one control-plane ExternalIP
-//     of each region; the SOA equal to the Sovereign's own (the serial aside,
+//     of one name per region whose addresses are one name-server address of
+//     each region; the SOA equal to the Sovereign's own (the serial aside,
 //     which a resolver may hold for the SOA's TTL); the probe record equal to
 //     the Sovereign's own answer.
 //
 // In each region the wildcard Certificate of the zone (sovereign-tls,
 // *.<zone>) is Ready, and the solver its ClusterIssuer takes for the zone (the
 // one whose dnsZones holds it most closely, else the one without a selector,
-// as cert-manager picks) is the DNS-01 webhook with an API host of the
-// Sovereign's own PowerDNS, the Service powerdns in namespace powerdns. The
-// solver for the names of the Organizations may name another. The check
-// creates nothing.
+// as cert-manager picks) writes to the region's own PowerDNS, the Service
+// powerdns in namespace powerdns: in one region, the writer of the zones, it is
+// the DNS-01 webhook, which writes by the API; in every other region it is
+// cert-manager's rfc2136 solver, whose signed update that PowerDNS forwards to
+// the writer, because a record written by the API into a copy of the zone is
+// in that copy alone. The solver for the names of the Organizations may name
+// another. The check creates nothing.
 const zoneDelegatedID = "SOV-G19"
 
 const (
@@ -90,13 +94,13 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		regions := map[string][]string{}
 		own := map[string]bool{}
 		ownProbe := ""
-		for _, region := range cc.Regions {
-			addresses, err := controlPlaneExternalIPs(ctx, region)
+		sources := map[string]Evidence{}
+		ev["nameServers"] = sources
+		for i, region := range cc.Regions {
+			sources[region.ID] = Evidence{}
+			addresses, err := delegatedAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
-			}
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
 			}
 			regions[region.ID] = addresses
 			soa, err := askRecords(ctx, addresses[0], zone, dnsTypeSOA, true)
@@ -113,7 +117,7 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			}
 			ownProbe = got
 		}
-		ev["controlPlaneAddresses"], ev["ownProbe"] = regions, ownProbe
+		ev["ownProbe"] = ownProbe
 		deadline := time.Now().Add(zoneDelegatedWithin)
 		var failures []string
 		for {
@@ -141,6 +145,7 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		}
 		return nil
 	})
+	writer, updating := "", 0 // the region that writes by the API, and how many send updates
 	for i, region := range cc.Regions {
 		rec.Step(zoneDelegatedID+"."+strconv.Itoa(i+2), "the wildcard certificate of region "+region.ID+" is Ready and its DNS-01 issuer writes to the Sovereign's own PowerDNS", func(ev Evidence) error {
 			certs, err := region.GetList(ctx, "certificates.cert-manager.io", "kube-system")
@@ -177,8 +182,17 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 				if solver == nil {
 					return fmt.Errorf("ClusterIssuer %s has no solver for %s", issuer, fqdn)
 				}
+				if solver.Get("dns01", "rfc2136") != nil {
+					if err := ownSignedUpdate(solver, ev); err != nil {
+						return fmt.Errorf("ClusterIssuer %s, the solver for %s: %w", issuer, fqdn, err)
+					}
+					if updating++; updating == len(cc.Regions) {
+						return fmt.Errorf("the solver for %s sends updates in every region, so no region writes the zone", fqdn)
+					}
+					return nil
+				}
 				if solver.Get("dns01", "webhook") == nil {
-					return fmt.Errorf("the solver of ClusterIssuer %s for %s is no DNS-01 webhook", issuer, fqdn)
+					return fmt.Errorf("the solver of ClusterIssuer %s for %s is no DNS-01 webhook and no signed update", issuer, fqdn)
 				}
 				host := solver.Str("dns01", "webhook", "config", "host")
 				ev["webhookHost"] = host
@@ -186,6 +200,10 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 				if err != nil || !slices.Contains(zoneDelegatedPowerDNSHosts, u.Hostname()) {
 					return fmt.Errorf("ClusterIssuer %s writes the DNS-01 challenges of %s to %q, not to the Sovereign's own PowerDNS (%s)", issuer, fqdn, host, strings.Join(zoneDelegatedPowerDNSHosts, " or "))
 				}
+				if writer != "" {
+					return fmt.Errorf("the solvers for %s write by the API in the regions %s and %s: one region writes the zone, and a record written into the other's copy is in that copy alone", fqdn, writer, region.ID)
+				}
+				writer = region.ID
 				return nil
 			}
 			return fmt.Errorf("the ClusterIssuer %s of the certificate does not exist", issuer)
@@ -194,26 +212,23 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 	return nil
 }
 
-// controlPlaneExternalIPs are the ExternalIP addresses of the nodes labelled
-// as control plane, sorted, each once.
-func controlPlaneExternalIPs(ctx context.Context, region kube.Region) ([]string, error) {
-	nodes, err := region.GetList(ctx, "nodes", "")
+// ownSignedUpdate refuses an rfc2136 solver that does not send a signed update
+// to the region's own PowerDNS on port 53, cert-manager's default port.
+func ownSignedUpdate(solver kube.Object, ev Evidence) error {
+	server := solver.Str("dns01", "rfc2136", "nameserver")
+	key := solver.Str("dns01", "rfc2136", "tsigKeyName")
+	ev["updateServer"], ev["updateKey"] = server, key
+	host, port, err := net.SplitHostPort(server)
 	if err != nil {
-		return nil, err
+		host, port = server, "53"
 	}
-	seen, out := map[string]bool{}, []string{}
-	for _, node := range nodes {
-		if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
-			continue
-		}
-		for _, a := range node.Objects("status", "addresses") {
-			if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-				seen[ip], out = true, append(out, ip)
-			}
-		}
+	if port != "53" || !slices.Contains(zoneDelegatedPowerDNSHosts, host) {
+		return fmt.Errorf("it sends its updates to %q, not to the Sovereign's own PowerDNS (%s) on 53", server, strings.Join(zoneDelegatedPowerDNSHosts, " or "))
 	}
-	sort.Strings(out)
-	return out, nil
+	if key == "" || solver.Str("dns01", "rfc2136", "tsigSecretSecretRef", "name") == "" {
+		return errors.New("its updates are not signed: it names no TSIG key or no Secret")
+	}
+	return nil
 }
 
 // resolverView asks one resolver for the zone's NS set and the address of each
@@ -256,8 +271,8 @@ func resolverView(ctx context.Context, resolver, zone, probe string, regions map
 		if strings.Contains(address, " ") {
 			return view, fmt.Errorf("name server %s has more than one address: %s", name, address)
 		}
-		for id, addresses := range regions {
-			for _, a := range addresses {
+		for _, id := range slices.Sorted(maps.Keys(regions)) {
+			for _, a := range regions[id] {
 				if a == address {
 					if owner[id] != "" {
 						return view, fmt.Errorf("name servers %s and %s are both in region %s (%s)", owner[id], name, id, address)
@@ -268,9 +283,10 @@ func resolverView(ctx context.Context, resolver, zone, probe string, regions map
 		}
 	}
 	view["glue"] = glue
-	for id := range regions {
+	// In a fixed order: the same answers name the same region in every record.
+	for _, id := range slices.Sorted(maps.Keys(regions)) {
 		if owner[id] == "" {
-			return view, fmt.Errorf("no name server of %s is at a control-plane address of region %s (%v; the NS set's addresses are %v)", zone, id, regions[id], glue)
+			return view, fmt.Errorf("no name server of %s is at the name-server address of region %s (%v; the NS set's addresses are %v)", zone, id, regions[id], glue)
 		}
 	}
 	return view, nil

@@ -30,18 +30,17 @@ metadata:
   name: {{ include "bp-wordpress-tenant.fullname" . }}-admin-user
   namespace: {{ $ns }}
   labels:
-    {{- include "bp-wordpress-tenant.labels" . | nindent 4 }}
+    {{- include "bp-wordpress-tenant.hookJobLabels" . | nindent 4 }}
     catalyst.openova.io/component: wordpress-admin-user
-    # #4220: helm-controller-created hook Job — override the helper's
-    # `managed-by: Helm` to `flux` so the kyverno `flux-managed` Enforce policy
-    # admits it (else post-upgrade hook fails → release rollback → HTTPRoute
-    # dropped → customer host 404). Mirrors database-secret-sync-job.yaml.
-    app.kubernetes.io/managed-by: flux
   annotations:
     "helm.sh/hook": "post-install,post-upgrade"
     "helm.sh/hook-weight": "15"
-    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
+    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed"
 spec:
+  # Helm does not own a hook Job after the release is gone, and a Pod that
+  # cannot start never fails by itself: the deadline ends the Job (before the
+  # 15 minutes of the release), then hook-failed or the TTL removes it.
+  activeDeadlineSeconds: 840
   backoffLimit: 6
   ttlSecondsAfterFinished: 600
   template:

@@ -23,7 +23,7 @@ var (
 )
 
 // sweepFunc is the shape of the five SweepOrphan* methods.
-type sweepFunc func(p *Provider, ctx context.Context, ak, sk, projectID, region string, protected map[string]struct{}, destructive bool, progress func(msg string)) (int, error)
+type sweepFunc func(p *Provider, ctx context.Context, hw hwCreds, region string, protected map[string]struct{}, destructive bool, progress func(msg string)) (int, error)
 
 // sweepKind is one kind of SweepOrphans: its stable name (the janitor logs
 // orphan<name>Deleted or orphan<name>WouldReap), the time it may take, and
@@ -76,13 +76,13 @@ func (p *Provider) SweepOrphans(ctx context.Context, in providers.SweepInput) (p
 	}
 	region := strings.TrimSpace(in.CloudRegion)
 	if region == "" {
-		region = regionFromCreds(in.Creds)
+		region = hw.Region
 	}
 	res := providers.SweepResult{Deleted: map[string]int{}}
 	var errs []error
 	for _, k := range sweepKinds {
 		kctx, cancel := context.WithTimeout(ctx, k.budget)
-		n, serr := k.sweep(p, kctx, hw.AccessKey, hw.SecretKey, hw.ProjectID, region, in.ProtectedIDs, in.Destructive, progress)
+		n, serr := k.sweep(p, kctx, hw, region, in.ProtectedIDs, in.Destructive, progress)
 		cancel()
 		res.Deleted[k.name] = n
 		if serr != nil {
@@ -102,7 +102,7 @@ func (p *Provider) HasLiveInfrastructure(ctx context.Context, deploymentID, sove
 	if err != nil {
 		return true, err
 	}
-	alive, err := p.HasServersByNamePrefix(ctx, hw.AccessKey, hw.SecretKey, hw.ProjectID, regionFromCreds(creds), sovereignFQDN, deploymentID)
+	alive, err := p.HasServersByNamePrefix(ctx, hw, hw.Region, sovereignFQDN, deploymentID)
 	if err != nil {
 		return true, fmt.Errorf("huawei name-prefix probe: %w", err)
 	}
@@ -127,7 +127,7 @@ func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeS
 	if len(spec.DeploymentID) >= 8 {
 		delete(protected, spec.DeploymentID[:8])
 	}
-	reaped, err := p.SweepOrphanEVS(ctx, hw.AccessKey, hw.SecretKey, hw.ProjectID, region, protected, true, func(msg string) {
+	reaped, err := p.SweepOrphanEVS(ctx, hw, region, protected, true, func(msg string) {
 		progress("post-destroy EVS backstop: " + msg)
 	})
 	if err != nil {

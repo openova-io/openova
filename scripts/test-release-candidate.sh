@@ -7,6 +7,10 @@
 # after its version was set (exit 6, scripts/check-chart-content-after-version.py, #7922). The
 # section after it proves that the kernel rule reads upstream versions only: a file:// library
 # dependency is no move, any other file:// dependency of a kernel chart is refused (exit 4).
+# There, two moves are refused without a decision record and pass with an accepted one that
+# names them (ADR-0040), not with a third move, a record not accepted or a later candidate.
+# The batch section ends with the cut of the workflow's dry step in that step's environment, the
+# registry's two reads answered by stubs on PATH.
 # Exit 0: every case passed. Exit 1: a case failed (named).
 set -euo pipefail
 
@@ -17,7 +21,9 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$W/gitconfig"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 printf '[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n' > "$GIT_CONFIG_GLOBAL"
-unset RC_COHERENCE_CMD RC_CUT_TIME
+# OWNCI_DISPATCH_DIR: the runner's push mode, in which the cut first asks the job image's gh what it
+# can do; here gh is a stub (tools/guards/cmd/release-cut tests that question).
+unset RC_COHERENCE_CMD RC_CUT_TIME RC_CUT_GUARDS RC_REGISTRY RC_SIGN_KEY OWNCI_DISPATCH_DIR
 
 FAILED=0
 PASSED=0
@@ -27,6 +33,11 @@ bad() { FAILED=$((FAILED + 1)); echo "FAIL $1"; }
 run() {
   local want="$1" name="$2" rc=0
   shift 2
+  # A cut of main's head without --commit needs a whole release (registry, keys, programs);
+  # the cases before the batch section judge the commit cut, so they name main's head.
+  if [ "$1" = cut ] && [ -z "${BATCH:-}" ] && [[ " $* " != *" --commit "* ]]; then
+    set -- cut --commit "$(git -C "$W/work" ls-remote origin refs/heads/main | cut -f1)" "${@:2}"
+  fi
   (cd "$W/work" && bash "$TOOL" "$@") > "$W/out" 2> "$W/err" || rc=$?
   if [ "$rc" -eq "$want" ]; then ok "$name (exit $rc)"; else bad "$name: exit $rc, expected $want"; sed 's/^/     | /' "$W/err"; fi
 }
@@ -74,6 +85,13 @@ echo 1 > "$W/seed/coherence-exit"; commit "incoherent"
 run 1 "cut: the coherence script fails at the commit" cut
 if [ "$(rcount)" = 1 ]; then ok "cut: an incoherent commit creates no ref"; else bad "cut: a ref was created"; fi
 RC_COHERENCE_CMD=false run 1 "cut: RC_COHERENCE_CMD=false" cut
+# The coherence check of a real cut may copy absent images to the origin; no other call may.
+RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "cut: refused, to read what the coherence check was given" cut
+if grep -q -x -F "copy=1" "$W/err"; then ok "cut: the coherence check copies the absent images to the origin (ORIGIN_COPY_MISSING=1)"; else bad "cut: the coherence check got $(grep -F copy= "$W/err")"; fi
+ORIGIN_COPY_MISSING=1 RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "cut --dry-run: refused, to read the same" cut --dry-run
+if grep -q -x -F "copy=0" "$W/err"; then ok "cut --dry-run: the coherence check copies nothing, whatever is inherited"; else bad "cut --dry-run: the coherence check got $(grep -F copy= "$W/err")"; fi
+ORIGIN_COPY_MISSING=1 RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "verify: refused, to read the same" verify "$ID1"
+if grep -q -x -F "copy=0" "$W/err"; then ok "verify: the coherence check copies nothing, whatever is inherited"; else bad "verify: the coherence check got $(grep -F copy= "$W/err")"; fi
 RC_COHERENCE_CMD='exit 2' run 5 "cut: a coherence exit 2 (not measured) is exit 5, not 'not coherent'" cut
 if grep -q -F "could not all be measured" "$W/err" && ! grep -q -F "are not coherent" "$W/err"; then ok "cut: a coherence exit 2 is said as not measured"; else bad "cut: a coherence exit 2 is said as: $(tail -n 1 "$W/err")"; fi
 if [ "$(rcount)" = 1 ]; then ok "cut: a commit whose pins were not measured creates no ref"; else bad "cut: a ref was created for unmeasured pins"; fi
@@ -274,14 +292,123 @@ dry 2 "kernel: (c) two upstream versions moved"
 says "kernel: (c) says two moved" "refused: 2 kernel components moved since rc/$K1"
 says "kernel: (c) names openbao" "  openbao (openbao=1.0.0 -> openbao=1.0.1)"
 lacks "kernel: (c) a library dependency is never a move" "kube-access-lib=0.1.0"
+says "kernel: (c) says no decision record allows it" "no decision record in docs/adr allows kernel moves"
+# One accepted decision record may allow exactly one transition (ADR-0040): the earlier candidate,
+# the components that moved and their versions, read at the commit that is cut.
+mkdir -p "$W/seed/docs/adr"
+printf '# ADR-0040 - a test record\n\nStatus: Accepted\nAllows-Kernel-Moves-After: rc/%s\nAllows-Kernel-Move: cilium (cilium=1.0.1 -> cilium=1.0.2)\nAllows-Kernel-Move: openbao (openbao=1.0.0 -> openbao=1.0.1)\n' "$K1" > "$W/seed/docs/adr/0040-kernel.md"
+commit "kernel: a decision record allows the two moves"
+dry 0 "kernel: (f) an accepted decision record allows exactly these two moves"
+says "kernel: (f) names the record" "allowed by ADR-0040 (docs/adr/0040-kernel.md): the 2 kernel moves since rc/$K1"
+kchart kyverno 1.0.1 "$L"; commit "kernel: a third move the record does not name"
+dry 2 "kernel: (f) a third move is refused"
+says "kernel: (f) names the move the record does not allow" "kyverno (kyverno=1.0.0 -> kyverno=1.0.1) moved, and docs/adr/0040-kernel.md does not allow it"
+kchart kyverno 1.0.0 "$L"; sed -i 's/^Status: Accepted$/Status: Proposed/' "$W/seed/docs/adr/0040-kernel.md"; commit "kernel: the record is not accepted"
+dry 2 "kernel: (f) a record that is not accepted allows nothing"
+says "kernel: (f) says the record is not accepted" "docs/adr/0040-kernel.md allows kernel moves but does not hold the line 'Status: Accepted'"
+sed -i 's/^Status: Proposed$/Status: Accepted/' "$W/seed/docs/adr/0040-kernel.md"
 kchart cilium 1.0.1 "$L"; kchart openbao 1.0.0 "$L"; commit "kernel: the upstream versions of rc/$K1 again"
 RC_COHERENCE_CMD=true RC_CUT_TIME=29990302T000000Z run 0 "kernel: a candidate whose kernel charts have the library" cut
 K2="$(cat "$W/out")"
 says "kernel: a cut with the library added says none moved" "kernel components moved since rc/$K1: none"
+kchart cilium 1.0.2 "$L"; kchart openbao 1.0.1 "$L"; commit "kernel: the same two moves after the next candidate"
+dry 2 "kernel: (g) the record allows its transition once: not after the next candidate"
+says "kernel: (g) says the record names another earlier candidate" "docs/adr/0040-kernel.md allows the kernel moves after rc/$K1, not after rc/$K2"
 for c in cilium:1.0.1 flux:2.0.0 crossplane:1.0.0 openbao:1.0.0 kyverno:1.0.0 cnpg:1.0.0 cert-manager:1.0.0; do kchart "${c%%:*}" "${c#*:}"; done
 commit "kernel: every kernel chart drops the library"
 dry 0 "kernel: the library dependency goes, no upstream version moved"
 says "kernel: a library that goes is no move" "kernel components moved since rc/$K2: none"
+
+# The cut makes the release writer's one commit (tools/guards/cmd/release-cut batch): the held
+# pins reach main only in it, and a cut refuses to start without all a whole cut needs.
+mkdir -p "$W/seed/deploy"
+printf 'image: app:1.0.0\n' > "$W/seed/deploy/pins.yaml"; commit "batch: a pin on main"
+# The image writer holds the pin in release/pending:pins.jsonl (release-cut hold); the cut applies it.
+# The pushed cut, its guards and its release are the Go tests of tools/guards/cmd/release-cut.
+BATCH=1
+(cd "$(dirname "$(readlink -f "$TOOL")")/../tools/guards/cmd/release-cut" && go build -o "$W/release-cut" .) || bad "batch: release-cut does not build"
+pending() { # pending <line>: the image writer holds deploy/pins.yaml = <line> in release/pending
+  printf '%s\n' "$1" > "$W/seed/deploy/pins.yaml"
+  "$W/release-cut" hold -repo "$W/seed" -message "deploy: $1 [skip ci]" -- deploy/pins.yaml > /dev/null || bad "batch: the hold failed"
+  git -C "$W/seed" checkout -q -- deploy/pins.yaml
+}
+ref() { git -C "$W/work" ls-remote origin "refs/heads/$1" | cut -f1; }
+M0="$(ref main)"; N0="$(rcount)"
+pending 'image: app:1.0.1'
+P1="$(ref release/pending)"
+if [ "$(git -C "$W/seed" ls-tree --name-only -r "$P1")" = "pins.jsonl" ]; then ok "batch: release/pending holds only pins.jsonl"; else bad "batch: release/pending holds files of main"; fi
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 1 "batch: a cut without a registry refuses to start" cut
+says "batch: names what the cut misses" "missing"
+if [ "$(ref main)" = "$M0" ] && [ "$(rcount)" = "$N0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a cut refused at its start writes nothing"; else bad "batch: a refused cut moved main, rc or pending"; fi
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 0 "batch: a dry run makes and judges the cut's commit" cut --dry-run
+says "batch: a dry run says the pins of the unpushed commit are not measured" "dry run: the commit of the cut is not pushed"
+if [ "$(ref main)" = "$M0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a dry run pushes nothing"; else bad "batch: a dry run moved main or pending"; fi
+
+# A provider that boots its control plane only from the pinned node content, and a release without
+# that pin: refused, by a cut of main's head and by a cut of a commit given, before anything else.
+VALUES="$W/seed/products/catalyst/chart/values.yaml"
+content() { # content <digest> <version>: the pair on main
+  printf 'provisioner:\n  nodeContentDigest: "%s"\n  nodeContentVersion: "%s"\n' "$1" "$2" > "$VALUES"; commit "node content: '$1' '$2'"
+}
+mkdir -p "$W/seed/products/catalyst/chart" "$W/seed/infra/node-content"
+printf 'spec:\n  bootstrap: {controlPlaneNeedsNodeContent: true}\n' > "$W/seed/infra/providers/alpha/profile.yaml"
+echo 'contentVersion: v1' > "$W/seed/infra/node-content/manifest.yaml"
+content "" ""
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: a dry cut without the pin a provider needs is refused" cut --dry-run
+says "node content: the refusal names the profile" "infra/providers/alpha/profile.yaml declares controlPlaneNeedsNodeContent"
+says "node content: the refusal names the build that fills the pin" "Run .github/workflows/build-node-content.yaml"
+RC_COHERENCE_CMD=true run 1 "node content: a commit given with --commit is refused too" cut --dry-run --commit "$(ref main)"
+says "node content: names the build for a commit given" "Run .github/workflows/build-node-content.yaml"
+content "sha256:$(printf 'a%.0s' {1..64})" v1
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, the dry cut passes" cut --dry-run
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, a commit given passes" cut --dry-run --commit "$(ref main)"
+
+# The step "Cut, dry run" of .github/workflows/cut-release-candidate.yaml runs this cut with the
+# registry and nothing else: no signing key or its password, no release writer's key, no git
+# identity, no API token. Each of those once stopped the dry cut before it read the registry
+# (#11208). Stubs stand in for the two reads of the registry (gh api, helm show) and refuse any
+# other call; the dry run reads the version, says what it would publish, and ends on its own line.
+: > "$W/seed/scripts/generate-catalog.py"
+echo 'kind: ConfigMap # four' > "$APP/templates/cm.yaml"; commit "batch: a template change after 0.1.3, released by the cut"
+M1="$(ref main)"
+mkdir -p "$W/stub"
+touch "$W/calls"
+cat > "$W/stub/gh" <<STUB
+#!/usr/bin/env bash
+echo "\${0##*/} \$*" >> "$W/calls"
+case "\${0##*/} \$1 \$2" in
+  "gh api /orgs/openova-io/packages/container/bp-app/versions") printf '0.1.3\nsha256-0123.sig\n' ;;
+  "helm show chart") [ "\$5" = 0.1.3 ] || { echo "Error: \${3#oci://}:\$5: not found" >&2; exit 1; }
+    printf 'apiVersion: v2\nname: bp-app\nversion: 0.1.3\n' ;;
+  *) echo "stub: \$* is not a read of the registry" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$W/stub/gh"
+for p in helm cosign syft; do cp "$W/stub/gh" "$W/stub/$p"; done
+DRYSTEP="batch: the dry step's cut, with its environment only (registry; no key, no identity)"
+rc=0
+# shellcheck disable=SC2016
+(cd "$W/work" && env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+  -u EMAIL -u RC_SIGN_KEY -u RELEASE_KEY -u COSIGN_PASSWORD -u ACTIONS_ID_TOKEN_REQUEST_URL \
+  -u GH_TOKEN -u GITHUB_TOKEN -u ORIGIN_TOKEN \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true \
+  ORIGIN_USER='robot$openova-warmup' RC_REGISTRY=oci://ghcr.io/openova-io PATH="$W/stub:$PATH" \
+  RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990403T000000Z \
+  bash "$TOOL" cut --dry-run) > "$W/out" 2> "$W/err" || rc=$?
+if [ "$rc" -eq 0 ]; then ok "$DRYSTEP (exit 0)"; else bad "$DRYSTEP: exit $rc, expected 0"; sed 's/^/     | /' "$W/err"; fi
+says "batch: the dry step's cut reads the version and says what it would publish" "platform/app/chart 0.1.4 would be published and signed"
+says "batch: the dry step's cut says its commit is not signed" "the cut's commit is not signed"
+says "batch: the dry step's cut says the start check does not run" "the start check does not run"
+says "batch: the dry step's cut ends on its own line" "would point at"
+says "batch: the dry step's cut pushes nothing" "; nothing pushed"
+if ! grep -q -v -x -F -e 'gh api /orgs/openova-io/packages/container/bp-app/versions --paginate --jq .[].metadata.container.tags[]?' \
+  -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.3' -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.4' "$W/calls" \
+  && grep -q '^helm show .* 0\.1\.4$' "$W/calls"; then
+  ok "batch: the dry step's cut only reads the registry"
+else
+  bad "batch: the dry step's cut called more than the two reads"; sed 's/^/     | /' "$W/calls"
+fi
+if [ "$(ref main)" = "$M1" ] && [ "$(ref release/pending)" = "$P1" ] && [ "$(rcount)" = "$N0" ]; then ok "batch: the dry step's cut moves no ref"; else bad "batch: the dry step's cut moved main, pending or rc"; fi
 
 echo "passed $PASSED, failed $FAILED"
 [ "$FAILED" -eq 0 ]

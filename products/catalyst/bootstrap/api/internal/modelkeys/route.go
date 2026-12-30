@@ -14,6 +14,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 const maxBody = 4 << 10
@@ -63,18 +64,28 @@ type Route struct {
 	NewKey func() (string, error)
 }
 
-// New is the production Route: OpenBao at openbaoAddr, the fleet repository, keys from crypto/rand.
+// New is the production Route: OpenBao at openbaoAddr, the fleet repository,
+// keys from crypto/rand. It registers the Route's Issue, Revoke and Check as
+// the issuer, revoker and checker of the keys of the child Sovereigns this one
+// provisions (provisioner.SetModelKeyIssuer, SetModelKeyRevoker, SetModelKeyChecker).
 func New(log *slog.Logger, openbaoAddr string, deps func() (intent.Deps, error)) *Route {
-	return &Route{Log: log, Intent: deps, Vault: NewBao(openbaoAddr), Repo: lifecycle.FleetRepo, NewKey: RandomKey}
+	r := &Route{Log: log, Intent: deps, Vault: NewBao(openbaoAddr), Repo: lifecycle.FleetRepo, NewKey: RandomKey}
+	provisioner.SetModelKeyIssuer(r.Issue)
+	provisioner.SetModelKeyRevoker(r.Revoke)
+	provisioner.SetModelKeyChecker(r.Check)
+	return r
 }
 
 // request is what both handlers have after their common checks.
 type request struct {
 	org, name string
+	owner     string // the child Sovereign's FQDN, for Issue, Revoke and Check
+	holder    string // the OwnerAnnotation of the registry as read
 	deps      intent.Deps
 	scope     gitwrite.Scope
 	path      string
 	author    gitwrite.Identity
+	via       gitwrite.Via      // api for the routes, controller for Issue
 	entries   map[string]string // the registry as read
 	sha       string            // its blob SHA, or gitwrite.AbsentSHA
 }
@@ -178,19 +189,20 @@ func (r *Route) authorised(w http.ResponseWriter, req *http.Request) bool {
 
 // open makes the common checks after the caller's and reads the registry.
 func (r *Route) open(w http.ResponseWriter, req *http.Request, name string) (request, bool) {
-	q := request{org: chi.URLParam(req, "id"), name: name}
+	q := request{org: chi.URLParam(req, "id"), name: name, via: gitwrite.ViaAPI}
 	if !ValidOrganization(q.org) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-request", "the Organization is a slug of lower-case letters, digits and inner dashes, at most 63")
+		return q, false
+	}
+	if IsChildOrganization(q.org) {
+		refuse(w, http.StatusUnprocessableEntity, "invalid-request", "the Organization "+q.org+" is a child Sovereign's; its key is issued and revoked by provisioning")
 		return q, false
 	}
 	if !ValidName(q.name) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-request", "a key name is lower-case letters, digits and inner dashes, 1 to 40")
 		return q, false
 	}
-	deps, err := r.Intent()
-	if err == nil && (deps.Git == nil || deps.Cache == nil) {
-		err = errors.New("the intent dependencies have no commit library or no informer cache")
-	}
+	deps, err := r.deps()
 	if err != nil {
 		r.fail(w, http.StatusServiceUnavailable, "intent-not-configured", err)
 		return q, false
@@ -199,21 +211,52 @@ func (r *Route) open(w http.ResponseWriter, req *http.Request, name string) (req
 	if claims := auth.ClaimsFromContext(req.Context()); claims != nil && claims.Email != "" {
 		q.author = gitwrite.Identity{Name: claims.Email, Email: claims.Email}
 	}
-	content, sha, err := deps.Git.Read(req.Context(), q.scope, r.Repo, q.path)
-	switch {
-	case errors.Is(err, gitwrite.ErrNotFound):
-		q.entries, q.sha = map[string]string{}, gitwrite.AbsentSHA
+	var invalid registryError
+	switch err := r.read(req.Context(), &q); {
+	case errors.As(err, &invalid):
+		r.fail(w, http.StatusInternalServerError, "registry-invalid", err)
+		return q, false
 	case err != nil:
 		r.gitRefuse(w, err)
 		return q, false
-	default:
-		if q.entries, err = ParseRegistry(q.org, content); err != nil {
-			r.fail(w, http.StatusInternalServerError, "registry-invalid", err)
-			return q, false
-		}
-		q.sha = sha
 	}
 	return q, true
+}
+
+// deps returns the dependencies of package intent, an error when there are
+// none or they lack the commit library or the informer cache.
+func (r *Route) deps() (intent.Deps, error) {
+	deps, err := r.Intent()
+	if err == nil && (deps.Git == nil || deps.Cache == nil) {
+		err = errors.New("the intent dependencies have no commit library or no informer cache")
+	}
+	return deps, err
+}
+
+// registryError is a registry file that is not the registry ConfigMap of its
+// Organization or whose entries cannot be read.
+type registryError struct{ err error }
+
+func (e registryError) Error() string { return e.err.Error() }
+func (e registryError) Unwrap() error { return e.err }
+
+// read reads the registry file q.path into q.entries, its blob SHA into q.sha
+// and its OwnerAnnotation into q.holder; an absent file is an empty registry
+// with gitwrite.AbsentSHA.
+func (r *Route) read(ctx context.Context, q *request) error {
+	content, sha, err := q.deps.Git.Read(ctx, q.scope, r.Repo, q.path)
+	switch {
+	case errors.Is(err, gitwrite.ErrNotFound):
+		q.entries, q.sha, q.holder = map[string]string{}, gitwrite.AbsentSHA, ""
+		return nil
+	case err != nil:
+		return err
+	}
+	if q.entries, err = ParseRegistry(q.org, content); err != nil {
+		return registryError{err}
+	}
+	q.sha, q.holder = sha, RegistryOwner(content)
+	return nil
 }
 
 // submit commits the registry q.entries, bound to the file as it was read: an
@@ -223,9 +266,9 @@ func (r *Route) submit(ctx context.Context, q request, summary string) (intent.O
 	pathOf := func(*unstructured.Unstructured) string { return q.path }
 	if len(q.entries) == 0 {
 		target := intent.Target{APIVersion: "v1", Kind: "ConfigMap", Namespace: RegistryNamespace, Name: RegistryName(q.org), Path: q.path, Op: gitwrite.OpDelete}
-		return intent.Submit(ctx, q.deps, q.scope, r.Repo, nil, []intent.Target{target}, nil, summary, q.author, gitwrite.ViaAPI, q.sha, trailers)
+		return intent.Submit(ctx, q.deps, q.scope, r.Repo, nil, []intent.Target{target}, nil, summary, q.author, q.via, q.sha, trailers)
 	}
-	return intent.Submit(ctx, q.deps, q.scope, r.Repo, []*unstructured.Unstructured{Registry(q.org, q.entries)}, nil, pathOf, summary, q.author, gitwrite.ViaAPI, q.sha, trailers)
+	return intent.Submit(ctx, q.deps, q.scope, r.Repo, []*unstructured.Unstructured{Registry(q.org, q.owner, q.entries)}, nil, pathOf, summary, q.author, q.via, q.sha, trailers)
 }
 
 func (r *Route) gitRefuse(w http.ResponseWriter, err error) {

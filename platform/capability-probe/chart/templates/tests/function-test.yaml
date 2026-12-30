@@ -10,8 +10,8 @@ its ServiceAccount alone, no workload and not this test: there is nothing to pro
 */ -}}
 {{- $bindings := include "capabilityProbe.bindings" . | fromJsonArray }}
 {{- if $bindings }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -20,38 +20,49 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
-  serviceAccountName: {{ .Release.Name }}
-  automountServiceAccountToken: false
-  {{- with .Values.imagePullSecrets }}
-  imagePullSecrets:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  containers:
-    - name: function-test
-      image: {{ include "capabilityProbe.image" . | quote }}
-      imagePullPolicy: {{ .Values.image.pullPolicy }}
-      command: ["/bin/sh", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail bp-capability-probe $1"; exit 1; }
-          probed=""
-          {{- range $b := $bindings }}
-          out=$(/capability-probe --probe {{ $b.probe }} --binding-dir {{ $b.mountPath }}) || fail "binding {{ $b.alias }} $(printf '%s' "$out" | sed 's/^PROBE fail [^ ]* //')"
-          echo "$out"
-          probed="$probed {{ $b.alias }}"
-          {{- end }}
-          echo "FUNCTION-TEST pass bp-capability-probe the probe of each bound alias passed:$probed"
-      securityContext:
-        {{- include "capabilityProbe.securityContext" . | nindent 8 }}
-      resources:
-        {{- toYaml .Values.resources | nindent 8 }}
-      volumeMounts:
-        {{- include "capabilityProbe.volumeMounts" (dict "bindings" $bindings) | nindent 8 }}
-  volumes:
-    {{- include "capabilityProbe.volumes" (dict "root" . "bindings" $bindings) | nindent 4 }}
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "capabilityProbe.labels" . | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ include "capabilityProbe.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail bp-capability-probe $1"; exit 1; }
+              probed=""
+              {{- range $b := $bindings }}
+              out=$(/capability-probe --probe {{ $b.probe }} --binding-dir {{ $b.mountPath }}) || fail "binding {{ $b.alias }} $(printf '%s' "$out" | sed 's/^PROBE fail [^ ]* //')"
+              echo "$out"
+              probed="$probed {{ $b.alias }}"
+              {{- end }}
+              echo "FUNCTION-TEST pass bp-capability-probe the probe of each bound alias passed:$probed"
+          securityContext:
+            {{- include "capabilityProbe.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "capabilityProbe.volumeMounts" (dict "bindings" $bindings) | nindent 12 }}
+      volumes:
+        {{- include "capabilityProbe.volumes" (dict "root" . "bindings" $bindings) | nindent 8 }}
 {{- end }}

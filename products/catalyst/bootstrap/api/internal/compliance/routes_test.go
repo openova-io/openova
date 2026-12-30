@@ -459,9 +459,11 @@ func TestACursorSurvivesARowThatLeaves(t *testing.T) {
 	}
 }
 
-// resilienceModel is rigModel with the two checks of rule B (CMP-111).
+// resilienceModel is rigModel with the two checks of rule B (CMP-111) and
+// the check of rule C (CMP-113).
 var resilienceModel = strings.Replace(rigModel, "  exemptions: []\n", `    - {id: backup-schedule-declared, title: d, source: evaluator, axis: all, severity: high, ownerSide: organization, description: d, remediation: Fix the thing the check names.}
     - {id: backup-recent, title: r, source: evaluator, axis: all, severity: critical, mandatory: true, ownerSide: organization, description: r, remediation: Fix the thing the check names.}
+    - {id: continuity-healthy, title: c, source: evaluator, axis: all, severity: high, ownerSide: organization, description: c, remediation: Fix the thing the check names.}
   exemptions: []
 `, 1)
 
@@ -484,17 +486,22 @@ func claimDeployment(ns, name string, claim bool) *unstructured.Unstructured {
 // resilienceFixture: StatefulSets acme/db and shop/cache, Deployments
 // acme/files (with a claim) and acme/web (none); the Velero schedule daily
 // of namespace acme, its run daily-1 completed 10 hours before vulnNow, and
-// two storage locations. The findings of rule B are given as reported.
-func resilienceFixture(t *testing.T, store kindStore) *ReadModel {
+// two storage locations; the Continuums of continuityStore. The findings of
+// rule B are given as reported, and the one of rule C on the Application
+// acme/site; the StatefulSet shop/cache is of the Application cache.
+func resilienceFixture(t *testing.T, store Lister) *ReadModel {
 	t.Helper()
 	db, cache := SubjectKey{Cluster: "c", Namespace: "acme", Kind: "StatefulSet", Name: "db"}, SubjectKey{Cluster: "c", Namespace: "shop", Kind: "StatefulSet", Name: "cache"}
 	files, web := wl("acme", "files"), wl("acme", "web")
+	site := SubjectKey{Cluster: "c", Namespace: "acme", Kind: "Application", Name: "site"}
 	d, r := evaluators.CheckBackupDeclared, evaluators.CheckBackupRecent
 	by := map[string][]Finding{"r": {finding(db, d, SourceEvaluator, Pass), finding(db, r, SourceEvaluator, Pass),
 		finding(files, d, SourceEvaluator, Pass), finding(files, r, SourceEvaluator, Fail),
 		finding(cache, d, SourceEvaluator, Fail), finding(cache, r, SourceEvaluator, NA),
-		finding(web, d, SourceEvaluator, NA), finding(web, r, SourceEvaluator, NA)}}
-	rm := NewReadModel(nil, clockResolver{factsResolver{}}, fakeAdapter{by: by})
+		finding(web, d, SourceEvaluator, NA), finding(web, r, SourceEvaluator, NA),
+		finding(site, evaluators.CheckContinuityHealthy, SourceEvaluator, Warn)}}
+	facts := factsResolver{cache: {Key: cache, Organization: "shop", Application: "cache", Exposure: "other"}}
+	rm := NewReadModel(nil, clockResolver{facts}, fakeAdapter{by: by})
 	if store != nil {
 		rm = rm.ReadModelsFrom(store)
 	}
@@ -522,6 +529,54 @@ func backupStore() kindStore {
 			kobj("velero.io/v1", "BackupStorageLocation", "velero", "default", nil, map[string]any{"provider": "aws", "default": true, "objectStorage": map[string]any{"bucket": "b1"}},
 				map[string]any{"phase": "Available", "lastValidationTime": "2026-11-29T23:00:00Z"}),
 		},
+		"continuum": continuityStore(),
+	}
+}
+
+// continuum is a Continuum of the Application ref, across the regions r1 and
+// r2 with the desired Primary; status nil states nothing yet.
+func continuum(ns, name, ref, desired string, status map[string]any) *unstructured.Unstructured {
+	return kobj("dr.openova.io/v1", "Continuum", ns, name, nil,
+		map[string]any{"applicationRef": ref, "regions": []any{"r1", "r2"}, "desiredPrimaryRegion": desired}, status)
+}
+
+// continuityStore: eight Continuums in five groups, listed out of order. The
+// status states the desired Primary the controller computes converged
+// against; the spec may ask for another one.
+//   - acme/site: site-db (Healthy, converged: pass), listed after and sorted
+//     before site-files (bare ref, moving from r1 to r2: Transitioning, warn)
+//     — the warn replaces the pass and the group warns;
+//   - shop/cache: cache-a pass (its spec asks for r1, its status states r2
+//     and it is converged on r2), cache-b Degraded (fail), cache-c Pending
+//     with no desired Primary in its status (warn, the spec's r2 shown) — the
+//     group fails;
+//   - acme/db-c of an Application db no subject is of, while the StatefulSet
+//     acme/db is a subject: status.converged true but no desired Primary in
+//     the status, so not converged (warn);
+//   - ops/cache-ops (pass) of the Application ops/cache, its ref with spaces
+//     around it;
+//   - other/orphan, whose ref names no Application, with no spec.regions and
+//     no status (warn).
+func continuityStore() []*unstructured.Unstructured {
+	healthy := func(group, primary string) map[string]any {
+		return map[string]any{"phase": "Healthy", "converged": true, "primaryRegion": primary, "desiredPrimaryRegion": primary,
+			"transition": map[string]any{"group": group, "outcome": "Converged", "message": "every region file names " + primary}}
+	}
+	unstated := healthy("", "r1")
+	delete(unstated, "desiredPrimaryRegion")
+	return []*unstructured.Unstructured{
+		continuum("shop", "cache-c", "shop/cache", "r2", map[string]any{"phase": "Pending", "transition": map[string]any{"group": "shop/cache", "outcome": "Pending"}}),
+		continuum("acme", "site-db", "acme/site", "r2", healthy("acme/site", "r2")),
+		kobj("dr.openova.io/v1", "Continuum", "other", "orphan", nil, map[string]any{"applicationRef": "other/", "desiredPrimaryRegion": "r1"}, nil),
+		continuum("shop", "cache-b", "shop/cache", "r2", map[string]any{"phase": "Degraded", "converged": false, "primaryRegion": "r2", "desiredPrimaryRegion": "r2",
+			"transition": map[string]any{"group": "shop/cache", "outcome": "Blocked", "message": "the replica in r1 lags"}}),
+		continuum("acme", "site-files", "site", "r2", map[string]any{"phase": "Transitioning", "converged": false, "primaryRegion": "r1",
+			"desiredPrimaryRegion": "r2", "leaseHolder": "r1",
+			"transition": map[string]any{"group": "acme/site", "id": "t-1", "from": "r1", "to": "r2", "startedAt": "2026-11-30T09:00:00Z",
+				"lossMode": true, "outcome": "Transitioning", "message": "moving the Primary"}}),
+		continuum("shop", "cache-a", "shop/cache", "r1", healthy("shop/cache", "r2")),
+		continuum("acme", "db-c", "acme/db", "r1", unstated),
+		continuum("ops", "cache-ops", " ops/cache ", "r1", healthy("", "r1")),
 	}
 }
 
@@ -556,9 +611,116 @@ func TestResilienceRoute(t *testing.T) {
 	if got := summary(body); code != http.StatusOK || len(body["items"].([]any)) != 0 || got != "1|0|0|0|0|2|1|[]" {
 		t.Errorf("scope shop: HTTP %d, %d items, summary %s; want no schedule and subjects 1, declared 0", code, len(body["items"].([]any)), got)
 	}
-	code, body = serve(t, rm, "/resilience?view=continuity")
-	if code != http.StatusBadRequest || body["parameter"] != "view" {
-		t.Errorf("view continuity: HTTP %d %v, want 400 on the parameter view", code, body)
+	code, body = serve(t, rm, "/resilience?view=regions")
+	if code != http.StatusBadRequest || body["parameter"] != "view" || body["detail"] != "one of locations, schedules, continuity" {
+		t.Errorf("view regions: HTTP %d %v, want 400 on the parameter view naming the view continuity", code, body)
+	}
+}
+
+// TestResilienceRouteContinuity: the view continuity lists each Continuum of
+// the scope with what its spec declares and its controller wrote, judged by
+// rule C, and the summary counts their groups by their worst member.
+func TestResilienceRouteContinuity(t *testing.T) {
+	rm := resilienceFixture(t, backupStore())
+	fields := []string{"namespace", "name", "application", "group", "regions", "primaryRegion", "desiredPrimaryRegion", "phase", "converged", "leaseHolder", "result"}
+	groups := func(body map[string]any) string {
+		return pick([]any{body["summary"]}, "continuums", "groups", "groupsHealthy", "groupsFailing", "continuityUnread", "unread")[0]
+	}
+	code, body := serve(t, rm, "/resilience?view=continuity")
+	want := []string{
+		`acme|db-c|acme/db|acme/db-c|["r1","r2"]|r1|r1|Healthy|false||warn`,
+		`acme|site-db|acme/site|acme/site|["r1","r2"]|r2|r2|Healthy|true||pass`,
+		`acme|site-files|acme/site|acme/site|["r1","r2"]|r1|r2|Transitioning|false|r1|warn`,
+		`ops|cache-ops|ops/cache|ops/cache-ops|["r1","r2"]|r1|r1|Healthy|true||pass`,
+		`other|orphan||other/orphan|[]||r1||false||warn`,
+		`shop|cache-a|shop/cache|shop/cache|["r1","r2"]|r2|r2|Healthy|true||pass`,
+		`shop|cache-b|shop/cache|shop/cache|["r1","r2"]|r2|r2|Degraded|false||fail`,
+		`shop|cache-c|shop/cache|shop/cache|["r1","r2"]||r2|Pending|false||warn`,
+	}
+	if got := pick(body["items"], fields...); code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Fatalf("continuity of the Sovereign: HTTP %d\n got %q\nwant %q", code, got, want)
+	}
+	// Five groups: ops/cache-ops passes, acme/db-c (converged true in a status
+	// that names no desired Primary), acme/site (pass, then warn members) and
+	// other/orphan warn, shop/cache fails (pass, fail and warn members).
+	if got := groups(body); got != "8|5|1|1|[]|[]" {
+		t.Errorf("continuity summary %s, want 8 Continuums, 5 groups, 1 healthy, 1 failing, no kind unread", got)
+	}
+	items := body["items"].([]any)
+	// The controller writes status.transition.lossMode as a boolean: the route
+	// answers it as one (a read as a string drops it), and false where the
+	// status holds none.
+	moving := pick(items[1:3], "transition.id", "transition.from", "transition.to", "transition.startedAt", "transition.lossMode", "transition.outcome", "message")
+	if want := []string{"null|null|null|null|false|Converged|the Continuum acme/site-db is Healthy and converged on the Primary r2",
+		"t-1|r1|r2|2026-11-30T09:00:00Z|true|Transitioning|the Continuum acme/site-files is Transitioning: moving the Primary"}; !reflect.DeepEqual(moving, want) {
+		t.Errorf("the transitions of acme/site:\n got %q\nwant %q", moving, want)
+	}
+	said := append(pick(items[:1], "message"), pick(items[4:], "message")...)
+	if want := []string{"the Continuum acme/db-c is Healthy but not converged: the committed Primary is r1, and the status names no desired Primary (the spec asks for r1)",
+		"the Continuum other/orphan states no phase: the continuum controller has not reported on it",
+		"the Continuum shop/cache-a is Healthy and converged on the Primary r2",
+		"the Continuum shop/cache-b is Degraded: the replica in r1 lags", "the Continuum shop/cache-c is Pending"}; !reflect.DeepEqual(said, want) {
+		t.Errorf("messages %q, want %q", said, want)
+	}
+	// The namespace acme: the Application subject acme/site keeps its two
+	// Continuums; acme/db-c governs an Application db that is no subject (the
+	// StatefulSet acme/db is of none).
+	code, body = serve(t, rm, "/resilience?view=continuity&scope=namespace&scopeId=c%2Facme")
+	if got := pick(body["items"], "name"); code != http.StatusOK || !reflect.DeepEqual(got, []string{"site-db", "site-files"}) || groups(body) != "2|1|0|0|[]|[]" {
+		t.Errorf("continuity of the namespace acme: HTTP %d %v, summary %s; want site-db and site-files, one group neither healthy nor failing", code, got, groups(body))
+	}
+	// The namespace shop: the StatefulSet cache is of the Application cache,
+	// which keeps the three Continuums of shop/cache and not ops/cache-ops.
+	code, body = serve(t, rm, "/resilience?view=continuity&scope=namespace&scopeId=c%2Fshop")
+	if got := pick(body["items"], "name"); code != http.StatusOK || !reflect.DeepEqual(got, []string{"cache-a", "cache-b", "cache-c"}) || groups(body) != "3|1|0|1|[]|[]" {
+		t.Errorf("continuity of the namespace shop: HTTP %d %v, summary %s; want cache-a, cache-b and cache-c, one failing group", code, got, groups(body))
+	}
+	// The other views carry the same summary and no Continuum row.
+	code, body = serve(t, rm, "/resilience?view=locations")
+	if code != http.StatusOK || groups(body) != "8|5|1|1|[]|[]" || len(pick(body["items"], "group")) != 2 || pick(body["items"], "group")[0] != "null" {
+		t.Errorf("view locations: HTTP %d, summary %s, items %v; want the continuity summary and the two locations only", code, groups(body), body["items"])
+	}
+	// A cache without the kind continuum names it in continuityUnread, and
+	// lists no row; unread, which the backup tile of the overview reads,
+	// still names only kinds of the backup tool.
+	store := backupStore()
+	delete(store, "continuum")
+	code, body = serve(t, resilienceFixture(t, store), "/resilience?view=continuity")
+	if code != http.StatusOK || len(body["items"].([]any)) != 0 || groups(body) != `0|0|0|0|["continuum"]|[]` {
+		t.Errorf("a cache without the kind continuum: HTTP %d, items %v, summary %s; want 200, no row, the kind named in continuityUnread and unread empty", code, body["items"], groups(body))
+	}
+}
+
+// TestResilienceRouteContinuityGroupIsItsWorstMember: a group counts as its
+// worst member whatever the order of its members. In the namespace z, the
+// group z/g lists its passing member first and its warning one second, z/h
+// its failing member first and its warning one second, z/k its warning
+// member first and its passing one second. Mutants caught: a warn that never
+// replaces a pass (`case !seen, row.Result == fail:`) makes z/g healthy; a
+// warn that replaces a fail makes z/h not failing; any later member replacing
+// the earlier one makes z/h warn and z/k healthy.
+func TestResilienceRouteContinuityGroupIsItsWorstMember(t *testing.T) {
+	pass := map[string]any{"phase": "Healthy", "converged": true, "primaryRegion": "r1", "desiredPrimaryRegion": "r1"}
+	warn := map[string]any{"phase": "Pending"}
+	fail := map[string]any{"phase": "Degraded", "converged": false, "primaryRegion": "r1", "desiredPrimaryRegion": "r1"}
+	member := func(name, group string, status map[string]any) *unstructured.Unstructured {
+		st := map[string]any{"transition": map[string]any{"group": group}}
+		for k, v := range status {
+			st[k] = v
+		}
+		return continuum("z", name, "z/app", "r1", st)
+	}
+	store := backupStore()
+	store["continuum"] = []*unstructured.Unstructured{
+		member("k-b", "z/k", pass), member("h-b", "z/h", warn), member("g-b", "z/g", warn),
+		member("k-a", "z/k", warn), member("h-a", "z/h", fail), member("g-a", "z/g", pass),
+	}
+	code, body := serve(t, resilienceFixture(t, store), "/resilience?view=continuity")
+	if got, want := pick(body["items"], "name", "result"), []string{"g-a|pass", "g-b|warn", "h-a|fail", "h-b|warn", "k-a|warn", "k-b|pass"}; code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Fatalf("members: HTTP %d %v, want %v", code, got, want)
+	}
+	if got := pick([]any{body["summary"]}, "continuums", "groups", "groupsHealthy", "groupsFailing")[0]; got != "6|3|0|1" {
+		t.Errorf("summary %s, want 6 Continuums, 3 groups, none healthy (z/g and z/k warn), 1 failing (z/h)", got)
 	}
 }
 

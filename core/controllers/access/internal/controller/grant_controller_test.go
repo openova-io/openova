@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +67,40 @@ func TestPhaseRules(t *testing.T) {
 	suspended.Spec.Suspended, suspended.Spec.SuspendReason = true, "under review"
 	withAccount := grant("g", in, out, approver)
 	withAccount.Spec.Account = "root"
+	// ACC-121: a grant the API resumed after a suspension, or requested by a
+	// person suspended in the last 30 days, needs the target's approvals even
+	// where the target requires none.
+	forced := func(by ...string) *accessv1.AccessGrant {
+		g := grant("g", in, out, by...)
+		g.Annotations = map[string]string{accessv1.AnnotationApprovalForced: "true"}
+		return g
+	}
+	notForced := grant("g", in, out)
+	notForced.Annotations = map[string]string{accessv1.AnnotationApprovalForced: "false"}
+	// ACC-131: a target of kind ssh offers its principals, and a grant on it
+	// names one of them; a target of a kind this version does not know offers
+	// no account at all. ACC-222: nor does one of kind rdp, whose session is
+	// lent whichever account of its library is free.
+	sshTarget := func(change func(*accessv1.AccessTarget)) *accessv1.AccessTarget {
+		tg := target(true, 1, "1h")
+		tg.Spec.Kind, tg.Spec.Pod, tg.Spec.SSH = accessv1.KindSSH, nil, &accessv1.SSHTarget{Host: "192.0.2.10", Principals: []string{"ops", "deploy"}}
+		change(tg)
+		return tg
+	}
+	// ACC-132: a target of kind database offers its modes, and a grant on it
+	// names one of them.
+	dbTarget := func(modes ...string) *accessv1.AccessTarget {
+		tg := target(true, 1, "1h")
+		tg.Spec.Kind, tg.Spec.Pod, tg.Spec.Database = accessv1.KindDatabase, nil, &accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: modes}
+		return tg
+	}
+	noDatabase := dbTarget(accessv1.ModeReadOnly)
+	noDatabase.Spec.Database = nil
+	as := func(account string) *accessv1.AccessGrant {
+		g := grant("g", in, out, approver)
+		g.Spec.Account = account
+		return g
+	}
 	for name, c := range map[string]struct {
 		g             *accessv1.AccessGrant
 		t             *accessv1.AccessTarget
@@ -89,11 +124,32 @@ func TestPhaseRules(t *testing.T) {
 		"no approval where none is required":  {grant("g", in, out), target(false, 1, "1h"), t0, accessv1.PhaseActive, ""},
 		"maxDuration absent: one hour":        {grant("g", in, in.Add(61*time.Minute), approver), target(true, 1, ""), t0, accessv1.PhaseInvalid, accessv1.ReasonWindowTooLong},
 		"approval count absent: one approval": {grant("g", in, out, approver), target(true, 0, "1h"), t0, accessv1.PhaseActive, ""},
+		"forced, none required, no approval":  {forced(), target(false, 1, "1h"), t0, accessv1.PhasePending, ""},
+		"forced, none required, approved":     {forced(approver), target(false, 1, "1h"), t0, accessv1.PhaseActive, ""},
+		"forced, two required, one approval":  {forced(approver), target(false, 2, "1h"), t0, accessv1.PhasePending, ""},
+		"forced annotation false: none":       {notForced, target(false, 1, "1h"), t0, accessv1.PhaseActive, ""},
+		"ssh: a principal":                    {as("ops"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseActive, ""},
+		"ssh: the second principal":           {as("deploy"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseActive, ""},
+		"ssh: an account not a principal":     {as("root"), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"ssh: no account":                     {as(""), sshTarget(func(*accessv1.AccessTarget) {}), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"ssh: no ssh block":                   {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.SSH = nil }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: an account":         {as("ops"), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "vnc" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"an unknown kind: no account":         {as(""), sshTarget(func(tg *accessv1.AccessTarget) { tg.Spec.Kind = "vnc" }), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"rdp: no account":                     {as(""), rdpTarget(), t0, accessv1.PhaseActive, ""},
+		"rdp: an account of its library":      {as("svc-desk-1"), rdpTarget(), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: ro on an ro target":        {as(accessv1.ModeReadOnly), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseActive, ""},
+		"database: rw on an ro target":        {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: rw on an ro and rw target": {as(accessv1.ModeReadWrite), dbTarget(accessv1.ModeReadOnly, accessv1.ModeReadWrite), t0, accessv1.PhaseActive, ""},
+		"database: no account":                {as(""), dbTarget(accessv1.ModeReadOnly, accessv1.ModeReadWrite), t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
+		"database: no database block":         {as(accessv1.ModeReadOnly), noDatabase, t0, accessv1.PhaseInvalid, accessv1.ReasonAccountNotAllowed},
 	} {
-		phase, reason, err := Phase(c.g, c.t, c.now)
-		if err != nil || phase != c.phase || reason != c.reason {
-			t.Errorf("%s: got %q %q %v, want %q %q", name, phase, reason, err, c.phase, c.reason)
-		}
+		// One subtest per row, so a check can name the row it needs (ACC-121).
+		t.Run(name, func(t *testing.T) {
+			phase, reason, err := Phase(c.g, c.t, c.now)
+			if err != nil || phase != c.phase || reason != c.reason {
+				t.Errorf("got %q %q %v, want %q %q", phase, reason, err, c.phase, c.reason)
+			}
+		})
 	}
 	if _, _, err := Phase(grant("g", in, out), target(true, 1, "an hour"), t0); err == nil {
 		t.Error("a maxDuration that is no duration gives no error")
@@ -102,6 +158,7 @@ func TestPhaseRules(t *testing.T) {
 
 // sender records the envelopes it is given; it refuses while fail is set.
 type sender struct {
+	mu   sync.Mutex
 	fail error
 	got  []natsbus.CloudEvent
 }
@@ -110,6 +167,8 @@ func (s *sender) SendCloudEvent(_ context.Context, ce natsbus.CloudEvent) error 
 	if s.fail != nil {
 		return s.fail
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.got = append(s.got, ce)
 	return nil
 }

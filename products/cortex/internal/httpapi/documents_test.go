@@ -26,8 +26,10 @@ func (m *memStore) Source(_ context.Context, p []string, id string) (store.Sourc
 	switch id {
 	case "hr":
 		return store.SourceAccess{Connector: "upload", Manager: slices.Contains(p, "group:hr-admins")}, nil
-	case "repo":
+	case "repo", "moved", "locked", "broken", "deleted": // the last four fail at StartSync, of sync_test.go
 		return store.SourceAccess{Connector: "git", Manager: true}, nil
+	case "site":
+		return store.SourceAccess{Connector: "web", Manager: true}, nil
 	}
 	return store.SourceAccess{}, store.ErrNotFound
 }

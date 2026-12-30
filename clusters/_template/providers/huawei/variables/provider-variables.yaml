@@ -1,0 +1,26 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  CILIUM_LB_IPAM_ENABLED: "true"
+  CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+  POWERDNS_DNSDIST_HOSTPORT: "true"
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "bp-huawei-evs-csi"
+  # What the deny-egress hold of the cutover leaves open to this region's own
+  # cloud, beside its object storage and the installation's address ranges
+  # (PROVIDER_API_CIDRS_YAML), which may be empty (SOV-679). Every service of a
+  # region answers one label under the region's domain; the identity address is
+  # the installation's. A region first booted by an older release holds the two
+  # values under their former names, as slots 55b and 55c read them.
+  PROVIDER_API_ENDPOINTS_YAML: '["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]'

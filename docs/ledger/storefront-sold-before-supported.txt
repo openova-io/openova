@@ -1,0 +1,10 @@
+# One Blueprint slug per line. The storefront sells these Blueprints although their lifecycle is not yet
+# supported: they were sold before the storefront list was generated from the Blueprints (BSS-170), and a
+# customer's cart still offers them. Every other Blueprint is sold only once it is listed, of class
+# application, data-service or ai-service, and supported.
+# Lines are only removed: an entry leaves when its Blueprint becomes supported. tools/guards/cmd/storefront-list
+# fails when a line is added against the base revision, or names a Blueprint that does not exist, is already
+# supported, or could never be sold. (The form of docs/ledger/untested-modules.txt; the growth check is the
+# --base HEAD^1 check of tools/guards/cmd/python-shrinks.)
+stalwart-tenant
+wordpress-tenant

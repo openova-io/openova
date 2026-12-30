@@ -1,0 +1,172 @@
+{
+  "metadata": {
+    "name": "access-5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11",
+    "namespace": "guacamole",
+    "creationTimestamp": null,
+    "labels": {
+      "access.openova.io/kind": "pod",
+      "access.openova.io/session": "true",
+      "access.openova.io/session-uid": "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11",
+      "app.kubernetes.io/managed-by": "access-controller"
+    },
+    "annotations": {
+      "access.openova.io/config": "{}",
+      "access.openova.io/session-ref": "acme/s-01jce1q7v8"
+    }
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "rec",
+        "emptyDir": {
+          "sizeLimit": "2Gi"
+        }
+      },
+      {
+        "name": "tmp",
+        "emptyDir": {
+          "medium": "Memory"
+        }
+      },
+      {
+        "name": "creds",
+        "csi": {
+          "driver": "secrets-store.csi.k8s.io",
+          "readOnly": true,
+          "volumeAttributes": {
+            "secretProviderClass": "access-5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11"
+          }
+        }
+      },
+      {
+        "name": "config",
+        "projected": {
+          "sources": [
+            {
+              "downwardAPI": {
+                "items": [
+                  {
+                    "path": "config.json",
+                    "fieldRef": {
+                      "fieldPath": "metadata.annotations['access.openova.io/config']"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "containers": [
+      {
+        "name": "guacd",
+        "image": "guacd-image",
+        "command": [
+          "/opt/guacamole/sbin/guacd",
+          "-b",
+          "127.0.0.1",
+          "-l",
+          "4822",
+          "-f"
+        ],
+        "env": [
+          {
+            "name": "HOME",
+            "value": "/tmp"
+          }
+        ],
+        "resources": {
+          "limits": {
+            "memory": "512Mi"
+          },
+          "requests": {
+            "cpu": "50m",
+            "memory": "64Mi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "rec",
+            "mountPath": "/rec"
+          },
+          {
+            "name": "tmp",
+            "mountPath": "/tmp"
+          }
+        ],
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "allowPrivilegeEscalation": false
+        }
+      },
+      {
+        "name": "agent",
+        "image": "agent-image",
+        "ports": [
+          {
+            "name": "tunnel",
+            "containerPort": 8443,
+            "protocol": "TCP"
+          }
+        ],
+        "resources": {
+          "limits": {
+            "memory": "128Mi"
+          },
+          "requests": {
+            "cpu": "10m",
+            "memory": "32Mi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "rec",
+            "readOnly": true,
+            "mountPath": "/rec"
+          },
+          {
+            "name": "creds",
+            "readOnly": true,
+            "mountPath": "/var/run/secrets/openova"
+          },
+          {
+            "name": "config",
+            "readOnly": true,
+            "mountPath": "/etc/access"
+          }
+        ],
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "allowPrivilegeEscalation": false
+        }
+      }
+    ],
+    "restartPolicy": "Never",
+    "terminationGracePeriodSeconds": 20,
+    "activeDeadlineSeconds": 1860,
+    "serviceAccountName": "access-session",
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsUser": 10001,
+      "runAsGroup": 10001,
+      "runAsNonRoot": true,
+      "fsGroup": 10001,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "enableServiceLinks": false
+  },
+  "status": {}
+}

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-k8s-ws-proxy
 spec:
-  version: 0.1.21
+  version: 0.1.24
   card:
     title: k8s-ws-proxy
     summary: Per-node WebSocket exec proxy bridging HMAC-signed callers (catalyst-api, Guacamole) onto the local kube-apiserver pods/exec stream. DaemonSet with node-local internalTrafficPolicy.
@@ -25,24 +25,14 @@ spec:
   #   comes from Kubernetes API which Catalyst-api supplies. Switchover:
   #   bp-continuum DNS flip; new connections route to standby Pod
   #   immediately, in-flight WS sessions drop.
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
-    supported: [active-passive, singleton]
+    supported: [singleton]
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-passive:
-        replication:
-          backend: none
-          mode: none
-        switchover:
-          mechanism: none
-        placement:
-          tier: ""
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ""
@@ -51,11 +41,11 @@ spec:
             A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
-  # internal-only — proxied by catalyst-api; not exposed via Gateway.
+  # internal-only — reached by session pods over TLS; not exposed via Gateway.
   endpoints: []
 
   # ── G117.4 + G117.5: SSO ───────────────────────────────────────────────
-  # No direct user-facing surface; HMAC-signed upstream auth (not OIDC).
+  # No direct user-facing surface; access-certificate auth over TLS (not OIDC).
   # Realm declared for admission-webhook completeness.
   sso:
     realm: sovereign

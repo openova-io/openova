@@ -1,0 +1,526 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: migrationplans.migration.openova.io
+spec:
+  group: migration.openova.io
+  names:
+    kind: MigrationPlan
+    listKind: MigrationPlanList
+    plural: migrationplans
+    shortNames:
+    - mplan
+    singular: migrationplan
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.target.route
+      name: Route
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MigrationPlan lists machines of one source, where they land and how they
+          are copied.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MigrationPlanSpec is the desired state of a MigrationPlan.
+            properties:
+              hooks:
+                default: []
+                description: Hooks are images run before or after cutover. Names are
+                  unique.
+                items:
+                  description: PlanHook is an image run before or after cutover.
+                  properties:
+                    args:
+                      default: []
+                      description: Args are the arguments of the hook's command.
+                      items:
+                        type: string
+                      type: array
+                    image:
+                      description: |-
+                        Image is an OCI reference with a digest. It must begin with the
+                        Sovereign's own registry host (concern HookImageNotLocal).
+                      pattern: '@sha256:[0-9a-f]{64}$'
+                      type: string
+                    name:
+                      description: Name is the hook's name.
+                      pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                      type: string
+                    onFailure:
+                      default: Abort
+                      description: OnFailure is what a failed run does.
+                      enum:
+                      - Abort
+                      - Continue
+                      type: string
+                    phase:
+                      description: Phase is when the hook runs.
+                      enum:
+                      - PreCutover
+                      - PostCutover
+                      type: string
+                    scope:
+                      default: PerVM
+                      description: Scope is how often the hook runs.
+                      enum:
+                      - PerVM
+                      - PerMigration
+                      type: string
+                    timeoutSeconds:
+                      default: 600
+                      description: TimeoutSeconds bounds one run of the hook.
+                      format: int32
+                      maximum: 7200
+                      minimum: 10
+                      type: integer
+                  required:
+                  - image
+                  - name
+                  - phase
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              map:
+                description: Map names the network and storage maps of the plan.
+                properties:
+                  network:
+                    description: Network is the name of a NetworkMap.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
+                  storage:
+                    description: Storage is the name of a StorageMap.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
+                required:
+                - network
+                - storage
+                type: object
+              provider:
+                description: Provider is the name of a SourceProvider.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
+              shutdownGraceSeconds:
+                default: 300
+                description: |-
+                  ShutdownGraceSeconds is how long to wait for a guest shutdown before a
+                  hard power-off; 0 powers off at once. A pointer, so that a 0 set by a
+                  client is sent and kept rather than dropped and defaulted to 300.
+                format: int32
+                maximum: 3600
+                minimum: 0
+                type: integer
+              target:
+                description: Target is where the machines land.
+                properties:
+                  organization:
+                    description: |-
+                      Organization is the slug of the Organization that owns the landed
+                      machines.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
+                  region:
+                    description: |-
+                      Region is the region code of the Sovereign. In this version it must be
+                      the writer region (concern RegionNotSupported).
+                    minLength: 1
+                    type: string
+                  route:
+                    description: Route is the way the machines land.
+                    enum:
+                    - cloud-server
+                    type: string
+                  zone:
+                    default: ""
+                    description: |-
+                      Zone is the zone workers and volumes use. "" means the region's default
+                      zone.
+                    type: string
+                required:
+                - organization
+                - region
+                - route
+                type: object
+              type:
+                description: |-
+                  Type is cold or warm. A provider of type image allows only cold; plan
+                  validation checks that, as the provider is another object.
+                enum:
+                - cold
+                - warm
+                type: string
+              vms:
+                description: VMs are the machines of the plan. Identifiers are unique.
+                items:
+                  description: PlanVM is one machine of a plan.
+                  properties:
+                    disks:
+                      description: |-
+                        Disks are the image files of the machine, the system disk first.
+                        Required when the provider is of type image and forbidden otherwise;
+                        plan validation checks that, as the provider is another object.
+                      items:
+                        description: PlanDisk is one disk image file of a machine
+                          of an image provider.
+                        properties:
+                          sha256:
+                            description: SHA256 is the file's digest, 64 hex characters,
+                              checked after download.
+                            pattern: ^[0-9a-fA-F]{64}$
+                            type: string
+                          url:
+                            description: URL is the https URL of a raw, qcow2 or vmdk
+                              file.
+                            pattern: ^https://
+                            type: string
+                        required:
+                        - sha256
+                        - url
+                        type: object
+                      minItems: 1
+                      type: array
+                    flavor:
+                      description: Flavor is a flavor name of the effective cloud
+                        profile.
+                      minLength: 1
+                      type: string
+                    group:
+                      default: ""
+                      description: |-
+                        Group joins machines that cut over and roll back together. "" is no
+                        group.
+                      type: string
+                    id:
+                      description: |-
+                        ID is, for a vsphere provider, the machine's managed object identifier,
+                        for example vm-4711; for an image provider, a free identifier.
+                      minLength: 1
+                      type: string
+                    ip:
+                      description: |-
+                        IP is the address the landed card gets instead of the source's first
+                        IPv4 address. Absent: the source address is kept.
+                      format: ipv4
+                      type: string
+                    name:
+                      description: |-
+                        Name is the expected display name. A mismatch with vSphere is a
+                        critical concern (NameMismatch).
+                      type: string
+                    probes:
+                      description: |-
+                        Probes are the TCP ports the built-in probe must reach after boot.
+                        Absent: 22 for a Linux guest, 3389 for a Windows guest.
+                      items:
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      minItems: 1
+                      type: array
+                    targetName:
+                      description: |-
+                        TargetName is the name of the landed server. Absent: the source name
+                        lower-cased, every character outside [a-z0-9-] replaced by "-", cut
+                        to 63.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                      type: string
+                  required:
+                  - flavor
+                  - id
+                  type: object
+                maxItems: 200
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              warm:
+                default: {}
+                description: |-
+                  Warm tunes a warm plan. It is read only when type is warm. The empty
+                  default lets the server write the defaults of its fields when it is
+                  absent.
+                properties:
+                  lagAlarmFactor:
+                    default: 3
+                    description: |-
+                      LagAlarmFactor raises SyncLagging when the newest good cycle is older
+                      than this factor times the interval.
+                    format: int32
+                    maximum: 24
+                    minimum: 2
+                    type: integer
+                  precopyIntervalMinutes:
+                    default: 60
+                    description: |-
+                      PrecopyIntervalMinutes is the time between the end of one
+                      synchronisation and the start of the next.
+                    format: int32
+                    maximum: 1440
+                    minimum: 5
+                    type: integer
+                type: object
+            required:
+            - map
+            - provider
+            - target
+            - type
+            - vms
+            type: object
+          status:
+            description: MigrationPlanStatus is the observed state of a MigrationPlan.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are Ready (no machine has a critical concern) and Validated
+                  (validation ran for this generation).
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              validatedAt:
+                description: ValidatedAt is when validation last ran.
+                format: date-time
+                type: string
+              vms:
+                description: VMs holds one entry per spec.vms entry.
+                items:
+                  description: PlanVMStatus is a machine of a plan as validation read
+                    it.
+                  properties:
+                    concerns:
+                      description: Concerns are the findings of validation.
+                      items:
+                        description: Concern is one finding of plan validation.
+                        properties:
+                          category:
+                            description: Category is the concern's weight.
+                            enum:
+                            - Critical
+                            - Warning
+                            - Information
+                            type: string
+                          code:
+                            description: Code is one of the closed list of concern
+                              codes.
+                            enum:
+                            - NotFound
+                            - NameMismatch
+                            - HardwareVersionTooOld
+                            - PhysicalRawDevice
+                            - SharedDisk
+                            - IndependentDisk
+                            - TooManyDisks
+                            - UnmappedNetwork
+                            - UnmappedDatastore
+                            - AddressOutsideSubnet
+                            - AddressUnknown
+                            - FirmwareUnsupported
+                            - GuestUnsupported
+                            - RegionNotSupported
+                            - SnapshotsPresent
+                            - ChangeTrackingOff
+                            - ToolsNotRunning
+                            - HardwareAddressChanges
+                            - EncryptedDiskSuspected
+                            - ClusterMemberSuspected
+                            - DatabaseSuspected
+                            - MultipleAddresses
+                            - MultipleNics
+                            - RouteNotOffered
+                            - HookImageNotLocal
+                            type: string
+                          message:
+                            description: Message explains the concern.
+                            type: string
+                        required:
+                        - category
+                        - code
+                        type: object
+                      type: array
+                    disks:
+                      description: Disks are the machine's disks.
+                      items:
+                        description: SourceDisk is a disk of a source machine.
+                        properties:
+                          capacityBytes:
+                            description: CapacityBytes is the disk's size in bytes.
+                            format: int64
+                            type: integer
+                          datastoreId:
+                            description: DatastoreID is the managed object identifier
+                              of the disk's datastore.
+                            type: string
+                          file:
+                            description: File is the disk's file on its datastore.
+                            type: string
+                          key:
+                            description: Key is the vSphere device key.
+                            format: int32
+                            type: integer
+                        required:
+                        - key
+                        type: object
+                      type: array
+                    firmware:
+                      description: Firmware is the machine's boot firmware.
+                      enum:
+                      - bios
+                      - efi
+                      type: string
+                    guestFamily:
+                      description: GuestFamily is the guest's operating-system family.
+                      enum:
+                      - linux
+                      - windows
+                      - other
+                      type: string
+                    id:
+                      description: ID is the machine's identifier.
+                      minLength: 1
+                      type: string
+                    name:
+                      description: Name is the display name read from vSphere.
+                      type: string
+                    nics:
+                      description: NICs are the machine's network cards.
+                      items:
+                        description: SourceNIC is a network card of a source machine.
+                        properties:
+                          connected:
+                            description: Connected is whether the card is connected.
+                            type: boolean
+                          gateway:
+                            description: Gateway is the card's default gateway.
+                            type: string
+                          ip:
+                            description: IP is the card's first IPv4 address, "" when
+                              none is reported.
+                            type: string
+                          mac:
+                            description: MAC is the card's hardware address.
+                            type: string
+                          networkId:
+                            description: NetworkID is the managed object identifier
+                              of the card's network.
+                            type: string
+                          prefix:
+                            description: Prefix is the prefix length of that address.
+                            format: int32
+                            type: integer
+                        type: object
+                      type: array
+                  required:
+                  - id
+                  type: object
+                type: array
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must match ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+          rule: self.metadata.name.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

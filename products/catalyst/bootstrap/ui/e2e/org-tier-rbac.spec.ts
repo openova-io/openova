@@ -13,7 +13,7 @@
  *     Keycloak.
  *   • The SPA is the unit under test. Mocking the registry response
  *     proves the SPA branches correctly on the wire `tenant_kind`; mocking
- *     `/org/users` proves the UsersPage renders the 3-step progress
+ *     `/org/users` proves the UsersPage renders the Keycloak step
  *     indicator wired off the API response shape.
  *   • The full live cross-cluster E2E is gated on bp-newapi (#799)
  *     seeding a host registry at Organization-onboarding time, which
@@ -83,11 +83,9 @@ async function mockBackend(page: import('@playwright/test').Page, discovery: typ
         email: 'alice@acme.example',
         state: 'done',
         kc_user_id: 'kc-1',
-        newapi_user_id: 'newapi-1',
-        secret_name: 'newapi-key-uuid-test',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        steps: { kc: 'done', newapi: 'done', secret: 'done' },
+        steps: { kc: 'done' },
       }
       await route.fulfill({
         status: 202,
@@ -101,7 +99,7 @@ async function mockBackend(page: import('@playwright/test').Page, discovery: typ
 }
 
 test.describe('Organization-tier RBAC (issue #802)', () => {
-  test('Organization: UsersPage renders with 3-step progress UI', async ({ page }) => {
+  test('Organization: UsersPage renders with Keycloak step progress UI', async ({ page }) => {
     await mockBackend(page, ORG_DISCOVERY)
 
     await page.goto('/console/org/users')
@@ -138,12 +136,13 @@ test.describe('Organization-tier RBAC (issue #802)', () => {
       fullPage: true,
     })
 
-    // All 3 step indicators render done — scope to the in-progress
-    // card so we don't double-match the indicator in the table row.
+    // The one step indicator, Keycloak, renders done — scope to the
+    // in-progress card so we don't double-match the indicator in the
+    // table row. No gateway or Secret indicator renders.
     const progressCard = page.getByTestId('org-users-progress')
     await expect(progressCard.getByTestId('org-step-keycloak-done')).toBeVisible()
-    await expect(progressCard.getByTestId('org-step-newapi-done')).toBeVisible()
-    await expect(progressCard.getByTestId('org-step-secret-done')).toBeVisible()
+    await expect(progressCard.locator('[data-testid^="org-step-newapi-"]')).toHaveCount(0)
+    await expect(progressCard.locator('[data-testid^="org-step-secret-"]')).toHaveCount(0)
   })
 
   test('Organization: RolesPage renders canonical group → app-role map', async ({ page }) => {

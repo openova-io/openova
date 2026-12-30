@@ -4,7 +4,7 @@
 # Render cases (helm and python3 with PyYAML, no cluster):
 #   1. Defaults: one ValidatingAdmissionPolicy catalyst-intent-lock with
 #      failurePolicy Fail; one binding catalyst-intent-lock-<stage> for each
-#      of the nine stages; the binding of a stage that values.yaml sets to
+#      of the ten stages; the binding of a stage that values.yaml sets to
 #      deny carries Deny alone, every other binding ["Audit", "Warn"]; every
 #      binding rule is a rule of the policy; the audit annotation's false
 #      branch is '' and not null. Which stages are at deny is held by guard
@@ -18,19 +18,38 @@
 # throwaway API server, reached with the command in $KUBECTL (default
 # kubectl; .github/workflows/intent-lock-apiserver.yaml sets it to a kubectl
 # inside a k3s container). Files go to it on standard input.
-#   4. The API server accepts the policy and the nine bindings of case 2.
+#   4. The API server accepts the policy and the ten bindings of case 2.
 #   5. At audit, a cluster-admin create of an Application is admitted with
 #      the lock's warning, and the metric
 #      apiserver_validating_admission_policy_check_total counts it with
-#      enforcement_action="audit".
+#      enforcement_action="audit". A create of a NodePool is admitted with
+#      the lock's warning too.
 #   6. With the defaults, where stage applications is at deny, a
 #      cluster-admin create is refused by the lock, and a label change,
 #      which leaves spec unchanged, passes.
+#   7. With stage infrastructure at deny, the service account of Crossplane
+#      sets spec.crossplane of a NodePool; the lock refuses it a change of
+#      spec.replicas and a create, and refuses a cluster-admin a change of
+#      spec.crossplane. The NodePool's CRD is derived from the definition of
+#      bp-crossplane-claims (helm and yq). A NodePool can neither gain nor
+#      lose a key of spec (each has a default or is required), so a kind
+#      LockProbe of compose.openova.io, locked in this case alone, shows that
+#      Crossplane may set its spec.crossplane but neither add a key of spec
+#      nor remove one, spec.crossplane included.
+#   8. With stage access at deny, the grant of an owner of an Organization
+#      (the shape catalyst-api commits, its CRD rendered from
+#      bp-crossplane-claims): a create by the organization-controller's
+#      account is refused by the lock, the same object applied server-side
+#      by Flux's account (kustomize-controller) is admitted, a label change
+#      by the controller's account is admitted, and a role change by it is
+#      refused. The controller writes no grant since the owner grants moved
+#      to Git; this is the refusal it would meet if it did.
 #
 # Usage: bash tests/intent-lock.sh [CHART_DIR] [--apiserver]
 set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+REPO="$(cd "$(dirname "$0")/../../../.." && pwd)"
 # The chart depends on platform/secrets-lib (SEC-216): build it into charts/ before the first render
 # (through scripts/helm-dep.sh, the one entry point of a dependency build).
 "$(dirname "$0")/../../../../scripts/helm-dep.sh" build --skip-refresh "$CHART_DIR" > /dev/null
@@ -38,7 +57,7 @@ MODE="${2:-}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cd "$CHART_DIR"
-STAGES="access applications blueprints environments flux machine-ops organizations policy topology"
+STAGES="access applications blueprints environments flux infrastructure machine-ops organizations policy topology"
 render() { helm template lock . --show-only templates/intent-lock/policy.yaml --show-only templates/intent-lock/bindings.yaml "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # DENY: the stages that values.yaml sets to deny, read from intentLock.stages.
@@ -89,7 +108,7 @@ render > "$TMP/default.yaml"
 out="$(judge "$TMP/default.yaml" "$DENY")"
 [ -z "$out" ] || fail "$out"
 [ "$(denies "$TMP/default.yaml")" = "$(wc -w <<<"$DENY")" ] || fail "want one binding with Deny for each stage at deny in values.yaml: ${DENY:-none}"
-echo "  PASS (one policy, nine bindings, Deny exactly for: ${DENY:-none})"
+echo "  PASS (one policy, ten bindings, Deny exactly for: ${DENY:-none})"
 
 echo "[intent-lock] case 2: intentLock.stages.applications=audit"
 KEEP=" $DENY "
@@ -112,23 +131,32 @@ k() { "${KUBE[@]}" "$@"; }
 APP='{"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"name":"NAME","namespace":"lock-test"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"environmentRef":"acme-prod","regions":["region-a"]}}'
 app() { printf '%s\n' "${APP/NAME/$1}"; }
 LOCK_MSG="desired state of Application is owned by Git"
-# until_dry_run TEXT: a server-side dry-run create until its answer holds TEXT.
+POOL='{"apiVersion":"compose.openova.io/v1alpha1","kind":"NodePool","metadata":{"name":"NAME","namespace":"lock-test"},"spec":{"flavor":"small","replicas":1}}'
+pool() { printf '%s\n' "${POOL/NAME/$1}"; }
+POOL_MSG="desired state of NodePool is owned by Git"
+# until_dry_run TEXT [OBJECT]: a server-side dry-run create of OBJECT (default:
+# the Application probe) until its answer holds TEXT.
 until_dry_run() {
-  local out=""
+  local out="" obj="${2:-$(app probe)}"
   for _ in $(seq 1 60); do
-    out="$(app probe | k create --dry-run=server -f - 2>&1 || true)"
+    out="$(printf '%s\n' "$obj" | k create --dry-run=server -f - 2>&1 || true)"
     if grep -qF "$1" <<<"$out"; then return 0; fi
     sleep 2
   done
   fail "after 120 s the answer still lacks '$1': $out"
 }
 
+CLAIMS="$REPO/platform/crossplane-claims/chart"
+"$REPO/scripts/helm-dep.sh" build --skip-refresh "$CLAIMS" > /dev/null
+helm template crossplane-claims "$CLAIMS" --show-only templates/xrds/nodepool.yaml | yq --from-file "$CLAIMS/tests/xrd-crd.yq" > "$TMP/nodepool-crd.yaml"
+
 echo "[intent-lock] case 4: the API server accepts the policy and the bindings"
 k apply --server-side -f - < crds/application.yaml
-k wait --for=condition=Established crd/applications.apps.openova.io --timeout=60s
+k apply --server-side -f - < "$TMP/nodepool-crd.yaml"
+k wait --for=condition=Established crd/applications.apps.openova.io crd/nodepools.compose.openova.io --timeout=60s
 k create namespace lock-test
 k apply -f - < "$TMP/audit.yaml"
-[ "$(k get validatingadmissionpolicybindings -l app.kubernetes.io/name=catalyst-intent-lock -o name | wc -l)" = 9 ] || fail "want nine bindings on the API server"
+[ "$(k get validatingadmissionpolicybindings -l app.kubernetes.io/name=catalyst-intent-lock -o name | wc -l)" = 10 ] || fail "want ten bindings on the API server"
 echo "  PASS"
 
 echo "[intent-lock] case 5: audit admits with a warning, and the audit series counts it"
@@ -138,6 +166,9 @@ grep -qF "$LOCK_MSG" <<<"$out" || fail "the create at audit carried no warning o
 k get --raw /metrics > "$TMP/metrics.txt"
 awk '/^apiserver_validating_admission_policy_check_total[{]/ && /policy="catalyst-intent-lock"/ && /policy_binding="catalyst-intent-lock-applications"/ && /enforcement_action="audit"/ { f = 1 } END { exit !f }' "$TMP/metrics.txt" \
   || fail "no audit series of the lock in /metrics"
+until_dry_run "$POOL_MSG" "$(pool probe)"
+out="$(pool audited | k create -f - 2>&1)" || fail "the create of a NodePool at audit was refused: $out"
+grep -qF "$POOL_MSG" <<<"$out" || fail "the create of a NodePool at audit carried no warning of the lock: $out"
 echo "  PASS"
 
 echo "[intent-lock] case 6: the defaults deny a create and let a label change pass"
@@ -146,5 +177,61 @@ until_dry_run "denied request"
 if out="$(app denied | k create -f - 2>&1)"; then fail "the create at deny was admitted: $out"; fi
 grep -qF "$LOCK_MSG" <<<"$out" || fail "the create at deny was refused, but not by the lock: $out"
 k -n lock-test label applications.apps.openova.io audited intent-lock-test=label-only
+echo "  PASS"
+
+echo "[intent-lock] case 7: at deny, Crossplane sets spec.crossplane and nothing else of spec"
+PROBE_CRD='{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"lockprobes.compose.openova.io"},"spec":{"group":"compose.openova.io","names":{"kind":"LockProbe","plural":"lockprobes","singular":"lockprobe","listKind":"LockProbeList"},"scope":"Namespaced","versions":[{"name":"v1alpha1","served":true,"storage":true,"schema":{"openAPIV3Schema":{"type":"object","required":["spec"],"properties":{"spec":{"type":"object","properties":{"crossplane":{"type":"object","x-kubernetes-preserve-unknown-fields":true},"a":{"type":"string"},"b":{"type":"string"}}}}}}}]}}'
+LOCK_PROBE='{"apiVersion":"compose.openova.io/v1alpha1","kind":"LockProbe","metadata":{"name":"NAME","namespace":"lock-test"},"spec":{"a":"x"}}'
+probe() { printf '%s\n' "${LOCK_PROBE/NAME/$1}"; }
+CROSSPLANE=(--as=system:serviceaccount:crossplane-system:crossplane --as-group=system:masters)
+# refused_patch RESOURCE NAME PATCH TEXT [KUBECTL ARGS]: the merge patch is
+# refused, and the answer holds TEXT.
+refused_patch() {
+  local out
+  if out="$(k -n lock-test patch "$1" "$2" --type merge -p "$3" "${@:5}" 2>&1)"; then fail "the patch $3 of $2 by ${5:-cluster-admin} was admitted"; fi
+  grep -qF "$4" <<<"$out" || fail "the patch $3 of $2 was refused, but not by the lock: $out"
+}
+printf '%s\n' "$PROBE_CRD" | k apply --server-side -f -
+k wait --for=condition=Established crd/lockprobes.compose.openova.io --timeout=60s
+probe kept | k create -f -
+render --set intentLock.stages.infrastructure=deny \
+  --set-json 'intentLock.resources.infrastructure=[{"apiGroup":"compose.openova.io","resources":["nodepools","lockprobes"]}]' > "$TMP/infrastructure.yaml"
+k apply -f - < "$TMP/infrastructure.yaml"
+until_dry_run "denied request" "$(pool probe)"
+until_dry_run "denied request" "$(probe probe)"
+k -n lock-test patch nodepools.compose.openova.io audited --type merge -p '{"spec":{"crossplane":{"compositionRef":{"name":"nodepool-native"}}}}' "${CROSSPLANE[@]}" \
+  || fail "the lock refused Crossplane its own field spec.crossplane"
+[ "$(k -n lock-test get nodepools.compose.openova.io audited -o jsonpath='{.spec.crossplane.compositionRef.name}')" = nodepool-native ] || fail "spec.crossplane was not written"
+refused_patch nodepools.compose.openova.io audited '{"spec":{"replicas":2}}' "$POOL_MSG" "${CROSSPLANE[@]}"
+refused_patch nodepools.compose.openova.io audited '{"spec":{"crossplane":{"compositionRef":{"name":"other"}}}}' "$POOL_MSG"
+if out="$(pool created | k create --dry-run=server -f - "${CROSSPLANE[@]}" 2>&1)"; then fail "a create of a NodePool by Crossplane was admitted"; fi
+grep -qF "$POOL_MSG" <<<"$out" || fail "the create of a NodePool by Crossplane was refused, but not by the lock: $out"
+k -n lock-test patch lockprobes.compose.openova.io kept --type merge -p '{"spec":{"crossplane":{"resourceRefs":[]}}}' "${CROSSPLANE[@]}" \
+  || fail "the lock refused Crossplane spec.crossplane of a LockProbe"
+refused_patch lockprobes.compose.openova.io kept '{"spec":{"b":"y"}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
+refused_patch lockprobes.compose.openova.io kept '{"spec":{"a":null}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
+refused_patch lockprobes.compose.openova.io kept '{"spec":{"crossplane":null}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
+echo "  PASS"
+
+echo "[intent-lock] case 8: at access deny, an owner grant is Flux's to write, not the organization-controller's"
+GRANT='{"apiVersion":"access.openova.io/v1alpha1","kind":"UserAccess","metadata":{"name":"acme-ceo-at-acme-com","labels":{"openova.io/organization":"acme","openova.io/sovereign":"t1.omani.works","openova.io/managed-by":"organization-controller","app.kubernetes.io/managed-by":"flux"}},"spec":{"user":{"keycloakSubject":"ceo@acme.com"},"sovereignRef":"acme","applications":[{"app":"acme","role":"admin","namespaces":["acme"]}]}}'
+GRANT_MSG="desired state of UserAccess is owned by Git"
+# The lock judges the account by its name; only accounts of flux-system that
+# it names are writers, so the controller's namespace does not change the verdict.
+ORG_CTL=(--as=system:serviceaccount:catalyst-system:catalyst-organization-controller --as-group=system:masters)
+FLUX=(--as=system:serviceaccount:flux-system:kustomize-controller --as-group=system:masters)
+helm template crossplane-claims "$CLAIMS" --set userAccess.enabled=true --show-only templates/crds/useraccess.yaml | k apply --server-side -f -
+k wait --for=condition=Established crd/useraccesses.access.openova.io --timeout=60s
+render --set intentLock.stages.access=deny > "$TMP/access.yaml"
+k apply -f - < "$TMP/access.yaml"
+until_dry_run "denied request" "$GRANT"
+if out="$(printf '%s\n' "$GRANT" | k create -f - "${ORG_CTL[@]}" 2>&1)"; then fail "a create of an owner grant by the organization-controller was admitted at deny"; fi
+grep -qF "$GRANT_MSG" <<<"$out" || fail "the controller's create was refused, but not by the lock: $out"
+out="$(printf '%s\n' "$GRANT" | k apply --server-side --field-manager=kustomize-controller -f - "${FLUX[@]}" 2>&1)" \
+  || fail "Flux's apply of the owner grant was refused at deny: $out"
+[ "$(k get useraccesses.access.openova.io acme-ceo-at-acme-com -o jsonpath='{.spec.applications[0].role}')" = admin ] || fail "the owner grant Flux applied is not there"
+k label useraccesses.access.openova.io acme-ceo-at-acme-com intent-lock-test=label-only "${ORG_CTL[@]}" \
+  || fail "the lock refused the controller a label change, which leaves spec unchanged"
+refused_patch useraccesses.access.openova.io acme-ceo-at-acme-com '{"spec":{"applications":[{"app":"acme","role":"viewer","namespaces":["acme"]}]}}' "$GRANT_MSG" "${ORG_CTL[@]}"
 echo "  PASS"
 echo "[intent-lock] all cases passed"

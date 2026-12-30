@@ -554,7 +554,11 @@ func (s *Store) ResolveDispute(ctx context.Context, id, outcome, note, actor str
 		if n := strings.TrimSpace(note); n != "" {
 			creditReason += " — " + n
 		}
-		creditNoteID, err = createCreditNoteTx(ctx, tx, statementID, CreditNoteInput{
+		// the hold (BSS-122): Dispute
+		if err := walletHoldTx(ctx, tx, statementID); err != nil {
+			return Dispute{}, err
+		}
+		creditNoteID, err = s.createCreditNoteTx(ctx, tx, statementID, CreditNoteInput{
 			Reason: creditReason, Amount: Decimal(amount), Actor: actor,
 		}, CreditNotePartial)
 		if err != nil {
@@ -571,7 +575,7 @@ func (s *Store) ResolveDispute(ctx context.Context, id, outcome, note, actor str
 	if _, err := tx.ExecContext(ctx, `UPDATE statements SET disputed_at = NULL, dispute_reason = '' WHERE id = $1`, statementID); err != nil {
 		return Dispute{}, mapErr(err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitTx(ctx, tx); err != nil {
 		return Dispute{}, err
 	}
 	return s.GetDispute(ctx, OperatorScope, id)

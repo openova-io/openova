@@ -1,6 +1,8 @@
 // Package orgdns names the DNS record sets the platform writes for an
-// Organization's public hostname: `console.<label>.<parent>` and
-// `*.<label>.<parent>`. The organization-controller writes them (tenant_dns.go):
+// Organization's public hostname: `console.<label>.<parent>`,
+// `*.<label>.<parent>` and the four Application hosts `wordpress`, `openclaw`,
+// `mail` and `keycloak` under it. The organization-controller is their one
+// writer (tenant_dns.go, the DNS step, CTL-202):
 // into the pool zone the parent's PowerDNS serves, or, on a Sovereign whose
 // Organization names are local (SOV-330), into the zone of its own PowerDNS
 // that LocalZone names; the engine of the parent deletes the central ones when
@@ -21,8 +23,11 @@ type Org struct {
 }
 
 // Prefixes are the leftmost labels of the record sets written for every
-// Organization, in write order.
-var Prefixes = []string{"console", "*"}
+// Organization, in write order. The four Application hosts were written only
+// by the console pipeline of catalyst-api until CTL-202 moved its DNS step into
+// the controller; they point where the wildcard points, and the wipe releases
+// them with the other two.
+var Prefixes = []string{"console", "*", "wordpress", "openclaw", "mail", "keycloak"}
 
 // Parent returns the parent domain an Organization's hosts live under and the
 // zones, in order, its records may be written into:

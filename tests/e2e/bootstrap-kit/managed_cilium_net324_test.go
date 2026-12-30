@@ -57,7 +57,8 @@ const (
 )
 
 // mcNamed are the fields ADR-0037 MC1 and MC7 name, with the value the class
-// holds (MC7: the gateway's host-network listeners on the edge nodes, NET-325).
+// holds (MC7: the gateway's host-network listeners on the edge nodes, NET-325, and
+// Node IPAM, which gives those Gateways their address).
 // Every other value of the release is the reference slot's.
 var mcNamed = []struct {
 	path string
@@ -75,7 +76,7 @@ var mcNamed = []struct {
 	{"cilium.encryption.enabled", false},
 	{"cilium.gatewayAPI.hostNetwork.enabled", true},
 	{"cilium.gatewayAPI.hostNetwork.nodes.matchLabels", map[string]any{"catalyst.openova.io/node-role": "edge"}},
-	{"catalystOverlay.vpcPodcidrRouteReconciler.enabled", false},
+	{"cilium.nodeIPAM.enabled", true},
 }
 
 // mcBuildText builds a kustomization folder as Flux's kustomize-controller
@@ -301,9 +302,6 @@ func TestManagedCilium_ValuesAreTheReferenceSlotsExceptTheNamedFields(t *testing
 		{"cilium.endpointRoutes.enabled", func(v map[string]any) { mcDelete(v, "cilium.endpointRoutes.enabled") }},
 		{"cilium.encryption.enabled", func(v map[string]any) { mcSet(v, "cilium.encryption.enabled", true) }},
 		{"cilium.k8sServicePort", func(v map[string]any) { mcSet(v, "cilium.k8sServicePort", 6443) }},
-		{"catalystOverlay.vpcPodcidrRouteReconciler.enabled", func(v map[string]any) {
-			mcSet(v, "catalystOverlay.vpcPodcidrRouteReconciler.enabled", "${HUAWEI_VPC_ROUTES_ENABLED:=false}")
-		}},
 		{"cilium.hubble.relay.enabled", func(v map[string]any) { mcSet(v, "cilium.hubble.relay.enabled", false) }},
 		{"cilium.bpf", func(v map[string]any) { mcSet(v, "cilium.bpf.masquerade", false) }},
 	} {
@@ -477,7 +475,18 @@ func mcValues(t *testing.T, stream []byte, vars map[string]string) map[string]an
 	return nil
 }
 
-func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[string]any {
+// mcCluster is what a Sovereign's cluster serves and an offline render cannot see: its Kubernetes
+// (k3s v1.35.10) and the seven Gateway API kinds bp-cilium refuses to render without (NET-310).
+var mcCluster = []string{"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway," +
+	"gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute," +
+	"gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"}
+
+// mcRefusal is what the chart says on a cluster that serves none of the seven kinds at v1.
+const mcRefusal = "bp-cilium: Cilium 1.20 needs gateway.networking.k8s.io/v1 for GatewayClass, Gateway, HTTPRoute, GRPCRoute, TLSRoute, ReferenceGrant, BackendTLSPolicy, which this cluster does not serve; upgrade bp-gateway-api first."
+
+// mcTemplate runs helm template on the chart with the values and the extra arguments: the output,
+// what helm said on stderr and its error.
+func mcTemplate(t *testing.T, helmBin, chart string, values map[string]any, extra ...string) ([]byte, string, error) {
 	t.Helper()
 	b, err := yaml.Marshal(values)
 	if err != nil {
@@ -487,13 +496,21 @@ func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helmBin, "template", "cilium", chart, "--namespace", "kube-system", "-f", f) //nolint:gosec // helm on PATH or HELM_BIN, arguments fixed by the test
+	cmd := exec.Command(helmBin, append([]string{"template", "cilium", chart, "--namespace", "kube-system", "-f", f}, extra...)...) //nolint:gosec // helm on PATH or HELM_BIN, arguments fixed by the test
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("helm template: %v\n%s", err, errOut.String())
+	err = cmd.Run()
+	return out.Bytes(), errOut.String(), err
+}
+
+// mcRender renders the chart as a Sovereign's cluster does (mcCluster).
+func mcRender(t *testing.T, helmBin, chart string, values map[string]any) []map[string]any {
+	t.Helper()
+	out, errOut, err := mcTemplate(t, helmBin, chart, values, mcCluster...)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, errOut)
 	}
-	return mcDocs(t, out.Bytes())
+	return mcDocs(t, out)
 }
 
 func mcAgentEnv(t *testing.T, docs []map[string]any) map[string]any {
@@ -558,6 +575,10 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 	}
 	md := mcRender(t, helmBin, chart, mcValues(t, managedText, vars))
 	rd := mcRender(t, helmBin, chart, mcValues(t, referenceText, vars))
+	// The same chart on a cluster that serves none of the seven Gateway API kinds at v1 is refused (NET-310).
+	if _, errOut, err := mcTemplate(t, helmBin, chart, mcValues(t, referenceText, vars), "--kube-version", "v1.35.10"); err == nil || !strings.Contains(errOut, mcRefusal) {
+		t.Errorf("helm template without the Gateway API kinds: %v, want the refusal %q; stderr: %.400s", err, mcRefusal, errOut)
+	}
 	mc, _ := mcGet(mcFind(t, md, "ConfigMap kube-system/cilium-config"), "data")
 	rc, _ := mcGet(mcFind(t, rd, "ConfigMap kube-system/cilium-config"), "data")
 	mcm, rcm := mc.(map[string]any), rc.(map[string]any)
@@ -576,15 +597,19 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 		}
 	}
 	// What differs from the reference class: WireGuard off (its three keys
-	// gone), no direct node routes, endpoint routes on, and the gateway's
-	// listeners in the host network of the edge nodes (MC7). Nothing else.
+	// gone), no direct node routes, endpoint routes on, the gateway's
+	// listeners in the host network (MC7), and with them node IPAM, which
+	// writes the edge nodes' addresses into the status of the Gateway's
+	// Service (the slot turns it on together with its host network, which is
+	// off by default). Nothing else: both select the edge nodes for the
+	// listeners (the slot since NET-182).
 	wantDiff := []string{
 		"auto-direct-node-routes (\"false\", the slot \"true\")",
 		"enable-endpoint-routes (\"true\", the slot <nil>)",
+		"enable-node-ipam (\"true\", the slot <nil>)",
 		"enable-wireguard (<nil>, the slot \"true\")",
 		"encrypt-node (<nil>, the slot \"true\")",
 		"gateway-api-hostnetwork-enabled (\"true\", the slot \"false\")",
-		"gateway-api-hostnetwork-nodelabelselector (\"catalyst.openova.io/node-role=edge\", the slot \"\")",
 		"wireguard-persistent-keepalive (<nil>, the slot \"0s\")",
 	}
 	if d := mcDiff("", mcm, rcm); !reflect.DeepEqual(d, wantDiff) {
@@ -596,21 +621,46 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 	if env := mcAgentEnv(t, rd); fmt.Sprint(env) != "map[KUBERNETES_SERVICE_HOST:"+mcAPI+" KUBERNETES_SERVICE_PORT:6443]" {
 		t.Errorf("the reference render's agent reaches %v: the comparison measures nothing", env)
 	}
-	// The class keeps the per-node route job off even where the variables of
-	// the reference cloud turn it on for the reference class.
-	vars["HUAWEI_VPC_ROUTES_ENABLED"] = "true"
-	for _, d := range mcRender(t, helmBin, chart, mcValues(t, managedText, vars)) {
-		if strings.Contains(mcID(d), "vpc-podcidr") {
-			t.Errorf("the class renders %s", mcID(d))
+	// The per-node route job is not part of the network chart on any class: it
+	// is the chart bp-huawei-cloud-controller (slot 55c), which the class's kit
+	// profile does not list (CLD-151). The check reads the templates, not a
+	// render: a template behind a switch that both renders leave off renders
+	// nothing and would pass. The control: the same scan finds the job in the
+	// chart it moved to, or it measures nothing.
+	if f := mcRouteJobTemplates(t, filepath.Join(root, mcChart, "templates")); len(f) != 0 {
+		t.Errorf("the network chart holds the route job of the Huawei cloud in %v", f)
+	}
+	if f := mcRouteJobTemplates(t, filepath.Join(root, "platform", "huawei-cloud-controller", "chart", "templates")); len(f) == 0 {
+		t.Error("the chart bp-huawei-cloud-controller holds no route job: the scan of the network chart measures nothing")
+	}
+}
+
+// mcRouteObject is an object of the per-node route job by its name; a comment
+// that mentions the job is no object.
+var mcRouteObject = regexp.MustCompile(`(?m)^\s*name:\s*["']?vpc-podcidr`)
+
+// mcRouteJobTemplates returns the files under dir that define an object of
+// the per-node route job.
+func mcRouteJobTemplates(t *testing.T, dir string) []string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
 		}
+		b, err := os.ReadFile(p) //nolint:gosec // a template of the repository, under a folder named by the test
+		if err != nil {
+			return err
+		}
+		if mcRouteObject.Match(b) {
+			found = append(found, filepath.Base(p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	routeJob := false
-	for _, d := range mcRender(t, helmBin, chart, mcValues(t, referenceText, vars)) {
-		routeJob = routeJob || strings.Contains(mcID(d), "vpc-podcidr")
-	}
-	if !routeJob {
-		t.Error("the reference render with the route job on renders no route job: its absence on the class measures nothing")
-	}
+	return found
 }
 
 // ---------------------------------------------------------------- the scripts

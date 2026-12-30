@@ -77,14 +77,12 @@ export async function snap(
 interface MockUser {
   uuid: string
   email: string
-  state: 'pending' | 'kc_created' | 'newapi_created' | 'secret_applied' | 'done' | 'failed'
+  state: 'pending' | 'kc_created' | 'done' | 'failed'
   kc_user_id?: string
-  newapi_user_id?: string
-  secret_name?: string
   last_error?: string
   created_at: string
   updated_at: string
-  steps: { kc: 'pending' | 'done' | 'failed'; newapi: 'pending' | 'done' | 'failed'; secret: 'pending' | 'done' | 'failed' }
+  steps: { kc: 'pending' | 'done' | 'failed' }
 }
 
 export interface OrgMockState {
@@ -209,8 +207,8 @@ export async function installMarketplaceMocks(page: Page): Promise<void> {
  * console renders create-user state transitions without a back end.
  * Mirrors api/internal/handler/org_users.go EXACTLY: the response
  * shape is `OrgUser` (see ui/src/pages/org/org.api.ts), the create
- * call returns 202 with `state: "done"` (synchronous-success branch
- * of ADR-0003 — Keycloak + NewAPI + Secret all green).
+ * call returns 202 with `state: "done"` and the one Keycloak step done
+ * (creating a user issues no gateway key and writes no Secret).
  */
 export async function installOrgUserMocks(
   page: Page,
@@ -242,11 +240,9 @@ export async function installOrgUserMocks(
         email,
         state: 'done',
         kc_user_id: `kc-${uuid}`,
-        newapi_user_id: `newapi-${uuid}`,
-        secret_name: `newapi-key-${uuid}`,
         created_at: now,
         updated_at: now,
-        steps: { kc: 'done', newapi: 'done', secret: 'done' },
+        steps: { kc: 'done' },
       }
       state.users.set(uuid, created)
       await route.fulfill({

@@ -20,7 +20,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -36,6 +36,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   timeout: 15m
   releaseName: crossplane
@@ -45,7 +48,7 @@ spec:
   chart:
     spec:
       chart: bp-crossplane
-      version: 1.1.12
+      version: 1.1.14
       sourceRef:
         kind: HelmRepository
         name: bp-crossplane

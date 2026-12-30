@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openova.io/schemas/catalyst.security.runtime_detected.v1.json",
+  "title": "catalyst.security.runtime_detected.v1",
+  "description": "One event of the runtime sensor as its side-car publishes it on the subject catalyst.security.runtime_detected.v1 (contract C3, envelope foreign, delivery at-most-once). Pinned from the payload lab test CMP-S2 captured: every message has these nine keys, no NATS header. The consumer (adapters/runtime.go, CMP-101) keeps rule, priority, time, tags and the output fields k8s.ns.name, k8s.pod.name, container.name, container.image.repository, container.image.tag, user.name, proc.name, evt.type and fd.name, and drops every other field, output included.",
+  "type": "object",
+  "required": ["uuid", "output", "priority", "rule", "time", "output_fields", "source", "tags", "hostname"],
+  "properties": {
+    "uuid": {"type": "string", "description": "Added by the side-car; new for each message."},
+    "output": {"type": "string", "description": "The sensor's formatted line; it holds the command line. Never kept."},
+    "priority": {"type": "string", "enum": ["Emergency", "Alert", "Critical", "Error", "Warning", "Notice", "Informational", "Debug"]},
+    "rule": {"type": "string", "minLength": 1},
+    "time": {"type": "string", "format": "date-time"},
+    "output_fields": {
+      "type": "object",
+      "description": "The fields of the rule; they differ by rule. A k8s.* or container.* field is null for a process outside a Pod. evt.time is a 19-digit integer above 2^53.",
+      "additionalProperties": {"type": ["string", "integer", "number", "null"]}
+    },
+    "source": {"type": "string", "description": "syscall for a detection, internal for the periodic metrics event (rule Falco internal: metrics snapshot)."},
+    "tags": {"type": "array", "items": {"type": "string"}, "description": "Always holds an empty string, which the side-car adds from its empty custom tag."},
+    "hostname": {"type": "string"}
+  }
+}

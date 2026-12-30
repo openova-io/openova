@@ -210,7 +210,7 @@ for pair in auth:services-auth catalog:services-catalog gateway:services-gateway
   # reports 141 → the `if !` inverts a real match into a false FAIL.
   if ! grep -q "/${img}:${NEW_SHA_2}" <<<"$out"; then
     echo "FAIL: helm-rendered ${img} image does not carry SHA ${NEW_SHA_2}"
-    grep -E "image:.*/${img}:" <<<"$out" | head -3 || true
+    grep -E "image:.*/${img}:" <<<"$out" | sed -n '1,3p' || true
     fail=1
   fi
 done

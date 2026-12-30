@@ -15,7 +15,8 @@
 //     design assumed a manual one-off `clusters/<host>/tenants/<slug>/`
 //     Kustomization the Sovereign-admin set up by hand, which never ran on
 //     a fresh prov, leaving the manifest as orphaned bytes (Pending).
-//  4. Writes one UserAccess CR per spec.owners[] entry — slice C5's
+//  4. Reads the UserAccess of each spec.owners[] entry, which catalyst-api
+//     commits to Git and Flux applies (it writes none) — slice C5's
 //     useraccess-controller materializes the RoleBindings.
 //  5. Updates Organization.status with the reconciled IDs/paths +
 //     conditions + observedGeneration.
@@ -32,6 +33,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,6 +55,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
 
 // TenantEventPublisher is the narrow publish seam the deletion path uses to
@@ -66,7 +69,7 @@ type TenantEventPublisher interface {
 }
 
 // userAccessGVR is the CLUSTER-scoped UserAccess CR group/version/kind
-// the reconciler writes per Org owner. Defined in
+// the reconciler reads per Org owner (catalyst-api commits it). Defined in
 // platform/crossplane-claims/chart/templates/crds/useraccess.yaml as
 // access.openova.io/v1alpha1.
 //
@@ -78,8 +81,8 @@ type TenantEventPublisher interface {
 // wildcard grants, owning each via an ownerReference — a namespaced
 // owner cannot own a cross-namespace RoleBinding (the GC would delete it)
 // nor a cluster-scoped ClusterRoleBinding (invalid ownerRef). So the CR
-// is written cluster-scoped: NO metadata.namespace, and Get/Create route
-// to the cluster path. This mirrors Organization itself being cluster-
+// is cluster-scoped: NO metadata.namespace, and Get routes to the cluster
+// path. This mirrors Organization itself being cluster-
 // scoped so it can own children across namespaces.
 var userAccessGVR = schema.GroupVersionResource{
 	Group:    "access.openova.io",
@@ -105,8 +108,10 @@ type Reconciler struct {
 	// PodReader is the UNCACHED reader the #7067 classless platform credit lists the
 	// Organization namespace's pods with (platform_scope_gate.go) —
 	// mgr.GetAPIReader() in production, so no cluster-wide pod informer is
-	// started (the controller may read pods only per Org namespace). Nil =
-	// the cached Client (tests).
+	// started (the controller may read pods only per Org namespace). It also
+	// reads the realm profile ConfigMap (per_org_realm.go), which the
+	// controller may get by name in one namespace, never list. Nil = the
+	// cached Client (tests).
 	PodReader client.Reader
 
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
@@ -138,12 +143,23 @@ type Reconciler struct {
 	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
 	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
 	// after the Org slug (alongside the always-on Sovereign-realm group)
-	// and the finalizer tears it down on Org delete. Defaults to true in
-	// production (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED, which
-	// is unset == enabled, consistent with the always-on group path); the
-	// unit-test Reconciler leaves it false unless a test opts in. When
-	// false the controller surfaces status.perOrgRealm.state=Disabled.
+	// and the finalizer tears it down on Org delete. Defaults to false
+	// (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
+	// envBoolDefaultFalse: unset == disabled); the unit-test Reconciler
+	// leaves it false unless a test opts in. When false the controller
+	// surfaces status.perOrgRealm.state=Disabled, and an Organization that
+	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
+
+	// AgentSpaceEnabled says whether the agent-space Deployment
+	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
+	// --agent-space-enabled=controllers.organization.agentSpace.enabled. On, that
+	// Deployment owns the finalizer AgentSpaceFinalizer and the delete path
+	// waits for it with condition Deleting, reason WaitingForAgentSpace. Off,
+	// nothing else removes the finalizer, so the delete path drops it after
+	// this reconciler's own teardown. The flag defaults to true; the zero
+	// value here (tests) is off.
+	AgentSpaceEnabled bool
 
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
@@ -177,19 +193,49 @@ type Reconciler struct {
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host the
-	// per-Org vCluster images pull through (proxy-cache). Default
-	// harbor.openova.io. Per Inviolable Principle #4 it's read from
-	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
-	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
-	// for the harbor-proxy-pull admission rationale (#3760).
+	// VClusterImageRegistry is the configured registry host the per-Org
+	// vCluster images pull through (env CATALYST_VCLUSTER_IMAGE_REGISTRY): the
+	// origin's. It holds until the cutover has moved this region to the
+	// Sovereign's own registry; Registry says when. See gitops.Inputs for the
+	// harbor-proxy-pull admission rationale (#3760).
 	VClusterImageRegistry string
+
+	// Registry answers the registry host a reconcile renders
+	// (image_registry.go). SetupWithManager sets the watch of
+	// flux-system/sovereign-variables when it is nil; nil in a test reads
+	// VClusterImageRegistry.
+	Registry upstreamwatch.Source
 
 	// OrgFenceAllowNamespaces are the namespaces outside its own that a pod
 	// synced out of an Organization's vCluster may reach (flag
 	// --org-fence-allow-namespaces, see gitops.Inputs). Empty = the default
 	// gitops.DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
+
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage (env OPENBAO_ADDR, SEC-330), the address the Organization's
+	// SecretStore dials. Empty is the address of the stage; neither given
+	// fails the render (storetls.Listener).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is the listener stage that address derives from
+	// (env OPENBAO_LISTENER_STAGE, the chart's same value, SEC-330): the
+	// Organization's releases get it and its egress admits the stage's ports.
+	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
+	OpenBaoListenerStage string
+
+	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
+	// signup-funnel Organization's own Keycloak (env
+	// CATALYST_ORG_BP_KEYCLOAK_VER, empty by default). Empty is the normal
+	// state: the version is read from the bootstrap kit's HelmRelease
+	// flux-system/bp-keycloak (keycloakChartVersion), the one source. A range
+	// fails the render with a readable error.
+	OrgKeycloakChartVersion string
+
+	// LookupCNAME (CTL-208) reads the CNAME of an own-domain Organization's
+	// console host for the OwnDomainValidated condition; nil = the system
+	// resolver. Tests pin it.
+	LookupCNAME func(ctx context.Context, host string) (string, error)
 
 	// Branch is the Gitea branch the controller writes manifests to.
 	// Defaults to "main".
@@ -301,8 +347,9 @@ type Reconciler struct {
 	// solves the per-pool `*.<parentDomain>` Certificate. It MUST be a
 	// DNS-01 issuer whose solver covers the pool parent zone (a
 	// wildcard SAN cannot be issued via HTTP-01). Default:
-	// letsencrypt-dns01-prod-powerdns (the PowerDNS DNS-01 ClusterIssuer
-	// every Sovereign installs via bp-cert-manager-powerdns-webhook).
+	// letsencrypt-dns01-prod-own-zone (the own-zone DNS-01 ClusterIssuer of
+	// bp-cert-manager-powerdns-webhook, answering in the Sovereign's own
+	// PowerDNS for every Organization pool domain).
 	ConsoleTLSClusterIssuer string
 
 	// ConsoleTLSCertNamespace is the namespace the per-pool wildcard
@@ -335,70 +382,20 @@ type Reconciler struct {
 	ConsoleUIService string
 	ConsoleUIPort    int32
 
-	// ── Per-Org pool-DNS A-record write (issue #4236) ─────────────────────────
+	// ── Per-Org name A-record write (issue #4236) ─────────────────────────────
 	// The org-controller writes `console.<slug>.<parentDomain>` +
-	// `*.<slug>.<parentDomain>` A-records to the CENTRAL PowerDNS so a fresh
-	// marketplace-funnel signup's console host resolves (the #4179 final layer:
-	// #4222's pool-DNS writer was wired only into the catalyst-api BSS pipeline,
-	// which the marketplace funnel never runs). See tenant_dns.go. All values
-	// flow through env per Inviolable Principle #4 — no hardcoded endpoint/IP.
+	// `*.<slug>.<parentDomain>` A-records to the Sovereign's own PowerDNS so a
+	// fresh marketplace-funnel signup's console host resolves. See
+	// tenant_dns.go. The Sovereign holds no key to the parent's PowerDNS
+	// (SOV-311): the key of its own PowerDNS is mounted by file.
 
-	// PoolPowerDNSURL / PoolPowerDNSAPIKey identify the CENTRAL PowerDNS
-	// (https://pdns.openova.io) authoritative for the shared omani.* subdomain
-	// pool. The key is the same central credential #4218 reflects into
-	// catalyst-system as `pool-powerdns-api-credentials` (the org-controller runs
-	// in catalyst-system too, so it reads that bridged secret directly). Empty →
-	// the pool-DNS write is a logged no-op (single-PowerDNS / Catalyst-Zero).
-	// Env: CATALYST_POOL_POWERDNS_API_URL / CATALYST_POOL_POWERDNS_API_KEY.
-	PoolPowerDNSURL    string
-	PoolPowerDNSAPIKey string
-
-	// PoolPowerDNSSecretName / PoolPowerDNSSecretNamespace let the reconciler
-	// read the central pool key LIVE at reconcile time when the env-frozen
-	// PoolPowerDNSAPIKey is empty. This is the #4290/#4179 self-heal: the env
-	// var is a `secretKeyRef ... optional:true` that the kubelet binds ONCE at
-	// Pod start. On a fresh prov the org-controller Pod almost always starts
-	// BEFORE bp-reflector has filled `catalyst-system/pool-powerdns-api-credentials`
-	// from the source `cert-manager/powerdns-api-credentials` (the reflector
-	// depends on the sovereign-tls Kustomization seeding the source first, then a
-	// reconcile cycle). With the env frozen empty and NOTHING rolling the Pod when
-	// the secret later lands, the writer stays `have_key:false` PERMANENTLY — the
-	// exact defect this fixes. Reading the Secret live each reconcile makes the
-	// per-Org pool A-record write self-heal zero-touch the moment the key lands,
-	// with no Pod restart. Env: CATALYST_POOL_POWERDNS_SECRET_NAME (default
-	// `pool-powerdns-api-credentials`) read from the controller's own namespace
-	// (CATALYST_POOL_POWERDNS_SECRET_NAMESPACE / POD_NAMESPACE, default
-	// `catalyst-system`). The Secret's `api-key` key carries the value.
-	PoolPowerDNSSecretName      string
-	PoolPowerDNSSecretNamespace string
-
-	// PoolPowerDNSSourceSecretName / PoolPowerDNSSourceSecretNamespace name the
-	// reflector SOURCE secret the bridged `pool-powerdns-api-credentials`
-	// destination is filled FROM (`cert-manager/powerdns-api-credentials`, the
-	// ${POWERDNS_API_KEY} central key bp-cert-manager-powerdns-webhook uses for
-	// DNS-01). #4475 §2 — the LAST-RESORT self-heal: bp-reflector only re-emits
-	// into the destination ON a reconcile cycle AFTER the source exists, and on a
-	// fresh prov the source is created LATE (cert-manager DNS-01 solver) — the
-	// reflector logged `Source could not be found` on its first pass and then
-	// never re-scanned the target after the source appeared, so the bridged
-	// DESTINATION stays empty and `console.<slug>.<pool>` stays NXDOMAIN even
-	// though the SOURCE key is sitting in cert-manager. Reading the SOURCE secret
-	// directly when the destination is empty sidesteps the reflector entirely:
-	// the moment cert-manager creates the source, the very next Org reconcile
-	// resolves the key and writes the A-records — zero-touch, no reflector re-emit
-	// and no Pod roll. Env: CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAME (default
-	// `powerdns-api-credentials`) / CATALYST_POOL_POWERDNS_SOURCE_SECRET_NAMESPACE
-	// (default `cert-manager`). The Secret's `api-key` key carries the value.
-	PoolPowerDNSSourceSecretName      string
-	PoolPowerDNSSourceSecretNamespace string
-
-	// PoolPowerDNSHTTPClient overrides the HTTP client used for the central-pdns
+	// PoolPowerDNSHTTPClient overrides the HTTP client used for the PowerDNS
 	// PATCH (tests inject a client pointed at an httptest server). Nil → a 30s
 	// default client.
 	PoolPowerDNSHTTPClient httpDoer
 
 	// TenantConsoleLBIPv4 is the dedicated console-ELB EIP (#4053) the per-Org
-	// console host resolves to (e.g. 212.72.24.33) — sourced from the
+	// console host resolves to (an IPv4 address) — sourced from the
 	// sovereign-fqdn ConfigMap `consoleLBIP` key the chart renders from
 	// global.sovereignConsoleLBIP (ultimately tofu output console_load_balancer_ip).
 	// Env: CATALYST_TENANT_CONSOLE_LB_IPV4.
@@ -438,7 +435,7 @@ type Reconciler struct {
 	// #6027: the ClusterMesh witness alone cannot decide this. Its Secret is
 	// absent until ClusterMesh is ESTABLISHED, so a 2-region Sovereign whose
 	// mesh has not come up reads identically to a single-region one and the
-	// shortfall check silently expects zero secondaries — measured on hw293,
+	// shortfall check silently expects zero secondaries — measured on one Sovereign,
 	// where both regions lacked `cilium-clustermesh`, region B held zero
 	// per-Org listeners, and both Organizations still read provisioned. This
 	// witness is written at bootstrap by the catalyst-platform chart and is
@@ -456,6 +453,12 @@ type Reconciler struct {
 	// regionClients memoizes the per-region clients between reconciles,
 	// keyed on the bridge Secret's resourceVersion. Lazily allocated.
 	regionClients *regionClientCache
+
+	// Offer is the committed offer an Organization's plan-quota is sized by
+	// (offer_source.go, BSS-103). SetupWithManager sets the informer of
+	// catalyst-system/commerce-offer when it is nil; nil in a test reads the
+	// default offer.
+	Offer OfferSource
 }
 
 // httpDoer is the narrow HTTP seam the pool-DNS writer needs — *http.Client
@@ -467,11 +470,27 @@ type httpDoer interface {
 // SetupWithManager registers the reconciler with the controller-runtime
 // manager. The manager's scheme must already have orgapi registered. Besides
 // the Organization itself it watches the HelmReleases labelled with an
-// Organization and the console Gateway (organization_watches.go, CTL-420).
+// Organization and the console Gateway (organization_watches.go, CTL-420), the
+// Certificates labelled with an Organization (CTL-204) and the retired source
+// flux-system/org-tenants (CTL-208), and the committed offer
+// catalyst-system/commerce-offer, whose change enqueues every Organization
+// (offer_source.go, BSS-103). So does a change of the image registry in
+// flux-system/sovereign-variables (image_registry.go).
+//
+// The Organization's space on the agent platform of kit slot 86 (AIP-204) is
+// not written here but by AgentSpaceReconciler in a Pod of its own
+// (agent_space_reconciler.go), so this reconciler starts and an Organization
+// is created whether that platform is installed, Ready or switched off.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
-		For(&orgapi.Organization{})).
-		Complete(r)
+	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
+		For(&orgapi.Organization{})))
+	if err != nil {
+		return err
+	}
+	if b, err = r.watchImageRegistry(mgr, b); err != nil {
+		return err
+	}
+	return b.Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for
@@ -526,12 +545,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// reconciling (and prune:true GCs the vCluster) before the other
 		// teardowns remove the Gitea Org / Keycloak realm.
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
-			log.Error(err, "per-org-flux teardown")
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+			// A wait for Flux sets one timer, at its deadline: the
+			// HelmRelease watch (organizationsForHelmRelease) wakes the
+			// Organization when its Keycloak release is deleted. Any other
+			// error is retried in 30 s.
+			after := 30 * time.Second
+			var wait *fluxPruneWait
+			if errors.As(err, &wait) {
+				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
+				r.noteTeardownWait(ctx, &org, wait.msg)
+				after = max(time.Until(wait.deadline), time.Second)
+			} else {
+				log.Error(err, "per-org-flux teardown")
+			}
+			return ctrl.Result{RequeueAfter: after}, nil
 		}
 		// Per-Org tenant-networking teardown (#4459). The console Gateway
 		// listener pair, the per-Org wildcard Certificate (+ its TLS Secret),
-		// the per-Org console HTTPRoute, and the central-PowerDNS pool
+		// the per-Org console HTTPRoute, and the Organization-name
 		// A-records the up-path created all live OUTSIDE the Flux-pruned
 		// `<slug>` namespace (the listener is on the SHARED console Gateway in
 		// kube-system; the Certificate is in kube-system; the HTTPRoute is in
@@ -552,11 +583,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// when iac-bootstrap + per-Org-realm are unwired); removing it lets the
 		// CR proceed toward tombstone once its artifacts are gone.
 		if containsFinalizer(org.Finalizers, TenantNetworkingFinalizer) {
-			if removeTenantNetworkingFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next reconcile
+			changed, uerr := r.writeFinalizers(ctx, &org, removeTenantNetworkingFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next reconcile
 				// operates on the latest copy before touching the other finalizers.
 				return ctrl.Result{Requeue: true}, nil
 			}
@@ -566,11 +598,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "iac-bootstrap teardown")
 				return ctrl.Result{RequeueAfter: r.iacTeardownRequeue(&org)}, nil
 			}
-			if removeIacBootstrapFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next
+			changed, uerr := r.writeFinalizers(ctx, &org, removeIacBootstrapFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next
 				// reconcile operates on the latest copy before dropping
 				// the per-Org-realm finalizer.
 				return ctrl.Result{Requeue: true}, nil
@@ -584,11 +617,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "per-org-realm teardown")
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
-			if removePerOrgRealmFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
-				}
+			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
+		}
+		// The agent-space finalizer (AIP-204), last: its owner is declared by
+		// the chart (AgentSpaceEnabled).
+		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -600,7 +636,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if org.Spec.Slug != org.Name {
 		return r.fail(ctx, &org, "SlugMetadataMismatch",
 			fmt.Sprintf("spec.slug=%q != metadata.name=%q (CRs are immutable on slug after admission)",
-				org.Spec.Slug, org.Name))
+				org.Spec.Slug, org.Name), dnsNotReached(), identityNotReached(), tlsNotReached())
 	}
 
 	// Add the iac-bootstrap finalizer on first observation so a
@@ -608,11 +644,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// when wiring is present (we don't add a finalizer for a flow that
 	// will never run).
 	if r.IacBootstrapGitea != nil && r.IacBootstrapTokens != nil {
-		if ensureIacBootstrapFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
-			}
-			// Update changes resourceVersion; the next reconcile will
+		changed, err := r.writeFinalizers(ctx, &org, ensureIacBootstrapFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
+		}
+		if changed {
+			// The patch changes resourceVersion; the next reconcile will
 			// pick up the latest copy via the informer.
 			return ctrl.Result{Requeue: true}, nil
 		}
@@ -622,10 +659,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// feature is enabled) so a subsequent delete triggers DeleteRealm
 	// (#3084 Part 2). Same requeue-after-add pattern as iac-bootstrap.
 	if r.PerOrgRealmEnabled {
-		if ensurePerOrgRealmFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensurePerOrgRealmFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
@@ -637,10 +675,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// are unwired — those would otherwise be the only finalizers holding the CR
 	// long enough for the deletion branch to run. Same requeue-after-add pattern.
 	if orgEngagesTenantNetworking(&org) {
-		if ensureTenantNetworkingFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensureTenantNetworkingFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
@@ -654,13 +693,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// provisioning-RBAC / vcluster-mirror gap) — any of which can `r.fail(...)`.
 	// Before #4999 the DNS + TLS + HTTPRoute trio ran at the END of Reconcile, so
 	// an earlier fatal step aborted BEFORE the console route was ever written and
-	// the customer's /auth/org-handover 503'd (the hw240 2nd-Org walk-stranger-two
+	// the customer's /auth/org-handover 503'd (one Sovereign's 2nd-Org walk-stranger-two
 	// symptom: the 1st Org converged fully so its route landed, the 2nd tripped an
 	// earlier step and never got a console route). Running the trio FIRST +
 	// best-effort (log + requeue, never block) guarantees every funnel Org can
 	// sign in even while its purchased app is still converging or has failed.
 	// No-op when spec.tenantPublic.parentDomain is empty.
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org)
+	//
+	// The DNS step (CTL-202) runs first: the one writer of the Organization's
+	// names. Every status this pass writes carries its outcome, DNSReady,
+	// also the status of a step below that fails.
+	dnsCond, dnsDegraded := r.dnsStep(ctx, &org)
+	// The identity step (CTL-203) runs after the DNS step that writes the
+	// console host: the one writer of the Organization's console callback on
+	// the client of the Sovereign realm. Every status this pass writes carries
+	// its outcome, IdentityReady.
+	idCond, idDegraded := r.identityStep(ctx, &org)
+	// The TLS step (CTL-204) runs after the identity step: the one writer of the
+	// Organization's certificate, of the copies of its Secret and of its
+	// listeners, in every region. Every status this pass writes carries its
+	// outcome, TLSReady, read from the Certificate's own conditions.
+	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
+	// The console route. An Organization with a pool host says whether the route
+	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
+	// fails. A hold and a pass that ends in an error keep the live status: a True
+	// of TLSReady or ConsoleRouteReady that this pass did not find is withdrawn
+	// here, before any of them.
+	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
+	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
+		return ctrl.Result{}, err
+	}
+	fail := func(reason, message string) (ctrl.Result, error) {
+		return r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	}
+	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -669,7 +735,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
 	if err != nil {
-		return r.fail(ctx, &org, "KeycloakGroupFailed", err.Error())
+		return fail("KeycloakGroupFailed", err.Error())
+	}
+	// Its members are the owner roster: the `groups` claim of a sign-in
+	// carries the group's name, and the workspace's gate admits by it.
+	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
+		return fail("KeycloakGroupMembersFailed", err.Error())
 	}
 
 	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
@@ -680,7 +751,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// When the feature flag is off this returns State=Disabled / ok=true.
 	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
 	if !realmOK {
-		return r.fail(ctx, &org, "PerOrgRealmFailed", realmStatus.LastError)
+		return fail("PerOrgRealmFailed", realmStatus.LastError)
+	}
+
+	// 1c. The realm profile the Organization's registration asks for
+	// (RealmProfileAnnotation): this controller is the one writer of the
+	// realm's realm-level settings, and applies the profile on every
+	// reconcile so drift is corrected. No annotation, no step and no
+	// condition.
+	profileCond, profileAsked, profileFailure := r.reconcileRealmProfile(ctx, &org, realmStatus.RealmName)
+	if profileFailure != "" {
+		return fail("RealmProfileFailed", profileFailure)
 	}
 
 	// 2. Gitea Org.
@@ -691,7 +772,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			org.Spec.Slug, org.Spec.SovereignRef),
 		"private")
 	if err != nil {
-		return r.fail(ctx, &org, "GiteaOrgFailed", err.Error())
+		return fail("GiteaOrgFailed", err.Error())
 	}
 
 	// 3. vCluster HelmRelease in the per-Org Gitea repo. The repo is
@@ -703,7 +784,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		gOrg.Username, repoName,
 		"vCluster + tenant manifests reconciled by Flux on the host cluster",
 		true); err != nil {
-		return r.fail(ctx, &org, "GiteaRepoFailed", err.Error())
+		return fail("GiteaRepoFailed", err.Error())
 	}
 
 	// The overage mode + grow ceiling the customer chose at order time
@@ -725,25 +806,79 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// #7067 — the classless platform credit: plan-quota is always scoped
 	// NotIn the platform class; the platform pods admitted before the class
 	// existed are credited back onto its hard cap until they are replaced
-	// (platform_scope_gate.go). Unlistable pods never shrink the cap.
-	credit, creditKnown, creditWhy := r.classlessPlatformCredit(ctx, org.Spec.Slug)
-	var liveHard map[string]string
+	// (platform_scope_gate.go). Unlistable pods never shrink the cap. The
+	// same pod list names the retiring releases still running, whose rows
+	// platform-quota keeps until they are gone (platform_scope.go, retiring).
+	// A failed read never shrinks a quota: a pod list that fails other than
+	// by the withheld Role, or a live quota read that fails other than by a
+	// real 404, writes nothing in this pass (what Git holds stays) and is
+	// returned so the work queue retries with its back-off.
+	credit, retiringLive, creditKnown, creditWhy, err := r.classlessPlatformCredit(ctx, org.Spec.Slug)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("classless platform credit unknown, nothing written: %w", err)
+	}
+	var liveHard, livePlatformHard map[string]string
 	if !creditKnown {
-		liveHard = r.livePlanQuotaHard(ctx, org.Spec.Slug)
+		if liveHard, err = r.livePlanQuotaHard(ctx, org.Spec.Slug); err != nil {
+			return ctrl.Result{}, fmt.Errorf("live plan-quota unknown, nothing written: %w", err)
+		}
+		if livePlatformHard, err = r.livePlatformQuotaHard(ctx, org.Spec.Slug); err != nil {
+			return ctrl.Result{}, fmt.Errorf("live platform-quota unknown, nothing written: %w", err)
+		}
 		r.Log.Info("classless platform credit unknown; plan-quota hard held at its safe bound", "org", org.Spec.Slug, "reason", creditWhy)
 	} else if credit.Pods > 0 {
 		r.Log.Info("classless platform credit on plan-quota", "org", org.Spec.Slug, "credit", credit.String())
 	}
+	if len(retiringLive) > 0 {
+		r.Log.Info("retiring releases still running; platform-quota keeps their rows", "org", org.Spec.Slug, "releases", retiringLive)
+	}
+	// NET-171 — the fence's exception org-fence-authz follows the
+	// Organization's declared state: it is rendered while
+	// spec.tenantPublic.passthroughHosts holds the open-banking label, and
+	// removed when it no longer does. No pod is read: the policy itself admits
+	// the sign-in service only to pods labelled
+	// fingate.openova.io/listener=authz, so it opens nothing while none runs.
+	authzListener := gitops.DeclaresAuthzListener(org.Spec.TenantPublic.PassthroughHosts)
+	tenantInputs, err := r.orgTenantInputs(ctx, &org)
+	if errors.Is(err, errRetiredSourceLive) {
+		return fail(retiredSourceHoldReason, err.Error())
+	}
+	if errors.Is(err, errKitKeycloakUnknown) {
+		return fail(keycloakVersionHoldReason, err.Error())
+	}
+	if err != nil {
+		return fail("ManifestRenderFailed", err.Error())
+	}
+	// BSS-103 — the plan-quota is sized by the committed offer. An offer that
+	// cannot be known writes nothing: what Git holds stays until it is known,
+	// and so does what the status says — only Ready turns False.
+	committed, err := r.currentOffer()
+	if err != nil {
+		msg := "the committed offer is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
+	}
+	// The same rule for the registry: written from a guess, the origin's host
+	// would go back into Git after the cutover.
+	imageRegistry, err := r.vclusterImageRegistry()
+	if err != nil {
+		msg := "the image registry is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
+		Offer:                     committed,
+		OrgTenant:                 tenantInputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
+		RetiringReleases:          retiringLive,
+		LivePlatformQuotaHard:     livePlatformHard,
 		ControllerServiceAccount:  r.ControllerServiceAccount,
 		ControllerNamespace:       r.ControllerNamespace,
 		Slug:                      org.Spec.Slug,
 		DisplayName:               org.Spec.DisplayName,
 		Tier:                      org.Spec.Tier,
-		PlanSlug:                  gitops.PlanForOrganization(org.Spec.Kind, org.Spec.PlanSlug),
+		OrgKind:                   org.Spec.Kind,
+		PlanSlug:                  gitops.PlanForOrganizationIn(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		OverageMode:               overageMode,
 		GrowCeilingCPU:            growCPU,
 		GrowCeilingMemory:         growMem,
@@ -754,11 +889,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterChartVersion:      r.VClusterChartVersion,
 		VClusterHelmRepoName:      r.VClusterHelmRepoName,
 		VClusterHelmRepoNamespace: r.VClusterHelmRepoNamespace,
-		VClusterImageRegistry:     r.VClusterImageRegistry,
+		VClusterImageRegistry:     imageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
+		AuthzListener:             authzListener,
+		OpenBaoAddr:               r.OpenBaoAddr,
+		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
+	// A plan slug that is not a label value — the Organization's own, or a
+	// package of the offer the controller chose — fails closed: nothing is
+	// written and the status names the slug; the rest of it stays.
+	var badPlan *gitops.InvalidPlanLabelError
+	if errors.As(err, &badPlan) {
+		msg := err.Error() + "; nothing written"
+		return r.holdStatus(ctx, &org,
+			statusCondition("Ready", "InvalidPlanSlug", msg),
+			statusCondition("PlanKnown", "InvalidPlanSlug", msg))
+	}
 	if err != nil {
-		return r.fail(ctx, &org, "ManifestRenderFailed", err.Error())
+		return fail("ManifestRenderFailed", err.Error())
 	}
 
 	branch := r.Branch
@@ -768,6 +916,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The manifests are committed in one commit per scope: the intent
 	// placeholder with org-intent, every other file with org-rendered.
 	var renderedFiles, intentFiles []gitwrite.FileChange
+	retired := gitops.RetiredHostAppsDocs(manifests) // NET-171: deleted in both trees and unindexed in this commit
+	var listedRetired []string                       // the retired docs the shared index still lists: only these are deleted
 	paths := make([]string, 0, len(manifests))
 	for path := range manifests {
 		paths = append(paths, path)
@@ -799,7 +949,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// saw the index present and never re-added its baseline entry, while
 		// still committing the (now orphaned) namespace.yaml file on every
 		// reconcile → Flux wedged permanently on `namespaces "<slug>" not
-		// found` and the purchased app never deployed (hw255, 2/2 Orgs). The
+		// found` and the purchased app never deployed (one Sovereign, 2/2 Orgs). The
 		// merge unions the controller's rendered baseline INTO the existing
 		// index, NEVER pruning funnel entries, strips #4567-class stale
 		// entries (a CNP listed in apps/), and skips the write when the
@@ -815,10 +965,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				ifMatch = existing.SHA
 				existingBytes, derr := existing.Decoded()
 				if derr != nil {
-					return r.fail(ctx, &org, "GitopsWriteFailed",
+					return fail("GitopsWriteFailed",
 						fmt.Sprintf("decode %s: %s", path, derr))
 				}
-				merge := gitops.MergeHostAppsKustomizationIndex
+				if path == gitops.SharedHostAppsDir+"/kustomization.yaml" {
+					for _, doc := range retired {
+						if gitops.IndexLists(string(existingBytes), doc) {
+							listedRetired = append(listedRetired, doc)
+						}
+					}
+				}
+				merge := func(o, c string) (string, bool) { return gitops.MergeHostAppsIndexWithout(o, c, retired) }
 				if path == "vcluster/apps/kustomization.yaml" {
 					merge = gitops.MergeAppsKustomizationIndex
 				}
@@ -833,7 +990,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// Genuinely absent → fall through to seed the rendered index.
 				ifMatch = gitwrite.AbsentSHA
 			default:
-				return r.fail(ctx, &org, "GitopsWriteFailed",
+				return fail("GitopsWriteFailed",
 					fmt.Sprintf("probe %s: %s", path, gerr))
 			}
 		}
@@ -844,8 +1001,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			renderedFiles = append(renderedFiles, f)
 		}
 	}
+	// The deletes and the index edit that drops the entry go in ONE commit, so
+	// the shared index lists a retired doc exactly while its files exist: a
+	// steady state without the doc reads no file of it.
+	for _, doc := range listedRetired {
+		renderedFiles = append(renderedFiles, gitwrite.FileChange{Path: gitops.SharedHostAppsDir + "/" + doc, Op: gitwrite.OpDelete},
+			gitwrite.FileChange{Path: gitops.RegionBaselineHostAppsDir + "/" + doc, Op: gitwrite.OpDelete})
+	}
 	if r.GitWriter == nil {
-		return r.fail(ctx, &org, "GitopsWriteFailed", "no commit library configured (GitWriter)")
+		return fail("GitopsWriteFailed", "no commit library configured (GitWriter)")
 	}
 	for _, c := range []struct {
 		scope gitwrite.Scope
@@ -873,7 +1037,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// state — not a controller error. Failing the whole reconcile here
 			// re-ran the ENTIRE write burst on the requeue, re-perturbing the
 			// branch HEAD and starving the funnel's finite compare-and-swap budget
-			// (the purchased app never landed — hw282). Soft-skip the lost CAS: the
+			// (the purchased app never landed on one Sovereign). Soft-skip the lost CAS: the
 			// next reconcile re-verifies (by which point the funnel's index is
 			// visible and the merge is a byte-equal no-op). A genuine write failure
 			// (auth, malformed manifest, repo gone) still fails the reconcile.
@@ -882,7 +1046,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					"organization", org.Spec.Slug, "scope", c.scope.Name)
 				continue
 			}
-			return r.fail(ctx, &org, "GitopsWriteFailed",
+			return fail("GitopsWriteFailed",
 				fmt.Sprintf("commit %s files: %s", c.scope.Name, err))
 		}
 	}
@@ -898,17 +1062,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the whole Org reconcile. Skipped (no-op) when GiteaInClusterURL is
 	// unset — see per_org_flux.go.
 	if err := r.reconcilePerOrgFlux(ctx, &org); err != nil {
-		return r.fail(ctx, &org, "PerOrgFluxFailed", err.Error())
+		return fail("PerOrgFluxFailed", err.Error())
 	}
 
-	// 4. UserAccess per owner. The CR is cluster-scoped (per the
-	// existing XRD) so the name is deterministic from
-	// (slug, sanitized-email).
-	for _, o := range org.Spec.Owners {
-		if err := r.upsertUserAccess(ctx, &org, o); err != nil {
-			return r.fail(ctx, &org, "UserAccessFailed", err.Error())
-		}
-	}
+	// 4. The grant of each owner (a cluster-scoped UserAccess named
+	// <slug>-<sanitized e-mail>). catalyst-api commits it to Git in the commit
+	// of the Organization and keeps it current from the owner list (package
+	// intent of the API, CommitOwnerGrants); Flux applies it. The controller
+	// only reads it: a missing grant sets OwnerGrantsReady to False, and the
+	// reconcile goes on to federation and status; the grant's create, once
+	// Flux applies it, enqueues the Organization (organization_watches.go). It
+	// writes no UserAccess: the lock of stage access refuses such a write at
+	// deny.
+	grantsCond := r.ownerGrantsCondition(ctx, &org)
 
 	// 5. Federation IdP wire-up (slice F2). When
 	// `spec.identity.federationProvider` is set, reconcile the per-Org
@@ -917,7 +1083,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// alias (handles the "Org dropped federation" path).
 	idpCond, mappersCond, fedErr := r.reconcileFederation(ctx, &org)
 	if fedErr != nil {
-		return r.fail(ctx, &org, idpCond.Reason, fedErr.Error())
+		return fail(idpCond.Reason, fedErr.Error())
 	}
 
 	// 5a/5b. Console-serving trio (pool DNS + console TLS + console HTTPRoute)
@@ -976,7 +1142,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listener (every HTTPRoute Accepted=False NoMatchingListenerHostname → the
 	// customer's console, mail, and apps all unreachable) or its purchased plan
 	// cap, and STILL report phase=Ready + Ready=True on every surface. Live on
-	// hw290: gamma-corp, 6/6 routes unrouted, Org green.
+	// one Sovereign: gamma-corp, 6/6 routes unrouted, Org green.
 	//
 	// verifyProvisioned re-reads what the controller claims to have provisioned.
 	// A proven-absent artifact holds BOTH the phase and the Ready condition back
@@ -1043,6 +1209,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		readyCond.Reason = pendingBoundaryReason
 		readyCond.Message = vcMsg
 	}
+	conds := []orgapi.Condition{
+		readyCond,
+		idpCond,
+		mappersCond,
+		iacBootstrapCondition(iacStatus),
+		perOrgRealmCondition(realmStatus),
+		dnsCond,
+		idCond,
+		tlsCond,
+		planKnownCondition(committed, org.Spec.Kind, org.Spec.PlanSlug),
+		grantsCond,
+	}
+	// CTL-208 — an own-domain funnel Organization says whether its domain
+	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
+	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
+		conds = append(conds, ownCond)
+	}
+	conds = append(conds, routeConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1055,14 +1239,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Name:  gOrg.Username,
 			Repos: []string{repoName},
 		},
-		IacBootstrap: iacStatus,
-		Conditions: withSuspendedCondition([]orgapi.Condition{
-			readyCond,
-			idpCond,
-			mappersCond,
-			iacBootstrapCondition(iacStatus),
-			perOrgRealmCondition(realmStatus),
-		}, &org),
+		IacBootstrap:       iacStatus,
+		Conditions:         withSuspendedCondition(withRealmProfileCondition(conds, profileCond, profileAsked), &org),
 		ObservedGeneration: org.Generation,
 	}
 	if err := r.patchStatus(ctx, &org, desired); err != nil {
@@ -1084,13 +1262,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// requeue: the Organization watch re-triggers on spec changes.
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
-	// announces: a transient failure of the console-serving trio (#4999), a
-	// provisioning postcondition that is missing or could not be verified
-	// (#5395), and the console Gateways of the other regions. It is still what
+	// announces: a transient failure of the console-serving trio (#4999) or of
+	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
+	// postcondition that is missing or could not be verified (#5395), and the
+	// console Gateways of the other regions. It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
+	// A pending owner grant sets no timer: the create of the grant Flux
+	// applies enqueues the Organization (organization_watches.go).
 	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
@@ -1160,73 +1341,28 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 }
 
-// reconcileConsoleServing brings up the per-Org customer console EDGE — the
-// pool DNS A-record (console.<slug>.<parent> + *.<slug>.<parent>), the console
-// Gateway per-Org TLS listener+cert, and the console HTTPRoute (which wires
-// /auth/org-handover → catalyst-api and / → catalyst-ui) — for an Org that has
-// a public pool hostname (spec.tenantPublic.parentDomain). It is called FIRST in
-// Reconcile (issue #4999) so the owner can SIGN IN regardless of the
-// app-provisioning steps' outcome. All three are best-effort: a failure is
-// logged and returned as degraded=true so the caller requeues, but NEVER aborts
-// the reconcile — the console edge must not gate on, nor be gated by, the
-// vCluster/app pipeline. DNS is ordered first so the name resolves the moment
-// the cert/route land. Every step is a no-op when parentDomain is empty (the Org
-// has no public hostname yet → it is reached via the Sovereign-wide
-// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
-func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
+// reconcileConsoleServing brings up the last piece of the per-Org customer
+// console EDGE — the console HTTPRoute (which wires /auth/org-handover →
+// catalyst-api and / → catalyst-ui), in every region — for an Org that has a
+// public pool hostname (spec.tenantPublic.parentDomain). It is called FIRST in
+// Reconcile (issue #4999), right after the DNS step (dnsStep, CTL-202, so the
+// name resolves the moment the cert/route land), the identity step
+// (identityStep, CTL-203, the console callback on the client) and the TLS step
+// (tlsStep, CTL-204, the certificate and the listeners), so the owner can SIGN
+// IN regardless of the app-provisioning steps' outcome. It is best-effort: a
+// failure is logged and returned as degraded=true so the caller requeues, but
+// NEVER aborts the reconcile — the console edge must not gate on, nor be gated
+// by, the vCluster/app pipeline. It is a no-op when parentDomain is empty (the
+// Org has no public hostname yet → it is reached via the Sovereign-wide
+// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false and there is no
+// condition. Otherwise it returns the one condition ConsoleRouteReady.
+func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (conds []orgapi.Condition, degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantDNS(ctx, org); err != nil {
-		log.Error(err, "tenant pool-DNS reconcile (transient — requeue)")
-		degraded = true
-	}
-	if _, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil {
-		log.Error(err, "tenant console TLS reconcile (transient — requeue)")
-		degraded = true
-	}
-	if _, err := r.reconcileTenantRoute(ctx, org); err != nil {
+	_, err := r.reconcileTenantRoute(ctx, org)
+	if err != nil {
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
-		degraded = true
 	}
-	// #6509 — register the CONCRETE per-Org console callback
-	// `https://console.<slug>.<poolTLD>/*` on the sovereign realm's
-	// catalyst-ui client. Without this the per-Org console login 400s
-	// `invalid_redirect_uri` at Keycloak: the browser redirects with
-	// client_id=catalyst-ui and Keycloak validates redirect_uri against that
-	// client's redirectUris, but #6504's mid-host wildcard
-	// (`console.*.<pool>/*`) is INERT on Keycloak 26.3 (only a trailing `*`
-	// is honored). Best-effort + degraded-requeue, sibling of the DNS/TLS/route
-	// trio above: a Keycloak blip retries on the 30s cadence and must not block
-	// the Org's other outputs. No-op when the Org has no pool parentDomain.
-	if err := r.reconcileConsoleRedirectURI(ctx, org); err != nil {
-		log.Error(err, "per-Org console redirectUri registration (transient — requeue)")
-		degraded = true
-	}
-	return degraded
-}
-
-// reconcileConsoleRedirectURI registers the concrete per-Org console callback
-// on the sovereign realm's catalyst-ui client (#6509). No-op when the Org has
-// not engaged the tenant-networking up-path (no pool parentDomain) — such an
-// Org signs in on the Sovereign-admin host, already covered by the static
-// `https://console.<sovereignFQDN>/*` redirectUri. The console subdomain
-// defaults to spec.slug, matching reconcileTenantRoute's host derivation, so a
-// custom spec.tenantPublic.subdomain registers the host actually served.
-func (r *Reconciler) reconcileConsoleRedirectURI(ctx context.Context, org *orgapi.Organization) error {
-	if r.Keycloak == nil {
-		// No Keycloak wired (Catalyst-Zero / a unit test exercising only the
-		// console-serving trio) — nothing to register.
-		return nil
-	}
-	tp := org.Spec.TenantPublic
-	parentDomain := strings.TrimSpace(tp.ParentDomain)
-	if parentDomain == "" {
-		return nil
-	}
-	subdomain := strings.TrimSpace(tp.Subdomain)
-	if subdomain == "" {
-		subdomain = org.Spec.Slug
-	}
-	return r.Keycloak.RegisterOrgConsoleRedirectURI(ctx, subdomain, parentDomain)
+	return consoleRouteConditions(org, err), err != nil
 }
 
 // readyOrgMessage is the Organization's Ready=True condition message. It names
@@ -1355,15 +1491,42 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 	return false
 }
 
+// writeFinalizers is the one writer of the Organization's finalizers. It
+// applies change to org and, when change reports a change, writes it as a
+// merge patch against the copy taken before: the body holds
+// metadata.finalizers and the resourceVersion of the read, never spec. A
+// whole-object update would also send spec.identity, spec.tenantPublic and the
+// other value structs of spec that an Organization Flux applied from Git
+// lacks; the intent lock at deny refuses that as a change of desired state
+// outside Git (CTL-209). The resourceVersion keeps the conflict check of the
+// update it replaces: a patch on a stale copy fails and is retried.
+func (r *Reconciler) writeFinalizers(ctx context.Context, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	return patchFinalizers(ctx, r.Client, org, change)
+}
+
+// patchFinalizers is writeFinalizers for any client: the agent-space
+// reconciler (agent_space_reconciler.go) writes its finalizer the same way.
+func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	unpatched := &orgapi.Organization{}
+	org.DeepCopyInto(unpatched)
+	if !change(org) {
+		return false, nil
+	}
+	return true, c.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
+}
+
 // fail records a Failed condition + non-zero observedGeneration so the
-// operator console can surface the error. Returns a controller-runtime
-// requeue so transient failures (network blips) self-heal.
-func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string) (ctrl.Result, error) {
+// operator console can surface the error, followed by the conditions of the
+// steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
+// TLSReady, CTL-204).
+// Returns a controller-runtime requeue so transient failures (network blips)
+// self-heal.
+func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
-	st := orgapi.OrganizationStatus{
-		Conditions: []orgapi.Condition{
+	return r.failWith(ctx, org, reason, orgapi.OrganizationStatus{
+		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
 				Status:             "False",
@@ -1371,17 +1534,88 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 				Message:            message,
 				LastTransitionTime: metav1.NewTime(time.Now()),
 			},
-		},
+		}, ran...),
 		ObservedGeneration: org.Generation,
-	}
+	})
+}
+
+// failWith writes the status of a reconcile that fails closed and returns its
+// requeue: the one place both fail and holdStatus return through.
+func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, reason string, st orgapi.OrganizationStatus) (ctrl.Result, error) {
 	// Best-effort patch — if it fails we still want the requeue.
 	_ = r.patchStatus(ctx, org, st)
-	// Drift errors don't requeue (they need operator action). Other
+	// Drift errors don't requeue (they need operator action), nor does the
+	// hold of the retired source (CTL-208): the watch on that source enqueues
+	// the Organization when it is suspended or gone; nor does the hold on the
+	// kit's Keycloak version: the watch on that HelmRelease enqueues it. Other
 	// reasons do.
-	if reason == "SlugMetadataMismatch" {
+	if reason == "SlugMetadataMismatch" || reason == retiredSourceHoldReason || reason == keycloakVersionHoldReason {
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+}
+
+// holdStatus is the status of a reconcile that fails closed before anything is
+// written to Git (BSS-103: the committed offer is unknown, or a plan slug is
+// not a label value). Unlike fail, which rebuilds the status from one Ready
+// condition and so wipes what earlier reconciles established, it keeps every
+// field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
+// iacBootstrap, observedGeneration and every other condition — and replaces
+// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// that is no longer true was withdrawn before (withdrawServing). It returns through
+// failWith, so it requeues in 30 s like fail; the offer source also enqueues
+// every Organization when the offer arrives or changes.
+func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
+	st := org.Status
+	st.Conditions = make([]orgapi.Condition, 0, len(org.Status.Conditions)+len(held))
+	st.Conditions = append(st.Conditions, org.Status.Conditions...)
+	reason := ""
+	for _, h := range held {
+		reason = h.Reason
+		r.Log.Error(errors.New(h.Reason), h.Message, "organization", org.Name, "slug", org.Spec.Slug, "condition", h.Type)
+		replaced := false
+		for i := range st.Conditions {
+			if st.Conditions[i].Type == h.Type {
+				st.Conditions[i], replaced = h, true
+			}
+		}
+		if !replaced {
+			st.Conditions = append(st.Conditions, h)
+		}
+	}
+	return r.failWith(ctx, org, reason, st)
+}
+
+// withdrawServing corrects a live TLSReady or ConsoleRouteReady that says True
+// while this pass did not find it so: catalyst-api acts on both together. It
+// writes the pass's own condition in its place, or removes it when the pass has
+// none (no pool host any more), and leaves the rest of the status as it is. The
+// pass goes on from the corrected object. A failed write is an error, so the
+// pass is retried.
+func (r *Reconciler) withdrawServing(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
+	updated := org.DeepCopyObject().(*orgapi.Organization)
+	changed := false
+	for _, typ := range []string{tlsReadyType, consoleRouteReadyType} {
+		own := slices.DeleteFunc(slices.Clone(found), func(c orgapi.Condition) bool { return c.Type != typ })
+		i := slices.IndexFunc(updated.Status.Conditions, func(c orgapi.Condition) bool { return c.Type == typ && c.Status == "True" })
+		if i < 0 || (len(own) > 0 && own[0].Status == "True") {
+			continue
+		}
+		updated.Status.Conditions, changed = slices.Replace(updated.Status.Conditions, i, i+1, own...), true
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.Status().Update(ctx, updated); err != nil {
+		return fmt.Errorf("withdraw what the status says of the serving: %w", err)
+	}
+	org.Status, org.ResourceVersion = updated.Status, updated.ResourceVersion
+	return nil
+}
+
+// statusCondition is a False condition of the given type, reason and message.
+func statusCondition(typ, reason, message string) orgapi.Condition {
+	return orgapi.Condition{Type: typ, Status: "False", Reason: reason, Message: message, LastTransitionTime: metav1.NewTime(time.Now())}
 }
 
 // withSuspendedCondition appends the billing-enforcement condition
@@ -1414,7 +1648,7 @@ func (r *Reconciler) patchStatus(ctx context.Context, org *orgapi.Organization, 
 	// `vcluster/apps/kustomization.yaml` merge-write), turning the controller
 	// into a CONTINUOUS competing writer on the branch HEAD — one the funnel
 	// cart-install's finite compare-and-swap budget could never out-run, so the
-	// purchased app never landed (hw282). Carry forward each condition's
+	// purchased app never landed (one Sovereign). Carry forward each condition's
 	// LastTransitionTime when its (Status,Reason,Message) is unchanged, then SKIP
 	// the write entirely when the resulting status is byte-equal to the live one.
 	// The reconciler now re-fires only on a real state change or the explicit
@@ -1486,95 +1720,56 @@ func isConcurrentWriterCASLoss(err error) bool {
 		strings.Contains(s, "repository file already exists")
 }
 
-// upsertUserAccess writes (or updates) a single-grant UserAccess CR
-// scoped to the Organization. The CR shape mirrors
-// platform/crossplane-claims/chart/tests/fixtures/useraccess-sample.yaml.
-//
-// The CR is CLUSTER-scoped (Refs #4773) — no metadata.namespace — because
-// the useraccess-controller materializes the RoleBinding into the Org's
-// own namespace (≠ where the CR lives) and owns it via an ownerReference;
-// a namespaced owner cannot own a cross-namespace RoleBinding (the GC
-// would delete it). See the top-of-file note on userAccessGVR for the
-// full ownerRef rationale.
-//
-// Slice C5 (useraccess-controller) consumes the CR and materialises the
-// RoleBindings.
-func (r *Reconciler) upsertUserAccess(ctx context.Context, org *orgapi.Organization, owner orgapi.OrganizationOwner) error {
-	// Sanitize the email into a label-safe leaf: "ceo@acme.com" →
-	// "ceo-at-acme-com". Keeps the CR name deterministic + RFC 1123-
-	// compliant.
-	emailLeaf := sanitizeEmail(owner.Email)
-	name := fmt.Sprintf("%s-%s", org.Spec.Slug, emailLeaf)
+// OwnerGrantsReadyCondition is the condition of the owner grants (step 4).
+const OwnerGrantsReadyCondition = "OwnerGrantsReady"
 
-	// Map Org owner role to UserAccess role. Per the unified design
-	// §6.2 "owner" is the highest tier; the existing XRD uses the
-	// admin/editor/viewer naming. Map owner→admin, admin→admin,
-	// developer→editor, viewer→viewer.
-	role := mapOwnerToUARole(owner.Role)
+// ownerGrantName is the name of the grant of the owner with e-mail email of
+// Organization slug: <slug>-<sanitized e-mail>. catalyst-api derives the same
+// name (package intent of the API, OwnerGrants); the grants this controller
+// once wrote carry it too, so the files take them over in place.
+func ownerGrantName(slug, email string) string {
+	return fmt.Sprintf("%s-%s", slug, sanitizeEmail(email))
+}
 
-	desired := unstructured.Unstructured{}
-	desired.SetGroupVersionKind(userAccessGVK)
-	desired.SetName(name)
-	// No SetNamespace: UserAccess is cluster-scoped (Refs #4773).
-	desired.SetLabels(map[string]string{
-		"openova.io/organization":      org.Spec.Slug,
-		"openova.io/sovereign":         org.Spec.SovereignRef,
-		"openova.io/managed-by":        "organization-controller",
-		"app.kubernetes.io/managed-by": "catalyst",
-	})
-	// OwnerReferences only work cluster-internally; safe across
-	// namespaces because Organization CRs are cluster-scoped.
-	desired.SetOwnerReferences([]metav1.OwnerReference{
-		{
-			APIVersion: orgapi.GroupVersion.String(),
-			Kind:       "Organization",
-			Name:       org.Name,
-			UID:        org.UID,
-			Controller: ptrBool(true),
-		},
-	})
-	desired.Object["spec"] = map[string]any{
-		"user": map[string]any{
-			"keycloakSubject": owner.Email,
-		},
-		"sovereignRef": org.Spec.Slug, // per-Org scope; per-Sovereign scope is the parent
-		"applications": []any{
-			map[string]any{
-				"app":  org.Spec.Slug, // Org-level grant; namespaces resolve to the vCluster ns
-				"role": role,
-				"namespaces": []any{
-					org.Spec.Slug,
-				},
-			},
-		},
-	}
-
-	// Find-or-create using the runtime client. We use unstructured so
-	// the controller doesn't need a generated-types dependency on the
-	// access.openova.io group (which lives under platform/crossplane-
-	// claims/ today).
-	current := unstructured.Unstructured{}
-	current.SetGroupVersionKind(userAccessGVK)
-	if err := r.Get(ctx, client.ObjectKey{Name: name}, &current); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get UserAccess %s: %w", name, err)
+// ownerGrantsCondition reads the grant of each owner of org (a cluster-scoped
+// UserAccess, Refs #4773; the useraccess-controller materialises its
+// RoleBindings) and writes nothing. True when every owner has one; False,
+// OwnerGrantPending, naming the grants that are not there yet; Unknown,
+// OwnerGrantUnreadable, when a read failed for another reason (not evidence
+// of absence).
+func (r *Reconciler) ownerGrantsCondition(ctx context.Context, org *orgapi.Organization) orgapi.Condition {
+	cond := orgapi.Condition{Type: OwnerGrantsReadyCondition, LastTransitionTime: metav1.NewTime(time.Now())}
+	var missing, unread []string
+	seen := map[string]bool{}
+	for _, o := range org.Spec.Owners {
+		name := ownerGrantName(org.Spec.Slug, o.Email)
+		if seen[name] {
+			continue
 		}
-		// Create.
-		if err := r.Create(ctx, &desired); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				return nil
-			}
-			return fmt.Errorf("create UserAccess %s: %w", name, err)
+		seen[name] = true
+		ua := unstructured.Unstructured{}
+		ua.SetGroupVersionKind(userAccessGVK)
+		err := r.Get(ctx, client.ObjectKey{Name: name}, &ua)
+		switch {
+		case apierrors.IsNotFound(err):
+			missing = append(missing, name)
+		case err != nil:
+			unread = append(unread, fmt.Sprintf("%s (%v)", name, err))
 		}
-		return nil
 	}
-	// Update: copy desired spec onto current (preserves resourceVersion).
-	current.Object["spec"] = desired.Object["spec"]
-	current.SetLabels(desired.GetLabels())
-	if err := r.Update(ctx, &current); err != nil {
-		return fmt.Errorf("update UserAccess %s: %w", name, err)
+	switch {
+	case len(missing) > 0:
+		cond.Status, cond.Reason = "False", "OwnerGrantPending"
+		cond.Message = "no UserAccess yet for " + strings.Join(missing, ", ") +
+			": catalyst-api commits the grant of each owner to Git with the Organization, and Flux applies it"
+	case len(unread) > 0:
+		cond.Status, cond.Reason = "Unknown", "OwnerGrantUnreadable"
+		cond.Message = "the grant could not be read: " + strings.Join(unread, ", ")
+	default:
+		cond.Status, cond.Reason = "True", "OwnerGrantsPresent"
+		cond.Message = "every owner has its UserAccess"
 	}
-	return nil
+	return cond
 }
 
 // sanitizeEmail converts an email into a DNS-label-safe leaf. The
@@ -1596,23 +1791,6 @@ func sanitizeEmail(email string) string {
 	out = strings.Trim(out, "-")
 	return out
 }
-
-// mapOwnerToUARole maps Organization.spec.owners[].role → UserAccess
-// applications[].role per the existing XRD's role enum.
-func mapOwnerToUARole(role string) string {
-	switch strings.ToLower(role) {
-	case "owner", "admin":
-		return "admin"
-	case "developer":
-		return "editor"
-	case "viewer":
-		return "viewer"
-	default:
-		return "viewer"
-	}
-}
-
-func ptrBool(b bool) *bool { return &b }
 
 // federationAlias returns the deterministic per-Org IdP alias.
 // Convention (per F2 brief): `<provider>-<slug>` — e.g.

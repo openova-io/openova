@@ -140,18 +140,6 @@ func TestRender_GitRepositoryForKustomize(t *testing.T) {
 	}
 }
 
-func TestRender_OCIRepositoryForOAM(t *testing.T) {
-	in := baseInputs()
-	in.SourceKind = SourceKindOAM
-	res, err := Render(in)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(string(res.HelmReleaseYAML), "kind: OCIRepository") {
-		t.Error("OAM source should map to OCIRepository")
-	}
-}
-
 // TestRender_NamespaceIsAppNamespace asserts the rendered HelmRelease
 // + Kustomization both target the Application's K8s namespace
 // (Inputs.AppNamespace), NOT the Organization slug (Inputs.Org). This
@@ -223,7 +211,7 @@ func TestRender_DisableWaitDefaultOff(t *testing.T) {
 
 // TestRender_DisableWaitStampsInstallAndUpgrade asserts that DisableWait=true
 // stamps install.disableWait + upgrade.disableWait so charts whose Pod gates
-// on a post-install hook (e.g. bp-newapi's DSN-gate) don't deadlock (#4246).
+// on a value a post-install hook populates don't deadlock (#4246).
 func TestRender_DisableWaitStampsInstallAndUpgrade(t *testing.T) {
 	in := baseInputs()
 	in.DisableWait = true

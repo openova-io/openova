@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Render and run test of templates/pull-robot-job.yaml (SOV-161). CI runs every
 # chart/tests/*.sh as `bash <script> <chart dir>`. Each case is named where it runs.
-# Cases 1 to 6 render the chart and need bash, helm and Python with PyYAML only.
-# Case 7 runs the Job's script against stand-ins for curl (Harbor) and kubectl
-# (the pull Secret), so it needs jq and base64 too.
-# `bash <script> <chart dir> render` runs cases 1 to 6 only, for a place without
+# Cases 1 to 6 and 8 render the chart and need bash, helm, yq and Python with
+# PyYAML only. Case 7 runs the Job's script against stand-ins for curl (Harbor)
+# and kubectl (the pull Secret), so it needs jq and base64 too.
+# `bash <script> <chart dir> render` runs cases 1 to 6 and 8 only, for a place without
 # jq. Without that word every case runs, and a missing jq fails the test: case 7
 # is never left out silently.
 set -euo pipefail
@@ -65,7 +65,7 @@ assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "harbor-pull-r
 assert job["metadata"]["name"].startswith("harbor-pull-robot-"), job["metadata"]["name"]
 assert job["metadata"]["namespace"] == "harbor"
 assert "helm.sh/hook" not in (job["metadata"].get("annotations") or {}), "the Job must not be a Helm hook"
-assert pod["restartPolicy"] == "Never"
+assert pod["restartPolicy"] == "OnFailure"
 assert pod["serviceAccountName"] == "harbor-pull-robot"
 assert pod["automountServiceAccountToken"] is True
 assert pod["securityContext"]["runAsNonRoot"] is True
@@ -109,6 +109,14 @@ r4="$(inspect "$TMP/4.yaml" "$TMP/4.sh")"
 [ "${r4#* | }" = "local-pull-hw-me-east-1 | $HOST | flux-system/kit-pull" ] || fail "with a region key: $r4"
 [ "${r4%% | *}" != "${r2%% | *}" ] || fail "the Job name did not change with its inputs"
 
+echo "[pull-robot] Case 4b: the switch to the own registry runs the Job again (SOV-677)"
+render --set pullRobot.host=$HOST --set pullRobot.consume=local > "$TMP/4b.yaml"
+r4b="$(inspect "$TMP/4b.yaml" "$TMP/4b.sh")"
+[ "${r4b%% | *}" != "${r2%% | *}" ] || fail "consume=local renders the same Job name, so the finished Job never runs again"
+env_of() { V="$2" yq -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == strenv(V)) | .value' "$1"; }
+[ "$(env_of "$TMP/4b.yaml" SOVEREIGN_CONSUME)" = local ] && [ "$(env_of "$TMP/2.yaml" SOVEREIGN_CONSUME)" = origin ] || fail "the Job's SOVEREIGN_CONSUME is not pullRobot.consume"
+[ "$(env_of "$TMP/4b.yaml" HOSTED_IMAGES)" = ghcr.io/openova-io/openova ] || fail "the Job does not name the first-party images"
+
 echo "[pull-robot] Case 5: enabled=false"
 nothing "$TMP/5.yaml" --set pullRobot.host=$HOST --set pullRobot.enabled=false \
   || fail "a Job rendered with enabled=false, or the chart did not render: $(tail -5 "$TMP/5.yaml")"
@@ -150,6 +158,8 @@ done
 render -f "$TMP/6-full-values.yaml" > "$TMP/6-full.yaml"
 r6="$(inspect "$TMP/6-full.yaml" "$TMP/6.sh")"
 [ "${r6#* | }" = "local-pull-region-a | $HOST | flux-system/ghcr-pull" ] || fail "slot 19 with the full values: $r6"
+grep -q -F 'consume: "${SOVEREIGN_CONSUME:=origin}"' "$REPO/clusters/_template/bootstrap-kit/19-harbor.yaml" \
+  || fail "slot 19 does not hand SOVEREIGN_CONSUME to pullRobot.consume"
 for set in kit kit-null; do
   nothing "$TMP/6-$set.yaml" -f "$TMP/6-$set-values.yaml" \
     || fail "slot 19 with the kit keys only (no LOCAL_REGISTRY_HOST), set $set, rendered a Job, or the chart did not render: $(tail -5 "$TMP/6-$set.yaml")"
@@ -158,6 +168,38 @@ grep -q -x -F '  host: null' "$TMP/6-kit-null-values.yaml" || fail "the set kit-
 render -f "$TMP/6-host-null-values.yaml" > "$TMP/6-host-null.yaml"
 r6n="$(inspect "$TMP/6-host-null.yaml" "$TMP/6n.sh")"
 [ "${r6n#* | }" = "local-pull | $HOST | flux-system/ghcr-pull" ] || fail "slot 19 with a host and a null origin host and region key: $r6n"
+
+echo "[pull-robot] Case 8: the release-sync login Job (SOV-520)"
+# The Job writes the push and pull login of the release project to one OpenBao
+# entry; the CronJob release-sync mounts it, and the producer release-sync-login
+# of bp-openbao may write only that path. The one path is compared across the
+# three files here, so they cannot drift.
+LJ=templates/release-sync-login-job.yaml
+LMARK="# Source: bp-harbor/$LJ"
+helm template harbor . --namespace harbor --show-only $LJ --set pullRobot.host=$HOST --set pullRobot.regionKey=Fsn1 > "$TMP/8.yaml"
+[ "$(yq -N '.kind' "$TMP/8.yaml" | tr '\n' ' ')" = "ServiceAccount Job SecretProviderClass " ] || fail "release-sync login: the objects are $(yq -N '.kind' "$TMP/8.yaml" | tr '\n' ' ')"
+lenv() { yq -N "select(.kind == \"Job\") | .spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/8.yaml"; }
+want_perms='[{"access":[{"action":"push","resource":"repository"},{"action":"pull","resource":"repository"}],"kind":"project","namespace":"openova-io"}]'
+[ "$(lenv ROBOT_PERMISSIONS)" = "$want_perms" ] || fail "release-sync login: the robot's permissions are $(lenv ROBOT_PERMISSIONS)"
+[ "$(lenv ROBOT_NAME)" = release-sync-fsn1 ] || fail "release-sync login: the robot is $(lenv ROBOT_NAME), not one per region"
+[ "$(lenv LOCAL_REGISTRY_HOST)" = "$HOST" ] || fail "release-sync login: the host is $(lenv LOCAL_REGISTRY_HOST)"
+[ "$(yq -N 'select(.kind == "Job") | .spec.template.spec.serviceAccountName' "$TMP/8.yaml")" = harbor-release-sync-login ] || fail "release-sync login: the Job runs as another ServiceAccount"
+OB_VALUES="$REPO/platform/openbao/chart/values.yaml"
+SPC_FILE="$REPO/clusters/_template/release-sync/secretproviderclass.yaml"
+producer="$(yq -N -o=json -I=0 '[.producers[] | select(.name == "release-sync-login")]' "$OB_VALUES")"
+[ "$(yq -N '.[0].serviceAccount + " " + .[0].namespace + " " + (length | tostring) + " " + (.[0].paths | length | tostring)' <<<"$producer")" = "harbor-release-sync-login harbor 1 1" ] \
+  || fail "release-sync login: bp-openbao's producer is not the one pattern of the Job's ServiceAccount: $producer"
+[ "$(lenv OPENBAO_ROLE)" = "producer-release-sync-login" ] || fail "release-sync login: the OpenBao role is $(lenv OPENBAO_ROLE)"
+job_path="$(lenv OPENBAO_PATH)"
+producer_path="$(yq -N '.[0].paths[0]' <<<"$producer")"
+spc_path="$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects' "$SPC_FILE" | yq -N '.[] | select(.objectName == "config.json") | .secretPath')"
+[ -n "$job_path" ] && [ "mounted/data/$job_path" = "$spc_path" ] && [ "$job_path" = "$producer_path" ] \
+  || fail "release-sync login: one path in three files differs: Job '$job_path', producer '$producer_path', SecretProviderClass '$spc_path'"
+nothing "$TMP/8b.yaml" --set pullRobot.host=$HOST --set pullRobot.originHost=$HOST || fail "release-sync login: the template was checked on a failed render"
+! grep -q -x -F "$LMARK" "$TMP/8b.yaml" || fail "release-sync login: a Job rendered for the origin host"
+helm template harbor . --namespace harbor --set pullRobot.host=$HOST --set releaseSyncLogin.enabled=false > "$TMP/8c.yaml"
+! grep -q -x -F "$LMARK" "$TMP/8c.yaml" || fail "release-sync login: a Job rendered with releaseSyncLogin.enabled=false"
+grep -q -x -F "$LMARK" "$TMP/2c.yaml" || fail "release-sync login: no Job renders with a host"
 
 if [ "$MODE" = render ]; then
   echo "pull-robot-job: the render cases passed (mode render: case 7 did not run)"
@@ -200,12 +242,12 @@ base = "/" + path.split("?", 1)[0]
 open(st + "/calls.log", "a").write("%s %s\n" % (method, base))
 admin = auth == "admin:" + open(os.environ["ADMIN_FILE"]).read()
 code, body = 404, {}
-if base == "/api/v2.0/ping":
-    code, body = 200, "Pong"
-elif base == "/service/token":
+if base in ("/api/v2.0/ping", "/service/token"):  # like Harbor: a wrong login gets a token too, one that grants nothing
+    code, body = 200, {"token": "t"} if "token" in base else "Pong"
+elif base == "/v2/":
     user, _, pw = (auth or "").partition(":")
     ok = any(r["name"] == user and r["secret"] == pw and not r["disable"] for r in h["robots"])
-    code, body = (200, {"token": "t"}) if ok else (401, {"errors": [{"code": "UNAUTHORIZED"}]})
+    code, body = (200, {}) if ok else (401, {"errors": [{"code": "UNAUTHORIZED"}]})
 elif not admin:
     code, body = 401, {"errors": [{"code": "UNAUTHORIZED"}]}
 elif base == "/api/v2.0/robots" and method == "GET":
@@ -246,16 +288,16 @@ f = st + "/secret.json"
 if not os.path.exists(f) or kind != "secret":
     sys.stderr.write('Error from server (NotFound): secrets "%s" not found\n' % name); sys.exit(1)
 s = json.load(open(f))
-if s["metadata"] != {"name": name, "namespace": ns}:
+if (s["metadata"]["name"], s["metadata"]["namespace"]) != (name, ns):
     sys.stderr.write('Error from server (NotFound): secrets "%s" not found\n' % name); sys.exit(1)
 if verb == "get":
     assert a[a.index("-o") + 1] == "json"
-    print(json.dumps(s))
+    print(json.dumps(s)); os.path.exists(st + "/swap.json") and os.rename(st + "/swap.json", f)  # another writer, right after the read
 elif verb == "patch":
     assert "--type=merge" in a
     p = json.loads(a[a.index("-p") + 1])
-    assert set(p) == {"data"}, p
-    s["data"].update(p["data"])
+    assert set(p) <= {"metadata", "data"}, p; p.get("metadata", s["metadata"])["resourceVersion"] == s["metadata"]["resourceVersion"] or sys.exit("Error from server (Conflict): the object has been modified")
+    s["data"].update(p["data"]); s["metadata"]["resourceVersion"] += "1"
     json.dump(s, open(f, "w"))
 else:
     sys.exit(2)
@@ -267,30 +309,32 @@ GHCR='{"username":"bot","password":"ghcr-pw","auth":"Ym90OmdoY3ItcHc="}'
 # put_secret <auths object> writes the pull Secret; harbor <robots> writes Harbor's state.
 put_secret() {
   jq -n -c --argjson a "$1" --arg c "$(jq -n -c --argjson a "$1" '{auths: $a}' | base64 -w0)" \
-    '{metadata: {name: "ghcr-pull", namespace: "flux-system"}, data: {".dockerconfigjson": $c}}' > "$ST/secret.json"
+    '{metadata: {name: "ghcr-pull", namespace: "flux-system", resourceVersion: "7"}, data: {".dockerconfigjson": $c}}' > "$ST/secret.json"
 }
+IMAGES=ghcr.io/openova-io/openova
 harbor() { jq -n -c --argjson r "$1" '{robots: $r, next_id: 10}' > "$ST/harbor.json"; }
 auths() { jq -r '.data[".dockerconfigjson"]' "$ST/secret.json" | base64 -d; }
 run() {
   : > "$ST/calls.log"
   env -i PATH="$BIN:$PATH" ST="$ST" ADMIN_FILE="$ADMIN_FILE" \
     HARBOR_CORE_URL=http://harbor-core.harbor.svc.cluster.local LOCAL_REGISTRY_HOST=$HOST \
+    SOVEREIGN_CONSUME="${CONSUME:-origin}" HOSTED_IMAGES="$IMAGES" \
     ROBOT_NAME=local-pull PULL_CONFIG_NAME=ghcr-pull PULL_CONFIG_NAMESPACE=flux-system \
     sh "$TMP/run.sh" > "$ST/out.log" 2>&1
 }
 count() { grep -c -x -F "$1" "$ST/calls.log" || true; }
 check_entry() {
-  python3 - "$ST" "$HOST" "$GHCR" <<'PY'
+  python3 - "$ST" "$HOST" "$GHCR" "$@" <<'PY'
 import base64, json, sys
-st, host, ghcr = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+st, host, ghcr, own = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[2:3] + sys.argv[4:]
 s = json.load(open(st + "/secret.json"))
 auths = json.loads(base64.b64decode(s["data"][".dockerconfigjson"]))["auths"]
 (robot,) = [r for r in json.load(open(st + "/harbor.json"))["robots"] if r["name"] == "robot$local-pull"]
 want = {"username": robot["name"], "password": robot["secret"],
         "auth": base64.b64encode((robot["name"] + ":" + robot["secret"]).encode()).decode()}
-assert auths[host] == want, (auths[host], want)
+assert [auths.get(k) for k in own] == [want] * len(own), (own, auths, want)
 assert auths["ghcr.io"] == ghcr, "the ghcr.io entry changed"
-assert sorted(auths) == sorted(["ghcr.io", host]), sorted(auths)
+assert sorted(auths) == sorted(["ghcr.io"] + own), sorted(auths)
 PY
 }
 
@@ -331,6 +375,32 @@ jq -c '(.robots[] | select(.name == "robot$local-pull")).disable = true' "$ST/ha
 run || fail "disabled robot: $(cat "$ST/out.log")"
 [ "$(count 'POST /api/v2.0/robots')" = 1 ] || fail "disabled robot: $(cat "$ST/calls.log")"
 check_entry || fail "disabled robot: the pull Secret is wrong: $(auths)"
+
+echo "[pull-robot] Case 7h: once the region consumes its own registry, the first-party images' name has the login too (SOV-677)"
+CONSUME=local
+run || fail "consume local: $(cat "$ST/out.log")"
+[ "$(count 'POST /api/v2.0/robots')" = 0 ] || fail "consume local: the working robot was created again"
+check_entry "$IMAGES" || fail "consume local: the pull Secret is wrong: $(auths | jq -c '.auths | keys')"
+cp "$ST/secret.json" "$ST/secret-before.json"
+run || fail "consume local, second run: $(cat "$ST/out.log")"
+grep -q 'nothing to do' "$ST/out.log" && cmp -s "$ST/secret.json" "$ST/secret-before.json" || fail "consume local: a second run changed the Secret"
+jq -c '(.robots[] | select(.name == "robot$local-pull")).secret = "Changed2x"' "$ST/harbor.json" > "$ST/h.json" && mv "$ST/h.json" "$ST/harbor.json"
+run || fail "consume local, lost secret: $(cat "$ST/out.log")"
+check_entry "$IMAGES" || fail "consume local, lost secret: the two entries do not hold the new login"
+CONSUME=origin
+run || fail "back to the origin: $(cat "$ST/out.log")"
+check_entry || fail "back to the origin: the login would be sent to the origin for the first-party images: $(auths | jq -c '.auths | keys')"
+
+echo "[pull-robot] Case 7i: the origin's login, dropped while a run is under way, is not put back"
+CONSUME=local
+harbor '[]'; put_secret '{}'
+jq -c '.metadata.resourceVersion = "8"' "$ST/secret.json" > "$ST/swap.json"; put_secret "{\"ghcr.io\":$GHCR}"
+cp "$ST/swap.json" "$ST/dropped.json"
+if run; then fail "a run overwrote a Secret that changed after it was read: $(auths | jq -c '.auths | keys')"; fi
+cmp -s "$ST/secret.json" "$ST/dropped.json" || fail "a run that overlaps the drop changed the Secret: $(auths | jq -c '.auths | keys')"
+run || fail "the run after a refused patch: $(cat "$ST/out.log")"
+[ "$(auths | jq -c '.auths | keys')" = "[\"$IMAGES\",\"$HOST\"]" ] || fail "the run after a refused patch wrote $(auths | jq -c '.auths | keys')"
+CONSUME=origin
 
 echo "[pull-robot] Case 7f: no pull Secret fails before Harbor is changed"
 harbor '[]'; rm -f "$ST/secret.json"

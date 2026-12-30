@@ -1,11 +1,13 @@
 /**
  * liveStream — the shared server-sent-event streams of the console (CTL-360).
  *
- * Three streams exist:
+ * Four streams exist:
  *
  *   GET /api/v1/sovereigns/{id}/k8s/stream?kinds=<csv>   Kubernetes object events
  *   GET /api/v1/deployments/{depId}/jobs/stream          jobs hints, event name "jobs"
  *   GET /api/v1/sovereigns/{id}/compliance/stream        compliance hints, events "change" and "resync" (CMP-052)
+ *   GET /api/v1/ops/stream                               operations hints, event name "incident" (AIP-228):
+ *                                                        an incident or a judgement changed
  *
  * Rules:
  *   - One EventSource per stream endpoint and Sovereign (or deployment),
@@ -66,6 +68,19 @@ export type ComplianceFrame =
   | { type: 'change'; seq: number; cluster: string; scopes: ComplianceScopeRef[]; kinds: string[] }
   | { type: 'resync'; seq: number }
 
+/**
+ * One frame of the operations stream, a hint: kind is the action a person took
+ * (acknowledge, set_severity, merge, detach, resolve), "rules" when the rules
+ * decided signals into an incident, "judgement" when a judgement was answered,
+ * or the kind of a note. The stream carries only the session's Organization.
+ */
+export interface OpsHint {
+  organization: string
+  incidentId?: string
+  judgementId?: string
+  kind: string
+}
+
 export interface StreamListener<E> {
   event(e: E): void
   state(open: boolean): void
@@ -122,9 +137,35 @@ export function jobsStreamURL(deploymentId: string): string {
   return `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}/jobs/stream${withToken(new URLSearchParams())}`
 }
 
-/** The URL of the compliance stream of a Sovereign. */
+/**
+ * The id that stands for the Organization of the session where a Sovereign's
+ * id goes (CMP-141): its compliance routes are under /api/v1/org/compliance,
+ * and the API takes the Organization from the session, never from the URL.
+ */
+export const ORGANIZATION_HUB = '@organization'
+
+/** The base of the compliance routes of a Sovereign, or of the Organization of the session for ORGANIZATION_HUB. */
+export function complianceBase(sovereignId: string): string {
+  return sovereignId === ORGANIZATION_HUB ? `${API_BASE}/v1/org/compliance` : `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/compliance`
+}
+
+/** The URL of the compliance stream of a Sovereign, or of the Organization of the session. */
 export function complianceStreamURL(sovereignId: string): string {
-  return `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/compliance/stream${withToken(new URLSearchParams())}`
+  return `${complianceBase(sovereignId)}/stream${withToken(new URLSearchParams())}`
+}
+
+/** The URL of the operations stream of the session. */
+export function opsStreamURL(): string {
+  return `${API_BASE}/v1/ops/stream${withToken(new URLSearchParams())}`
+}
+
+function parseOps(data: string): OpsHint | null {
+  try {
+    const h = JSON.parse(data) as OpsHint
+    return h && typeof h.kind === 'string' ? h : null
+  } catch {
+    return null
+  }
 }
 
 function parseCompliance(data: string, eventName: string): ComplianceFrame | null {
@@ -316,6 +357,17 @@ export function subscribeCompliance(sovereignId: string, listener: StreamListene
   return subscribe<ComplianceFrame>(
     key,
     () => ({ key, eventNames: ['change', 'resync'], url: () => complianceStreamURL(sovereignId), parse: parseCompliance, kindOf: () => null }),
+    null,
+    listener,
+  )
+}
+
+/** Subscribes to the operations stream of the session: every subscriber hears every hint. Returns the unsubscribe. */
+export function subscribeOps(listener: StreamListener<OpsHint>): () => void {
+  const key = 'ops'
+  return subscribe<OpsHint>(
+    key,
+    () => ({ key, eventNames: ['incident'], url: () => opsStreamURL(), parse: parseOps, kindOf: () => null }),
     null,
     listener,
   )

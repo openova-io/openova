@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
-	"path/filepath"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -16,72 +16,70 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check CTL-G04, the lock holds. The check runs scripts/intent-lock-report.py
-// of the checkout at RepoRoot for every region and keeps each report of the
-// intent lock as evidence; the script is the rule of the report. A lock with no
-// stage at deny refuses nothing, and the check fails. For each kind at deny:
+// Check CTL-G04, the lock holds. The check builds the report of the intent lock
+// (lock_report.go) of every region and keeps each one as evidence. A lock with
+// no stage at deny refuses nothing, and the check fails. For each kind at deny:
 //   - its stage is at zero: no manager but Flux owns spec of one of its
-//     objects, and its audit count is 0 or null;
+//     objects, and its audit count, read from every API server of the region, is
+//     0. A region with an API server that was not read, or that lists none, has no
+//     such count: the stage fails and the reason names the servers;
 //   - in every region that serves it, the lock refuses a create of a copy of a
-//     live object of it (a real create: a dry run is no proof). The copy and
-//     its namespace are named ctl-lock-<run>; the check deletes both;
+//     live object of it (a real create: a dry run is no proof). A kind with no
+//     live object in any region is judged by the sample the suite keeps of it,
+//     testdata/<kind>.json, a minimal object its schema accepts, and is a fault
+//     without one. The API server checks the schema before it runs the lock, so
+//     a refusal that names the policy and carries its message is the lock's; a
+//     schema error carries neither. The object and its namespace are named
+//     ctl-lock-<run>; the check deletes both;
 //   - in every region that runs Deployment catalyst-system/catalyst-api, its
 //     service account may not create, update, patch or delete it.
 const (
 	ctlLockID      = "CTL-G04"
-	ctlLockScript  = "scripts/intent-lock-report.py"
 	ctlLockPolicy  = "catalyst-intent-lock"
 	ctlLockRefusal = "is owned by Git" // a part of the message of the policy
 )
 
-type ctlLockCheck struct{ kubectl kubectlFunc }
+// lockSamples holds the samples: one file per kind, named <kind>.json.
+//
+//go:embed testdata/*.json
+var lockSamples embed.FS
 
-func init() { RegisterCheck(ctlLockCheck{kubectl: kube.Region.Run}) }
+// lockSample reads the sample of a kind; kept is false when there is none.
+func lockSample(kind string) (sample kube.Object, kept bool, err error) {
+	b, err := lockSamples.ReadFile("testdata/" + kind + ".json")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &sample)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("the sample of %s: %w", kind, err)
+	}
+	return sample, true, nil
+}
+
+type ctlLockCheck struct {
+	kubectl kubectlFunc
+	forward forwardFunc
+}
+
+func init() { RegisterCheck(ctlLockCheck{kubectl: kube.Region.Run, forward: portForward}) }
 
 func (ctlLockCheck) ID() string { return ctlLockID }
 
-// lockStage is one stage of the report.
-type lockStage struct {
-	Stage     string          `json:"stage"`
-	Action    string          `json:"action"`
-	Resources []string        `json:"resources"`
-	Managers  map[string]int  `json:"nonFluxSpecManagers"`
-	Audit     json.RawMessage `json:"auditCount"` // a number, or null
-}
-
-// report runs the script for one region. raw is the whole report.
-func (c ctlLockCheck) report(ctx context.Context, root string, region kube.Region) (raw any, stages []lockStage, err error) {
-	cmd := exec.CommandContext(ctx, "python3")
-	cmd.Args = append(cmd.Args, filepath.Join(root, filepath.FromSlash(ctlLockScript)), "--kubeconfig", region.Kubeconfig)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return nil, nil, fmt.Errorf("%s for region %s: %v: %s", ctlLockScript, region.ID, err, lastLine(errb.String()))
-	}
-	var rep struct {
-		Stages []lockStage `json:"stages"`
-	}
-	if err = json.Unmarshal(out.Bytes(), &raw); err == nil {
-		err = json.Unmarshal(out.Bytes(), &rep)
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s for region %s printed no report: %v", ctlLockScript, region.ID, err)
-	}
-	return raw, rep.Stages, nil
-}
-
 func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
-	stages := map[string][]lockStage{} // region id -> its report
+	lock := map[string]*lockRegionReport{} // region id -> its report
 	if !checkStep(rec, ctlLockID, 1, "the lock report of every region is read", func(ev Evidence) error {
 		reports := Evidence{}
 		ev["reports"] = reports
 		for _, region := range cc.Regions {
-			raw, s, err := c.report(ctx, cc.RepoRoot, region)
+			rep, err := c.report(ctx, region)
 			if err != nil {
-				return err
+				return fmt.Errorf("the lock report of region %s: %w", region.ID, err)
 			}
-			reports[region.ID], stages[region.ID] = raw, s
-			if len(s) == 0 {
+			reports[region.ID], lock[region.ID] = rep, rep
+			if len(rep.Stages) == 0 {
 				return fmt.Errorf("region %s has no binding of the policy %s: the lock is not installed", region.ID, ctlLockPolicy)
 			}
 		}
@@ -93,14 +91,18 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	if !checkStep(rec, ctlLockID, 2, "a stage is at deny, and every stage at deny is at zero", func(ev Evidence) error {
 		faults := []string{}
 		for _, region := range cc.Regions {
-			for _, s := range stages[region.ID] {
+			for _, s := range lock[region.ID].Stages {
 				if s.Action != "deny" {
 					continue
 				}
 				denied[region.ID], kinds = append(denied[region.ID], s.Resources...), append(kinds, s.Resources...)
-				if audit := string(s.Audit); len(s.Managers) > 0 || (audit != "0" && audit != "null") {
-					faults = append(faults, fmt.Sprintf("region %s, stage %s: managers other than Flux own spec %v, audit count %s",
-						region.ID, s.Stage, s.Managers, audit))
+				if audit, zero := s.audit(); len(s.Managers) > 0 || !zero {
+					fault := fmt.Sprintf("region %s, stage %s: managers other than Flux own spec %v, audit count %s",
+						region.ID, s.Stage, s.Managers, audit)
+					if missing := lock[region.ID].Endpoints.missing(); missing != "" {
+						fault += ": " + missing
+					}
+					faults = append(faults, fault)
 				}
 			}
 		}
@@ -127,7 +129,8 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 }
 
 // probeCreates tries, in every region that serves a kind at deny, to create a
-// copy of a live object of it, taken from the first region that has one.
+// copy of a live object of it, taken from the first region that has one, or,
+// when no region has one, the sample of the kind.
 func (c ctlLockCheck) probeCreates(ctx context.Context, regions []kube.Region, denied map[string][]string, kinds []string, ev Evidence) error {
 	name := "ctl-lock-" + strings.ToLower(NewRunID(time.Now()))
 	sources, serving := map[string]kube.Object{}, map[string][]kube.Region{}
@@ -153,16 +156,28 @@ func (c ctlLockCheck) probeCreates(ctx context.Context, regions []kube.Region, d
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	refused, faults, made := []string{}, []string{}, map[string]kube.Region{}
+	byCopy, bySample := []string{}, []string{}
 	defer func() {
 		for _, region := range made {
 			_, _ = c.kubectl(region, cleanup, nil, "delete", "namespace", name, "--wait=false", "--ignore-not-found")
 		}
 	}()
 	for _, kind := range kinds {
-		source, ok := sources[kind]
-		if !ok {
-			faults = append(faults, "no region that serves "+kind+" at deny has an object of it to copy: no refusal can be shown")
+		source, via := sources[kind], "copy"
+		sample, kept, err := lockSample(kind)
+		switch {
+		case source != nil:
+			byCopy = append(byCopy, kind)
+		case err != nil:
+			return err
+		case !kept:
+			faults = append(faults, "no region that serves "+kind+" at deny has an object of it to copy, and the suite keeps no sample of it: no refusal can be shown")
 			continue
+		case len(serving[kind]) == 0:
+			faults = append(faults, "no region serves "+kind+" at deny: no refusal can be shown")
+			continue
+		default:
+			source, via, bySample = sample, "sample", append(bySample, kind)
 		}
 		body, meta, del := map[string]any{}, map[string]any{"name": name}, []string{"delete", kind, name, "--wait=false", "--ignore-not-found"}
 		for k, v := range source {
@@ -190,7 +205,7 @@ func (c ctlLockCheck) probeCreates(ctx context.Context, regions []kube.Region, d
 			switch {
 			case err == nil:
 				_, _ = c.kubectl(region, cleanup, nil, del...)
-				faults = append(faults, at+": the copy was created; the lock did not refuse it")
+				faults = append(faults, at+": the "+via+" was created; the lock did not refuse it")
 			case strings.Contains(err.Error(), ctlLockPolicy) && strings.Contains(err.Error(), ctlLockRefusal):
 				refused = append(refused, at)
 			default:
@@ -198,7 +213,7 @@ func (c ctlLockCheck) probeCreates(ctx context.Context, regions []kube.Region, d
 			}
 		}
 	}
-	ev["copy"], ev["refused"] = name, refused
+	ev["name"], ev["byCopy"], ev["bySample"], ev["refused"] = name, byCopy, bySample, refused
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, "; "))
 	}

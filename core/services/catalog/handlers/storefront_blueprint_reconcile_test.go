@@ -86,7 +86,7 @@ func blueprintSlugs(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatalf("read blueprints.json: %v", err)
 	}
-	// The file is an OBJECT wrapping the list ({generatedAt, blueprints[],
+	// The file is an OBJECT wrapping the list ({comment, blueprints[],
 	// bootstrapKit[]}), not a bare array. Asserting the wrapper shape here
 	// rather than guessing is deliberate: my first draft unmarshalled into a
 	// slice, which fails loudly — but a shape guess that happened to yield an

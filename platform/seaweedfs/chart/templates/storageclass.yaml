@@ -16,35 +16,24 @@ Why bp-seaweedfs ships this StorageClass (not bp-guacamole / overlay):
     PVC, bp-tempo cache, etc.) gets a single owner: this Blueprint.
   - Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every field
     is operator-tunable through `seaweedfsOverlay.storageClasses[]`.
-  - Per BLUEPRINT-AUTHORING.md §11 (umbrella ownership), per-Sovereign
-    overlays select the underlying provisioner via Flux `valuesFrom` so
-    Sovereigns map `seaweedfs-storage` → their cloud CSI provisioner
-    (`csi.hetzner.cloud` on Hetzner; everest/EVS on Huawei).
 
-#3971 — Default provisioner is `csi.hetzner.cloud` (the durable Hetzner
-Cloud CSI), NOT the ephemeral k3s local-path:
-  - k3s now runs `--disable=local-storage` (cloud-init), so the local-path
-    provisioner is FORBIDDEN — it is NEVER installed. A StorageClass with
-    `provisioner: rancher.io/local-path` is FORBIDDEN and non-functional
-    (no provisioner to bind) AND would be DENIED by the bp-kyverno-policies
-    local-path ENFORCE policy.
-  - bp-hcloud-csi (bootstrap-kit slot 55a) is now a `dependsOn` of the
-    stateful root slots (bp-cnpg / bp-mgmt-vcluster), so the cloud CSI +
-    its `hcloud-volumes` default class are guaranteed Ready before any
-    seaweedfs PVC binds.
-  - Non-Hetzner clouds override `seaweedfsOverlay.storageClasses[].provisioner`
-    to their own durable CSI (Huawei: everest/EVS — #3971 follow-up). NEVER
-    map this back to local-path.
+CLD-146 — the provisioner is the CSI driver of the Sovereign's cloud and
+has no default: the chart names no cloud. An enabled entry without a
+provisioner is refused at render with the sentence below; it never falls
+back to one cloud's driver. The bootstrap kit (slot 18) lists
+`seaweedfs-storage` with the kit key CLOUD_STORAGE_DRIVER, which the
+provider pack writes from its profile; an absent or empty key is refused
+here. #3971: never map a class to the k3s local-path provisioner on a
+Sovereign (never installed there, and DENIED by the bp-kyverno-policies
+local-path ENFORCE policy).
 
-Disabled by default (`seaweedfsOverlay.storageClasses[].enabled` per entry)
-so this template is a no-op until the operator explicitly opts in. The
-default values.yaml ships ONE entry (`seaweedfs-storage`) enabled to
-satisfy the bp-guacamole + bp-loki/mimir/tempo defaults, but a Sovereign
-that has its own pre-existing `seaweedfs-storage` class can disable the
-chart-rendered one cleanly.
+The chart's own values list no class, so its default render holds none.
 */}}
 {{- range $i, $sc := .Values.seaweedfsOverlay.storageClasses }}
 {{- if $sc.enabled }}
+{{- if not $sc.provisioner }}
+{{- fail (printf "bp-seaweedfs: the StorageClass %q (seaweedfsOverlay.storageClasses[%d]) has no provisioner: set it to the CSI driver of the cloud (the bootstrap kit sets it from the kit key CLOUD_STORAGE_DRIVER, which the provider pack writes); there is no default" (toString $sc.name) $i) }}
+{{- end }}
 ---
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -62,7 +51,7 @@ metadata:
     {{- with $sc.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-provisioner: {{ $sc.provisioner | default "csi.hetzner.cloud" | quote }}
+provisioner: {{ $sc.provisioner | quote }}
 reclaimPolicy: {{ $sc.reclaimPolicy | default "Delete" | quote }}
 volumeBindingMode: {{ $sc.volumeBindingMode | default "WaitForFirstConsumer" | quote }}
 allowVolumeExpansion: {{ $sc.allowVolumeExpansion | default true }}

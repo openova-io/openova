@@ -3055,7 +3055,8 @@ name: bp-catalyst-platform
 # openova-org-tenants GitRepository had NO secretRef -> "authentication
 # required" forever, repo-present-or-not. Add a Flux basic-auth Secret
 # (org-tenants-gitrepo-auth-secret.yaml, sourced from the catalyst-gitea-token
-# PAT) + wire orgTenants.gitRepository.secretRef. Also fix the repo-bootstrap
+# PAT) + wire the GitRepository's secretRef (values now at
+# giteaFluxAuth.secretRef, CTL-208). Also fix the repo-bootstrap
 # hook's /api/v1/version probe to authenticate (anon /version = 403 under
 # REQUIRE_SIGNIN_VIEW burned all 168 loop passes on hw133).
 # 1.4.617 (#3454, 2026-06-14): RBAC-race fix in the repo-bootstrap hook (1.4.616
@@ -4112,7 +4113,7 @@ name: bp-catalyst-platform
 #   push grant on secret/openova/apps/*); bp-self-sovereign-cutover 0.1.207
 #   (secondary ghcr-pull keeps the Reflector annotations); bp-reflector (sized
 #   from hw307 OOMKill evidence).
-version: 1.4.2588
+version: 1.4.2834
 # 1.4.1481 — #6293: catalog-seed advances bp-self-sovereign-cutover
 #   0.1.186 -> 0.1.187, the release that stops step-06 from patching five
 #   HelmRepositories it does not own and then grading itself on whether they
@@ -4299,7 +4300,7 @@ version: 1.4.2588
 # scripts/check-chart-version-forward.sh (#5743) fails unless the two match —
 # main was carrying a pre-existing 1.4.1330/1.4.1329 split, so this bump heals
 # it in the same commit, exactly as the documented self-heal contract does.
-appVersion: 1.4.2588
+appVersion: 1.4.2827
 # 1.4.239 — Wave 3 / Issue #2140 (2026-05-23): Huawei provider
 # implementation lands behind the Wave 2 CloudProvider interface.
 # Adds the OpenTofu module at infra/providers/huawei/ (VPC + Subnet +
@@ -5416,7 +5417,8 @@ description: |
                   let one stuck tenant gate every other tenant)
 
   Per Inviolable Principle #4 (never hardcode), every knob is
-  operator-overridable via .Values.orgTenants.kustomization.* —
+  overridable via the org-tenants kustomization values (removed
+  with the source by CTL-208) —
   the GitRepository sourceRef name/namespace, the resource name,
   the cadence (interval/retryInterval/timeout), and the toggles
   (prune/wait). Defaults match the canonical bootstrap-kit

@@ -1,0 +1,1033 @@
+{
+  "schema": "openova.io/commerce-offer/v1",
+  "version": 1,
+  "content_hash": "sha256:463dc1406c6ab4598b43ec73f5707371e7f577e3c95a3fe78792ae58ca2552e5",
+  "published_at": "2026-12-05T00:05:00Z",
+  "seller": "t01.omani.works",
+  "currency_decimals": 3,
+  "currency": "OMR",
+  "price_book": "OpenOva plans",
+  "prices_as_of": "2026-10-20",
+  "groups": [
+    {
+      "key": "capacity",
+      "name": "Capacity",
+      "icon": {
+        "src": "/api/v1/public/icons/5c93b19070fce107f2af1638946d402274730588e7ad3d9587c208e49ec19f5a",
+        "alt": "Capacity"
+      }
+    },
+    {
+      "key": "features",
+      "name": "Features",
+      "icon": {
+        "src": "/api/v1/public/icons/0837155811ec5063fc987921dd26d8adb601df2628d092842bced31985a1e2f8",
+        "alt": "Features"
+      }
+    },
+    {
+      "key": "access",
+      "name": "Access",
+      "icon": {
+        "src": "/api/v1/public/icons/3c13245808ad392d9bda1599f5a086fbcf8deafd0804e44fe2bb7871237c51a1",
+        "alt": "Access"
+      }
+    },
+    {
+      "key": "ops",
+      "name": "Managed operations",
+      "icon": {
+        "src": "/api/v1/public/icons/a5bb658228a99715bdbdcd85a586a6f3240184b0e871a73b56b15aa0f906d02a",
+        "alt": "Managed operations"
+      }
+    },
+    {
+      "key": "scope",
+      "name": "Scope",
+      "icon": {
+        "src": "/api/v1/public/icons/42f368580c6b5e59de00fc49e342252ca2ff1456e9b21f69f2e8c2fa7a8956df",
+        "alt": "Scope"
+      }
+    },
+    {
+      "key": "resilience",
+      "name": "Resilience",
+      "icon": {
+        "src": "/api/v1/public/icons/6af8146f98a5cd87c80b204f12e2a50aca3d8a187b8f5b7373cc1f1bb9ddf1b3",
+        "alt": "Resilience"
+      }
+    },
+    {
+      "key": "service",
+      "name": "Service level",
+      "icon": {
+        "src": "/api/v1/public/icons/4af6607dbfe876871900dc9064f3f7ece5a02c8fb99ab736c577cd6c16735bab",
+        "alt": "Service level"
+      }
+    }
+  ],
+  "floor": [
+    {
+      "key": "applications",
+      "name": "Applications",
+      "blurb": "Install any application from the catalog",
+      "icon": {
+        "src": "/api/v1/public/icons/5b2c2e0a77d649780fffc5d164434fc88818ea4eace445483bc0f1015b315452",
+        "alt": "Applications",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "databases",
+      "name": "Databases",
+      "blurb": "Managed databases for your applications",
+      "icon": {
+        "src": "/api/v1/public/icons/e62ddf076c7911b8b22292c78d43e3b7073ffbe5be8b8f64690c34711bd9d2ad",
+        "alt": "Databases",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "mail",
+      "name": "Mail server (unlimited accounts)",
+      "blurb": "Your own mail server, as many mailboxes as you need",
+      "icon": {
+        "src": "/api/v1/public/icons/45b1217324bf7996b1741cc6903f7415177b1e02d631ef2d0ca0963a8a8a64b3",
+        "alt": "Mail server (unlimited accounts)",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "ssl",
+      "name": "Unlimited free SSL",
+      "blurb": "Certificates for every site, renewed for you",
+      "icon": {
+        "src": "/api/v1/public/icons/b599310028fcc96c58a967e190d150e219e5262e469cb2b20e0adc44151a9842",
+        "alt": "Unlimited free SSL",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "sso",
+      "name": "SSO",
+      "blurb": "One sign-in for every application",
+      "icon": {
+        "src": "/api/v1/public/icons/3c13245808ad392d9bda1599f5a086fbcf8deafd0804e44fe2bb7871237c51a1",
+        "alt": "SSO",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "ddos",
+      "name": "Standard DDoS protection",
+      "blurb": "Volumetric attacks absorbed at the edge",
+      "icon": {
+        "src": "/api/v1/public/icons/e9aa39c43f043d926074f0cec96fb8d2a44dcf5d54e3a39d3ff36ff6fe1c2a7c",
+        "alt": "Standard DDoS protection",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "malware_scanner",
+      "name": "Malware scanner",
+      "blurb": "Your sites scanned for malware",
+      "icon": {
+        "src": "/api/v1/public/icons/c93aec56ff658e601a9cccd87eca11f18a2dd58eee28334918857aa1b83861ee",
+        "alt": "Malware scanner",
+        "bg": "#F1F5F9"
+      }
+    },
+    {
+      "key": "support",
+      "name": "24/7 customer support",
+      "blurb": "Someone to talk to, any hour",
+      "icon": {
+        "src": "/api/v1/public/icons/9cb6ecfddf4c5ee0278f5337ba32351e7aab989c08429645014c6db1b43978ed",
+        "alt": "24/7 customer support",
+        "bg": "#F1F5F9"
+      }
+    }
+  ],
+  "packages": [
+    {
+      "sku": "plan.s",
+      "name": "S",
+      "tagline": "",
+      "price_month": "2.490",
+      "recommended": false,
+      "annual_months_free": 0,
+      "shape": {
+        "vcpu": 1,
+        "memory_gb": 2,
+        "vcpu_guaranteed": 0.17,
+        "memory_gb_guaranteed": 0.67,
+        "disk_gb": 25
+      },
+      "step_up": {
+        "next_sku": "plan.m",
+        "next_name": "M",
+        "gap_month": "2.000",
+        "bundled_addon_keys": [],
+        "bundled_addons_sum_month": "0.000",
+        "rule_holds": true
+      },
+      "includes": {
+        "bandwidth_mbps": 50,
+        "disk_gb": 25,
+        "memory_gb": 2,
+        "vcpu": 1
+      },
+      "accent": "#93C5FD",
+      "grow": {
+        "allowed": true,
+        "ceiling": {
+          "vcpu": 8,
+          "memory_gb": 16,
+          "disk_gb": 250,
+          "bandwidth_mbps": 1000
+        },
+        "overage_rates": [
+          {
+            "key": "vcpu",
+            "sku": "k8s.vcpu",
+            "unit": "vCPU",
+            "price_month": "1.992"
+          },
+          {
+            "key": "memory",
+            "sku": "k8s.mem_gb",
+            "unit": "GB",
+            "price_month": "0.374"
+          },
+          {
+            "key": "disk",
+            "sku": "k8s.pvc_gb",
+            "unit": "GB",
+            "price_month": "0.035"
+          },
+          {
+            "key": "bandwidth",
+            "sku": "eip.bandwidth_mbps",
+            "unit": "Mbps",
+            "price_month": "1.253"
+          }
+        ]
+      }
+    },
+    {
+      "sku": "plan.m",
+      "name": "M",
+      "tagline": "",
+      "price_month": "4.490",
+      "recommended": true,
+      "annual_months_free": 0,
+      "shape": {
+        "vcpu": 2,
+        "memory_gb": 4,
+        "vcpu_guaranteed": 0.33,
+        "memory_gb_guaranteed": 1.33,
+        "disk_gb": 50
+      },
+      "step_up": {
+        "next_sku": "plan.l",
+        "next_name": "L",
+        "gap_month": "3.500",
+        "bundled_addon_keys": [
+          "waf"
+        ],
+        "bundled_addons_sum_month": "3.500",
+        "rule_holds": true
+      },
+      "includes": {
+        "bandwidth_mbps": 100,
+        "disk_gb": 50,
+        "memory_gb": 4,
+        "vcpu": 2
+      },
+      "accent": "#3B82F6",
+      "badge": "Most popular",
+      "grow": {
+        "allowed": true,
+        "ceiling": {
+          "vcpu": 8,
+          "memory_gb": 16,
+          "disk_gb": 250,
+          "bandwidth_mbps": 1000
+        },
+        "overage_rates": [
+          {
+            "key": "vcpu",
+            "sku": "k8s.vcpu",
+            "unit": "vCPU",
+            "price_month": "1.796"
+          },
+          {
+            "key": "memory",
+            "sku": "k8s.mem_gb",
+            "unit": "GB",
+            "price_month": "0.337"
+          },
+          {
+            "key": "disk",
+            "sku": "k8s.pvc_gb",
+            "unit": "GB",
+            "price_month": "0.035"
+          },
+          {
+            "key": "bandwidth",
+            "sku": "eip.bandwidth_mbps",
+            "unit": "Mbps",
+            "price_month": "1.253"
+          }
+        ]
+      }
+    },
+    {
+      "sku": "plan.l",
+      "name": "L",
+      "tagline": "",
+      "price_month": "7.990",
+      "recommended": false,
+      "annual_months_free": 0,
+      "shape": {
+        "vcpu": 4,
+        "memory_gb": 8,
+        "vcpu_guaranteed": 0.67,
+        "memory_gb_guaranteed": 2.67,
+        "disk_gb": 100
+      },
+      "step_up": {
+        "next_sku": "plan.xl",
+        "next_name": "XL",
+        "gap_month": "6.000",
+        "bundled_addon_keys": [
+          "backup",
+          "ai_seo",
+          "ai_builder",
+          "domain"
+        ],
+        "bundled_addons_sum_month": "6.000",
+        "rule_holds": true
+      },
+      "includes": {
+        "bandwidth_mbps": 250,
+        "disk_gb": 100,
+        "memory_gb": 8,
+        "vcpu": 4
+      },
+      "accent": "#1D4ED8",
+      "grow": {
+        "allowed": true,
+        "ceiling": {
+          "vcpu": 8,
+          "memory_gb": 16,
+          "disk_gb": 250,
+          "bandwidth_mbps": 1000
+        },
+        "overage_rates": [
+          {
+            "key": "vcpu",
+            "sku": "k8s.vcpu",
+            "unit": "vCPU",
+            "price_month": "1.598"
+          },
+          {
+            "key": "memory",
+            "sku": "k8s.mem_gb",
+            "unit": "GB",
+            "price_month": "0.300"
+          },
+          {
+            "key": "disk",
+            "sku": "k8s.pvc_gb",
+            "unit": "GB",
+            "price_month": "0.035"
+          },
+          {
+            "key": "bandwidth",
+            "sku": "eip.bandwidth_mbps",
+            "unit": "Mbps",
+            "price_month": "1.253"
+          }
+        ]
+      }
+    },
+    {
+      "sku": "plan.xl",
+      "name": "XL",
+      "tagline": "",
+      "price_month": "13.990",
+      "recommended": false,
+      "annual_months_free": 0,
+      "shape": {
+        "vcpu": 8,
+        "memory_gb": 16,
+        "vcpu_guaranteed": 1.33,
+        "memory_gb_guaranteed": 5.33,
+        "disk_gb": 250
+      },
+      "includes": {
+        "bandwidth_mbps": 1000,
+        "disk_gb": 250,
+        "memory_gb": 16,
+        "vcpu": 8
+      },
+      "accent": "#1E3A8A",
+      "grow": {
+        "allowed": true,
+        "ceiling": {
+          "vcpu": 16,
+          "memory_gb": 32,
+          "disk_gb": 500,
+          "bandwidth_mbps": 2000
+        },
+        "overage_rates": [
+          {
+            "key": "vcpu",
+            "sku": "k8s.vcpu",
+            "unit": "vCPU",
+            "price_month": "1.399"
+          },
+          {
+            "key": "memory",
+            "sku": "k8s.mem_gb",
+            "unit": "GB",
+            "price_month": "0.263"
+          },
+          {
+            "key": "disk",
+            "sku": "k8s.pvc_gb",
+            "unit": "GB",
+            "price_month": "0.035"
+          },
+          {
+            "key": "bandwidth",
+            "sku": "eip.bandwidth_mbps",
+            "unit": "Mbps",
+            "price_month": "1.253"
+          }
+        ]
+      }
+    }
+  ],
+  "features": [
+    {
+      "key": "bandwidth",
+      "name": "Bandwidth",
+      "blurb": "Bandwidth included in your package",
+      "group": "capacity",
+      "kind": "quantity",
+      "unit": "Mbps",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/03eeae0a2c7ee7c317550b26243f1f8effefcad58b56dac5f305151fda877263",
+        "alt": "Bandwidth",
+        "bg": "#E0F2FE"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included",
+          "quantity": 250,
+          "overage": "metered"
+        },
+        "plan.m": {
+          "state": "included",
+          "quantity": 100,
+          "overage": "metered"
+        },
+        "plan.s": {
+          "state": "included",
+          "quantity": 50,
+          "overage": "metered"
+        },
+        "plan.xl": {
+          "state": "included",
+          "quantity": 1000,
+          "overage": "metered"
+        }
+      }
+    },
+    {
+      "key": "disk",
+      "name": "Disk",
+      "blurb": "Persistent storage for apps and databases",
+      "group": "capacity",
+      "kind": "quantity",
+      "unit": "GB",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/df28c7d17b45eea132163882c6558ada2741c5b7ebed1fed99564b20b6fc2793",
+        "alt": "Disk",
+        "bg": "#E0F2FE"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included",
+          "quantity": 100,
+          "overage": "metered"
+        },
+        "plan.m": {
+          "state": "included",
+          "quantity": 50,
+          "overage": "metered"
+        },
+        "plan.s": {
+          "state": "included",
+          "quantity": 25,
+          "overage": "metered"
+        },
+        "plan.xl": {
+          "state": "included",
+          "quantity": 250,
+          "overage": "metered"
+        }
+      }
+    },
+    {
+      "key": "backup",
+      "name": "Backup",
+      "blurb": "Scheduled backups of your sites and databases",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.backup",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/66935e97d5edd82147cc9738e4b09783c65f327f091350a845e30980a28fb7f0",
+        "alt": "Backup",
+        "bg": "#FFE4E6"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "addon_sku": "addon.backup",
+          "price_month": "1.500",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.backup",
+          "price_month": "1.500",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.backup",
+          "price_month": "1.500",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "ai_seo",
+      "name": "AI SEO ready",
+      "blurb": "Search-engine readiness checked and tuned by AI",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.ai_seo",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/59131f0499053ac3d25b432ffea3edc7c3fc97edca53c75541c69a3a854064ba",
+        "alt": "AI SEO ready",
+        "bg": "#F3E8FF"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "addon_sku": "addon.ai_seo",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.ai_seo",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.ai_seo",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "ai_builder",
+      "name": "AI website builder",
+      "blurb": "Build and edit your site with an AI assistant",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.ai_builder",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/2d26750c7fc54cea573aeadbbccd1bb948b2fee412a1a3cfe175ed5ae860d983",
+        "alt": "AI website builder",
+        "bg": "#F3E8FF"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "addon_sku": "addon.ai_builder",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.ai_builder",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.ai_builder",
+          "price_month": "2.000",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "domain",
+      "name": "Domain",
+      "blurb": "A domain name registered for you",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.domain",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/42f368580c6b5e59de00fc49e342252ca2ff1456e9b21f69f2e8c2fa7a8956df",
+        "alt": "Domain",
+        "bg": "#E0E7FF"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "addon_sku": "addon.domain",
+          "price_month": "0.500",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.domain",
+          "price_month": "0.500",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.domain",
+          "price_month": "0.500",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "dedicated_ip",
+      "name": "Dedicated IP address",
+      "blurb": "A public IPv4 reserved for your Organization",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.dedicated_ip",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/5700746cc24e9c1020ab70ab45e1bc868e175a16bbb7ff117fae3a3739caab19",
+        "alt": "Dedicated IP address",
+        "bg": "#E0E7FF"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "addon_sku": "addon.dedicated_ip",
+          "price_month": "20.833"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.dedicated_ip",
+          "price_month": "20.833"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.dedicated_ip",
+          "price_month": "20.833"
+        },
+        "plan.xl": {
+          "state": "optional",
+          "addon_sku": "addon.dedicated_ip",
+          "price_month": "20.833"
+        }
+      }
+    },
+    {
+      "key": "waf",
+      "name": "Web application firewall",
+      "blurb": "Common web attacks blocked before they reach your sites",
+      "group": "features",
+      "kind": "boolean",
+      "addon_sku": "addon.waf",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/d43c54a3d2d9d154ecaad0deb24ab2e945b3d0b0877647a9a52ce1156df25a19",
+        "alt": "Web application firewall",
+        "bg": "#DCFCE7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "optional",
+          "addon_sku": "addon.waf",
+          "price_month": "3.500",
+          "included_from": "plan.l"
+        },
+        "plan.s": {
+          "state": "optional",
+          "addon_sku": "addon.waf",
+          "price_month": "3.500",
+          "included_from": "plan.l"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "console",
+      "name": "Console click-install",
+      "blurb": "Install and manage apps from the console",
+      "group": "access",
+      "kind": "access",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/20228471a32c6c546df92bcb441600619c01c1213a2f492bec1718408d81639c",
+        "alt": "Console click-install",
+        "bg": "#DCFCE7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "included"
+        },
+        "plan.s": {
+          "state": "included"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "gitea_iac",
+      "name": "Gitea + IaC",
+      "blurb": "Your Organization's manifests in Git, with edit and apply",
+      "group": "access",
+      "kind": "access",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/cbff22ff1403cbbf973ba4d07e7987c0f4941753f5f24603b1454361b230178b",
+        "alt": "Gitea + IaC",
+        "bg": "#DCFCE7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "included",
+          "note": "read"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.m"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "kube_api",
+      "name": "Kube API / shell (Guacamole) + PAM",
+      "blurb": "Direct cluster access through a recorded session",
+      "group": "access",
+      "kind": "access",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/6d18acd0195deaa96d3ea770b07778429591163e65915810a2670776a2d0e0e8",
+        "alt": "Kube API / shell (Guacamole) + PAM",
+        "bg": "#DCFCE7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "vuln_dashboard",
+      "name": "Vulnerability dashboard",
+      "blurb": "Findings across every workload image",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": true,
+      "icon": {
+        "src": "/api/v1/public/icons/15a35eef26af95a1dcc4a062516f6c97a95151efd9a5c9c745975c1222f740b8",
+        "alt": "Vulnerability dashboard",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "included"
+        },
+        "plan.s": {
+          "state": "teaser",
+          "included_from": "plan.m"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "compliance",
+      "name": "Compliance / SRE checks",
+      "blurb": "Continuous checks against the baseline",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": true,
+      "icon": {
+        "src": "/api/v1/public/icons/8a07dab524f261631f0dad480ed8aa1f20fc5c919ef0fd857bc76714afa2b45a",
+        "alt": "Compliance / SRE checks",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "teaser",
+          "included_from": "plan.l"
+        },
+        "plan.s": {
+          "state": "teaser",
+          "included_from": "plan.l"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "audit_log",
+      "name": "Audit log · uptime reports",
+      "blurb": "Who did what, and how long you were up",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/6ecafbfb563b663e4da8440645bc84ed31792c8bce359e34c31df3cdb15e3990",
+        "alt": "Audit log · uptime reports",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "included"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.m"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "cost_explorer",
+      "name": "Cost explorer · anomaly alerts",
+      "blurb": "Spend by app and day, with alerts on spikes",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/31ba39eb0d6309dff987aa209547490e891629a401e437fe26dd2b60dbd6b04a",
+        "alt": "Cost explorer · anomaly alerts",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "included"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.m"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "apm",
+      "name": "APM · deep observability",
+      "blurb": "Traces, metrics and logs for every app, with service maps",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": true,
+      "icon": {
+        "src": "/api/v1/public/icons/20228471a32c6c546df92bcb441600619c01c1213a2f492bec1718408d81639c",
+        "alt": "APM · deep observability",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "teaser",
+          "included_from": "plan.l"
+        },
+        "plan.s": {
+          "state": "teaser",
+          "included_from": "plan.l"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "patching",
+      "name": "Automated patching",
+      "blurb": "Security updates applied on a schedule",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/c4d81c3a68f37392f9bff3549914dfc4cf265df63c5159aaa3188a17623005c9",
+        "alt": "Automated patching",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "included"
+        },
+        "plan.m": {
+          "state": "not_offered",
+          "included_from": "plan.l"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.l"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "maintenance",
+      "name": "Proactive maintenance · auto-remediation",
+      "blurb": "Issues fixed before you notice them",
+      "group": "ops",
+      "kind": "boolean",
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/e938fca98171fc96953737e4ba03384d18158e430dbc09e1b332bcc5c127b406",
+        "alt": "Proactive maintenance · auto-remediation",
+        "bg": "#FEF3C7"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.m": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.s": {
+          "state": "not_offered",
+          "included_from": "plan.xl"
+        },
+        "plan.xl": {
+          "state": "included"
+        }
+      }
+    },
+    {
+      "key": "dr_topology",
+      "name": "DR topology",
+      "blurb": "Where your databases run",
+      "group": "resilience",
+      "kind": "level",
+      "levels": [
+        "single region",
+        "active-passive"
+      ],
+      "teaser": false,
+      "icon": {
+        "src": "/api/v1/public/icons/7bd97ae1e14c475745f5ec8b89cba2a22af7c8da1b3ce284ebdd62dbf9768ee7",
+        "alt": "DR topology",
+        "bg": "#FFE4E6"
+      },
+      "cells": {
+        "plan.l": {
+          "state": "optional",
+          "included_from": "plan.xl",
+          "level": 0,
+          "grow_only": true
+        },
+        "plan.m": {
+          "state": "optional",
+          "included_from": "plan.xl",
+          "level": 0,
+          "grow_only": true
+        },
+        "plan.s": {
+          "state": "optional",
+          "included_from": "plan.xl",
+          "level": 0,
+          "grow_only": true
+        },
+        "plan.xl": {
+          "state": "included",
+          "level": 1
+        }
+      }
+    }
+  ]
+}

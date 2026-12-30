@@ -20,12 +20,14 @@
 //     2. Look up `openova:tier-<tier>` ClusterRole. NotFound = surface
 //        TierResolved=False/TierClusterRoleNotFound and stop.
 //     3. Read `catalyst.openova.io/enforced-scopes` annotation. Empty
-//        or missing = no auto-injection (still surfaces
+//        or missing = nothing enforced (still surfaces
 //        EnforcedScopeApplied=True with reason AlreadyPresent).
-//     4. Compare to spec.scopes[]. Missing rows are appended via a
-//        spec-only patch on the CR. Surfaces EnforcedScopeApplied=True
-//        reason AutoInjected on the patched pass; AlreadyPresent on
-//        subsequent passes.
+//     4. Compare to spec.scopes[]. The reconciler binds the grant's own
+//        scopes plus the missing rows on every pass and never writes the
+//        spec: its role has no write verb on useraccesses, and a grant
+//        from Git has one writer of its spec, its file. Surfaces
+//        EnforcedScopeApplied=True reason EnforcedBound when rows were
+//        missing from the spec, AlreadyPresent when none were.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 the scope keys live in the
 // canonical openova.io vocabulary; the controller never invents one.
@@ -41,9 +43,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openova-io/openova/core/controllers/internal/labels"
 )
@@ -56,8 +56,7 @@ const (
 	condTierResolved         = "TierResolved"
 	condBindingsReconciled   = "BindingsReconciled"
 
-	reasonAutoInjected            = "AutoInjected"
-	reasonEnforcedNotInFile       = "EnforcedNotInFile"
+	reasonEnforcedBound           = "EnforcedBound"
 	reasonAlreadyPresent          = "AlreadyPresent"
 	reasonNoTierLabel             = "NoTierLabel"
 	reasonTierClusterRoleNotFound = "TierClusterRoleNotFound"
@@ -67,14 +66,9 @@ const (
 	reasonTierPathPreferred       = "TierPathPreferred"
 )
 
-// tierAutoInjectResult captures what the auto-injection pass decided
-// without performing the patch. The reconciler decides separately
-// whether to emit the patch (it does so iff added != nil).
-//
-// The split is deliberate: auto-injection is a spec mutation; we want
-// to surface the decision via a Condition even when the patch fails or
-// is a no-op, and we want to keep the spec patch out of the hot loop
-// for the (common) AlreadyPresent path.
+// tierAutoInjectResult captures what the enforced-scope pass decided.
+// It writes nothing: the reconciler binds CombinedScopes and surfaces
+// the decision via a Condition.
 type tierAutoInjectResult struct {
 	// Tier resolved from the CR label, lowercased+trimmed. Empty when
 	// the CR carries no tier label.
@@ -90,39 +84,24 @@ type tierAutoInjectResult struct {
 	// annotation.
 	Enforced []labels.Scope
 
-	// Added is the subset of Enforced that the CR was missing (the new
-	// rows the patch will append). Empty when AlreadyPresent.
+	// Added is the subset of Enforced that the CR's spec.scopes is
+	// missing. Empty when AlreadyPresent.
 	Added []labels.Scope
 
-	// CombinedScopes is the merged set the CR will carry after the
-	// patch (if any) — useful for the binding-emission step so it
-	// doesn't have to re-merge.
+	// CombinedScopes is the grant's own scopes plus Added: the set the
+	// binding-emission step binds, for every grant.
 	CombinedScopes []labels.Scope
-
-	// FromGit: Added is missing from the spec of a grant from Git and
-	// was not patched in; it is bound in memory.
-	FromGit bool
 }
 
-const (
-	labelManagedBy = "app.kubernetes.io/managed-by"
-	managedByFlux  = "flux"
-)
-
 // reconcileTierAutoInject implements slice T3 — generic, annotation-
-// driven auto-injection of tier-required scopes onto a UserAccess CR.
+// driven enforcement of tier-required scopes on a UserAccess CR.
 //
-// Returns the auto-inject decision (which the reconciler maps to the
-// EnforcedScopeApplied + TierResolved Conditions) and any error from
-// the lookup or patch. Errors are returned as-is; the reconciler
-// surfaces them on Status without panic.
-//
-// Idempotent: a CR that already carries the enforced scopes is a no-op
-// (no apiserver write); the function still returns Enforced/Added so
-// the reconciler can render the AlreadyPresent condition.
+// Returns the decision (which the reconciler maps to the
+// EnforcedScopeApplied + TierResolved Conditions and binds through
+// CombinedScopes) and any error from the lookup. It makes no apiserver
+// write.
 func (r *UserAccessReconciler) reconcileTierAutoInject(
 	ctx context.Context,
-	ua *unstructured.Unstructured,
 	spec UserAccessSpec,
 ) (tierAutoInjectResult, error) {
 	res := tierAutoInjectResult{
@@ -150,8 +129,8 @@ func (r *UserAccessReconciler) reconcileTierAutoInject(
 	}
 	res.TierClusterRoleFound = true
 
-	// Read the enforced-scopes annotation. Empty / missing → no
-	// auto-injection (the AlreadyPresent path runs since 0 ⊆ any).
+	// Read the enforced-scopes annotation. Empty / missing → nothing
+	// enforced (the AlreadyPresent path runs since 0 ⊆ any).
 	raw := cr.Annotations[AnnotationEnforcedScopes]
 	enforced, err := parseEnforcedScopesAnnotation(raw)
 	if err != nil {
@@ -170,36 +149,12 @@ func (r *UserAccessReconciler) reconcileTierAutoInject(
 		}
 	}
 
-	// Idempotency anchor: if nothing's missing, return without writing.
-	if len(res.Added) == 0 {
-		return res, nil
-	}
-
-	// Compute combined scopes (existing + added).
+	// Combined scopes (the grant's own + the missing enforced rows). The
+	// spec is never written: the controller's role has no write verb on
+	// useraccesses, and a grant from Git has one writer of its spec, its
+	// file. A refused write used to leave a grant with its own scopes
+	// only, and empty scopes bind the tier's ClusterRole cluster-wide.
 	res.CombinedScopes = append(res.CombinedScopes, res.Added...)
-
-	// A grant from Git (an intent file carries app.kubernetes.io/managed-by:
-	// flux) has one writer of its spec, its file, which catalyst-api writes
-	// with the enforced scopes; Flux would undo a patch here at every apply.
-	// The reconciler binds CombinedScopes on this pass and writes status only.
-	if ua.GetLabels()[labelManagedBy] == managedByFlux {
-		res.FromGit = true
-		return res, nil
-	}
-
-	// Patch the CR's spec.scopes[] to include the missing rows. We use
-	// a JSON merge-patch on the whole array because (a) the CRD's
-	// scopes is unconstrained-merge and (b) JSON-patch's append-to-
-	// array isn't structurally compatible with the unstructured client
-	// without resourceVersion gymnastics. The merge-patch overwrites
-	// the array — safe because we're submitting a superset.
-	patch, err := buildScopesPatch(res.CombinedScopes)
-	if err != nil {
-		return res, fmt.Errorf("build scopes patch: %w", err)
-	}
-	if err := r.Client.Patch(ctx, ua, client.RawPatch(types.MergePatchType, patch)); err != nil {
-		return res, fmt.Errorf("patch useraccess scopes: %w", err)
-	}
 	return res, nil
 }
 
@@ -241,28 +196,6 @@ func parseEnforcedScopesAnnotation(raw string) ([]labels.Scope, error) {
 	return out, nil
 }
 
-// buildScopesPatch returns the JSON merge-patch body for a spec.scopes
-// rewrite. Uses the post-A1 `{key, value}` shape since A1's CRD
-// extension is what made this controller path useful in the first
-// place; legacy CRs that arrived with `{labelKey, labelValue}` are
-// migrated to the new shape on the patch (idempotent — the new shape
-// is what the apiserver will accept).
-func buildScopesPatch(combined []labels.Scope) ([]byte, error) {
-	rows := make([]map[string]string, 0, len(combined))
-	for _, s := range combined {
-		rows = append(rows, map[string]string{
-			"key":   s.Key,
-			"value": s.Value,
-		})
-	}
-	body := map[string]any{
-		"spec": map[string]any{
-			"scopes": rows,
-		},
-	}
-	return json.Marshal(body)
-}
-
 // scopeKey returns the canonical fingerprint of a scope row used for
 // set-equality comparisons.
 func scopeKey(s labels.Scope) string {
@@ -279,13 +212,9 @@ func autoInjectReason(res tierAutoInjectResult) (status bool, reason, message st
 		return false, reasonTierClusterRoleNotFound,
 			"tier ClusterRole openova:tier-" + res.Tier + " not found on this cluster"
 	}
-	if res.FromGit {
-		return true, reasonEnforcedNotInFile,
-			fmt.Sprintf("%d enforced scope(s) for tier %q are bound but missing from the grant's file in Git; the spec is not written", len(res.Added), res.Tier)
-	}
 	if len(res.Added) > 0 {
-		return true, reasonAutoInjected,
-			fmt.Sprintf("auto-injected %d enforced scope(s) for tier %q", len(res.Added), res.Tier)
+		return true, reasonEnforcedBound,
+			fmt.Sprintf("%d enforced scope(s) for tier %q are bound but missing from spec.scopes; the controller does not write the spec", len(res.Added), res.Tier)
 	}
 	return true, reasonAlreadyPresent,
 		fmt.Sprintf("all enforced scopes for tier %q already present", res.Tier)

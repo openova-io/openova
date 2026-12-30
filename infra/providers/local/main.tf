@@ -5,15 +5,19 @@
 # runs systemd and cloud-init; cloud-init reads its user-data from the NoCloud
 # seed directory, which the module fills before the container starts. The
 # control-plane machine boots the shared template
-# infra/providers/_shared/cloudinit-control-plane.tftpl, unmodified; the
-# workers boot cloudinit-worker.tftpl of this module.
+# infra/providers/_shared/cloudinit-control-plane.tftpl, unmodified (its
+# provider prelude is local.machine_resolver_step); the workers boot
+# cloudinit-worker.tftpl of this module, whose k3s agent runs with
+# --disable-default-registry-endpoint, the registry rule of the control plane
+# (SOV-132): a name with an entry in registries.yaml is pulled from that
+# entry's endpoints only, never from the name's own public address.
 #
 # Two values of the shared render are set here after the render, each at a
 # text of its Flux bootstrap document that must occur exactly once (the
 # precondition on the control-plane machine stops the plan otherwise). The
-# render carries that document packed (gz+b64, #7893): the module decodes it,
-# sets the two values in the decoded text, which is the file the machine gets,
-# and packs it again:
+# render carries that document plain, as a literal block (SOV-153): the module
+# sets the two values in the block, each line six spaces deeper than in the
+# file the machine gets:
 #   - the root Kustomization gains a patch: its child bootstrap-kit applies the reduced kit
 #     clusters/_template/providers/local/kit (scripts/generators/local-kit.py); with two
 #     regions or more, a second patch gives its child sovereign-tls the mesh layer of this
@@ -43,17 +47,17 @@ locals {
   region_node_cidr    = { for idx, r in var.regions : r.code => cidrsubnet(var.machine_cidr, 24 - tonumber(split("/", var.machine_cidr)[1]), idx + 1) }
   control_plane_ip    = { for r in var.regions : r.code => cidrhost(local.region_node_cidr[r.code], 10) }
   external_ip         = { for idx, r in var.regions : r.code => cidrhost(var.external_cidr, 10 + idx) }
-  region_pod_cidr     = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 42 + idx) }
-  region_service_cidr = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 96 + idx) }
-  pod_supernet        = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  region_pod_cidr     = { for r in var.regions : r.code => format("10.%d.0.0/16", 42 + local.region_position[r.code]) }
+  region_service_cidr = { for r in var.regions : r.code => format("10.%d.0.0/16", 96 + local.region_position[r.code]) }
+  pod_supernet        = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Mesh names and identifiers, as the other packs derive them.
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
-  mesh_name = { for idx, r in var.regions : r.code => (
-    idx == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
+  mesh_name = { for r in var.regions : r.code => (
+    local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
     trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-")
   ) }
-  mesh_id = { for idx, r in var.regions : r.code => local.primary_mesh_id + idx }
+  mesh_id = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
 
   # Machines. One control plane per region (contract version 1), then the
   # workers of the region.
@@ -85,20 +89,24 @@ locals {
     SOVEREIGN_CNPG_STORAGE_CLASS       = var.default_storage_class
     HCLOUD_HR_SUSPEND                  = "true"
     HUAWEI_HR_SUSPEND                  = "true"
-    HCLOUD_CSI_ENABLED                 = "false"
-    EVS_CSI_ENABLED                    = "false"
     HUAWEI_VPC_ROUTES_ENABLED          = "false"
     CILIUM_LB_IPAM_ENABLED             = "true"
     CILIUM_LB_IPAM_CIDRS               = "${local.external_ip[r.code]}/32"
     CILIUM_CLUSTERMESH_PROXY_ENABLED   = "true"
     CILIUM_CLUSTERMESH_PROXY_PORT      = tostring(var.clustermesh_proxy_port)
-    CLUSTERMESH_APISERVER_DIAL_PORT    = tostring(var.clustermesh_proxy_port)
     CILIUM_GATEWAY_HOSTNETWORK_ENABLED = "true"
     SOVEREIGN_GATEWAY_HTTPS_PORT       = "443"
     SOVEREIGN_GATEWAY_HTTP_PORT        = "80"
     CONSOLE_GATEWAY_HTTPS_PORT         = "8443"
     CONSOLE_GATEWAY_HTTP_PORT          = "8080"
     POWERDNS_DNSDIST_HOSTPORT          = "true"
+    # CLD-144: the neutral keys of profile.yaml. The storage driver
+    # (spec.storage.driver) is the input storage_driver, written from the
+    # profile beside default_storage_class (scripts/local-pack.sh); the
+    # checksum algorithm (spec.objectStorage.checksumAlgorithm) is a literal.
+    # TestProviderPacks holds both to the profile.
+    CLOUD_STORAGE_DRIVER            = var.storage_driver
+    CLOUD_OBJECT_CHECKSUM_ALGORITHM = ""
   } }
 
   # The two texts of the Flux bootstrap document that this module changes,
@@ -121,13 +129,29 @@ locals {
   # step's own entry (it patches the child bootstrap-kit) leaves alone.
   mesh_self_patch = "\n    - patch: '{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: sovereign-tls, namespace: flux-system}, spec: {patches: [{target: {kind: ConfigMap, name: cilium-mesh-values}, patch: \"{apiVersion: v1, kind: ConfigMap, metadata: {name: cilium-mesh-values, namespace: flux-system}, data: {values.yaml: ''{cilium: {clustermesh: {useAPIServer: true, config: {enabled: false}, apiserver: {kvstoremesh: {enabled: true}, tls: {authMode: legacy, auto: {enabled: true, method: helm}}, service: {type: ClusterIP, externalTrafficPolicy: null}}}}}''}}\"}]}}'"
 
+  # NET-185 on a machine of this pack. A machine is a container on the pack's Docker network,
+  # so its resolver is Docker's, at 127.0.0.11. Once the kit's DNS front (bp-powerdns) holds
+  # host port 53 (POWERDNS_DNSDIST_HOSTPORT), Cilium's socket balancer sends a host process's
+  # query to any 127.0.0.0/8 address on port 53 to the dnsdist Pod (the NET-185 step of the
+  # shared template, which moves systemd-resolved's stub off loopback on a real node; this
+  # image masks systemd-resolved and Docker's resolver cannot leave loopback). So, for a kit
+  # that holds that front, scripts/local-pack.sh up passes the host's own upstream name
+  # servers (var.machine_nameservers), and every machine writes exactly those into its
+  # /etc/resolv.conf before k3s starts, which hands them on to the Pods: the provider prelude
+  # of the shared template on a control plane, the first item of runcmd on a worker. Without
+  # them nothing is rendered and the first boot is that of a kit without the front.
+  machine_resolver_step = length(var.machine_nameservers) == 0 ? "" : join("\n", [
+    "- |",
+    "  printf 'nameserver %s\\n' ${join(" ", var.machine_nameservers)} > /etc/resolv.conf",
+    "  echo \"[resolver] the host's upstream name servers: ${join(" ", var.machine_nameservers)}\"",
+  ])
+
   substitute_lines = { for code, subs in local.pack_substitutes : code => join("", [
     for k in sort(keys(subs)) : "\n      ${k}: ${jsonencode(subs[k])}"
   ]) }
 
-  # The packed write_files entry of the Flux bootstrap document in the shared
-  # render; its one group is the base64 text.
-  flux_bootstrap_entry_re = "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n"
+  # The write_files entry of the Flux bootstrap document in the shared render.
+  flux_bootstrap_path = "/var/lib/catalyst/flux-bootstrap.yaml"
 }
 
 resource "random_password" "k3s_server_token" {
@@ -211,10 +235,10 @@ locals {
     # the hand-over switch HANDOVER_AUTO from it.
     variables                 = var.variables
     console_isolation_enabled = var.console_isolation_enabled
-    # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
-    # delegates the zone to it: its kept decision, the input zone_delegated, which
-    # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
-    wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
+    # SOV-311: always the pair -own-zone (the Sovereign's own PowerDNS, which
+    # holds its delegated zone); kit slot 11 reads this key. There is no central
+    # issuer pair: a Sovereign holds no key to the parent's PowerDNS.
+    wildcard_cert_issuer = format("letsencrypt-dns01-%s-own-zone", var.wildcard_cert_use_staging == "true" ? "staging" : "prod")
 
     ghcr_pull_username         = local.ghcr_pull_username
     ghcr_pull_token            = var.ghcr_pull_token
@@ -229,22 +253,25 @@ locals {
     catalyst_api_url           = var.catalyst_api_url
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban
-    powerdns_api_key           = var.powerdns_api_key
-    pdm_basic_auth_user        = var.pdm_basic_auth_user
-    pdm_basic_auth_pass        = var.pdm_basic_auth_pass
     harbor_robot_token         = var.harbor_robot_token
+    model_upstream_key         = var.model_upstream_key
 
     # Front doors: the control-plane machine's own address.
     load_balancer_ipv4         = local.control_plane_ip[local.region_keys[0]]
     console_load_balancer_ipv4 = var.console_isolation_enabled == "true" ? local.control_plane_ip[local.region_keys[0]] : ""
 
-    registry_mirror_yaml          = var.registry_mirror_yaml
+    # NET-182 — k3s_extra_args below: the gateway listeners bind only on
+    # nodes labelled catalyst.openova.io/node-role=edge (slot
+    # 01-cilium.yaml). The front door of this pack is the control-plane
+    # machine, so it carries the label (without the edge taint: it runs
+    # every workload).
+    registry_mirror_yaml          = local.registry_mirror_yaml
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
-    provider_prelude              = ""
+    provider_prelude              = local.machine_resolver_step
     kubeconfig_put_block          = ""
-    k3s_extra_args                = "--node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${r.code}"
+    k3s_extra_args                = "--node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${r.code} --node-label=catalyst.openova.io/node-role=edge"
     node_ip_cmd                   = "printf '%s' '${local.control_plane_ip[r.code]}'"
     node_external_ip_cmd          = "printf '%s' '${local.external_ip[r.code]}'"
 
@@ -262,13 +289,24 @@ locals {
     provider_substitutes_yaml = ""
     # NET-131 — no peers: this pack brings its own mesh layer
     # (local.mesh_self_patch), so the shared template sets no mesh key.
-    mesh_peers_json = ""
+    mesh_peers_json            = ""
+    node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
+    parent_defaults_from_image = var.parent_defaults_from_image
+    firstboot_sources = {
+      registry_host          = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user     = "robot$openova-bot"
+      registry_pull_password = var.harbor_robot_token
+      k3s_node_region        = r.code
+      k3s_node_zone          = r.code
+      node_roles             = ["edge"]
+    }
   }) }
 
-  # The Flux bootstrap document of each render, decoded ("" when the render
-  # has no such entry; the precondition then stops the plan).
-  flux_bootstrap_packed = { for code, raw in local.control_plane_render_raw : code => regexall(local.flux_bootstrap_entry_re, raw) }
-  flux_bootstrap_shared = { for code, m in local.flux_bootstrap_packed : code => length(m) == 1 ? base64gunzip(m[0][0]) : "" }
+  # Each render after the comment strip that the other modules apply, and its
+  # Flux bootstrap document as the machine gets it ("" when the render has no
+  # such entry; the precondition then stops the plan).
+  control_plane_render  = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
+  flux_bootstrap_shared = { for code, ud in local.control_plane_render : code => try(one([for f in yamldecode(ud).write_files : f.content if f.path == local.flux_bootstrap_path]), "") }
 
   # The document this module boots: the kit patch and the pack substitutes set.
   control_plane_flux_bootstrap = { for code, doc in local.flux_bootstrap_shared : code => replace(
@@ -276,17 +314,19 @@ locals {
     local.substitute_anchor, "${local.substitute_lines[code]}${local.substitute_anchor}",
   ) }
 
-  # The render with that document packed in place of the shared one, then the
-  # comment strip that the other modules apply.
-  control_plane_user_data = { for code, raw in local.control_plane_render_raw : code => replace(
-    length(local.flux_bootstrap_packed[code]) == 1 ? replace(raw, local.flux_bootstrap_packed[code][0][0], base64gzip(local.control_plane_flux_bootstrap[code])) : raw,
-    "/(?m)^[ ]*#( |$).*\n/", "",
+  # The same two changes made in the render, where the document is a literal
+  # block: every inserted line six spaces deeper.
+  block_root_path_anchor  = replace(local.root_path_anchor, "\n", "\n      ")
+  block_substitute_anchor = replace(local.substitute_anchor, "\n", "\n      ")
+  control_plane_user_data = { for code, ud in local.control_plane_render : code => replace(
+    replace(ud, local.block_root_path_anchor, "${replace(local.kit_patch, "\n", "\n      ")}${local.block_root_path_anchor}"),
+    local.block_substitute_anchor, "${replace(local.substitute_lines[code], "\n", "\n      ")}${local.block_substitute_anchor}",
   ) }
 
-  # The packed entry occurs exactly once in each render, and each changed text
-  # exactly once in its decoded document.
+  # Each render holds the document, each changed text occurs exactly once in
+  # it, and exactly once in the render as a line of its block.
   render_texts_found = alltrue([for code, doc in local.flux_bootstrap_shared :
-    length(local.flux_bootstrap_packed[code]) == 1 && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2
+    doc != "" && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2 && length(split(local.block_root_path_anchor, local.control_plane_render[code])) == 2 && length(split(local.block_substitute_anchor, local.control_plane_render[code])) == 2
   ])
 
   worker_user_data = { for name, m in local.workers : name => templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -295,8 +335,37 @@ locals {
     region               = m.region
     k3s_token            = random_password.k3s_agent_token[m.region].result
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    registry_mirror_yaml = var.registry_mirror_yaml
+    k3s_version          = var.k3s_version
+    registry_mirror_yaml = local.registry_mirror_yaml
+    machine_resolver     = local.machine_resolver_step
   }) }
+}
+
+# ── The node registry file ───────────────────────────────────────────────────
+
+locals {
+  # While the Sovereign consumes its origin the file is the body given
+  # (registry_mirror_yaml). After the switch (the pivot writes
+  # SOVEREIGN_CONSUME local into the inputs) every address in it is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has two rules, the hosted
+  # project and proxy-ghcr, as in the other packs (#4049): containerd applies
+  # them in no fixed order, so no name may match both.
+  consume_local = lookup(var.variables, "SOVEREIGN_CONSUME", "origin") == "local"
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
 }
 
 # ── Machine image ────────────────────────────────────────────────────────────
@@ -403,7 +472,7 @@ resource "docker_container" "control_plane" {
 
     precondition {
       condition     = local.render_texts_found
-      error_message = "The shared template no longer holds exactly one packed (gz+b64) write_files entry /var/lib/catalyst/flux-bootstrap.yaml whose decoded document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
+      error_message = "The shared template no longer holds exactly one write_files entry /var/lib/catalyst/flux-bootstrap.yaml, written plain, whose document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
     }
   }
 }
@@ -517,4 +586,19 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+# The pack builds no firewall: it accepts var.peer_registry_json, whose
+# validation refuses a range, and gives the peers no rule.
+locals {
+  region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
+  region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 }

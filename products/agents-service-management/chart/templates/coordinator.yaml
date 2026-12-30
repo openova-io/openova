@@ -1,0 +1,55 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The coordinator: ops-records hands it one cluster of open incidents that share
+an entity and takes back whether they are one failure grouped under one parent
+or separate failures. Its prompt is agent-prompts coordinator.md, its answer
+schema agent-schemas coordinator.json (strict), and its tools the read tools of
+the Organization's RemoteMCPServer ops-records; add_incident_note, the one tool
+of the server that writes, is not among them: the records write the grouping
+from the answer.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: coordinator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "coordinator" "ctx" .) | nindent 4 }}
+spec:
+  description: Reads one cluster of open incidents that share an entity and answers whether they are grouped under one parent.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: coordinator.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: coordinator.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - get_problem
+          - list_incidents
+          - list_signals
+          - search_problems
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: coordinator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "coordinator" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: coordinator

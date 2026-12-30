@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,8 +27,11 @@ import (
 )
 
 // Released lists the API families an installation may serve. A family is added here only by
-// the package that releases it.
-var Released = []string{"accounts"}
+// the package that releases it. Payments, funds confirmation and recurring payments (vrp) are
+// released together with the payment signing settings of the fingate-api command. Events (the
+// subscriptions, the poll and the pushed notifications of the fingate-relay command) are released
+// with the relay, which the chart runs beside the api once the signing settings are given.
+var Released = []string{"accounts", "payments", "funds-confirmation", "vrp", "events"}
 
 // MaxPartners is the largest number of partners a document may hold.
 const MaxPartners = 1000
@@ -196,12 +200,14 @@ func (d *Definitions) Serves(family string) bool {
 }
 
 // Application returns the application whose client identifier is clientID, in the form the
-// token rules read it.
+// token rules read it. A partner client's identifier is <partner>.<application>.<namespace>,
+// the form the organization controller derives it in.
 func (d *Definitions) Application(clientID string) (token.Application, bool) {
-	partnerID, appID, ok := strings.Cut(clientID, ".")
-	if !ok {
+	parts := strings.Split(clientID, ".")
+	if len(parts) != 3 || parts[2] == "" {
 		return token.Application{}, false
 	}
+	partnerID, appID := parts[0], parts[1]
 	for _, p := range d.Partners {
 		if p.ID != partnerID {
 			continue
@@ -223,10 +229,31 @@ func (d *Definitions) Application(clientID string) (token.Application, bool) {
 // Holder keeps the definitions in use. It is safe for concurrent use.
 type Holder struct {
 	current atomic.Pointer[Definitions]
+	mu      sync.Mutex
+	changed chan struct{}
 }
 
-// Set replaces the definitions in use.
-func (h *Holder) Set(d *Definitions) { h.current.Store(d) }
+// Set replaces the definitions in use and closes the channel Changed returned until then.
+func (h *Holder) Set(d *Definitions) {
+	h.current.Store(d)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.changed != nil {
+		close(h.changed)
+		h.changed = nil
+	}
+}
+
+// Changed returns a channel that is closed at the next Set: the event of a new version of the
+// definitions. Take it before reading Current, so that no Set falls between the two.
+func (h *Holder) Changed() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.changed == nil {
+		h.changed = make(chan struct{})
+	}
+	return h.changed
+}
 
 // Current returns the definitions in use, or nil before the first Set.
 func (h *Holder) Current() *Definitions { return h.current.Load() }

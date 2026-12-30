@@ -1,0 +1,55 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The scribe: ops-records hands it one resolved incident with its timeline and
+its signals and takes back a summary for the timeline of the incident, which
+names the incident and every signal of it. Its prompt is agent-prompts
+scribe.md, its answer schema agent-schemas scribe.json (strict), and its tools
+the read tools of the Organization's RemoteMCPServer ops-records;
+add_incident_note, the one tool of the server that writes, is not among them:
+the records write the summary from the answer.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: scribe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "scribe" "ctx" .) | nindent 4 }}
+spec:
+  description: Reads one resolved incident, its timeline and its signals and answers a summary for its timeline.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: scribe.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: scribe.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - get_problem
+          - list_incidents
+          - list_signals
+          - search_problems
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: scribe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "scribe" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: scribe

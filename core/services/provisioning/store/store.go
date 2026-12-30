@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -31,8 +32,21 @@ type Provision struct {
 	Status    string          `bson:"status" json:"status"` // pending, provisioning, completed, failed
 	Steps     []ProvisionStep `bson:"steps" json:"steps"`
 	Progress  int             `bson:"progress" json:"progress"` // 0-100
-	CreatedAt time.Time       `bson:"created_at" json:"created_at"`
-	UpdatedAt time.Time       `bson:"updated_at" json:"updated_at"`
+	// LaunchRun is the mark of the launch this row watches, as the tenant
+	// service gave it in tenant.created. Empty for the first launch of an
+	// order; a launch again carries a mark that sorts after every earlier one.
+	LaunchRun string `bson:"launch_run,omitempty" json:"launch_run,omitempty"`
+	// LaunchKey names the launch whose workflow this row stands for (LaunchKeyOf).
+	// No two rows carry the same one, which the database holds, so a launch has
+	// one workflow however often it is asked for. The row keeps its key after its
+	// end. Only a row whose workflow was abandoned gives it back
+	// (ReapStaleInFlightProvision), and a refusal's own row never had one.
+	LaunchKey string `bson:"launch_key,omitempty" json:"-"`
+	// Refused is set when the Organization of this launch was refused, so
+	// nothing is left to watch for it.
+	Refused   bool      `bson:"refused,omitempty" json:"refused,omitempty"`
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
@@ -62,89 +76,74 @@ func (s *Store) CreateProvision(ctx context.Context, p *Provision) error {
 	return nil
 }
 
+// LaunchKeyOf names the launch that p stands for: one order of one Organization,
+// and the mark when it was launched again. It is empty when the caller knew
+// neither, because then nothing tells one launch from the next.
+func LaunchKeyOf(p *Provision) string {
+	if p.OrderID == "" && p.LaunchRun == "" {
+		return ""
+	}
+	return p.TenantID + "|" + p.OrderID + "|" + p.LaunchRun
+}
+
 // inFlightProvisionStatuses are the provision states that count as "a provision
-// is already running for this tenant". A tenant may legitimately be
-// re-provisioned once a prior provision reaches a terminal state
-// (completed / failed), so the dedup index (EnsureProvisionIndexes) and
-// CreateProvisionIfAbsent only collide on these non-terminal states.
+// is already running for this tenant". Another launch of the tenant may start
+// once the prior one has ended (completed / failed), so the in-flight check of
+// CreateProvisionIfAbsent only collides on these.
 var inFlightProvisionStatuses = []string{"pending", "provisioning", "running"}
 
-// EnsureProvisionIndexes creates a plain (tenant_id, status) lookup index that
-// backs the in-flight dedup guarantee enforced by CreateProvisionIfAbsent. The
-// marketplace credit-covered checkout fires the provision-create entrypoint
-// twice — once via the NATS order.placed event and once via POST
-// /provisioning/start (the client deliberately does both as
-// belt-and-suspenders, see CheckoutStep.svelte). Without the guard both calls
-// insert a provision + fork a workflow → two concurrent commits to the same
-// Gitea branch → a ref-lock race that marks the tenant "failed" even though the
-// Org CR + winning commit land (#3744).
+// EnsureProvisionIndexes creates the two indexes of the provision records. Safe
+// to call at every start: index creation is idempotent.
 //
-// FerretDB compatibility (fix/provisioning-ferretdb-partial-index): the
-// uniqueness this dedup needs is CONDITIONAL — at most one provision per tenant
-// whose status is in-flight, while terminal (completed/failed) rows must NOT
-// count so a tenant can be re-provisioned after a prior run ends. Mongo
-// expresses that with a partial unique index
-// (SetPartialFilterExpression{status:$in:inFlight}), but FerretDB — the wire
-// backend this service actually runs against (mongodb://ferretdb:27017, see
-// main.go) — does NOT implement partialFilterExpression, so creating that index
-// hard-fails store init ("Index option \"partialFilterExpression\" is not
-// implemented yet") and CrashLoops the whole provisioning service → /provisioning/*
-// 502 → zero Organizations provisioned (caught live on hw173).
+// uniq_launch_key is what makes a launch start once. An order arrives more than
+// once: the marketplace checkout asks through the order.placed event and through
+// POST /provisioning/start, both on purpose (#3744), and an event is delivered at
+// least once. The store refuses the second insert of one key whether the two
+// arrive together or a day apart. The index is sparse: a row without a key (a
+// refusal, an abandoned workflow, a row older than this index) is not in it.
 //
-// A plain unique+sparse index on tenant_id (the EnsureJobIndexes shape) does
-// NOT substitute here: every provision row has a tenant_id, so a sparse-unique
-// index would also collide on TERMINAL rows and permanently block legitimate
-// re-provision after completion — the exact behaviour the partial filter was
-// there to avoid. So the conditional uniqueness is enforced in application code
-// (CreateProvisionIfAbsent) instead, and this index is a non-unique lookup
-// accelerator for that guard, GetInFlightProvisionByTenant, and the #3898
-// reaper. Safe to call at startup every time — index creation is idempotent.
+// tenant_status_lookup only makes the in-flight lookups cheap. "One running
+// provision per tenant" is a uniqueness with a condition, which needs a partial
+// index; the document store this service runs on does not implement one and
+// refuses to create it, so that rule is a check in CreateProvisionIfAbsent.
 func (s *Store) EnsureProvisionIndexes(ctx context.Context) error {
-	model := mongo.IndexModel{
-		Keys:    bson.D{{Key: "tenant_id", Value: 1}, {Key: "status", Value: 1}},
-		Options: options.Index().SetName("tenant_status_lookup"),
+	models := []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "launch_key", Value: 1}},
+			Options: options.Index().SetName("uniq_launch_key").SetUnique(true).SetSparse(true),
+		},
+		{
+			Keys:    bson.D{{Key: "tenant_id", Value: 1}, {Key: "status", Value: 1}},
+			Options: options.Index().SetName("tenant_status_lookup"),
+		},
 	}
-	if _, err := s.provisions().Indexes().CreateOne(ctx, model); err != nil {
-		return fmt.Errorf("store: ensure provision indexes: %w", err)
+	for _, model := range models {
+		if _, err := s.provisions().Indexes().CreateOne(ctx, model); err != nil {
+			return fmt.Errorf("store: ensure provision indexes: %w", err)
+		}
 	}
 	return nil
 }
 
-// ErrProvisionExists is returned by CreateProvisionIfAbsent when an in-flight
-// provision already exists for the tenant. Callers should treat this as "a
-// provision is already running for this tenant — skip this duplicate dispatch"
-// and surface the existing record via GetInFlightProvisionByTenant. See #3744.
-var ErrProvisionExists = fmt.Errorf("store: in-flight provision already exists for tenant")
+// ErrProvisionExists is returned by CreateProvisionIfAbsent when the launch
+// already has its row, running or ended, or when another provision of the tenant
+// is in flight. The caller starts no workflow. See #3744.
+var ErrProvisionExists = errors.New("store: the launch has its provision already, or another one is in flight for the tenant")
 
-// CreateProvisionIfAbsent inserts a provision iff no in-flight provision exists
-// for the same tenant. Returns ErrProvisionExists when one already does (the
-// first writer wins). This is the create-path twin of CreateJobIfAbsent (#71)
-// and the load-bearing fix for the stranger-redeem self-race (#3744): whichever
-// of the two checkout triggers arrives second collides here and becomes a no-op
-// instead of forking a second workflow.
+// CreateProvisionIfAbsent inserts the row of a launch and gives it its key. It
+// answers ErrProvisionExists when it did not insert, and then the caller starts
+// no workflow (#3744). Two rules refuse the insert:
 //
-// FerretDB compatibility (fix/provisioning-ferretdb-partial-index): this guard
-// USED to lean on a partial unique index (status-filtered to in-flight) so the
-// second InsertOne returned a duplicate-key error. FerretDB does not implement
-// partialFilterExpression, so the conditional uniqueness is enforced here in
-// application code via a check-then-insert against the in-flight statuses.
-// EnsureProvisionIndexes provides the (tenant_id, status) lookup index that
-// makes the pre-insert query cheap. The narrow check-then-insert race (two
-// concurrent inserts both finding no in-flight row) is not load-bearing: the
-// real #3744 double-fire is two near-simultaneous triggers in the same consumer
-// process, and the dedupProvisionCreate caller already reconciles any residual
-// duplicate by surfacing GetInFlightProvisionByTenant. If a second row did slip
-// through, the workflow is idempotent per tenant branch; the prior partial-index
-// behaviour likewise could not have stopped a row that committed in the same
-// microsecond before the index check.
+//   - The launch has a row already. The unique index holds this one, so of two
+//     inserts in the same moment one wins, and one that comes after the end of
+//     the launch is refused too.
+//   - Another provision of the tenant is in flight. This is a check before the
+//     insert (EnsureProvisionIndexes says why): two DIFFERENT launches of one
+//     tenant in the same moment can both pass it.
 func (s *Store) CreateProvisionIfAbsent(ctx context.Context, p *Provision) error {
 	if p.TenantID == "" {
 		return fmt.Errorf("store: CreateProvisionIfAbsent requires TenantID")
 	}
-	// Conditional-uniqueness guard: reject the insert if an in-flight provision
-	// already exists for this tenant. Terminal (completed/failed) rows are
-	// intentionally excluded so a tenant can be re-provisioned after a prior run
-	// ends — the exact semantics the dropped partial unique index encoded.
 	existing := s.provisions().FindOne(ctx, bson.D{
 		{Key: "tenant_id", Value: p.TenantID},
 		{Key: "status", Value: bson.D{{Key: "$in", Value: inFlightProvisionStatuses}}},
@@ -154,6 +153,7 @@ func (s *Store) CreateProvisionIfAbsent(ctx context.Context, p *Provision) error
 	} else if err != mongo.ErrNoDocuments {
 		return fmt.Errorf("store: create provision if absent (in-flight check): %w", err)
 	}
+	p.LaunchKey = LaunchKeyOf(p)
 	if p.ID == "" {
 		p.ID = uuid.New().String()
 	}
@@ -162,9 +162,6 @@ func (s *Store) CreateProvisionIfAbsent(ctx context.Context, p *Provision) error
 	p.UpdatedAt = now
 	_, err := s.provisions().InsertOne(ctx, p)
 	if err != nil {
-		// Belt-and-suspenders: if a future deployment re-adds a unique index (or
-		// runs against real Mongo with one), still translate a duplicate-key
-		// collision into the same sentinel rather than a raw insert error.
 		if mongo.IsDuplicateKeyError(err) {
 			return ErrProvisionExists
 		}
@@ -203,18 +200,16 @@ func (s *Store) GetInFlightProvisionByTenant(ctx context.Context, tenantID strin
 // But if the provisioning Pod crashes or is rolled mid-workflow — a routine
 // event, since a deploy roll abandons the in-flight goroutine — the row is left
 // at "provisioning" forever; nothing ever transitions it to a terminal state.
-// From then on the in-flight uniqueness guard in CreateProvisionIfAbsent
-// (an application-level check-then-insert against inFlightProvisionStatuses,
-// since FerretDB can't express the partial unique index that once backed it)
-// makes every legitimate re-provision collide and short-circuit on the DEAD
-// row, permanently wedging that tenant out of the #3376 funnel with no
-// operator-free recovery.
+// From then on CreateProvisionIfAbsent makes every later provision collide and
+// short-circuit on the DEAD row, permanently wedging that tenant out of the
+// #3376 funnel with no operator-free recovery.
 //
 // The reaper closes that hole: a live workflow keeps updated_at fresh
-// (UpdateStep / UpdateProvision both stamp it), so only a genuinely abandoned
+// (UpdateStep / SetProgress both stamp it), so only a genuinely abandoned
 // row — no progress for staleAfter — is reaped. Marking it "failed" drops it
-// out of inFlightProvisionStatuses, releasing the dedup guard so a re-issued
-// CreateProvisionIfAbsent succeeds.
+// out of inFlightProvisionStatuses, and taking its launch key away says that the
+// launch never came to an end, so a re-issued CreateProvisionIfAbsent of the same
+// launch succeeds.
 //
 // Called from the CreateProvisionIfAbsent collision path before surfacing the
 // existing provision, so the cost is paid only on the rare double-trigger /
@@ -238,6 +233,7 @@ func (s *Store) ReapStaleInFlightProvision(ctx context.Context, tenantID string,
 			{Key: "status", Value: "failed"},
 			{Key: "updated_at", Value: time.Now().UTC()},
 		}},
+		{Key: "$unset", Value: bson.D{{Key: "launch_key", Value: ""}}},
 	}
 	res, err := s.provisions().UpdateMany(ctx, filter, update)
 	if err != nil {
@@ -268,10 +264,12 @@ func (s *Store) GetProvision(ctx context.Context, id string) (*Provision, error)
 	return &p, nil
 }
 
-// GetProvisionByTenant returns the provision record for a given tenant.
+// GetProvisionByTenant returns the newest provision record of a tenant: after a
+// launch again a tenant has one row per launch, and the page shows the last.
 func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Provision, error) {
 	var p Provision
-	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}}).Decode(&p)
+	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})).Decode(&p)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, nil
@@ -281,21 +279,63 @@ func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Pro
 	return &p, nil
 }
 
-// UpdateProvision replaces the provision document by ID.
-func (s *Store) UpdateProvision(ctx context.Context, id string, p *Provision) error {
-	p.UpdatedAt = time.Now().UTC()
-	update := bson.D{{Key: "$set", Value: p}}
-	res, err := s.provisions().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+// ListProvisionsByTenant returns every provision row of a tenant, newest first.
+func (s *Store) ListProvisionsByTenant(ctx context.Context, tenantID string) ([]Provision, error) {
+	cursor, err := s.provisions().Find(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
 	if err != nil {
-		return fmt.Errorf("store: update provision %s: %w", id, err)
+		return nil, fmt.Errorf("store: list provisions of tenant %s: %w", tenantID, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: provision %s not found", id)
+	var rows []Provision
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("store: decode provisions of tenant %s: %w", tenantID, err)
+	}
+	return rows, nil
+}
+
+// EndProvision writes the end of a provision, and only while it still runs. It
+// answers false when the row has already ended: its launch was refused or a
+// newer launch took its place, and then this end is nobody's news.
+//
+// The status is a condition of the call, not a lock: the deployed document
+// database reads and filters the row first and then writes the whole row back
+// by its id. A second writer in the same moment can therefore put its older
+// copy over this end, and both callers are answered true. What must not be
+// lost that way stands on a row of its own.
+func (s *Store) EndProvision(ctx context.Context, id string, p *Provision) (bool, error) {
+	p.UpdatedAt = time.Now().UTC()
+	res, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(id), bson.D{{Key: "$set", Value: p}})
+	if err != nil {
+		return false, fmt.Errorf("store: end provision %s: %w", id, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// inFlightProvisionFilter names one provision while it still runs.
+func inFlightProvisionFilter(id string) bson.D {
+	return bson.D{
+		{Key: "_id", Value: id},
+		{Key: "status", Value: bson.D{{Key: "$in", Value: inFlightProvisionStatuses}}},
+	}
+}
+
+// SetProgress writes the progress of a provision that still runs. A row that has
+// ended when the call begins stays as it ended; for an end in the same moment
+// see EndProvision.
+func (s *Store) SetProgress(ctx context.Context, id string, progress int) error {
+	update := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "progress", Value: progress},
+		{Key: "updated_at", Value: time.Now().UTC()},
+	}}}
+	if _, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(id), update); err != nil {
+		return fmt.Errorf("store: set progress of provision %s: %w", id, err)
 	}
 	return nil
 }
 
-// UpdateStep updates a single step within a provision record by index.
+// UpdateStep updates a single step within a provision record by index, and only
+// while the provision still runs: the steps of an ended row stay as they ended
+// (for an end in the same moment see EndProvision).
 func (s *Store) UpdateStep(ctx context.Context, provisionID string, stepIndex int, step ProvisionStep) error {
 	stepKey := fmt.Sprintf("steps.%d", stepIndex)
 	update := bson.D{
@@ -304,12 +344,12 @@ func (s *Store) UpdateStep(ctx context.Context, provisionID string, stepIndex in
 			{Key: "updated_at", Value: time.Now().UTC()},
 		}},
 	}
-	res, err := s.provisions().UpdateOne(ctx, bson.D{{Key: "_id", Value: provisionID}}, update)
+	res, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(provisionID), update)
 	if err != nil {
 		return fmt.Errorf("store: update step %d for provision %s: %w", stepIndex, provisionID, err)
 	}
 	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: provision %s not found", provisionID)
+		return fmt.Errorf("store: provision %s not found or already ended", provisionID)
 	}
 	return nil
 }
@@ -511,6 +551,27 @@ func (s *Store) UpdateJobStep(ctx context.Context, jobID string, stepIndex int, 
 		return fmt.Errorf("store: job %s not found", jobID)
 	}
 	return nil
+}
+
+// ClaimJob takes an open Job for one attempt: it moves updated_at to now and
+// sets its first step running, in one write, only when updated_at is still
+// seen, the value the caller read. true: this caller holds the attempt;
+// false: another delivery moved the Job first.
+func (s *Store) ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error) {
+	now := time.Now().UTC()
+	res, err := s.jobs().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "updated_at", Value: seen}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "updated_at", Value: now},
+			{Key: "status", Value: "running"},
+			{Key: "steps.0.status", Value: "running"},
+			{Key: "steps.0.started_at", Value: now},
+		}}},
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: claim job %s: %w", id, err)
+	}
+	return res.ModifiedCount == 1, nil
 }
 
 // ListJobsByTenant returns Jobs for a tenant, newest first. limit defaults to 50.

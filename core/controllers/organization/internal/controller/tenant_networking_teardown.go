@@ -19,14 +19,19 @@
 //
 //   1. the `console-https-<slug>` / `console-http-<slug>` listener pair the
 //      up-path appended to the SHARED console Gateway (cilium-gateway-console /
-//      kube-system) — dead listeners ACCUMULATE on a shared resource;
+//      kube-system) — dead listeners ACCUMULATE on a shared resource; with
+//      it the redirect to https `console-http-<slug>-redirect` beside the
+//      Gateway (tenant_http_redirect.go);
 //   2. the per-Org wildcard Certificate `org-wildcard-tls-<slug>-<parent>`
-//      (+ its backing TLS Secret, cert-manager-GC'd with it) in kube-system;
+//      (+ its backing TLS Secret, which cert-manager does NOT delete with it:
+//      the teardown deletes it, deleteOrgWildcardTLSSecret) in kube-system;
 //   3. the per-Org console HTTPRoute `catalyst-ui-<host-dashed>` in
 //      catalyst-system (NOT the Org's `<slug>` ns → the ns-prune never reaches it);
-//   4. the central-PowerDNS pool A-records `console.<slug>.<parent>` +
-//      `*.<slug>.<parent>` (off-cluster → no GC at all; a stale record points a
-//      later re-prov of the same slug at a DEAD console-ELB IP).
+//   4. the pool A-records `console.<slug>.<parent>` + `*.<slug>.<parent>` in
+//      the Sovereign's own PowerDNS (off-cluster → no GC at all; a stale record
+//      points a later re-prov of the same slug at a DEAD console-ELB IP). Names
+//      an older controller wrote into the parent's zone are the parent's to
+//      remove (SOV-311).
 //
 // A clean boundary must tear down as cleanly as it stands up: the same producer
 // that materialized these artifacts from the CR (the org-controller) must
@@ -64,8 +69,16 @@ const TenantNetworkingFinalizer = "orgs.openova.io/tenant-networking"
 // pool DNS were authored). Only such an Org needs the finalizer + teardown; a
 // plain single-domain Org authored none of these, so adding a finalizer for a
 // flow that will never run would needlessly delay its deletion.
+//
+// CTL-204: an internal Organization with names of its own under the Sovereign's
+// domain (orgConsoleTLSNamesForOrg) engages it too: the TLS step writes its
+// certificate and listeners, and the teardown removes them.
 func orgEngagesTenantNetworking(org *orgapi.Organization) bool {
-	return strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) != ""
+	if strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) != "" {
+		return true
+	}
+	_, ok := orgConsoleTLSNamesForOrg(org)
+	return ok
 }
 
 // ensureTenantNetworkingFinalizer adds the finalizer if missing. Returns true
@@ -99,7 +112,8 @@ func removeTenantNetworkingFinalizer(org *orgapi.Organization) bool {
 // teardownTenantNetworking removes the per-Org tenant-networking artifacts that
 // live outside the Flux-pruned `<slug>` namespace + carry no GC-followed
 // ownerRef: the shared-Gateway listener pair, the per-Org wildcard Certificate,
-// the per-Org console HTTPRoute, and the central-PowerDNS pool A-records.
+// the per-Org console HTTPRoute, and the pool A-records in the Sovereign's own
+// PowerDNS.
 //
 // Each sub-teardown is best-effort + absent-as-success (a missing artifact is
 // success), so the orchestrator is idempotent — a re-reconcile of an
@@ -117,7 +131,8 @@ func (r *Reconciler) teardownTenantNetworking(ctx context.Context, org *orgapi.O
 		}
 	}
 
-	// 1+2. Shared-Gateway listener pair + per-Org wildcard Certificate.
+	// 1+2. Shared-Gateway listener pair with its redirect + per-Org wildcard
+	// Certificate.
 	if _, err := r.teardownTenantConsoleTLS(ctx, org); err != nil {
 		r.Log.Error(err, "tenant-networking teardown: console TLS", "organization", org.Name)
 		note(err)
@@ -127,13 +142,13 @@ func (r *Reconciler) teardownTenantNetworking(ctx context.Context, org *orgapi.O
 		r.Log.Error(err, "tenant-networking teardown: console HTTPRoute", "organization", org.Name)
 		note(err)
 	}
-	// 4. Central-PowerDNS pool A-records.
+	// 4. Pool A-records in the Sovereign's own PowerDNS.
 	if _, err := r.teardownTenantDNS(ctx, org); err != nil {
 		r.Log.Error(err, "tenant-networking teardown: pool DNS", "organization", org.Name)
 		note(err)
 	}
 	// 5. Concrete per-Org console callback on the sovereign realm's catalyst-ui
-	// client (#6509). The up-path (reconcileConsoleRedirectURI) appended
+	// client (#6509). The identity step (identityStep, CTL-203) appended
 	// `https://console.<slug>.<parent>/*` to that SHARED client's redirectUris;
 	// like the Gateway listener pair it carries no ownerRef the GC follows, so
 	// without an explicit deregister dead callbacks accumulate on catalyst-ui on

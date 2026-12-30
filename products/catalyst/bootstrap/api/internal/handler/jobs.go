@@ -37,6 +37,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -66,7 +67,7 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	// pre-flight (resolveCutoverDeployment, nondeterministic sync.Map
 	// order) sometimes resolved a record that could not name its own
 	// on-disk kubeconfig paths and aborted a healthy multi-region run
-	// (hw291 dep 2c2d746b578c636b). A caller with no id gets nil — the
+	// on one installation. A caller with no id gets nil — the
 	// honest 404 — instead of a poisoned self-record.
 	depID = strings.TrimSpace(depID)
 	if depID == "" {
@@ -74,6 +75,12 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	}
 	if val, ok := h.deployments.Load(depID); ok {
 		return val.(*Deployment)
+	}
+	// With its own imported record held, a Sovereign answers for its own ids
+	// only: any other one is a stranger's, or a child's whose record is gone.
+	if own := h.resolveCutoverDeployment(); own != nil && !own.StartedAt.IsZero() && !k8scache.BelongsTo(
+		[]string{own.ID, "sovereign-" + selfFQDN, strings.TrimSpace(os.Getenv("CATALYST_SELF_DEPLOYMENT_ID"))}, depID) {
+		return nil
 	}
 	// chroot fallback: empty until deployment record settles.
 	// Channels are pre-closed so consumers that select on them
@@ -176,9 +183,8 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 // bp-catalyst-platform from the sovereign-fqdn ConfigMap). On a
 // 2-region hot-standby Sovereign the per-Sovereign overlay reliably
 // populates primaryRegion + replicaRegion + enableHotStandby even when
-// the richer regionsJson list was never wired (caught live on hw101
-// e19b083c6db41bb0 2026-06-08: regionsJson=[] but primaryRegion=
-// hw-me-east-215-a-rtz-prod, replicaRegion=hw-me-east-215-b-rtz-prod,
+// the richer regionsJson list was never wired (measured on one
+// installation: regionsJson=[] but primaryRegion and replicaRegion set and
 // enableHotStandby=true). Without this fallback buildTopology drops
 // into the single-cluster live-Nodes path and `/cloud?view=graph`
 // renders "Region 1/1" — only the in-cluster primary — despite the
@@ -502,7 +508,7 @@ func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment
 	// the order-bearing branch was unreachable. What shipped instead was
 	// listStepNamesFromStatus's sort.Strings output — a ConfigMap's data
 	// is an unordered map, so that source cannot carry a sequence — which
-	// made every projected dependsOn edge alphabetical. On hw293 that put
+	// made every projected dependsOn edge alphabetical. Measured: that put
 	// the step-08 deny-egress sovereignty proof third in the tree.
 	//
 	// mergeCutoverStepOrder takes the sequence from the ConfigMap order
@@ -846,8 +852,8 @@ func (h *Handler) jobsStoreHasRows(depID string) bool {
 // kickJobsSeedAsync refreshes the deployment's jobs.Store in the BACKGROUND so
 // the /jobs read path never blocks on the seed's multi-region live-cluster
 // LISTs (#6749). At most one refresh runs per deployment at a time
-// (singleflight via h.jobsSeedInFlight, the same LoadOrStore guard
-// clusterMeshLoopActive uses): a burst of 5s-interval polls collapses into one
+// (singleflight via h.jobsSeedInFlight, a LoadOrStore guard): a burst of
+// 5s-interval polls collapses into one
 // in-flight scan instead of stacking N slow ones. The goroutine uses a bounded
 // background context — NOT the request ctx, which is cancelled the moment the
 // response is written — so a wedged region can never leak the goroutine

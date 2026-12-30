@@ -46,6 +46,29 @@ Audit
 {{- end -}}
 
 {{- /*
+bp-kyverno-policies.imageActions — the validationActions of the
+ImageValidatingPolicy cosign-verified. It enforces only where the verifier is
+known to reach what it verifies:
+
+  - When `.Values.compliancePolicies.sovereignConsume` is exactly "origin"
+    (unset counts as origin), returns bp-kyverno-policies.actions: [Audit]
+    while the bootstrap window is open, else [Deny] for the policy Enforce.
+  - For "local" (after the cutover) or any other value, returns [Audit]
+    whatever the per-policy action. The verifier reads the image and its
+    signature at a registry the Sovereign may not reach in that state, and a
+    value this chart does not know must never turn the rule into a deny.
+
+Usage: the same arguments as bp-kyverno-policies.actions.
+*/ -}}
+{{- define "bp-kyverno-policies.imageActions" -}}
+{{- if eq (.ctx.Values.compliancePolicies.sovereignConsume | default "origin") "origin" -}}
+{{- include "bp-kyverno-policies.actions" . -}}
+{{- else -}}
+[Audit]
+{{- end -}}
+{{- end -}}
+
+{{- /*
 bp-kyverno-policies.actions — the validationActions of a ValidatingPolicy
 (policies.kyverno.io). The same rule as bp-kyverno-policies.action above:
 [Audit] while the bootstrap window is open, else [Deny] when the per-policy

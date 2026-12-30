@@ -41,8 +41,8 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// Owned by the unified-rbac slice of catalyst-api. Tenant
 	// scoping is by X-Tenant-Host header (sent by the SPA from
 	// window.location.host); the tenant must be registered with
-	// tenant_kind=org. Each create fires the 3-step user-create
-	// hook (Keycloak → NewAPI → K8s Secret) per ADR-0003 §3.
+	// tenant_kind=org. Each create fires the user-create hook
+	// (Keycloak user, then the created event) per ADR-0003 §3.
 	// State is persisted in a flat-file user_provision_state
 	// store; on partial failure the response carries the partial
 	// state and the steps[] field so the SPA can render progress.
@@ -60,7 +60,7 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// the shared install core, so the bp-agenity solo agent's openova-mcp
 	// create_application tool can install Applications in the User's own
 	// Org. `/api/v1/org/applications` is already on the OrgScopeGuard
-	// allowlist (org_scope.go orgSafePathPrefixes) — no surface widening.
+	// allowlist (internal/orgaccess orgSafePathPrefixes) — no surface widening.
 	rg.Post("/api/v1/org/applications", h.HandleOrgApplicationInstall)
 
 	// #4113 — the TRUE per-Org Apps projection. GET companion to the
@@ -73,7 +73,7 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// #4110 own-org binding) and projects each as a card with its open URL
 	// derived from the Org namespace's HTTPRoute set — so agenity surfaces
 	// with a working Open link. Already on the OrgScopeGuard allowlist
-	// (org_scope.go orgSafePathPrefixes) — no surface widening.
+	// (internal/orgaccess orgSafePathPrefixes) — no surface widening.
 	rg.Get("/api/v1/org/applications", h.HandleOrgApplications)
 
 	// A customer reads, upgrades and uninstalls their OWN Application. The
@@ -150,8 +150,9 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// the EXISTING public /catalog/{kind} list endpoints through
 	// catalyst-api too (HandleOrgCommerceList) — on the console host
 	// /api/catalog/* doesn't route to the catalog service the way the
-	// Organization gateway does, so a bare GET /api/catalog/plans 404'd even
-	// though the plan existed (issue #3378 plans-table 404).
+	// Organization gateway does, so a bare GET /api/catalog/bundles 404'd even
+	// though the bundle existed (issue #3378). Plans and add-ons are packages
+	// of the committed commerce offer, not catalog kinds (BSS-108).
 	// #3383: canonical `/api/v1/org/commerce/*`; legacy aliased.
 	rg.Get("/api/v1/org/commerce/{kind}", h.HandleOrgCommerceList)
 	rg.Post("/api/v1/org/commerce/{kind}", h.HandleOrgCommerceCreate)

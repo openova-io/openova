@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // hwBlocklistedEIPs is the seed list of Huawei me-east-215 EIPs observed
@@ -155,7 +156,8 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 		progress = func(string) {}
 	}
 	// #3716: the signing creds are the bare keys of the credentials map.
-	hw := hwCreds{AccessKey: spec.Creds.Get("access_key"), SecretKey: spec.Creds.Get("secret_key"), ProjectID: spec.Creds.Get("project_id")}
+	hw := hwCreds{AccessKey: spec.Creds.Get("access_key"), SecretKey: spec.Creds.Get("secret_key"), ProjectID: spec.Creds.Get("project_id"),
+		Region: strings.TrimSpace(spec.Creds.Get("region")), Domain: strings.TrimSpace(spec.Creds.Get(provisioner.CloudAPIDomainKey))}
 	switch {
 	case hw.AccessKey == "":
 		return nil, fmt.Errorf("huawei: access_key is required (file cloud-credential.huawei.access_key missing on catalyst-api)")
@@ -187,8 +189,11 @@ func chooseNATAddresses(ctx context.Context, spec providers.ProvisionSpec, inSta
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	region := regionFromCreds(spec.Creds)
-	client := httpClientFor(spec.Creds)
+	if err := callSettings(&hw, spec.Creds.Get(provisioner.CloudAPIInsecureTLSKey)); err != nil {
+		return nil, err
+	}
+	region := hw.Region
+	client := httpClientFor(hw)
 	existing, err := listPublicIPs(client, hw, region)
 	if err != nil {
 		return nil, err
@@ -298,7 +303,7 @@ const defaultPublicIPQuota = 10
 // publicIPQuota returns the project's EIP quota (GET quotas?type=publicIp, the
 // call VPCQuota makes for VPCs), or defaultPublicIPQuota when it cannot be read.
 func publicIPQuota(client *http.Client, hw hwCreds, region string) int {
-	url := fmt.Sprintf("%s/v1/%s/quotas?type=publicIp", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/quotas?type=publicIp", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	body, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil || status >= 400 {
 		return defaultPublicIPQuota
@@ -324,7 +329,7 @@ func publicIPQuota(client *http.Client, hw hwCreds, region string) int {
 
 // listPublicIPs lists the project's EIPs.
 func listPublicIPs(client *http.Client, hw hwCreds, region string) ([]rawPublicIP, error) {
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	body, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list publicips: %w", err)
@@ -360,7 +365,7 @@ func allocateNATEIP(client *http.Client, hw hwCreds, region, name string) (rawPu
 	if err != nil {
 		return rawPublicIP{}, err
 	}
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodPost, url, req)
 	if err != nil || status >= 400 {
 		return rawPublicIP{}, fmt.Errorf("allocate NAT EIP %s: status %d err %v: %s", name, status, err, snippet(resp, 240))

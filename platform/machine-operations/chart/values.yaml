@@ -28,6 +28,44 @@ sources:
     # The built-in source `nodes` (type nodes) in namespace catalyst-infra: one
     # Machine for every Kubernetes Node of this cluster.
     enabled: true
+  declared:
+    # The built-in source `declared` (type declared) in namespace
+    # catalyst-infra: one Machine for every VirtualMachine of that namespace.
+    enabled: true
+  cloudAccount:
+    # The built-in source `cloud-account` (type cloud-account) in namespace
+    # catalyst-infra: one Machine for every machine the cloud account lists in
+    # the networks of this Sovereign (the infrastructure facts). Set, the
+    # chart also renders the SecretProviderClass cloud-credential, which
+    # mounts the cloud's key, written by the ownership step of the hand-over
+    # at openova/apps/<release namespace>/cloud-credential/e1, as one file of
+    # the inventory controller (OpenBao role machine-inventory). No Secret.
+    # The source, its SecretProviderClass, its mount and coverage rule 14 of
+    # the function test render only where `provider.inventory` is true as
+    # well: one condition, bp-machine-operations.cloudAccountSource
+    # (templates/sources.yaml). Rule 14: where opentofu.m.upbound.io/v1beta1
+    # does not serve clusterproviderconfigs the test fails, not judged; where
+    # the ClusterProviderConfig cloud exists, the source must exist and say
+    # Complete=True; where it is absent the rule does not apply.
+    enabled: false
+    # The provider pack (the name of its folder under infra/providers) and
+    # its cloud region. Required where the source renders.
+    provider: ""
+    cloudRegion: ""
+    # The name of the file the key is mounted as: the name the provider
+    # adapter reads it by (the input name in the pack's cloud-values).
+    # Required where the source renders.
+    credentialFile: ""
+    # How often the source lists the account when the adapter cannot watch.
+    interval: 6h
+
+# What the cloud's provider adapter can do. The provider pack's overlay
+# (clusters/_template/providers/<pack>/values/) states it through the
+# optional ConfigMap provider-values-bp-machine-operations of kit slot 64.
+provider:
+  # True where the adapter lists the machines of a cloud account. The source
+  # cloud-account renders only where this is true.
+  inventory: false
 
 runner:
   # The machine-runner image, by digest. The operations controller starts its
@@ -57,7 +95,8 @@ evidence:
 
 openbao:
   # The OpenBao the CSI provider reads the binding from.
-  address: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  address: ""
 
 runs:
   # How long a finished MachineRun is kept before the controller deletes it.
@@ -78,6 +117,22 @@ rematch:
   # cron, UTC. A rematch run matches the newest stored bill of materials of
   # every machine against the database again and touches no machine.
   schedule: "30 3 * * *"
+
+testing:
+  # Whether the operations controller starts the Jobs of test runs. Off: every
+  # test run is refused with testing-disabled and no Job starts, whatever the
+  # TestScope says. A test run sends traffic only to the resolved address of
+  # each selected machine, on the ports of its TestScope.
+  enabled: false
+
+events:
+  # The NATS server whose stream CATALYST_ORG carries the phases of migrated
+  # machines (catalyst.migration.vm_phase_changed.v1). From Landed until a
+  # terminal phase, the machine on the landed server gets no Job of any
+  # policy: its target is refused with migration-in-progress. No Job starts
+  # until the controller has read the stream, nor while it cannot reach it.
+  # Empty: no machine is held.
+  natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
 
 defaults:
   nodeScan:

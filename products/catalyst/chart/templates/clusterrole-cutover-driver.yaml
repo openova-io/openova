@@ -64,7 +64,7 @@ rules:
   # this RBAC, so on a fresh prov EVERY Org create 403'd:
   #   namespaces is forbidden: User system:serviceaccount:catalyst-system:
   #   catalyst-api-cutover-driver cannot create resource "namespaces" at
-  #   the cluster scope (namespace-ensure-failed) — caught live on hw150.
+  #   the cluster scope (namespace-ensure-failed) — caught live on one Sovereign.
   # catalyst-api runs permanently as this SA (api-deployment.yaml), so the
   # fix is the missing verb, not an SA swap. The matching get/list/watch
   # lives in the SOVEREIGN ENDPOINT READS block below. `create` MUST be in
@@ -138,7 +138,7 @@ rules:
   # `cutover-secondary-kubeconfigs` Secret in the cutover namespace, so
   # the bp-self-sovereign-cutover step Jobs (05/06/08 region-B legs,
   # chart 0.1.151) can pivot + deny-egress-prove EVERY region — not
-  # just the control-plane one (the hw288 false-positive cc=true).
+  # just the control-plane one (the false-positive cc=true seen live).
   # `create` MUST be in its own Rule WITHOUT resourceNames per
   # feedback_rbac_create_no_resourcenames.md; the mutating/removal
   # verbs are name-scoped to the ONE bridge Secret. `get` on secrets
@@ -152,34 +152,6 @@ rules:
     resources: ["secrets"]
     resourceNames: ["cutover-secondary-kubeconfigs"]
     verbs: ["get", "update", "patch", "delete"]
-
-  # ───────────────────────────────────────────────────────────────
-  # #6317 — Anthropic OAuth credential REFRESH write-back.
-  #
-  # The seeded credential is a claudeAiOauth pair whose accessToken lives
-  # ~5h, and until #6317 nothing renewed it: every producer in the chain
-  # faithfully re-applied whatever this Secret held, so the steady state
-  # was "deliver an expired credential, correctly, forever" and every
-  # Organization's Agenity workspace agent 401'd within hours of a walk.
-  #
-  # refreshAnthropicCredential exchanges the refresh token and writes the
-  # renewed pair back HERE FIRST — this Secret is the durable copy that
-  # survives a catalyst-api restart and is what the producer re-reads on
-  # every seed pass. The exchange ROTATES the refresh token, so without
-  # this grant the renewed material could reach OpenBao but not the root,
-  # leaving the root holding SPENT refresh material that the seed
-  # reconciler would later re-apply over a working OpenBao path.
-  #
-  # `get` is already granted by the k8scache read rule above (the #6163
-  # live read uses it); only the mutating verbs are added, name-scoped to
-  # the ONE operator-rotatable credential Secret. `create` is deliberately
-  # NOT extended — this Secret is operator- or provision-created, and a
-  # refresh must never conjure one that was never seeded.
-  # ───────────────────────────────────────────────────────────────
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["sovereign-anthropic-credentials"]
-    verbs: ["get", "update", "patch"]
 
   # ───────────────────────────────────────────────────────────────
   # TokenReview — required by HandleCutoverInternalTrigger to
@@ -264,7 +236,7 @@ rules:
   #     dyn.Resource(CronJobGVR).List() returned a 403, the reader's
   #     `if err == nil` guard skipped the whole CronJob pass, and ZERO
   #     cron-kind rows ever appeared. A real Failed openbao-snapshot-save
-  #     CronJob was INVISIBLE on the hw158 #3646 walk — the exact
+  #     CronJob was INVISIBLE on the #3646 walk — the exact
   #     "invisible failing class" the canvas exists to kill.
   #   - kustomize.toolkit.fluxcd.io/kustomizations had no rule at all, so
   #     Flux Kustomization reconcile-<name> leaves never surfaced either.
@@ -425,12 +397,79 @@ rules:
     resources: ["vulnerabilityreports", "configauditreports", "exposedsecretreports", "rbacassessmentreports", "clusterrbacassessmentreports", "clustercompliancereports"]
     verbs: ["get", "list", "watch"]
   # INF-170 — the inventory kinds of bp-machine-operations (k8scache kinds
-  # machine, machinesource and machinerun). The Machines page reads them
-  # through the state stream; without this rule the informers are refused.
+  # machine and machinesource). The Machines page reads them through the state
+  # stream; without this rule the informers are refused.
   # Read-only: the machine controller writes them.
   - apiGroups: ["machines.openova.io"]
-    resources: ["machines", "machinesources", "machineruns"]
+    resources: ["machines", "machinesources"]
     verbs: ["get", "list", "watch"]
+  # INF-455 — the runs (k8scache kind machinerun). The Machines page reads them
+  # (INF-170); the run routes create a run, then record an approval or a
+  # cancellation by updating the whole object (Get, then Update). No patch: no
+  # route patches a run. No delete: a run is history the controllers keep.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["machineruns"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  # INF-455 — the patch policy a requested run names and the maintenance window
+  # it refers to (k8scache kinds patchpolicy and maintenancewindow), read by
+  # the run routes from the cache. Read-only: they change through Git and Flux.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["patchpolicies", "maintenancewindows"]
+    verbs: ["get", "list", "watch"]
+  # INF-490 — the scan policies and hardening baselines (k8scache kinds
+  # scanpolicy and hardeningbaseline) the policy screens list and the intent
+  # routes await a change on. Read-only: the routes write them through Git and
+  # Flux applies them.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["scanpolicies", "hardeningbaselines"]
+    verbs: ["get", "list", "watch"]
+  # INF-515 — the test scopes (k8scache kind testscope). The kill route stops
+  # every test run of a scope by patching one annotation of it
+  # (machines.openova.io/kill-requested-at); the rest changes through Git.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["testscopes"]
+    verbs: ["get", "list", "watch", "patch"]
+  # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
+  # virtualmachine). The Virtual machines page reads them through the state
+  # stream; without this rule the informer is refused and the page stays empty.
+  # Read-only: a change goes through the Application routes and Flux.
+  - apiGroups: ["compose.openova.io"]
+    resources: ["virtualmachines"]
+    verbs: ["get", "list", "watch"]
+  # NET-259 — the WebApplicationFirewall of bp-crossplane-claims (k8scache
+  # kind webapplicationfirewall, ADR-0038). The firewall routes and the
+  # Firewalls page read it through the state stream; without this rule the
+  # informer is refused and every Gateway reads "no web application firewall
+  # in the path". Read-only: a choice is one Git commit and Flux applies it.
+  - apiGroups: ["compose.openova.io"]
+    resources: ["webapplicationfirewalls"]
+    verbs: ["get", "list", "watch"]
+  # ACC-121 — the k8scache informers of bp-guacamole's access kinds
+  # (accesstarget, accessgrant). The access routes read targets, grants and
+  # the phase of a grant from them; they write only to Git (gitwrite scope
+  # fleet-intent), and Flux applies. ACC-122 adds accesssession, which the
+  # Sessions page of the console lists. Read-only: the access controller
+  # writes the status and the sessions.
+  - apiGroups: ["access.openova.io"]
+    resources: ["accesstargets", "accessgrants", "accesssessions"]
+    verbs: ["get", "list", "watch"]
+  # MIG-152, MIG-153 — the k8scache informers of bp-vm-migration's kinds
+  # (sourceprovider, networkmap, storagemap, migrationplan, migration). The
+  # Sources, Plans and Migrations pages of the console list them, and the
+  # actions of a migration read its live status; without this rule the
+  # informers are refused and every list answers 404. Read-only: the intent
+  # routes of the migration area write to Git, and Flux applies.
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations"]
+    verbs: ["get", "list", "watch"]
+  # SOV-740 — the base Workspace (catalyst-infra/sovereign-base). The route
+  # that closes its maintenance window reads Ready and Synced of this region's
+  # base before the close commit. Read-only, one object: the window opens and
+  # closes through Git and Flux, and the Crossplane provider applies.
+  - apiGroups: ["opentofu.m.upbound.io"]
+    resources: ["workspaces"]
+    resourceNames: ["sovereign-base"]
+    verbs: ["get"]
 
   # Read only (CTL-178): stage applications of the intent lock is deny. An
   # Organization's Application changes only by a commit to Git (CTL-162); the
@@ -472,28 +511,24 @@ rules:
     verbs: ["get", "list", "watch"]
   # Sovereign object of this cluster (NET-213): GET /api/v1/sovereign/self
   # (internal/sovself) answers its status.regionSeparation and the message
-  # of the condition RegionSeparation. Read only, and only the one object
-  # the sovereign-object step of sovereign-ops writes.
+  # of the condition RegionSeparation. The informer cache lists and watches
+  # it (SVC-300): the capability registry reads its catalogue choices and
+  # PUT /api/v1/catalog/policy waits there for its commit to be applied
+  # (an informer cannot list by resourceNames). Read only: the catalogue
+  # choices reach the object as a commit that Flux applies.
   - apiGroups: ["catalyst.openova.io"]
     resources: ["sovereigns"]
-    resourceNames: ["sovereign-self"]
-    verbs: ["get"]
+    verbs: ["get", "list", "watch"]
   # No write verb on blueprints (SVC-205): stage blueprints of the intent
   # lock is deny, Git owns every Blueprint and Flux writes it. A catalogue
   # edit commits to Git (catalog_edit_git.go, catalog_iac_edit.go).
-  # EnvironmentPolicy CRD — backs slice X (#1147) PUT
-  # /environments/{env}/policy, restored to working contract by Fix #19
-  # (#1208) in qa-loop iter-3. Without this rule the handler 503s on
-  # the apiserver Create/Update with body
-  #   environmentpolicies.catalyst.openova.io is forbidden.
-  # `create` MUST be split into its own rule WITHOUT resourceNames per
-  # feedback_rbac_create_no_resourcenames.md.
+  # No write verb on environmentpolicies (CMP-074): stage policy of the
+  # intent lock is deny, Git owns every EnvironmentPolicy and Flux writes
+  # it. A policy's mode is a commit to the policy values document in Git
+  # (internal/compliance/mode.go), never a write of this kind. Read only.
   - apiGroups: ["catalyst.openova.io"]
     resources: ["environmentpolicies"]
-    verbs: ["create"]
-  - apiGroups: ["catalyst.openova.io"]
-    resources: ["environmentpolicies"]
-    verbs: ["get", "list", "watch", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch"]
   # Organization CRD — top-level tenancy resource surfaced on the
   # /organizations page.
   - apiGroups: ["orgs.openova.io"]
@@ -568,7 +603,7 @@ rules:
   # step-08 hold policy on ANY step exit (success/fail/watch-loss/deadline)
   # because the Job's TERM/EXIT trap cannot run on a SIGKILLed pod and a
   # watch-loss abandons the Job — the leaked CCNP froze CSI attaches 3x on
-  # hw242 (2026-07-12). delete is resourceNames-scoped to the ONE hold
+  # one Sovereign (2026-07-12). delete is resourceNames-scoped to the ONE hold
   # policy object; the read-only posture above is otherwise unchanged.
   - apiGroups: ["cilium.io"]
     resources: ["ciliumclusterwidenetworkpolicies"]
@@ -587,7 +622,7 @@ rules:
   # #3188 many-to-many Data-instances (PR #3348): the instances endpoint
   # enumerates live CNPG Clusters + Databases cluster-wide; without
   # these the list 403s and the card renders empty (caught live on
-  # hw130 — API 0 rows with 7 clusters running). dr.openova.io
+  # one Sovereign — API 0 rows with 7 clusters running). dr.openova.io
   # cnpgpairs quiets the topology informer's forbidden spam.
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
@@ -631,7 +666,7 @@ rules:
     resources: ["certificates"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
-    resources: ["externalsecrets"]
+    resources: ["externalsecrets", "pushsecrets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
@@ -657,7 +692,7 @@ rules:
   #   source.toolkit.fluxcd.io/{gitrepositories,ocirepositories,
   #                             helmrepositories,helmcharts}
   #
-  # Caught live on hw174 (UAT rows 196/197): every action 502'd with
+  # Caught live on one Sovereign (UAT rows 196/197): every action 502'd with
   #   helmreleases.helm.toolkit.fluxcd.io is forbidden: ServiceAccount
   #   "catalyst-api-cutover-driver" cannot patch resource "helmreleases"
   # because the SA had only get/list/watch on the Flux kinds above and
@@ -694,50 +729,20 @@ rules:
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
-  # Issue #4921 — PER-ORG CONSOLE TLS TRIO + Organization CR mint.
-  # The STSTenantRegistered → STSDone finalisation
-  # (org_tenant_org_cr.go createOrgOrganizationCR + org_console_tls.go
-  # provisionOrgConsoleTLS) mutates four cluster resources via THIS SA
-  # (catalyst-api runs permanently as catalyst-api-cutover-driver —
-  # api-deployment.yaml), but the ClusterRole granted only get/list/watch
-  # on all four kinds. So on every free-subdomain Org create catalyst-api
-  # 403'd (caught live hw233, dep aef1a818):
+  # Issue #4921 — Organization CR mint. The STSTenantRegistered → STSDone
+  # finalisation (org_tenant_org_cr.go createOrgOrganizationCR) CREATEs the
+  # canonical cluster-scoped Organization CR (orgs.openova.io/v1, #3687) via
+  # THIS SA (catalyst-api runs permanently as catalyst-api-cutover-driver —
+  # api-deployment.yaml). Per feedback_rbac_create_no_resourcenames.md every
+  # `create` is in its own Rule WITHOUT resourceNames.
   #
-  #   1. ensureOrgConsoleListener SSA-applies the per-Org
-  #      `console-https-<slug>`/`console-http-<slug>` listener pair
-  #      (hostname `*.<slug>.<parent>`) onto cilium-gateway-console
-  #      (kube-system) → needs PATCH on gateways. WITHOUT it the per-Org
-  #      listener is never added, so every per-Org HTTPRoute
-  #      (console/mail/openclaw/keycloak.<slug>.<parent>) fails attachment
-  #      with `NoMatchingListenerHostname` and the front door returns 000.
-  #      THIS is the #4921 root cause. (The console Gateway is pre-created
-  #      by the sovereign-tls Kustomization at Phase-1, so PATCH — the SSA
-  #      merge verb — is sufficient; the path never CREATEs a Gateway.)
-  #   2. ensureOrgConsoleCertificate CREATEs the per-Org wildcard
-  #      Certificate `org-wildcard-tls-<slug>-<parent>` in kube-system →
-  #      needs CREATE on certificates.cert-manager.io.
-  #   3. ensureOrgConsoleHTTPRoute CREATEs the per-Org console HTTPRoute
-  #      `catalyst-ui-<slug>-<parent>` in catalyst-system → needs CREATE
-  #      on httproutes.
-  #   4. createOrgOrganizationCR CREATEs the canonical cluster-scoped
-  #      Organization CR (orgs.openova.io/v1, #3687) → needs CREATE on
-  #      organizations.
-  #
-  # get/list/watch on certificates / gateways+httproutes / organizations
-  # are already granted above (#3978, QA-loop iter-11, Organization page);
-  # RBAC rules merge additively so only the missing mutating verbs are
-  # added here. Per feedback_rbac_create_no_resourcenames.md every `create`
-  # is in its own Rule WITHOUT resourceNames (a POST has no name to match).
+  # CTL-204: the per-Org console certificate, listeners and route are written
+  # by the organization-controller's TLS step only. catalyst-api's writers
+  # (org_console_tls.go, its five-minute loop and its orphan reaper) are
+  # deleted, and with them the verbs they alone used: certificates create and
+  # delete, gateways patch and update, httproutes create and delete, namespaces
+  # delete. tests/org-console-tls-rbac.sh asserts this role holds none of them.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["cert-manager.io"]
-    resources: ["certificates"]
-    verbs: ["create"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    verbs: ["patch"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["httproutes"]
-    verbs: ["create"]
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["create"]
@@ -747,7 +752,7 @@ rules:
   # command (PR #6905). The sovereign-admin API merge-patches
   # spec.suspended + spec.suspendReason on the cluster-scoped Organization
   # CR; the org-controller then parks the per-Org Flux Kustomizations.
-  # Measured on hw307 2026-09-10 14:30Z: the first live suspend answered
+  # Measured on one Sovereign 2026-09-10 14:30Z: the first live suspend answered
   # 502 `organization-cr-patch-failed` because this ClusterRole had
   # get/list/watch/create/delete on organizations but never PATCH.
   # ───────────────────────────────────────────────────────────────
@@ -758,7 +763,7 @@ rules:
   # ───────────────────────────────────────────────────────────────
   # Issue #5426 — ORGANIZATION DELETE. The create verb above landed with
   # #4921; the matching DELETE never did, so the teardown half of the
-  # same lifecycle was 403'd on every call. Measured on hw293
+  # same lifecycle was 403'd on every call. Measured on one Sovereign
   # 2026-08-10:
   #
   #   kubectl auth can-i delete organizations.orgs.openova.io \
@@ -800,58 +805,16 @@ rules:
     verbs: ["delete"]
 
   # ───────────────────────────────────────────────────────────────
-  # Issues #5364 / #5649 — ORG-CONSOLE ORPHAN REAP, the teardown mirror
-  # of the #5635 create-side reconcile. reapOrgConsoleTLSOrphans
-  # (org_console_tls_reap.go), run inside the reconcileOrgConsoleTLSOnce
-  # ticker pass, deletes — in EVERY region cluster — the per-Org console
-  # surface of an Organization whose CR no longer exists:
-  #   1. BOTH producers' console HTTPRoute name shapes
-  #      (catalyst-ui-<slug>-<parent-dashed> AND
-  #      catalyst-ui-console-<host-dashed>; teardownTenantRoute only ever
-  #      targeted the second, in one region) → DELETE on httproutes.
-  #   2. The per-Org console-https-<slug>/console-http-<slug> listener
-  #      pair on cilium-gateway-console → UPDATE on gateways. Update, not
-  #      just the patch granted above: the strip is the same
-  #      read-modify-write the org-controller's removeConsoleOrgListener
-  #      uses, because SSA (patch) cannot prune list entries owned by
-  #      ANOTHER field manager and the funnel-door listeners are owned by
-  #      the org-controller's Update manager.
-  #   3. The per-Org wildcard Certificate → DELETE on certificates.
-  #   4. The org-wildcard-tls-* TLS Secrets → DELETE on secrets.
-  #      cert-manager does NOT owner-ref the backing Secret without
-  #      --enable-certificate-owner-ref (the R17 region-a orphan), and the
-  #      #5511 mirror writes copies into secondaries that nothing else
-  #      deletes. In-code scope guard: kube-system only, name prefix
-  #      org-wildcard-tls-, type kubernetes.io/tls, org identity derived
-  #      from producer labels / cert-manager annotations only.
-  #   5. The orphaned org boundary Namespace — deleting it is what reaps
-  #      the host-deployed bp-keycloak + its PVCs + every tenant
-  #      HelmRelease inside it (#5364's original orphan) → DELETE on
-  #      namespaces. In-code scope guard: only namespaces carrying an org
-  #      identity label (openova.io/organization / catalyst.openova.io/org
-  #      / kustomize.toolkit.fluxcd.io/name=org-tenants), never a
-  #      protected/system namespace, never any namespace whose identity
-  #      matches a live Organization CR.
-  # The reaper aborts entirely when the Organization List fails, excludes
-  # the Sovereign's own console surface by FQDN, and only deletes objects
-  # it positively identified — see the safety model in
-  # org_console_tls_reap.go. get/list/watch on every resource here is
-  # already granted above.
+  # Secrets DELETE, cluster-wide. Granted by #5364/#5649 for the console
+  # orphan reaper, which CTL-204 deleted with the rest of catalyst-api's
+  # console writers (with the reaper went its verbs on gateways, httproutes,
+  # certificates and namespaces). It stays for one remaining writer:
+  # removeReleasePullSecret (internal/lifecycle/release_credential.go)
+  # deletes a delivery's pull Secret in the namespace of the release, which no
+  # name-scoped rule of this role covers.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    verbs: ["update"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["httproutes"]
-    verbs: ["delete"]
-  - apiGroups: ["cert-manager.io"]
-    resources: ["certificates"]
-    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["delete"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
     verbs: ["delete"]
 
   # ───────────────────────────────────────────────────────────────
@@ -860,7 +823,7 @@ rules:
   # the same reconcileOrgConsoleTLSOnce ticker pass as the console half,
   # makes a secondary region able to SERVE the Org's purchased-app hosts
   # instead of resetting/404-ing roughly half of all fresh connections
-  # (measured on hw292: wordpress.uatco.omani.homes 9/20 reachable, the
+  # (measured on one Sovereign: wordpress.uatco.omani.homes 9/20 reachable, the
   # failures TLS handshake resets; every *.<sovereignFQDN> host on the SAME
   # shared EIP 4/4). It is the runtime equivalent of what
   # bp-catalyst-edge-routes renders statically at bootstrap-kit slot 13b for

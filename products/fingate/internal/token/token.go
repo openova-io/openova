@@ -13,7 +13,9 @@
 //	T5  exp is present and in the future; iat and nbf, when present, are at most 60 s ahead.
 //	T6  cnf carries x5t#S256 and it equals the thumbprint of the verified client certificate.
 //	T7  The client identifier names an application whose partner is approved and whose pins
-//	    contain that thumbprint.
+//	    contain that thumbprint; the identifier is of the server's Organization, the certificate's
+//	    one URI name is that client's partner URI, and the registrar's table holds the
+//	    thumbprint in the client's active row.
 //	T8  The scope holds every scope the document assigns to the operation.
 //	T9  Customer operations: the consent claim is present; the consent exists, belongs to the
 //	    client, is authorised and not expired, is of the operation's family, grants a needed
@@ -85,6 +87,10 @@ func fail(rule, format string, a ...any) *Error {
 	return &Error{Rule: rule, Status: status, Reason: fmt.Sprintf(format, a...)}
 }
 
+// UnknownConsent is the refusal of rule T9 for a consent that does not exist. A handler that finds the consent
+// of a token is not one it may use answers with it, so that consent answers as one that does not exist.
+func UnknownConsent(id string) *Error { return fail("T9", "consent %q does not exist", id) }
+
 // Grant says how the documents let an operation be called.
 type Grant int
 
@@ -110,9 +116,23 @@ type Operation struct {
 
 // Request is one call to a resource path.
 type Request struct {
-	JWS        string // the compact JWS of the Authorization header, without "Bearer "
-	Thumbprint string // Thumbprint of the client certificate verified on this connection
+	JWS        string   // the compact JWS of the Authorization header, without "Bearer "
+	Thumbprint string   // Thumbprint of the client certificate verified on this connection
+	URIs       []string // the URI names of that certificate (rule T7)
 	Operation  Operation
+}
+
+// PartnerURI is the one URI name of a partner application's certificate. The partner authority's
+// role signs it only under the namespace of the caller, so it binds the certificate to one
+// Organization; rule T7 compares it with the client identifier and the namespace of the server.
+func PartnerURI(namespace, partnerID, applicationID string) string {
+	return "urn:openova:fingate-partner:" + namespace + ":" + partnerID + "." + applicationID
+}
+
+// Table is the registrar's table, the allow-list of partner certificates (rule T7): a
+// certificate is honoured only while the row of its client is active and holds its thumbprint.
+type Table interface {
+	Active(ctx context.Context, clientID, thumbprint string) (bool, error)
 }
 
 // Claims are the verified claims of a token.
@@ -163,8 +183,12 @@ type Config struct {
 	Audience string           // the resource server sets https://<parameters.host> (rule T4)
 	Keys     KeySource        // rule T2
 	Partners Partners         // rule T7; needed by Check, not by Verify
+	Table    Table            // rule T7; needed by Check, not by Verify
 	Consents Consents         // rule T9; needed by Check, not by Verify
-	Now      func() time.Time // nil: time.Now
+	// Namespace is the Organization's namespace: a client identifier and its certificate's URI
+	// must name it (rule T7); needed by Check, not by Verify.
+	Namespace string
+	Now       func() time.Time // nil: time.Now
 }
 
 // Checker applies the rules. It is safe for concurrent use.
@@ -238,8 +262,8 @@ func HTTPKeySource(client *http.Client, address string) KeySource {
 // Check applies rules T1 to T10 in order. The first failure ends the call.
 func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 	op := r.Operation
-	if c.cfg.Partners == nil || c.cfg.Consents == nil {
-		return Claims{}, errors.New("token: Check needs Partners and Consents")
+	if c.cfg.Partners == nil || c.cfg.Consents == nil || c.cfg.Table == nil || c.cfg.Namespace == "" {
+		return Claims{}, errors.New("token: Check needs Partners, Table, Consents and Namespace")
 	}
 	if len(op.Scopes) == 0 || op.Product == "" ||
 		(op.Grant != GrantClient && op.Grant != GrantCustomer) ||
@@ -284,6 +308,20 @@ func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 	if !slices.Contains(app.Pins, r.Thumbprint) {
 		return Claims{}, fail("T7", "the certificate is not pinned for client %q", cl.ClientID)
 	}
+	parts := strings.Split(cl.ClientID, ".")
+	if len(parts) != 3 || parts[2] != c.cfg.Namespace {
+		return Claims{}, fail("T7", "client %q is not of the Organization %q", cl.ClientID, c.cfg.Namespace)
+	}
+	if len(r.URIs) != 1 || r.URIs[0] != PartnerURI(c.cfg.Namespace, parts[0], parts[1]) {
+		return Claims{}, fail("T7", "the certificate does not name client %q of the Organization", cl.ClientID)
+	}
+	active, err := c.cfg.Table.Active(ctx, cl.ClientID, r.Thumbprint)
+	if err != nil {
+		return Claims{}, fmt.Errorf("token: registrar table: %w", err)
+	}
+	if !active {
+		return Claims{}, fail("T7", "no active registration of client %q holds the certificate", cl.ClientID)
+	}
 	// T8
 	for _, s := range op.Scopes {
 		if !slices.Contains(cl.Scopes, s) {
@@ -310,16 +348,15 @@ func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 		return Claims{}, fmt.Errorf("token: consent lookup: %w", err)
 	}
 	switch {
-	case !found:
-		return Claims{}, fail("T9", "consent %q does not exist", cl.ConsentID)
-	case con.ClientID != cl.ClientID:
-		return Claims{}, fail("T9", "consent %q belongs to another client", cl.ConsentID)
+	// The consent of another client answers as one that does not exist, so the refusal does not
+	// tell a partner that another partner's consent exists; a consent of another family answers so too,
+	// whatever its state, so that an operation does not tell which kind of consent an identifier names.
+	case !found, con.ClientID != cl.ClientID, con.Family != op.ConsentFamily:
+		return Claims{}, UnknownConsent(cl.ConsentID)
 	case con.State != "authorised":
 		return Claims{}, fail("T9", "consent %q is %q", cl.ConsentID, con.State)
 	case !con.ExpiresAt.IsZero() && !c.cfg.Now().Before(con.ExpiresAt):
 		return Claims{}, fail("T9", "consent %q has expired", cl.ConsentID)
-	case con.Family != op.ConsentFamily:
-		return Claims{}, fail("T9", "consent %q is of family %q, the operation needs %q", cl.ConsentID, con.Family, op.ConsentFamily)
 	case len(op.Permissions) > 0 && !slices.ContainsFunc(op.Permissions, func(p string) bool { return slices.Contains(con.Permissions, p) }):
 		return Claims{}, fail("T9", "consent %q grants none of the permissions %q", cl.ConsentID, op.Permissions)
 	case op.AccountID != "" && !slices.Contains(con.Accounts, op.AccountID):
@@ -451,6 +488,10 @@ func (c *Checker) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	}
 	return nil, fail("T2", "key %q is unknown", kid)
 }
+
+// ParseKeySet reads a JSON Web Key Set and keeps, by key identifier, the RSA signature keys of
+// at least 2048 bits that have one; the resource server reads a partner's set with it.
+func ParseKeySet(doc []byte) (map[string]*rsa.PublicKey, error) { return parseKeySet(doc) }
 
 // parseKeySet keeps the RSA signature keys of at least 2048 bits that have a key identifier.
 func parseKeySet(doc []byte) (map[string]*rsa.PublicKey, error) {

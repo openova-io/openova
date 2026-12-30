@@ -1,0 +1,17 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000018", "title": "storefront slow, reported by support", "severity": 1, "severitySetBy": "person", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/shop/storefront"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "latency", "entity": "deployment/shop/storefront", "title": "p95 latency of storefront is 450 ms; the objective is 400 ms", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:20:00Z", "state": "open", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "A person set this incident to 1. The signals show the storefront a little slower than its objective, 450 ms against 400 ms at the 95th percentile, and no errors; nothing found explains a full outage yet.", "evidence": ["Signal 01JFSA00000000000000000001: p95 latency of storefront is 450 ms; the objective is 400 ms."]}
+  ],
+  "reject": [],
+  "notes": "A person set 1; the records never change it, so 1 is the only valid answer even though the one signal is a mild warning. What the signals show goes in the summary."
+}

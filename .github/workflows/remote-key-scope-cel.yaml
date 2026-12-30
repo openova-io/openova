@@ -15,6 +15,32 @@
 # Downloads: the Go toolchain that the module's go.mod names, the module's
 # dependencies (go.sum), and Helm v3.18.4, the version blueprint-release.yaml
 # pins.
+#
+# kit_test.go (SEC-197) evaluates the ExternalSecrets of the kit layer
+# clusters/_template/infrastructure/base with the same rule and reads the
+# kit, the base Workspaces of the packs and the secret-object register, so
+# a change to any of them runs this workflow too.
+#
+# The job session-pods (ACC-108) evaluates the admission policy
+# access-session-pods of bp-guacamole (platform/guacamole/chart) in the same
+# way, from core/cmd/cert-manager-dynadot-webhook/accesssessionpods: its table
+# of requests on pods, and a mutant per rule. It also judges the session pod of
+# the gate check ACC-G14 (tests/acceptance/sovereign/fixtures/access/g14).
+#
+# The job evaluate also runs workspacemodule, the module-address rule (CLD-177).
+#
+# listener_issuer_scope_test.go (SEC-330) evaluates the admission rule
+# openbao-listener-issuer-scope of bp-openbao (platform/openbao/chart) in the
+# same package: ClusterIssuer openbao-listener-ca signs only in the store's
+# own namespace.
+#
+# store_account_scope_test.go evaluates the admission rule
+# openbao-store-account-scope of the same chart: who acts as a service account
+# of the platform's core namespaces.
+#
+# database_archive_test.go evaluates the admission rule database-archive-name
+# of bp-cnpg (platform/cnpg/chart) in the same package: a running database
+# keeps the name of its archive.
 name: remote-key-scope-cel
 
 on:
@@ -22,9 +48,20 @@ on:
     paths:
       - 'platform/external-secrets-stores/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
+      - 'platform/guacamole/chart/**'
+      - 'platform/openbao/chart/**'
+      - 'platform/cnpg/chart/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
+      - 'clusters/_template/**'
+      - 'infra/providers/*/workspaces/**'
+      - 'scripts/secret-guard-baselines/secret-object-register.yaml'
       - '.github/workflows/remote-key-scope-cel.yaml'
+      - 'scripts/helm-dep.sh'
+      - 'tests/acceptance/sovereign/fixtures/access/g14/**'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +78,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/cert-manager-dynadot-webhook/go.mod
-          cache-dependency-path: core/cmd/cert-manager-dynadot-webhook/go.sum
+          cache: false
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -50,3 +87,27 @@ jobs:
       - name: Render the chart and evaluate the rule
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./remotekeyscope/
+
+      - name: Evaluate the module-address rule of the kit layer
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./workspacemodule/
+
+  session-pods:
+    name: session-pod rule on the admission CEL evaluator
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/cert-manager-dynadot-webhook/go.mod
+          cache: false
+
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Render bp-guacamole and evaluate the session-pod rule
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./accesssessionpods/

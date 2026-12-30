@@ -1,0 +1,201 @@
+# Definition PostgresInstance: one PostgreSQL server of the cloud and its
+# databases, each with its own login role and a binding of contract postgres
+# v1 (platform/_capabilities/postgres.yaml), made by the pack of the region
+# whose cluster holds it (contract C6, docs/contracts/c6-crossplane-conventions.md,
+# sections Definitions, Compositions and selection, and Single writer; CLD-222,
+# SVC-330).
+#
+# A PostgresInstance lives in namespace catalyst-infra, the namespace of the
+# pack's variable files; the pack's template
+# infra/providers/<pack>/workspaces/postgresinstance.yaml is the file a writer
+# fills, and bp-postgres-managed (platform/postgres-managed) renders one per
+# Application, one database per Context. The pack's provider overlay installs
+# its Composition, clusters/_template/providers/<pack>/compositions/postgresinstance-native.yaml:
+# it composes one unit Workspace named as the PostgresInstance, external name
+# <namespace>-<name>, of the pack's module day2/postgresinstance, which makes
+# the server, and per database its role, the database, its extensions and the
+# binding's keys in OpenBao at the database's binding.path. The consumer's
+# namespace is the one that path names.
+#
+# What the cloud cannot change in place, the definition refuses at admission
+# and the module again at plan: version and region never change, storageGiB
+# only grows, highAvailability never goes from true to false, a database's
+# owner never changes. A database taken out of databases is dropped with its
+# data, its binding first. Deleting a PostgresInstance deletes every binding,
+# the databases, the roles and the server; the cloud keeps the server's last
+# backup in its recycle bin for 7 days.
+#
+# The API server enforces every rule below at admission. What a definition
+# cannot check is the writer's: the name. Crossplane keeps only
+# metadata.name's length (63, the module's instance_name), so the writer gives
+# a DNS label, never the name of a Workspace of catalyst-infra (state-canary,
+# sovereign-base, or any that exists there), whose state a server of that name
+# would take over.
+{{- $default := dig "postgresinstance" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.postgresinstance is %q: it must name the default Composition of PostgresInstance, such as postgresinstance-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: postgresinstances.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: postgresinstance
+spec:
+  group: compose.openova.io
+  names:
+    kind: PostgresInstance
+    plural: postgresinstances
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: VERSION
+          type: string
+          jsonPath: .spec.version
+        - name: SIZE
+          type: string
+          jsonPath: .spec.size
+        - name: HOST
+          type: string
+          jsonPath: .status.host
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: One PostgreSQL server of the cloud and its databases, each with a binding of contract postgres v1.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 63
+            spec:
+              type: object
+              properties:
+                version:
+                  type: string
+                  enum: ["15", "16", "17"]
+                  default: "17"
+                  description: Major version of PostgreSQL (the module's pg_version). The reference cloud lists 16 without a flavor, so the default is 17.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: version cannot change; the cloud would replace the server and lose its data.
+                size:
+                  type: string
+                  enum: [small, medium, large]
+                  default: small
+                  description: The server's size (the module's size).
+                storageGiB:
+                  type: integer
+                  minimum: 10
+                  maximum: 4000
+                  default: 40
+                  description: The volume in GiB (the module's storage_gib).
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: storageGiB only grows; the cloud cannot shrink a volume.
+                highAvailability:
+                  type: boolean
+                  default: false
+                  description: true = a primary and a standby in two availability zones (the module's high_availability).
+                  x-kubernetes-validations:
+                    - rule: self || !oldSelf
+                      message: highAvailability cannot go from true to false; the cloud refuses it.
+                backupRetentionDays:
+                  type: integer
+                  minimum: 1
+                  maximum: 35
+                  default: 7
+                  description: Days the cloud keeps the daily backups (the module's backup_retention_days).
+                region:
+                  type: string
+                  maxLength: 63
+                  pattern: '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$'
+                  default: ""
+                  description: Code of the region whose network the server joins; empty = the region of the cluster (the module's region). Only that region's nodes reach the server.
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: region cannot change; the cloud would replace the server and lose its data.
+                databases:
+                  type: array
+                  default: []
+                  maxItems: 64
+                  description: The databases of the server (the module's databases). Each has its own owner, a login role, and its own binding.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  x-kubernetes-validations:
+                    - rule: self.all(d, self.exists_one(e, e.owner == d.owner))
+                      message: two databases have one owner; each database has its own role.
+                    - rule: self.all(d, self.exists_one(e, e.binding.path == d.binding.path))
+                      message: two databases have one binding.path; each database has its own binding.
+                  items:
+                    type: object
+                    required: [name, owner, binding]
+                    x-kubernetes-validations:
+                      - rule: self.owner == oldSelf.owner
+                        message: the owner of a database cannot change; the role owns the database's objects.
+                    properties:
+                      name:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z_][a-z0-9_]{0,62}$'
+                        description: The database's name.
+                        x-kubernetes-validations:
+                          - rule: "!self.startsWith('pg') && !(self in ['template0', 'template1', 'postgres'])"
+                            message: a database name does not start with pg and is not template0, template1 or postgres.
+                      owner:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z_][a-z0-9_]{0,62}$'
+                        description: The login role that owns the database, made for it alone.
+                        x-kubernetes-validations:
+                          - rule: "!self.startsWith('pg') && !(self in ['root', 'rdsadmin', 'rdsmetric', 'rdsbackup', 'rdsrepl', 'rdsproxy'])"
+                            message: an owner does not start with pg and is not a role the cloud keeps (root, rdsadmin, rdsmetric, rdsbackup, rdsrepl, rdsproxy).
+                      extensions:
+                        type: array
+                        default: []
+                        maxItems: 32
+                        x-kubernetes-list-type: set
+                        description: The extensions made in the database.
+                        items:
+                          type: string
+                          maxLength: 63
+                          pattern: '^[a-z][a-z0-9_-]{0,62}$'
+                      binding:
+                        type: object
+                        required: [path]
+                        description: Where the binding of postgres v1 is written.
+                        properties:
+                          path:
+                            type: string
+                            maxLength: 160
+                            pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
+                            description: The OpenBao path of the binding, mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>.
+            status:
+              type: object
+              properties:
+                host:
+                  type: string
+                  description: The server's private address, the module's output endpoint_host.
+                port:
+                  x-kubernetes-int-or-string: true
+                  description: The server's port, the module's output endpoint_port.
+                databases:
+                  type: array
+                  description: The databases the module made, its output databases.
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      owner:
+                        type: string
+                      bindingPath:
+                        type: string
+                        description: The path the database's binding was written to.

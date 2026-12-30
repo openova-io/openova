@@ -121,11 +121,16 @@ jobs:
           version: v3.18.4
       # OpenTofu: a package that changes a provider module (infra/providers/<pack>) proves it with the
       # module's offline tests (tofu test), so the job installs OpenTofu as those tests do in
-      # .github/workflows/infra-*-tofu.yaml (huawei, hetzner, local): the same action, the same version.
+      # .github/workflows/infra-*-tofu.yaml (aws, hetzner, huawei, local): the same action pinned by
+      # the same commit, the same version, the same wrapper setting.
       - name: Install OpenTofu
-        uses: opentofu/setup-opentofu@v1
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6
+          # The plain binary, as every other workflow that runs tests which start tofu
+          # themselves: the action's wrapper script needs TOFU_CLI_PATH, and a test that
+          # starts tofu with a cleared environment (the restore drill) loses it and fails.
+          tofu_wrapper: false
       - name: OpenTofu version
         run: tofu version
       - name: Acceptance commands of the package
@@ -167,5 +172,25 @@ jobs:
             for commit in $(git rev-list --reverse "$GROUP_BASE..$GROUP_HEAD"); do
               git log -1 --format=%B "$commit" > "$RUNNER_TEMP/body.txt"
               python3 scripts/check-frozen-paths.py check --base "$commit^" --head "$commit" --body-file "$RUNNER_TEMP/body.txt" --author "$(git log -1 --format=%an "$commit")"
+            done
+          fi
+      # SOV-153: the ceilings of first boot (tools/guards/cmd/first-boot-size/ceilings.txt) may only fall.
+      # A raise, a removed surface or a new exception passes only with a line "Decision: ADR-NNNN" in the
+      # body naming an accepted decision record that holds "Unfreezes: first-boot-size" (rule 2 above).
+      # It judges every pull request and every commit of a merge group, work package or not.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: The ceilings of first boot only fall
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body.txt"
+            (cd tools/guards && go run ./cmd/first-boot-size ratchet -base "$(git rev-parse HEAD^1)" -head "$(git rev-parse HEAD^2)" -body-file "$RUNNER_TEMP/body.txt")
+          else
+            for commit in $(git rev-list --reverse "$GROUP_BASE..$GROUP_HEAD"); do
+              git log -1 --format=%B "$commit" > "$RUNNER_TEMP/body.txt"
+              (cd tools/guards && go run ./cmd/first-boot-size ratchet -base "$commit^" -head "$commit" -body-file "$RUNNER_TEMP/body.txt")
             done
           fi

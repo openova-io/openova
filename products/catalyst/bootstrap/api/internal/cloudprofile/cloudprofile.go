@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,6 +106,8 @@ var installationFields = map[string]bool{
 	"spec.compute.defaults": true,
 	"spec.network.apiCIDRs": true,
 	"spec.registry":         true,
+	"spec.naming":           true,
+	"spec.services":         true,
 }
 
 // Profile is a cloud profile, an installation document or an effective
@@ -139,10 +142,54 @@ type Spec struct {
 	ObjectStorage        ObjectStorage `json:"objectStorage"`
 	Network              Network       `json:"network"`
 	Seal                 Seal          `json:"seal"`
+	Identity             Identity      `json:"identity"`
 	Registry             *Registry     `json:"registry,omitempty"`
 	Bootstrap            Bootstrap     `json:"bootstrap"`
+	Naming               *Naming       `json:"naming,omitempty"`
 	Capabilities         Capabilities  `json:"capabilities"`
+	Services             *Services     `json:"services,omitempty"`
+	Machines             *Machines     `json:"machines,omitempty"`
 	Day2                 Day2          `json:"day2"`
+}
+
+// Machines says what the pack's machine units can do.
+type Machines struct {
+	// Snapshot: day2/virtualmachinesnapshot captures a machine's disk and
+	// returns snapshot ids; false, it returns none.
+	Snapshot bool `json:"snapshot"`
+}
+
+// Services says, per composite kind in the plural and lower case, whether the
+// cloud offers the kind's managed form. A kind with no entry is not offered.
+type Services struct {
+	ObjectBuckets     *Service `json:"objectbuckets,omitempty"`
+	PostgresInstances *Service `json:"postgresinstances,omitempty"`
+}
+
+// Service is one entry of spec.services: available, and the reason when not.
+type Service struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// Service returns the entry of spec.services for a composite kind (the kind
+// ObjectBucket reads spec.services.objectbuckets, PostgresInstance
+// spec.services.postgresinstances) and whether the profile has one.
+func (s Spec) Service(compositeKind string) (Service, bool) {
+	if s.Services == nil {
+		return Service{}, false
+	}
+	var e *Service
+	switch strings.ToLower(compositeKind) + "s" {
+	case "objectbuckets":
+		e = s.Services.ObjectBuckets
+	case "postgresinstances":
+		e = s.Services.PostgresInstances
+	}
+	if e == nil {
+		return Service{}, false
+	}
+	return *e, true
 }
 
 // API holds the endpoints of an installation.
@@ -183,6 +230,9 @@ type Compute struct {
 	Defaults       *FlavorDefaults `json:"defaults,omitempty"`
 	MinWorkerCount *int            `json:"minWorkerCount,omitempty"`
 	MinimumFlavor  *MinimumFlavor  `json:"minimumFlavor,omitempty"`
+	// NodeRegionLabels are the node labels this cloud sets with the node's
+	// region, read after the two standard topology labels.
+	NodeRegionLabels []string `json:"nodeRegionLabels,omitempty"`
 }
 
 // MinWorkers is spec.compute.minWorkerCount, 1 when it is not set.
@@ -201,6 +251,22 @@ type Flavor struct {
 	Roles     []string `json:"roles"`
 	Regions   []string `json:"regions,omitempty"`
 	Price     *Price   `json:"price,omitempty"`
+}
+
+// RoleVirtualMachine is the flavor role of the sizes a virtual machine of an
+// Organization may take: the console's flavor picker offers only these and the
+// install route refuses any other.
+const RoleVirtualMachine = "virtual-machine"
+
+// FlavorsWithRole returns the names of the profile's flavors that carry role.
+func (p *Profile) FlavorsWithRole(role string) []string {
+	var names []string
+	for _, f := range p.Spec.Compute.Flavors {
+		if slices.Contains(f.Roles, role) {
+			names = append(names, f.Name)
+		}
+	}
+	return names
 }
 
 // Price is a display price; the price book stays with the billing engine.
@@ -255,6 +321,22 @@ type Seal struct {
 	Kind string `json:"kind"`
 }
 
+// Identity is how a Sovereign on the pack gets a cloud key of its own at
+// the ownership pivot: Mode minted (the adapter mints it) or supplied (the
+// key it was created with). OwnKey names the credential fields that are the
+// cloud key itself.
+type Identity struct {
+	Mode   string `json:"mode"`
+	OwnKey OwnKey `json:"ownKey,omitempty"`
+}
+
+// OwnKey names the fields of spec.credentials with the key's id (empty where
+// the cloud's key has none) and with its secret part.
+type OwnKey struct {
+	KeyIDField     string `json:"keyIdField"`
+	KeySecretField string `json:"keySecretField"`
+}
+
 // Registry holds the registry mirror of an installation.
 type Registry struct {
 	MirrorEndpoint string `json:"mirrorEndpoint"`
@@ -263,6 +345,19 @@ type Registry struct {
 // Bootstrap holds limits of the boot data.
 type Bootstrap struct {
 	UserDataLimitBytes int `json:"userDataLimitBytes"`
+	// ControlPlaneNeedsNodeContent: the pack's control plane boots only from
+	// the machine image of the parent's pinned node content (the image form of
+	// first boot); the parent's admission refuses a control plane on the pack
+	// while that pin is not set. Absent: false.
+	ControlPlaneNeedsNodeContent bool `json:"controlPlaneNeedsNodeContent,omitempty"`
+}
+
+// Naming holds the words a pack writes into what it gives the cloud: the
+// first word of every resource name and the prefix of every tag key and node
+// label key. An installation may set its own.
+type Naming struct {
+	ResourceNamePrefix string `json:"resourceNamePrefix"`
+	TagKeyPrefix       string `json:"tagKeyPrefix"`
 }
 
 // Capabilities is the closed list of flags code may branch on.
@@ -284,15 +379,22 @@ type Pack struct {
 	Spec       PackSpec `json:"spec"`
 }
 
-// PackSpec is the spec of a pack declaration.
+// PackSpec is the spec of a pack declaration. BootstrapUnits names the unit
+// modules under day2/ of the pack's module that the provisioning engine
+// applies right after the bootstrap module, in this order, each with its own
+// state (CLD-176). DisplayTerms gives the casing a word of the cloud takes in a
+// name built from a slug; tools/guards/cmd/display-terms writes the table the
+// API and the console share from it (CLD-212).
 type PackSpec struct {
-	ContractVersion string         `json:"contractVersion"`
-	Module          string         `json:"module"`
-	Overlay         string         `json:"overlay"`
-	Adapter         string         `json:"adapter"`
-	Charts          []string       `json:"charts,omitempty"`
-	TofuProviders   []TofuProvider `json:"tofuProviders"`
-	LeakTokens      []string       `json:"leakTokens"`
+	ContractVersion string            `json:"contractVersion"`
+	Module          string            `json:"module"`
+	Overlay         string            `json:"overlay"`
+	Adapter         string            `json:"adapter"`
+	Charts          []string          `json:"charts,omitempty"`
+	BootstrapUnits  []string          `json:"bootstrapUnits,omitempty"`
+	TofuProviders   []TofuProvider    `json:"tofuProviders"`
+	LeakTokens      []string          `json:"leakTokens"`
+	DisplayTerms    map[string]string `json:"displayTerms,omitempty"`
 }
 
 // TofuProvider is one OpenTofu provider, by fully qualified source.

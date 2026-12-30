@@ -116,10 +116,14 @@ func seedRollupLedger(t *testing.T, st *store.Store) rollupFixture {
 	}
 
 	var recs []store.UsageRecord
+	// The class the cloud collector writes with each line: the stopped-
+	// resource waiver reads it, so a rollup that dropped it would price the
+	// stopped hours the live ledger waives.
+	class := map[string]string{"ecs.m7n.xlarge.8": store.MeterClassComputeInstance, "evs.ssd.gb": store.MeterClassStorageBlock}
 	rec := func(customerID, sourceID, res, kind, sku, unit string, qty string, at time.Time, region string, labels map[string]any) {
 		lb, _ := json.Marshal(labels)
 		recs = append(recs, store.UsageRecord{CustomerID: customerID, SourceID: sourceID, ResourceID: res, ResourceKind: kind,
-			SKU: sku, Quantity: store.Decimal(qty), Unit: unit, WindowStart: at, WindowEnd: at.Add(time.Hour), Region: region, Labels: lb})
+			SKU: sku, MeterClass: class[sku], Quantity: store.Decimal(qty), Unit: unit, WindowStart: at, WindowEnd: at.Add(time.Hour), Region: region, Labels: lb})
 	}
 	for d := 1; d <= 10; d++ {
 		for h := 0; h < 24; h++ {

@@ -1,0 +1,15 @@
+# The cloud values of this pack that a reader of the Sovereign reads from the
+# secrets store after the hand-over (SEC-229). Its one reader is the ownership
+# step of the hand-over (story SOV-420): it takes each `input` (a variable of
+# this pack's bootstrap module, ../variables.tf, marked sensitive, and so a
+# key of the hand-over's secret inputs) and writes its value, as the hand-over
+# identity sovereign-ops, at openova/apps/<reader>/e1 of the store of every
+# region, for each reader path of `readers`. A reader path is
+# <reader namespace>/<value name>; each is one of handoverReaders of bp-openbao
+# (platform/openbao/chart/values.yaml), the only paths sovereign-ops may
+# write there. The key names of this cloud live here and nowhere in a shared
+# file. The key pair of the object storage is not here: its readers take it from
+# the region's own Secret flux-system/object-storage. platform/openbao/chart/tests/config-desired-render.sh checks the map.
+values:
+  - input: hcloud_token
+    readers: [cluster-autoscaler/cloud-credential, machine-ops/cloud-credential]

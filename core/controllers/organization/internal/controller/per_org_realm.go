@@ -43,9 +43,17 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
@@ -175,4 +183,199 @@ func perOrgRealmCondition(s orgapi.PerOrgRealmStatus) orgapi.Condition {
 			LastTransitionTime: now,
 		}
 	}
+}
+
+// RealmProfileAnnotation is an Organization's request for a realm profile,
+// set by the product registration that needs one: its value names the
+// profile (open-banking asks for the realm profile of the Keycloak chart's
+// keycloak.fapi block). While the annotation is present the controller applies
+// that profile to the Organization's realm on every reconcile, so a realm
+// that drifts from it is corrected; an Organization without the annotation
+// keeps its realm untouched by this step.
+const RealmProfileAnnotation = "orgs.openova.io/realm-profile"
+
+const (
+	// realmProfileNamespace and realmProfileConfigMapPrefix locate the
+	// profile: the ConfigMap realm-profile-<name> that the Keycloak chart
+	// renders in its own namespace (platform/keycloak/chart/templates/
+	// fapi-realm-profile.yaml). The controller may read it through the Role
+	// of products/catalyst/chart/templates/controllers/
+	// organization-controller-realm-profile-role.yaml.
+	realmProfileNamespace       = "keycloak"
+	realmProfileConfigMapPrefix = "realm-profile-"
+
+	// realmProfileConditionType is the Organization's condition for the step.
+	realmProfileConditionType = "RealmProfileApplied"
+
+	// The failures the step reports on the Organization: fixed sentences,
+	// since the error itself names the Keycloak answer and goes to the log.
+	realmProfileUnreadable = "the realm profile the Organization asks for cannot be read: see the controller log"
+	realmProfileRefused    = "Keycloak refused the realm profile: see the controller log"
+)
+
+// flowRequirements are the requirements Keycloak accepts for a flow step.
+var flowRequirements = map[string]bool{"REQUIRED": true, "ALTERNATIVE": true, "DISABLED": true, "CONDITIONAL": true}
+
+// reconcileRealmProfile applies the realm profile the Organization asks for
+// to its realm. asked is false, and nothing is read or written, when the
+// Organization carries no RealmProfileAnnotation. A non-empty failure is the
+// message of a failed reconcile: the profile cannot be read or Keycloak
+// refused it. With per-Organization realms disabled the step reports
+// RealmDisabled and the reconcile goes on.
+func (r *Reconciler) reconcileRealmProfile(ctx context.Context, org *orgapi.Organization, realm string) (cond orgapi.Condition, asked bool, failure string) {
+	name, asked := org.Annotations[RealmProfileAnnotation]
+	if !asked {
+		return orgapi.Condition{}, false, ""
+	}
+	if !r.PerOrgRealmEnabled {
+		return realmProfileCondition("False", "RealmDisabled",
+			"the Organization asks for a realm profile, but per-Organization realms are disabled in this controller"), true, ""
+	}
+	p, err := r.loadRealmProfile(ctx, name)
+	if err != nil {
+		r.Log.Error(err, "realm profile not read", "organization", org.Name, "profile", name)
+		return orgapi.Condition{}, true, realmProfileUnreadable
+	}
+	if err := r.Keycloak.ApplyRealmProfile(ctx, realm, p); err != nil {
+		r.Log.Error(err, "realm profile not applied", "organization", org.Name, "profile", name, "realm", realm)
+		return orgapi.Condition{}, true, realmProfileRefused
+	}
+	return realmProfileCondition("True", "ProfileApplied", "the realm "+realm+" holds the realm profile "+name), true, ""
+}
+
+// loadRealmProfile reads the ConfigMap realm-profile-<name> in the keycloak
+// namespace through the uncached reader: the controller may read that one
+// ConfigMap, not list ConfigMaps across the cluster as a cache would.
+func (r *Reconciler) loadRealmProfile(ctx context.Context, name string) (RealmProfile, error) {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return RealmProfile{}, fmt.Errorf("the realm profile name %q is not a DNS label: %s", name, strings.Join(errs, "; "))
+	}
+	reader := r.PodReader
+	if reader == nil {
+		reader = r.Client
+	}
+	key := client.ObjectKey{Namespace: realmProfileNamespace, Name: realmProfileConfigMapPrefix + name}
+	var cm corev1.ConfigMap
+	if err := reader.Get(ctx, key, &cm); err != nil {
+		return RealmProfile{}, fmt.Errorf("read the ConfigMap %s: %w", key, err)
+	}
+	return parseRealmProfile(name, cm.Data)
+}
+
+// parseRealmProfile decodes the three keys of a realm profile ConfigMap. Each
+// key must be present and hold one JSON value with no field the profile does
+// not know, so a misspelt field is an error rather than a setting dropped.
+func parseRealmProfile(name string, data map[string]string) (RealmProfile, error) {
+	var profiles struct {
+		Profiles []KCClientProfile `json:"profiles"`
+	}
+	var policies struct {
+		Policies []KCClientPolicy `json:"policies"`
+	}
+	p := RealmProfile{Name: name}
+	for _, part := range []struct {
+		key  string
+		into any
+	}{
+		{"client-profiles.json", &profiles},
+		{"client-policies.json", &policies},
+		{"browser-flow.json", &p.BrowserFlow},
+	} {
+		raw, ok := data[part.key]
+		if !ok {
+			return RealmProfile{}, fmt.Errorf("the realm profile %s holds no key %s", name, part.key)
+		}
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(part.into); err != nil {
+			return RealmProfile{}, fmt.Errorf("the realm profile %s: %s: %w", name, part.key, err)
+		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return RealmProfile{}, fmt.Errorf("the realm profile %s: %s holds more than one JSON value", name, part.key)
+		}
+	}
+	if profiles.Profiles == nil {
+		return RealmProfile{}, fmt.Errorf("the realm profile %s: client-profiles.json holds no list profiles", name)
+	}
+	if policies.Policies == nil {
+		return RealmProfile{}, fmt.Errorf("the realm profile %s: client-policies.json holds no list policies", name)
+	}
+	if err := validateFlow(p.BrowserFlow); err != nil {
+		return RealmProfile{}, fmt.Errorf("the realm profile %s: browser-flow.json: %w", name, err)
+	}
+	p.ClientProfiles = profiles.Profiles
+	p.ClientPolicies = policies.Policies
+	return p, nil
+}
+
+// validateFlow refuses a browser flow Keycloak would refuse, or one that
+// would leave the realm without a way to sign in: no alias, the alias of the
+// built-in flow "browser" (the controller binds that flow while it replaces
+// the profile's, and Keycloak keeps it), no steps, or an alias used twice
+// (Keycloak names every flow of a realm, a sub-flow too, by a unique alias).
+func validateFlow(f KCFlow) error {
+	switch {
+	case f.Alias == "":
+		return errors.New("the flow has no alias")
+	case f.Alias == "browser":
+		return errors.New(`the flow alias "browser" is Keycloak's built-in browser flow`)
+	case len(f.Steps) == 0:
+		return fmt.Errorf("the flow %q has no steps", f.Alias)
+	}
+	return validateSteps(f.Alias, f.Steps, map[string]bool{f.Alias: true, "browser": true})
+}
+
+// validateSteps checks each step: it names exactly one of a sub-flow and an
+// authenticator, its requirement is one Keycloak accepts, only a sub-flow has
+// steps of its own, and a sub-flow's alias is not one of the aliases used.
+func validateSteps(parent string, steps []KCFlowStep, aliases map[string]bool) error {
+	for i, s := range steps {
+		if (s.Flow == "") == (s.Authenticator == "") {
+			named := "both"
+			if s.Flow == "" {
+				named = "neither"
+			}
+			return fmt.Errorf("step %d of %q names %s: a step names exactly one of flow and authenticator", i+1, parent, named)
+		}
+		if !flowRequirements[s.Requirement] {
+			return fmt.Errorf("step %d of %q has the requirement %q, not one of REQUIRED, ALTERNATIVE, DISABLED, CONDITIONAL",
+				i+1, parent, s.Requirement)
+		}
+		if s.Flow == "" {
+			if len(s.Steps) > 0 {
+				return fmt.Errorf("step %d of %q is the authenticator %q and has steps: only a flow has steps", i+1, parent, s.Authenticator)
+			}
+			continue
+		}
+		if aliases[s.Flow] {
+			return fmt.Errorf("step %d of %q is the flow %q, an alias already used", i+1, parent, s.Flow)
+		}
+		aliases[s.Flow] = true
+		if err := validateSteps(s.Flow, s.Steps, aliases); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// realmProfileCondition renders the Organization's RealmProfileApplied
+// condition.
+func realmProfileCondition(status, reason, message string) orgapi.Condition {
+	return orgapi.Condition{
+		Type:               realmProfileConditionType,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	}
+}
+
+// withRealmProfileCondition appends the RealmProfileApplied condition only
+// when the Organization asks for a realm profile: every other Organization's
+// conditions stay as they were.
+func withRealmProfileCondition(conds []orgapi.Condition, cond orgapi.Condition, asked bool) []orgapi.Condition {
+	if !asked {
+		return conds
+	}
+	return append(conds, cond)
 }

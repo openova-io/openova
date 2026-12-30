@@ -6,12 +6,34 @@
 # It runs `helm dependency <build|update> <arguments>`. When an attempt fails while
 # downloading (an archive or an index that did not arrive), it tries again: at most 5
 # attempts, after waits of 10, 30, 60 and 120 seconds. A failure that is not a download
-# (no repository definition, no such version, a chart that does not parse), and a
-# download answered with a 4xx status other than 429 (404, 403: the file is not there or
-# not ours to read), is returned at once: a wait cannot repair it. Each failed attempt is
-# named on stderr with its exit status and the last line it printed. The output of the
-# last attempt is passed through (its stdout to stdout, its stderr to stderr) and its exit
-# status is the script's.
+# (no such version, a lock out of step with Chart.yaml, a chart that does not parse), and
+# a download answered with a 4xx status other than 429 (404, 403: the file is not there or
+# not ours to read; an index answered so is a URL that is not a chart repository), is
+# returned at once: a wait cannot repair it. Each failed attempt is named on stderr with
+# its exit status and the last line it printed. The output of the last attempt is passed
+# through (its stdout to stdout, its stderr to stderr) and its exit status is the script's.
+#
+# A build works with or without a Chart.lock, whether or not the caller's helm
+# configuration defines the chart's repositories. Helm (v3.16.3 and v3.18.4 alike) builds
+# without a lock like an update: it fetches each http(s) repository of Chart.yaml by its
+# URL, caches its index as helm-manager-<sha256 of the URL>, and writes Chart.lock. From a
+# lock it refuses each http(s) repository of the lock that the repository configuration
+# does not define: "no repository definition for <url>". No lock is tracked (.gitignore),
+# but the first build writes one, so a second build in the same tree took that path. So a
+# build whose Chart.lock names such a repository runs helm with HELM_REPOSITORY_CONFIG set
+# to a temporary file: the caller's configuration, plus one entry for each http(s) URL of
+# the lock that it lacks, named as helm names it in the lockless build (helm-manager-<sha256
+# of the URL>, with -0 appended while the caller has that name for another URL). The
+# build's own refresh fetches that index into the cache like any other; with --skip-refresh
+# it reads the one the lockless build cached under that name, and fails at once when the
+# cache has none. The caller's file is read, never written; the temporary one is removed
+# when the script ends, also on failure and on SIGINT or SIGTERM. file:// and oci://
+# dependencies need no definition and are left alone, as are a build without a lock, an
+# update, and a caller that passes --repository-config. "no repository definition" (returned
+# at once) still comes only for a repository named by alias (@name, alias:name) that the
+# configuration lacks, for a file the caller names with --repository-config, and when the
+# caller's file does not list its repositories as a block sequence (as `helm repo add`
+# writes it): that file is used as it is.
 #
 # In a CI job the retries of every run of this script share one budget: HELM_DEP_BUDGET
 # seconds (default 240) for the failed attempts that are retried and the waits after them,
@@ -38,7 +60,7 @@
 #
 # tools/guards/cmd/helm-dep-direct fails a script, tool or workflow that runs
 # `helm dependency build|update` itself, and its tests prove this script.
-set -u
+set -u -f
 
 case "${1:-}" in
   build | update) ;;
@@ -63,11 +85,77 @@ download='could not download|failed to fetch|cannot be reached|unable to get an 
 # 4xx status other than 429 Too Many Requests.
 refused='failed to fetch [^ ]+ : 4([0-1][0-9]|2[0-8]|[3-9][0-9])( |$)'
 
-out="$(mktemp)" || exit 2
-err="$(mktemp)" || exit 2
-trap 'rm -f "$out" "$err"' EXIT
+tmp="$(mktemp -d)" || exit 2
+trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+out="$tmp/out"
+err="$tmp/err"
+
+# sha256 <text>: its SHA-256 in hex, as helm keys a repository it was not given.
+sha256() {
+  if command -v sha256sum > /dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum
+  else
+    printf '%s' "$1" | shasum -a 256
+  fi | cut -c1-64
+}
+
+# define <helm arguments>: for a build from a Chart.lock that names an http(s) repository
+# the caller's configuration lacks, export HELM_REPOSITORY_CONFIG for helm: see above.
+define() {
+  [ "$1" = build ] || return 0
+  shift
+  chart=""
+  for a in "$@"; do
+    case "$a" in
+      --repository-config | --repository-config=*) return 0 ;;
+      -*) ;;
+      *) [ -n "$chart" ] || chart="$a" ;;
+    esac
+  done
+  lock="${chart:-.}/Chart.lock"
+  [ -f "$lock" ] || return 0
+  urls="$(sed -n -e 's/[[:space:]]#.*//' -e 's/^[[:space:]-]*repository:[[:space:]]*//p' "$lock" | tr -d "\"' \r" | grep -E '^https?://' | sort -u)"
+  [ -n "$urls" ] || return 0
+  if ! listed="$("$helm" repo list 2> "$err" < /dev/null)"; then
+    grep -q 'no repositories to show' "$err" || return 0
+    listed=""
+  fi
+  for url in $urls; do
+    if printf '%s\n' "$listed" | awk -v u="$url" 'BEGIN { sub(/\/+$/, "", u) } NR > 1 { sub(/\/+$/, "", $2); if ($2 == u) f = 1 } END { exit !f }'; then
+      continue
+    fi
+    name="helm-manager-$(sha256 "$url")"
+    while printf '%s\n' "$listed" | awk -v n="$name" 'NR > 1 && $1 == n { f = 1 } END { exit !f }'; do
+      name="$name-0"
+    done
+    printf '%s\n' "- name: $name" "  url: $url" >> "$tmp/add"
+  done
+  [ -s "$tmp/add" ] || return 0
+  if [ -z "$listed" ]; then
+    { echo 'repositories:'; cat "$tmp/add"; } > "$tmp/repositories.yaml"
+  else
+    # Each entry goes first in the caller's block sequence `repositories:`, indented as its items.
+    own="$("$helm" env HELM_REPOSITORY_CONFIG 2> /dev/null < /dev/null)"
+    awk 'NR == FNR { a[++k] = $0; next }
+      at == 0 && /^repositories:[ \t]*(#.*)?$/ { print; at = 1; next }
+      at == 1 && !/^[ \t]*(#.*)?$/ {
+        ind = ""
+        if (match($0, /^[ \t]*- /)) ind = substr($0, 1, RLENGTH - 2)
+        for (i = 1; i <= k; i++) print ind a[i]
+        at = 2
+      }
+      { print }
+      END {
+        if (at == 1) for (i = 1; i <= k; i++) print a[i]
+        exit (at == 0)
+      }' "$tmp/add" "$own" > "$tmp/repositories.yaml" || return 0
+  fi
+  HELM_REPOSITORY_CONFIG="$tmp/repositories.yaml"
+  export HELM_REPOSITORY_CONFIG
+}
+define "$@"
 
 attempts=1
 for w in $waits; do attempts=$((attempts + 1)); done

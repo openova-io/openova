@@ -1,0 +1,25 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The controller's A2A gateway and management API inside the cluster, the address
+of gateway.publicUrl: a ClusterIP Service on 8083 and nothing else. No Ingress,
+route or node port exposes it; who reaches it is the callers list of the
+controller's network policy.
+*/ -}}
+{{- if not .Values.cluster }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: kagent-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kagent.controllerSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: controller
+      port: 8083
+      targetPort: 8083
+      protocol: TCP
+{{- end }}

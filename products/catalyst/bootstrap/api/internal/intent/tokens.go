@@ -57,7 +57,7 @@ var _ gitwrite.TokenSource = (*RobotTokens)(nil)
 // NewRobotTokens is the production RobotTokens for the OpenBao address addr
 // (CATALYST_OPENBAO_ADDR).
 func NewRobotTokens(addr string) *RobotTokens {
-	return &RobotTokens{Addr: strings.TrimSpace(addr), TokenFile: RobotTokenFile, HTTP: &http.Client{Timeout: 15 * time.Second}, Now: time.Now}
+	return &RobotTokens{Addr: strings.TrimSpace(addr), TokenFile: RobotTokenFile, HTTP: openbao.HTTPClient(), Now: time.Now}
 }
 
 // Token returns the Gitea token of robot: from the cache while it is younger

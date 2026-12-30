@@ -27,6 +27,12 @@ const (
 	explOneTotal = 30.0
 )
 
+// explNow is the instant the explorer is read at: inside the ledger's month,
+// which is the month the cost summary (no window: the current month) reads.
+// On the wall clock the summary read whatever month the run fell in, and
+// from 1 October 2026 found no cost at all.
+var explNow = time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
+
 type explorerSeed struct {
 	oneID, twoID           string
 	oneParty               string
@@ -103,7 +109,7 @@ func groupKeys(t *testing.T, doc map[string]any) map[string]float64 {
 }
 
 func TestIntegrationPartnerReadsTheCostExplorerAcrossItsCustomers(t *testing.T) {
-	h, st, mail, _, _ := setupAPI(t)
+	h, st, mail := setupAPIAt(t, explNow)
 	s, op := seedPartnerExplorer(t, h, st, mail)
 
 	owner := &client{t: t, h: h}

@@ -3,9 +3,12 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -36,7 +39,7 @@ func example() map[string]string {
 		"REGISTRY_PATH_RELEASE":              "openova-io/release",
 		"REGISTRY_PATH_PROVIDER_PACKS":       "openova-io/provider-packs",
 		"REGISTRY_PATH_XPKG":                 "proxy-xpkg",
-		"REGISTRY_PATH_TOFU_PROVIDERS":       "tofu-providers",
+		"REGISTRY_PATH_TOFU_PROVIDERS":       "openova-io/tofu-providers",
 		"REGISTRY_PATH_NODE_ARTIFACTS":       "node-artifacts",
 		"REGISTRY_PATH_VULN_DB":              "proxy-vulndb/aquasecurity/trivy-db",
 		"REGISTRY_PROXY_PROJECTS_JSON":       `{"docker.io":"proxy-dockerhub","gcr.io":"proxy-gcr","ghcr.io":"proxy-ghcr","public.ecr.aws":"proxy-ecr","quay.io":"proxy-quay","registry-1.docker.io":"proxy-dockerhub","registry.k8s.io":"proxy-k8s","xpkg.upbound.io":"proxy-xpkg"}`,
@@ -47,6 +50,9 @@ func example() map[string]string {
 		"RELEASE_SYNC_SCHEDULE":              "0 3 * * *",
 		"ORIGIN_PARENT_FQDN":                 "parent.example.net",
 		"ORIGIN_PARENT_API_URL":              "https://console.parent.example.net/sovereign",
+		"ORIGIN_PARENT_MODEL_URL":            "https://models.parent.example.net",
+		"ORIGIN_PARENT_MODEL_UPSTREAM":       "true",
+		"ORIGIN_PARENT_NOTIFY_URL":           "https://notification.parent.example.net",
 		"DNS_MODE":                           "delegated",
 		"DNS_UPSTREAM_API_URL":               "",
 		"MAIL_MODE":                          "local",
@@ -59,11 +65,14 @@ func example() map[string]string {
 		"CLOUD_CREDENTIAL_MODE":              "minted",
 		"CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
 		"CLOUD_CREDENTIAL_ROTATION_NONCE":    "",
+		"CLOUD_CREDENTIAL_SHARED":            "true",
+		"CLOUD_CREDENTIAL_FINGERPRINT":       "",
 		"GITOPS_REPO_URL":                    "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
 		"SOVEREIGN_TIME_ZONE":                "Asia/Muscat",
 		"KURED_START_TIME":                   "01:00",
 		"KURED_END_TIME":                     "05:00",
 		"KURED_TIME_ZONE":                    "",
+		"RINGS_DISABLED_JSON":                `["ai","commerce"]`,
 	}
 }
 
@@ -117,6 +126,11 @@ func TestRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(again, v) {
 		t.Errorf("FromMap(ToMap(v)) != v:\n got %+v\nwant %+v", again, v)
 	}
+	alone := example()
+	alone["CLOUD_CREDENTIAL_SHARED"], alone["CLOUD_CREDENTIAL_FINGERPRINT"] = "false", strings.Repeat("0a", 32)
+	if got := mustFromMap(t, alone).ToMap(); !reflect.DeepEqual(got, alone) {
+		t.Errorf("the mark of a key that serves one Sovereign alone is lost: %v", got)
+	}
 	// A key that has a default may be left out; ToMap renders it.
 	short := example()
 	delete(short, "ORIGIN_PROXY_ENDPOINTS_JSON")
@@ -129,8 +143,84 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 44 {
-		t.Errorf("ToMap renders %d keys, want the 44 contract keys", len(got))
+	if len(got) != 50 {
+		t.Errorf("ToMap renders %d keys, want the 50 contract keys", len(got))
+	}
+}
+
+// A document written when the default was tofu-providers reads as the default,
+// and so does the document a parent with it hands to a child; another value stays.
+func TestFormerTofuProvidersPathReadsAsTheDefault(t *testing.T) {
+	const key = "REGISTRY_PATH_TOFU_PROVIDERS"
+	for value, want := range map[string]string{
+		"tofu-providers":            "openova-io/tofu-providers",
+		"openova-io/tofu-providers": "openova-io/tofu-providers",
+		"mirror/tofu-providers":     "mirror/tofu-providers",
+	} {
+		v := mustFromMap(t, with(example(), key, value))
+		if got := v.ToMap()[key]; got != want {
+			t.Errorf("%s=%s reads as %q, want %q", key, value, got, want)
+		}
+		if got := Served("parent.example.net", v).PathTofuProviders; got != want {
+			t.Errorf("%s=%s is served to a child as %q, want %q", key, value, got, want)
+		}
+	}
+}
+
+// SOV-153: first boot writes no key of the drop map of the control-plane
+// template whose value equals that map's value. Each value is the key's
+// contract default, no such key is required, and the document without
+// them reads as the full one.
+func TestSparseDocumentEqualsTheFullOne(t *testing.T) {
+	tpl, err := os.ReadFile(filepath.Clean("../../../../infra/providers/_shared/cloudinit-control-plane.tftpl"))
+	if err != nil {
+		t.Fatalf("read the control-plane template: %v", err)
+	}
+	start := bytes.Index(tpl, []byte("if lookup({"))
+	end := bytes.Index(tpl, []byte("}, k, null) != v"))
+	if start < 0 || end < start {
+		t.Fatalf("the drop map of /var/lib/catalyst/variables.env is not in the template")
+	}
+	pairs := regexp.MustCompile(`([A-Z0-9_]+) = "([^"]*)"`).FindAllStringSubmatch(string(tpl[start:end]), -1)
+	if len(pairs) != 24 {
+		t.Fatalf("the drop map holds %d keys, want 24", len(pairs))
+	}
+	raw, err := os.ReadFile(filepath.Clean("contract/c5-upstream-variables.schema.json"))
+	if err != nil {
+		t.Fatalf("read the contract: %v", err)
+	}
+	var schema struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Default *string `json:"default"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	required := map[string]bool{}
+	for _, k := range schema.Required {
+		required[k] = true
+	}
+	full, sparse := example(), example()
+	for _, p := range pairs {
+		k, v := p[1], p[2]
+		if d := schema.Properties[k].Default; d == nil || *d != v {
+			t.Errorf("%s: the template leaves out the value %q, which is not the contract default", k, v)
+		}
+		if required[k] {
+			t.Errorf("%s: the contract requires the key, so a document without it fails", k)
+		}
+		if full[k] != v {
+			t.Fatalf("%s: the example holds %q, not the default %q", k, full[k], v)
+		}
+		delete(sparse, k)
+	}
+	if got, want := mustFromMap(t, sparse), mustFromMap(t, full); !reflect.DeepEqual(got, want) {
+		t.Errorf("the sparse document reads differently from the full one:\n got %+v\nwant %+v", got, want)
+	}
+	if got := mustFromMap(t, sparse).ToMap(); !reflect.DeepEqual(got, full) {
+		t.Errorf("ToMap of the sparse document is not the full document:\n got %v\nwant %v", got, full)
 	}
 }
 
@@ -215,6 +305,52 @@ func TestValidateRules(t *testing.T) {
 	}
 }
 
+// The back end upstream of the model gateway is switched on only with the
+// parent's model address and the parent's name: every combination of the
+// three inputs of rule 4's second part, one cell each.
+func TestParentModelUpstreamRule(t *testing.T) {
+	const own = "alpha.example.org"
+	const url, parent = "https://models.parent.example.net", "parent.example.net"
+	for _, tc := range []struct {
+		upstream, url, fqdn string
+		pass                bool
+	}{
+		{"false", "", "", true},
+		{"false", "", parent, true},
+		{"false", url, "", true},
+		{"false", url, parent, true},
+		{"true", "", "", false},
+		{"true", "", parent, false},
+		{"true", url, "", false},
+		{"true", url, parent, true},
+	} {
+		v := mustFromMap(t, with(example(), "ORIGIN_PARENT_MODEL_UPSTREAM", tc.upstream, "ORIGIN_PARENT_MODEL_URL", tc.url, "ORIGIN_PARENT_FQDN", tc.fqdn))
+		errs := v.Validate(own)
+		switch {
+		case tc.pass && len(errs) != 0:
+			t.Errorf("upstream %s url %q parent %q: want a pass, got %v", tc.upstream, tc.url, tc.fqdn, errs)
+		case !tc.pass && (len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 4: ORIGIN_PARENT_MODEL_UPSTREAM is true")):
+			t.Errorf("upstream %s url %q parent %q: want exactly the rule 4 error of the model upstream, got %v", tc.upstream, tc.url, tc.fqdn, errs)
+		}
+	}
+	// The address is https://<host> only: the form the chart of the gateway accepts.
+	for value, ok := range map[string]bool{
+		"": true, url: true, "https://models.parent-1.example.net": true,
+		"http://models.parent.example.net": false, "https://models.parent.example.net:443": false,
+		"https://models.parent.example.net/v1": false, "https://Models.parent.example.net": false,
+		"https://models": false, "models.parent.example.net": false,
+	} {
+		if _, err := FromMap(with(example(), "ORIGIN_PARENT_MODEL_URL", value)); (err == nil) != ok {
+			t.Errorf("ORIGIN_PARENT_MODEL_URL %q: FromMap error %v, want accepted %v", value, err, ok)
+		}
+	}
+	// The address of the parent's model gateway never names the child itself.
+	self := mustFromMap(t, with(example(), "ORIGIN_PARENT_MODEL_URL", "https://models.alpha.example.org"))
+	if errs := self.Validate(own); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 7: ORIGIN_PARENT_MODEL_URL") {
+		t.Errorf("a model address under the own name must fail rule 7, got %v", errs)
+	}
+}
+
 func TestServedNeverCopiesOrigin(t *testing.T) {
 	parent := mustFromMap(t, with(example(),
 		"SOVEREIGN_MODE", "mothership",
@@ -227,6 +363,8 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PROXY_ENDPOINTS_JSON", `{"quay.io":"http://registry.grand.example.com:5002"}`,
 		"ORIGIN_PARENT_FQDN", "grand.example.com",
 		"ORIGIN_PARENT_API_URL", "https://console.grand.example.com/sovereign",
+		"ORIGIN_PARENT_MODEL_URL", "https://models.grand.example.com",
+		"ORIGIN_PARENT_NOTIFY_URL", "https://notification.grand.example.com",
 		"RELEASE_CHANNEL", "candidate",
 		"REGISTRY_PATH_CHARTS", "charts-path",
 	))
@@ -250,6 +388,9 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PROXY_ENDPOINTS_JSON":  "{}",
 		"ORIGIN_PARENT_FQDN":           "parent.example.net",
 		"ORIGIN_PARENT_API_URL":        "https://console.parent.example.net/sovereign",
+		"ORIGIN_PARENT_MODEL_URL":      "",
+		"ORIGIN_PARENT_MODEL_UPSTREAM": "false",
+		"ORIGIN_PARENT_NOTIFY_URL":     "",
 		"RELEASE_CHANNEL":              "candidate",
 		"REGISTRY_PATH_CHARTS":         "charts-path",
 		"REGISTRY_PATH_VULN_DB":        "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db",
@@ -346,16 +487,16 @@ func TestRegistriesYAMLTwoEndpointsThenOne(t *testing.T) {
 	}
 	before := parse(b)
 	local, origin := "https://registry.alpha.example.org", "https://registry.parent.example.net"
-	if got := before["quay.io"]; !reflect.DeepEqual(got.Endpoint, []string{local, origin}) || got.Rewrite["(.*)"] != "proxy-quay/$1" {
+	if got := before["quay.io"]; !reflect.DeepEqual(got.Endpoint, []string{origin, local}) || got.Rewrite["(.*)"] != "proxy-quay/$1" {
 		t.Errorf("quay.io before the flip: %+v", got)
 	}
-	if got := before["docker.io"].Endpoint; !reflect.DeepEqual(got, []string{local, "http://registry.parent.example.net:5002"}) {
+	if got := before["docker.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://registry.parent.example.net:5002", local}) {
 		t.Errorf("docker.io must use its proxy endpoint: %v", got)
 	}
 	if got := before["ghcr.io"].Rewrite; !reflect.DeepEqual(got, map[string]string{"^openova-io/openova/(.*)": "openova-io/openova/$1"}) {
 		t.Errorf("ghcr.io must take the hosted rewrite: %v", got)
 	}
-	if got := before["registry.parent.example.net"].Endpoint; !reflect.DeepEqual(got, []string{local, origin}) {
+	if got := before["registry.parent.example.net"].Endpoint; !reflect.DeepEqual(got, []string{origin, local}) {
 		t.Errorf("origin host entry: %v", got)
 	}
 	if got := before["registry.alpha.example.org"].Endpoint; !reflect.DeepEqual(got, []string{local}) {
@@ -386,11 +527,42 @@ func TestRegistriesYAMLTwoEndpointsThenOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := parse(b)["quay.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://127.0.0.1:65001", local, origin}) {
+	if got := parse(b)["quay.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://127.0.0.1:65001", origin, local}) {
 		t.Errorf("with the node-local proxy: %v", got)
 	}
 	if _, err := v.RegistriesYAML("", []byte("not-a-proxied-name.example:\n  a: b\n")); err == nil {
 		t.Errorf("a hosted rewrite for an unknown name must fail")
+	}
+}
+
+// The block of a running node's hosts.toml carries the rules RegistriesYAML
+// writes for the same name, in the form k3s writes them, and no origin.
+func TestHostedHostsCarriesTheRulesOfRegistriesYAML(t *testing.T) {
+	v := mustFromMap(t, example())
+	hosted := []byte(`{"ghcr.io":{"^openova-io/openova/(.*)":"openova-io/openova/$1","^([^o]\\.).*":"proxy-ghcr/$0"}}`)
+	got, err := v.HostedHosts(hosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[host."https://registry.alpha.example.org/v2"]
+  capabilities = ["pull", "resolve"]
+  skip_verify = true
+  [host."https://registry.alpha.example.org/v2".rewrite]
+    "^([^o]\\.).*" = "proxy-ghcr/$0"
+    "^openova-io/openova/(.*)" = "openova-io/openova/$1"
+`
+	if len(got) != 1 || string(got["ghcr.io"]) != want {
+		t.Errorf("blocks %q, want one for ghcr.io:\n%s", got, want)
+	}
+	if got, err := v.HostedHosts(nil); err != nil || len(got) != 0 {
+		t.Errorf("without hosted rewrites: %q, %v", got, err)
+	}
+	if _, err := v.HostedHosts([]byte(`{"not-a-proxied-name.example":{"a":"b"}}`)); err == nil {
+		t.Error("a hosted rewrite for an unknown name must fail")
+	}
+	v.LocalRegistryHost = ""
+	if _, err := v.HostedHosts(hosted); err == nil {
+		t.Error("no local registry must fail")
 	}
 }
 
@@ -457,5 +629,149 @@ func TestMaintenanceWindowKeys(t *testing.T) {
 		if child[k] != w {
 			t.Errorf("Served: %s = %q, want the default %q", k, child[k], w)
 		}
+	}
+}
+
+// RINGS_DISABLED_JSON lists the rings switched off. Left out it is none, the
+// list is written sorted, a ring the kit does not switch off is refused, and a
+// child never takes its parent's list.
+func TestRingsDisabledKey(t *testing.T) {
+	short := example()
+	delete(short, "RINGS_DISABLED_JSON")
+	v := mustFromMap(t, short)
+	if v.RingsDisabled != nil || v.ToMap()["RINGS_DISABLED_JSON"] != "[]" {
+		t.Errorf("left out: RingsDisabled = %v, renders %q; want none and []", v.RingsDisabled, v.ToMap()["RINGS_DISABLED_JSON"])
+	}
+	v = mustFromMap(t, with(example(), "RINGS_DISABLED_JSON", `["operations","access"]`))
+	if !reflect.DeepEqual(v.RingsDisabled, []string{"operations", "access"}) || v.ToMap()["RINGS_DISABLED_JSON"] != `["access","operations"]` {
+		t.Errorf("RingsDisabled = %v, renders %q", v.RingsDisabled, v.ToMap()["RINGS_DISABLED_JSON"])
+	}
+	for name, raw := range map[string]string{
+		"a required ring":  `["foundation"]`,
+		"an unknown ring":  `["web"]`,
+		"not a JSON list":  `ai`,
+		"a ring named two": `["ai","ai"]`,
+	} {
+		if _, err := FromMap(with(example(), "RINGS_DISABLED_JSON", raw)); err == nil {
+			t.Errorf("%s: FromMap accepted %s", name, raw)
+		}
+	}
+	parent := mustFromMap(t, example())
+	if child := Served("parent.example.net", parent); child.RingsDisabled != nil {
+		t.Errorf("Served copied the parent's rings: %v", child.RingsDisabled)
+	}
+	flipped := parent.Flipped()
+	flipped.RingsDisabled[0] = "operations"
+	if parent.RingsDisabled[0] != "ai" {
+		t.Errorf("Flipped shares the list of rings with its source")
+	}
+}
+
+// The release key's copy is the committed public half, and the key handed to
+// a child is its base64.
+func TestReleasePublicKeyIsTheCommittedKey(t *testing.T) {
+	committed, err := os.ReadFile(filepath.Clean("../../../../keys/release-cosign.pub"))
+	if err != nil {
+		t.Fatalf("read keys/release-cosign.pub: %v", err)
+	}
+	if !bytes.Equal(committed, releasePublicKey) {
+		t.Errorf("contract/release-cosign.pub differs from keys/release-cosign.pub; copy the committed key")
+	}
+	if got, err := base64.StdEncoding.DecodeString(ReleasePublicKeyB64()); err != nil || !bytes.Equal(got, committed) {
+		t.Errorf("ReleasePublicKeyB64 does not decode to the committed key (%v)", err)
+	}
+}
+
+// RELEASE_VERSION has two forms besides empty: the schema's pattern is their
+// alternation, each value is read as exactly one of them, and no string is of
+// both forms.
+func TestReleaseVersionForms(t *testing.T) {
+	var doc struct {
+		Properties map[string]struct {
+			Pattern string `json:"pattern"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schemaJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if want := "^$|" + releaseForm + "|" + candidateForm; doc.Properties["RELEASE_VERSION"].Pattern != want {
+		t.Errorf("the schema's pattern of RELEASE_VERSION is %q, want %q", doc.Properties["RELEASE_VERSION"].Pattern, want)
+	}
+	for _, tc := range []struct {
+		v                  string
+		release, candidate bool
+	}{
+		{"2.2.0", true, false}, {"1.20261120.60000", true, false}, {"2.3.0-rc.1", true, false},
+		{"20261120T060000Z-4be7a11", false, true},
+		{"", false, false}, {"v2.2.0", false, false}, {"rc/20261120T060000Z-4be7a11", false, false},
+		{"20261120T060000Z-4BE7A11", false, false}, {"20261120T060000Z-4be7a1", false, false}, {"2.2", false, false},
+	} {
+		if IsReleaseVersion(tc.v) != tc.release || IsCandidateID(tc.v) != tc.candidate {
+			t.Errorf("%q: release %v candidate %v, want %v and %v", tc.v, IsReleaseVersion(tc.v), IsCandidateID(tc.v), tc.release, tc.candidate)
+		}
+		d := example()
+		d["RELEASE_VERSION"] = tc.v
+		if _, err := FromMap(d); (err == nil) != (tc.v == "" || tc.release || tc.candidate) {
+			t.Errorf("FromMap with RELEASE_VERSION %q: %v", tc.v, err)
+		}
+	}
+	// Every character a candidate id may hold, and none of them a dot, which a release version needs.
+	if strings.ContainsAny("0123456789TZ-abcdef", ".") || !strings.Contains(releaseForm, `\.`) {
+		t.Fatal("the argument that no string is of both forms no longer holds")
+	}
+	const alphabet = "0123456789.-TZabcdefA"
+	seed := uint32(7)
+	for i := 0; i < 200000; i++ {
+		n := 5 + int(seed%25)
+		b := make([]byte, n)
+		for j := range b {
+			seed = seed*1664525 + 1013904223
+			b[j] = alphabet[seed%21]
+		}
+		if s := string(b); IsReleaseVersion(s) && IsCandidateID(s) {
+			t.Fatalf("%q is of both forms", s)
+		}
+	}
+}
+
+// ADR-0044: MAIL_MODE parent hands the sign-in notices to the parent, so the
+// document must name its notification service and its domain; the address is
+// https://<host> only and never one under the Sovereign's own name.
+func TestParentModeNeedsTheURL(t *testing.T) {
+	const own, parent, url = "alpha.example.org", "parent.example.net", "https://notification.parent.example.net"
+	for _, tc := range []struct {
+		mode, url, fqdn string
+		pass            bool
+	}{
+		{"parent", url, parent, true},
+		{"parent", "", parent, false},
+		{"parent", url, "", false},
+		{"parent", "", "", false},
+		{"local", "", "", true},
+		{"local", url, parent, true},
+		{"none", "", parent, true},
+	} {
+		v := mustFromMap(t, with(example(), "MAIL_MODE", tc.mode, "ORIGIN_PARENT_NOTIFY_URL", tc.url, "ORIGIN_PARENT_FQDN", tc.fqdn,
+			"ORIGIN_PARENT_MODEL_UPSTREAM", "false"))
+		errs := v.Validate(own)
+		switch {
+		case tc.pass && len(errs) != 0:
+			t.Errorf("mode %s url %q parent %q: want a pass, got %v", tc.mode, tc.url, tc.fqdn, errs)
+		case !tc.pass && (len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 3: MAIL_MODE is parent")):
+			t.Errorf("mode %s url %q parent %q: want exactly the rule 3 error of the parent mode, got %v", tc.mode, tc.url, tc.fqdn, errs)
+		}
+	}
+	for value, ok := range map[string]bool{
+		"": true, url: true,
+		"http://notification.parent.example.net": false, "https://notification.parent.example.net:443": false,
+		"https://notification.parent.example.net/v1": false, "https://notification": false, "notification.parent.example.net": false,
+	} {
+		if _, err := FromMap(with(example(), "ORIGIN_PARENT_NOTIFY_URL", value)); (err == nil) != ok {
+			t.Errorf("ORIGIN_PARENT_NOTIFY_URL %q: FromMap error %v, want accepted %v", value, err, ok)
+		}
+	}
+	self := mustFromMap(t, with(example(), "ORIGIN_PARENT_NOTIFY_URL", "https://notification.alpha.example.org"))
+	if errs := self.Validate(own); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 7: ORIGIN_PARENT_NOTIFY_URL") {
+		t.Errorf("a notification address under the own name must fail rule 7, got %v", errs)
 	}
 }

@@ -125,6 +125,14 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
     catalyst.openova.io/component: cilium-gateway
+  annotations:
+    # The address external-dns publishes for every name routed here: the
+    # provider's public address of this gateway. Without it external-dns takes
+    # status.addresses, which is the node's private address wherever the proxy
+    # runs in the host network. An empty value falls back to the status address,
+    # and bp-external-dns publishes no private address (its --exclude-target-net).
+    # bootstrap-kit/01-cilium.yaml applies the same Gateway: keep the two equal.
+    external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_LB_IP:=}"
 spec:
   gatewayClassName: cilium
   # ── TBD-A31 (#1885): Hetzner LB annotations for the gateway Service ──
@@ -208,7 +216,7 @@ spec:
   # (a `lbipam.cilium.io/sharing-key` on this Service + a borrowed
   # `k8s-app: clustermesh-apiserver` label to co-locate the gateway VIP on the
   # CP-node's OWN EIP) is REMOVED. That EIP is a Huawei 1:1 NAT (externally
-  # UNREACHABLE — verified live on hw208), so serving the gateway ExternalIP
+  # UNREACHABLE — verified live), so serving the gateway ExternalIP
   # there never produced a public front door. The gateway keeps the standard
   # #4682 shape: hostNetwork OFF → Cilium provisions `cilium-gateway-<name>`
   # (kube-system) as a Service type=LoadBalancer on :443/:80. On Huawei
@@ -217,9 +225,13 @@ spec:
   # `io.cilium.gateway/owning-gateway: cilium-gateway` label — NO manual
   # `spec.infrastructure.labels` needed), and a RESTORED Huawei ELB
   # (infra/providers/huawei/main.tf `elb_primary`, its OWN routable EIP)
-  # forwards public :443/:80 → node:<gateway-Service-nodePort>. The nodePort
-  # is discovered + reconciled onto the ELB members post-convergence by
-  # catalyst-api (bootstrap/api post_handover_gateway_elb.go). On Hetzner
+  # forwards public :443/:80 to the edge nodes' :443/:80, where cilium-envoy
+  # listens because kit slot 01 turns gatewayAPI.hostNetwork on for Huawei
+  # (bootstrap-kit/01-cilium.yaml, #4706; never a nodePort; "hostNetwork
+  # OFF" above and in the NOTE below is the Hetzner path).
+  # Since NET-184 each region has its own gateway ELB; OpenTofu creates it
+  # with an empty pool and the region's cloud controller (kit slot 55c) is the
+  # one writer of its members, that region's edge nodes only. On Hetzner
   # hcloud-ccm materialises the Service LB directly (no ELB, no pool).
   # NOTE: listeners serve the standard 80/443 (#4682) — hostNetwork is OFF,
   # so cilium-envoy never does a host bind and the cilium-agent BPF

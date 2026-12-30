@@ -1,7 +1,8 @@
 # One run of `sovereign-ops sovereign-object` (SOV-175). The name carries the
 # revision of the network registry (NETWORK_REGISTRY_REVISION of the ConfigMap
 # flux-system/sovereign-network-registry), so the writer runs at bootstrap and
-# again whenever the parent writes a new registry. Before the registry exists
+# again whenever the parent writes a new registry, and whenever the list of
+# regions changes (the annotation of the pod template). Before the registry exists
 # the default gives sovereign-object-bootstrap; the default applies only
 # because slot 12b sets one inline variable (Flux substitutes nothing when no
 # variable is set). The image tag comes from the images entry of the
@@ -31,8 +32,20 @@ spec:
       labels:
         app.kubernetes.io/name: sovereign-object
         app.kubernetes.io/part-of: sovereign-ops
+      # The regions of the variables document (SOVEREIGN_CONFIGURED_REGIONS_YAML
+      # of sovereign-variables, a JSON list). A new list changes this pod
+      # template, which a Job cannot change, so Flux (force: true, slot 12b)
+      # recreates the Job and the writer writes the new spec.regions. The text
+      # before the list keeps the value a string: Flux substitutes the YAML
+      # kustomize prints, which carries no quotes, so a bare list would be read
+      # as a YAML list and the API server would refuse the annotation.
+      annotations:
+        catalyst.openova.io/configured-regions: regions ${SOVEREIGN_CONFIGURED_REGIONS_YAML}
     spec:
       serviceAccountName: sovereign-object
+      # The node may hold no login for the registry of this image.
+      imagePullSecrets:
+        - name: ghcr-pull
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

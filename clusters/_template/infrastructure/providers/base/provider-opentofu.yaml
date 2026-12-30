@@ -9,15 +9,14 @@
 # (the cloud resource id) WITHOUT re-provisioning — one mechanism for
 # EVERY cloud. The native provider-huaweicloud (v0.0.x) gives no
 # confidence it can reach the on-prem HCS custom endpoints
-# (`*.me-east-215.kom4dc.nationalcloud.om`, insecure TLS) that the tofu
+# (names of the cloud's private domain, insecure TLS) that the tofu
 # module already handles. See ADR-0011 §Decision for the full rationale.
 #
 # Installed AFTER bp-crossplane lands the apiextensions CRDs (slot 04), by the
 # `infrastructure-providers` Flux Kustomization (LAYER 1 of the two-layer
 # crossplane bootstrap, #4521) — the SEPARATE Provider-install Kustomization
-# that must go Healthy BEFORE the ProviderConfig/CloudAdoption config layer
-# (`infrastructure-config`) is dry-run. Adoption claims (CloudAdoption) and the
-# ProviderConfig `default` they reference live in ../../base (LAYER 2).
+# that must go Healthy BEFORE the config layer (`infrastructure-config`) is
+# dry-run. The ClusterProviderConfig `cloud` lives in ../../base (LAYER 2).
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
@@ -37,9 +36,9 @@ spec:
   # MUST be a literal — a placeholder would ship un-substituted (the #4620 bug
   # that left provider-opentofu Installed=False on the live 8fd457a8 prov).
   #
-  # The former Huawei-only `harbor.openova.io/proxy-xpkg` substitution
+  # The former Huawei-only substitution of the central registry's `proxy-xpkg`
   # (#4488/#4491/#4542) was an ARTIFICIAL dependency on the BASTION Harbor:
-  # it routed the Crossplane package pull through `harbor.openova.io`, whose
+  # it routed the Crossplane package pull through that registry, whose
   # `proxy-xpkg` proxy-cache project never existed → the package manager got
   # `401 project proxy-xpkg not found` → provider-opentofu stayed
   # INSTALLED=False → no workspaces.tf.upbound.io CRD → every CloudAdoption
@@ -48,10 +47,10 @@ spec:
   # founder-only BASTION_HARBOR_ADMIN_TOKEN. The founder confirmed the whole
   # bastion tether is artificial.
   #
-  # Its stated justification — a reputation-blocklisted ("poisoned") kom4dc
-  # NAT EIP that allegedly stalls a direct xpkg.upbound.io pull — is FALSE.
-  # Live-tested 2026-06-28 from the running Huawei Sovereign
-  # (91dc0591 / omantel.biz / me-east-215): a pod in crossplane-system's
+  # Its stated justification — a reputation-blocklisted ("poisoned") NAT EIP
+  # of the first cloud that allegedly stalls a direct xpkg.upbound.io pull — is FALSE.
+  # Live-tested 2026-06-28 from the running Huawei Sovereign:
+  # a pod in crossplane-system's
   # network context reaches `https://xpkg.upbound.io/v2/upbound/
   # provider-opentofu/manifests/v1.1.3` with HTTP 401 (the EXPECTED
   # anonymous-auth challenge — full TCP+TLS+HTTP path works) in 0.43s, NOT a
@@ -67,7 +66,7 @@ spec:
   # is unaffected. #4620 — the host is HARDCODED to xpkg.upbound.io rather
   # than an XPKG_REGISTRY:=xpkg.upbound.io placeholder: Flux only resolves a
   # VAR:=default placeholder when a Kustomization postBuild exists, and the
-  # inline infrastructure-providers Kustomization has NONE — so the raw
+  # inline infrastructure-providers Kustomization had NONE then — so the raw
   # placeholder shipped verbatim and provider-opentofu stayed Installed=False
   # on the live 8fd457a8 prov. step-11 pivots this literal host post-handover.
   package: xpkg.upbound.io/upbound/provider-opentofu@sha256:b4690e8ffe0a963b1d7df64f18f409217600b2a3bda25d1e01e4bafde976e675
@@ -76,23 +75,53 @@ spec:
   runtimeConfigRef:
     name: provider-opentofu
 ---
-# DeploymentRuntimeConfig — grants the provider-opentofu controller the
-# cloud credentials it needs to run `tofu` against the real cloud APIs.
+# DeploymentRuntimeConfig of the provider-opentofu controller pod.
 #
-# The same `cloud-credentials` Secret (namespace flux-system) that
-# provider-hcloud's ProviderConfig consumes is mounted here as env on the
-# CONTROLLER pod. NOTE: the live per-Workspace cloud auth is set by the
-# opentofu-cloud-adoption Composition's spec.forProvider.env[] (HW_*/
-# HCLOUD_*) — see provider-config-opentofu.yaml header — not by this
-# controller env. The cloud-init Tofu module plants the Secret with keys:
-#   hcloud-token        (Hetzner)
-#   huawei-ak / huawei-sk / huawei-project-id / huawei-region (Huawei HCS)
+# CLD-171: the pod no longer takes the Secret cloud-credentials as environment.
+# That envFrom read nothing: it named cloud-credentials in the pod's own
+# namespace crossplane-system, and nothing writes a Secret of that name there
+# (the packs plant it in flux-system only, with no copy), and its keys
+# (hcloud-token, huawei-ak, ...) are names no OpenTofu provider reads.
+# No cloud credential joins the ClusterProviderConfig cloud: a credentials
+# entry there is read for every Workspace of it, the state canary included;
+# the first unit module that calls the cloud brings its own (CLD-174).
+#
+# CLD-171: the state protection of contract C6. TF_ENCRYPTION is set here once,
+# so no Workspace can opt out: every state and plan the pod writes is encrypted
+# with a data key of the transit key tofu-state of the Sovereign's OpenBao (key
+# provider openbao, the form of spike CLD-050 experiment E3; the block name
+# key_provider.openbao.sovereign is the key under which the state's meta holds
+# the wrapped data key, so it is fixed for good, and the offline drill uses the
+# same name). The token is a file, re-minted every 15 minutes by External
+# Secrets (../../base/tofu-state-token.yaml). While the file is absent or its
+# token is refused, every tofu run fails and writes nothing; the next run after
+# the file appears succeeds with no hand step. The state of the Workspaces of
+# the ClusterProviderConfig cloud is in the bucket; the bucket's key pair is the
+# copy of the Secret object-storage in this namespace (register entry
+# state-backend-bucket).
 apiVersion: pkg.crossplane.io/v1beta1
 kind: DeploymentRuntimeConfig
 metadata:
   name: provider-opentofu
 spec:
+  # CLD-221: a stable service account name, so that bp-openbao's producer role
+  # producer-provider-opentofu (platform/openbao/chart/values.yaml, producers)
+  # can bind it: the unit module objectbucket writes the bucket's binding to
+  # OpenBao itself, logging in with this pod's projected token (the volume
+  # openbao-token below). Without a template the account is named after the
+  # ProviderRevision and changes with every upgrade. One service account serves
+  # every Workspace of the pod; the admission rule of Workspaces
+  # (../../admission/) admits only the kit's modules.
+  serviceAccountTemplate:
+    metadata:
+      name: provider-opentofu
   deploymentTemplate:
+    metadata:
+      annotations:
+        # The pod takes the state bucket's key pair as environment, fixed at
+        # its start: Reloader (kit slot 28) rolls it when a hand-over or a
+        # rotation of the cloud key changes the pair.
+        secret.reloader.stakater.com/reload: object-storage
     spec:
       selector: {}
       template:
@@ -110,14 +139,62 @@ spec:
               args:
                 - --max-reconcile-rate=2
                 - --timeout=20m
-              # Cloud creds surfaced as env vars the inline tofu modules
-              # reference via `var`/`TF_VAR_*`. Optional so a Hetzner-only
-              # Sovereign (no huawei-* keys) still starts the controller.
-              envFrom:
-                - secretRef:
-                    name: cloud-credentials
-                    optional: true
-              # SOV-342: the OpenTofu CLI configuration (the ProviderConfig default
+              # The state encryption (see the header of this document).
+              # Enforced, with no fallback (SOV-450): a state or plan that is not
+              # ciphertext of this key provider is refused, not read, and
+              # nothing is written over it. The last unencrypted states were
+              # those of the adoption Workspaces, deleted with the adoption path.
+              # A module that names the unencrypted method as its own state
+              # method still writes ciphertext, because this configuration's
+              # state block takes precedence.
+              # The bucket's key pair of the s3 back end of the ClusterProviderConfig
+              # cloud: the copy of flux-system/object-storage in this namespace,
+              # written by the reflector only. Not optional: without it the pod
+              # waits until the copy exists, rather than starting without a key.
+              # SEC-330: OpenBao is dialled at the address of the listener stage
+              # (the ConfigMap openbao-client-vars of bp-openbao): by the key
+              # provider of TF_ENCRYPTION, and by the vault provider of a day-2
+              # module, which names no address and reads VAULT_ADDR. Both read
+              # the listener's CA from the file BAO_CACERT or VAULT_CACERT names:
+              # the mount openbao-listener-ca below, at every stage. Never a
+              # variable that a stage leaves empty: Flux applies it as null, and
+              # the API server then refuses the whole Kustomization.
+              env:
+                - name: TF_ENCRYPTION
+                  value: |
+                    key_provider "openbao" "sovereign" {
+                      address  = "${OPENBAO_CLIENT_ADDRESS}"
+                      token    = trimspace(file("/var/run/secrets/openova/tofu-state/token"))
+                      key_name = "tofu-state"
+                    }
+                    method "aes_gcm" "sovereign" {
+                      keys = key_provider.openbao.sovereign
+                    }
+                    state {
+                      method   = method.aes_gcm.sovereign
+                      enforced = true
+                    }
+                    plan {
+                      method   = method.aes_gcm.sovereign
+                      enforced = true
+                    }
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: object-storage
+                      key: access-key
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: object-storage
+                      key: secret-key
+                - name: VAULT_ADDR
+                  value: "${OPENBAO_CLIENT_ADDRESS}"
+                - name: VAULT_CACERT
+                  value: /etc/openbao-listener-ca/ca.crt
+                - name: BAO_CACERT
+                  value: /etc/openbao-listener-ca/ca.crt
+              # SOV-342: the OpenTofu CLI configuration (the ClusterProviderConfig cloud
               # copies /etc/opentofu/cli/.tofurc into each Workspace's folder) and the
               # pull credential it names (/etc/opentofu/oci/config.json): providers
               # are installed only from the OCI provider mirror, never from the
@@ -129,6 +206,19 @@ spec:
                 - name: opentofu-pull-credential
                   mountPath: /etc/opentofu/oci
                   readOnly: true
+                # CLD-171: the OpenBao token of TF_ENCRYPTION, the file token.
+                - name: tofu-state-token
+                  mountPath: /var/run/secrets/openova/tofu-state
+                  readOnly: true
+                # CLD-221: the pod's own service account token, audience
+                # openbao, the file token the vault provider of a unit module
+                # logs in with (role producer-provider-opentofu).
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openova/openbao
+                  readOnly: true
+                - name: openbao-listener-ca
+                  mountPath: /etc/openbao-listener-ca
+                  readOnly: true
               # #4739: resources.requests are MANDATORY. The host-ns Kyverno
               # `resource-requests` + `resource-limits` Enforce policies DENY any
               # pod that omits both cpu+memory requests. Without this the
@@ -136,7 +226,7 @@ spec:
               # fresh-prov ("Every container must declare resources.requests.cpu
               # and resources.requests.memory") → deployment 0/1,
               # UnhealthyPackageRevision → ALL crossplane CloudAdoptions stuck
-              # non-Ready (rows 206/207/239, live-observed hw225 2026-07-05).
+              # non-Ready (rows 206/207/239, live-observed 2026-07-05).
               # CLD-068 limits. At 500m the container was throttled in 230349 of
               # 722486 periods and held back 242.6 ms in each: it asked for 2.93
               # CPUs and ran 5.85 times slower, and a reconcile got at most 600
@@ -220,3 +310,29 @@ spec:
                 items:
                   - key: .dockerconfigjson
                     path: config.json
+            # CLD-171: written by External Secrets only (register entry
+            # tofu-state-token). optional: the pod starts before the first token
+            # exists; the kubelet writes the file once the Secret exists, and
+            # until then every tofu run fails on the missing file.
+            - name: tofu-state-token
+              secret:
+                secretName: tofu-state-token
+                optional: true
+            # SEC-330: the CA of OpenBao's TLS listener, written by bp-openbao
+            # at every stage and copied into this namespace by the reflector.
+            # VAULT_CACERT and BAO_CACERT name its file at every stage.
+            # optional: the pod starts before the copy exists and the kubelet
+            # adds the file later; until then every tofu run fails on it.
+            - name: openbao-listener-ca
+              configMap:
+                name: openbao-listener-ca
+                optional: true
+            # CLD-221: projected by the kubelet, re-minted before it expires; no
+            # Secret holds it.
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: openbao
+                      expirationSeconds: 3600
+                      path: token

@@ -213,11 +213,10 @@ echo "helm $*"
 	return dir, calls
 }
 
-// runScript runs scripts/helm-dep.sh of this tree with the stand-in first on PATH and
-// no waits, with no HELM_DEP_* or RUNNER_TEMP of the job that runs the test (no budget
-// unless env gives one); it returns stdout, stderr, the exit code and the number of helm
-// calls.
-func runScript(t *testing.T, dir, calls string, env []string, args ...string) (string, string, int, string) {
+// scriptCmd is scripts/helm-dep.sh of this tree with dir first on PATH and no waits, with
+// no HELM_DEP_* or RUNNER_TEMP of the job that runs the test (no budget unless env gives
+// one); env comes last and so wins.
+func scriptCmd(t *testing.T, dir string, env []string, args ...string) *exec.Cmd {
 	t.Helper()
 	script, err := filepath.Abs(filepath.Join("..", "..", "..", "..", filepath.FromSlash(Script)))
 	if err != nil {
@@ -230,6 +229,14 @@ func runScript(t *testing.T, dir, calls string, env []string, args ...string) (s
 		}
 	}
 	cmd.Env = append(append(cmd.Env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "HELM_DEP_WAITS=0 0 0 0", "HELM_BIN="), env...)
+	return cmd
+}
+
+// runScript runs scriptCmd with the stand-in in dir; it returns stdout, stderr, the exit
+// code and what the stand-in wrote to calls (the number of its calls).
+func runScript(t *testing.T, dir, calls string, env []string, args ...string) (string, string, int, string) {
+	t.Helper()
+	cmd := scriptCmd(t, dir, env, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	code := 0

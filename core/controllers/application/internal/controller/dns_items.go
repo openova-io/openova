@@ -1,0 +1,371 @@
+package controller
+
+// Per-Application DNS that follows the Primary (ADR-0027 R9).
+//
+// For each name of an Application placed in more than one region there is
+// one item of the shape of the bp-powerdns `geoFailover.records`: the
+// hostname, the regions with the Primary first and then the Application's
+// other regions in placement order, ttl 60 and probePort 443. The items of
+// every Application live in ONE file of the fleet repository,
+// clusters/<fqdn>/continuum/dns-items/dns-items.yaml: a ConfigMap
+// flux-system/powerdns-dns-items that the Kustomization
+// sovereign-dns-items applies in every region, and that kit slot 11 reads
+// through `valuesFrom` into bp-powerdns. The hook of the zone writer's
+// bp-powerdns writes each item as a LUA record
+//
+//	<name> 60 IN LUA A "ifportup(443, {{'<edge of the Primary>'}, {'<edge of the next region>'}})"
+//
+// so a lost edge drops out without a commit and a planned move, which
+// changes the order, moves the name.
+//
+// The file is the controller's own: one commit per change, a compare-and-
+// swap on the blob the controller read (a concurrent reconcile that wrote
+// first makes this one requeue and read again), and a file that does not
+// parse is written again from the Applications.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
+	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+)
+
+const (
+	// dnsItemsConfigMap is the ConfigMap kit slot 11 reads (valuesFrom).
+	dnsItemsConfigMap = "powerdns-dns-items"
+	// dnsItemsValuesKey holds the bp-powerdns values: geoFailover.records.
+	dnsItemsValuesKey = "values.yaml"
+	// dnsItemsOwnersKey maps each hostname to the Application (ns/name)
+	// whose item it is; bp-powerdns does not read it.
+	dnsItemsOwnersKey = "applications.yaml"
+	// dnsItemTTL and dnsItemProbePort are the ttl and probe port of every
+	// item (ADR-0027 R9).
+	dnsItemTTL       = 60
+	dnsItemProbePort = 443
+)
+
+// dnsItemsHeader opens the file.
+const dnsItemsHeader = `# Written by the Application controller (ADR-0027 R9). Do not edit: the
+# controller writes this file again from the Applications.
+`
+
+// dnsItemsPath is the file of the DNS items in the fleet repository.
+func dnsItemsPath(fqdn string) string {
+	return "clusters/" + fqdn + "/continuum/dns-items/dns-items.yaml"
+}
+
+// dnsItem is one item: the shape of bp-powerdns geoFailover.records.
+type dnsItem struct {
+	Hostname  string   `json:"hostname"`
+	Regions   []string `json:"regions"`
+	TTL       int      `json:"ttl"`
+	ProbePort int      `json:"probePort"`
+}
+
+// ownedItem is an item and the Application (ns/name) it belongs to.
+type ownedItem struct {
+	item  dnsItem
+	owner string
+}
+
+type dnsItemsValues struct {
+	GeoFailover struct {
+		Records []dnsItem `json:"records"`
+	} `json:"geoFailover"`
+}
+
+type dnsItemsConfigMapDoc struct {
+	APIVersion string            `json:"apiVersion"`
+	Kind       string            `json:"kind"`
+	Metadata   dnsItemsMeta      `json:"metadata"`
+	Data       map[string]string `json:"data"`
+}
+
+type dnsItemsMeta struct {
+	Name      string            `json:"name"`
+	Namespace string            `json:"namespace"`
+	Labels    map[string]string `json:"labels,omitempty"`
+}
+
+// renderDNSItems renders the file of items, sorted by hostname.
+func renderDNSItems(items []ownedItem) ([]byte, error) {
+	sorted := append([]ownedItem(nil), items...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].item.Hostname < sorted[j].item.Hostname })
+	var v dnsItemsValues
+	v.GeoFailover.Records = make([]dnsItem, 0, len(sorted))
+	owners := map[string]string{}
+	for _, o := range sorted {
+		v.GeoFailover.Records = append(v.GeoFailover.Records, o.item)
+		owners[o.item.Hostname] = o.owner
+	}
+	values, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	ownersYAML, err := yaml.Marshal(owners)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := yaml.Marshal(dnsItemsConfigMapDoc{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Metadata: dnsItemsMeta{
+			Name:      dnsItemsConfigMap,
+			Namespace: "flux-system",
+			// helm-controller upgrades bp-powerdns when the ConfigMap changes.
+			Labels: map[string]string{"reconcile.fluxcd.io/watch": "Enabled"},
+		},
+		Data: map[string]string{dnsItemsValuesKey: string(values), dnsItemsOwnersKey: string(ownersYAML)},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(dnsItemsHeader), doc...), nil
+}
+
+// parseDNSItems reads a file renderDNSItems wrote. An item without an
+// owner, or whose hostname is not a valid name, is dropped.
+func parseDNSItems(data []byte) ([]ownedItem, error) {
+	var doc dnsItemsConfigMapDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Kind != "ConfigMap" || doc.Metadata.Name != dnsItemsConfigMap {
+		return nil, fmt.Errorf("not the ConfigMap %s", dnsItemsConfigMap)
+	}
+	var v dnsItemsValues
+	if err := yaml.Unmarshal([]byte(doc.Data[dnsItemsValuesKey]), &v); err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	if err := yaml.Unmarshal([]byte(doc.Data[dnsItemsOwnersKey]), &owners); err != nil {
+		return nil, err
+	}
+	var out []ownedItem
+	for _, it := range v.GeoFailover.Records {
+		owner := owners[it.Hostname]
+		if owner == "" || dnsItemHostname(it.Hostname) != it.Hostname {
+			continue
+		}
+		out = append(out, ownedItem{item: it, owner: owner})
+	}
+	return out, nil
+}
+
+// dnsItemHostname normalises a hostname; "" when it is not a DNS name of
+// at least two labels.
+func dnsItemHostname(h string) string {
+	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	if !strings.Contains(h, ".") || len(validation.IsDNS1123Subdomain(h)) > 0 {
+		return ""
+	}
+	return h
+}
+
+// appDNSItems is the items of one Application: one per hostname of its
+// endpoints when it is placed in two or more regions, else none. The
+// regions are the Primary first (when it is placed), then the placement's
+// order.
+func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dnsItem {
+	var order []string
+	seen := map[string]bool{}
+	add := func(r string) {
+		if r != "" && !seen[r] {
+			seen[r] = true
+			order = append(order, r)
+		}
+	}
+	for _, r := range placed {
+		if r == primary {
+			add(r)
+		}
+	}
+	for _, r := range placed {
+		add(r)
+	}
+	if len(order) < 2 {
+		return nil
+	}
+	hosts := map[string]bool{}
+	for _, e := range eps {
+		if h := dnsItemHostname(e.Hostname); h != "" {
+			hosts[h] = true
+		}
+	}
+	out := make([]dnsItem, 0, len(hosts))
+	for h := range hosts {
+		out = append(out, dnsItem{Hostname: h, Regions: append([]string(nil), order...), TTL: dnsItemTTL, ProbePort: dnsItemProbePort})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
+	return out
+}
+
+// mergeDNSItems replaces the items of owner with want. A hostname another
+// Application already holds stays with it: the first claim keeps a name.
+func mergeDNSItems(cur []ownedItem, owner string, want []dnsItem) []ownedItem {
+	out := make([]ownedItem, 0, len(cur)+len(want))
+	held := map[string]bool{}
+	for _, o := range cur {
+		if o.owner == owner {
+			continue
+		}
+		out = append(out, o)
+		held[o.item.Hostname] = true
+	}
+	for _, it := range want {
+		if held[it.Hostname] {
+			continue
+		}
+		held[it.Hostname] = true
+		out = append(out, ownedItem{item: it, owner: owner})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].item.Hostname < out[j].item.Hostname })
+	return out
+}
+
+// syncDNSItems sets the items of the Application owner (ns/name) to want
+// in the file of DNS items, in one commit when the file changes. ensure
+// writes the file, empty, when it is missing, so the Kustomization of
+// every region finds its path. Nothing is written on a Sovereign of one
+// region. A commit that lost the compare-and-swap returns
+// errRegionFileMoved: the reconcile requeues and reads again.
+func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsItem, ensure bool) error {
+	fqdn := r.Cfg.SovereignFQDN
+	if fqdn == "" || r.Cfg.Regions.Len() < 2 || r.Git == nil {
+		return nil
+	}
+	repoOwner, repoName := r.Cfg.SovereignRegionRepoOwner, r.Cfg.SovereignRegionRepo
+	if repoOwner == "" {
+		repoOwner = "openova"
+	}
+	if repoName == "" {
+		repoName = "sovereign-regions"
+	}
+	scope := gitwrite.FleetRendered(fqdn)
+	repo := gitwrite.Repo{Owner: repoOwner, Name: repoName, Branch: platformBranch}
+	path := dnsItemsPath(fqdn)
+
+	data, sha, err := r.Git.Read(ctx, scope, repo, path)
+	absent := errors.Is(err, gitwrite.ErrNotFound)
+	if err != nil && !absent {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	var cur []ownedItem
+	if !absent {
+		// A file that does not parse is written again from the Applications.
+		cur, _ = parseDNSItems(data)
+	}
+	if absent {
+		if len(want) == 0 && !ensure {
+			return nil
+		}
+		// The repository is made by the platform Applications' region files
+		// (reconcilePlatformRegionFiles), which also ensure this file.
+		sha = gitwrite.AbsentSHA
+	}
+	next, err := renderDNSItems(mergeDNSItems(cur, owner, want))
+	if err != nil {
+		return err
+	}
+	if !absent && string(next) == string(data) {
+		return nil
+	}
+	msg := "application-controller: DNS items"
+	if owner != "" {
+		msg += " of " + owner
+	}
+	err = r.commitFiles(ctx, scope, repoOwner, repoName, platformBranch, msg, []gitwrite.FileChange{
+		{Path: path, Op: gitwrite.OpUpsert, Content: next, IfMatch: sha},
+	})
+	if gitwrite.IsConflict(err) {
+		return errRegionFileMoved
+	}
+	return err
+}
+
+// filesPrimary is the Primary the region files of a governed Application
+// name. A region whose own file names it is the Primary. While a
+// transition demotes the old Primary, whose file moves first and names the
+// new one, the files of the other regions still name the old Primary: the
+// region that file names is the Primary the transition is moving to. With
+// no file naming a placed region, the placement's first region. A file
+// that cannot be read only orders DNS, so it is skipped.
+func (r *Reconciler) filesPrimary(ctx context.Context, org, repo, branch string, layout regionfile.Layout, appName string, placed []string) string {
+	if len(placed) == 0 {
+		return ""
+	}
+	isPlaced := map[string]bool{}
+	for _, p := range placed {
+		isPlaced[p] = true
+	}
+	named := map[string]string{}
+	for _, region := range placed {
+		f, err := r.Gitea.GetFile(ctx, org, repo, branch, layout.AppPath(region, appName))
+		if err != nil {
+			if !errors.Is(err, gitea.ErrFileNotFound) {
+				r.logDNSItemsRead(region, appName, err)
+			}
+			continue
+		}
+		data, err := f.Decoded()
+		if err != nil {
+			continue
+		}
+		objs, err := regionfile.Parse(data)
+		if err != nil {
+			continue
+		}
+		if fields, has, _ := regionfile.ReadTransitionFields(objs); has && fields.Primary != "" {
+			named[region] = fields.Primary
+		}
+	}
+	for _, region := range placed {
+		if named[region] == region {
+			return region
+		}
+	}
+	// A demoted region: other files still name it, its own names the region
+	// the transition moves to. The region the most other files name is the
+	// old Primary; with two regions both files name the other, and the
+	// first in placement order is taken as the demoted one.
+	demotedTo, votes := "", 0
+	for _, x := range placed {
+		to := named[x]
+		if to == "" || to == x || !isPlaced[to] {
+			continue
+		}
+		n := 0
+		for _, y := range placed {
+			if y != x && named[y] == x {
+				n++
+			}
+		}
+		if n > votes {
+			demotedTo, votes = to, n
+		}
+	}
+	if demotedTo != "" {
+		return demotedTo
+	}
+	for _, region := range placed {
+		if p := named[region]; isPlaced[p] {
+			return p
+		}
+	}
+	return placed[0]
+}
+
+func (r *Reconciler) logDNSItemsRead(region, appName string, err error) {
+	if r.Log != nil {
+		r.Log.Warn("region file unreadable; DNS order falls back", "app", appName, "region", region, "error", err.Error())
+	}
+}

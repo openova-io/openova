@@ -38,7 +38,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a service
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/etc/function-test/[a-z0-9]*/#$TMP/etc/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount/#$TMP/etc/#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.
@@ -85,10 +85,8 @@ rm -f "$TMP/count.clock"
 RUN_SHELL=sh runs fail "the test passes while no server ever answers" REFUSE=1000000 NATS_URL=nats://nats-jetstream:4222
 grep -q -F 'stream add on nats://nats-jetstream:4222 failed for 240 seconds' "$TMP/run.out" || fail "without functionTest.timeoutSeconds the wait does not end at second 240 of 300"
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/run.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template nats-jetstream . --namespace nats-system --set functionTest.timeoutSeconds=900 --show-only templates/tests/function-test.yaml > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 pod_script "$TMP/bound.yaml" > "$TMP/run.sh"
 rm -f "$TMP/count.clock"
 RUN_SHELL=sh runs pass "under T 900 the test does not wait for servers that answer after 20 requests (600 seconds)" REFUSE=20 NATS_URL=nats://nats-jetstream:4222

@@ -4,9 +4,9 @@
 // called for an already-registered cluster id, even when the kubeconfig
 // bytes were byte-identical to the running registration.
 //
-// That path is level-triggered and therefore fires forever:
-// runClusterMeshSteadyStateHeal re-forwards every on-disk secondary
-// kubeconfig on each 5-minute pass, and POST
+// That path was level-triggered and therefore fired forever:
+// runClusterMeshSteadyStateHeal re-forwarded every on-disk secondary
+// kubeconfig on each 5-minute pass (deleted by SOV-340), and POST
 // /api/v1/sovereign/secondary-kubeconfig calls AddCluster unconditionally.
 // Measured live on hw292 (dep 1c56518035a83e03) 2026-08-03: two
 // "k8scache: cluster registered + informers started (runtime add)" lines

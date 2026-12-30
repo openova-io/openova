@@ -1,0 +1,18 @@
+{{- /*
+reflector: bp-reflector (kit slot 05a). One Deployment, the upstream
+kubernetes-reflector, that copies Secrets and ConfigMaps between namespaces
+through the API server; HTTP on 25080 for its probes. Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In: the kubelet probes 25080. The chart renders no Service.
+Out: the API server only.
+*/ -}}
+{{- define "allow.reflector.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "25080", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

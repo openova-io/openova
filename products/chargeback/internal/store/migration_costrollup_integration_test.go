@@ -123,13 +123,19 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 			}
 		}
 	}
-	if _, err := st.UpsertUsage(ctx, recs); err != nil {
-		t.Fatal(err)
+	// Raw SQL rather than UpsertUsage, for the same reason: the store's write
+	// names the charge class and billing period a LATER migration adds.
+	for _, r := range recs {
+		if _, err := db.ExecContext(ctx, `INSERT INTO usage_records (customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end, region, labels)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, r.CustomerID, r.SourceID, r.ResourceID, r.ResourceKind, r.SKU,
+			string(r.Quantity), r.Unit, r.WindowStart, r.WindowEnd, r.Region, string(r.Labels)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	before, err := st.Explore(ctx, store.OperatorScope, store.CostQuery{From: day(2026, 9, 1), To: day(2026, 9, 4), Granularity: "day", GroupBy: "none"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The figure of that ledger: 2 sources x 3 days x 24 h x 0.02. It is
+	// stated rather than read here, for the same reason: the explorer reads
+	// the meter class a LATER migration adds.
+	const before store.Decimal = "2.880000"
 
 	// 3. Apply it.
 	if err := st.Migrate(ctx); err != nil {
@@ -164,8 +170,8 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Total.Current != before.Total.Current {
-		t.Fatalf("the migration moved the total: %s then %s", before.Total.Current, after.Total.Current)
+	if after.Total.Current != before {
+		t.Fatalf("the migration moved the total: %s then %s", before, after.Total.Current)
 	}
 	built := buildRollup(t, st)
 	if built != 6 {
@@ -175,8 +181,8 @@ func TestIntegrationRollupMigrationMarksEveryExistingDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rolled.Total.Current != before.Total.Current {
-		t.Fatalf("the built rollup moved the total: %s then %s", before.Total.Current, rolled.Total.Current)
+	if rolled.Total.Current != before {
+		t.Fatalf("the built rollup moved the total: %s then %s", before, rolled.Total.Current)
 	}
 
 	// 6. And the triggers are live now: a further write marks its own day.

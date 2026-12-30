@@ -5,7 +5,9 @@
 #
 # cilium-operator decides ONCE, at process start, whether to run its Gateway-API
 # controller. Upstream cilium v1.19.3,
-# `operator/pkg/gateway-api/cell.go:135`:
+# `operator/pkg/gateway-api/cell.go:135` (the line numbers in this header are
+# v1.19.3; in the bundled v1.20.4 the same 30 s bound is `cell.go:95`, and a
+# transient error there now returns an error instead of `Enabled:false`):
 #
 #     ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 #
@@ -106,9 +108,12 @@ GWC="${WATCHDOG_GATEWAY_CLASS:-cilium}"
 OPERATOR_NS="${WATCHDOG_OPERATOR_NAMESPACE:-kube-system}"
 OPERATOR_SELECTOR="${WATCHDOG_OPERATOR_SELECTOR:-io.cilium/app=operator,name=cilium-operator}"
 
-# The three kinds cell.go's `requiredGVKs` insists on. If any is not Established
-# the operator's own check would fail, so there is nothing to restart it into.
-REQUIRED_CRDS="${WATCHDOG_REQUIRED_CRDS:-gatewayclasses.gateway.networking.k8s.io gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io}"
+# The seven kinds cilium 1.20.4 insists on (`RequiredGVKs`,
+# operator/pkg/gateway-api/helpers/schemes.go:22-30), each at version v1. If
+# any is not Established with v1 served the operator's own check would fail, so there
+# is nothing to restart it into. templates/gateway-api-kinds-required.yaml
+# refuses a render on the same seven.
+REQUIRED_CRDS="${WATCHDOG_REQUIRED_CRDS:-gatewayclasses.gateway.networking.k8s.io gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io grpcroutes.gateway.networking.k8s.io tlsroutes.gateway.networking.k8s.io referencegrants.gateway.networking.k8s.io backendtlspolicies.gateway.networking.k8s.io}"
 
 LAST_RESTART=0
 
@@ -118,7 +123,7 @@ log() { printf '[gw-api-watchdog] %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
 crd_probe() {
   local c out rc
   for c in $REQUIRED_CRDS; do
-    out="$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>&1)"
+    out="$(kubectl get crd "$c" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}/{.spec.versions[?(@.name=="v1")].served}' 2>&1)"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       case "$out" in
@@ -126,14 +131,15 @@ crd_probe() {
         *) echo unreachable; return 0 ;;
       esac
     fi
-    [ "$out" = "True" ] || { echo missing; return 0; }
+    [ "$out" = "True/true" ] || { echo missing; return 0; }
   done
   echo established
 }
 
 # UNBOUNDED. There is deliberately no attempt cap and no deadline here — that
-# ceiling IS the defect (cell.go:135). A slow apiserver at operator boot is a
-# normal condition on a fresh 2-region prov and on every region-kill recovery.
+# ceiling IS the defect (cell.go:135 in v1.19.3, cell.go:95 in v1.20.4). A slow
+# apiserver at operator boot is a normal condition on a fresh 2-region prov and
+# on every region-kill recovery.
 wait_for_crds() {
   local attempt=0 backoff="$CRD_BACKOFF_MIN" state
   while true; do

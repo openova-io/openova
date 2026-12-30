@@ -7,9 +7,16 @@ package intent
 // applies it in the writer region and the useraccess-controller binds what it
 // grants. This file holds the three writes of the access routes and the
 // adoption of the grants catalyst-api wrote to the cluster before the routes
-// moved. A grant another component writes (the organization-controller, from
-// the owners of an Organization; a chart) is never given a file: it is not
-// catalyst-api's to change.
+// moved. A grant a chart writes is never given a file: it is not catalyst-api's
+// to change.
+//
+// The grant of each owner of an Organization (OwnerGrants) is a file too, and
+// this package is its one writer: in the commit that creates the Organization
+// (CreateOrganization), in the commit that deletes it (DeleteOrganization),
+// and from the pass over every Organization of the cache (CommitOwnerGrants),
+// which commits the grant of an owner that has none or whose role changed.
+// The organization-controller only reads these grants. The access routes do
+// not change them (APIGrant): the owner list of the Organization does.
 
 import (
 	"context"
@@ -37,8 +44,8 @@ var (
 	errAccessNotConfigured error = organizationErr{"intent: the access routes have no commit library or informer cache", ErrNotConfigured}
 	// ErrAccessExists: a create names a grant that runs and has no file. It is ErrExists.
 	ErrAccessExists error = organizationErr{"intent: a UserAccess of that name runs and has no file", ErrExists}
-	// ErrNotAPIGrant: the grant is written by another component; 409.
-	ErrNotAPIGrant = errors.New("intent: the UserAccess is written by another component (the organization-controller from the owners of an Organization, or a chart), not by catalyst-api; change it there")
+	// ErrNotAPIGrant: the grant is not one the access routes change; 409.
+	ErrNotAPIGrant = errors.New("intent: the UserAccess is the grant of an owner of an Organization (change the owners of the Organization) or is written by a chart, not by the access routes")
 	// ErrOtherSovereign: the route names a Sovereign whose Git this
 	// catalyst-api does not write; 409.
 	ErrOtherSovereign = errors.New("intent: an access grant is committed to the Git of its own Sovereign, by that Sovereign's catalyst-api")
@@ -54,16 +61,264 @@ func AccessPath(fqdn, name string) string {
 	return AccessDir(fqdn) + "/" + name + ".yaml"
 }
 
-// APIGrant reports whether obj is a grant of catalyst-api: it has no owner
-// reference and no other tool manages it (app.kubernetes.io/managed-by is
-// empty, or flux for a grant that has its file). The organization-controller
-// sets an owner reference and "catalyst"; a chart sets "Helm".
+// APIGrant reports whether obj is a grant the access routes change: it has no
+// owner reference, is not the grant of an owner of an Organization
+// (OwnerGrant), and no other tool manages it (app.kubernetes.io/managed-by is
+// empty, or flux for a grant that has its file). An owner grant the
+// organization-controller wrote before this package did carries an owner
+// reference and "catalyst"; a chart sets "Helm".
 func APIGrant(obj *unstructured.Unstructured) bool {
-	if obj == nil || len(obj.GetOwnerReferences()) > 0 {
+	if obj == nil || len(obj.GetOwnerReferences()) > 0 || OwnerGrant(obj) {
 		return false
 	}
 	m := obj.GetLabels()[ManagedByLabel]
 	return m == "" || m == ManagedByValue
+}
+
+// The labels of the grant of an owner of an Organization, as the
+// organization-controller set them on the grants it wrote, so that a file of
+// this package and a grant that runs carry the same.
+const (
+	// OrganizationLabel names the Organization of an owner grant.
+	OrganizationLabel = "openova.io/organization"
+	// OwnerGrantLabel is OwnerGrantValue on the grant of an owner.
+	OwnerGrantLabel = "openova.io/managed-by"
+	OwnerGrantValue = "organization-controller"
+)
+
+// OwnerGrant reports whether obj is the grant of an owner of an Organization:
+// its label openova.io/managed-by is organization-controller.
+func OwnerGrant(obj *unstructured.Unstructured) bool {
+	return obj != nil && obj.GetLabels()[OwnerGrantLabel] == OwnerGrantValue
+}
+
+// OwnerGrants are the grants of the owners of Organization org, one per
+// entry of spec.owners, as the organization-controller derived them: named
+// <slug>-<e-mail made a name>, the owner's e-mail as the Keycloak subject, one
+// application <slug> in namespace <slug> with the role of the owner's role
+// (ownerRole), and the labels of OrganizationLabel, openova.io/sovereign and
+// OwnerGrantLabel. No owner reference: a file is committed before the
+// Organization has a UID. Two entries of one e-mail are one grant, with the
+// role of the later entry, as the controller's last write left it. It is nil
+// when org is not an Organization with a slug.
+func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
+	if org == nil || org.GetKind() != "Organization" {
+		return nil
+	}
+	slug, _, _ := unstructured.NestedString(org.Object, "spec", "slug")
+	if slug == "" {
+		return nil
+	}
+	sovereign, _, _ := unstructured.NestedString(org.Object, "spec", "sovereignRef")
+	owners, _, _ := unstructured.NestedSlice(org.Object, "spec", "owners")
+	var out []*unstructured.Unstructured
+	at := map[string]int{}
+	for _, o := range owners {
+		m, _ := o.(map[string]interface{})
+		email, _ := m["email"].(string)
+		role, _ := m["role"].(string)
+		g := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "access.openova.io/v1alpha1",
+			"kind":       "UserAccess",
+			"spec": map[string]interface{}{
+				"user":         map[string]interface{}{"keycloakSubject": email},
+				"sovereignRef": slug,
+				"applications": []interface{}{map[string]interface{}{
+					"app":        slug,
+					"role":       ownerRole(role),
+					"namespaces": []interface{}{slug},
+				}},
+			},
+		}}
+		g.SetName(slug + "-" + ownerNameLeaf(email))
+		g.SetLabels(map[string]string{OrganizationLabel: slug, "openova.io/sovereign": sovereign, OwnerGrantLabel: OwnerGrantValue})
+		if i, seen := at[g.GetName()]; seen {
+			out[i] = g
+			continue
+		}
+		at[g.GetName()] = len(out)
+		out = append(out, g)
+	}
+	return out
+}
+
+// ownerNameLeaf is the e-mail of an owner made the end of a grant name, as the
+// organization-controller made it (sanitizeEmail): lower case, "@" as
+// "-at-", "." and "_" as "-", "+" as "-plus-", at most 200 characters, no
+// "-" at either end.
+func ownerNameLeaf(email string) string {
+	out := strings.ToLower(email)
+	out = strings.ReplaceAll(out, "@", "-at-")
+	out = strings.ReplaceAll(out, ".", "-")
+	out = strings.ReplaceAll(out, "+", "-plus-")
+	out = strings.ReplaceAll(out, "_", "-")
+	if len(out) > 200 {
+		out = out[:200]
+	}
+	return strings.Trim(out, "-")
+}
+
+// ownerRole is the role of an application of the grant of an owner whose
+// role in the Organization is role, as the organization-controller mapped it
+// (mapOwnerToUARole): owner and admin are admin, developer is editor, any
+// other is viewer.
+func ownerRole(role string) string {
+	switch strings.ToLower(role) {
+	case "owner", "admin":
+		return "admin"
+	case "developer":
+		return "editor"
+	default:
+		return "viewer"
+	}
+}
+
+// ownerGrantsSummary is the first line of a commit of the owner grants of
+// Organization slug, at most 72 characters.
+func ownerGrantsSummary(slug string) string {
+	s := "Grant the owners of Organization " + slug
+	if len(s) > 72 {
+		s = s[:72]
+	}
+	return s
+}
+
+// checkOwnerGrants refuses a grant whose name is not an object name or whose
+// spec fails its schema: a *SchemaError, and nothing is committed.
+func checkOwnerGrants(grants []*unstructured.Unstructured) error {
+	for _, g := range grants {
+		if err := accessName(g.GetName()); err != nil {
+			return err
+		}
+		if errs := Validate(g); len(errs) > 0 {
+			return &SchemaError{Kind: g.GetKind(), Name: g.GetName(), Errors: errs}
+		}
+	}
+	return nil
+}
+
+// CommitOwnerGrants commits the grants of the owners of Organization org
+// whose file is absent (IfMatch gitwrite.AbsentSHA) or differs from the grant
+// derived from the owner list (IfMatch the file's blob SHA), in one commit by
+// the controller. Git, not the cache, says whether org exists and who owns
+// it: org (an object of the cache) names the Organization, and the owners
+// are read from its file (OwnerGrants of the file). An Organization without a
+// file gets nothing, however long its object lingers after the commit that
+// deleted the file; and the commit carries the Organization's file as it was
+// read, with its blob SHA as precondition, so a delete or a change of that
+// file between the read and the commit makes it a conflict. A grant of an
+// owner that runs without a file (one the organization-controller wrote,
+// with an owner reference) gets its file under the name it runs with. An
+// Organization marked for deletion gets nothing. A conflict commits nothing
+// and is not an error: the next pass reads again. A grant of an owner who
+// left the list is not deleted. A grant the schema refuses is a *SchemaError
+// and commits nothing. It does not wait for Flux. It returns the names it
+// committed.
+func CommitOwnerGrants(ctx context.Context, d Deps, org *unstructured.Unstructured) ([]string, error) {
+	if err := organizationDeps(d); err != nil {
+		return nil, err
+	}
+	if org == nil || org.GetKind() != "Organization" || org.GetName() == "" || org.GetDeletionTimestamp() != nil {
+		return nil, nil
+	}
+	scope := gitwrite.FleetIntent(d.FQDN)
+	orgPath := OrganizationPath(d.FQDN, org.GetName())
+	orgContent, orgSHA, err := d.Git.Read(ctx, scope, OfferRepo, orgPath)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	file, ok := parseFile(orgContent)
+	if !ok {
+		return nil, nil
+	}
+	grants := OwnerGrants(file)
+	if err := checkOwnerGrants(grants); err != nil || len(grants) == 0 {
+		return nil, err
+	}
+	changeID := gitwrite.NewChangeID()
+	slug, _, _ := unstructured.NestedString(file.Object, "spec", "slug")
+	change := gitwrite.Change{Scope: scope, Repo: OfferRepo, Summary: ownerGrantsSummary(slug), ChangeID: changeID, Via: gitwrite.ViaController}
+	var names []string
+	for _, g := range grants {
+		path := AccessPath(d.FQDN, g.GetName())
+		b, err := intentFile(g, changeID)
+		if err != nil {
+			return nil, err
+		}
+		ifMatch := gitwrite.AbsentSHA
+		content, sha, err := d.Git.Read(ctx, scope, OfferRepo, path)
+		switch {
+		case errors.Is(err, gitwrite.ErrNotFound):
+		case err != nil:
+			return nil, err
+		default:
+			if sameFile(content, b) {
+				continue
+			}
+			ifMatch = sha
+		}
+		change.Files = append(change.Files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: b, IfMatch: ifMatch})
+		names = append(names, g.GetName())
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	// The Organization's file, unchanged, with its blob as precondition: the
+	// library leaves an unchanged file out of the commit and checks its
+	// IfMatch against the read it makes just before the commit.
+	change.Files = append(change.Files, gitwrite.FileChange{Path: orgPath, Op: gitwrite.OpUpsert, Content: orgContent, IfMatch: orgSHA})
+	if _, err := d.Git.Commit(ctx, change); err != nil {
+		if gitwrite.IsConflict(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return names, nil
+}
+
+// sameFile reports whether two intent files hold the same object once their
+// change-id annotations are left out.
+func sameFile(a, b []byte) bool {
+	oa, okA := parseFile(a)
+	ob, okB := parseFile(b)
+	if !okA || !okB {
+		return false
+	}
+	ba, _, errA := withoutChangeID(oa)
+	bb, _, errB := withoutChangeID(ob)
+	return errA == nil && errB == nil && string(ba) == string(bb)
+}
+
+// organizationOwnerGrantTargets are the delete targets of the files of the
+// owner grants of Organization slug: each file of AccessDir whose name begins
+// with "<slug>-" (OwnerGrants names them so) and whose object is an owner
+// grant (OwnerGrant) of OrganizationLabel slug.
+func organizationOwnerGrantTargets(ctx context.Context, d Deps, slug string) ([]Target, error) {
+	scope := gitwrite.FleetIntent(d.FQDN)
+	entries, err := d.Git.List(ctx, scope, OfferRepo, AccessDir(d.FQDN))
+	if err != nil {
+		return nil, err
+	}
+	var out []Target
+	for _, e := range entries {
+		file := e.Path[strings.LastIndex(e.Path, "/")+1:]
+		if e.IsDir || !strings.HasPrefix(file, slug+"-") || !strings.HasSuffix(file, ".yaml") {
+			continue
+		}
+		content, _, err := d.Git.Read(ctx, scope, OfferRepo, e.Path)
+		if err != nil {
+			return nil, err
+		}
+		obj, ok := parseFile(content)
+		if !ok || !OwnerGrant(obj) || obj.GetLabels()[OrganizationLabel] != slug {
+			continue
+		}
+		out = append(out, Target{APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: obj.GetName(), Path: e.Path})
+	}
+	return out, nil
 }
 
 // AccessReady returns the dependencies deps gives under the request's ctx for
@@ -199,7 +454,7 @@ func DeleteAccess(ctx context.Context, d Deps, name string, author gitwrite.Iden
 // accessFile reads the file of grant name and its blob SHA. A live grant of
 // catalyst-api without a file is adopted first and read once Flux has applied
 // it; one of another component is ErrNotAPIGrant; neither is
-// gitwrite.ErrNotFound. A file counts as applied only once the live grant
+// gitwrite.ErrNotFound. A file of an owner grant is ErrNotAPIGrant. A file counts as applied only once the live grant
 // carries its change; until then (no live grant, or one of an older change)
 // it is ErrNotReady and nothing is committed: a file Flux has not applied may
 // never enter its inventory (Flux can fetch it and its revoke as one
@@ -229,6 +484,9 @@ func accessFile(ctx context.Context, d Deps, name string) (*unstructured.Unstruc
 	obj, ok := parseFile(content)
 	if !ok {
 		return nil, "", fmt.Errorf("intent: %s of %s/%s holds no object", path, OfferRepo.Owner, OfferRepo.Name)
+	}
+	if !APIGrant(obj) {
+		return nil, "", fmt.Errorf("%w (UserAccess %s)", ErrNotAPIGrant, name)
 	}
 	if live := d.Cache.Get(d.ClusterID, accessKind, "", name); live == nil || live.GetAnnotations()[ChangeIDAnnotation] != obj.GetAnnotations()[ChangeIDAnnotation] {
 		return nil, "", fmt.Errorf("%w: the file of UserAccess %s is committed and not applied yet", ErrNotReady, name)

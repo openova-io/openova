@@ -1,0 +1,23 @@
+{{- /*
+One ObjectBucket per Context, in .Values.namespace (catalyst-infra). The definition's default
+Composition chooses the pack of the region's cloud; this chart names no provider. Its spec is the
+Context's binding path and its two context fields, nothing else: the bucket's name in the cloud,
+its key and the binding's nine keys are the Composition's module's.
+*/ -}}
+{{- range $ctx := (include "objectBucketManaged.contexts" . | fromJsonArray) }}
+---
+apiVersion: compose.openova.io/v1alpha1
+kind: ObjectBucket
+metadata:
+  name: {{ $ctx.object }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "objectBucketManaged.labels" $ | nindent 4 }}
+    catalyst.openova.io/context-namespace: {{ $ctx.namespace }}
+    catalyst.openova.io/context-alias: {{ $ctx.alias }}
+spec:
+  binding:
+    path: {{ $ctx.path }}
+  versioning: {{ $ctx.versioning }}
+  retentionDays: {{ $ctx.retentionDays | int64 }}
+{{- end }}

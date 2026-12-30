@@ -1,29 +1,44 @@
 name: check-release-owned-lines
 
 # CI is the only writer of chart versions and the pins that follow them
-# (FND-011). After a merge, the release writer in blueprint-release.yaml bumps
-# a changed chart's version and moves its blueprint.yaml, its catalog-seed
-# entry, the generated catalog and its bootstrap-kit pin in one commit. A pull
-# request may add or delete a whole chart, Blueprint, seed entry or slot file;
-# it may not change a version value of one that exists before and after it.
-# The rules are in the head of scripts/check-release-owned-lines.py.
-#
-# The check of a pull request and of a merge group is a group of steps of the
+# (FND-011, FND-143). Between two release candidates only the cut writes them:
+# the release writer commits a batch of them at the cut with its own signature.
+# The rules of a pull request are in the head of
+# scripts/check-release-owned-lines.py; that check is a group of steps of the
 # job pull-request-guards in pull-request-guards.yaml (FND-059), named
-# "no release-owned value changes in a pull request | ...". This workflow keeps
-# the check of a push to main.
+# "no release-owned value changes in a pull request | ...".
 #
-# The job `push` stays idle until the repository variable RELEASE_WRITER_LOGIN
-# exists. It is set when the rulesets are applied and the merge queue is
-# switched on; its value is not compared. The one bypass actor of the ruleset
-# is the release-writer deploy key, and a push with a deploy key carries the
-# login of the person who added the key. So the job judges what a push that did
-# not come from the queue changes: only release-owned lines and new gate
-# records (rules P1 and P2 in the head of the script, FND-025). A push whose
-# head commit holds [skip ci] starts no run, and every release-writer commit
-# holds it; so each run also judges, commit by commit, every commit after the
-# head of the previous run (rule P3). The API read of that run needs
-# actions: read.
+# This workflow judges a push to main AFTER it has landed. It refuses nothing
+# before the push: it REPORTS. It judges each first-parent commit of the push by
+# what the commit is, never by the name of who pushed it:
+#   - the merge of a pull request (GitHub's verified signature with the
+#     committer noreply@github.com, and the API's pull request whose merge
+#     commit is this commit, merged into main) passes: its release-owned lines
+#     were judged by the pull-request check before the merge;
+#   - a cut (a Candidate-Cut: trailer) or a move of direct pins passes only with
+#     the release identity's signature;
+#   - any other commit that changes a release-owned line is reported as refused.
+# A commit that changes no release-owned line passes. The runner runs this
+# check for a push that carries [skip ci] too (scripts/ci-runner/run-push.sh).
+# It writes one verdict per commit (-verdicts: pass, refused or unanswered, and
+# why) and the runner acts on each:
+#   - a refused commit withholds, for the whole push, the release workflows its
+#     own paths select, also for the merges of the push whose paths select them
+#     (a hand pin push in products/catalyst/chart/ withholds catalyst-build.yaml
+#     from the whole push); every other release workflow of the push runs once;
+#     /var/lib/ci/push/<head>/to-rerun holds the command that runs the withheld
+#     ones, and only them, for the head once a person has judged the commit;
+#   - when GitHub's API cannot answer (an HTTP error, a spent rate limit, no
+#     connection) the commit is unanswered, and so is every later commit that
+#     needs the API; the check exits 2 and never passes such a commit: the
+#     runner runs none of the push's release workflows and judges the push again
+#     at its next poll (on a spent rate limit after GitHub's reset, at most 90
+#     minutes), up to OWNCI_PUSH_RETRIES (12) times; after that the commits it
+#     could not judge are reported refused, with the cause. An outage delays a
+#     build; it never drops one.
+# It reports after the push has landed; it does not prevent the push. The
+# setting that would prevent it is the pull_request rule of the ruleset in
+# .github/rulesets/main.json, applied on main.
 
 on:
   push:
@@ -34,27 +49,33 @@ permissions:
 
 jobs:
   push:
-    name: a push to main outside the merge queue changes only release-owned lines
-    if: github.event_name == 'push' && vars.RELEASE_WRITER_LOGIN != ''
+    name: each commit of a push to main is a merged pull request, a signed cut or changes no release-owned line
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Prove the guard can fail
+      - name: Prove the pull-request guard can fail
         run: python3 scripts/check-release-owned-lines.py --self-test
 
-      - name: What the push changed, and every push since the previous run
+      - name: Set up the Go of tools/guards
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+
+      - name: Judge each commit of the push by what it is
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PUSH_ACTOR: ${{ github.actor }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
         run: |
-          SINCE_SHA="$(python3 scripts/check-release-owned-lines.py previous-run --run-id "$GITHUB_RUN_ID")"
-          python3 scripts/check-release-owned-lines.py push --actor "$PUSH_ACTOR" --since "$SINCE_SHA" --before "$BEFORE_SHA" --after "$AFTER_SHA"
+          cd tools/guards
+          go test -count=1 -run 'TestPushCheck' ./cmd/release-cut
+          go run ./cmd/release-cut push-check -repo "$GITHUB_WORKSPACE" -before "$BEFORE_SHA" -after "$AFTER_SHA" \
+            -verdicts "${OWNCI_DISPATCH_DIR:-$RUNNER_TEMP}/push-check.tsv"

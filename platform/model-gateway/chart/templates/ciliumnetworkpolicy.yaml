@@ -8,7 +8,12 @@ the mesh, which is where callers live (every region reaches the primary's
 gateway through its global Service; an Organization's vcluster Pods are host
 Pods). A rule that names no namespace would match this namespace alone, and
 one that names no cluster the local cluster alone, so the rule asks for both
-labels to exist.
+labels to exist. When publish.enabled is true (AIP-321), also port 8081, the
+listener children, from the shared Gateway, which serves the HTTPRoute
+model-gateway to this Sovereign's children: the reserved ingress identity, the
+gateway's own node and the other nodes, as every Pod the shared Gateway serves
+admits it. The gateway's policy model-auth-children judges each such request;
+the shared Gateway never reaches port 8080.
 
 model-meter: port 8080 from the gateway's proxy Pods only, so no other Pod can
 assert an identity to the meter (docs/contracts/model-contract.md section 4);
@@ -48,6 +53,16 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+{{- if .Values.publish.enabled }}
+    - fromEntities:
+        - ingress
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+{{- end }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

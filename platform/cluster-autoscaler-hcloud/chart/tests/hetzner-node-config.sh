@@ -15,8 +15,9 @@
 #   2. Default render: upstream Deployment declares HCLOUD_CLUSTER_CONFIG
 #      AND HCLOUD_CLOUD_INIT env vars sourced from `hetzner-node-config`
 #      (the upstream `extraEnvSecrets` map MUST surface both).
-#   3. Default render: HCLOUD_TOKEN env var is still wired (no
-#      regression of the existing token-secret flow).
+#   3. Default render: HCLOUD_TOKEN env var is still wired (its Secret,
+#      cloud-credential, is the subject of tests/cloud-credential.sh;
+#      SEC-247).
 #   4. Populated render: when `clusterAutoscalerHcloud.cloudInit` is set,
 #      the rendered Secret carries the value verbatim under the
 #      `cloud-init` key (the chart MUST NOT base64-encode again — the

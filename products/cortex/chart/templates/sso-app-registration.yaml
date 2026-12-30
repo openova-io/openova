@@ -1,0 +1,48 @@
+{{- /*
+The sign-on client of the cortex screens, registered with bp-sso-bridge: it watches ConfigMaps
+labelled sso.openova.io/app-registration=<client id> and creates the client in the realm of
+data.realm (the Organization's realm, which the application controller writes as
+openova.identity.realm). The screens run in the browser, so the client is public with PKCE S256
+and holds no secret; the audience mapper puts "cortex" in the access token, the audience the query
+process requires. A public client holds no secret, so the redirect address is the one thing that ties
+a code to cortex: it is registered exactly, never with a wildcard. The screens are one page at the
+root of the host and send location.origin + location.pathname as redirect_uri (ui/src/main.ts), so
+the one callback is https://<host>/, as langfuse registers its one exact callback. Rendered only
+when bound and when both the realm and the public host are known.
+*/ -}}
+{{- $bindings := include "cortex.bindings" . | fromJsonArray }}
+{{- $realm := dig "openova" "identity" "realm" "" (.Values | toJson | fromJson) }}
+{{- $host := include "cortex.publicHost" . }}
+{{- if and $bindings $realm $host }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-sso-registration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cortex.labels" (dict "root" . "component" "query") | nindent 4 }}
+    sso.openova.io/app-registration: cortex
+    catalyst.openova.io/org-slug: {{ $realm | quote }}
+data:
+  realm: {{ $realm | quote }}
+  client.json: |
+    {{- dict
+      "clientId" "cortex"
+      "name" (printf "Cortex (%s)" $realm)
+      "enabled" true
+      "publicClient" true
+      "standardFlowEnabled" true
+      "directAccessGrantsEnabled" false
+      "implicitFlowEnabled" false
+      "serviceAccountsEnabled" false
+      "redirectUris" (list (printf "https://%s/" $host))
+      "webOrigins" (list (printf "https://%s" $host))
+      "attributes" (dict "pkce.code.challenge.method" "S256")
+      "defaultClientScopes" (list "web-origins" "openid" "profile" "email" "groups")
+      "protocolMappers" (list (dict
+        "name" "cortex-audience"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-audience-mapper"
+        "config" (dict "included.client.audience" "cortex" "id.token.claim" "true" "access.token.claim" "true")))
+    | toPrettyJson | nindent 4 }}
+{{- end }}

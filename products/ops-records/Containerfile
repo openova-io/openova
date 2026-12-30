@@ -1,0 +1,26 @@
+# ops-records: the image of the operations-records service (AIP-226), the program
+# cmd/ops-records of this module, installed by the bp-ops-records chart from
+# bootstrap-kit slot 83.
+#
+# Build context: this directory (the module has no replace directive into the
+# rest of the monorepo).
+#   docker build -f products/ops-records/Containerfile products/ops-records
+#
+# Stage 1 builds one static binary; stage 2 is empty but for it and the CA
+# certificates: no shell, a numeric non-root user (the chart's 65532), nothing
+# written to the file system at run time (the chart's read-only root).
+
+FROM golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ops-records ./cmd/ops-records
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/ops-records /ops-records
+USER 65532:65532
+EXPOSE 8080 8081
+ENTRYPOINT ["/ops-records"]

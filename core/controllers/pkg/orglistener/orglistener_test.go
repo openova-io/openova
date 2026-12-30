@@ -6,15 +6,15 @@ import (
 	"testing"
 )
 
-const wantAcme = `{"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
+const wantAcme = `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
 	`{"key":"kubernetes.io/metadata.name","operator":"In","values":["acme","catalyst-system"]}]}}}`
 
-// The admission is a selector on the namespace name label with exactly the
+// The admission is HTTPRoute alone, and a selector on the namespace name label with exactly the
 // two namespaces, in the order given; never every namespace.
 func TestAllowedRoutes_SelectsTheTwoNamespacesByName(t *testing.T) {
 	for _, tc := range []struct{ org, console, want string }{
 		{"acme", "catalyst-system", wantAcme},
-		{"finance", "console-routes", `{"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
+		{"finance", "console-routes", `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
 			`{"key":"kubernetes.io/metadata.name","operator":"In","values":["finance","console-routes"]}]}}}`},
 	} {
 		b, err := json.Marshal(AllowedRoutes(tc.org, tc.console))
@@ -129,5 +129,18 @@ func TestMergePassthrough_NET195_ConvergesOnlyTheOrganizationsListeners(t *testi
 	gone, changed := MergePassthrough(out, "acme", nil)
 	if !changed || len(gone) != 2 {
 		t.Errorf("no labels must remove only acme's two passthrough listeners: changed=%v, %d left", changed, len(gone))
+	}
+}
+
+// The plain listener admits HTTPRoutes of the Gateway's own namespace and
+// nothing else, so no Application's route attaches to it, with or without a
+// sectionName.
+func TestRedirectOnlyRoutes_AdmitsTheGatewaysNamespaceOnly(t *testing.T) {
+	b, err := json.Marshal(RedirectOnlyRoutes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Same"}}`; string(b) != want {
+		t.Errorf("RedirectOnlyRoutes():\n got %s\nwant %s", b, want)
 	}
 }

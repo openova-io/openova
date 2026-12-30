@@ -42,12 +42,11 @@ import (
 const repoRoot = "../../../../.."
 
 // funnelBlueprintFiles are the Blueprints the signup funnel installs into
-// every new Organization (the five entries of funnelApplicationFiles), keyed
-// by the Application name the funnel gives each one.
+// every new Organization (the entries of funnelApplicationFiles), keyed by
+// the Application name the funnel gives each one. bp-newapi and bp-openclaw
+// left the funnel and their folders are deleted (AIP-184).
 var funnelBlueprintFiles = map[string]string{
 	"agenity":          "products/agenity/blueprint.yaml",
-	"newapi":           "platform/newapi/blueprint.yaml",
-	"openclaw":         "platform/openclaw/blueprint.yaml",
 	"stalwart-tenant":  "platform/stalwart-tenant/blueprint.yaml",
 	"wordpress-tenant": "platform/wordpress-tenant/blueprint.yaml",
 }
@@ -149,9 +148,9 @@ var orgScenarios = []orgScenario{
 	// The measured shape: the gate's Organization on the two-region install
 	// had a one-region Environment (topology resolved sovereignRegions=1).
 	{name: "single-region", env: makeEnv, regions: []string{testRegionA}},
-	// bp-newapi's active-passive variant, which a two-region Environment
-	// resolves to.
-	{name: "two-region newapi", env: makeMultiRegionEnv, regions: []string{testRegionA, testRegionB}, apps: []string{"newapi"}},
+	// bp-wordpress-tenant's active-passive variant, which a two-region
+	// Environment resolves to.
+	{name: "two-region wordpress-tenant", env: makeMultiRegionEnv, regions: []string{testRegionA, testRegionB}, apps: []string{"wordpress-tenant"}},
 }
 
 // reconcileFunnel reconciles the funnel's Applications plus extra into a
@@ -271,11 +270,12 @@ func TestReconcile_OrganizationApplications_NameOnlyNamespacesTheProductCreates(
 	}
 }
 
-// TestReconcile_OrganizationReachesItsApplications_WithNewAPIAmongThem — the
+// TestReconcile_OrganizationReachesItsApplications_BesideTheFunnel — the
 // Organization's region-apps Kustomization applies in every region, so the
-// customer's own Application arrives beside the funnel's bp-newapi. Failed on
-// main: the bp-newapi HelmRelease in `mgmt` failed the whole folder.
-func TestReconcile_OrganizationReachesItsApplications_WithNewAPIAmongThem(t *testing.T) {
+// customer's own Application arrives beside the funnel's Applications. Failed
+// on main while the funnel still installed bp-newapi: its HelmRelease in
+// `mgmt` failed the whole folder.
+func TestReconcile_OrganizationReachesItsApplications_BesideTheFunnel(t *testing.T) {
 	for _, sc := range orgScenarios {
 		if sc.apps != nil {
 			continue // the whole funnel only
@@ -305,7 +305,7 @@ func TestReconcile_OrganizationReachesItsApplications_WithNewAPIAmongThem(t *tes
 				byApp[hr.GetLabels()["catalyst.openova.io/application"]] = true
 				byApp[hr.GetName()] = true
 			}
-			for _, want := range []string{"newapi", "shop"} {
+			for _, want := range apps {
 				found := false
 				for k := range byApp {
 					if k == want || strings.HasPrefix(k, want+"-") {

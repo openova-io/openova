@@ -73,3 +73,16 @@ metadata:
 spec:
   fqdn: BAD.Example.COM
   bcpTopology: single-region
+---
+# Invalid 8 — catalog.capabilities[].default must be one of offered (CEL).
+apiVersion: catalyst.openova.io/v1alpha1
+kind: Sovereign
+metadata:
+  name: bad-catalog-default-not-offered
+spec:
+  fqdn: bad.example.com
+  catalog:
+    capabilities:
+      - name: object-storage
+        offered: [bp-object-bucket]
+        default: bp-object-bucket-managed

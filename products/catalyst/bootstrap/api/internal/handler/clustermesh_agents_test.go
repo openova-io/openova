@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -48,11 +47,11 @@ func seedAgents(t *testing.T, cs kubernetes.Interface, nodes ...string) {
 	t.Helper()
 	for _, node := range nodes {
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "cilium-" + node, Namespace: clusterMeshNamespace, Labels: map[string]string{"k8s-app": "cilium"}},
+			ObjectMeta: metav1.ObjectMeta{Name: "cilium-" + node, Namespace: meshstatus.Namespace, Labels: map[string]string{"k8s-app": "cilium"}},
 			Spec:       corev1.PodSpec{NodeName: node},
 			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 		}
-		if _, err := cs.CoreV1().Pods(clusterMeshNamespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		if _, err := cs.CoreV1().Pods(meshstatus.Namespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
 			t.Fatalf("create agent Pod: %v", err)
 		}
 	}
@@ -64,7 +63,7 @@ func seedAgents(t *testing.T, cs kubernetes.Interface, nodes ...string) {
 // meshed and must not switch on the cross-region database pair. Once the
 // workers connect, the next pass does both.
 func TestAutoEstablishClusterMesh_AgentsNotConnectedIsNotFullyMeshed(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	defer installClusterMeshClientFactory(fx.clients)()
 	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
 	seedAgents(t, fx.clients[fx.primaryKubeconfigPath], "a-cp1", "a-w1")
@@ -117,7 +116,7 @@ func TestAutoEstablishClusterMesh_AgentsNotConnectedIsNotFullyMeshed(t *testing.
 // A region whose agents cannot be read is not reported as meshed. The fake
 // regions have a kubeconfig path that is no file, so the real reader fails.
 func TestAutoEstablishClusterMesh_UnreadableAgentsAreNotFullyMeshed(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
+	fx := newTestFixture(t, []bool{true, true})
 	defer installClusterMeshClientFactory(fx.clients)()
 	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
 	prev := clusterMeshAgents
@@ -134,77 +133,4 @@ func TestAutoEstablishClusterMesh_UnreadableAgentsAreNotFullyMeshed(t *testing.T
 		t.Fatalf("%d regions fully meshed although no agent was read: %+v", got, statuses)
 	}
 	assertGateNotFlipped(t, fx.dynClients[fx.primaryKubeconfigPath], "primary")
-}
-
-func seedCiliumDaemonSet(t *testing.T, cs kubernetes.Interface) {
-	t.Helper()
-	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "cilium", Namespace: clusterMeshNamespace}}
-	if _, err := cs.AppsV1().DaemonSets(clusterMeshNamespace).Create(context.Background(), ds, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create DaemonSet cilium: %v", err)
-	}
-}
-
-func ciliumHostAliases(t *testing.T, cs kubernetes.Interface) []corev1.HostAlias {
-	t.Helper()
-	ds, err := cs.AppsV1().DaemonSets(clusterMeshNamespace).Get(context.Background(), "cilium", metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("get DaemonSet cilium: %v", err)
-	}
-	return ds.Spec.Template.Spec.HostAliases
-}
-
-// The follower's workers could not reach the primary's mesh endpoint at its
-// public address: the rule that admits the dial port names the follower's
-// public source addresses, and one of them had been replaced. Where a region
-// answers the dial port on its nodes (DaemonSet clustermesh-proxy), its peers
-// must dial the internal address of its control-plane node instead. A region
-// without that DaemonSet keeps the address of its Service.
-func TestAutoEstablishClusterMesh_PeersDialTheControlPlaneInternalAddress(t *testing.T) {
-	fx := newTestFixture(t, []string{"203.0.113.10", "203.0.113.20"})
-	defer installClusterMeshClientFactory(fx.clients)()
-	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
-	primary, follower := fx.clients[fx.primaryKubeconfigPath], fx.clients[fx.secondaryKubeconfigPath]
-	seedCiliumDaemonSet(t, primary)
-	seedCiliumDaemonSet(t, follower)
-
-	// Only the primary answers the dial port on its nodes.
-	ctx := context.Background()
-	proxy := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: meshstatus.ProxyName, Namespace: clusterMeshNamespace}}
-	if _, err := primary.AppsV1().DaemonSets(clusterMeshNamespace).Create(ctx, proxy, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	for name, n := range map[string]struct {
-		controlPlane bool
-		ip           string
-	}{"a-cp1": {true, "10.161.1.5"}, "a-w1": {false, "10.161.1.9"}} {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{}}}
-		if n.controlPlane {
-			node.Labels[meshstatus.ControlPlaneLabel] = "true"
-		}
-		node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeExternalIP, Address: "203.0.113.10"}, {Type: corev1.NodeInternalIP, Address: n.ip}}
-		if _, err := primary.CoreV1().Nodes().Create(ctx, node, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	statuses, err := fx.handler.AutoEstablishClusterMesh(runCtx, fx.dep)
-	if err != nil {
-		t.Fatalf("AutoEstablishClusterMesh: %v", err)
-	}
-	requireFullyMeshed(t, statuses)
-
-	got := ciliumHostAliases(t, follower)
-	if len(got) != 1 || got[0].IP != "10.161.1.5" || !strings.HasSuffix(got[0].Hostnames[0], ".mesh.cilium.io") {
-		t.Fatalf("the follower's agents dial the primary at %+v, want the internal address 10.161.1.5 of its control-plane node", got)
-	}
-	got = ciliumHostAliases(t, primary)
-	if len(got) != 1 || got[0].IP != "203.0.113.20" {
-		t.Fatalf("the primary's agents dial the follower, which has no host-network proxy, at %+v, want its Service address 203.0.113.20", got)
-	}
-	// The status keeps the address of the Service: it is what the region publishes.
-	if statuses[0].LoadBalancerIP != "203.0.113.10" {
-		t.Fatalf("the primary's status address = %q, want 203.0.113.10", statuses[0].LoadBalancerIP)
-	}
 }

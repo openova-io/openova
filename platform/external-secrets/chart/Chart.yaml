@@ -6,7 +6,7 @@ name: bp-external-secrets
 # harbor-proxy-pull Enforce policy (and races the Docker Hub pull throttle), so
 # the post-upgrade hook Job never ran → `helm upgrade` failed its post-upgrade
 # hook → Flux rolled the 1.1.4->1.1.5 bump back on hw305.
-version: 1.1.8
+version: 1.1.11
 description: |
   Catalyst-curated Blueprint umbrella chart for External Secrets Operator
   (ESO) — controller-only as of 1.1.0. Depends on the upstream
@@ -40,8 +40,10 @@ maintainers:
 
 # Upstream chart pulled in as a Helm subchart so `helm dependency build`
 # bundles it into the OCI artifact. Pinned to external-secrets/external-secrets
-# 0.10.7 (matches platform/external-secrets/blueprint.yaml + values.yaml
-# `catalystBlueprint.upstream.version`). Per
+# 2.8.0 (matches values.yaml `catalystBlueprint.upstream.version`): the newest
+# 2.x minor whose upstream-tested Kubernetes versions (1.35-1.36) include the
+# fleet's k3s line, v1.35 (the k3s_version default under infra/providers/).
+# 2.9 and later are tested on 1.36 and up only. Per
 # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
 # operator-bumpable via PR + Blueprint release.
 dependencies:
@@ -51,7 +53,7 @@ dependencies:
     version: "0.1.0"
     repository: "file://../../kube-access-lib/chart"
   - name: external-secrets
-    version: "0.10.7"
+    version: "2.8.0"
     repository: "https://charts.external-secrets.io"
 
 annotations:

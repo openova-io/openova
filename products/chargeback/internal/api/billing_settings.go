@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -44,6 +45,23 @@ type billingSettingsBody struct {
 	ReminderDays     *[]int  `json:"reminder_days"`
 	EscalationDays   *int    `json:"escalation_days"`
 	EscalationAction *string `json:"escalation_action"`
+	// Modules is the provider-module setting (BSS-150): a list of module
+	// names switches on exactly those, null returns to the computed default,
+	// absent leaves it alone.
+	Modules json.RawMessage `json:"modules"`
+}
+
+// billingSettingsView is the settings with the state of every provider module
+// (modules.go), which is what the settings screen shows beside the switches.
+type billingSettingsView struct {
+	store.BillingSettings
+	ModuleStates []moduleState `json:"module_states"`
+	ModulesError string        `json:"modules_error,omitempty"`
+}
+
+func (h *Handler) billingSettingsView(r *http.Request, s store.BillingSettings) billingSettingsView {
+	v := h.moduleView(r.Context())
+	return billingSettingsView{BillingSettings: s, ModuleStates: v.States, ModulesError: v.Error}
 }
 
 func (h *Handler) getBillingSettings(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +73,7 @@ func (h *Handler) getBillingSettings(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s)
+	writeJSON(w, http.StatusOK, h.billingSettingsView(r, s))
 }
 
 func (h *Handler) putBillingSettings(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +130,16 @@ func (h *Handler) putBillingSettings(w http.ResponseWriter, r *http.Request) {
 	if in.EscalationAction != nil {
 		next.EscalationAction = *in.EscalationAction
 	}
+	// Present, the key replaces the list: null decodes to nil (never written,
+	// so the computed default applies again), [] to an empty list. It is
+	// decoded into a new array, never into the previous one the audit names.
+	if len(in.Modules) > 0 {
+		next.Modules = nil
+		if err := json.Unmarshal(in.Modules, &next.Modules); err != nil {
+			writeErr(w, http.StatusBadRequest, "modules must be a list of module names, or null for the computed default")
+			return
+		}
+	}
 	s, err := h.Store.UpdateBillingSettings(r.Context(), next)
 	switch {
 	case errors.Is(err, store.ErrInvalid):
@@ -124,6 +152,7 @@ func (h *Handler) putBillingSettings(w http.ResponseWriter, r *http.Request) {
 	h.audit(r, nil, "billing.settings", map[string]any{"discount_rule": s.DiscountRule, "previous": prev.DiscountRule,
 		"invoice_prefix": s.InvoicePrefix, "previous_invoice_prefix": prev.InvoicePrefix,
 		"commercial_provider": s.CommercialProvider, "external_ingest": s.ExternalIngest, "tax_rate": s.TaxRate, "tax_registration_number": s.TaxRegistrationNumber, "tax_country": s.TaxCountry,
-		"credit_note_prefix": s.CreditNotePrefix, "reminder_days": s.ReminderDays, "escalation_days": s.EscalationDays, "escalation_action": s.EscalationAction})
-	writeJSON(w, http.StatusOK, s)
+		"credit_note_prefix": s.CreditNotePrefix, "reminder_days": s.ReminderDays, "escalation_days": s.EscalationDays, "escalation_action": s.EscalationAction,
+		"modules": s.Modules, "previous_modules": prev.Modules})
+	writeJSON(w, http.StatusOK, h.billingSettingsView(r, s))
 }

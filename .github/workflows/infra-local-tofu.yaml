@@ -18,6 +18,13 @@
 #     12a (bp-sovereign-tls-vars, a root in infra/providers/local/kit-roots.txt) never connects
 #     the two regions. The install itself is judged on main (conformance-local), so this check
 #     is what a pull request on these paths runs before its merge.
+#     Its case api_sources reads the real Containerfile of the API image
+#     (products/catalyst/bootstrap/api/Containerfile) against a fixed list of its COPY sources, so a
+#     change of that file runs here too: on 4 December 2026 one that added two COPY lines merged
+#     without this job and turned the install of main red at this self-test.
+#     SOV-510: the cases of the kit artifact read the files a kit build reads (the kit, the value
+#     sets, the Sovereign kind under products/catalyst/chart/crds), the hand-over kit, the release
+#     builder (built with Go here) and the chart folders of the real plans; each is a path above.
 # The generator's --check runs in check-generated-docs.yaml with every other generator.
 name: infra-local-tofu
 
@@ -32,7 +39,20 @@ on:
       - 'clusters/_template/root/**'
       - 'platform/sovereign-tls-vars/**'
       - 'scripts/local-pack.sh'
+      - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
+      - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/pkg/release/**'
+      - 'tests/fixtures/variables/**'
+      - 'products/catalyst/chart/crds/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/topology-lib/chart/**'
+      - 'platform/postgres/chart/**'
+      - 'clusters/_template/**'
+      - 'scripts/helm-dep.sh'
+      - 'tests/acceptance/sovereign/**'
   push:
     branches: [main]
     paths:
@@ -44,7 +64,17 @@ on:
       - 'clusters/_template/root/**'
       - 'platform/sovereign-tls-vars/**'
       - 'scripts/local-pack.sh'
+      - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
+      - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/pkg/release/**'
+      - 'tests/fixtures/variables/**'
+      - 'products/catalyst/chart/crds/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/topology-lib/chart/**'
+      - 'platform/postgres/chart/**'
   workflow_dispatch:
 
 permissions:
@@ -63,9 +93,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install OpenTofu
-        uses: opentofu/setup-opentofu@v1
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6
+          # The plain binary, as the acceptance job of work-package.yaml.
+          tofu_wrapper: false
 
       - name: tofu init (no backend, the providers of the lock file)
         run: tofu init -backend=false -input=false -no-color
@@ -78,6 +110,34 @@ jobs:
 
       - name: tofu test (mocked providers)
         run: tofu test -no-color
+
+      # CLD-174: the unit module day2/nodepool is its own root module.
+      - name: tofu validate and test of day2/nodepool (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/local/day2/nodepool
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
+      # The unit module day2/virtualmachine is its own root module; its tests mock
+      # the container engine and hold the machine's sshd drop-in (the principals
+      # file of the platform's SSH authority is set globally, before the Match block).
+      - name: tofu validate and test of day2/virtualmachine (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/local/day2/virtualmachine
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
+      # INF-470: the unit module day2/virtualmachinesnapshot. The local pack
+      # takes no image (see its UNSUPPORTED file); its tests hold the empty
+      # snapshot list and the time stamp the reader waits for.
+      - name: tofu validate and test of day2/virtualmachinesnapshot (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/local/day2/virtualmachinesnapshot
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
 
   kit:
     name: local kit kustomize build
@@ -113,6 +173,13 @@ jobs:
         uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
         with:
           version: v1.31.4
+
+      # SOV-510: the self-test builds sovereign-ops, the release builder of the kit artifact.
+      - name: Install Go (the release builder)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
 
       - name: Self-test of the pack script
         run: bash scripts/local-pack.sh --self-test

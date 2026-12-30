@@ -21,11 +21,17 @@ const (
 )
 
 // The kinds of a MachineRun. A scan run starts one Job per machine; a rematch run starts
-// none and matches the newest stored bill of materials of each machine again.
+// none and matches the newest stored bill of materials of each machine again. A facts
+// run starts one Job per virtual machine or host that reaches it over SSH, reads its
+// identity and pins its host keys. An enrol run starts one Job per machine not yet
+// enrolled, which logs in once with the credential stored for it in OpenBao, sets up the
+// account catalyst-ops for the certificates of the SSH CA and then reads as a facts run.
 // RequestedByController is spec.requestedBy of a run the operations controller created.
 const (
 	RunKindScan           = "scan"
 	RunKindRematch        = "rematch"
+	RunKindFacts          = "facts"
+	RunKindEnrol          = "enrol"
 	RequestedByController = "controller"
 )
 
@@ -80,6 +86,27 @@ type ScanPolicySpec struct {
 	Schedule             string               `json:"schedule,omitempty"`
 	Jitter               string               `json:"jitter,omitempty"`
 	MaxParallel          *int32               `json:"maxParallel,omitempty"`
+	Triggers             []string             `json:"triggers,omitempty"`
+}
+
+// The events that start a scan run outside the schedule. A ScanPolicy without
+// spec.triggers takes TriggerMachineCreated.
+const (
+	TriggerMachineCreated = "machine-created"
+	TriggerPatchFinished  = "patch-finished"
+)
+
+// HasTrigger reports whether the policy starts a run on the event.
+func (s ScanPolicySpec) HasTrigger(event string) bool {
+	if s.Triggers == nil {
+		return event == TriggerMachineCreated
+	}
+	for _, t := range s.Triggers {
+		if t == event {
+			return true
+		}
+	}
+	return false
 }
 
 // ScanPolicyStatus is what the scheduler last did.
@@ -101,7 +128,21 @@ type HardeningBaselineSpec struct {
 	Content   HardeningContent   `json:"content"`
 	Profiles  []HardeningProfile `json:"profiles"`
 	Tailoring *Tailoring         `json:"tailoring,omitempty"`
+	// Mode is HardeningModeAudit or HardeningModeEnforce. Empty takes the default of the
+	// definition, audit.
+	Mode string `json:"mode,omitempty"`
 }
+
+// The modes of a HardeningBaseline. audit only evaluates; enforce also applies the
+// remediation the content release ships for the profile, through a PatchPolicy that
+// names the baseline.
+const (
+	HardeningModeAudit   = "audit"
+	HardeningModeEnforce = "enforce"
+)
+
+// Enforces reports whether the baseline is in the mode enforce.
+func (s HardeningBaselineSpec) Enforces() bool { return s.Mode == HardeningModeEnforce }
 
 // HardeningContent names the content and its release.
 type HardeningContent struct {
@@ -129,13 +170,21 @@ type MachineRun struct {
 	Status            MachineRunStatus `json:"status,omitempty"`
 }
 
-// MachineRunSpec says what runs. It is immutable.
+// MachineRunSpec says what runs. Every field but two is immutable: Approvals of a patch
+// run only grows, and CancelRequested, once true, stays true. Ring and Approvals are for
+// a run of kind patch only. CredentialVersion is for a run of kind enrol only, and it
+// must have one: the version of the machine's enrolment credential in OpenBao that the
+// run reads and that is destroyed when the run ends.
 type MachineRunSpec struct {
-	Kind        string    `json:"kind"`
-	PolicyRef   PolicyRef `json:"policyRef"`
-	Targets     []string  `json:"targets,omitempty"`
-	RequestedBy string    `json:"requestedBy"`
-	Reason      string    `json:"reason,omitempty"`
+	Kind              string     `json:"kind"`
+	PolicyRef         PolicyRef  `json:"policyRef"`
+	Targets           []string   `json:"targets,omitempty"`
+	RequestedBy       string     `json:"requestedBy"`
+	Reason            string     `json:"reason,omitempty"`
+	Ring              string     `json:"ring,omitempty"`
+	Approvals         []Approval `json:"approvals,omitempty"`
+	CancelRequested   bool       `json:"cancelRequested,omitempty"`
+	CredentialVersion int64      `json:"credentialVersion,omitempty"`
 }
 
 // PolicyRef names the policy of a run, in the namespace of the run.
@@ -146,12 +195,14 @@ type PolicyRef struct {
 
 // MachineRunStatus is the progress and the result of a run.
 type MachineRunStatus struct {
-	Phase      string           `json:"phase,omitempty"`
-	StartedAt  *metav1.Time     `json:"startedAt,omitempty"`
-	FinishedAt *metav1.Time     `json:"finishedAt,omitempty"`
-	Counts     map[string]int32 `json:"counts,omitempty"`
-	Targets    []RunTarget      `json:"targets,omitempty"`
-	Match      *RunMatch        `json:"match,omitempty"`
+	Phase      string       `json:"phase,omitempty"`
+	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Message says why a run ended Failed before it started a target.
+	Message string           `json:"message,omitempty"`
+	Counts  map[string]int32 `json:"counts,omitempty"`
+	Targets []RunTarget      `json:"targets,omitempty"`
+	Match   *RunMatch        `json:"match,omitempty"`
 }
 
 // RunMatch is the one match Job of a run: it matches the bills of materials of the run's

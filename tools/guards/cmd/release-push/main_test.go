@@ -141,6 +141,23 @@ func TestAStepWithoutItsPathIsCaught(t *testing.T) {
 	}
 }
 
+// The re-apply of the kit pin as it was until 18 Dec 2026: a sed over the whole
+// slot, which also wrote the chart version into a values key named version at
+// the indent of the pin (spec.values.k3s.version of
+// 04a-bp-system-upgrade-controller.yaml, 44d4a4dea0).
+func TestAValuesVersionIsNotThePin(t *testing.T) {
+	const scoped = `sed -i -E "/^  chart:\$/,/^ {0,2}[^ #]/ s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"`
+	const global = `sed -i -E "s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"`
+	wf := realWorkflow(t)
+	if strings.Count(wf, scoped) != 1 {
+		t.Fatalf("the step lockstep_push has no line %q", scoped)
+	}
+	code, out := runOn(t, strings.Replace(wf, scoped, global, 1))
+	if code != 1 || !strings.Contains(out, "the step rewrote the values of clusters/_template/bootstrap-kit/02-bp-c2.yaml") {
+		t.Fatalf("exit %d, want 1 and the values finding of bp-c2:\n%s", code, out)
+	}
+}
+
 // A key of the step's env that this command has no value for stops it.
 func TestAnUnknownInputStops(t *testing.T) {
 	code, out := runOn(t, changeStepEnv(t, "          CHART_PATH: ${{ matrix.path }}\n          NEW_INPUT: ${{ steps.x.outputs.y }}\n"))

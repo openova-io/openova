@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
@@ -24,10 +25,12 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/rungroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/startgate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -60,25 +63,17 @@ type Handler struct {
 	dynadotAPIKey    string
 	dynadotAPISecret string
 
-	// clusterMeshLoopActive guards against double-starting the establish +
-	// steady-state loop for the same deployment (#4811). runAutoEstablishClusterMesh
-	// LoadOrStores the dep ID on entry and Deletes it on return, so a second
-	// concurrent trigger — the startup retry racing markPhase1Done /
-	// converged-late, or two restore passes — becomes a cheap no-op instead of
-	// two competing loops thrashing the same idempotent Secret writes. Cleared
-	// on return so a later legitimate re-trigger (next catalyst-api roll) still
-	// runs. map[string]struct{}.
-	clusterMeshLoopActive sync.Map
+	// loops is the one list of the loops this process runs for a deployment
+	// now (SOV-340): the cluster-mesh loop and its startup retry add
+	// themselves when they start and remove themselves when they return.
+	// Start refuses a second copy of a loop that runs already (#4811), so the
+	// startup retry racing markPhase1Done / converged-late, or two restore
+	// passes, is a cheap no-op. standingLoops reads it.
+	loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
-
-	// secondaryKubeconfigDeliveryActive guards against double-starting the
-	// #6015 secondary-kubeconfig delivery loop for the same deployment.
-	// runSecondaryKubeconfigDelivery LoadOrStores the dep ID on entry and
-	// Deletes it on return, exactly like clusterMeshLoopActive above, so the
-	// Phase-1 terminate trigger and the startup-restore trigger cannot run two
-	// competing loops against the same chroot. map[string]struct{}.
-	secondaryKubeconfigDeliveryActive sync.Map
+	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
+	WiringGit crossregion.GitWiring
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +
@@ -87,18 +82,11 @@ type Handler struct {
 	// reconciler observations, cutover activity) that hang tens of seconds each
 	// while a cutover churns a region — measured 73-98s PER /jobs call on a
 	// converged Sovereign. kickJobsSeedAsync now runs that refresh in a
-	// goroutine, LoadOrStore-ing the dep ID on entry and Deleting it on return
-	// (same pattern as clusterMeshLoopActive), so a burst of /jobs polls
-	// coalesces into one in-flight refresh instead of stacking N slow scans.
+	// goroutine, LoadOrStore-ing the dep ID on entry and Deleting it on return,
+	// so a burst of /jobs polls coalesces into one in-flight refresh instead of
+	// stacking N slow scans.
 	// map[string]struct{}.
 	jobsSeedInFlight sync.Map
-
-	// secondaryKubeconfigDeliveryInterval (#6015) — cadence of the
-	// level-triggered secondary-kubeconfig delivery loop. Zero falls back to
-	// secondaryKubeconfigDeliveryIntervalDefault. Tests inject a sub-second
-	// value so a pass is observable in milliseconds; production leaves it at
-	// zero.
-	secondaryKubeconfigDeliveryInterval time.Duration
 
 	// secondaryKubeconfigSecretKick / …Once (#6027) — the coalescing kick the
 	// delivery endpoint uses to ask RunSecondaryKubeconfigSecretMaterializer
@@ -143,6 +131,7 @@ type Handler struct {
 	// observable side effect is the persist. Join with WaitOrphanReleases.
 	restored startgate.Gate
 
+	Provisioning rungroup.Group // the provisioning runs a create or a retry starts; the SIGTERM drain and tests join them (Wait)
 	// pdm — pool-domain-manager client. Required in production; tests can
 	// inject a fake via NewWithPDM. The default URL points at the in-cluster
 	// service FQDN so a stock Catalyst-Zero deployment "just works" without
@@ -356,26 +345,6 @@ type Handler struct {
 	// production leaves it at zero.
 	clusterMeshSteadyStateInterval time.Duration
 
-	// consumerHubSyncVerify* (#5317) — bounded inner verify-and-re-write
-	// budget for syncSharedPGConsumerHubSecrets. After each write of a
-	// consumer-hub Secret onto a replica region the sync READS THE SECRET
-	// BACK to confirm the bytes actually landed. copySecretAcrossClusters
-	// returns success the instant the replica apiserver ACCEPTS the write,
-	// but on a fresh 2-region prov the replica's bp-postgres flux
-	// Kustomization (owns shared-data with prune=true) can garbage-collect
-	// the not-yet-flux-owned Secret straight back out of the namespace during
-	// its early reconcile window — the hw283 no-op where 'synced 13' was
-	// logged while region-b's shared-data held ZERO consumer secrets and
-	// keycloak-0 sat Init:0/1 for 78min on `secret
-	// "keycloak-database-secret" not found`. When the read-back shows the
-	// Secret absent/divergent the sync re-asserts it up to Attempts times,
-	// pacing by Backoff, before deferring the rest to the next
-	// level-triggered pass. Zero falls back to the consumerHubSyncVerify*Default
-	// constants in clustermesh.go. Tests inject tiny values so the
-	// verify-retry runs in microseconds; production leaves both at zero.
-	consumerHubSyncVerifyAttempts int
-	consumerHubSyncVerifyBackoff  time.Duration
-
 	// clusterMeshStartupRetry* (#4811) — bounded retry for the STARTUP
 	// ClusterMesh reconcile when restoreFromStore finds a ready multi-region
 	// deployment whose primary kubeconfig was merely UNRESOLVED at restore.
@@ -391,6 +360,10 @@ type Handler struct {
 	// exercised in milliseconds; production leaves both at zero.
 	clusterMeshStartupRetryInterval time.Duration
 	clusterMeshStartupRetryBudget   time.Duration
+
+	// convergedLateInterval: the pause between two passes of
+	// convergedLateLoop; zero = latehandover.DefaultInterval.
+	convergedLateInterval time.Duration
 
 	// handoverCertWaitTimeout / handoverCertPollInterval — runtime knobs
 	// for the loop that waits for the sovereign-wildcard-tls Certificate
@@ -459,8 +432,8 @@ type Handler struct {
 	// CATALYST_OPENBAO_TOKEN; tests inject via SetOpenBao.
 	openbao *openbao.Client
 
-	// handoverTargetURL — override for the URL FinaliseHandover POSTs
-	// the Tofu archive to. Empty in production; the handler falls
+	// handoverTargetURL — override for the URL exportTofuArchiveToChild
+	// POSTs the Tofu archive to. Empty in production; the handler falls
 	// back to https://api.<sovereignFQDN>/api/v1/handover/tofu-archive.
 	// Tests set this to a httptest.Server URL.
 	handoverTargetURL string
@@ -545,14 +518,14 @@ type Handler struct {
 	cutoverActivityProj cutoverActivityProjector
 
 	// ── Unified RBAC Organization-tier (issue #802, ADR-0003) ────────────────────────
-	// tenantRegistry — host → tenant lookup table backing the public
-	// /api/v1/tenant/discover endpoint. Same registry is used by the
-	// Organization user endpoints to scope every operation to the calling tenant.
-	tenantRegistry *store.TenantRegistry
+	// tenants — the Organization console index (host → Organization) backing
+	// the public /api/v1/tenant/discover endpoint. The same index scopes every
+	// Organization user operation to the calling tenant. Derived, never
+	// stored: see package orgconsole.
+	tenants *TenantIndex
 	// orgDeps — bundle of dependencies for the ADR-0003 user-create hook
-	// (Keycloak admin client, NewAPI client, K8s Secret applier, NATS
-	// emitter, base-URL template). Wired from main.go at startup; tests
-	// inject stubs.
+	// (user-provision store, Keycloak admin client, NATS emitter). Wired
+	// from main.go at startup; tests inject stubs.
 	orgDeps OrgDeps
 
 	// ── Organization tenant provisioning pipeline (issue #804) ───────────────────────
@@ -581,33 +554,6 @@ type Handler struct {
 	// FE renders an actionable message rather than the silent 401 the
 	// pre-bridge state produced.
 	orgJWTSecret []byte
-
-	// ── Sovereign Anthropic seed (issues #4277 / #4111) ─────────────────────
-	// sovereignAnthropicSeedClientFactory — test-only override for building
-	// a kubernetes.Interface from a kubeconfig YAML, for the
-	// mothership→Sovereign write of
-	// catalyst-system/sovereign-anthropic-credentials. Production wires
-	// helmwatch.NewKubernetesClientFromKubeconfig. See
-	// sovereign_anthropic_seed_mothership.go.
-	sovereignAnthropicSeedClientFactory SovereignAnthropicSeedClientFactory
-
-	// anthropicRefreshRejected — the refresh token the OAuth endpoint has
-	// DEFINITIVELY rejected (#6317 follow-up). A spent/revoked refresh token
-	// never recovers, so re-sending it every 10-minute pass only earns rate
-	// limits (measured: HTTP 429 after weeks of retries on hw305). The memo is
-	// keyed by fingerprint; an operator rotation changes the token and clears
-	// it implicitly. See sovereign_anthropic_refresh.go.
-	anthropicRefreshRejected anthropicRejectedRefresh
-
-	// ── NewAPI admin-token OpenBao seed (issue #4477 secondary; ADR-0003) ───
-	// newapiAdminTokenSecretReader — test-only override for reading the
-	// bridge ADMIN_SECRET from the in-cluster
-	// `newapi-bp-newapi-token-signing-key` Secret. Production leaves this
-	// nil and seedNewapiAdminToken falls back to
-	// inClusterNewapiBridgeAdminSecret (rest.InClusterConfig). Tests inject
-	// a closure returning a fixed value (or NotFound) so the OpenBao-write
-	// path is exercised without a real apiserver.
-	newapiAdminTokenSecretReader NewapiAdminTokenSecretReader
 
 	// ── Multi-zone PowerDNS (issue #827, parent epic #825) ──────────────────
 	// powerdnsZoneClient — narrow client for runtime parent-zone creation.
@@ -641,6 +587,8 @@ type Handler struct {
 	// from main.go at startup AFTER k8sCache is up; tests set this
 	// directly via SetComplianceHandler.
 	compliance *ComplianceHandler
+	// policyModes — the mode view route R6 adds to each policy (SetPolicyModes, CMP-072); nil: none.
+	policyModes func(*http.Request, []string) map[string]compliance.ModeView
 
 	// ── Live install flow (EPIC-2 #1097 slice I) ───────────────────
 	// catalogClient — REST client to catalyst-catalog (slice L,
@@ -945,6 +893,9 @@ func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 // user identity (default X-Forwarded-User).
 func (h *Handler) SetK8sCache(f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.k8sCache = f
+	if f != nil {
+		f.SetChildren(func() []string { return childDeployments(h) })
+	}
 	h.sarCache = sar
 	h.k8sUserHeader = userHeader
 	// The Job watch closes the runs of the Jobs page (internal/jobwatch).
@@ -999,6 +950,9 @@ func (h *Handler) GetHandoverSigner() *handoverjwt.Signer { return h.handoverSig
 // SetOpenovaKC wires the openova-realm Keycloak client (PIN auth, #688).
 // Called by main.go at startup when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
 func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
+
+// PowerDNSZones gives the client SetPowerDNSZoneClient wired, or nil.
+func PowerDNSZones(h *Handler) powerdnsZoneClient { return h.powerdnsZoneClient }
 
 // SetPowerDNSZoneClient wires the multi-zone PowerDNS client used by the
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at

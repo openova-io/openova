@@ -1,13 +1,13 @@
 // organization_funnel_apps.go — ADR-0015 D5: one install path.
 //
 // The signup funnel (runOrganizationPipeline) used to commit the Org's
-// applications — bp-newapi, bp-wordpress-tenant, bp-openclaw,
-// bp-stalwart-tenant, bp-agenity — into the legacy org-tenants GitOps
+// applications — bp-wordpress-tenant, bp-stalwart-tenant, bp-agenity —
+// into the legacy org-tenants GitOps
 // overlay as BARE HelmReleases, beside (never through) the Application CR
 // the console creates. Two install primitives meant two status models, two
 // placement models and Organizations whose apps were invisible to every
-// Application-keyed surface (acmewalk307 on hw307: six HelmReleases, zero
-// Application CRs).
+// Application-keyed surface (measured on one Organization: six
+// HelmReleases, zero Application CRs).
 //
 // Now the overlay carries only the Org substrate (namespace, the per-Org
 // Keycloak IdP, the BYO certificate), and each application becomes an
@@ -32,16 +32,18 @@ import (
 	"github.com/openova-io/openova/core/controllers/application/admission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // funnelApplicationFiles are the overlay templates that describe an
 // APPLICATION (not Org substrate). They are rendered — their values are
-// the Application parameters — but never committed as HelmReleases.
+// the Application parameters — but never committed as HelmReleases. The
+// per-Organization gateway and proxy shell are not among them (AIP-181):
+// an Organization runs neither.
 var funnelApplicationFiles = map[string]bool{
-	"bp-newapi.yaml":           true,
 	"bp-wordpress-tenant.yaml": true,
-	"bp-openclaw.yaml":         true,
 	"bp-stalwart-tenant.yaml":  true,
 	"bp-agenity.yaml":          true,
 }
@@ -54,7 +56,7 @@ func isFunnelApplicationFile(name string) bool { return funnelApplicationFiles[n
 type funnelApplication struct {
 	// Name — the Application name (the HelmRelease name without "bp-").
 	Name string
-	// Blueprint — the Blueprint CR name (the chart name, e.g. bp-openclaw).
+	// Blueprint — the Blueprint CR name (the chart name, e.g. bp-agenity).
 	Blueprint string
 	// Parameters — the Helm values, verbatim.
 	Parameters map[string]interface{}
@@ -105,62 +107,61 @@ func funnelApplicationsFromOverlay(files map[string]string) ([]funnelApplication
 	return out, nil
 }
 
-// tenantOverlayRenderer is implemented by the production GitOps writer: it
-// renders (without committing) the overlay the funnel applications are
-// read from. Test doubles that do not implement it install nothing.
-type tenantOverlayRenderer interface {
-	RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error)
-}
-
-// RenderTenantOverlay renders the per-tenant overlay without writing it.
+// RenderTenantOverlay renders the values of the initial Applications.
 func (w DefaultOrganizationGitOpsWriter) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
+	if w.ImageRegistry != nil {
+		return renderOrganizationOverlayFor(rec, w.ChartVersions, w.ImageRegistry)
+	}
 	return renderOrganizationOverlay(rec, w.ChartVersions)
 }
 
-// installFunnelApplications creates the Org's Application CRs through the
-// shared create function. Returns ready=false while the Organization's
-// references (Organization CR, Environment, namespace) are not yet
-// resolvable, so the pipeline holds non-terminal and retries; an
-// Application that already exists counts as installed (idempotent).
-func (h *Handler) installFunnelApplications(ctx context.Context, rec store.OrganizationProvisionRecord) (bool, error) {
-	if perOrgGitopsEnabled() {
-		// The per-Org GitOps tree owns this Org; the legacy overlay never
-		// carried its applications either (#5425).
-		return true, nil
-	}
-	renderer, ok := h.orgTenantDeps.GitOps.(tenantOverlayRenderer)
-	if !ok {
-		return true, nil
-	}
-	files, err := renderer.RenderTenantOverlay(rec)
+// errNoInitialApplicationRenderer: the GitOps writer renders no overlay (a
+// test double), so the initial Applications have no values.
+var errNoInitialApplicationRenderer = errors.New("the GitOps writer renders no overlay: the initial applications have no values")
+
+// InstallInitialApplications commits the initial Applications list picks for
+// the plan of rec (orgintake.InitialApplicationsOf for the console pipeline,
+// the names orgintake.HandleCreate and HandleApplications pass for the storefront) through the
+// console's create function, the overlay templates' Helm values as parameters. A
+// file there is Present; one not committed yet is Waiting with the reason.
+func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.OrganizationProvisionRecord, list func(plan string) ([]string, error)) (orgintake.Applications, error) {
+	out := orgintake.Applications{Committed: []string{}, Present: []string{}, Waiting: []orgintake.Waiting{}, Refused: []orgintake.Waiting{}}
+	names, err := list(rec.PlanSlug)
 	if err != nil {
-		return false, fmt.Errorf("render funnel applications: %w", err)
+		return out, err
 	}
-	apps, err := funnelApplicationsFromOverlay(files)
+	if h.orgTenantDeps.GitOps == nil {
+		return out, errNoInitialApplicationRenderer
+	}
+	files, err := h.orgTenantDeps.GitOps.RenderTenantOverlay(rec)
 	if err != nil {
-		return false, err
+		return out, fmt.Errorf("render the initial applications: %w", err)
 	}
-	if len(apps) == 0 {
-		return true, nil
+	rendered, err := funnelApplicationsFromOverlay(files)
+	if err != nil {
+		return out, err
 	}
 	client, err := h.dynamicClientOrFallback()
 	if err != nil {
-		return false, err
+		return out, err
+	}
+	byName := map[string]funnelApplication{}
+	for _, a := range rendered {
+		byName[a.Name] = a
 	}
 	org := strings.ToLower(strings.TrimSpace(rec.Subdomain))
-	allReady := true
-	for _, app := range apps {
-		body := instances.CreateInstanceRequest{
-			Blueprint: app.Blueprint,
-			Org:       org,
-			Name:      app.Name,
-			Values:    app.Parameters,
+	for _, name := range names {
+		app, ok := byName[name]
+		if !ok {
+			return out, fmt.Errorf("the initial application %s has no overlay template", name)
 		}
+		body := instances.CreateInstanceRequest{Blueprint: app.Blueprint, Org: org, Name: app.Name, Values: app.Parameters}
 		body.Sanitise()
 		if shapeErr := body.ValidateShape(); shapeErr != nil {
-			return false, fmt.Errorf("funnel application %s: %s", app.Name, shapeErr.Message)
+			return out, fmt.Errorf("initial application %s: %s", app.Name, shapeErr.Message)
 		}
-		_, _, err := h.createApplicationInstance(ctx, client, &body, "", new(intent.Outcome))
+		var done intent.Outcome
+		_, _, err := h.createApplicationInstance(ctx, client, &body, "", &done)
 		var cerr *refError
 		if err != nil && !errors.As(err, &cerr) {
 			// CTL-162 — the commit failed, or the routes are not adopted
@@ -169,25 +170,22 @@ func (h *Handler) installFunnelApplications(ctx context.Context, rec store.Organ
 			cerr = &refError{Status: status, Code: fmt.Sprint(refusal["error"]), Message: err.Error()}
 		}
 		switch {
+		case err == nil && done.Noop: // the same request found its record of an earlier pass
+			out.Present = append(out.Present, name)
 		case err == nil:
-			h.log.Info("org-tenant: funnel Application created (ADR-0015 D5)",
-				"org", org, "application", app.Name, "blueprint", app.Blueprint)
+			out.Committed = append(out.Committed, name)
 		case cerr.Status == http.StatusConflict && (cerr.Code == string(admission.CodeNameCollision) ||
 			cerr.Code == string(admission.CodeMultiInstanceDisabled)):
-			// Already installed (this run's earlier pass, or the Org already
-			// holds its single instance of the Blueprint) — idempotent.
-		case cerr.Status == http.StatusConflict || cerr.Status == http.StatusUnprocessableEntity ||
-			cerr.Status == http.StatusServiceUnavailable:
-			// The Organization's references are not resolvable YET (no
-			// Environment / namespace) or the apiserver blipped: hold.
-			h.log.Info("org-tenant: funnel Application waiting for references",
-				"org", org, "application", app.Name, "code", cerr.Code, "detail", cerr.Message)
-			allReady = false
+			// Its file is there (an earlier pass), or the Org already holds
+			// its single instance of the Blueprint — idempotent.
+			out.Present = append(out.Present, name)
+		case placementmode.Final(cerr.Code): // no repeat of the request changes it
+			out.Refused = append(out.Refused, orgintake.Waiting{Name: name, Reason: cerr.Code + ": " + cerr.Message})
 		default:
-			h.log.Warn("org-tenant: funnel Application create failed",
-				"org", org, "application", app.Name, "code", cerr.Code, "detail", cerr.Message)
-			allReady = false
+			// The references do not resolve yet (no Environment or
+			// namespace), the apiserver blipped, or the create failed: hold.
+			out.Waiting = append(out.Waiting, orgintake.Waiting{Name: name, Reason: cerr.Code + ": " + cerr.Message})
 		}
 	}
-	return allReady, nil
+	return out, nil
 }

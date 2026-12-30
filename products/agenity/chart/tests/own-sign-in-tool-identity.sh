@@ -19,8 +19,8 @@
 #      the key set by rename, never prints the bearer, keeps the old bearer on
 #      a refusal, and waits a third of the life after a pass, 30 s after a
 #      failed one;
-#   8. every container has both probes, and the egress policy keeps HTTPS and
-#      DNS.
+#   8. every container has both probes, and the egress policy keeps the console
+#      and DNS (its hosts: egress-named-hosts-render.sh).
 # Needs helm, yq and bash; no cluster.
 set -euo pipefail
 
@@ -41,8 +41,9 @@ render() {
     --set sovereignFqdn=acme.omani.homes \
     --set "httpRoute.hostnames[0]=agenity.acme.omani.homes" \
     --set oidcGate.issuerHost=t99.omani.works \
+    --set "oidcGate.allowedGroups[0]=acme" \
     --api-versions cilium.io/v2 \
-    --api-versions external-secrets.io/v1beta1 \
+    --api-versions external-secrets.io/v1 \
     --api-versions gateway.networking.k8s.io/v1 \
     "$@" 2>/dev/null
 }
@@ -68,14 +69,20 @@ names="$(yq '[.spec.template.spec.initContainers[].name, .spec.template.spec.con
 
 echo "[own-sign-in] 2. the home is on the persistent volume"
 chepherd='.spec.template.spec.containers[] | select(.name == "chepherd")'
-for m in /home/chepherd/.claude:claude-home/.claude /home/chepherd/.claude.json:claude-home/.claude.json; do
-  got="$(yq "$chepherd | .volumeMounts[] | select(.mountPath == \"${m%%:*}\") | .name + \" \" + .subPath" <<<"$sts")"
+for m in /home/chepherd/.claude:claude-home/.claude /var/chepherd/state:; do
+  got="$(yq "$chepherd | .volumeMounts[] | select(.mountPath == \"${m%%:*}\") | .name + \" \" + (.subPath // \"\")" <<<"$sts")"
   [ "$got" = "state ${m#*:}" ] || fail "${m%%:*} is mounted as '$got', not from the state claim"
 done
+# A mount of the one file could only be emptied and written anew, not replaced.
+[ "$(yq "[$chepherd | .volumeMounts[] | select(.mountPath == \"/home/chepherd/.claude.json\")] | length" <<<"$sts")" = 0 ] || fail "~/.claude.json is a mount of one file"
+got="$(yq "$chepherd | .command | join(\" \")" <<<"$sts")"
+want='sh -c ln -sfn /var/chepherd/state/claude-home/.claude.json /home/chepherd/.claude.json && exec /usr/local/bin/chepherd-entrypoint "$@" workspace'
+[ "$got" = "$want" ] || fail "the workspace starts with '$got', so ~/.claude.json does not lead to the volume"
 [ "$(yq '.spec.volumeClaimTemplates[0].metadata.name' <<<"$sts")" = state ] || fail "state is not a volume claim"
 [ "$(yq '[.spec.template.spec.volumes[] | select(.name == "state")] | length' <<<"$sts")" = 0 ] || fail "state is an emptyDir in the default install"
 init="$(yq '.spec.template.spec.initContainers[] | select(.name == "workspace-home") | .command[2]' <<<"$sts")"
 grep -qF 'if [ -s "$h/.claude.json" ]; then' <<<"$init" || fail "the onboarding file is not written only when absent"
+grep -qF 'h=/workspace-state/claude-home' <<<"$init" || fail "the onboarding file is not written where the link leads"
 grep -qF '"hasCompletedOnboarding":true' <<<"$init" || fail "the onboarding file lost its first-run keys"
 ! grep -qF '.credentials.json' <<<"$init" || fail "the init container touches the credential file"
 
@@ -96,7 +103,7 @@ grep -qF 'OPENOVA_MCP_RS256_PUBKEY_SET=$(cat' <<<"$(yq -p json '.mcpServers.open
 echo "[own-sign-in] 5. the account and the request"
 [ "$(yq '.spec.template.spec.serviceAccountName' <<<"$sts")" = agenity ] || fail "the workspace does not run as agenity"
 [ "$(yq '.spec.template.spec.automountServiceAccountToken' <<<"$sts")" = false ] || fail "the account token is mounted into every container"
-[ "$(yq 'select(.kind == "ServiceAccount") | .metadata.name + " " + (.automountServiceAccountToken | tostring)' <<<"$all")" = "agenity false" ] || fail "no account agenity without a mounted token"
+[ "$(yq -N 'select(.kind == "ServiceAccount" and .metadata.name != "agenity-gate") | .metadata.name + " " + (.automountServiceAccountToken | tostring)' <<<"$all")" = "agenity false" ] || fail "no account agenity without a mounted token"
 mounts="$(yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | select(.volumeMounts[]?.name == "tool-identity-account") | .name] | join(" ")' <<<"$sts")"
 [ "$mounts" = "tool-identity-init tool-identity" ] || fail "the account token is mounted by '$mounts'"
 [ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.expirationSeconds' <<<"$sts")" = 3600 ] || fail "the account token is not projected"
@@ -123,6 +130,17 @@ printf 'testOrganization: {}\n' > "$work/absent.yaml"
 [ "$(person_of "$work/admin.yaml")" = admin@acme.example ] || fail "with no owner, the admin is not the acting person"
 [ "$(person_of "$work/none.yaml")" = "" ] || fail "a developer became the acting person"
 [ "$(person_of "$work/absent.yaml")" = "" ] || fail "an absent Organization named an acting person"
+export READS='{"agent":"agenity","organization":"acme","tier":"viewer","ttlSeconds":3600}'
+reads="$READS"
+printf 'toolIdentity: {readOnly: true}\n' > "$work/reads.yaml"
+only="$("$helm" template agenity "$work/chart" --namespace acme --api-versions orgs.openova.io/v1/Organization -f "$work/owner.yaml" -f "$work/reads.yaml" 2>/dev/null)"
+[ "$(body_of "$only")" = "$reads" ] || fail "with readOnly the owner still gives the tools a write: $(body_of "$only")"
+[ "$(body_of "$(render --set toolIdentity.readOnly=true --set toolIdentity.tier=developer --set toolIdentity.actingPerson=owner@acme.example)")" = "$reads" ] || fail "readOnly does not win over tier and actingPerson"
+n="$(yq 'select(.kind == "StatefulSet")' <<<"$only" | yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | .env[]? | select(.name == "AGENITY_TOOL_REQUEST" and .value == strenv(READS))] | length')"
+[ "$n" = 2 ] || fail "with readOnly $n of 2 tool-identity containers ask for the token that only reads"
+for wrong in yes null; do
+  if render --set-string toolIdentity.readOnly=$wrong >/dev/null; then fail "readOnly=$wrong rendered"; fi
+done
 off="$("$helm" template agenity "$work/chart" --namespace acme -f "$work/owner.yaml" 2>/dev/null)"
 [ "$(body_of "$off")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the Organization was read on a cluster without its kind"
 
@@ -189,7 +207,7 @@ run_script refused "$loop" >/dev/null
 echo "[own-sign-in] 8. probes, egress, switches"
 [ "$(yq '[.spec.template.spec.containers[] | select((has("livenessProbe") and has("readinessProbe")) | not)] | length' <<<"$sts")" = 0 ] || fail "a container lacks a probe (kyverno probes-present)"
 eg="$(yq 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-external-egress")' <<<"$all")"
-[ "$(yq '[.spec.egress[] | select(.toEntities[]? == "world") | .toPorts[].ports[] | select(.port == "443")] | length' <<<"$eg")" = 1 ] || fail "the egress policy does not reach HTTPS hosts"
+[ "$(yq '[.spec.egress[] | select(.toFQDNs[]?.matchName == "console.acme.omani.homes") | .toPorts[].ports[] | select(.port == "443")] | length' <<<"$eg")" = 1 ] || fail "the egress policy does not reach the console"
 [ "$(yq '[.spec.egress[].toPorts[].ports[] | select(.port == "53")] | length' <<<"$eg")" = 2 ] || fail "the egress policy lost DNS"
 nomcp="$(sts_of "$(render --set openovaMCP.enabled=false)")"
 [ "$(yq '[.spec.template.spec.initContainers[].name, .spec.template.spec.containers[].name] | join(" ")' <<<"$nomcp")" = "workspace-home chepherd" ] || fail "without the tool server the tool identity still renders"

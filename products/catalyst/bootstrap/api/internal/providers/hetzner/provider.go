@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -46,7 +47,14 @@ const Name = "hetzner"
 // init-time registration does not pay the cost of building a fully
 // configured Provisioner that may never be used (e.g. when the catalyst-
 // api Pod only handles GETs against persisted records).
-type Provider struct{}
+type Provider struct {
+	// api is the base address of the Hetzner Cloud API that the server
+	// list reads (inventory.go); "" is defaultAPI. client is the HTTP
+	// client of those reads; nil is defaultClient. Tests set both to a
+	// fake server.
+	api    string
+	client *http.Client
+}
 
 // New returns a ready-to-use Hetzner adapter. Cheap; no I/O.
 func New() *Provider { return &Provider{} }
@@ -60,21 +68,6 @@ func init() {
 
 // Name returns the canonical provider name.
 func (p *Provider) Name() string { return Name }
-
-var _ providers.AdoptionMapper = (*Provider)(nil)
-
-// AdoptionKinds implements providers.AdoptionMapper: the OpenTofu resource
-// types of infra/providers/hetzner that a Sovereign adopts day-2, each with
-// its neutral CloudAdoption resourceKind.
-func (p *Provider) AdoptionKinds() map[string]string {
-	return map[string]string{
-		"hcloud_load_balancer": "loadbalancer",
-		"hcloud_server":        "server",
-		"hcloud_network":       "network",
-		"hcloud_firewall":      "firewall",
-		"hcloud_primary_ip":    "eip",
-	}
-}
 
 // Normalize validates spec against profile: the required credential fields,
 // the region capabilities, the Object Storage region (the pattern of the
@@ -165,13 +158,14 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		WipedAt:       time.Now().UTC(),
 	}
 
-	// Step 1 — tofu destroy. Built from a minimal Request shape so
-	// provisioner.Destroy's writeTfvars renders a valid tfvars file
-	// for the destroy run.
+	// Step 1 — tofu destroy. The request carries the credentials and the
+	// recorded regions; provisioner.Destroy runs with the variables file the
+	// create wrote and refreshes only the credentials in it.
 	destroyReq := provisioner.Request{
 		Provider:      Name,
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
+		Recorded:      &spec.Recorded,
 		Credentials: map[string]string{
 			"hcloud_token":      token,
 			"hcloud_project_id": spec.Creds.Get("hcloud_project_id"),
@@ -287,13 +281,6 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}
 
 	return out, nil
-}
-
-// ListServers cannot list the Hetzner-side server inventory yet: it
-// returns providers.ErrNotSupported, which a caller treats as
-// "unknown", never as "empty".
-func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN string, creds providers.ProviderCreds) ([]providers.ServerInfo, error) {
-	return nil, providers.ErrNotSupported
 }
 
 // ValidateCreds confirms the Hetzner Cloud API token by issuing a

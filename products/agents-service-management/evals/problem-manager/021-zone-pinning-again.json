@@ -1,0 +1,71 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000002",
+      "reason": "The pods are in one zone again, the cause of the most recent record; link to it, as the rule does.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-api-latency"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "api latency, pods all in zone a again"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "state": "known",
+        "title": "api pods pinned to one zone"
+      },
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "api leaks memory on large exports"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000002",
+        "resolvedAt": "2026-11-30T04:00:00Z",
+        "title": "api latency above target"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-14T18:00:00Z",
+        "title": "api latency above target"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The pods are in one zone again, the cause of the most recent record; link to it, as the rule does.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    },
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

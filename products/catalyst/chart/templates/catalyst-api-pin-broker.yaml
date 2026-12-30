@@ -1,0 +1,39 @@
+{{- /*
+SEC-224 — the client secret of Keycloak's catalyst-pin identity broker, as
+catalyst-api reads it.
+
+Keycloak's broker presents this secret to catalyst-api's OIDC provider at
+/oidc/token; catalyst-api compares it with its own copy. The value is born ONCE
+by bp-keycloak (platform/keycloak/chart, value catalyst-pin-broker in
+openova.generatedSecrets) with pushToPeers: one value in every region. Its
+`readers` entry names catalyst-system/catalyst-pin-broker, so bp-keycloak's
+seed Job writes this reader copy into the region's OpenBao at
+openova/apps/catalyst-system/catalyst-pin-broker/e<epoch> (key password),
+create-only, in the primary from the seeded value and in a follower from the
+value the primary pushed.
+
+This chart only READS the copy: the value is `source: external` in
+.Values.catalystApi.generatedSecrets, so platform/secrets-lib renders an
+ExternalSecret and no generator. The ExternalSecret materialises the Secret
+catalyst-pin-broker (key client-secret), which the catalyst-api Pod mounts as
+the file /var/run/secrets/pin-broker/client-secret
+(templates/api-deployment.yaml). Nothing reflects the value between
+namespaces and no template derives it.
+
+The epoch is bp-keycloak's; raising it there rotates the broker secret, and
+the same raise is made here.
+
+The client secret of Keycloak's catalyst-api-server service account comes the
+same way: bp-keycloak value catalyst-api-server, reader copy
+openova/apps/catalyst-system/catalyst-api-server/e<epoch>, Secret
+catalyst-api-server (key client-secret), mounted by catalyst-api as
+/var/run/secrets/catalyst-api-server/client-secret and read by the
+organization controller of this namespace.
+
+A mothership (global.sovereignMode mothership) has no catalyst-pin broker and
+renders nothing here; the Pod's volume is optional and stays empty.
+*/ -}}
+{{- if ne (.Values.global.sovereignMode | default "sovereign") "mothership" }}
+{{- include "openova.secretStores" (dict "ctx" . "namespace" "catalyst-system") }}
+{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.catalystApi.generatedSecrets "peers" (list) "namespace" "catalyst-system") }}
+{{- end }}

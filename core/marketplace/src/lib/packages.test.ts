@@ -1,26 +1,23 @@
-// packages.test.ts — #6971: the BSS package document feeding the wizard.
+// packages.test.ts — #6971: the offer feeding the wizard.
 //
-// Fed from fixtures/public-packages.json, a body in the exact shape BSS
-// publishes at GET /api/v1/public/packages. Four groups of assertions:
+// Fed from fixtures/public-packages.json, a body in the exact shape billing
+// serves at GET /api/billing/offer. Four groups of assertions:
 //
 //   1. step 1 — the render model shows the THREE states and the "Included from
 //      XL" hint, and the recommended column follows ?recommended=;
-//   2. the chargeback URL and the loader's three results: `ok`; `none` for no
-//      host, a 404 or a document with no package; `unavailable` for a failed
-//      request, another non-2xx status or a body that is not the contract —
-//      each logged exactly ONCE per page;
-//   3. step 1 → cart: choosing a package writes the catalog plan id (what the
-//      legacy deck wrote) plus the package sku;
+//   2. the icon origin and the loader's two results: `ok`, or `unavailable`
+//      for a failed request, any non-2xx status, a body that is not the
+//      contract or an offer with no package — logged exactly ONCE per page;
+//   3. step 1 → cart: choosing a package writes the sku's tail as the plan id
+//      plus the package sku;
 //   4. step 3 — the chosen package's optional features ARE the add-ons (M lists
-//      Backup at 1.500 with the hint; XL has Backup in the included group), the
-//      catalog twins yield to the BSS feature, and a package change prunes a
-//      BSS add-on the new package no longer offers.
+//      Backup at 1.500 with the hint; XL has Backup in the included group), and
+//      a package change prunes an add-on the new package no longer offers.
 //
 // Plus a markup contract in the redeemMarkupContract.test.ts shape: /plans
 // mounts PackageTable, PackageTable holds no built-in deck and no checkbox,
-// says when no package is offered and when prices are unavailable, AddonsStep
-// consumes the document — asserted against the files on disk rather than a
-// reconstruction.
+// says when prices are unavailable, AddonsStep consumes the document —
+// asserted against the files on disk rather than a reconstruction.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -28,27 +25,25 @@ import { join } from 'node:path';
 
 import {
   buildPackageTable,
-  CATALOG_ADDON_TWINS,
-  catalogPlanIdForPackage,
   documentOf,
   funnelAddonsFor,
+  hideOnError,
   includesLines,
   loadPublicPackages,
   minorUnits,
+  OFFER_PATH,
   PACKAGE_STRINGS,
   packageForCart,
-  packageForPlan,
   parsePublicPackages,
+  planIdForPackage,
   pruneAddonsForPackage,
-  PUBLIC_PACKAGES_PATH,
   recommendedSku,
   resetPackagesLogOnce,
-  twinFeatureKey,
+  skuTail,
   type PublicPackages,
 } from './packages';
-import { composeChargebackURL, resolveChargebackURL } from './config';
-import { readCart, setPackage, setPlan } from './cart';
-import type { AddOn } from './api';
+import { composeChargebackURL } from './config';
+import { readCart, setPackage } from './cart';
 
 const ROOT = join(__dirname, '..', '..');
 const FIXTURE_PATH = join(ROOT, 'fixtures', 'public-packages.json');
@@ -71,23 +66,6 @@ function response(status: number, body: unknown): Response {
     json: async () => body,
   } as unknown as Response;
 }
-
-const CATALOG_PLANS = [
-  { id: 'cat-s', slug: 's', name: 'S' },
-  { id: 'cat-m', slug: 'm', name: 'M' },
-  { id: 'cat-l', slug: 'l', name: 'L' },
-  { id: 'cat-xl', slug: 'xl', name: 'XL' },
-  { id: 'cat-flexi', slug: 'flexi', name: 'Flexi' },
-];
-
-/** The catalog's add-ons as api.ts::getAddons shapes them (baisa prices). */
-const CATALOG_ADDONS: AddOn[] = [
-  { id: 'a-backup', slug: 'daily-backup', name: 'Daily Backup', tagline: 'Automated daily backups', icon: '', monthly_price: 3000, included: false },
-  { id: 'a-ips', slug: 'ips', name: 'Intrusion Prevention', tagline: 'CrowdSec', icon: '', monthly_price: 3000, included: false },
-  { id: 'a-domain', slug: 'custom-domain', name: 'Custom Domain', tagline: 'Your domain', icon: '', monthly_price: 2000, included: false },
-  { id: 'a-ip', slug: 'dedicated-ip', name: 'Dedicated IP', tagline: 'A public IPv4', icon: '', monthly_price: 2500, included: false },
-  { id: 'a-logs', slug: 'log-management', name: 'Log Management', tagline: 'Loki', icon: '', monthly_price: 3000, included: false },
-];
 
 // ---------------------------------------------------------------------------
 // 1. Step 1 — render model from the contract fixture.
@@ -211,10 +189,10 @@ describe('the recommended package', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. The chargeback URL and the fallback.
+// 2. The icon origin and the loader.
 // ---------------------------------------------------------------------------
 
-describe('the chargeback base URL', () => {
+describe('the icon origin', () => {
   it('derives chargeback.<fqdn> from marketplace.<fqdn>, like the console host', () => {
     expect(composeChargebackURL('marketplace.t99.omani.works')).toBe('https://chargeback.t99.omani.works');
     expect(composeChargebackURL('MARKETPLACE.T99.OMANTEL.BIZ')).toBe('https://chargeback.t99.omantel.biz');
@@ -224,83 +202,72 @@ describe('the chargeback base URL', () => {
     expect(composeChargebackURL('localhost')).toBeNull();
     expect(composeChargebackURL('')).toBeNull();
     expect(composeChargebackURL('marketplace.')).toBeNull();
-    expect(resolveChargebackURL({ hostname: 'localhost' })).toBeNull();
   });
 
-  it('prefers the runtime window value, then the build-time value, then the derivation', () => {
-    expect(resolveChargebackURL({
-      runtime: 'https://bss.example.test/',
-      build: 'http://127.0.0.1:18977',
-      hostname: 'marketplace.t99.omani.works',
-    })).toBe('https://bss.example.test');
-    expect(resolveChargebackURL({
-      build: 'http://127.0.0.1:18977/',
-      hostname: 'marketplace.t99.omani.works',
-    })).toBe('http://127.0.0.1:18977');
-    expect(resolveChargebackURL({ hostname: 'marketplace.t99.omani.works' })).toBe('https://chargeback.t99.omani.works');
-  });
-
-  it('refuses a non-http(s) or malformed override and falls through', () => {
-    expect(resolveChargebackURL({ runtime: 'javascript:alert(1)', hostname: 'marketplace.t99.omani.works' }))
-      .toBe('https://chargeback.t99.omani.works');
-    expect(resolveChargebackURL({ runtime: 42, build: '   ', hostname: 'localhost' })).toBeNull();
-    expect(resolveChargebackURL({ build: 'not a url' })).toBeNull();
+  it('config.ts holds no engine base address any more: no build-time or window override', () => {
+    const config = readFileSync(join(ROOT, 'src', 'lib', 'config.ts'), 'utf8');
+    const env = readFileSync(join(ROOT, 'src', 'env.d.ts'), 'utf8');
+    expect(config).not.toMatch(/PUBLIC_CHARGEBACK/);
+    expect(config).not.toMatch(/__ORG_CHARGEBACK/);
+    expect(config).not.toMatch(/chargebackBaseURL|resolveChargebackURL/);
+    expect(env).not.toMatch(/CHARGEBACK/);
   });
 });
 
-describe('the loader: ok, none (nothing published) or unavailable (could not be read)', () => {
+describe('the loader: ok, or unavailable (could not be read)', () => {
   beforeEach(() => resetPackagesLogOnce());
 
-  const base = 'https://chargeback.t99.omani.works';
+  it('reads the offer from the page\'s own origin, never from the engine host', () => {
+    expect(OFFER_PATH).toBe('/api/billing/offer');
+  });
 
-  it('200 with packages: ok, the document parsed, nothing logged', async () => {
+  it('200 with packages: ok, the document parsed, nothing logged, a same-origin GET', async () => {
     const warn = vi.fn();
-    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
-      // Public + CORS: a simple GET with no credentials.
-      expect(init.credentials).toBe('omit');
-      expect(init.mode).toBe('cors');
-      return response(200, fixture());
-    }) as unknown as typeof fetch;
-    const r = await loadPublicPackages(base, { fetchImpl, warn });
+    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => response(200, fixture())) as unknown as typeof fetch;
+    const r = await loadPublicPackages({ fetchImpl, warn, iconBase: null });
     expect(r.state).toBe('ok');
     expect(documentOf(r)?.packages.map(p => p.sku)).toEqual(['plan.s', 'plan.m', 'plan.l', 'plan.xl']);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect((fetchImpl as any).mock.calls[0][0]).toBe(`${base}${PUBLIC_PACKAGES_PATH}`);
+    const [url, init] = (fetchImpl as any).mock.calls[0];
+    expect(url).toBe('/api/billing/offer');
+    expect(init.method).toBe('GET');
+    expect(init.credentials).toBe('same-origin');
+    expect(init.mode).toBeUndefined();
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('200 without packages: none, logged once', async () => {
+  it('200 without packages: unavailable, logged once', async () => {
     const warn = vi.fn();
     const fetchImpl = vi.fn(async () => response(200, { currency: 'OMR', packages: [], features: [] })) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'none' });
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/published no packages/);
+    expect(warn.mock.calls[0][0]).toBe('[packages] Could not load packages — /api/billing/offer answered an offer with no valid package.');
   });
 
-  it('404 (the engine before its plans book exists): none, logged once', async () => {
+  it('404: unavailable, logged once', async () => {
     const warn = vi.fn();
-    const fetchImpl = vi.fn(async () => response(404, { error: 'no packages are published yet' })) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'none' });
+    const fetchImpl = vi.fn(async () => response(404, { error: 'not found' })) as unknown as typeof fetch;
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/answered 404/);
+    expect(warn.mock.calls[0][0]).toBe('[packages] Could not load packages — /api/billing/offer answered 404.');
   });
 
   it('500: unavailable, logged once', async () => {
     const warn = vi.fn();
     const fetchImpl = vi.fn(async () => response(500, { error: 'down' })) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'unavailable' });
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/answered 500/);
+    expect(warn.mock.calls[0][0]).toBe('[packages] Could not load packages — /api/billing/offer answered 500.');
   });
 
   it('network error: unavailable, logged once per page, and asked again on the next call (nothing cached)', async () => {
     const warn = vi.fn();
     const fetchImpl = vi.fn(async () => { throw new TypeError('Failed to fetch'); }) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'unavailable' });
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/\[packages\].*unreachable/);
+    expect(warn.mock.calls[0][0]).toBe('[packages] Could not load packages — /api/billing/offer unreachable (Failed to fetch).');
     // A second failure on the same page fetches again and does not log again.
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'unavailable' });
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledTimes(1);
   });
@@ -308,86 +275,130 @@ describe('the loader: ok, none (nothing published) or unavailable (could not be 
   it('a 200 body that is not the contract: unavailable', async () => {
     const warn = vi.fn();
     const fetchImpl = vi.fn(async () => response(200, { error: 'not a document' })) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl, warn })).toEqual({ state: 'unavailable' });
-    expect(warn.mock.calls[0][0]).toMatch(/not the packages document/);
+    expect(await loadPublicPackages({ fetchImpl, warn })).toEqual({ state: 'unavailable' });
+    expect(warn.mock.calls[0][0]).toBe('[packages] Could not load packages — /api/billing/offer answered a body that is not the offer.');
     resetPackagesLogOnce();
     const notJSON = vi.fn(async () => ({
       ok: true,
       status: 200,
       json: async () => { throw new SyntaxError('Unexpected token <'); },
     }) as unknown as Response) as unknown as typeof fetch;
-    expect(await loadPublicPackages(base, { fetchImpl: notJSON, warn })).toEqual({ state: 'unavailable' });
+    expect(await loadPublicPackages({ fetchImpl: notJSON, warn })).toEqual({ state: 'unavailable' });
   });
 
-  it('no chargeback host at all: none, logged once, without fetching', async () => {
-    const warn = vi.fn();
-    const fetchImpl = vi.fn() as unknown as typeof fetch;
-    expect(await loadPublicPackages(null, { fetchImpl, warn })).toEqual({ state: 'none' });
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledTimes(1);
+  it('a relative icon src resolves against chargeback.<fqdn> of the page; with no icon origin the icons are dropped', async () => {
+    const raw = fixture() as any;
+    raw.packages[0].icon = { src: '/api/v1/public/icons/abc123', alt: 'S' };
+    const fetchImpl = vi.fn(async () => response(200, raw)) as unknown as typeof fetch;
+    const on = documentOf(await loadPublicPackages({ fetchImpl, iconBase: composeChargebackURL('marketplace.t99.omani.works') }));
+    expect(on?.packages[0].icon?.src).toBe('https://chargeback.t99.omani.works/api/v1/public/icons/abc123');
+    const off = documentOf(await loadPublicPackages({ fetchImpl, iconBase: null }));
+    expect(off?.packages.map(p => p.sku)).toEqual(['plan.s', 'plan.m', 'plan.l', 'plan.xl']);
+    expect(off?.packages[0].icon ?? null).toBeNull();
   });
 
-  it('documentOf: the document for ok, null for none and unavailable', () => {
+  it('documentOf: the document for ok, null for unavailable', () => {
     const doc = parsed();
     expect(documentOf({ state: 'ok', packages: doc })).toBe(doc);
-    expect(documentOf({ state: 'none' })).toBeNull();
     expect(documentOf({ state: 'unavailable' })).toBeNull();
   });
 
   it('the plan step text is the one the contract names', () => {
     expect(PACKAGE_STRINGS.pricesUnavailable).toBe('Prices are unavailable. Please try again shortly.');
   });
+});
 
-  it('with no document the add-ons step keeps the catalog list untouched (no twin filtering, no included group)', () => {
-    // There is no document to call funnelAddonsFor with — the steps branch on
-    // `doc && pkg` and hand the catalog list straight through. This pins the
-    // shape they hand through: the catalog's own ids and prices.
-    expect(CATALOG_ADDONS.map(a => a.id)).toEqual(['a-backup', 'a-ips', 'a-domain', 'a-ip', 'a-logs']);
+describe('hideOnError: a failed icon is hidden', () => {
+  function tile(withText: boolean): { tileEl: HTMLElement; img: HTMLImageElement } {
+    const tileEl = document.createElement('span');
+    const img = document.createElement('img');
+    tileEl.appendChild(img);
+    if (withText) tileEl.appendChild(document.createTextNode('Backup'));
+    document.body.appendChild(tileEl);
+    return { tileEl, img };
+  }
+
+  it('an icon alone in its tile hides the tile with it', () => {
+    const { tileEl, img } = tile(false);
+    hideOnError(img);
+    img.dispatchEvent(new Event('error'));
+    expect(tileEl.style.display).toBe('none');
+  });
+
+  it('an icon beside text hides only the image', () => {
+    const { tileEl, img } = tile(true);
+    hideOnError(img);
+    img.dispatchEvent(new Event('error'));
+    expect(img.style.display).toBe('none');
+    expect(tileEl.style.display).toBe('');
+  });
+
+  it('nothing is hidden before an error, nor after the action is destroyed', () => {
+    const { tileEl, img } = tile(false);
+    const action = hideOnError(img);
+    expect(tileEl.style.display).toBe('');
+    action.destroy();
+    img.dispatchEvent(new Event('error'));
+    expect(tileEl.style.display).toBe('');
+    expect(img.style.display).toBe('');
+  });
+
+  /** An image the browser already finished: complete, no pixels, and a decode that settles as given. */
+  function finished(img: HTMLImageElement, decodes: boolean): void {
+    img.setAttribute('src', 'https://marketplace.example/icons/backup.svg');
+    Object.defineProperty(img, 'complete', { value: true });
+    Object.defineProperty(img, 'naturalWidth', { value: 0 });
+    img.decode = () => (decodes ? Promise.resolve() : Promise.reject(new Error('EncodingError')));
+  }
+
+  it('an icon that failed before the action attached is hidden too', async () => {
+    const { tileEl, img } = tile(false);
+    finished(img, false);
+    hideOnError(img);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tileEl.style.display).toBe('none');
+  });
+
+  it('an icon that decodes is kept', async () => {
+    const { tileEl, img } = tile(false);
+    finished(img, true);
+    hideOnError(img);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tileEl.style.display).toBe('');
+    expect(img.style.display).toBe('');
   });
 });
 
 // ---------------------------------------------------------------------------
-// 3. Step 1 → cart: choosing a package does what the legacy deck did.
+// 3. Step 1 → cart: choosing a package writes the sku and its tail.
 // ---------------------------------------------------------------------------
 
-describe('choosing a package sets the cart plan as PlanStep did, plus the sku', () => {
+describe('choosing a package writes the package sku and its tail as the plan id', () => {
   const p = parsed();
 
   beforeEach(() => {
     localStorage.clear();
   });
 
-  it('maps the package to the catalog plan id billing requires, by slug, then name, then sku tail', () => {
-    expect(catalogPlanIdForPackage(p.packages[1], CATALOG_PLANS)).toBe('cat-m');
-    expect(catalogPlanIdForPackage(p.packages[3], CATALOG_PLANS)).toBe('cat-xl');
-    expect(catalogPlanIdForPackage(p.packages[1], [{ id: 'by-name', name: 'M' }])).toBe('by-name');
-    // No catalog (fetch failed): the sku tail is the legacy deck's own id.
-    expect(catalogPlanIdForPackage(p.packages[1], [])).toBe('m');
+  it('the plan id an order carries is the sku tail, lower-cased', () => {
+    expect(planIdForPackage(p.packages[1])).toBe('m');
+    expect(planIdForPackage({ sku: 'plan.XL' })).toBe('xl');
+    expect(skuTail('addon.dedicated-ip')).toBe('dedicated-ip');
+    expect(skuTail('plain')).toBe('plain');
   });
 
   it('setPackage writes plan id, name and plan.sku; add-ons are left alone unless given', () => {
-    localStorage.setItem('org-cart', JSON.stringify({ plan: 'cat-l', planName: 'L', apps: ['1'], addons: ['a-ips'] }));
+    localStorage.setItem('org-cart', JSON.stringify({ plan: 'l', planName: 'L', apps: ['1'], addons: ['addon.backup'] }));
     const pkg = p.packages[0];
-    const cart = setPackage({
-      planId: catalogPlanIdForPackage(pkg, CATALOG_PLANS),
-      planName: pkg.name,
-      packageSku: pkg.sku,
-    });
-    expect(cart.plan).toBe('cat-s');
+    const cart = setPackage({ planId: planIdForPackage(pkg), planName: pkg.name, packageSku: pkg.sku });
+    expect(cart.plan).toBe('s');
     expect(cart.planName).toBe('S');
     expect(cart.packageSku).toBe('plan.s');
-    expect(cart.addons).toEqual(['a-ips']);
+    expect(cart.addons).toEqual(['addon.backup']);
     // Persisted — the next step reads the same thing.
     expect(readCart().packageSku).toBe('plan.s');
-  });
-
-  it('setPlan (legacy deck) still works as before and drops a stale sku on a plan change', () => {
-    setPackage({ planId: 'cat-s', planName: 'S', packageSku: 'plan.s' });
-    expect(setPlan('cat-s', 'S').packageSku).toBe('plan.s');
-    const after = setPlan('cat-l', 'L');
-    expect(after.plan).toBe('cat-l');
-    expect(after.planName).toBe('L');
-    expect(after.packageSku).toBeNull();
   });
 
   it('an old cart without the package field reads with a safe default', () => {
@@ -395,18 +406,14 @@ describe('choosing a package sets the cart plan as PlanStep did, plus the sku', 
     expect(readCart().packageSku).toBeNull();
   });
 
-  it('the reverse bridge finds the package a catalog plan stands for', () => {
-    expect(packageForPlan(p, { id: 'cat-m', slug: 'm', name: 'M' })?.sku).toBe('plan.m');
-    expect(packageForPlan(p, { id: 'by-name', name: 'XL' })?.sku).toBe('plan.xl');
-    expect(packageForPlan(p, { id: 'l' })?.sku).toBe('plan.l'); // the legacy fallback id
-    expect(packageForPlan(p, { id: 'cat-flexi', slug: 'flexi', name: 'Flexi' })).toBeNull();
-  });
-
-  it('packageForCart prefers the stamped sku, then the plan', () => {
-    expect(packageForCart(p, { packageSku: 'plan.l', plan: 'cat-m', planName: 'M' })?.sku).toBe('plan.l');
-    expect(packageForCart(p, { packageSku: 'plan.gone', plan: 'm', planName: 'M' })?.sku).toBe('plan.m');
-    expect(packageForCart(p, { packageSku: null, plan: 'cat-uuid', planName: 'M' })?.sku).toBe('plan.m');
+  it('packageForCart prefers the stamped sku, then billing\'s own plan.<plan id>, else nothing', () => {
+    expect(packageForCart(p, { packageSku: 'plan.l', plan: 'm' })?.sku).toBe('plan.l');
+    expect(packageForCart(p, { packageSku: 'plan.gone', plan: 'm' })?.sku).toBe('plan.m');
+    expect(packageForCart(p, { packageSku: null, plan: ' M ' })?.sku).toBe('plan.m');
+    // A catalog plan id from before the offer names no package.
+    expect(packageForCart(p, { packageSku: null, plan: 'cat-uuid' })).toBeNull();
     expect(packageForCart(p, { packageSku: null, plan: null })).toBeNull();
+    expect(packageForCart(p, { packageSku: 'plan.gone', plan: '' })).toBeNull();
   });
 
   it('minor units: "1.500" OMR is 1500 baisa, garbage is 0', () => {
@@ -425,7 +432,7 @@ describe('step 3: the add-ons list is the chosen package\'s optional features', 
   const p = parsed();
 
   it('for M: Backup is a priced add-on (1.500, BSS SKU, "Included from XL"), not-offered features are absent', () => {
-    const { addons, included, packageName } = funnelAddonsFor(p, 'plan.m', CATALOG_ADDONS);
+    const { addons, included, packageName } = funnelAddonsFor(p, 'plan.m');
     expect(packageName).toBe('M');
     const backup = addons.find(a => a.id === 'addon.backup')!;
     expect(backup).toMatchObject({ id: 'addon.backup', slug: 'backup', name: 'Backup', monthly_price: 1500, included: false, hint: 'Included from XL' });
@@ -443,57 +450,33 @@ describe('step 3: the add-ons list is the chosen package\'s optional features', 
   });
 
   it('for XL: Backup moves to the included group and is not an add-on', () => {
-    const { addons, included } = funnelAddonsFor(p, 'plan.xl', CATALOG_ADDONS);
+    const { addons, included } = funnelAddonsFor(p, 'plan.xl');
     expect(addons.find(a => a.id === 'addon.backup')).toBeUndefined();
     expect(included.map(f => f.key)).toContain('backup');
     expect(addons.filter(a => a.id.startsWith('addon.')).map(a => a.id)).toEqual(['addon.dedicated-ip']);
   });
 
   it('for S: Dedicated IP is not offered, so it is neither an add-on nor included', () => {
-    const { addons, included } = funnelAddonsFor(p, 'plan.s', CATALOG_ADDONS);
+    const { addons, included } = funnelAddonsFor(p, 'plan.s');
     expect(addons.find(a => a.id === 'addon.dedicated-ip')).toBeUndefined();
     expect(included.find(f => f.key === 'dedicated-ip')).toBeUndefined();
   });
 
-  it('with a document, no catalog add-on is offered at all — only the BSS add-ons carry a price', () => {
-    const { addons } = funnelAddonsFor(p, 'plan.m', CATALOG_ADDONS);
+  it('every add-on id is a sku of the offer — nothing else carries a price', () => {
+    const { addons } = funnelAddonsFor(p, 'plan.m');
     const ids = addons.map(a => a.id);
+    expect(ids.length).toBe(5);
     expect(ids.every(id => id.startsWith('addon.'))).toBe(true);
-    for (const a of CATALOG_ADDONS) expect(ids).not.toContain(a.id);
   });
 
-  it('a catalog id already in the cart is carried over to the BSS add-on it twins, or dropped', () => {
-    // Daily Backup → addon.backup on M (optional there); Dedicated IP → its
-    // BSS add-on on M, dropped on S where it is not offered; IPS has no twin.
-    expect(pruneAddonsForPackage(p, 'plan.m', ['a-backup', 'a-ips', 'a-ip'], CATALOG_ADDONS)).toEqual(['addon.backup', 'addon.dedicated-ip']);
-    expect(pruneAddonsForPackage(p, 'plan.s', ['a-backup', 'a-ip'], CATALOG_ADDONS)).toEqual(['addon.backup']);
-    // The twin and its BSS sku both in the cart: one entry.
-    expect(pruneAddonsForPackage(p, 'plan.m', ['addon.backup', 'a-backup'], CATALOG_ADDONS)).toEqual(['addon.backup']);
-    // Without the catalog list the id cannot be resolved and is dropped.
-    expect(pruneAddonsForPackage(p, 'plan.m', ['a-backup'])).toEqual([]);
-  });
-
-  it('the twin mapping is the explicit table, then an exact normalised name match', () => {
-    expect(CATALOG_ADDON_TWINS).toEqual({ 'daily-backup': 'backup', 'custom-domain': 'domain', 'dedicated-ip': 'dedicated-ip', 'waf': 'waf' });
-    expect(twinFeatureKey({ slug: 'daily-backup', name: 'Daily Backup' }, p.features)).toBe('backup');
-    // Name match for a catalog add-on the table does not list.
-    expect(twinFeatureKey({ slug: 'malware-scan', name: 'Malware Scanner' }, p.features)).toBe('malware-scanner');
-    expect(twinFeatureKey({ slug: 'sso-addon', name: '  sso ' }, p.features)).toBe('sso');
-    // Not a twin.
-    expect(twinFeatureKey({ slug: 'ips', name: 'Intrusion Prevention' }, p.features)).toBeNull();
-    expect(twinFeatureKey({ slug: 'vuln-scan', name: 'Vulnerability Scanner' }, p.features)).toBeNull();
-    // An explicit entry whose feature is absent from the document falls through to the name.
-    expect(twinFeatureKey({ slug: 'waf', name: 'Something Else' }, p.features.filter(f => f.key !== 'waf'))).toBeNull();
-  });
-
-  it('a package change keeps only the BSS add-ons the new package still offers; a catalog id with no twin is not in the journey', () => {
+  it('a package change keeps only the offer add-ons the new package still offers; any other id is dropped', () => {
     const picked = ['a-ips', 'addon.backup', 'addon.dedicated-ip'];
     // M → XL: Backup is included on XL (dropped), Dedicated IP still optional (kept).
-    expect(pruneAddonsForPackage(p, 'plan.xl', picked, CATALOG_ADDONS)).toEqual(['addon.dedicated-ip']);
+    expect(pruneAddonsForPackage(p, 'plan.xl', picked)).toEqual(['addon.dedicated-ip']);
     // M → S: Dedicated IP is not offered on S (dropped), Backup still optional (kept).
-    expect(pruneAddonsForPackage(p, 'plan.s', picked, CATALOG_ADDONS)).toEqual(['addon.backup']);
-    // M → M: the BSS add-ons stay as they were.
-    expect(pruneAddonsForPackage(p, 'plan.m', picked, CATALOG_ADDONS)).toEqual(['addon.backup', 'addon.dedicated-ip']);
+    expect(pruneAddonsForPackage(p, 'plan.s', picked)).toEqual(['addon.backup']);
+    // M → M: the offer add-ons stay as they were; a duplicate is kept once.
+    expect(pruneAddonsForPackage(p, 'plan.m', [...picked, 'addon.backup'])).toEqual(['addon.backup', 'addon.dedicated-ip']);
   });
 
   it('setPackage with addons replaces the list in the same write', () => {
@@ -522,20 +505,20 @@ describe('wizard markup contract', () => {
     expect(page).toMatch(/<PackageTable\s+client:load/);
   });
 
-  it('PackageTable has no built-in deck, reads the chargeback base from config, and picks nothing but the package', () => {
-    // #7909 — no second offer: the step shows what the engine publishes, or
-    // says it publishes nothing.
+  it('PackageTable has no built-in deck, reads the offer through the one loader, and picks nothing but the package', () => {
+    // No second offer: the step shows what the offer publishes, or says the
+    // prices cannot be read.
     expect(table).not.toMatch(/PlanStep/);
-    expect(table).not.toMatch(/getPlans\(\)\s*\.then\(\s*\(?data/);
-    expect(table).toMatch(/chargebackBaseURL\(\)/);
+    expect(table).not.toMatch(/catalog\/(?:plans|addons)|getPlans|getAddons/);
+    expect(table.match(/loadPublicPackages\(/g)).toHaveLength(1);
+    expect(table).toMatch(/await loadPublicPackages\(\);/);
     // No add-on selection on step 1: no checkbox, no toggle.
     expect(table).not.toMatch(/type="checkbox"/);
     expect(table).not.toMatch(/toggleAddon|addonPicksFor|packageAddons/);
   });
 
-  it('PackageTable: on unavailable and on none the message, no plan and a disabled continue (#7909)', () => {
-    expect(table).toMatch(/if \(result\.state === 'none'\) \{\s*status = 'none';\s*return;/);
-    expect(table).toMatch(/if \(result\.state === 'unavailable'\) \{\s*unavailable = true;\s*return;/);
+  it('PackageTable: anything but an offer is the unavailable sentence, no plan and a disabled continue', () => {
+    expect(table).toMatch(/if \(result\.state !== 'ok'\) \{\s*unavailable = true;\s*return;/);
     // The unavailable branch comes first and holds the text and a disabled
     // control, and no table or ladder.
     const branch = table.match(/\{#if unavailable\}([\s\S]*?)\{:else if/);
@@ -543,24 +526,31 @@ describe('wizard markup contract', () => {
     expect(branch![1]).toMatch(/\{S\.pricesUnavailable\}/);
     expect(branch![1]).toMatch(/<button[^>]*data-testid="packages-unavailable-continue"[^>]*\sdisabled[\s>]/);
     expect(branch![1]).not.toMatch(/PlanStep|PackageLadder|package-table|<a /);
-    // The none branch: the plain sentence and a disabled control, no plan.
-    const none = table.match(/\{:else if status === 'none'\}([\s\S]*?)\{:else if/);
-    expect(none).not.toBeNull();
-    expect(none![1]).toMatch(/\{S\.noPackages\}/);
-    expect(none![1]).toMatch(/<button[^>]*data-testid="packages-none-continue"[^>]*\sdisabled[\s>]/);
-    expect(none![1]).not.toMatch(/PlanStep|PackageLadder|package-table|<a /);
-    expect(PACKAGE_STRINGS.noPackages).toBe('No packages are offered yet. Please check back soon.');
+    // There is no third result: no 'none' branch and no sentence for it.
+    expect(table).not.toMatch(/'none'|noPackages|packages-none/);
+    expect(Object.keys(PACKAGE_STRINGS)).not.toContain('noPackages');
     // The server render is the loading notice: the initial state reaches no
     // plan of any list.
-    expect(table).toMatch(/\$state<'loading' \| 'none' \| 'table' \| 'ladder'>\('loading'\)/);
+    expect(table).toMatch(/\$state<'loading' \| 'table' \| 'ladder'>\('loading'\)/);
   });
 
-  it('the other steps read the result through documentOf: none and unavailable are "no document", as before', () => {
+  it('the other steps read the result through documentOf: unavailable is "no document"', () => {
     const bcp = readFileSync(join(ROOT, 'src', 'components', 'BCPStep.svelte'), 'utf8');
-    for (const [name, src] of [['AddonsStep', addonsStep], ['BCPStep', bcp], ['ReviewStep', review]] as const) {
-      expect(src, name).toMatch(/loadPublicPackages\(chargebackBaseURL\(\)\)\.then\(documentOf\)/);
+    for (const [name, src] of [['AddonsStep', addonsStep], ['BCPStep', bcp], ['ReviewStep', review], ['CheckoutStep', checkout]] as const) {
+      expect(src, name).toMatch(/loadPublicPackages\(\)\.then\(documentOf\)/);
       expect(src.match(/loadPublicPackages\(/g), name).toHaveLength(1);
+      expect(src, name).not.toMatch(/catalog\/(?:plans|addons)|getPlans|getAddons|chargebackBaseURL/);
     }
+  });
+
+  it('Checkout reads the cart again at the order and sends the package sku and its tail, or nothing', () => {
+    expect(checkout).toMatch(/const order = cartForOrder\(doc\);\s*cart = order\.cart;\s*if \(!order\.ok\) \{\s*provisionError = order\.message;/);
+    // Every order body carries the sku and the plan id from the same order.
+    expect(checkout.match(/package_sku: order\.packageSku/g)).toHaveLength(2);
+    expect(checkout.match(/plan_id: order\.planId/g)).toHaveLength(3);
+    expect(checkout).not.toMatch(/plan_id: cart\.plan\b|package_sku: cart\.packageSku/);
+    // The button cannot be pressed without a package.
+    expect(checkout).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\|/);
   });
 
   it('the Add-ons step consumes the document; Review resolves ids through the same list; Checkout and both totals take the server quote', () => {

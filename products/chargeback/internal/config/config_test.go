@@ -12,35 +12,6 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/secretfile"
 )
 
-// The projected-token path env was renamed PLATFORM_API_TOKEN_FILE →
-// PLATFORM_API_BEARER_FILE (the Sovereign's Kyverno `secret-not-in-env`
-// policy flags a TOKEN-named env carrying a literal value). Both names are
-// read for one release; the new one wins when both are set.
-func TestPlatformAPIBearerFileEnvAndDeprecatedAlias(t *testing.T) {
-	cases := []struct {
-		name, bearer, legacy, want string
-	}{
-		{"new name only", "/run/new", "", "/run/new"},
-		{"deprecated alias only", "", "/run/old", "/run/old"},
-		{"both set — new name wins", "/run/new", "/run/old", "/run/new"},
-		{"neither", "", "", ""},
-		{"whitespace-only new name falls back to the alias", "  ", "/run/old", "/run/old"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PLATFORM_API_BEARER_FILE", tc.bearer)
-			t.Setenv("PLATFORM_API_TOKEN_FILE", tc.legacy)
-			c, err := FromEnv()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if c.PlatformAPITokenFile != tc.want {
-				t.Fatalf("PlatformAPITokenFile = %q, want %q", c.PlatformAPITokenFile, tc.want)
-			}
-		})
-	}
-}
-
 // DEFAULT_OFFER (DESIGN.md §22.12) is on by default for the sovereign profile
 // — a fresh Sovereign must publish the offer the engine ships with — and off
 // for operator-central, which sells no packages. An explicit value wins.
@@ -200,6 +171,197 @@ func TestDatabaseOpenBaoRoleRefusesCredentialsInTheURL(t *testing.T) {
 			}
 			if c.DatabaseOpenBaoRole != tc.role || (tc.url != "" && c.DatabaseURL != tc.url) {
 				t.Fatalf("role %q and URL %q, want %q and %q", c.DatabaseOpenBaoRole, c.DatabaseURL, tc.role, tc.url)
+			}
+		})
+	}
+}
+
+// ENFORCEMENT_TRANSPORT is events when unset, takes events and none in any
+// case, and refuses any other value at start — the retired http among them,
+// so a slot still asking for the HTTP doors fails loudly instead of
+// enforcing nothing.
+func TestEnforcementTransportDefaultsToEventsAndRefusesOtherValues(t *testing.T) {
+	cases := []struct {
+		env, want string
+		refused   bool
+	}{
+		{"", "events", false},
+		{"   ", "events", false},
+		{"events", "events", false},
+		{" Events ", "events", false},
+		{"none", "none", false},
+		{"http", "", true},
+		{"HTTP", "", true},
+		{"nats", "", true},
+		{"http,events", "", true},
+	}
+	for _, tc := range cases {
+		t.Run("["+tc.env+"]", func(t *testing.T) {
+			t.Setenv("ENFORCEMENT_TRANSPORT", tc.env)
+			c, err := FromEnv()
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "ENFORCEMENT_TRANSPORT must be events or none") {
+					t.Fatalf("FromEnv() = %v; want the refusal of ENFORCEMENT_TRANSPORT", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.EnforcementTransport != tc.want {
+				t.Fatalf("EnforcementTransport = %q, want %q", c.EnforcementTransport, tc.want)
+			}
+		})
+	}
+}
+
+// WALLET_PROVIDER is internal when unset; commerce needs the debit port's
+// address and the token file it admits; the debit port is refused while the
+// engine owns the wallet; any other owner is refused at start.
+func TestWalletProviderCombinations(t *testing.T) {
+	const url, file = "http://billing.org-services.svc.cluster.local:8085", "/var/run/secrets/billing-wallet/token"
+	cases := []struct {
+		name, provider, url, file       string
+		wantProvider, wantURL, wantFile string
+		refusal                         string // "" = accepted
+	}{
+		{"unset is internal", "", "", "", "internal", "", "", ""},
+		{"internal alone", "internal", "", "", "internal", "", "", ""},
+		{"internal ignores a stray token file", "internal", "", file, "internal", "", file, ""},
+		{"internal refuses the debit port", "internal", url, file, "", "", "", "BILLING_HOOK_URL is set but WALLET_PROVIDER is internal"},
+		{"unset refuses the debit port", "", url, "", "", "", "", "BILLING_HOOK_URL is set but WALLET_PROVIDER is internal"},
+		{"commerce complete", " Commerce ", url + "/", " " + file + " ", "commerce", url, file, ""},
+		{"commerce refuses no address", "commerce", "", file, "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_URL is unset"},
+		{"commerce refuses no token file", "commerce", url, "", "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_BEARER_FILE is unset"},
+		{"commerce refuses a blank token file", "commerce", url, "  ", "", "", "", "WALLET_PROVIDER is commerce but BILLING_HOOK_BEARER_FILE is unset"},
+		{"unknown owner refused", "stripe", url, file, "", "", "", `WALLET_PROVIDER must be internal or commerce, got "stripe"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WALLET_PROVIDER", tc.provider)
+			t.Setenv("BILLING_HOOK_URL", tc.url)
+			t.Setenv("BILLING_HOOK_BEARER_FILE", tc.file)
+			c, err := FromEnv()
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("FromEnv() = %v; want the refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.WalletProvider != tc.wantProvider || c.BillingHookURL != tc.wantURL || c.BillingHookBearerFile != tc.wantFile {
+				t.Fatalf("WalletProvider, BillingHookURL, BillingHookBearerFile = %q, %q, %q; want %q, %q, %q",
+					c.WalletProvider, c.BillingHookURL, c.BillingHookBearerFile, tc.wantProvider, tc.wantURL, tc.wantFile)
+			}
+		})
+	}
+}
+
+// TestMain gives every test the one required setting that has no default,
+// the cloud's endpoint pattern; a test of that setting sets its own value.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", "https://%s.%s.example-cloud.test"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+// CLOUD_API_ENDPOINT_TEMPLATE is required and has no default: the start is
+// refused when it is absent, empty or not an https URL of a host alone with
+// two %s (service, region). An accepted value is used as given, trimmed.
+func TestCloudEndpointIsRequiredWithNoDefault(t *testing.T) {
+	const required = "CLOUD_API_ENDPOINT_TEMPLATE is required and has no default"
+	const placeholders = "must contain two %s placeholders (service, region) and no other %"
+	const notURL = "is not an https URL of a host alone"
+	cases := []struct {
+		name, tpl, refusal string
+		absent             bool
+	}{
+		{"absent", "", required, true},
+		{"empty", "", required, false},
+		{"blank", "   ", required, false},
+		{"the slot with an empty API domain", "https://%s.%s.", notURL, false},
+		{"one placeholder", "https://%s.example-cloud.test", placeholders, false},
+		{"three placeholders", "https://%s.%s.%s.example-cloud.test", placeholders, false},
+		{"another verb", "https://%s.%s.%d.example-cloud.test", placeholders, false},
+		{"a verb in place of the region", "https://%s.%d.example-cloud.test", placeholders, false},
+		{"not https", "http://%s.%s.example-cloud.test", notURL, false},
+		{"no scheme", "%s.%s.example-cloud.test", notURL, false},
+		{"a path", "https://%s.%s.example-cloud.test/v3", notURL, false},
+		{"a trailing slash", "https://%s.%s.example-cloud.test/", notURL, false},
+		{"a query", "https://%s.%s.example-cloud.test?x=1", notURL, false},
+		{"a fragment", "https://%s.%s.example-cloud.test#x", notURL, false},
+		{"a user", "https://user@%s.%s.example-cloud.test", notURL, false},
+		{"an empty label", "https://%s..%s.example-cloud.test", notURL, false},
+		{"the installation's pattern", "https://%s.%s.example-cloud.test", "", false},
+		{"with a port", "https://%s.%s.example-cloud.test:8443", "", false},
+		{"surrounding blanks", "  https://%s.%s.Example-Cloud.test ", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", tc.tpl)
+			if tc.absent {
+				if err := os.Unsetenv("CLOUD_API_ENDPOINT_TEMPLATE"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := FromEnv()
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("FromEnv() = %v; want the refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.TrimSpace(tc.tpl); c.HuaweiEndpointTemplate != want {
+				t.Fatalf("endpoint template = %q, want %q", c.HuaweiEndpointTemplate, want)
+			}
+		})
+	}
+}
+
+// CLOUD_API_INSECURE_TLS is false when unset: the endpoint's certificate is
+// checked unless the installation says its CA is outside the trust store.
+func TestCloudCertificatesAreCheckedByDefault(t *testing.T) {
+	cases := []struct {
+		env  string
+		want bool
+	}{
+		{"", false},
+		{"false", false},
+		{"not a boolean", false},
+		{"true", true},
+	}
+	for _, tc := range cases {
+		t.Run("["+tc.env+"]", func(t *testing.T) {
+			t.Setenv("CLOUD_API_INSECURE_TLS", tc.env)
+			c, err := FromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.HuaweiInsecureTLS != tc.want {
+				t.Fatalf("insecure TLS = %v, want %v", c.HuaweiInsecureTLS, tc.want)
+			}
+		})
+	}
+}
+
+// A bare trailing ? or # parses as an empty query or fragment, yet the
+// collector would append its API path after it: the start is refused.
+func TestCloudEndpointRefusesABareQueryOrFragmentMark(t *testing.T) {
+	for name, tpl := range map[string]string{
+		"a bare query mark":    "https://%s.%s.example-cloud.test?",
+		"a bare fragment mark": "https://%s.%s.example-cloud.test#",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", tpl)
+			_, err := FromEnv()
+			if err == nil || !strings.Contains(err.Error(), "is not an https URL of a host alone") {
+				t.Fatalf("FromEnv() = %v; want the refusal of %q", err, tpl)
 			}
 		})
 	}

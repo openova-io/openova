@@ -33,11 +33,12 @@ const (
 	runnerSA      = "bp-self-sovereign-cutover-runner"
 )
 
-const mirrorPodSpec = `serviceAccountName: bp-self-sovereign-cutover-runner
+// releasePodSpec is the release base's podSpec (cutover-release): the image,
+// the account, the security context and the env a release reuses; no command.
+const releasePodSpec = `serviceAccountName: bp-self-sovereign-cutover-runner
 restartPolicy: Never
-activeDeadlineSeconds: 1200
 containers:
-  - name: gitea-mirror
+  - name: release
     image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
     env:
       - {name: UPSTREAM_REPO_URL, value: "https://github.com/openova-io/openova"}
@@ -49,8 +50,6 @@ containers:
       - {name: PAT_SOURCE_NAMESPACE, value: catalyst-system}
       - {name: PAT_SOURCE_SECRET_NAME, value: catalyst-gitea-token}
       - {name: PAT_SOURCE_KEY, value: token}
-    command: ["/bin/sh", "-c"]
-    args: ["echo mirror"]
     securityContext: {runAsNonRoot: true, runAsUser: 1000}
 `
 
@@ -79,13 +78,6 @@ volumes:
     emptyDir: {}
 `
 
-const pivotPodSpec = `containers:
-  - name: helmrepository-patches
-    image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
-    env:
-      - {name: UPSTREAM_PREFIX, value: "oci://ghcr.io/openova-io"}
-`
-
 // brokenStep03 is an installed step 03 a delivery must not depend on: its
 // script fails and its podSpec does not parse.
 const brokenStep03 = "containers: [ {name: harbor-prewarm, command: [\"/bin/sh\", \"-c\", \"exit 1\"]"
@@ -112,19 +104,18 @@ func installed(followers, marker bool) []runtime.Object {
 	}
 	objs := []runtime.Object{
 		cm("self-sovereign-cutover-status", map[string]string{"cutoverComplete": "true"}),
-		cm(mirrorStepConfigMap, map[string]string{"stepName": "gitea-mirror", "podSpec": mirrorPodSpec}),
 		// The installed step 03: the route never reads it (#7938).
 		cm("cutover-step-03-harbor-prewarm", map[string]string{"stepName": "harbor-prewarm", "podSpec": prewarmPodSpec, "run.sh": run}),
-		cm(pivotStepConfigMap, map[string]string{"kit-rewrite.sh": "rewrite_kit_tree() { :; }\n", "podSpec": pivotPodSpec}),
-		cm(pinsConfigMap, map[string]string{"extract-pins.sh": "bootstrapkit_pins() { :; }\n"}),
+		cm(flipStepConfigMap, map[string]string{"stepName": "upstream-flip", "upstreamPrefix": "oci://ghcr.io/openova-io"}),
 	}
+	base := map[string]string{"podSpec": releasePodSpec}
 	if followers {
-		job, _ := yaml.Marshal(followerPivotJob("http://gitea-http.gitea.svc.cluster.local:3000"))
+		job, _ := yaml.Marshal(followerReleaseJob("http://gitea-http.gitea.svc.cluster.local:3000"))
+		base[followerJobKey] = string(job)
 		objs = append(objs,
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secondaryKubeconfigs, Namespace: testNS}, Data: map[string][]byte{"region-b.yaml": []byte("kind: Config\n")}},
-			cm(followerPivotConfigMap, map[string]string{"secondary-pivot.sh": "#!/bin/sh\n", "secondary-pivot-job.yaml": string(job)}))
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secondaryKubeconfigs, Namespace: testNS}, Data: map[string][]byte{"region-b.yaml": []byte("kind: Config\n")}})
 	}
-	return objs
+	return append(objs, cm(releaseBaseConfigMap, base))
 }
 
 // route is the route on cs. The registry takes every credential, unless env
@@ -232,7 +223,10 @@ func TestReleaseRequestRefusals(t *testing.T) {
 		Labels: map[string]string{"app.kubernetes.io/component": releaseComponent}},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}
 	noPrefix := installed(false, false)
-	noPrefix[3] = cm(pivotStepConfigMap, map[string]string{"kit-rewrite.sh": "rewrite_kit_tree() { :; }\n", "podSpec": strings.Replace(pivotPodSpec, "UPSTREAM_PREFIX", "SOMETHING", 1)})
+	noPrefix[2] = cm(flipStepConfigMap, map[string]string{"stepName": "upstream-flip", "upstreamPrefix": " "})
+	// A release base whose podSpec names no Gitea: the release could not reach it.
+	noGitea := append(without(releaseBaseConfigMap), cm(releaseBaseConfigMap, map[string]string{
+		"podSpec": strings.Replace(releasePodSpec, "GITEA_INTERNAL_URL", "GITEA_OTHER_URL", 1)}))
 	followersOnly := append(installed(false, false),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secondaryKubeconfigs, Namespace: testNS}, Data: map[string][]byte{"region-b.yaml": []byte("x")}})
 	// SOV-521: what an earlier request recorded, of this candidate or another.
@@ -258,11 +252,11 @@ func TestReleaseRequestRefusals(t *testing.T) {
 		{"no cutover status", `{"candidate":"` + testCandidate + `","dryRun":true}`, without("self-sovereign-cutover-status"), nil, 409, "not-cut-over"},
 		{"cutover not complete", `{"candidate":"` + testCandidate + `","dryRun":true}`, append(without("self-sovereign-cutover-status"), cm("self-sovereign-cutover-status", map[string]string{"cutoverComplete": "false"})), nil, 409, "not-cut-over"},
 		{"a release is running", `{"candidate":"` + testCandidate + `","dryRun":true}`, append(installed(false, false), running), nil, 409, "sovereign-release-1"},
-		{"no step 01", `{"candidate":"` + testCandidate + `","dryRun":true}`, without(mirrorStepConfigMap), nil, 424, mirrorStepConfigMap},
-		{"no kit rewrite", `{"candidate":"` + testCandidate + `","dryRun":true}`, without(pivotStepConfigMap), nil, 424, pivotStepConfigMap},
-		{"no pin extractor", `{"candidate":"` + testCandidate + `","dryRun":true}`, without(pinsConfigMap), nil, 424, pinsConfigMap},
-		{"a step 06 that names no upstream prefix", `{"candidate":"` + testCandidate + `","dryRun":true}`, noPrefix, nil, 424, "UPSTREAM_PREFIX"},
-		{"followers without the follower pivot", `{"candidate":"` + testCandidate + `","dryRun":true}`, followersOnly, nil, 424, followerPivotConfigMap},
+		{"no release base", `{"candidate":"` + testCandidate + `","dryRun":true}`, without(releaseBaseConfigMap), nil, 424, releaseBaseConfigMap},
+		{"no step 05", `{"candidate":"` + testCandidate + `","dryRun":true}`, without(flipStepConfigMap), nil, 424, flipStepConfigMap},
+		{"a release base that sets no Gitea", `{"candidate":"` + testCandidate + `","dryRun":true}`, noGitea, nil, 424, "sets no GITEA_INTERNAL_URL"},
+		{"a step 05 that names no upstream prefix", `{"candidate":"` + testCandidate + `","dryRun":true}`, noPrefix, nil, 424, "has no upstreamPrefix"},
+		{"followers without the follower Job", `{"candidate":"` + testCandidate + `","dryRun":true}`, followersOnly, nil, 424, releaseBaseConfigMap + " carries no usable " + followerJobKey},
 		// The credential of a delivery: missing, incomplete, for another
 		// registry, refused by the registry, or the registry unreachable; each
 		// named before anything is written (TestReleaseCredentialRefusalsWriteNothing).
@@ -355,9 +349,9 @@ func TestReleaseDeliveryIsTheBootstrapOfTheCandidatesMechanism(t *testing.T) {
 			objs := installed(false, false)
 			switch name {
 			case "installed step 03 broken":
-				objs[2] = step03
+				objs[1] = step03
 			case "installed step 03 absent":
-				objs = append(objs[:2], objs[3:]...)
+				objs = append(objs[:1], objs[2:]...)
 			}
 			cs := fake.NewSimpleClientset(objs...)
 			w := put(t, route(cs, nil), admin, `{"candidate":"`+testCandidate+`",`+testCredentialJSON+`}`)
@@ -375,7 +369,7 @@ func TestReleaseDeliveryIsTheBootstrapOfTheCandidatesMechanism(t *testing.T) {
 			for i, c := range []corev1.Container{pod.InitContainers[0], pod.Containers[0]} {
 				want := []string{"/bin/sh /release/release-run.sh stage", "/bin/sh /release/release-run.sh deliver"}[i]
 				if strings.Join(c.Command, " ") != want || c.Image != cutoverImage {
-					t.Fatalf("%s runs %v in %s, want %q in step 01's image", c.Name, c.Command, c.Image, want)
+					t.Fatalf("%s runs %v in %s, want %q in the release base's image", c.Name, c.Command, c.Image, want)
 				}
 				for k, v := range map[string]string{"PULL_SECRET": releasePullSecret, "CUTOVER_HELMRELEASE": defaultCutoverHelmRelease,
 					"RELEASE_JOB": job.Name, "UPSTREAM_PREFIX": "oci://ghcr.io/openova-io", "DRY_RUN": "false", "CANDIDATE": testCandidate} {
@@ -396,11 +390,11 @@ func TestReleaseDeliveryIsTheBootstrapOfTheCandidatesMechanism(t *testing.T) {
 					t.Fatal("the bootstrap mounts the installed step 03")
 				}
 			}
-			if strings.Join(vols, " ") != "release-scripts release-kit-rewrite release-pins release-state release-secondary-kubeconfigs" {
+			if strings.Join(vols, " ") != "release-scripts release-state release-secondary-kubeconfigs" {
 				t.Fatalf("the bootstrap's volumes: %v", vols)
 			}
 			if pod.ServiceAccountName != runnerSA {
-				t.Fatalf("the bootstrap runs as %q, want step 01's %q", pod.ServiceAccountName, runnerSA)
+				t.Fatalf("the bootstrap runs as %q, want the release base's %q", pod.ServiceAccountName, runnerSA)
 			}
 			for _, a := range cs.Actions() {
 				if g, ok := a.(k8stesting.GetAction); ok && g.GetName() == "cutover-step-03-harbor-prewarm" {
@@ -434,7 +428,9 @@ func TestReleaseScriptsAreTheCutoverChartsOwn(t *testing.T) {
 	}
 }
 
-func TestReleaseFollowerJobIsTheCutoverFollowerPivotJob(t *testing.T) {
+// The follower Job is the cutover chart's release base follower Job, run as
+// release-region.sh: no SOURCE_REF, and step 05's upstreamPrefix.
+func TestReleaseFollowerJobIsTheCutoverReleaseBaseFollowerJob(t *testing.T) {
 	for _, marker := range []bool{false, true} {
 		cs := fake.NewSimpleClientset(installed(true, marker)...)
 		w := put(t, route(cs, nil), admin, `{"candidate":"`+testCandidate+`",`+testCredentialJSON+`}`)
@@ -450,7 +446,7 @@ func TestReleaseFollowerJobIsTheCutoverFollowerPivotJob(t *testing.T) {
 		if j.Namespace != "gitea" || j.Name != "__JOB__" || j.Labels["app.kubernetes.io/managed-by"] != "flux" || strings.Join(c.Command, " ") != "/bin/sh /release/release-region.sh" {
 			t.Fatalf("follower Job: ns %s name %s labels %v command %v", j.Namespace, j.Name, j.Labels, c.Command)
 		}
-		if env(c, "LOCAL_PREFIX") != nil || env(c, "TRUST_SECRET") != nil || env(c, "PHASE").Value != "__PHASE__" ||
+		if env(c, "SOURCE_REF") != nil || env(c, "UPSTREAM_PREFIX") == nil || env(c, "UPSTREAM_PREFIX").Value != "oci://ghcr.io/openova-io" || env(c, "PHASE").Value != "__PHASE__" ||
 			env(c, "CANDIDATE").Value != testCandidate || env(c, "GITEA_PAT") != nil || env(c, "GITEA_ADMIN_PASSWORD").ValueFrom.SecretKeyRef.Name != "gitea-admin-secret" ||
 			env(c, "UPSTREAM_REPO_URL").Value != "https://github.com/openova-io/openova" || env(c, "GITEA_INTERNAL_URL") == nil {
 			t.Fatalf("follower env: %v", c.Env)

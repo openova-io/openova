@@ -129,9 +129,9 @@ var constraintMessages = map[string]string{
 	"partner_tiers_name_check":           "a partner tier needs a name",
 
 	// cost sources
-	"cost_sources_customer_id_kind_region_project_id_key":      "this customer already has a cost source for that kind, region and project",
-	"cost_sources_internal_idx":                                "an internal cost source for that kind, region and project already exists",
-	"usage_records_source_id_resource_id_sku_window_start_key": "that usage record has already been ingested",
+	"cost_sources_customer_id_kind_region_project_id_key": "this customer already has a cost source for that kind, region and project",
+	"cost_sources_internal_idx":                           "an internal cost source for that kind, region and project already exists",
+	"usage_records_line_key":                              "that usage record has already been ingested",
 
 	// tax
 	"tax_rules_key_idx":             "a tax rule for that country, region, category and start date already exists",

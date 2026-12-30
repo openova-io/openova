@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -15,6 +17,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 )
@@ -22,9 +26,12 @@ import (
 // routeDeps holds every value of main() that a route registration reads,
 // in the order main() declares them, and self, which buildRouter makes.
 type routeDeps struct {
-	corsOrigin   string
-	log          *slog.Logger
-	h            *handler.Handler
+	corsOrigin string
+	log        *slog.Logger
+	h          *handler.Handler
+	// ctx is the process's context: a timer a route registration starts
+	// ends with it (nil: context.Background()).
+	ctx          context.Context
 	pprofEnabled bool
 	oidcProv     *oidcprovider.Provider
 	// self serves GET /api/v1/sovereign/self and its MothershipOnly
@@ -38,6 +45,13 @@ type routeDeps struct {
 	// modelKeys serves the virtual-key routes of Organization Applications
 	// (internal/modelkeys). buildRouter makes it.
 	modelKeys *modelkeys.Route
+	// orgIntake serves the internal create route of the storefront
+	// (internal/orgintake, CTL-205). buildRouter makes it.
+	orgIntake *orgintake.Route
+	// orgStream serves the internal state stream of one Organization, read
+	// by the Organization gateway (internal/orgstream, CTL-710). buildRouter
+	// makes it.
+	orgStream *orgstream.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -49,10 +63,16 @@ type routeDeps struct {
 // TestRoutesGolden pins the table this function builds.
 func buildRouter(d routeDeps) chi.Router {
 	corsOrigin, log, h := d.corsOrigin, d.log, d.h
-	d.self = sovself.New(h.SovereignSelf, log)
+	if d.self == nil { // a test gives its own
+		d.self = sovself.New(h.SovereignSelf, log)
+	}
 	d.tokens = agenttoken.New(h.GetHandoverSigner(), jobauth.InCluster, h.AuditBus(), log)
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
 	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
+	d.orgIntake = orgintake.New(log, jobauth.InCluster, orgIntakeIntent.deps, h.InstallInitialApplications, orgIntakeApps.deps, os.Getenv)
+	streamBus := orgstream.NewBus() // one bus subscription per process (CTL-710)
+	streamBus.Start(log, strings.TrimSpace(os.Getenv("CATALYST_NATS_URL")))
+	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -91,7 +111,6 @@ func buildRouter(d routeDeps) chi.Router {
 	registerPublicDeployments(r, d)
 	registerPublicSubdomains(r, d)
 	registerPublicCredentials(r, d)
-	registerPublicSSHKey(r, d)
 	registerPublicRegistrar(r, d)
 	registerPublicTenant(r, d)
 	registerPublicSovereign(r, d)
@@ -140,9 +159,12 @@ func buildRouter(d routeDeps) chi.Router {
 		registerSessionRefs(rg, d)
 		registerSessionOrg(rg, d)
 		registerSessionOrganizations(rg, d)
+		registerSessionUserCredential(rg, d)
+		registerSessionMigration(rg, d)
 		registerSessionBilling(rg, d)
 		registerSessionSovereign(rg, d)
 		registerSessionOps(rg, d)
+		registerSessionChangeProposals(rg, d)
 	})
 	return r
 }

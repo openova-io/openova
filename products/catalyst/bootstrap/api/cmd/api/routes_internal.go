@@ -1,6 +1,106 @@
 package main
 
-import "github.com/go-chi/chi/v5"
+import (
+	"context"
+	"crypto/rsa"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+)
+
+// newRecordsMove serves both ends of the move of the released children to a
+// replacement parent (internal/lifecycle/records_move.go): the old parent
+// signs with its hand-over signer; the replacement parent verifies with the
+// public key it was born with, its parent's, read from the file the
+// hand-over reads (handler/auth_handover.go), and knows its own FQDN as the
+// record import does.
+func newRecordsMove(log *slog.Logger, h *handler.Handler) *lifecycle.RecordsMove {
+	return &lifecycle.RecordsMove{
+		Store: handler.Custody(h),
+		Log:   log,
+		Sign: func(c jwt.Claims) (string, error) {
+			s := h.GetHandoverSigner()
+			if s == nil {
+				return "", lifecycle.ErrNoSigner
+			}
+			return s.SignCustomClaims(c)
+		},
+		OwnFQDN:   ownFQDN,
+		ParentKey: parentKey,
+	}
+}
+
+// newParentCalls verifies the calls the parent makes at hand-over
+// (internal/parentcall) with the same name and the same key.
+func newParentCalls(log *slog.Logger) parentcall.Verifier {
+	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Log: log}
+}
+
+// onSovereign puts check in front of a route on a Sovereign only. On a parent,
+// which has no SOVEREIGN_FQDN, the route's handler does its own check.
+func onSovereign(check func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		checked := check(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			checked.ServeHTTP(w, r)
+		})
+	}
+}
+
+// childRegions lets a Sovereign that is itself a parent take the calls of its
+// children's regions on a route its own parent calls too. In mode mothership a
+// request whose bearer token is no JWT reaches the handler marked, and the
+// handler compares the token with the one of the record the call names
+// (internal/deploymentbearer: hexadecimal, never a dot). Every other request
+// goes to parent.
+func childRegions(isMothership func() bool, parent func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		fromParent := parent(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token := deploymentbearer.Token(r.Header.Get("Authorization"))
+			if token != "" && !strings.Contains(token, ".") && isMothership() {
+				next.ServeHTTP(w, kubeconfigroute.AsChildRegion(r))
+				return
+			}
+			fromParent.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ownFQDN is the name this Sovereign was born with.
+func ownFQDN() string {
+	if v := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN")); v != "" {
+		return v
+	}
+	return os.Getenv("SOVEREIGN_FQDN")
+}
+
+// parentKey reads the parent's public key from the file the sign-in hand-over
+// reads (handler/auth_handover.go).
+func parentKey() (*rsa.PublicKey, error) {
+	path := os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_PATH")
+	if path == "" {
+		path = os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_KEY_PATH")
+	}
+	if path == "" {
+		path = handler.DefaultHandoverJWTPublicKeyPath
+	}
+	return lifecycle.ParentKeyAt(path)
+}
 
 func registerPublicInternal(r chi.Router, d routeDeps) {
 	h := d.h
@@ -13,10 +113,22 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// contract (PR #976 closed the URL routing half).
 	//
 	// Outside RequireSession: cross-cluster ingress at handover happens
-	// before any operator session exists on the child. Validation is
-	// instead done by FQDN match against CATALYST_OTECH_FQDN env — a
-	// record claiming a different FQDN is rejected.
-	r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
+	// before any operator session exists on the child. The caller proves
+	// itself with a token the parent signed for this Sovereign and this
+	// route (internal/parentcall); the handler then rejects a record that
+	// names another FQDN.
+	r.Group(func(r chi.Router) {
+		r.Use(newParentCalls(d.log).Only(parentcall.DeploymentsImport))
+		r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
+	})
+
+	// The replacement parent takes the tombstones of the old parent's
+	// released children (internal/lifecycle/records_move.go): outside the
+	// session, as the import above, and only in mothership mode. The bundle
+	// must carry the signature of the key this Sovereign was born with, its
+	// parent's; a record that is not a tombstone, or names this Sovereign,
+	// refuses the whole bundle.
+	r.With(d.self.MothershipOnly).Post(lifecycle.ImportReleasedPath, newRecordsMove(d.log, h).Import)
 
 	// /api/v1/internal/jobs/import — Sovereign-side receiver for the
 	// mother's handover jobs snapshot (Refs #3263 #3277). The chroot's
@@ -24,12 +136,15 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// the secondary regions' install rows live solely in the mothership
 	// store, so the chroot /jobs page showed half the regions until the
 	// mother started shipping its rows here at handover. Same auth model
-	// as /api/v1/internal/deployments/import — no operator session
-	// exists on the child at handover time; validation is by FQDN match
-	// against CATALYST_OTECH_FQDN + the safe-id regex on deploymentId.
+	// as /api/v1/internal/deployments/import: a token the parent signed for
+	// this Sovereign and this route, then the FQDN match and the safe-id
+	// regex on deploymentId in the handler.
 	// Idempotent: jobs.Store.ImportSnapshot never regresses a terminal
 	// row and preserves the chroot's own region-a rows.
-	r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
+	r.Group(func(r chi.Router) {
+		r.Use(newParentCalls(d.log).Only(parentcall.JobsImport))
+		r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
+	})
 
 	// In-cluster Self-Sovereignty Cutover trigger (issue #935 Bug 2).
 	// The bp-self-sovereign-cutover chart's auto-trigger Helm
@@ -49,25 +164,33 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// rejects every Job request with 401 `unauthenticated`, which is
 	// what was hanging cutover on otech113 2026-05-05 (issue #935).
 	r.Post("/api/v1/internal/cutover/trigger", h.HandleCutoverInternalTrigger)
-
+	// The storefront's order (CTL-205): the provisioning service creates the
+	// Organization of an order here, authenticated like the cutover trigger
+	// above (TokenReview + an allow-list naming its ServiceAccount). The route
+	// commits the Organization's file with the order's commerce block, once
+	// per order, and the files of the plan's initial Applications.
+	r.Post("/api/v1/internal/organizations", d.orgIntake.HandleCreate)
+	// CTL-207: the day-2 install and uninstall of one product of an Organization.
+	r.Post("/api/v1/internal/organizations/{id}/applications", d.orgIntake.HandleApplications)
+	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
+	// CTL-207: the deletion of an Organization when its tenant is deleted.
+	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
 	// Billing enforcement from the chargeback application (products/
-	// chargeback DESIGN.md §9, EPIC #6867). The collections Enforcer is a
-	// Pod with a projected ServiceAccount token and no operator session, so
-	// the operator-only suspend/resume routes inside RequireSession below
-	// refused every call it made and the Organization was never suspended
-	// at the platform. These twins authenticate EXACTLY like the cutover
-	// trigger above — TokenReview on the bearer + the allow-list in
-	// internal/handler/internal_auth.go (system:serviceaccount:chargeback:
-	// chargeback) — and then commit the same decision to the Organization's
-	// file as the operator routes do (intent.ApplyEntitlementDecision).
-	r.Post("/api/v1/internal/organizations/{id}/suspend", h.HandleInternalSuspendOrganization)
-	r.Post("/api/v1/internal/organizations/{id}/resume", h.HandleInternalResumeOrganization)
-	// #6971 — the BSS spend-limit stop on a grow Organization: the same
-	// ServiceAccount door and allow-list, committing spec.overageStoppedUntil
-	// (the org-controller then renders the Organization capped until that
-	// instant) and clearing it.
-	r.Post("/api/v1/internal/organizations/{id}/overage-stop", h.HandleInternalOverageStopOrganization)
-	r.Post("/api/v1/internal/organizations/{id}/overage-resume", h.HandleInternalOverageResumeOrganization)
+	// chargeback DESIGN.md §9.6, EPIC #6867) arrives as events only
+	// (CTL-195, BSS-112): suspend, resume, overage-stop and overage-resume
+	// are entitlement.decision.v1 events on the bus, which this consumer
+	// commits to the Organization's file (intent.ApplyEntitlementDecision)
+	// with the trailer Decision-Id. No HTTP route of chargeback's remains.
+	// Registering the internal routes starts the consumer for the life of
+	// the process, as registerPublicCommerce starts the offer consumer:
+	// main() may not grow.
+	startEntitlementConsumer(context.Background(), d.log, os.Getenv, h.AuditBus())
+	// The state stream of one Organization (CTL-710): the Organization
+	// gateway, once it has checked that its User is a member, reads here the
+	// changes of the Organization and of its namespace, authenticated like
+	// the routes above (TokenReview + an allow-list naming its
+	// ServiceAccount), and passes them to the console and the storefront.
+	r.Get("/api/v1/internal/organizations/{id}/stream", d.orgStream.HandleStream)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

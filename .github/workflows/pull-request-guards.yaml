@@ -276,6 +276,12 @@ jobs:
         run: |
           chmod +x scripts/check-no-persona-machinery.sh
           ./scripts/check-no-persona-machinery.sh
+      - name: 'release-key-copy | G12 self-test (a changed or missing key copy fails)'
+        if: ${{ !cancelled() }}
+        run: sh scripts/check-release-key-copy.sh --self-test
+      - name: 'release-key-copy | G12 the key copy of the image-signature policy is byte-equal to keys/release-cosign.pub'
+        if: ${{ !cancelled() }}
+        run: sh scripts/check-release-key-copy.sh
       - name: 'release-key | Self-test of the guard (every rule can fail)'
         if: ${{ !cancelled() }}
         run: python3 scripts/check-release-key.py --self-test

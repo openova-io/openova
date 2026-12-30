@@ -1,0 +1,41 @@
+{
+  "about": "The Context cases of postgres v1: each case is base with set merged in, and per implementation the message its chart refuses it with, or an empty string when the chart renders it. The render test of platform/postgres-managed/chart and the install route's Go check (products/catalyst/bootstrap/api/internal/capability/binding, CheckContext) read these cases, so a rule that changes on one side only fails a test. Each of documents is a whole organizationContexts, the own list empty: every map in a namespace's list is base with that map merged in; fill adds, per Organization, that many Contexts c<i> of alias a<i> to its own namespace's list; release is the namespace the release runs in (default: the chart's namespace); the verdict is the chart's message without its bp- prefix, and CheckDocument must answer the same.",
+  "base": {
+    "name": "probe",
+    "capability": "postgres",
+    "contract": "v1",
+    "alias": "database",
+    "consumer": {"blueprint": "bp-capability-probe", "application": "probe", "namespace": "acme", "mode": "shared"},
+    "binding": {"path": "mounted/data/acme/shared/binding-database/e1"}
+  },
+  "cases": [
+    {"case": "the canonical Context", "set": {}, "bp-postgres-managed": ""},
+    {"case": "the highest epoch of nine digits", "set": {"binding": {"path": "mounted/data/acme/shared/binding-database/e999999999"}}, "bp-postgres-managed": ""},
+    {"case": "a field the chart does not read", "set": {"retentionDays": 7}, "bp-postgres-managed": ""},
+    {"case": "a name that is not an Application name", "set": {"name": "Probe_1"}, "bp-postgres-managed": "name \"Probe_1\" is not an Application name"},
+    {"case": "another capability", "set": {"capability": "object-storage"}, "bp-postgres-managed": "capability \"object-storage\", want postgres"},
+    {"case": "another contract version", "set": {"contract": "v2"}, "bp-postgres-managed": "contract \"v2\", want v1"},
+    {"case": "an alias that is not an alias", "set": {"alias": "9x"}, "bp-postgres-managed": "alias \"9x\" is not an alias"},
+    {"case": "a consumer that is not a map", "set": {"consumer": "acme"}, "bp-postgres-managed": "consumer is not a map"},
+    {"case": "a consumer namespace that is not a namespace", "set": {"consumer": {"namespace": "Acme!"}}, "bp-postgres-managed": "consumer.namespace \"Acme!\" is not a namespace"},
+    {"case": "a binding that is not a map", "set": {"binding": "mounted"}, "bp-postgres-managed": "binding is not a map"},
+    {"case": "a binding path of another namespace", "set": {"binding": {"path": "mounted/data/other/shared/binding-database/e1"}}, "bp-postgres-managed": "binding.path \"mounted/data/other/shared/binding-database/e1\" is not mounted/data/acme/shared/binding-database/e<N>"},
+    {"case": "an epoch 0", "set": {"binding": {"path": "mounted/data/acme/shared/binding-database/e0"}}, "bp-postgres-managed": "binding.path \"mounted/data/acme/shared/binding-database/e0\" is not mounted/data/acme/shared/binding-database/e<N>"},
+    {"case": "an epoch of ten digits", "set": {"binding": {"path": "mounted/data/acme/shared/binding-database/e1000000000"}}, "bp-postgres-managed": "binding.path \"mounted/data/acme/shared/binding-database/e1000000000\" is not mounted/data/acme/shared/binding-database/e<N>"}
+  ],
+  "documents": [
+    {"case": "two Organizations' sections", "document": {"acme": {"acme": [{}]}, "bravo": {"bravo": [{"consumer": {"namespace": "bravo"}, "binding": {"path": "mounted/data/bravo/shared/binding-database/e1"}}]}}, "bp-postgres-managed": ""},
+    {"case": "no Context in another namespace", "document": {}, "release": "default", "bp-postgres-managed": ""},
+    {"case": "64 Contexts of two Organizations", "document": {}, "fill": {"acme": 32, "bravo": 32}, "bp-postgres-managed": ""},
+    {"case": "33 and 32 Contexts of two Organizations", "document": {}, "fill": {"acme": 33, "bravo": 32}, "bp-postgres-managed": "databases and organizationContexts have 65 Contexts, more than 64, the most one PostgresInstance holds"},
+    {"case": "a document that is not a map", "document": "acme", "bp-postgres-managed": "organizationContexts is not a map"},
+    {"case": "a section that is not a map", "document": {"acme": ["probe"]}, "bp-postgres-managed": "organizationContexts.acme is not a map"},
+    {"case": "Contexts that are not a list", "document": {"acme": {"acme": {"probe": {}}}}, "bp-postgres-managed": "organizationContexts.acme.acme is not a list"},
+    {"case": "a Context that is not a map", "document": {"acme": {"acme": ["probe"]}}, "bp-postgres-managed": "organizationContexts.acme.acme[0] is not a map"},
+    {"case": "a Context the chart refuses, in a section", "document": {"acme": {"acme": [{"alias": "9x"}]}}, "bp-postgres-managed": "organizationContexts.acme.acme[0]: alias \"9x\" is not an alias"},
+    {"case": "a Context in the section of another namespace", "document": {"bravo": {"bravo": [{}]}}, "bp-postgres-managed": "organizationContexts.bravo.bravo[0]: consumer.namespace \"acme\" is not the section's namespace bravo"},
+    {"case": "one Context listed twice", "document": {"acme": {"acme": [{}, {}]}}, "bp-postgres-managed": "organizationContexts.acme.acme[1]: the Context acme/probe/database is listed twice"},
+    {"case": "two Applications of one Organization with one alias", "document": {"acme": {"acme": [{}, {"name": "wiki", "binding": {"path": "mounted/data/acme/shared/binding-database/e2"}}]}}, "bp-postgres-managed": "organizationContexts.acme.acme[1]: the Context acme/wiki/database is bound to mounted/data/acme/shared/binding-database, the binding of the Context acme/probe/database: two consumers of one binding path read each other's credentials"},
+    {"case": "Contexts in a release of another namespace", "document": {"acme": {"acme": [{}]}}, "release": "default", "bp-postgres-managed": "a release with Contexts runs in namespace catalyst-infra (namespace), not default"}
+  ]
+}

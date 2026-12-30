@@ -323,31 +323,31 @@ func decodeBlueprintEditPRBody(raw []byte, defaultOrg string) (blueprintEditPRRe
 
 // ── deployment-org resolution ───────────────────────────────────────
 
-// deploymentDefaultOrg returns the canonical Org slug for a
-// deployment. For EPIC-2 chroot Sovereigns the FQDN-derived slug is
-// the canonical anchor. The function intentionally mirrors what the
-// shared-blueprints repo path uses so the publish handler's path
-// computation lines up with the Gitea reality.
+// deploymentDefaultOrg returns the Gitea Org that the blueprint routes use
+// when a request names none: the Sovereign's own Organization.
 //
-// Falls back to the empty string when no deployment is wired (the
-// caller defaults to "default-org" downstream).
+// The name comes from spineOrganizationSlug, the function that names the
+// Organization which this API commits at start-up: the whole address with
+// dashes for dots, e.g. "env1.example.com" → "env1-example-com". It must
+// not be computed here a second time. With a second derivation the list of
+// curatable Blueprints reads another Org than the one a Blueprint was
+// published into, and answers an empty list.
+//
+// It returns the empty string when there is no deployment or when the
+// deployment has no address; the caller then uses "default-org".
 func (h *Handler) deploymentDefaultOrg(depID string) string {
 	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok || dep == nil {
 		return ""
 	}
+	// spineOrganizationSlug takes dep.mu itself, so release it first.
 	dep.mu.Lock()
-	defer dep.mu.Unlock()
-	// Prefer an explicitly tracked org-slug when the deployment carries
-	// one; fall back to the FQDN's first label.
 	fqdn := strings.TrimSpace(dep.Request.SovereignFQDN)
+	dep.mu.Unlock()
 	if fqdn == "" {
+		// Without an address the slug is made from the deployment's id,
+		// which names no Gitea Org.
 		return ""
 	}
-	// First label of the FQDN is the canonical org anchor. e.g.
-	// "omantel.biz" → "omantel".
-	if i := strings.Index(fqdn, "."); i > 0 {
-		return strings.ToLower(fqdn[:i])
-	}
-	return strings.ToLower(fqdn)
+	return spineOrganizationSlug(dep)
 }

@@ -313,8 +313,13 @@ func read(ctx context.Context, q querier, id string, lock bool) (Consent, bool, 
 }
 
 // applyEvent applies one event to c through the transition table and writes the state, the
-// fields set changes, and the one new history row. A refused transition writes nothing.
+// fields set changes, the one new history row and the event of the outbox. A refused transition
+// writes nothing.
 func applyEvent(ctx context.Context, tx pgx.Tx, c Consent, event consent.Event, actor consent.Actor, reason string, at time.Time, set func(*Consent)) (Consent, error) {
+	rty, err := ConsentRTY(c.Family)
+	if err != nil {
+		return Consent{}, err
+	}
 	r := consent.Record{Family: c.Family, State: c.State, History: slices.Clone(c.History)}
 	if err := r.Apply(event, actor, reason, at); err != nil {
 		return Consent{}, err
@@ -328,6 +333,9 @@ func applyEvent(ctx context.Context, tx pgx.Tx, c Consent, event consent.Event, 
 		return Consent{}, fmt.Errorf("store: write %s: %w", c.ID, err)
 	}
 	if err := insertHistory(ctx, tx, c.ID, c.History[len(c.History)-1]); err != nil {
+		return Consent{}, err
+	}
+	if err := appendEvent(ctx, tx, c.ClientID, c.ID, rty, at); err != nil {
 		return Consent{}, err
 	}
 	return c, nil

@@ -1,0 +1,24 @@
+# A snapshot of a virtual machine of the local pack, the shape its writer
+# creates in the machine's namespace (contract C6, sections Compositions and
+# selection and Single writer; INF-470): the patch controller before it
+# patches a machine, or the sovereign-admin. The writer fills __NAME__
+# (snapshot name), __MACHINE__ (the VirtualMachine's name) and __CLOUD_ID__
+# (its status.cloudId, copied because a Composition reads only its own
+# composite). The Composition virtualmachinesnapshot-native of the pack
+# (clusters/_template/providers/local/compositions/virtualmachinesnapshot-native.yaml)
+# makes it the unit Workspace of the module day2/virtualmachinesnapshot,
+# which captures nothing and reports no identifier; the facts and the
+# bootstrap inputs come from variable files and the engine asks for no
+# credential.
+#
+# machineRef is fixed at creation.
+apiVersion: compose.openova.io/v1alpha1
+kind: VirtualMachineSnapshot
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  machineRef:
+    name: "__MACHINE__"
+    cloudId: "__CLOUD_ID__"
+  retainDays: 7

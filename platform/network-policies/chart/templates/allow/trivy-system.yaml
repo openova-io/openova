@@ -14,6 +14,9 @@ holds: harbor.openova.io and ghcr.io name the images of the kit charts
 (ghcr.io serves its blobs from pkg-containers.githubusercontent.com), and the
 few Docker Hub images (docker.io/...) are read from index.docker.io,
 registry-1.docker.io, auth.docker.io and production.cloudflare.docker.com.
+While .Values.registryHost is set, the entities host and remote-node on 443 too:
+the cluster's DNS pins the registry's name to the addresses of the gateway,
+which are nodes (ADR-0048), and Cilium never matches a node by a DNS name.
 Left denied: an image of another registry (gcr.io, registry.k8s.io, quay.io)
 is not scanned; namespace kube-system is not scanned at all
 (excludeNamespaces).
@@ -32,5 +35,9 @@ egress:
       - matchName: {{ . | quote }}
       {{- end }}
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- if .Values.registryHost }}
+  - toEntities: [host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}

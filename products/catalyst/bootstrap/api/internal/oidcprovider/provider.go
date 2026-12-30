@@ -93,10 +93,16 @@ type Provider struct {
 	// "catalyst-pin" by default.
 	ExpectedClientID string
 
+	// RedirectURI is the one address a code is sent to: the endpoint of
+	// Keycloak's broker for this client. /oidc/auth refuses a request with any
+	// other redirect_uri, compared character by character (RFC 9700, 4.1.3).
+	// Empty: every request is refused.
+	RedirectURI string
+
 	// ExpectedClientSecret is the static client_secret Keycloak's broker
-	// presents at /oidc/token. Sourced from the
-	// catalyst-pin-broker-credentials Secret (reflector-mirrored from
-	// keycloak ns; same pattern as catalyst-kc-sa-credentials).
+	// presents at /oidc/token. Read by main.go from the file
+	// client-secret of the Secret catalyst-pin-broker, which the chart
+	// reads from the store (SEC-224; no reflected copy, no env var).
 	ExpectedClientSecret string
 
 	// Signer is the RS256 signer used for id_token + access_token.
@@ -110,9 +116,22 @@ type Provider struct {
 	// the rest of catalyst-api's auth-gate internals.
 	SessionSubjectFromCookie func(*http.Request) (subject string, groups []string, err error)
 
+	// OrganizationConsole says whether host is the console of an Organization
+	// of this installation where the platform's own route, and no route of the
+	// Organization, answers /oidc/auth. Only such a host is asked for a session
+	// when the request names one (ConsoleParam). nil: no Organization console
+	// is asked.
+	OrganizationConsole func(host string) bool
+
 	// codes is the in-memory single-use code store. Codes expire in 60s.
 	codes sync.Map // map[string]codeEntry
 }
+
+// ConsoleParam is the query parameter of /oidc/auth that names the console
+// host of the Organization whose application the person opens. The
+// application's sign-in gate sets it, and Keycloak hands it on (the
+// forwardParameters of its identity provider catalyst-pin).
+const ConsoleParam = "openova_console"
 
 // Signer is the minimal contract this package needs from handoverjwt.Signer.
 type Signer interface {
@@ -163,8 +182,15 @@ func (p *Provider) Discovery(w http.ResponseWriter, r *http.Request) {
 // completed PIN-verify within the cookie's TTL). On success we mint a
 // one-time code keyed to the subject and 302 back to KC's redirect_uri.
 //
-// On missing/invalid cookie we 302 the operator BACK to the catalyst-ui
-// login page with ?return_to=<the_oidc_auth_url>, so they can complete
+// The session cookie belongs to the console host alone, and Keycloak sends
+// the browser to the API host. So without a session the API host answers 302
+// to the same path and query on the console host, which reads the cookie. A
+// member of an Organization has the session on the Organization's console
+// host: when the request names one (ConsoleParam), that host is asked first
+// and the Sovereign's console after it.
+//
+// Without a session on any of them, we 302 the person to the login page of the
+// Sovereign's console with ?next=<the_oidc_auth_url>, so they can complete
 // the PIN flow and retry — the brokered flow resumes seamlessly because
 // KC preserves its `state` parameter across the bounce.
 func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
@@ -188,19 +214,20 @@ func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing redirect_uri", http.StatusBadRequest)
 		return
 	}
+	// Before anything is answered with a redirect, on every host: a person is
+	// sent only to the sign-in server, and only its address is carried on.
+	if redirectURI != p.RedirectURI {
+		http.Error(w, "invalid redirect_uri", http.StatusBadRequest)
+		return
+	}
 	_ = scope // openid is implied; we always return openid + email + groups claims
 
-	// Validate the catalyst_session cookie. If absent, push the operator
-	// back through the PIN flow with return_to=<this URL> so the broker
-	// flow can resume after PIN verify lands them back here.
+	// Validate the catalyst_session cookie. If absent, ask the next host that
+	// may hold it, then push the person through the PIN flow with
+	// next=<this URL> so the broker flow can resume after PIN verify.
 	subject, groups, err := p.SessionSubjectFromCookie(r)
 	if err != nil || subject == "" {
-		// Reconstruct the full /oidc/auth URL so PIN verify can bounce
-		// back here with the SAME state + redirect_uri that KC sent.
-		original := p.IssuerURL + "/oidc/auth?" + r.URL.RawQuery
-		// Convention: catalyst-ui /login accepts a `next` param.
-		loginURL := loginURLForBounce(p.IssuerURL, original)
-		http.Redirect(w, r, loginURL, http.StatusFound)
+		http.Redirect(w, r, p.withoutSession(requestHost(r), q.Get(ConsoleParam), r.URL.RawQuery), http.StatusFound)
 		return
 	}
 
@@ -407,6 +434,40 @@ func writeTokenError(w http.ResponseWriter, status int, errCode, detail string) 
 	})
 }
 
+// withoutSession is where a browser goes that has no session on host: the API
+// host, the console of the named Organization, the Sovereign's console, and
+// from the last of them to its sign-in page. Each step goes forward only, so
+// the walk ends. Every address keeps the query as Keycloak sent it (the state
+// and the redirect_uri).
+//
+// organization comes from the request, and anybody can make the request. It is
+// used only while OrganizationConsole accepts it, and only for this one path,
+// which answers a session it holds and else sends the browser on. The sign-in
+// page is always the Sovereign's: an application of an Organization may serve
+// any other path of the Organization's console host, so a person who has to
+// sign in is never sent to a page there.
+func (p *Provider) withoutSession(host, organization, rawQuery string) string {
+	const path = "/oidc/auth?"
+	console, issuerHost := consoleOrigin(p.IssuerURL)
+	next := console + path + rawQuery
+	organization = strings.ToLower(strings.TrimSpace(organization))
+	if issuerHost != "" && p.OrganizationConsole != nil && p.OrganizationConsole(organization) {
+		scheme, consoleHost, _ := strings.Cut(console, "://")
+		switch {
+		case organization == consoleHost:
+		case host == issuerHost:
+			return scheme + "://" + organization + path + rawQuery
+		case host == organization:
+			return next
+		}
+	}
+	if issuerHost != "" && host == issuerHost {
+		return next
+	}
+	// Convention: catalyst-ui /login accepts a `next` param.
+	return loginURLForBounce(console, next)
+}
+
 // loginURLForBounce constructs the catalyst-ui /login URL with a
 // next= param that, after PIN verify completes, sends the browser back
 // to the original /oidc/auth URL (preserving KC's state + redirect_uri
@@ -415,17 +476,36 @@ func writeTokenError(w http.ResponseWriter, status int, errCode, detail string) 
 // Note that catalyst-ui's PIN-verify success handler must allow `next`
 // values that point to the same host the UI is served from (the
 // auth-gate sanitizeNextParam already enforces this).
-func loginURLForBounce(issuerURL, returnTo string) string {
-	u, err := url.Parse(issuerURL)
-	if err != nil {
-		return "/login"
-	}
-	// catalyst-ui is at console.<sov-fqdn>; catalyst-api is at
-	// api.<sov-fqdn>. Both share the parent FQDN, so derive the UI
-	// origin by swapping the hostname prefix.
-	uiHost := strings.Replace(u.Host, "api.", "console.", 1)
-	uiOrigin := u.Scheme + "://" + uiHost
+func loginURLForBounce(console, returnTo string) string {
 	v := url.Values{}
 	v.Set("next", returnTo)
-	return uiOrigin + "/login?" + v.Encode()
+	return console + "/login?" + v.Encode()
+}
+
+// consoleOrigin returns the origin of the console that belongs to the issuer
+// (catalyst-ui is at console.<sov-fqdn>, catalyst-api at api.<sov-fqdn>), and
+// the issuer's own host name when the console has another one. The host is ""
+// when both share one host: then there is no second host to ask. Both come
+// from the configuration, never from the request.
+func consoleOrigin(issuerURL string) (origin, issuerHost string) {
+	u, err := url.Parse(issuerURL)
+	if err != nil || u.Host == "" {
+		return "", ""
+	}
+	if rest, ok := strings.CutPrefix(u.Host, "api."); ok {
+		return u.Scheme + "://console." + rest, strings.ToLower(u.Hostname())
+	}
+	return u.Scheme + "://" + u.Host, ""
+}
+
+// requestHost is the host name the browser asked for: the first entry of
+// X-Forwarded-Host when the gateway sets it, else the Host header, without a
+// port.
+func requestHost(r *http.Request) string {
+	host, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Host"), ",")
+	if host = strings.TrimSpace(host); host == "" {
+		host = r.Host
+	}
+	host, _, _ = strings.Cut(host, ":")
+	return strings.ToLower(host)
 }

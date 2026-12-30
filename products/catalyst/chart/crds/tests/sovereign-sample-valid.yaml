@@ -98,3 +98,13 @@ spec:
   parentDomains:
     - name: openova.io
       role: primary
+  catalog:
+    capabilities:
+      - name: object-storage
+        offered: [bp-object-bucket, bp-object-bucket-managed]
+        default: bp-object-bucket
+        organizationChoice: allowed
+      - name: database
+        offered: [bp-postgres]
+        default: bp-postgres
+        organizationChoice: fixed

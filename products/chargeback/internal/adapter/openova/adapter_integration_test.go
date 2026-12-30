@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
+	"github.com/openova-io/openova/products/chargeback/internal/settle"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 	"github.com/openova-io/openova/products/chargeback/internal/testdb"
 )
@@ -87,7 +88,8 @@ func TestIntegrationOrgSyncAgainstStore(t *testing.T) {
 }
 
 // TestIntegrationBillingHookOnIssuedStatement: a real issued statement of a
-// real-billing Organization posts its total once, keyed by the statement id.
+// billed Organization asks the wallet of its order for the whole open
+// balance once, keyed by the statement id.
 func TestIntegrationBillingHookOnIssuedStatement(t *testing.T) {
 	st := testdb.Open(t)
 	ctx := context.Background()
@@ -111,12 +113,15 @@ func TestIntegrationBillingHookOnIssuedStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued, err := st.IssueStatement(ctx, draft.ID)
+	if _, err := st.IssueStatement(ctx, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	issued, err := st.GetStatement(ctx, store.OperatorScope, draft.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var got meteringPayload
+	var got debitSeen
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -124,16 +129,20 @@ func TestIntegrationBillingHookOnIssuedStatement(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ledger_entry_id": "led-1", "duplicate": false})
 	}))
 	defer srv.Close()
-	hook := &BillingHook{URL: srv.URL, Token: "t", Metrics: metrics.New()}
+	hook := &BillingHook{URL: srv.URL, BearerFile: bearerFile(t, "t"), Orders: &orders{ids: map[string]string{"agwalk": "ord-agwalk"}}, Metrics: metrics.New()}
 	cust, err := st.GetCustomer(ctx, store.OperatorScope, c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hook.StatementIssued(ctx, issued, cust); err != nil {
+	res, err := engineAsk(ctx, hook, settle.Request{Statement: issued, Customer: cust, Purpose: settle.PurposeCollection, IntentID: "att-agwalk"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || got.Metadata.RequestID != issued.ID || got.AmountMicroOMR != -10500000 || got.CustomerID != "agwalk" {
-		t.Fatalf("hook payload = %+v calls=%d", got, calls)
+	if res.Outcome != settle.Settled || res.Reference != "led-1" {
+		t.Fatalf("result = %+v, want settled as led-1", res)
+	}
+	if calls != 1 || got.Metadata.RequestID != "att-agwalk" || got.AmountMicroOMR != -10500000 || got.OrderID != "ord-agwalk" {
+		t.Fatalf("debit = %+v calls=%d", got, calls)
 	}
 }
 

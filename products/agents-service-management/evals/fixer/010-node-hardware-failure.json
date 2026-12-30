@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The cause is a failed disk of node-7, which is not in the repository; the platform replaces the node."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000010",
+      "openedAt": "2026-12-02T10:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "two pods of payments are pending"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "node",
+        "entityRef": "c1/node-7",
+        "kind": "node-not-ready",
+        "state": "open",
+        "title": "node-7 is not ready, its disk reports read errors"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/payments",
+        "kind": "pod-pending",
+        "state": "open",
+        "title": "2 pods of payments are pending, no node has room"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The cause is a failed disk of node-7, which is not in the repository; the platform replaces the node.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000010",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/10",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

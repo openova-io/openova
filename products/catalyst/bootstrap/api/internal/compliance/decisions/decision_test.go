@@ -63,7 +63,7 @@ func TestState(t *testing.T) {
 		"expired at now == expiresAt":               {waiver(approve(omar)), oneApproval, t0.Add(4 * time.Minute), StateExpired},
 		"expired with no expiresAt":                 {noExpiry, oneApproval, t0, StateExpired},
 		"active with two distinct approvers of two": {waiver(approve(omar), approve(lina)), two, t0, StateActive},
-		"a decision of another kind has no state":   {Spec{Decision: "remediate"}, oneApproval, t0, ""},
+		"a decision of another kind has no state":   {Spec{Decision: "accept"}, oneApproval, t0, ""},
 	} {
 		if got := State(c.s, c.p, c.now); got != c.want {
 			t.Errorf("%s: State = %q, want %q", name, got, c.want)

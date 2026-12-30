@@ -1,0 +1,31 @@
+# The values of the Huawei provider pack for bp-machine-operations: the
+# document provider-values-bp-machine-operations that the release of kit slot 64
+# (clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml) reads through
+# an optional spec.valuesFrom entry, in every region. The release's own values
+# win over this document.
+#
+# provider.inventory says that the pack's adapter lists the machines of a cloud
+# account (internal/providers/huawei/inventory.go of catalyst-api), so the
+# chart may render the source
+# cloud-account; the source names the pack and the region of the Sovereign
+# (CLOUD_REGION of the pack's substitutes). The source stays off,
+# sources.cloudAccount.enabled at the chart's default false, until the hand-over
+# writes the account's key to the reader machine-ops/cloud-credential and the
+# release names its file (sources.cloudAccount.credentialFile). The label
+# reconcile.fluxcd.io/watch: Enabled makes helm-controller upgrade the release
+# as soon as this document changes, not at the release's next interval.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-bp-machine-operations
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    provider:
+      inventory: true
+    sources:
+      cloudAccount:
+        provider: huawei
+        cloudRegion: "${CLOUD_REGION}"

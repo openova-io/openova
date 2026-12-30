@@ -18,8 +18,8 @@ spec:
   compute:
     image: catalyst-local-machine
     flavors:
-      - {name: small, vcpu: 2, memoryGiB: 4, roles: [control-plane, worker]}
-      - {name: medium, vcpu: 4, memoryGiB: 8, roles: [control-plane, worker]}
+      - {name: small, vcpu: 2, memoryGiB: 4, roles: [control-plane, worker, virtual-machine]}
+      - {name: medium, vcpu: 4, memoryGiB: 8, roles: [control-plane, worker, virtual-machine]}
     defaults: {controlPlaneFlavor: medium, workerFlavor: small}
   storage: {defaultClass: local-path, driver: rancher.io/local-path}
   objectStorage: {checksumAlgorithm: ""}
@@ -27,5 +27,20 @@ spec:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 0}
+  identity: {mode: minted, ownKey: {keyIdField: "", keySecretField: ""}}
   capabilities: {multiRegion: true, multiCloudRegion: false}
-  day2: {contracts: []}
+  # No objectbucket (CLD-221): a local Sovereign's buckets are SeaweedFS
+  # buckets of the one release bp-object-bucket. A key scoped to one bucket
+  # can be made only from the SeaweedFS namespace, so one instance serves
+  # every consumer (platform/object-bucket/chart/values.yaml, lines 1-4); it
+  # makes one bucket and key per Context of its list buckets, which nothing
+  # but the install API writes (same file, lines 6-17); a Context taken out of
+  # the list loses its key and binding and keeps its bucket
+  # (platform/object-bucket/chart/templates/jobs.yaml, lines 9-13 and 38-47).
+  # A composed object cannot drive that release bucket by bucket, so the pack
+  # has no unit module and no Composition objectbucket-native, and gate CLD-G18
+  # runs on the cloud only.
+  # virtualmachinesnapshot (INF-470): the local machine has no disk to capture,
+  # so the unit returns no snapshot id and preSnapshot Required refuses.
+  machines: {snapshot: false}
+  day2: {contracts: [virtualmachine, virtualmachinesnapshot]}

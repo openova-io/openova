@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 )
 
 // The helper of a test Organization (FND-038). A check that needs an
@@ -21,7 +23,7 @@ import (
 // (docs/contracts/C9-mutating-routes.yaml), and the body of each call:
 //
 //	POST   /api/v1/organizations        {"subdomain": slug, "admin_email": slug+"@acceptance.invalid", "kind": "internal", "plan_slug": "m"}, answers 202
-//	POST   /catalyst/v1/apps/instances  {"blueprint", "org", "environment", "name", "topology": "singleton", "placement": {"regions": [the first region]}, "values"}, answers 201
+//	POST   /catalyst/v1/apps/instances  {"blueprint", "org", "environment", "name", "topology": "singleton", "placement": {"regions": [the first region]}, "values"}, answers 201 or 202 (installAccepted)
 //	DELETE /api/v1/organizations/{id}   no body, answers 2xx
 //
 // The reads: GET /api/v1/organizations (is the slug there, and its id),
@@ -140,6 +142,13 @@ func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 // (nil: the chart's defaults), in the first Environment of the Organization
 // org, singleton in the first region, and waits until it is Ready.
 func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any) error {
+	return InstallBlueprintBacked(ctx, cc, org, blueprint, name, values, nil)
+}
+
+// InstallBlueprintBacked is InstallBlueprint with the backing elements of the
+// request: one per capability the Application binds (capability, alias, mode
+// create or reuse, and the instance a reuse names). Nil sends no backing key.
+func InstallBlueprintBacked(ctx context.Context, cc *CheckContext, org, blueprint, name string, values map[string]any, backing []map[string]any) error {
 	if err := fixtureRefuse(cc, org); err != nil {
 		return err
 	}
@@ -172,12 +181,15 @@ func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, nam
 	}
 	body := map[string]any{"blueprint": blueprint, "org": org, "environment": env, "name": name, "topology": "singleton",
 		"placement": map[string]any{"regions": []string{cc.Regions[0].ID}}, "values": values}
+	if backing != nil {
+		body["backing"] = backing
+	}
 	res, err := cc.API.Do(ctx, http.MethodPost, "/catalyst/v1/apps/instances", body)
 	if err != nil {
 		return err
 	}
-	if res.Status != http.StatusCreated {
-		return fmt.Errorf("POST /catalyst/v1/apps/instances %s of %s in %s: HTTP %d (want 201): %s", name, blueprint, org, res.Status, trunc(string(res.Body), 300))
+	if err := installAccepted(res); err != nil {
+		return fmt.Errorf("POST /catalyst/v1/apps/instances %s of %s in %s: %w", name, blueprint, org, err)
 	}
 	path := "/api/v1/sovereigns/" + url.PathEscape(cc.Deploy.ID) + "/applications/" + url.PathEscape(name) + "?namespace=" + url.QueryEscape(org)
 	_, err = poll(ctx, fixtureWaits.app, fixtureWaits.every, func() (bool, string, error) {
@@ -190,6 +202,18 @@ func InstallBlueprint(ctx context.Context, cc *CheckContext, org, blueprint, nam
 	})
 	if err != nil {
 		return fmt.Errorf("the Application %s in %s is not Ready: %w", name, org, err)
+	}
+	return nil
+}
+
+// installAccepted judges the answer of POST /catalyst/v1/apps/instances. The
+// route commits the Application to Git: it answers 201 with the object when
+// Flux applied the commit while the request waited, and 202 with the change
+// when it did not yet. Both are an accepted install; whether the Application
+// comes is judged by the caller's wait for Ready.
+func installAccepted(res *api.Response) error {
+	if res.Status != http.StatusCreated && res.Status != http.StatusAccepted {
+		return fmt.Errorf("HTTP %d (want 201 or 202): %s", res.Status, trunc(string(res.Body), 300))
 	}
 	return nil
 }

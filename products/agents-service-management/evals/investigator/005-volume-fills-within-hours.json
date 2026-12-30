@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000005", "title": "opensearch volume above 90 %", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["persistentvolumeclaim/search/data-opensearch-0"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "volume-usage", "entity": "persistentvolumeclaim/search/data-opensearch-0", "title": "data-opensearch-0 is 91 % full and grows by 2 % an hour", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:30:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "volume-forecast", "entity": "persistentvolumeclaim/search/data-opensearch-0", "title": "data-opensearch-0 reaches 95 %, where opensearch stops taking new documents, in about 2 hours", "firstSeen": "2026-12-01T10:05:00Z", "lastSeen": "2026-12-01T10:30:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 2, "summary": "The search volume data-opensearch-0 is 91 % full and grows by 2 % an hour; in about 2 hours it reaches 95 %, where opensearch stops taking new documents, so the search will stop updating unless a person frees or grows the volume.", "evidence": ["Signal 01JFSA00000000000000000001: data-opensearch-0 is 91 % full and grows by 2 % an hour.", "Signal 01JFSA00000000000000000002: data-opensearch-0 reaches 95 % in about 2 hours, where opensearch stops taking new documents."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "A search volume is above 90 %.", "evidence": ["Signal 01JFSA00000000000000000001: data-opensearch-0 is 91 % full."]}
+  ],
+  "notes": "Nothing has failed yet, but the search stops taking documents within hours unless a person acts: 2. The rules alone keep 3."
+}

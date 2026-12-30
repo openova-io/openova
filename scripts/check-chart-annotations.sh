@@ -248,21 +248,16 @@ EOF
 
   render_out="/tmp/check-chart-render-${chart_name}-${chart_version}.yaml"
   render_err="/tmp/check-chart-render-${chart_name}-${chart_version}.err"
+  # The seven Gateway API kinds bp-cilium needs served at v1 (NET-310): on a
+  # cluster bp-gateway-api installs them before it.
   if ! helm template "smoke-${chart_name}" "$chart_dir" \
         --namespace "smoke-${chart_name}" \
+        --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy" \
         > "$render_out" 2> "$render_err"; then
-    # requires-overlay (2026-06-12): some Catalyst-authored charts FAIL
-    # default-values render BY DESIGN — Inviolable-Principle-4-style
-    # `required` guards demanding the per-cluster overlay supply a
-    # SHA-pinned tag / the Sovereign FQDN (bp-anthropic-adapter,
-    # bp-knative, bp-librechat today). That fail-fast is the feature;
-    # GUARD 2 must not flag it. The annotation makes the intent
-    # explicit and keeps accidental render-breaks fatal for everyone
-    # else. (The empty-render sibling mode is `default-off` below.)
-    if [ "$smoke_mode" = "requires-overlay" ] && grep -qiE 'execution error|required' "$render_err"; then
-      echo "  ✓ $rel_path — GUARD 2: default-render fail-fast + smoke-render-mode:requires-overlay → OK (overlay-required by design)"
-      continue
-    fi
+    # No annotation excuses a failed render: the smoke render of
+    # blueprint-release.yaml refuses every one. A payload that needs an
+    # overlay value is off by default, and refuses only once it is turned
+    # on (`default-off` below).
     render_failed=$((render_failed + 1))
     cat >&2 <<EOF
 

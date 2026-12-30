@@ -116,7 +116,7 @@ func serveNAT(t *testing.T, c *natCloud) string {
 	t.Helper()
 	srv := httptest.NewTLSServer(c)
 	orig := endpointFor
-	endpointFor = func(string, string) string { return srv.URL }
+	endpointFor = func(string, string, string) string { return srv.URL }
 	t.Cleanup(func() { endpointFor = orig; srv.Close() })
 	store := filepath.Join(t.TempDir(), "nat-eip-blocklist.json")
 	t.Setenv("CATALYST_HUAWEI_NAT_EIP_STATE", store)
@@ -127,7 +127,7 @@ func serveNAT(t *testing.T, c *natCloud) string {
 
 var natSpec = providers.ProvisionSpec{
 	DeploymentID: "3f83959f21abc560", SovereignFQDN: "hw99.omani.works",
-	Creds:   providers.ProviderCreds{Raw: map[string]string{"access_key": "AK", "secret_key": "SK", "project_id": "P", "region": "me-east-215"}},
+	Creds:   providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "AK", "secret_key": "SK", "project_id": "P", "region": "me-east-215"})},
 	Regions: []providers.RegionSpec{{Code: "me-east-215-a"}, {Code: "me-east-215-b"}},
 }
 

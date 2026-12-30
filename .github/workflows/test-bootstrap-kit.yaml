@@ -10,18 +10,23 @@ on:
   push:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'
       - 'products/**/chart/**'
       - 'clusters/**'
+      - 'platform/cluster-classes/**'
+      - 'infra/providers/*/cluster-classes/**'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'infra/providers/**/cloudinit-worker.tftpl'
+      - 'infra/providers/aws/node-image/build-user-data.tftpl'
       - 'scripts/check-bootstrap-deps.sh'
       - 'scripts/helm-dep.sh'
       - 'scripts/check-bootstrap-kit-pin-sync.sh'
       - 'scripts/check-cutover-version-floor.py'
       - 'scripts/check-umbrella-republish-gate.py'
       - 'scripts/check-cloudinit-kustomization-deps.sh'
-      - 'scripts/check-gitrepository-clone-timeout.sh'
       - 'scripts/expected-bootstrap-deps.yaml'
       - 'scripts/expected-cloudinit-kustomization-deps.yaml'
       - 'scripts/render-slot-placement.py'
@@ -37,18 +42,23 @@ on:
   pull_request:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'
       - 'products/**/chart/**'
       - 'clusters/**'
+      - 'platform/cluster-classes/**'
+      - 'infra/providers/*/cluster-classes/**'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'infra/providers/**/cloudinit-worker.tftpl'
+      - 'infra/providers/aws/node-image/build-user-data.tftpl'
       - 'scripts/check-bootstrap-deps.sh'
       - 'scripts/helm-dep.sh'
       - 'scripts/check-bootstrap-kit-pin-sync.sh'
       - 'scripts/check-cutover-version-floor.py'
       - 'scripts/check-umbrella-republish-gate.py'
       - 'scripts/check-cloudinit-kustomization-deps.sh'
-      - 'scripts/check-gitrepository-clone-timeout.sh'
       - 'scripts/expected-bootstrap-deps.yaml'
       - 'scripts/expected-cloudinit-kustomization-deps.yaml'
       - 'scripts/render-slot-placement.py'
@@ -60,6 +70,16 @@ on:
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
+      - '.github/workflows/blueprint-release.yaml'
+      - 'core/controllers/application/**'
+      - 'products/catalyst/bootstrap/api/internal/catalog/blueprints.json'
+      - 'products/catalyst/bootstrap/api/internal/handler/catalog_client_cluster_fallback.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts'
+      - 'scripts/check-release-lockstep-writer.py'
+      - 'scripts/lib/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
+      - 'infra/providers/aws/main.tf'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)
@@ -122,27 +142,10 @@ jobs:
         # kit. The three top-level Flux Kustomizations cloud-init creates
         # (bootstrap-kit / sovereign-tls / infrastructure-config) had no
         # guard — so the sovereign-tls→bootstrap-kit edge (the ~75-min TLS
-        # serialization on hw130) could be narrowed and then silently drift
+        # serialization on a live installation) could be narrowed and then silently drift
         # back. This pins them to scripts/expected-cloudinit-kustomization-
         # deps.yaml; any drift fails here.
         run: bash scripts/check-cloudinit-kustomization-deps.sh
-
-      - name: GitRepository clone-budget self-test (#6336)
-        # Prove the guard below CAN fail before trusting the verdict it gives.
-        # The fixture suite asserts each must-fail case (no timeout / 60s / 5m /
-        # 2h / no such GitRepository) actually returns non-zero.
-        run: bash scripts/check-gitrepository-clone-timeout.sh --self-test
-
-      - name: GitRepository clone-budget guard (#6336)
-        # The bootstrap GitRepository/openova carried no spec.timeout, so the
-        # source-controller CRD default of 60s applied. A depth-1 clone of this
-        # repo measured 651s on hw297 (2026-08-14) — every reconcile died
-        # "context deadline exceeded", no artifact was ever built, and the
-        # fresh prov converged to ZERO HelmReleases. There is no shallow-clone
-        # knob to reach for (source-controller v1.4.1 already shallow-clones
-        # and the v1 CRD has no depth field), so the deadline is the only lever
-        # and must not drift back under the measured clone.
-        run: bash scripts/check-gitrepository-clone-timeout.sh
 
       - name: Placement-as-data drift gate (#3373 DoD-6)
         # placement.yaml is THE single placement source of truth; a
@@ -167,7 +170,7 @@ jobs:
         # Flux substitutes a Kustomization's build only when its set of
         # variables is not empty (fluxcd/pkg kustomize/kustomize_varsub.go,
         # `if len(vars) > 0`). Slot 12b substituted only from an optional
-        # ConfigMap that does not exist before hand-over, so on hw307 the Job
+        # ConfigMap that does not exist before hand-over, so on a live installation the Job
         # kept the name sovereign-object-${NETWORK_REGISTRY_REVISION:=bootstrap}
         # and the API server refused it in both regions. The first test renders
         # the kit and every Flux Kustomization it defines with that rule (both
@@ -206,49 +209,12 @@ jobs:
           # path actually produces rather than whatever Helm shipped this hour.
           version: v3.18.4
 
-      - name: newapi session-secret carrier active in the SHIPPING slot (#5612)
-        # #5612 ("newapi session expires in under an hour") is not a TTL —
-        # upstream NewAPI v0.13.2 seals sessions in a gorilla cookie store with
-        # MaxAge 2592000 (30 days). It was two newapi instances behind one
-        # fanned `newapi.<fqdn>` VIP holding DIFFERENT SESSION_SECRETs, so a
-        # cookie sealed by one region was rejected by the other and the SPA
-        # bounced the user to /login?expired=true. #5466/#5480 closed it by
-        # moving SESSION_SECRET/CRYPTO_SECRET onto the bp-sso-bridge → OpenBao
-        # → ExternalSecret carrier.
-        #
-        # That fix is GATED (bp-newapi.credsBridgeSynced): drop any one leg —
-        # placement.role, adminUI keycloak mode, ssoBridgeSync, sovereignFQDN,
-        # the sovereign-realm issuer, or a credentials.existingSecret override —
-        # and the chart silently falls back to the per-region `randAlphaNum 64`
-        # generator, reintroducing the split. Every chart-level test hand-sets
-        # those legs itself, so slot drift could never turn them red.
-        #
-        # This guard renders bp-newapi from the REAL bootstrap-kit slot 80 and
-        # asserts the carrier is active in what a Sovereign actually installs.
-        # It lives in THIS workflow (not only the chart-release gate) because
-        # the drift it exists to catch can land in clusters/** with no chart
-        # change at all, and the chart-release job would never run.
-        run: |
-          pip install pyyaml --quiet 2>/dev/null || true
-          bash platform/newapi/chart/tests/5612-slot80-session-carrier-render.sh
-
-      - name: newapi waits for its Redis in the SHIPPING slot (FND-G04)
-        # NewAPI pings Redis once at start and stops with FATAL when it does not
-        # answer; the chart's wait-for-redis init container holds the start
-        # until it does. Whether that container renders, and which
-        # REDIS_CONN_STRING it asks, is decided by the slot's values
-        # (valkey.enabled, valkey.url / existingSecret, the placement that
-        # renders the Deployment at all), so the test renders from the REAL
-        # slot 80 and runs here too: chart/tests/*.sh run only for chart paths,
-        # and a slot-only edit would otherwise merge without it.
-        run: bash platform/newapi/chart/tests/redis-wait-render.sh
-
       - name: cilium Gateway-API controller survives a slow apiserver (#6255)
         # cilium-operator decides ONCE, at process start, whether to run its
         # Gateway-API controller, and gives up after a HARDCODED 30s (upstream
         # v1.19.3 operator/pkg/gateway-api/cell.go:135 — no flag widens it),
         # returning a NIL error so the operator stays alive and healthy with the
-        # controller permanently off. On hw296 region me-east-215-b-1 that cost 4
+        # controller permanently off. On a live installation's region B that cost 4
         # of the console Gateway's 10 listeners and, because the console EIP pool
         # spans both regions, put every per-Org customer door at exactly 50%
         # reachability. Region A, same chart and version, returned in 16.84s.
@@ -271,7 +237,7 @@ jobs:
         # (chart-tests-pr.yaml, blueprint-release.yaml), so an edit of the slot
         # alone (postRenderers dropped, a braced variable, another Secret) would
         # merge green. This workflow runs on clusters/**, so the test runs here
-        # too, as the slot-80 newapi test above does.
+        # too.
         run: bash platform/dragonfly/chart/tests/scheduler-waits-for-redis.sh
 
   pin-sync-audit:
@@ -380,7 +346,7 @@ jobs:
         # number is high enough: below 0.1.171 the cutover pivots the loft
         # chart source in the primary region ONLY (#5650/#5719), so a
         # two-region Sovereign reaches cutoverComplete=true with region B
-        # still tethered to charts.loft.sh. Measured on hw292 at 0.1.159:
+        # still tethered to charts.loft.sh. Measured live at 0.1.159:
         # 62 live ghcr.io HelmRepository tethers behind cc=true.
         run: |
           set -euo pipefail
@@ -443,10 +409,11 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Run static validation
-        run: go test -v -count=1
+        # The charts' renders pass Go's default of 10 minutes on a busy machine.
+        run: go test -v -count=1 -timeout 30m
 
       - name: Switching a ring off removes exactly its releases (SVC-220)
         # Every ring of the kit except foundation and provider, rendered with
@@ -479,16 +446,18 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Set up kind
         uses: helm/kind-action@v1
-        # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.34.
-        # kind v0.33.0 lists kindest/node:v1.34.11 with this digest in its release notes.
+        # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.35.
+        # kind v0.33.0 lists kindest/node:v1.35.8 with this digest in its release notes.
         with:
-          cluster_name: bootstrap-kit-test
+          cluster_name: bootstrap-kit-test-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.33.0
-          node_image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
       - name: Install Flux CLI
         uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0

@@ -1,0 +1,72 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "It repeats the recent incident of the disabled allocation, which no record names; the disk record is another cause, so a new record.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-elastic-red"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "elastic status red after shard allocation was disabled again"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "elastic node out of disk"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-11-30T18:00:00Z",
+        "title": "elastic status red, shard allocation disabled"
+      },
+      {
+        "incidentId": "INC-01JFRA00000000000000000002",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-14T18:00:00Z",
+        "title": "elastic status red"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "It repeats the recent incident of the disabled allocation, which no record names; the disk record is another cause, so a new record.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000002"
+    },
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    },
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

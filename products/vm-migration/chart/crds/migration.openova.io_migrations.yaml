@@ -1,0 +1,695 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: migrations.migration.openova.io
+spec:
+  group: migration.openova.io
+  names:
+    kind: Migration
+    listKind: MigrationList
+    plural: migrations
+    shortNames:
+    - mig
+    singular: migration
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.cutover
+      name: Cutover
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Migration is one execution of one MigrationPlan. At most one Migration per
+          machine is active at a time.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MigrationSpec is the desired state of a Migration.
+            properties:
+              accept:
+                default: false
+                description: |-
+                  Accept true ends the right to roll back. It is honoured only when every
+                  machine is Landed.
+                type: boolean
+              cancel:
+                default: []
+                description: Cancel lists machine identifiers to stop before their
+                  cutover begins.
+                items:
+                  type: string
+                maxItems: 200
+                type: array
+              cutover:
+                description: |-
+                  Cutover is when cutover starts. Absent: a warm migration keeps
+                  synchronising and a cold one prepares and waits. It may be set, moved
+                  or removed until a machine reaches phase Fencing.
+                format: date-time
+                type: string
+              plan:
+                description: Plan is the name of a MigrationPlan.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: spec.plan is immutable
+                  rule: self == oldSelf
+              rehearsal:
+                default: false
+                description: |-
+                  Rehearsal true lands copies without fencing the source; cutover is
+                  ignored.
+                type: boolean
+                x-kubernetes-validations:
+                - message: spec.rehearsal is immutable
+                  rule: self == oldSelf
+              resolve:
+                additionalProperties:
+                  description: RollbackResolve is a person's answer to one question
+                    of a rollback.
+                  properties:
+                    ask:
+                      description: |-
+                        Ask is the id of the question answered, read from the machine's
+                        status rollback.ask.id.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    choice:
+                      description: Choice is the answer.
+                      enum:
+                      - source-is-off
+                      - source-is-on
+                      type: string
+                  required:
+                  - ask
+                  - choice
+                  type: object
+                description: |-
+                  Resolve is a person's answer per machine identifier to the question a
+                  rollback in NeedsAPerson asks (status rollback.ask). An entry is taken
+                  only when its ask is the id of the machine's open question; any other
+                  entry (no question open, an older or a future id) is recorded as
+                  refused with the reason and a Warning event, and stays refused whatever
+                  else changes in the spec.
+                maxProperties: 200
+                type: object
+              rollback:
+                description: Rollback requests a rollback.
+                properties:
+                  reason:
+                    description: Reason says why.
+                    maxLength: 200
+                    minLength: 1
+                    type: string
+                  requested:
+                    description: |-
+                      Requested true starts rollback. It is honoured only before accept is
+                      true.
+                    type: boolean
+                required:
+                - requested
+                type: object
+                x-kubernetes-validations:
+                - message: spec.rollback.reason is required when spec.rollback.requested
+                    is true
+                  rule: '!self.requested || has(self.reason)'
+              vms:
+                description: VMs is a subset of the plan's machine identifiers. Absent
+                  means all.
+                items:
+                  type: string
+                maxItems: 200
+                minItems: 1
+                type: array
+              wave:
+                description: |-
+                  Wave is the name of a MigrationWave in the same namespace. The wave
+                  adds its window, its limit of machines in flight and its order to the
+                  cutover rules above. Absent: the Migration is in no wave.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
+            required:
+            - plan
+            type: object
+            x-kubernetes-validations:
+            - message: spec.vms is immutable
+              rule: has(self.vms) == has(oldSelf.vms) && (!has(self.vms) || self.vms
+                == oldSelf.vms)
+          status:
+            description: MigrationStatus is the observed state of a Migration.
+            properties:
+              acceptedBy:
+                description: AcceptedBy is the Requested-By trailer of the commit
+                  that set accept.
+                type: string
+              completedAt:
+                description: CompletedAt is when the Migration reached a terminal
+                  phase.
+                format: date-time
+                type: string
+              conditions:
+                description: Conditions are Ready, SyncLagging and RollbackOpen.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the phase of the Migration as a whole.
+                enum:
+                - Pending
+                - Running
+                - AwaitingCutover
+                - CuttingOver
+                - Landed
+                - Accepted
+                - RollingBack
+                - RolledBack
+                - Failed
+                - Canceled
+                type: string
+              startedAt:
+                description: StartedAt is when the Migration started.
+                format: date-time
+                type: string
+              vms:
+                description: VMs holds one entry per machine of the Migration.
+                items:
+                  description: MachineStatus is the state of one machine of a Migration.
+                  properties:
+                    disks:
+                      description: Disks are the machine's disks on the target.
+                      items:
+                        description: MachineDisk is one disk of a machine on the target.
+                        properties:
+                          capacityBytes:
+                            description: CapacityBytes is the disk's size in bytes.
+                            format: int64
+                            type: integer
+                          changeId:
+                            description: |-
+                              ChangeID is the change identifier after the newest good cycle, ""
+                              before the first.
+                            type: string
+                          claim:
+                            description: Claim is the PersistentVolumeClaim name while
+                              it exists.
+                            type: string
+                          copiedBytes:
+                            description: CopiedBytes is the sum over all cycles.
+                            format: int64
+                            type: integer
+                          fullResyncs:
+                            description: |-
+                              FullResyncs counts the times a rejected change identifier forced a
+                              full copy.
+                            format: int32
+                            type: integer
+                          key:
+                            description: Key is the vSphere device key (0, 1, ...
+                              for an image provider).
+                            format: int32
+                            type: integer
+                          volume:
+                            description: |-
+                              Volume is the PersistentVolume name; it outlives the claim until
+                              acceptance or rollback.
+                            type: string
+                          volumeId:
+                            description: VolumeID is the cloud volume identifier.
+                            type: string
+                        required:
+                        - key
+                        type: object
+                      type: array
+                    downtime:
+                      description: Downtime is the machine's measured outage.
+                      properties:
+                        endedAt:
+                          description: EndedAt is when the built-in probe first passed.
+                          format: date-time
+                          type: string
+                        seconds:
+                          description: Seconds is the outage in seconds.
+                          format: int64
+                          type: integer
+                        startedAt:
+                          description: StartedAt is when the source was powered off.
+                          format: date-time
+                          type: string
+                      type: object
+                    error:
+                      description: Error is the machine's failure, absent when there
+                        is none.
+                      properties:
+                        message:
+                          description: Message explains the failure.
+                          type: string
+                        phase:
+                          description: Phase is the machine phase the failure happened
+                            in.
+                          enum:
+                          - Pending
+                          - InitialCopy
+                          - Syncing
+                          - AwaitingCutover
+                          - Fencing
+                          - FinalSync
+                          - Converting
+                          - Landing
+                          - Validating
+                          - Landed
+                          - Accepted
+                          - RollingBack
+                          - RolledBack
+                          - Failed
+                          - Canceled
+                          type: string
+                        reason:
+                          description: Reason is one of the fixed reasons.
+                          enum:
+                          - MachineBusy
+                          - PortFailed
+                          - DuplicateAddress
+                          - LandingFailed
+                          - AddressNotPreserved
+                          type: string
+                      type: object
+                    fence:
+                      description: Fence is the fence state of the source machine.
+                      properties:
+                        at:
+                          description: At is when the state was entered.
+                          format: date-time
+                          type: string
+                        state:
+                          description: State is the fence state.
+                          enum:
+                          - None
+                          - Fenced
+                          - Released
+                          type: string
+                      type: object
+                    hooks:
+                      description: Hooks are the hook runs of the machine.
+                      items:
+                        description: HookRun is one run of a plan hook.
+                        properties:
+                          finishedAt:
+                            description: FinishedAt is when the run ended.
+                            format: date-time
+                            type: string
+                          job:
+                            description: Job is the name of the run's Job.
+                            type: string
+                          name:
+                            description: Name is the hook's name.
+                            minLength: 1
+                            type: string
+                          phase:
+                            description: Phase is the hook's phase.
+                            enum:
+                            - PreCutover
+                            - PostCutover
+                            type: string
+                          result:
+                            description: Result is the run's outcome.
+                            enum:
+                            - Passed
+                            - Failed
+                            - TimedOut
+                            type: string
+                          startedAt:
+                            description: StartedAt is when the run started.
+                            format: date-time
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      type: array
+                    id:
+                      description: ID is the machine's identifier.
+                      minLength: 1
+                      type: string
+                    lastSyncAt:
+                      description: LastSyncAt is when the newest good cycle ended.
+                      format: date-time
+                      type: string
+                    name:
+                      description: Name is the machine's display name.
+                      type: string
+                    phase:
+                      description: Phase is the machine's phase.
+                      enum:
+                      - Pending
+                      - InitialCopy
+                      - Syncing
+                      - AwaitingCutover
+                      - Fencing
+                      - FinalSync
+                      - Converting
+                      - Landing
+                      - Validating
+                      - Landed
+                      - Accepted
+                      - RollingBack
+                      - RolledBack
+                      - Failed
+                      - Canceled
+                      type: string
+                    phaseSince:
+                      description: PhaseSince is when the machine entered its phase.
+                      format: date-time
+                      type: string
+                    port:
+                      description: Port is the landed network port.
+                      properties:
+                        id:
+                          description: ID is the port's cloud identifier.
+                          type: string
+                        ip:
+                          description: IP is the port's private address.
+                          type: string
+                        mac:
+                          description: MAC is the port's hardware address.
+                          type: string
+                      type: object
+                    rollback:
+                      description: |-
+                        Rollback is the position of the machine's rollback, absent until a
+                        rollback has decided where it starts.
+                      properties:
+                        ask:
+                          description: |-
+                            Ask is the question open while the machine is in NeedsAPerson; each
+                            entry into NeedsAPerson asks a new one with a new id.
+                          properties:
+                            id:
+                              description: ID names the question; an answer in spec.resolve
+                                carries it.
+                              format: int64
+                              type: integer
+                            since:
+                              description: Since is when the question was asked.
+                              format: date-time
+                              type: string
+                            what:
+                              description: What is asked.
+                              type: string
+                          required:
+                          - id
+                          type: object
+                        attempts:
+                          description: |-
+                            Attempts counts the tries of the current phase that got no answer: the
+                            provider or the source could not be reached, or the Job could not run.
+                            In NeedsAPerson it counts the refences tried again, failed ones too.
+                          format: int32
+                          type: integer
+                        decision:
+                          description: |-
+                            Decision is the person's answer taken for the open question, kept while
+                            the phases it led to run.
+                          properties:
+                            ask:
+                              description: Ask is the id of the question the entry
+                                named.
+                              format: int64
+                              type: integer
+                            at:
+                              description: At is when the controller read the entry.
+                              format: date-time
+                              type: string
+                            by:
+                              description: |-
+                                By is who wrote spec.resolve, from the managed fields; an annotation's
+                                name stands beside it, marked not attested.
+                              type: string
+                            choice:
+                              description: Choice is the answer.
+                              enum:
+                              - source-is-off
+                              - source-is-on
+                              type: string
+                            reason:
+                              description: Reason says why a refused entry was not
+                                followed.
+                              type: string
+                          required:
+                          - choice
+                          type: object
+                        failingSince:
+                          description: FailingSince is when the current phase first
+                            got no answer.
+                          format: date-time
+                          type: string
+                        generation:
+                          description: |-
+                            Generation counts the phases the rollback entered; the Job of a phase
+                            carries it, so a Job of an earlier phase can be told apart.
+                          format: int32
+                          type: integer
+                        job:
+                          description: |-
+                            Job is the Job of the current phase, or of the last phase that had one,
+                            with its outcome once seen.
+                          properties:
+                            generation:
+                              description: Generation is the rollback's generation
+                                when the Job started.
+                              format: int32
+                              type: integer
+                            message:
+                              description: Message describes the outcome.
+                              type: string
+                            name:
+                              description: Name is the Job's name.
+                              type: string
+                            outcome:
+                              description: Outcome is the Job's outcome, absent until
+                                first seen.
+                              enum:
+                              - Succeeded
+                              - Failed
+                              - Lost
+                              type: string
+                            phase:
+                              description: Phase is the rollback phase that started
+                                the Job.
+                              enum:
+                              - StoppingTarget
+                              - UnfencingSource
+                              - Probing
+                              - DestroyDecided
+                              - Destroying
+                              - RolledBack
+                              - Undoing-RefencingSource
+                              - Undoing-StartingTarget
+                              - RollbackFailed
+                              - NeedsAPerson
+                              - CheckingSourceOff
+                              type: string
+                            startedAt:
+                              description: |-
+                                StartedAt is when the controller started the Job: while Outcome is
+                                absent, a try runs since then.
+                              format: date-time
+                              type: string
+                          type: object
+                        lastError:
+                          description: LastError is the newest failure of the current
+                            phase while it retries.
+                          type: string
+                        message:
+                          description: |-
+                            Message says why the rollback turned to undoing, or what kept it from
+                            ending clean.
+                          type: string
+                        migrationGeneration:
+                          description: |-
+                            MigrationGeneration is the Migration's generation when the rollback
+                            began; the Jobs of the rollback carry it.
+                          format: int64
+                          type: integer
+                        nextAttemptAt:
+                          description: |-
+                            NextAttemptAt is when the current phase's action is tried again; the
+                            delay doubles with each try, up to ten minutes.
+                          format: date-time
+                          type: string
+                        phase:
+                          description: Phase is the rollback's position.
+                          enum:
+                          - StoppingTarget
+                          - UnfencingSource
+                          - Probing
+                          - DestroyDecided
+                          - Destroying
+                          - RolledBack
+                          - Undoing-RefencingSource
+                          - Undoing-StartingTarget
+                          - RollbackFailed
+                          - NeedsAPerson
+                          - CheckingSourceOff
+                          type: string
+                        refused:
+                          description: |-
+                            Refused is the last spec.resolve entry for the machine that was not
+                            followed, with the reason: it named no open question, an older or a
+                            future one, or the probe of the source's address contradicted it. It
+                            changes nothing and is cleared when the entry is removed or an entry
+                            that replaced it is taken.
+                          properties:
+                            ask:
+                              description: Ask is the id of the question the entry
+                                named.
+                              format: int64
+                              type: integer
+                            at:
+                              description: At is when the controller read the entry.
+                              format: date-time
+                              type: string
+                            by:
+                              description: |-
+                                By is who wrote spec.resolve, from the managed fields; an annotation's
+                                name stands beside it, marked not attested.
+                              type: string
+                            choice:
+                              description: Choice is the answer.
+                              enum:
+                              - source-is-off
+                              - source-is-on
+                              type: string
+                            reason:
+                              description: Reason says why a refused entry was not
+                                followed.
+                              type: string
+                          required:
+                          - choice
+                          type: object
+                        since:
+                          description: Since is when the rollback entered its phase.
+                          format: date-time
+                          type: string
+                      type: object
+                    serverId:
+                      description: ServerID is the cloud identifier of the landed
+                        server.
+                      type: string
+                    syncCount:
+                      description: SyncCount is the number of successful copy cycles
+                        so far.
+                      format: int32
+                      type: integer
+                    workspace:
+                      description: Workspace is the name of the landing Workspace
+                        while it exists.
+                      type: string
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must match ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+          rule: self.metadata.name.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

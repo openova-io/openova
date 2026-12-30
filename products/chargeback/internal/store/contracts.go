@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -1023,6 +1024,21 @@ func (s *Store) IssueSLACredit(ctx context.Context, contractID string, in SLACre
 		reason = fmt.Sprintf("SLA credit under %s: %s%% of the period's charges for measured availability of %s%%", ct.Name, in.Pct, in.Availability)
 	}
 	note, err := s.CreateCreditNote(ctx, in.StatementID, CreditNoteInput{Reason: reason, Amount: decOf(credit), Kind: CreditNotePartial, Actor: in.Actor})
+	if errors.Is(err, ErrWalletOwnedByCommerce) {
+		// The breach is real and owed; the engine cannot hold it for an
+		// Organization whose wallet is in billing. The refusal goes on the
+		// customer's trail (GET /customers/{id}/audit, the activity a
+		// sovereign-admin reads) so the credit is given in billing, never
+		// dropped silently.
+		if aerr := s.Audit(ctx, &customerID, in.Actor, "contract.sla_credit.refused", map[string]any{
+			"contract_id": contractID, "statement_id": in.StatementID, "pct": string(in.Pct),
+			"measured_availability": string(in.Availability), "credit": decOf(credit), "currency": currency,
+			"reason": err.Error(), "detail": WalletOwnedByCommerceMessage,
+		}); aerr != nil {
+			return CreditNote{}, aerr
+		}
+		return CreditNote{}, err
+	}
 	if err != nil {
 		return CreditNote{}, err
 	}

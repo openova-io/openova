@@ -1,0 +1,202 @@
+{{- /*
+fingate-portal: the developer portal and the bank-admin screens of the Organization, served at
+fingate.portalHost through the Organization's HTTPS listener of the console Gateway. A developer
+signs in with the Organization's realm and files a request, a row of the portal's own tables; the
+portal never writes a partner and never calls Keycloak's admin API. A bank admin's approval is
+the one way a partner comes to be: the portal commits the Application's parameters with the
+partner added through the platform's Application route, under the admin's own token, so the
+Organization's repository holds every partner. The portal reads the database binding as files
+the Secrets Store CSI driver mounts from OpenBao and talks to no Kubernetes API, so its
+ServiceAccount mounts no token. Unbound, only its ServiceAccount renders.
+
+The sign-in client is public with PKCE, its one redirect the portal's root, and its access tokens
+signed PS256 and naming the client as their audience: the portal's token checker
+(products/fingate/internal/token) takes no other.
+*/ -}}
+{{- $bindings := include "fingate.bindings" . | fromJsonArray }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fingate-portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 4 }}
+automountServiceAccountToken: false
+{{- if $bindings }}
+{{- $p := .Values.portal | default dict }}
+{{- $issuer := include "fingate.issuer" . }}
+{{- $host := include "fingate.portalHost" . }}
+{{- $clientId := toString ($p.clientId | default "") }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{1,62}$" $clientId) }}
+{{- fail (printf "bp-fingate: portal.clientId %q is not a client id of lower-case letters, digits and dashes" $clientId) }}
+{{- end }}
+{{- $realm := regexReplaceAll "^.*/realms/([^/]+)$" $issuer "${1}" }}
+{{- if or (eq $realm $issuer) (not (regexMatch "^[A-Za-z0-9._-]+$" $realm)) }}
+{{- fail (printf "bp-fingate: the issuer %q names no realm (https://<host>/realms/<realm>); the portal's sign-in client is registered in that realm" $issuer) }}
+{{- end }}
+{{- $profile := toString (dig "profile" "" (.Values.definitions | default dict) | default "") }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{0,39}$" $profile) }}
+{{- fail (printf "bp-fingate: definitions.profile %q is not a profile of the image; the portal serves /profiles/<profile>" $profile) }}
+{{- end }}
+{{- $https := "^https://[^/?#@ ]+(/[^?# ]*)?$" }}
+{{- $trial := toString ($p.trialURL | default "") }}
+{{- if and $trial (not (regexMatch $https $trial)) }}
+{{- fail (printf "bp-fingate: portal.trialURL %q is not an https address" $trial) }}
+{{- end }}
+{{- $platform := toString ($p.platformURL | default "") | trimSuffix "/" }}
+{{- $sovereign := toString ($p.sovereign | default "") }}
+{{- if ne (empty $platform) (empty $sovereign) }}
+{{- fail "bp-fingate: portal.platformURL and portal.sovereign go together: give both to turn on the bank-admin screens, or neither" }}
+{{- end }}
+{{- if and $platform (not (regexMatch $https $platform)) }}
+{{- fail (printf "bp-fingate: portal.platformURL %q is not an https address" $platform) }}
+{{- end }}
+{{- if and $sovereign (not (regexMatch "^[A-Za-z0-9-]{1,64}$" $sovereign)) }}
+{{- fail (printf "bp-fingate: portal.sovereign %q is not a deployment id" $sovereign) }}
+{{- end }}
+{{- $app := dig "openova" "application" (dict) (.Values | toJson | fromJson) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fingate.selector" (dict "root" . "component" "portal") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "fingate.selector" (dict "root" . "component" "portal") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 8 }}
+    spec:
+      serviceAccountName: fingate-portal
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: portal
+          image: {{ include "fingate.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/fingate-portal]
+          args:
+            - --listen=:8081
+            - --health-listen=:8080
+            - --database-dir=/bindings/db
+            - --profile-dir=/profiles/{{ $profile }}
+            - --issuer={{ $issuer }}
+            - --jwks-url={{ $issuer }}/protocol/openid-connect/certs
+            - --client-id={{ $clientId }}
+            {{- with $trial }}
+            - --trial-url={{ . }}
+            {{- end }}
+            {{- if $platform }}
+            - --platform-url={{ $platform }}
+            - --sovereign={{ $sovereign }}
+            - --application={{ get $app "name" | default .Release.Name }}
+            - --namespace={{ get $app "namespace" | default .Release.Namespace }}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: 8081, protocol: TCP}
+            - {name: health, containerPort: 8080, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.portal | nindent 12 }}
+          securityContext:
+            {{- include "fingate.securityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "fingate.dbMount" (dict "bindings" $bindings) | nindent 12 }}
+      volumes:
+        {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
+---
+{{- /*
+The route attaches by host name to the Organization's HTTPS listener, *.<namespace>.<domain>, of
+the console Gateway; it names no listener, because route.parentRef.sectionName names the
+passthrough listener of the public host.
+*/}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}-portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.parentRef.name | quote }}
+      namespace: {{ .Values.route.parentRef.namespace | quote }}
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - name: {{ .Release.Name }}-portal
+          port: 8081
+---
+{{- /*
+The portal's sign-in client in the Organization's realm, written by bp-sso-bridge from this
+ConfigMap.
+*/}}
+{{- $client := dict
+  "clientId" $clientId
+  "name" "Open banking developer portal"
+  "enabled" true
+  "publicClient" true
+  "standardFlowEnabled" true
+  "directAccessGrantsEnabled" false
+  "implicitFlowEnabled" false
+  "serviceAccountsEnabled" false
+  "redirectUris" (list (printf "https://%s/" $host))
+  "webOrigins" (list (printf "https://%s" $host))
+  "attributes" (dict "pkce.code.challenge.method" "S256" "access.token.signed.response.alg" "PS256")
+  "defaultClientScopes" (list "web-origins" "openid" "profile" "email" "roles")
+  "protocolMappers" (list (dict
+    "name" (printf "%s-audience" $clientId)
+    "protocol" "openid-connect"
+    "protocolMapper" "oidc-audience-mapper"
+    "config" (dict "included.client.audience" $clientId "id.token.claim" "false" "access.token.claim" "true")))
+}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-portal-sso-registration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" . "component" "portal") | nindent 4 }}
+    sso.openova.io/app-registration: {{ $clientId | quote }}
+    catalyst.openova.io/org-slug: {{ $realm | quote }}
+data:
+  realm: {{ $realm | quote }}
+  client.json: |
+    {{- $client | toPrettyJson | nindent 4 }}
+{{- end }}

@@ -30,12 +30,12 @@ import (
 // wizard so the SSE log shows the operator a concrete tally of what was
 // removed (or what was already gone).
 type PurgeReport struct {
-	Servers          []string `json:"servers"`
-	LoadBalancers    []string `json:"load_balancers"`
-	Networks         []string `json:"networks"`
-	Firewalls        []string `json:"firewalls"`
-	SSHKeys          []string `json:"ssh_keys"`
-	S3Buckets        []string `json:"s3_buckets"`
+	Servers       []string `json:"servers"`
+	LoadBalancers []string `json:"load_balancers"`
+	Networks      []string `json:"networks"`
+	Firewalls     []string `json:"firewalls"`
+	SSHKeys       []string `json:"ssh_keys"`
+	S3Buckets     []string `json:"s3_buckets"`
 	// Volumes — Hetzner Cloud Volumes. Frequently created post-handover
 	// by the CSI driver (e.g. CNPG / Harbor / Loki / Mimir PVCs backed
 	// by Hetzner Cloud Volume) and therefore NOT in tofu state. Purge
@@ -989,7 +989,25 @@ func totalBackoffWindow() time.Duration {
 // client.go because purge operations may legitimately take longer than
 // the 10s ValidateToken bound (Hetzner async server-delete jobs can
 // queue under load).
-var purgeHTTPClient = &http.Client{Timeout: 60 * time.Second}
+var purgeHTTPClient = &http.Client{Timeout: 60 * time.Second, Transport: purgeTransport{}}
+
+// Transport carries every call of the purge: the Cloud API calls of Purge
+// and VerifyZeroOrphans and the Object Storage calls of PurgeBuckets. Nil,
+// its value in production, means the default transport of each client. The
+// tests of the wipe handler set it once, before they run, so that a wipe
+// answers inside the process and never reaches the real Hetzner endpoints.
+var Transport http.RoundTripper
+
+// purgeTransport reads Transport at each call, so a value set after
+// purgeHTTPClient was built still takes effect.
+type purgeTransport struct{}
+
+func (purgeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if Transport != nil {
+		return Transport.RoundTrip(r)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
 
 // hetznerListBody is a thin facade over the JSON body so the list+next
 // logic stays readable in one place.

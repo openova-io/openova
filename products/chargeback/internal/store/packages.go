@@ -40,9 +40,9 @@ import (
 // A TEASER feature publishes a not-offered cell as "available on <the first
 // package that includes it>" instead of a dash. PACKAGE SETTINGS per (book,
 // plan) carry the tagline, the recommended flag, the annual term rule and
-// the shape (vCPU, memory, their guaranteed floors, disk); the catalog's
-// constants are the fallback. The STEP-UP RULE is computed, never stored
-// (api.packagesDocument).
+// the shape (vCPU, memory, their guaranteed floors, disk); a package without
+// settings publishes no shape. The STEP-UP RULE is computed, never stored
+// (offerpub.Build).
 //
 // This file holds the matrix ONCE — the storefront comparison table, the
 // public calculator, the statement run and the invoice all read the same
@@ -946,8 +946,9 @@ func (s *Store) DeleteEntitlement(ctx context.Context, priceBookID, planSKU, fea
 // §22.1): the tagline under its name, whether the storefront marks it
 // recommended, the term rule (months free on an annual term) and its SHAPE —
 // the vCPU and memory headline with the guaranteed floors under them, and
-// the disk. A shape value left nil falls back to the catalog's constants
-// (PlanShape) in the published document.
+// the disk. A shape value left nil is absent from the published document,
+// which is not published until every package has a vcpu, memory and disk
+// (offerpub.Complete).
 type PackageSettings struct {
 	PriceBookID        string   `json:"price_book_id"`
 	PlanSKU            string   `json:"plan_sku"`

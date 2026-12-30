@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -28,6 +29,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // Inputs is the subset of Organization spec the renderer needs. The
@@ -44,6 +46,13 @@ type Inputs struct {
 	// Tier is org | corporate.
 	Tier string
 
+	// OrgKind is customer | internal (spec.kind). It is a label of the
+	// Organization's namespace, which Flux applies in every region: the
+	// Organization itself exists only where the control plane runs, and
+	// bp-sso-bridge asks for the kind in every region. Any other value
+	// renders as customer, the kind with fewer rights.
+	OrgKind string
+
 	// SovereignFQDN is the Sovereign domain (e.g. omantel.omani.works).
 	SovereignFQDN string
 
@@ -52,20 +61,25 @@ type Inputs struct {
 	// openova.io/host-cluster label per NAMING §6.2.
 	HostCluster string
 
-	// VClusterChartVersion is the SemVer constraint for the upstream
-	// vcluster chart. Per Inviolable Principle #4 this is configurable
+	// VClusterChartVersion is the exact version of the chart of the Blueprint
+	// bp-vcluster, the umbrella over the upstream vcluster chart and named
+	// vcluster like it. It is never the upstream chart's version: the source
+	// controller would then keep a stored upstream archive, which refuses the
+	// values rendered here. Per Inviolable Principle #4 this is configurable
 	// (env var) — never hardcoded in the renderer.
 	VClusterChartVersion string
 
 	// VClusterHelmRepoName is the in-cluster Flux HelmRepository to
-	// source the vcluster chart from. Default: "loft" in
-	// "vcluster-system" — matches clusters/contabo-mkt/tenants/test/.
+	// source that chart from. Default: "loft" in "vcluster-system"
+	// (bootstrap-kit slot 60), which follows the registry variables: the
+	// parent's registry before the sovereignty cutover, the Sovereign's own
+	// one after it.
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host every
-	// vCluster image (syncer StatefulSet + the k8s-distro init image)
-	// pulls through. Default "harbor.openova.io".
+	// VClusterImageRegistry is the registry host every vCluster image
+	// (syncer StatefulSet + the k8s-distro init image) pulls through.
+	// Default defaultVClusterImageRegistry.
 	//
 	// MIRROR-EVERYTHING (#3760, Refs #3376 #3754): the per-Org vCluster
 	// StatefulSet is admission-gated by the `harbor-proxy-pull` Kyverno
@@ -73,23 +87,23 @@ type Inputs struct {
 	// `*/proxy-*/*` glob. vcluster 0.33.x renders TWO denied initContainer
 	// images off ghcr.io — the k8s distro `loft-sh/kubernetes` AND the
 	// `loft-sh/vcluster-oss` syncer — so BOTH must be re-tagged through
-	// the Sovereign Harbor proxy-cache (`<registry>/proxy-ghcr/loft-sh/...`),
+	// the registry's proxy-cache (`<registry>/proxy-ghcr/loft-sh/...`),
 	// exactly like the platform's own bp-dmz/mgmt/rtz-vcluster charts.
-	// Per Inviolable Principle #4 it's read from env, never hardcoded;
-	// cutover Step-04 (ADR-0002) flips it to `harbor.<sovereign-fqdn>`
-	// post-handover.
+	// The controller hands in the configured origin host until the cutover has
+	// moved the region to the Sovereign's own registry, and that registry's
+	// host afterwards (controller/image_registry.go).
 	VClusterImageRegistry string
 
-	// PlanSlug is the catalog plan slug (s|m|l|xl; a retired "flexi" renders
-	// as S in grow mode, EffectivePlan) the customer
+	// PlanSlug is the plan slug (a package sku of the offer without "plan.";
+	// a retired "flexi" renders as S in grow mode, EffectivePlan) the customer
 	// purchased — the SINGLE truth-source for the resource cap that
 	// materializes on the Org boundary namespace (Workstream B, #4292 /
-	// EPIC #4293). Resolved from the plan UUID via catalog `resolvePlanSlug`
-	// at the two CR-minting emitters (funnel + BSS) and carried on the
-	// Organization CR `spec.planSlug`. Drives planQuota(): the ResourceQuota
-	// + LimitRange the org-controller co-renders on the `<slug>` host
-	// namespace. Empty defaults to "s" (the smallest paid tier) so a legacy
-	// Org CR without the field still gets a quota rather than running
+	// EPIC #4293). Stored as the slug by the tenant service, sent as it is by
+	// the two CR-minting emitters (funnel + BSS) and carried on the
+	// Organization CR `spec.planSlug`. Drives planQuotaIn(Offer, ...): the
+	// ResourceQuota + LimitRange the org-controller co-renders on the `<slug>`
+	// host namespace. Empty or unknown is the offer's smallest package so a
+	// legacy Org CR without the field still gets a quota rather than running
 	// uncapped. 5-pillar Pillar 1: the cap the customer pays for IS the cap
 	// that materializes.
 	PlanSlug string
@@ -107,14 +121,14 @@ type Inputs struct {
 	// GrowCeilingCPU / GrowCeilingMemory are the grow ceiling as Kubernetes
 	// quantities ("8", "16Gi"), from spec.commerce.growCeiling.vcpu /
 	// .memoryGB. Read only when OverageMode is "grow". Empty (or
-	// unparseable) = the default ceiling, the XL headline. See
-	// quotaLimitsFor for the clamps.
+	// unparseable) = the package's grow ceiling (growTops: its grow block,
+	// else the largest package's headline). See quotaLimitsFor for the clamps.
 	GrowCeilingCPU    string
 	GrowCeilingMemory string
 	// GrowCeilingDisk is the grow ceiling for the customer's application
 	// storage as a Kubernetes quantity ("250Gi"), from
 	// spec.commerce.growCeiling.diskGB. Read only in grow mode; empty =
-	// the default ceiling (the XL disk, twice it on XL). See quotaDiskFor.
+	// the package's disk grow ceiling (growTops). See quotaDiskFor.
 	GrowCeilingDisk string
 
 	// OverageStoppedUntil is spec.overageStoppedUntil (RFC3339) while the
@@ -146,6 +160,15 @@ type Inputs struct {
 	CreditUnknown     bool
 	LivePlanQuotaHard map[string]string
 
+	// RetiringReleases names the retiring releases (platform_scope.go,
+	// retiring) that still run a pod in the namespace, read from the pods by
+	// the same reconcile (gitops.RetiringReleaseOf). Their rows are added to
+	// platform-quota while they exist; empty = the static table.
+	// LivePlatformQuotaHard is platform-quota's hard cap on the cluster, the
+	// floor when the pods are unlistable (CreditUnknown).
+	RetiringReleases      []string
+	LivePlatformQuotaHard map[string]string
+
 	// ControllerServiceAccount / ControllerNamespace name the org-controller's
 	// own ServiceAccount, bound to read the Org namespace's pods for the
 	// credit above (vcluster/platform-scope-rbac.yaml). Empty = the chart defaults
@@ -158,6 +181,42 @@ type Inputs struct {
 	// --org-fence-allow-namespaces, parsed by ParseOrgFenceAllowNamespaces.
 	// Empty = DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
+
+	// AuthzListener (NET-171) is true when the Organization declares the
+	// open-banking product (DeclaresAuthzListener: its
+	// spec.tenantPublic.passthroughHosts holds "fingate"), whose authorization
+	// listener Keycloak's consent step dials on 8081. It renders the exception
+	// org-fence-authz (orgFenceAuthzTemplate) and takes the pods labelled
+	// fingate.openova.io/listener=authz out of the fence's own selector. False
+	// renders neither.
+	AuthzListener bool
+
+	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
+	// Certificate of a signup-funnel Organization (org_tenant.go); nil
+	// renders neither.
+	OrgTenant *OrgTenantInputs
+
+	// Offer is the committed offer, the document of the ConfigMap
+	// catalyst-system/commerce-offer the controller watches (offer_source.go).
+	// The plan's quota, its grow ceiling and its plan-cap figures are read
+	// from it (planQuotaIn, growTops). Nil is the default offer embedded in
+	// core/controllers/pkg/offer: the Sovereign has published none.
+	Offer *offer.Document
+
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage, the controller's OPENBAO_ADDR, which the chart derives from the
+	// one stage value (SEC-330): the Organization's SecretStore dials it.
+	// Empty is the address of the stage (storetls.AddressOf).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is that one stage value, the controller's
+	// OPENBAO_LISTENER_STAGE, which the chart passes beside OPENBAO_ADDR. The
+	// Organization's releases get it as global.openbaoListenerStage, and the
+	// namespace's egress to the store admits the ports the store serves at it
+	// (storetls.ServedPorts). Empty is read from OpenBaoAddr
+	// (storetls.StageOf); a stage that disagrees with the address, or neither
+	// value given, fails the render: there is no default.
+	OpenBaoListenerStage string
 }
 
 // RetiredPlanFlexi is the pay-per-use plan the commercial model retired
@@ -171,11 +230,14 @@ const RetiredPlanFlexi = "flexi"
 
 // EffectivePlan is the plan and overage mode a boundary is rendered with:
 // flexi → S in grow (its ceiling, if any, is honoured as for any grow
-// package); every other slug unchanged. Exported so the controller's
+// package); every other slug without the blanks around it, as flexi is read
+// (no slug of the offer has a blank, and a padded slug is not a label value
+// the openova.io/plan label could carry). Exported so the controller's
 // postcondition readback and any caller that reports the plan agree with
 // the render.
 func EffectivePlan(planSlug, overageMode string) (slug, mode string, retired bool) {
-	if strings.EqualFold(strings.TrimSpace(planSlug), RetiredPlanFlexi) {
+	planSlug = strings.TrimSpace(planSlug)
+	if strings.EqualFold(planSlug, RetiredPlanFlexi) {
 		return "s", OverageModeGrow, true
 	}
 	return planSlug, overageMode, false
@@ -242,59 +304,66 @@ const (
 	planOvercommitMemory = 3
 )
 
-// planQuotaTable is the plan-slug → host-ns cap map (issue #4292 target
-// table). It is the ONE source the org-controller drives the ResourceQuota +
-// LimitRange off; the marketplace-api SizeResources + provisioning planLimits
-// were retired in Workstream A precisely so this table is the only one.
-//
-// It is built from the default offer (core/controllers/pkg/offer,
-// default-offer.json: S 1 vCPU / 2 GB / 25 GB, M 2 / 4 / 50, L 4 / 8 / 100,
-// XL 8 / 16 / 250) by the quota rule of the offer contract (planQuotasFrom).
-// S/M/L/XL are fixed hard-capped tiers. Flexi is no longer a row: it retired
-// on 2026-10-10 and EffectivePlan renders it as S in grow mode, so an unknown
-// lookup of "flexi" would also land on "s".
-var planQuotaTable = planQuotasFrom(offer.Default())
+// offerOr is the offer a render reads: d, or the default offer embedded in
+// core/controllers/pkg/offer when d is nil (a Sovereign whose
+// catalyst-system/commerce-offer ConfigMap does not exist).
+func offerOr(d *offer.Document) *offer.Document {
+	if d == nil {
+		return offer.Default()
+	}
+	return d
+}
 
-// planQuotasFrom is the quota rule of the offer contract: per package, the
+// quotaOf is the quota rule of the offer contract for one package: the
 // limits are its shape (vcpu cores, memory_gb and disk_gb as Gi) and the
 // requests those limits over the planOvercommitCPU / planOvercommitMemory
 // ratios, rounded up to the millicore and the MiB
 // (TestPlanQuota_RequestIsHeadlineOverOvercommit). offer.Parse has checked
 // every shape is a positive decimal, so every quantity parses.
-func planQuotasFrom(d *offer.Document) map[string]PlanQuota {
-	table := make(map[string]PlanQuota, len(d.Packages))
-	for _, p := range d.Packages {
-		cpu, mem := resource.MustParse(p.VCPU), resource.MustParse(p.MemoryGB+"Gi")
-		cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
-		table[p.Slug] = PlanQuota{
-			Slug:       p.Slug,
-			CPULimit:   p.VCPU,
-			MemLimit:   p.MemoryGB + "Gi",
-			CPURequest: fmt.Sprintf("%dm", (cpuMilli+planOvercommitCPU-1)/planOvercommitCPU),
-			MemRequest: fmt.Sprintf("%dMi", (memBytes+planOvercommitMemory<<20-1)/(planOvercommitMemory<<20)),
-			DiskLimit:  p.DiskGB + "Gi",
-		}
+func quotaOf(p offer.Package) PlanQuota {
+	cpu, mem := resource.MustParse(p.VCPU), resource.MustParse(p.MemoryGB+"Gi")
+	cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
+	return PlanQuota{
+		Slug:       p.Slug,
+		CPULimit:   p.VCPU,
+		MemLimit:   p.MemoryGB + "Gi",
+		CPURequest: fmt.Sprintf("%dm", (cpuMilli+planOvercommitCPU-1)/planOvercommitCPU),
+		MemRequest: fmt.Sprintf("%dMi", (memBytes+planOvercommitMemory<<20-1)/(planOvercommitMemory<<20)),
+		DiskLimit:  p.DiskGB + "Gi",
 	}
-	return table
 }
 
-// planQuota resolves the cap for a plan slug, defaulting to "s" for an unknown
-// or empty slug (a legacy Org CR without spec.planSlug still gets the smallest
-// paid cap rather than running uncapped). The slug is lowercased so "S"/"s"
-// resolve identically.
-func planQuota(planSlug string) PlanQuota {
-	s := strings.ToLower(strings.TrimSpace(planSlug))
-	if q, ok := planQuotaTable[s]; ok {
-		return q
+// planQuotaIn is the cap of a plan slug in the offer d (nil: the default
+// offer): the package whose sku is "plan.<slug>" (case and surrounding space
+// ignored), or the offer's smallest package (offer.Document.Smallest) for an
+// empty or unknown slug, so an Organization without a known plan still gets
+// the smallest paid cap rather than running uncapped. PlanKnown tells the
+// two apart.
+func planQuotaIn(d *offer.Document, planSlug string) PlanQuota {
+	d = offerOr(d)
+	if p, ok := d.PackageBySlug(planSlug); ok {
+		return quotaOf(p)
 	}
-	return planQuotaTable["s"]
+	return quotaOf(d.Smallest())
+}
+
+// PlanKnown reports whether the offer d (nil: the default offer) sells the
+// plan an Organization's spec.planSlug names, after EffectivePlan (the retired
+// flexi reads as s). False means Render sized the boundary from the offer's
+// smallest package instead; the controller reports it as the condition
+// PlanKnown.
+func PlanKnown(d *offer.Document, planSlug string) bool {
+	slug, _, _ := EffectivePlan(planSlug, "")
+	_, ok := offerOr(d).PackageBySlug(slug)
+	return ok
 }
 
 // ONE boundary primitive (founder, 2026-09-10: "the 1 SME customer must have
-// 1 vcluster"). Every Organization — plan s, m, l, xl, flexi, an empty legacy
-// slug, "free", or a slug nobody has heard of — is backed by a dedicated Org
+// 1 vcluster"). Every Organization — any package slug of the committed offer,
+// the retired flexi, an empty legacy slug, "free", or a slug nobody has heard
+// of — is backed by a dedicated Org
 // vCluster rendered into its host `<slug>` namespace. The plan slug sizes the
-// boundary (planQuota → ResourceQuota + LimitRange, and the QoS shape) and
+// boundary (planQuotaIn → ResourceQuota + LimitRange, and the QoS shape) and
 // never selects it.
 //
 // Until 2026-09-10 a "tier gate" here (boundaryIsVcluster, Refs #4292 #4297)
@@ -335,7 +404,8 @@ const appStorageQuotaDoc = "storagequota.yaml"
 // This is the exported form of the `!quota.Burstable` gate inside Render, and
 // it exists so that "this Org has no ResourceQuota" becomes a DECIDED outcome
 // instead of an ambiguous one (#5395). Fixed tiers (S/M/L/XL — plus the
-// ""/free/unknown slugs planQuota defaults to "s") are hard-capped and MUST
+// ""/free/unknown slugs planQuotaIn sizes from the offer's smallest package)
+// are hard-capped and MUST
 // carry the quota. The retired flexi plan renders as S in grow mode
 // (EffectivePlan), so it carries the quota too (#6971); only a Burstable row —
 // none today — would carry none. Without this predicate an operator looking at
@@ -355,7 +425,7 @@ const appStorageQuotaDoc = "storagequota.yaml"
 // expected at all", never "how big it is".
 func PlanRendersResourceQuota(planSlug string) bool {
 	slug, _, _ := EffectivePlan(planSlug, "")
-	return !planQuota(slug).Burstable
+	return !planQuotaIn(nil, slug).Burstable
 }
 
 // ─── The vCluster control plane is overhead, not purchased capacity ─────────
@@ -521,24 +591,80 @@ type quotaHard struct {
 	LimitsMemory   string
 }
 
-// growCeilingPlan is the plan whose headline is the DEFAULT grow ceiling and
-// the HIGHEST ceiling of S, M and L: the XL shape. XL itself grows to TWICE
-// its headline (founder decision 2026-10-10 — otherwise the largest package
-// could not grow at all). Both are read from planQuotaTable, never restated
-// as a literal, so a change to the XL headline moves the ceilings with it.
-const growCeilingPlan = "xl"
-
-// growTop is a plan's grow ceiling — the default and the most a customer may
-// choose: the XL headline for S, M and L; twice it for XL.
-func growTop(q PlanQuota) (cpu, mem string) {
-	top := planQuotaTable[growCeilingPlan]
-	if q.Slug != growCeilingPlan {
-		return top.CPULimit, top.MemLimit
+// packageIn is the package of the offer d (nil: the default offer) a plan
+// slug is sized from: the package the slug names, else the smallest. It is
+// the package planQuotaIn read, so packageIn(d, planQuotaIn(d, s).Slug) is
+// the same package.
+func packageIn(d *offer.Document, planSlug string) offer.Package {
+	d = offerOr(d)
+	if p, ok := d.PackageBySlug(planSlug); ok {
+		return p
 	}
-	c, m := mustQuantity(top.CPULimit), mustQuantity(top.MemLimit)
-	c.Add(mustQuantity(top.CPULimit))
-	m.Add(mustQuantity(top.MemLimit))
-	return c.String(), m.String()
+	return d.Smallest()
+}
+
+// topPackage is the offer's largest package: the highest price, ties to the
+// later sku (plan.xl in the default offer). Its headline is the DEFAULT grow
+// ceiling of every other package, and it grows to TWICE its own headline
+// (decided 2026-10-10 — otherwise the largest package could not grow
+// at all). Read from the offer, never restated as a literal, so a published
+// change of the largest package moves the ceilings with it.
+func topPackage(d *offer.Document) offer.Package {
+	top := d.Packages[0]
+	for _, p := range d.Packages[1:] {
+		if p.PriceMinor > top.PriceMinor || (p.PriceMinor == top.PriceMinor && p.SKU > top.SKU) {
+			top = p
+		}
+	}
+	return top
+}
+
+// growAllowed reports whether the package q was sized from may grow. Only a
+// grow block with allowed false refuses it: a package without a grow block
+// grows to the derived ceiling (growTops), as every package of the default
+// offer does.
+func growAllowed(d *offer.Document, q PlanQuota) bool {
+	g := packageIn(d, q.Slug).Grow
+	return g == nil || g.Allowed
+}
+
+// growTops is the grow ceiling of the package q was sized from — the default
+// and the most a customer may choose — per dimension (cpu cores, memory and
+// disk as Gi): the ceiling the package's grow block sets, else the top
+// package's headline (twice it for the top package itself); never below the
+// package's own headline, so grow never caps tighter than what was bought.
+func growTops(d *offer.Document, q PlanQuota) (cpu, mem, disk string) {
+	d = offerOr(d)
+	p, top := packageIn(d, q.Slug), topPackage(d)
+	twice := p.SKU == top.SKU
+	var set offer.Grow
+	if p.Grow != nil && p.Grow.Allowed {
+		set = *p.Grow
+	}
+	return growDimension(p.VCPU, top.VCPU, set.VCPU, "", twice),
+		growDimension(p.MemoryGB, top.MemoryGB, set.MemoryGB, "Gi", twice),
+		growDimension(p.DiskGB, top.DiskGB, set.DiskGB, "Gi", twice)
+}
+
+// growDimension is one dimension of growTops: set (the grow block's ceiling)
+// when not empty, else the top headline (doubled when twice), raised to the
+// package's own headline when below it. offer.Parse has checked every value
+// is a decimal quantity, so each parses.
+func growDimension(own, topHeadline, set, unit string, twice bool) string {
+	var c resource.Quantity
+	switch {
+	case set != "":
+		c = mustQuantity(set + unit)
+	case twice:
+		c = mustQuantity(topHeadline + unit)
+		c.Add(mustQuantity(topHeadline + unit))
+	default:
+		c = mustQuantity(topHeadline + unit)
+	}
+	if f := mustQuantity(own + unit); c.Cmp(f) < 0 {
+		return f.String()
+	}
+	return c.String()
 }
 
 // quotaLimitsFor is the plan term on the ResourceQuota LIMITS side for a
@@ -548,25 +674,26 @@ func growTop(q PlanQuota) (cpu, mem string) {
 //     q.MemLimit, returned as the table's own strings so the render is
 //     byte-for-byte the pre-overage one.
 //   - grow: the grow ceiling. An empty, unparseable or non-positive value is
-//     the default ceiling, the XL headline. Two clamps, per resource:
+//     the package's grow ceiling (growTops). Two clamps, per resource:
 //     a ceiling BELOW the plan headline is raised to the headline (grow can
 //     never cap tighter than the package the customer paid for); a ceiling
-//     ABOVE the plan's grow ceiling (growTop: the XL headline for S, M and L,
-//     twice it for XL) is lowered to it. The order
-//     path validates the same bounds upstream; these clamps keep a CR that
-//     reached the controller another way inside them.
+//     ABOVE the package's grow ceiling (growTops: its grow block's ceiling,
+//     else the largest package's headline, twice it for the largest) is
+//     lowered to it. The order path validates the same bounds upstream;
+//     these clamps keep a CR that reached the controller another way inside
+//     them. A package whose grow block says allowed false renders as capped.
 //
 // The REQUESTS side is not this function's: it stays the guaranteed share
 // (headline ÷ overcommit) in both modes. grow reports whether the ceiling was
 // applied. Burstable plans have no limits term (they render no quota).
-func quotaLimitsFor(q PlanQuota, mode, ceilCPU, ceilMem string) (cpu, mem string, grow bool) {
+func quotaLimitsFor(d *offer.Document, q PlanQuota, mode, ceilCPU, ceilMem string) (cpu, mem string, grow bool) {
 	if q.Burstable {
 		return "", "", false
 	}
-	if mode != OverageModeGrow {
+	if mode != OverageModeGrow || !growAllowed(d, q) {
 		return q.CPULimit, q.MemLimit, false
 	}
-	topCPU, topMem := growTop(q)
+	topCPU, topMem, _ := growTops(d, q)
 	return clampCeiling(ceilCPU, q.CPULimit, topCPU),
 		clampCeiling(ceilMem, q.MemLimit, topMem), true
 }
@@ -589,47 +716,40 @@ func clampCeiling(v, floor, top string) string {
 	return c.String()
 }
 
-// growTopDisk is a plan's disk grow ceiling: the XL disk for S, M and L,
-// twice it for XL — the same rule as growTop, read from the same table.
-func growTopDisk(q PlanQuota) string {
-	top := mustQuantity(planQuotaTable[growCeilingPlan].DiskLimit)
-	if q.Slug == growCeilingPlan {
-		top.Add(mustQuantity(planQuotaTable[growCeilingPlan].DiskLimit))
-	}
-	return top.String()
-}
-
 // quotaDiskFor is the requests.storage cap of the in-vCluster app-storage
-// quota per overage mode: capped (also empty / unknown) → the package disk;
-// grow → the disk ceiling clamped into [package disk, growTopDisk] (empty or
-// unparseable = growTopDisk). Burstable plans carry no disk cap.
-func quotaDiskFor(q PlanQuota, mode, ceilDisk string) (disk string, grow bool) {
+// quota per overage mode: capped (also empty / unknown, and a package whose
+// grow block says allowed false) → the package disk; grow → the disk ceiling
+// clamped into [package disk, the disk of growTops] (empty or unparseable =
+// that ceiling). Burstable plans carry no disk cap.
+func quotaDiskFor(d *offer.Document, q PlanQuota, mode, ceilDisk string) (disk string, grow bool) {
 	if q.Burstable || q.DiskLimit == "" {
 		return "", false
 	}
-	if mode != OverageModeGrow {
-		d := mustQuantity(q.DiskLimit)
-		return d.String(), false
+	if mode != OverageModeGrow || !growAllowed(d, q) {
+		v := mustQuantity(q.DiskLimit)
+		return v.String(), false
 	}
-	return clampCeiling(ceilDisk, q.DiskLimit, growTopDisk(q)), true
+	_, _, top := growTops(d, q)
+	return clampCeiling(ceilDisk, q.DiskLimit, top), true
 }
 
 // QuotaDiskFor is the exported form of quotaDiskFor keyed by plan slug,
-// after EffectivePlan (flexi → S grow).
+// after EffectivePlan (flexi → S grow), against the default offer.
 func QuotaDiskFor(planSlug, overageMode, growCeilingDisk string) (disk string, grow bool) {
 	slug, mode, _ := EffectivePlan(planSlug, overageMode)
-	return quotaDiskFor(planQuota(slug), mode, growCeilingDisk)
+	return quotaDiskFor(nil, planQuotaIn(nil, slug), mode, growCeilingDisk)
 }
 
-// QuotaLimitsFor is the exported form of quotaLimitsFor keyed by plan slug:
-// the cpu / memory plan term the ResourceQuota renders on its limits side
-// (before the control-plane and platform-stack overheads are added), and
-// whether the grow ceiling replaced the headline. Burstable plans return
-// empty strings. PlanRendersResourceQuota still answers whether a quota
-// renders at all — the overage mode never changes that.
+// QuotaLimitsFor is the exported form of quotaLimitsFor keyed by plan slug,
+// against the default offer: the cpu / memory plan term the ResourceQuota
+// renders on its limits side (before the control-plane and platform-stack
+// overheads are added), and whether the grow ceiling replaced the headline.
+// Burstable plans return empty strings. PlanRendersResourceQuota still
+// answers whether a quota renders at all — the overage mode never changes
+// that.
 func QuotaLimitsFor(planSlug, overageMode, growCeilingCPU, growCeilingMemory string) (cpu, memory string, grow bool) {
 	slug, mode, _ := EffectivePlan(planSlug, overageMode)
-	return quotaLimitsFor(planQuota(slug), mode, growCeilingCPU, growCeilingMemory)
+	return quotaLimitsFor(nil, planQuotaIn(nil, slug), mode, growCeilingCPU, growCeilingMemory)
 }
 
 // String renders the overhead the way the ResourceQuota annotation carries it,
@@ -645,9 +765,9 @@ func (o ControlPlaneOverhead) String() string {
 // Every Organization is delivered with the SAME set of platform HelmReleases
 // in its host `<slug>` namespace, none of which the customer chose from the
 // catalog: bp-keycloak (the Organization's own Keycloak plus its bundled
-// PostgreSQL), bp-newapi (the LLM gateway plus its CNPG PostgreSQL),
-// bp-openclaw (the workspace controller) and bp-agenity (the agentic dashboard
-// plus the oidc-gate in front of it). The BSS door renders all four for every
+// PostgreSQL) and bp-agenity (the agentic dashboard plus the oidc-gate in
+// front of it). No per-Organization gateway and no proxy shell are among them
+// (AIP-181, ADR-0030). The BSS door renders both for every
 // Organization unconditionally (products/catalyst/bootstrap/api/internal/
 // handler/organization_gitops.go orgTenantTemplates; bp-wordpress-tenant and
 // bp-stalwart-tenant in that same map are given to every Organization too, but
@@ -662,10 +782,10 @@ func (o ControlPlaneOverhead) String() string {
 // equal to plan + control plane, vcluster-0 was admitted and bp-keycloak-0 was
 // refused — `requested: limits.cpu=1,limits.memory=2Gi | used:
 // limits.cpu=3450m,limits.memory=4394Mi | limited: limits.cpu=3500m,
-// limits.memory=5290Mi` — so the Helm install timed out and newapi, openclaw
-// and the purchased WordPress and Stalwart waited on the keycloak dependency
-// forever. The stack alone is ~4.5 CPU / 7 GiB of limits, larger than the S
-// plan by itself.
+// limits.memory=5290Mi` — so the Helm install timed out and every release
+// behind the keycloak dependency, the purchased WordPress and Stalwart among
+// them, waited on it forever. The stack then was ~4.5 CPU / 7 GiB of limits,
+// larger than the S plan by itself.
 //
 // Decision (Refs #6902 #6867; same principle as the control plane): the stack
 // is OpenOva's overhead delivered with every Organization, not the customer's
@@ -682,12 +802,11 @@ func (o ControlPlaneOverhead) String() string {
 // with every container the pod carries — the app container, native sidecars
 // (which count like app containers) and plain init containers under the
 // pod-usage max rule (podEffectiveShape). The figures come from the ONE place
-// each is set: the BSS door pins keycloak, its postgresql and the newapi
-// container; the funnel (core/services/provisioning/gitops/helmrelease_apps.go)
-// pins the newapi container to the same values; every other figure is the
-// chart's own default, because neither door overrides it. The pin test
-// (plan_quota_plus_platform_stack_test.go) re-reads each of those sources,
-// fails on drift, and checks the release list against orgTenantTemplates.
+// each is set: the BSS door pins keycloak and its postgresql; every other
+// figure is the chart's own default, because the door does not override it.
+// The pin test (plan_quota_plus_platform_stack_test.go) re-reads each of
+// those sources, fails on drift, and checks the release list against
+// orgTenantTemplates.
 //
 // A container the chart leaves UNSIZED (bp-agenity's `workspace-home` and
 // `tool-identity-init` init containers) is admitted with the per-Org
@@ -700,21 +819,17 @@ func (o ControlPlaneOverhead) String() string {
 // change XL first. A zero-value containerShape below means exactly that, and
 // platformStackOverheadOf resolves it per plan.
 //
-// TRANSIENTS (Refs #7067): Helm hook Jobs (keycloak-config-cli 250m/256Mi,
-// the newapi admin-seed and db-dsn-sync Jobs), the newapi admin-promote
-// CronJob and the surge replica of a rolling Deployment are NOT in this
+// TRANSIENTS (Refs #7067): Helm hook Jobs (keycloak-config-cli 250m/256Mi)
+// and the surge replica of a rolling Deployment are NOT in this
 // long-running table; they are platformTransients and the Surge flag below,
 // and platform-quota holds the largest of each on top of the stack
 // (transientHeadroomOf). Until #7067 they were left to "ride the plan's
 // unconsumed slack" in a quota shared with the customer — and on hw307 the
 // customer took that slack and the keycloak hook was refused for 14h+, which
 // wedged every release that depends on bp-keycloak. In its own scope the
-// headroom is reserved for exactly those pods. openclaw's per-user workspace
-// pods are not here: they exist per signed-in User of the customer, so they
-// are the customer's usage (excluded from the platform scope by their
-// component label). Storage is not counted: the host quotas render no storage
-// cap (the customer's application storage is capped inside the vCluster —
-// appStorageQuotaTemplate).
+// headroom is reserved for exactly those pods. Storage is not counted: the
+// host quotas render no storage cap (the customer's application storage is
+// capped inside the vCluster — appStorageQuotaTemplate).
 
 // platformStackWorkload is one long-running pod the per-Organization platform
 // stack keeps in the host namespace, with the requests/limits of every
@@ -722,7 +837,7 @@ func (o ControlPlaneOverhead) String() string {
 type platformStackWorkload struct {
 	// Name is the pod (or pod-name prefix) as it appears in the host namespace.
 	Name string
-	// Release is the HelmRelease that installs it — one of the four the BSS
+	// Release is the HelmRelease that installs it — one of the two the BSS
 	// door renders for every Organization.
 	Release string
 	// Source names where each figure is pinned, for the pin test and the reader.
@@ -745,45 +860,17 @@ type platformStackWorkload struct {
 // the Source — the two cannot drift apart silently.
 var platformStack = []platformStackWorkload{
 	{
-		Name: "bp-keycloak-0", Release: "bp-keycloak",
-		Source: "organization_gitops.go orgTenantBPKeycloak spec.values.keycloak.resources",
+		Name: OrgTenantKeycloakRelease + "-0", Release: OrgTenantKeycloakRelease,
+		Source: "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.resources",
 		// The bitnami subchart's own init containers are preset-sized below the
 		// keycloak container on every plan; the hw307 admission message quoted
 		// above charges this pod at exactly 1 CPU / 2Gi.
 		Containers: []containerShape{{RequestsCPU: "1", RequestsMemory: "2Gi", LimitsCPU: "1", LimitsMemory: "2Gi"}},
 	},
 	{
-		Name: "bp-keycloak-postgresql-0", Release: "bp-keycloak",
-		Source:     "organization_gitops.go orgTenantBPKeycloak spec.values.keycloak.postgresql.primary.resources",
+		Name: OrgTenantKeycloakRelease + "-postgresql-0", Release: OrgTenantKeycloakRelease,
+		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.postgresql.primary.resources",
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-	},
-	{
-		Name: "bp-newapi-<hash>", Release: "bp-newapi",
-		Source: "newapi: organization_gitops.go orgTenantBPNewAPI and helmrelease_apps.go generateNewAPIHR spec.values.newapi.resources; " +
-			"sandbox-bridge (native sidecar): platform/newapi/chart/values.yaml sandboxBridge.resources; " +
-			"no metering-sidecar: meteringSidecar.enabled is false since AIP-040; " +
-			"wait-for-sql-dsn: platform/newapi/chart/templates/deployment.yaml (inline)",
-		Surge: true,
-		Containers: []containerShape{
-			{RequestsCPU: "500m", RequestsMemory: "256Mi", LimitsCPU: "500m", LimitsMemory: "1Gi"}, // newapi
-			{RequestsCPU: "10m", RequestsMemory: "32Mi", LimitsCPU: "200m", LimitsMemory: "128Mi"}, // sandbox-bridge (native sidecar, #3374)
-		},
-		// The plain init runs with the sandbox-bridge sidecar already held, so
-		// its true branch is init + bridge; both are far below the container
-		// sum, so the standalone max rule below gives the same pod shape.
-		Inits: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "100m", LimitsMemory: "32Mi"}}, // wait-for-sql-dsn
-	},
-	{
-		Name: "bp-newapi-newapi-pg-1", Release: "bp-newapi",
-		Source:     "platform/newapi/chart/values.yaml cnpg.cluster.resources × cnpg.cluster.instances (1); the CNPG bootstrap-controller init container inherits the same block",
-		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-		Inits:      []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
-	},
-	{
-		Name: "bp-openclaw-<hash>", Release: "bp-openclaw",
-		Source:     "platform/openclaw/chart/values.yaml controller.resources",
-		Surge:      true,
-		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "512Mi", LimitsCPU: "250m", LimitsMemory: "512Mi"}},
 	},
 	{
 		Name: "bp-agenity-0", Release: "bp-agenity",
@@ -857,6 +944,14 @@ func (o PlatformStackOverhead) String() string {
 // Keep these inline (text/template) — the rendered output is YAML
 // that Flux applies via Kustomization. Per Inviolable Principle #4
 // no values are hardcoded inside; every knob comes from Inputs.
+//
+// The three pod-security.kubernetes.io labels make the API server's built-in
+// Pod Security admission refuse, in every Organization host namespace, a Pod
+// below the baseline level (privileged, host namespaces, host paths, added
+// capabilities) and warn on one below restricted. They are the same for every
+// Organization, so they are not an Inputs knob. Admission only judges new
+// Pods: a running Pod is never evicted when the labels land. Baseline admits a
+// Pod with an inline CSI volume, which is how a workload reads its secrets.
 const namespaceTemplate = `apiVersion: v1
 kind: Namespace
 metadata:
@@ -867,6 +962,10 @@ metadata:
     openova.io/sovereign: {{ .SovereignFQDN }}
     openova.io/managed-by: catalyst
     openova.io/tier: {{ .Tier }}
+    openova.io/organization-kind: {{ .OrgKind }}
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
   annotations:
     openova.io/display-name: {{ .DisplayName | quote }}
 `
@@ -939,6 +1038,9 @@ spec:
       retries: -1
   chart:
     spec:
+      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
       chart: vcluster
       version: {{ .VClusterChartVersion | quote }}
       sourceRef:
@@ -946,225 +1048,228 @@ spec:
         name: {{ .VClusterHelmRepoName }}
         namespace: {{ .VClusterHelmRepoNamespace }}
   values:
-    controlPlane:
-      distro:
-        k8s:
-          enabled: true
-          # MIRROR-EVERYTHING (#3760): the k8s-distro image is
-          # initContainers[0] of the vcluster StatefulSet (vcluster 0.33.x
-          # renders ghcr.io/loft-sh/kubernetes:vX). The harbor-proxy-pull
-          # Kyverno ClusterPolicy (Enforce) DENIES it off ghcr.io — re-tag
-          # through the Sovereign Harbor proxy-cache so it matches the
-          # */proxy-*/* glob, lockstep with bp-dmz/mgmt/rtz-vcluster.
+    # The Blueprint chart wraps the upstream chart as its subchart
+    # vcluster: every value below belongs to that subchart.
+    vcluster:
+      controlPlane:
+        distro:
+          k8s:
+            enabled: true
+            # MIRROR-EVERYTHING (#3760): the k8s-distro image is
+            # initContainers[0] of the vcluster StatefulSet (vcluster 0.33.x
+            # renders ghcr.io/loft-sh/kubernetes:vX). The harbor-proxy-pull
+            # Kyverno ClusterPolicy (Enforce) DENIES it off ghcr.io — re-tag
+            # through the Sovereign Harbor proxy-cache so it matches the
+            # */proxy-*/* glob, lockstep with bp-dmz/mgmt/rtz-vcluster.
+            image:
+              registry: {{ .VClusterImageRegistry }}
+              repository: proxy-ghcr/loft-sh/kubernetes
+            # #4389/#4297: the k8s-distro is initContainers[0] with an asymmetric
+            # 40m/100m + 64Mi/256Mi shape (ratio 2.5/4) — the per-Org LimitRange
+            # of the time (#4292, maxLimitRequestRatio 1; the ratio is gone since
+            # #4758) rejected it alongside the syncer. Rendered requests==limits
+            # since then so the whole vcluster-0 pod is admitted; kept as is.
+            # Figures come from vclusterControlPlane.Distro — the same values the
+            # plan ResourceQuota's control-plane overhead is computed from.
+            resources:
+              requests:
+                cpu: {{ .ControlPlane.Distro.RequestsCPU }}
+                memory: {{ .ControlPlane.Distro.RequestsMemory }}
+              limits:
+                cpu: {{ .ControlPlane.Distro.LimitsCPU }}
+                memory: {{ .ControlPlane.Distro.LimitsMemory }}
+        coredns:
+          # #3859 (first proven walkorg/hw167): vcluster 0.33.x's baked-in default
+          # coredns is coredns/coredns:1.14.1 — a tag that does NOT exist on
+          # docker.io (real tags are 1.11.x/1.12.x). The per-Org vCluster's coredns
+          # then ImagePullBackOffs ("unexpected media type text/html … not found"),
+          # the vCluster never gets cluster DNS, and the customer's purchased app
+          # can never resolve/serve → the #3376 funnel terminal is unreachable.
+          # The platform vClusters (mgmt/rtz/dmz) only escape because they pin the
+          # vcluster subchart at 0.23.0 (baked-in coredns 1.11.3, valid). Pin the
+          # same valid 1.11.3 through the Sovereign Harbor proxy-cache (docker.io →
+          # proxy-dockerhub, the same project the provisioning alpine/k8s init uses)
+          # so it ALSO satisfies the harbor-proxy-pull Kyverno Enforce (*/proxy-*/*).
+          deployment:
+            image: {{ .VClusterImageRegistry }}/proxy-dockerhub/coredns/coredns:1.11.3
+            # The vcluster 0.33 chart's own default coredns shape (requests
+            # 20m/64Mi, limits 1000m/170Mi), restated from vclusterControlPlane.CoreDNS
+            # so the control-plane overhead the plan ResourceQuota carries is
+            # derived from THIS render, not from a default read off the chart. The
+            # syncer mirrors this pod into the host <slug> ns where the quota
+            # charges it. Byte-identical to the merged chart default, so the
+            # chart's vClusterConfigHash — and vcluster-0 — do not move. #4758 is
+            # why this pod can never be Guaranteed (and why requests and limits
+            # carry separate overhead figures).
+            resources:
+              requests:
+                cpu: {{ .ControlPlane.CoreDNS.RequestsCPU }}
+                memory: {{ .ControlPlane.CoreDNS.RequestsMemory }}
+              limits:
+                cpu: {{ .ControlPlane.CoreDNS.LimitsCPU }}
+                memory: {{ .ControlPlane.CoreDNS.LimitsMemory }}
+        backingStore:
+          database:
+            embedded:
+              enabled: true
+        statefulSet:
+          # MIRROR-EVERYTHING (#3760): the syncer image is initContainers[1]
+          # (+ the main container). Pull it through the Sovereign Harbor
+          # proxy-cache too — ghcr.io is denied by harbor-proxy-pull.
           image:
             registry: {{ .VClusterImageRegistry }}
-            repository: proxy-ghcr/loft-sh/kubernetes
-          # #4389/#4297: the k8s-distro is initContainers[0] with an asymmetric
-          # 40m/100m + 64Mi/256Mi shape (ratio 2.5/4) — the per-Org LimitRange
-          # of the time (#4292, maxLimitRequestRatio 1; the ratio is gone since
-          # #4758) rejected it alongside the syncer. Rendered requests==limits
-          # since then so the whole vcluster-0 pod is admitted; kept as is.
-          # Figures come from vclusterControlPlane.Distro — the same values the
+            repository: proxy-ghcr/loft-sh/vcluster-oss
+          # #4389/#4297: the per-Org LimitRange of the time (#4292,
+          # maxLimitRequestRatio {cpu:1,memory:1}; the ratio is gone since #4758)
+          # ALSO applied to the vcluster control-plane StatefulSet (it runs
+          # natively in the Org host ns, NOT inside the vcluster) — the asymmetric
+          # 100m/2000m + 192Mi/2Gi shape was 'forbidden: cpu limit to request
+          # ratio is 20' → vcluster-0 never scheduled → m-tier Orgs could not
+          # provision their vcluster at all (#4297 keystone). Rendered
+          # requests==limits (Guaranteed QoS) since then and kept as is: the
+          # LimitRange carries no ratio today, but the shape is what the plan
+          # ResourceQuota's control-plane overhead is derived from.
+          # Figures come from vclusterControlPlane.Syncer — the same values the
           # plan ResourceQuota's control-plane overhead is computed from.
           resources:
             requests:
-              cpu: {{ .ControlPlane.Distro.RequestsCPU }}
-              memory: {{ .ControlPlane.Distro.RequestsMemory }}
+              cpu: {{ .ControlPlane.Syncer.RequestsCPU }}
+              memory: {{ .ControlPlane.Syncer.RequestsMemory }}
             limits:
-              cpu: {{ .ControlPlane.Distro.LimitsCPU }}
-              memory: {{ .ControlPlane.Distro.LimitsMemory }}
-      coredns:
-        # #3859 (first proven walkorg/hw167): vcluster 0.33.x's baked-in default
-        # coredns is coredns/coredns:1.14.1 — a tag that does NOT exist on
-        # docker.io (real tags are 1.11.x/1.12.x). The per-Org vCluster's coredns
-        # then ImagePullBackOffs ("unexpected media type text/html … not found"),
-        # the vCluster never gets cluster DNS, and the customer's purchased app
-        # can never resolve/serve → the #3376 funnel terminal is unreachable.
-        # The platform vClusters (mgmt/rtz/dmz) only escape because they pin the
-        # vcluster subchart at 0.23.0 (baked-in coredns 1.11.3, valid). Pin the
-        # same valid 1.11.3 through the Sovereign Harbor proxy-cache (docker.io →
-        # proxy-dockerhub, the same project the provisioning alpine/k8s init uses)
-        # so it ALSO satisfies the harbor-proxy-pull Kyverno Enforce (*/proxy-*/*).
-        deployment:
-          image: {{ .VClusterImageRegistry }}/proxy-dockerhub/coredns/coredns:1.11.3
-          # The vcluster 0.33 chart's own default coredns shape (requests
-          # 20m/64Mi, limits 1000m/170Mi), restated from vclusterControlPlane.CoreDNS
-          # so the control-plane overhead the plan ResourceQuota carries is
-          # derived from THIS render, not from a default read off the chart. The
-          # syncer mirrors this pod into the host <slug> ns where the quota
-          # charges it. Byte-identical to the merged chart default, so the
-          # chart's vClusterConfigHash — and vcluster-0 — do not move. #4758 is
-          # why this pod can never be Guaranteed (and why requests and limits
-          # carry separate overhead figures).
-          resources:
-            requests:
-              cpu: {{ .ControlPlane.CoreDNS.RequestsCPU }}
-              memory: {{ .ControlPlane.CoreDNS.RequestsMemory }}
-            limits:
-              cpu: {{ .ControlPlane.CoreDNS.LimitsCPU }}
-              memory: {{ .ControlPlane.CoreDNS.LimitsMemory }}
-      backingStore:
-        database:
-          embedded:
+              cpu: {{ .ControlPlane.Syncer.LimitsCPU }}
+              memory: {{ .ControlPlane.Syncer.LimitsMemory }}
+          persistence:
+            volumeClaim:
+              size: {{ .ControlPlane.VolumeSize }}
+        service:
+          enabled: true
+          spec:
+            type: ClusterIP
+      exportKubeConfig:
+        context: vcluster
+        server: https://vcluster.{{ .Slug }}:443
+        insecure: false
+        # The vCluster always writes its default vc-vcluster with the
+        # properties above. The additional Secret is the SOURCE of the
+        # region-local kubeconfig producer (region_local.go): same bytes, the
+        # name its readers in <slug> use, auto-reflected into flux-system. No
+        # namespace: another namespace would join the vCluster's cache.
+        additionalSecrets:
+          - name: tenant-{{ .Slug }}-kubeconfig
+            server: https://vcluster.{{ .Slug }}:443
+            insecure: false
+            context: vcluster
+      sync:
+        toHost:
+          services:
             enabled: true
-      statefulSet:
-        # MIRROR-EVERYTHING (#3760): the syncer image is initContainers[1]
-        # (+ the main container). Pull it through the Sovereign Harbor
-        # proxy-cache too — ghcr.io is denied by harbor-proxy-pull.
-        image:
-          registry: {{ .VClusterImageRegistry }}
-          repository: proxy-ghcr/loft-sh/vcluster-oss
-        # #4389/#4297: the per-Org LimitRange of the time (#4292,
-        # maxLimitRequestRatio {cpu:1,memory:1}; the ratio is gone since #4758)
-        # ALSO applied to the vcluster control-plane StatefulSet (it runs
-        # natively in the Org host ns, NOT inside the vcluster) — the asymmetric
-        # 100m/2000m + 192Mi/2Gi shape was 'forbidden: cpu limit to request
-        # ratio is 20' → vcluster-0 never scheduled → m-tier Orgs could not
-        # provision their vcluster at all (#4297 keystone). Rendered
-        # requests==limits (Guaranteed QoS) since then and kept as is: the
-        # LimitRange carries no ratio today, but the shape is what the plan
-        # ResourceQuota's control-plane overhead is derived from.
-        # Figures come from vclusterControlPlane.Syncer — the same values the
-        # plan ResourceQuota's control-plane overhead is computed from.
-        resources:
-          requests:
-            cpu: {{ .ControlPlane.Syncer.RequestsCPU }}
-            memory: {{ .ControlPlane.Syncer.RequestsMemory }}
-          limits:
-            cpu: {{ .ControlPlane.Syncer.LimitsCPU }}
-            memory: {{ .ControlPlane.Syncer.LimitsMemory }}
-        persistence:
-          volumeClaim:
-            size: {{ .ControlPlane.VolumeSize }}
-      service:
-        enabled: true
-        spec:
-          type: ClusterIP
-    exportKubeConfig:
-      context: vcluster
-      server: https://vcluster.{{ .Slug }}:443
-      insecure: false
-      # The vCluster always writes its default vc-vcluster with the
-      # properties above. The additional Secret is the SOURCE of the
-      # region-local kubeconfig producer (region_local.go): same bytes, the
-      # name its readers in <slug> use, auto-reflected into flux-system. No
-      # namespace: another namespace would join the vCluster's cache.
-      additionalSecrets:
-        - name: tenant-{{ .Slug }}-kubeconfig
-          server: https://vcluster.{{ .Slug }}:443
-          insecure: false
-          context: vcluster
-    sync:
-      toHost:
-        services:
-          enabled: true
-        ingresses:
-          enabled: false
-        # ENABLE networkPolicy SYNC (#4292, MANDATORY). loft-sh vcluster
-        # defaults this to false, so a NetworkPolicy authored INSIDE the
-        # Org-vcluster lives only in the vcluster apiserver and is NEVER
-        # reflected to Cilium on the host where it is actually enforced —
-        # intra-Org isolation between Environments would silently not exist
-        # (the wide-open-vcluster bug). With this on, the syncer mirrors the
-        # default-deny + same-Org-allow NetworkPolicy this controller co-renders
-        # in the apps tree to the host <slug> ns. (Distinct from the
-        # bp-mgmt/rtz-vcluster networkPolicy.enabled knob, which is a HOST
-        # whole-ns NetworkPolicy -- a different mechanism.)
-        networkPolicies:
-          enabled: true
-        # #4785: sync gateway-api HTTPRoutes to the host <slug> ns. A customer
-        # app's Helm chart (e.g. bp-openclaw, bp-wordpress-tenant) renders an
-        # HTTPRoute for its external ingress and is installed INTO the
-        # Org-vcluster (apps tree, via kubeConfig). A vanilla vcluster has NO
-        # gateway.networking.k8s.io CRD, so the install fails with
-        # 'no matches for kind HTTPRoute in gateway.networking.k8s.io' and no
-        # customer app ever serves (proven live hw225 uat225wp). Enabling the
-        # custom-resource sync imports the HTTPRoute CRD (copied from host) so
-        # the app can create it, AND reflects it to the host <slug> ns where the
-        # Cilium Gateway routes external traffic to the app pod — the same
-        # host-reflection model as services/networkPolicies above.
-        customResources:
-          httproutes.gateway.networking.k8s.io:
+          ingresses:
+            enabled: false
+          # ENABLE networkPolicy SYNC (#4292, MANDATORY). loft-sh vcluster
+          # defaults this to false, so a NetworkPolicy authored INSIDE the
+          # Org-vcluster lives only in the vcluster apiserver and is NEVER
+          # reflected to Cilium on the host where it is actually enforced —
+          # intra-Org isolation between Environments would silently not exist
+          # (the wide-open-vcluster bug). With this on, the syncer mirrors the
+          # default-deny + same-Org-allow NetworkPolicy this controller co-renders
+          # in the apps tree to the host <slug> ns. (Distinct from the
+          # bp-mgmt/rtz-vcluster networkPolicy.enabled knob, which is a HOST
+          # whole-ns NetworkPolicy -- a different mechanism.)
+          networkPolicies:
             enabled: true
-      fromHost:
-        ingressClasses:
-          enabled: true
-    # #4739/#4803/#4821: mirror the HOST keycloak Service INTO the vcluster so a
-    # vcluster-hosted app (bp-openclaw) resolves keycloak.keycloak.svc.cluster.
-    # local and fetches the realm JWKS IN-CLUSTER — dodging the kom4dc NAT-EIP
-    # hairpin that 503s /readyz when the JWKS is pulled from the public issuer's
-    # EXTERNAL jwks_uri (the gateway EIP, unreachable from a Pod on kom4dc).
-    # Pairs with openclaw's OIDC_INTERNAL_ISSUER_URL seam (#4803).
-    #
-    # #4821: loft vcluster 0.33.4 has NO sync.fromHost.services key — its
-    # values.schema.json rejects it ("Additional property services is not
-    # allowed"), so the vcluster HelmRelease InstallFailed and the ENTIRE
-    # customer-Org provision stalled (dns/certs/keycloak/registry never ran;
-    # first surfaced on the first real customer-Org vcluster prov, hw228 acme).
-    # The correct vcluster config to import a host Service is
-    # networking.replicateServices.fromHost (a list of {from,to} — host-ns/svc
-    # to virtual-ns/svc) — the same key the platform's bp-mgmt-vcluster chart
-    # uses for shared-pg.
-    networking:
-      replicateServices:
+          # #4785: sync gateway-api HTTPRoutes to the host <slug> ns. A customer
+          # app's Helm chart (e.g. bp-openclaw, bp-wordpress-tenant) renders an
+          # HTTPRoute for its external ingress and is installed INTO the
+          # Org-vcluster (apps tree, via kubeConfig). A vanilla vcluster has NO
+          # gateway.networking.k8s.io CRD, so the install fails with
+          # 'no matches for kind HTTPRoute in gateway.networking.k8s.io' and no
+          # customer app ever serves (proven live hw225 uat225wp). Enabling the
+          # custom-resource sync imports the HTTPRoute CRD (copied from host) so
+          # the app can create it, AND reflects it to the host <slug> ns where the
+          # Cilium Gateway routes external traffic to the app pod — the same
+          # host-reflection model as services/networkPolicies above.
+          customResources:
+            httproutes.gateway.networking.k8s.io:
+              enabled: true
         fromHost:
-          - from: keycloak/keycloak
-            to: keycloak/keycloak
-          - from: model-gateway/model-gateway
-            to: model-gateway/model-gateway
-          - from: catalyst-system/openova-mcp-bp-openova-mcp
-            to: openova-mcp/openova-mcp
-          - from: catalyst-system/catalyst-api
-            to: catalyst-api/catalyst-api
-    # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
-    # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
-    # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
-    # sync.toHost.customResources (above) does NOT register the CRD in the vcluster
-    # apiserver — it only reflects instances host-ward — so the kubeConfig-targeted
-    # tenant-<slug>-apps Kustomization dry-run fails 'no matches for kind HTTPRoute
-    # in gateway.networking.k8s.io/v1' and wedges the ENTIRE app tree (no customer
-    # app ever serves). VALIDATED live on hw228 acme 2026-07-06: the moment this
-    # CRD was registered the apps Kustomization flipped False->Ready/Applied and
-    # WordPress+MySQL reached 1/1 Running. A STRUCTURAL stub
-    # (x-kubernetes-preserve-unknown-fields) is sufficient — the vcluster only needs
-    # to ACCEPT the create; the HOST Cilium Gateway-API operator holds the
-    # authoritative full schema + does the real validation when toHost reflects the
-    # route. Same mechanism bp-mgmt-vcluster uses (values.yaml experimental.deploy,
-    # proven hw130) — see #4785 conclusive diagnosis.
-    experimental:
-      deploy:
-        vcluster:
-          manifests: |
-            apiVersion: apiextensions.k8s.io/v1
-            kind: CustomResourceDefinition
-            metadata:
-              name: httproutes.gateway.networking.k8s.io
-              annotations:
-                api-approved.kubernetes.io: "https://github.com/kubernetes-sigs/gateway-api/pull/1111"
-                catalyst.openova.io/managed-by: org-controller
-            spec:
-              group: gateway.networking.k8s.io
-              scope: Namespaced
-              names:
-                kind: HTTPRoute
-                listKind: HTTPRouteList
-                plural: httproutes
-                singular: httproute
-              versions:
-                - name: v1
-                  served: true
-                  storage: true
-                  schema:
-                    openAPIV3Schema:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                - name: v1beta1
-                  served: true
-                  storage: false
-                  schema:
-                    openAPIV3Schema:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
+          ingressClasses:
+            enabled: true
+      # #4739/#4803/#4821: mirror the HOST keycloak Service INTO the vcluster so a
+      # vcluster-hosted app (bp-openclaw) resolves keycloak.keycloak.svc.cluster.
+      # local and fetches the realm JWKS IN-CLUSTER — dodging the kom4dc NAT-EIP
+      # hairpin that 503s /readyz when the JWKS is pulled from the public issuer's
+      # EXTERNAL jwks_uri (the gateway EIP, unreachable from a Pod on kom4dc).
+      # Pairs with openclaw's OIDC_INTERNAL_ISSUER_URL seam (#4803).
+      #
+      # #4821: loft vcluster 0.33.4 has NO sync.fromHost.services key — its
+      # values.schema.json rejects it ("Additional property services is not
+      # allowed"), so the vcluster HelmRelease InstallFailed and the ENTIRE
+      # customer-Org provision stalled (dns/certs/keycloak/registry never ran;
+      # first surfaced on the first real customer-Org vcluster prov, hw228 acme).
+      # The correct vcluster config to import a host Service is
+      # networking.replicateServices.fromHost (a list of {from,to} — host-ns/svc
+      # to virtual-ns/svc) — the same key the platform's bp-mgmt-vcluster chart
+      # uses for shared-pg.
+      networking:
+        replicateServices:
+          fromHost:
+            - from: keycloak/keycloak
+              to: keycloak/keycloak
+            - from: model-gateway/model-gateway
+              to: model-gateway/model-gateway
+            - from: catalyst-system/openova-mcp-bp-openova-mcp
+              to: openova-mcp/openova-mcp
+            - from: catalyst-system/catalyst-api
+              to: catalyst-api/catalyst-api
+      # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
+      # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
+      # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
+      # sync.toHost.customResources (above) does NOT register the CRD in the vcluster
+      # apiserver — it only reflects instances host-ward — so the kubeConfig-targeted
+      # tenant-<slug>-apps Kustomization dry-run fails 'no matches for kind HTTPRoute
+      # in gateway.networking.k8s.io/v1' and wedges the ENTIRE app tree (no customer
+      # app ever serves). VALIDATED live on hw228 acme 2026-07-06: the moment this
+      # CRD was registered the apps Kustomization flipped False->Ready/Applied and
+      # WordPress+MySQL reached 1/1 Running. A STRUCTURAL stub
+      # (x-kubernetes-preserve-unknown-fields) is sufficient — the vcluster only needs
+      # to ACCEPT the create; the HOST Cilium Gateway-API operator holds the
+      # authoritative full schema + does the real validation when toHost reflects the
+      # route. Same mechanism bp-mgmt-vcluster uses (values.yaml experimental.deploy,
+      # proven hw130) — see #4785 conclusive diagnosis.
+      experimental:
+        deploy:
+          vcluster:
+            manifests: |
+              apiVersion: apiextensions.k8s.io/v1
+              kind: CustomResourceDefinition
+              metadata:
+                name: httproutes.gateway.networking.k8s.io
+                annotations:
+                  api-approved.kubernetes.io: "https://github.com/kubernetes-sigs/gateway-api/pull/1111"
+                  catalyst.openova.io/managed-by: org-controller
+              spec:
+                group: gateway.networking.k8s.io
+                scope: Namespaced
+                names:
+                  kind: HTTPRoute
+                  listKind: HTTPRouteList
+                  plural: httproutes
+                  singular: httproute
+                versions:
+                  - name: v1
+                    served: true
+                    storage: true
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                  - name: v1beta1
+                    served: true
+                    storage: false
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
 `
 
 // resourceQuotaTemplate is the CUSTOMER-scope quota of the Org boundary host
@@ -1252,7 +1357,7 @@ metadata:
   namespace: {{ .Slug }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
     openova.io/quota-scope: customer
   annotations:
@@ -1296,8 +1401,8 @@ spec:
 // requests.storage at PVC admission there.
 //
 // Why inside the vCluster and not on the host plan-quota: the
-// per-Organization platform stack - bp-keycloak and its postgresql, bp-newapi
-// and its CNPG cluster, bp-openclaw, bp-agenity - and the vCluster's own
+// per-Organization platform stack - bp-keycloak and its postgresql,
+// bp-agenity - and the vCluster's own
 // data-vcluster-0 volume are HOST objects in the host `<slug>` namespace,
 // using the same default StorageClass as the customer's synced PVCs. A host
 // requests.storage (or a per-StorageClass) cap could not tell them apart and
@@ -1305,10 +1410,11 @@ spec:
 // customer's Applications exist, so the cap is exactly theirs; the host
 // plan-quota keeps NO storage term (pinned by TestRender_AppStorageQuota*).
 //
-// The figure: capped -> the package disk (planQuotaTable DiskLimit: S 25Gi,
-// M 50Gi, L 100Gi, XL 250Gi); grow -> the disk ceiling
-// (spec.commerce.growCeiling.diskGB, default and top the XL disk, twice it on
-// XL); a grow Organization whose BSS spend limit is reached renders capped
+// The figure: capped -> the package disk of the committed offer (default
+// offer: S 25Gi, M 50Gi, L 100Gi, XL 250Gi); grow -> the disk ceiling
+// (spec.commerce.growCeiling.diskGB, default and top the package's grow
+// block, else the top package's disk, twice it on the top package); a grow
+// Organization whose BSS spend limit is reached renders capped
 // until spec.overageStoppedUntil. Lowering the cap never deletes a volume: the
 // apiserver refuses NEW claims while usage is above it.
 //
@@ -1323,7 +1429,7 @@ metadata:
   namespace: {{ .AppNamespace }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
   annotations:
     openova.io/quota-formula: "the customer's application storage only; the platform stack's volumes live on the host namespace and are not counted"
@@ -1369,7 +1475,7 @@ metadata:
   namespace: {{ .Slug }}
   labels:
     openova.io/organization: {{ .Slug }}
-    openova.io/plan: {{ .PlanSlug }}
+    openova.io/plan: {{ .PlanSlug | labelValue }}
     openova.io/managed-by: catalyst
   annotations:
     openova.io/plan-cap: {{ .PlanCapText | quote }}
@@ -1398,9 +1504,7 @@ spec:
   that namespace holds pods this plan does not size: the vcluster syncer
   reflects the vcluster's own bundled system pods into it (coredns: 20m
   requests / 1000m limits, ratio 50:1 cpu, 2.66:1 mem) and the per-Organization
-  platform stack runs here too (the newapi sandbox-bridge sidecar at
-  20:1, its wait-for-sql-dsn init at 10:1, newapi memory at 4:1 —
-  platformStack). A LimitRange ratio applies to
+  platform stack runs here too (platformStack). A LimitRange ratio applies to
   EVERY container admitted into the namespace, so any ratio tighter than 50:1
   forbids those pods at admission → coredns Pending → the vcluster runs
   nothing → the customer's first app (WordPress) 404s. Live-confirmed on hw223
@@ -1424,8 +1528,11 @@ spec:
 //   - default-deny: an empty podSelector selects all pods; absent Ingress
 //     rules deny all ingress. The companion allow re-opens same-namespace.
 //   - same-Org-allow: pods may talk to pods in the same namespace (the Org's
-//     own Environments/Applications) + DNS egress. Cross-Org traffic — which
-//     would land in a DIFFERENT host ns after sync — is denied.
+//     own Environments/Applications) and ask the cluster DNS pods, port 53 to
+//     no other address. Cross-Org traffic — which would land in a DIFFERENT
+//     host ns after sync — is denied. Products installed as releases beside
+//     each other in the host ns are closed to each other by the release fence
+//     of the application-controller.
 const networkPolicyTemplate = `apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1460,8 +1567,22 @@ spec:
     # Same-Org pod-to-pod.
     - to:
         - podSelector: {}
-    # DNS resolution (cluster CoreDNS).
-    - ports:
+    # DNS resolution: the DNS pods of the cluster and of the virtual cluster,
+    # and no other address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: vcluster-kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -1482,9 +1603,8 @@ spec:
 //     purchased Application behind its HTTPRoute returns "upstream connect error
 //     … connection timeout" / 503 (the #2940/#3374 app-plane wedge, fixed live
 //     on hw165). fromEntities is the canonical expression. The gateway of the
-//     peer region reaches the pod as `remote-node`
-//     (platform/newapi/chart/templates/crossregion-netpol.yaml), so that entity
-//     stays. `host` is not admitted (NET-170).
+//     peer region reaches the pod as `remote-node`, so that entity stays.
+//     `host` is not admitted (NET-170).
 //   - `kube-apiserver`: an in-vcluster Org app pod (and any in-cluster client)
 //     reaches the cluster API as the special `kube-apiserver` entity, which no
 //     podSelector/namespaceSelector/ipBlock (not even 0.0.0.0/0) covers (the
@@ -1559,9 +1679,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: flux-system
     # CNPG OPERATOR status (8000) + metrics (9187). The Organization namespace
-    # holds the CNPG Clusters of the platform stack on the host: bp-newapi's
-    # database (the funnel installs bp-newapi on the host, hostPlacedHelmReleaseApps
-    # in core/services/provisioning/gitops), the WordPress database and the
+    # holds the CNPG Clusters on the host: the WordPress database and the
     # funnel's CNPG primary. endpointSelector {} default-denies their ingress,
     # and the operator in cnpg-system is in none of the rules above, so it
     # cannot read an instance: CNPG reports "Instance Status Extraction Error:
@@ -1569,7 +1687,7 @@ spec:
     # Postgres runs (measured for the WordPress database on hw296, #6311). Two
     # charts carry their own carve-out for it (platform/postgres
     # networkpolicy-singleton-operator-probe.yaml, platform/wordpress-tenant
-    # networkpolicy-cnpg-operator-probe.yaml) and bp-newapi did not; like DNS
+    # networkpolicy-cnpg-operator-probe.yaml) and others did not; like DNS
     # below, it belongs in the namespace baseline. Only those two ports, only
     # from that namespace. The pods the vCluster syncs stay closed to it: the
     # organization fence (org-fence.yaml) denies them ingress from every
@@ -1665,13 +1783,16 @@ spec:
     - toEndpoints:
         - {}
     # THE SECRETS STORE (SEC-265): the seed and birth Jobs of the secrets
-    # library (platform/secrets-lib) log in and write at OpenBao on 8200, here
-    # at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc, which
-    # ClusterMesh routes to that region's server Pods. The cluster label term
+    # library (platform/secrets-lib) log in and write at OpenBao on the ports
+    # it serves at the listener stage (SEC-330, storetls.ServedPorts): the plain
+    # 8200 and the TLS 8202 at the two transitional stages, where a chart pinned
+    # before the stage still dials 8200, and 8202 alone at tls. They dial it
+    # here at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc,
+    # which ClusterMesh routes to that region's server Pods. The cluster label term
     # keeps Cilium from narrowing the selector to the local cluster (the
     # selector of the store's own egress to its peers,
     # platform/openbao/chart/templates/peer-trust.yaml). Only the server Pods,
-    # only 8200. The pods the vCluster syncs stay closed to the store: the
+    # only the stage's ports. The pods the vCluster syncs stay closed to the store: the
     # organization fence (org-fence.yaml) denies them egress to every namespace
     # but this one and OrgFenceAllowNamespaces, and a deny wins.
     - toEndpoints:
@@ -1684,8 +1805,10 @@ spec:
               operator: Exists
       toPorts:
         - ports:
-            - port: "8200"
+{{- range .OpenBaoPorts }}
+            - port: "{{ . }}"
               protocol: TCP
+{{- end }}
     # THE MODEL GATEWAY AND THE TOOL SERVER (AIP-202): one rule per entry of
     # agentPlaneServices. Every pod of the Organization reaches them, the pods
     # of every namespace of its vCluster as well as its agent runtime on the
@@ -1736,8 +1859,8 @@ const ciliumNetworkPolicyDoc = "ciliumnetworkpolicy.yaml"
 // Both select only the pods the vCluster syncer wrote (label
 // vcluster.loft.sh/managed-by, the label platform_scope.go uses for the same
 // set) that are not session pods (label access.openova.io/session). The
-// platform stack of the namespace (bp-keycloak, bp-newapi, bp-openclaw,
-// bp-agenity, oidc-gate) and vcluster-0 itself are not selected: they keep
+// platform stack of the namespace (bp-keycloak, bp-agenity, oidc-gate) and
+// vcluster-0 itself are not selected: they keep
 // the policies of their charts.
 //
 //   - org-fence denies ingress from every namespace but the Organization's own
@@ -1852,11 +1975,51 @@ func ParseOrgFenceAllowNamespaces(value string) ([]string, error) {
 }
 
 // orgFenceDoc and orgFenceAPIDoc are the host-apps-tree filenames of the two
-// fence objects.
+// fence objects; orgFenceAuthzDoc that of the exception for the authorization
+// listener of the open-banking product (NET-171).
 const (
-	orgFenceDoc    = "org-fence.yaml"
-	orgFenceAPIDoc = "org-fence-api.yaml"
+	orgFenceDoc      = "org-fence.yaml"
+	orgFenceAPIDoc   = "org-fence-api.yaml"
+	orgFenceAuthzDoc = "org-fence-authz.yaml"
 )
+
+// AuthzProductHost is the label of spec.tenantPublic.passthroughHosts that the
+// open-banking product's install writes for the Organization (NET-171): while
+// the Organization declares it, the fence's exception org-fence-authz is
+// rendered.
+const AuthzProductHost = "fingate"
+
+// DeclaresAuthzListener reports whether the Organization's passthrough hosts
+// declare the open-banking product, whose authorization listener the
+// exception admits the sign-in service to. It reads the declared state only:
+// the policy itself selects the listener's pods, so it opens nothing while
+// none runs.
+func DeclaresAuthzListener(passthroughHosts []string) bool {
+	for _, host := range passthroughHosts {
+		if host == AuthzProductHost {
+			return true
+		}
+	}
+	return false
+}
+
+// RetiredHostAppsDocs names the host-apps documents an earlier render may have
+// written and this one leaves out: the exception of an Organization that no
+// longer declares the open-banking product (NET-171).
+func RetiredHostAppsDocs(files map[string][]byte) (retired []string) {
+	if _, ok := files[SharedHostAppsDir+"/"+orgFenceAuthzDoc]; !ok {
+		retired = append(retired, orgFenceAuthzDoc)
+	}
+	return retired
+}
+
+// MergeHostAppsIndexWithout merges the controller's rendered
+// `vcluster/host-apps/kustomization.yaml` baseline into the existing (possibly
+// funnel-merged) index, less the retired documents, which the union never
+// prunes.
+func MergeHostAppsIndexWithout(existing, rendered string, retired []string) (string, bool) {
+	return mergeKustomizationResources(existing, rendered, retired)
+}
 
 const orgFenceTemplate = `apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -1874,6 +2037,12 @@ spec:
         operator: Exists
       - key: access.openova.io/session
         operator: DoesNotExist
+{{- if .AuthzListener }}
+      - key: fingate.openova.io/listener
+        operator: NotIn
+        values:
+          - "authz"
+{{- end }}
   enableDefaultDeny:
     ingress: false
     egress: false
@@ -1889,7 +2058,11 @@ spec:
               values:
                 - {{ .Slug | quote }}
                 - "flux-system"
-  egressDeny:
+` + orgFenceEgressDeny
+
+// orgFenceEgressDeny is the egress part of the fence, which org-fence and its
+// exception org-fence-authz both carry.
+const orgFenceEgressDeny = `  egressDeny:
     - toEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
@@ -1925,6 +2098,87 @@ spec:
         - host
         - remote-node
 `
+
+// orgFenceAuthzTemplate (NET-171) is the fence's exception for the
+// authorization listener of the open-banking product: the pods synced out of
+// the vCluster with the label fingate.openova.io/listener=authz, which org-fence
+// leaves out of its selector while this object stands; while no such pod runs
+// it admits nothing, so a label alone, in an Organization that does not
+// declare the product, opens nothing. Keycloak's consent step
+// asks the listener for the grant on 8081 (authz-url of
+// platform/keycloak/extensions/fapi-consent; the listener of
+// products/fingate/cmd/fingate-api), so it admits the namespace keycloak, of
+// either region, on 8081/TCP and denies it every other port; every other
+// namespace but the Organization's own and flux-system stays denied as by
+// org-fence, and the egress is org-fence's. A deny wins over every allow, so the
+// ingress allow is what the synced default-deny NetworkPolicy of the vCluster
+// needs to let Keycloak in.
+const orgFenceAuthzTemplate = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: org-fence-authz
+  namespace: {{ .AppNamespace }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    catalyst.openova.io/component: org-fence
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: vcluster.loft.sh/managed-by
+        operator: Exists
+      - key: access.openova.io/session
+        operator: DoesNotExist
+      - key: fingate.openova.io/listener
+        operator: In
+        values:
+          - "authz"
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: keycloak
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .Slug | quote }}
+                - "flux-system"
+                - "keycloak"
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: keycloak
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "1"
+              endPort: 8080
+              protocol: ANY
+            - port: "8082"
+              endPort: 65535
+              protocol: ANY
+            - port: "8081"
+              protocol: UDP
+            - port: "8081"
+              protocol: SCTP
+` + orgFenceEgressDeny
 
 const orgFenceAPITemplate = `apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -2075,7 +2329,7 @@ subjects:
 `
 
 // esoStoresDoc is the host-apps-tree filename of the Organization namespace's
-// External Secrets reader (SEC-205). It holds the same two objects the library
+// External Secrets reader (SEC-205). It holds the same three objects the library
 // chart secrets-lib renders for a platform namespace
 // (platform/secrets-lib/chart/templates/_secret-stores.tpl):
 //
@@ -2083,11 +2337,17 @@ subjects:
 //     it in every namespace (platform/openbao/chart/templates/_config.tpl).
 //   - SecretStore openbao: mount secret/, logged in as eso-reader through role
 //     eso-ns, whose policy admits only keys under openova/apps/<namespace>/.
+//     It dials Inputs.OpenBaoAddr, the address of the listener stage, and
+//     trusts the listener CA through caProvider (SEC-330).
+//   - ConfigMap openbao-listener-trust: the reflector's mirror of
+//     openbao/openbao-listener-ca; its ca.crt is the CA the store reads. The
+//     listener's issuer signs for the store's own namespace only, so the
+//     Organization holds a copy of the public CA, never a certificate.
 //
 // There is no store for mount mounted/: a tier B value is written only by a
 // birth Job, never by External Secrets (SEC-140 step 2). An Organization
 // namespace never gets the cluster-wide store (ADR-0018 S10). The file is in
-// the host-apps tree because both objects belong in the host `<slug>`
+// the host-apps tree because all three objects belong in the host `<slug>`
 // namespace, where External Secrets runs; inside the vCluster there is none.
 const esoStoresDoc = "eso-stores.yaml"
 
@@ -2102,7 +2362,7 @@ metadata:
     app.kubernetes.io/component: eso-reader
 automountServiceAccountToken: false
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: openbao
@@ -2113,7 +2373,11 @@ metadata:
 spec:
   provider:
     vault:
-      server: "http://openbao.openbao.svc.cluster.local:8200"
+      server: "{{ .OpenBaoAddr }}"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
       path: secret
       version: v2
       auth:
@@ -2122,6 +2386,18 @@ spec:
           role: eso-ns
           serviceAccountRef:
             name: eso-reader
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-listener-trust
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    app.kubernetes.io/component: openbao-listener-trust
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
 `
 
 // appsNamespaceTemplate creates the vcluster-INTERNAL target namespace for the
@@ -2229,7 +2505,10 @@ metadata:
 // quota + the apps-tree namespace the NetworkPolicy targets.
 type renderView struct {
 	Inputs
-	// Quota is the resolved plan cap (planQuota(.PlanSlug)) — what the
+	// OpenBaoPorts is the ports the store serves at the listener stage
+	// (storetls.ServedPorts), the namespace's egress to it.
+	OpenBaoPorts []int
+	// Quota is the resolved plan cap (planQuotaIn(.Offer, .PlanSlug)) — what the
 	// customer purchased.
 	Quota PlanQuota
 	// Hard is the customer-scope plan-quota hard cap: the plan term plus the
@@ -2291,6 +2570,13 @@ type renderView struct {
 	// org-fence.yaml, org-fence-api.yaml and eso-stores.yaml, all applied
 	// host-side onto `<slug>`.
 	HostAppsResources []string
+	// HomeHostAppsResources (CTL-208) is the home region's host-apps index
+	// when the Organization carries the per-Organization substrate:
+	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml.
+	HomeHostAppsResources []string
+	// Tenant (CTL-208) is the per-Organization substrate's view; nil unless
+	// Inputs.OrgTenant is set (org_tenant.go).
+	Tenant *orgTenantView
 	// ResourceQuotaName / LimitRangeName carry BoundaryResourceQuotaName /
 	// BoundaryLimitRangeName into the boundary templates so the rendered object
 	// names and the controller's postcondition readback (#5395) cannot drift
@@ -2328,6 +2614,10 @@ type renderView struct {
 	FenceExemptions     []fenceExemption
 	AgentRuntimeCallers []agentRuntimeCaller
 	AgentRuntimeAPIPort int
+
+	// NET-171. AuthzListener is Inputs.AuthzListener: the fence leaves the
+	// authorization listener's pods to org-fence-authz.
+	AuthzListener bool
 }
 
 // limitRangeDefaults derives the per-container defaults the LimitRange seeds
@@ -2342,8 +2632,8 @@ type renderView struct {
 //
 // The request:limit shape of a defaulted container therefore mirrors the
 // plan's own guaranteed:headline shape. For Flexi (no ceiling) both are a
-// small fixed floor; the same numbers are used for an unknown slug, which
-// planQuota already resolved to "s".
+// small fixed floor. An unknown slug gets the numbers of the offer's smallest
+// package, which planQuotaIn already resolved it to.
 func limitRangeDefaults(q PlanQuota) containerShape {
 	if q.Burstable {
 		return containerShape{RequestsCPU: "100m", RequestsMemory: "128Mi", LimitsCPU: "100m", LimitsMemory: "128Mi"}
@@ -2373,12 +2663,16 @@ func ceilDiv(n, d int64, unit string) string {
 	return fmt.Sprintf("%d%s", (n+d-1)/d, unit)
 }
 
+// defaultVClusterImageRegistry is the registry host of a render that names
+// none, the one the controller's environment defaults to.
+const defaultVClusterImageRegistry = "harbor.openova.io"
+
 // Render returns the rendered (path, bytes) tuples the controller
 // writes into the per-Org Gitea repo.
 //
 // The rendered set is the SAME for every Organization; only the plan-sized
 // numbers differ (Workstream B #4292 sizing; one boundary primitive per the
-// founder's 2026-09-10 direction — see the note above planQuota):
+// founder's 2026-09-10 direction — see the note after planQuotaIn):
 //   - vcluster.yaml is the dedicated Org vCluster HelmRelease, emitted for
 //     EVERY plan slug. It deploys into the host `<slug>` ns, so the plan cap
 //     below applies to it exactly as it applies to the Org's own pods.
@@ -2410,24 +2704,29 @@ func Render(in Inputs) (map[string][]byte, error) {
 	if in.VClusterHelmRepoNamespace == "" {
 		in.VClusterHelmRepoNamespace = "vcluster-system"
 	}
-	// #5439: cutover-aware image-registry host. The chart ALWAYS stamps
-	// CATALYST_VCLUSTER_IMAGE_REGISTRY, so the zero-value branch below is
-	// only reached by direct callers/tests — the live value arriving here is
-	// the mothership literal on every Sovereign from birth. Post-cutover that
-	// literal, re-rendered into vcluster/vcluster.yaml on every reconcile,
-	// re-tethers a cut-over Sovereign (see cutover_aware_vcluster_5439.go).
-	// Pre-cutover (no pivot fact) the resolver returns the input unchanged, so
-	// the rendered bytes stay identical and Flux sees zero drift.
-	in.VClusterImageRegistry = vclusterImageRegistryFor(
-		in.VClusterImageRegistry, in.SovereignFQDN, in.HostCluster)
+	if in.VClusterImageRegistry = strings.TrimSpace(in.VClusterImageRegistry); in.VClusterImageRegistry == "" {
+		in.VClusterImageRegistry = defaultVClusterImageRegistry
+	}
 	if in.Tier == "" {
 		in.Tier = "org"
+	}
+	if in.OrgKind != "internal" {
+		in.OrgKind = "customer"
 	}
 	if in.ControllerServiceAccount == "" {
 		in.ControllerServiceAccount = DefaultControllerServiceAccount
 	}
 	if in.ControllerNamespace == "" {
 		in.ControllerNamespace = DefaultControllerNamespace
+	}
+	stage, addr, err := storetls.Listener(in.OpenBaoListenerStage, in.OpenBaoAddr)
+	if err != nil {
+		return nil, err
+	}
+	in.OpenBaoListenerStage, in.OpenBaoAddr = stage, addr
+	openBaoPorts, err := storetls.ServedPorts(stage)
+	if err != nil {
+		return nil, err
 	}
 	if len(in.OrgFenceAllowNamespaces) == 0 {
 		in.OrgFenceAllowNamespaces = strings.Split(DefaultOrgFenceAllowNamespaces, ",")
@@ -2437,16 +2736,29 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Organization under a BSS spend-limit stop renders capped.
 	slug, mode, retired := EffectivePlan(in.PlanSlug, in.OverageMode)
 	in.PlanSlug, in.OverageMode = slug, mode
+	quota := planQuotaIn(in.Offer, in.PlanSlug)
+	// The plan label is stamped on the ResourceQuota, the LimitRange, the
+	// platform quota and the app-storage quota: a slug that is not a label
+	// value would be refused by the apiserver after the commit, so nothing is
+	// rendered at all — also when the slug is a package the controller chose.
+	if err := checkPlanLabels(in.PlanSlug, quota.Slug); err != nil {
+		return nil, err
+	}
+	// A package whose grow block says allowed=false does not grow: it renders
+	// capped, and a spend-limit stop has nothing to hold.
+	if in.OverageMode == OverageModeGrow && !growAllowed(in.Offer, quota) {
+		in.OverageMode = OverageModeCapped
+	}
 	if in.OverageMode != OverageModeGrow {
 		in.OverageStoppedUntil = ""
 	}
 	if in.OverageStoppedUntil != "" {
 		in.OverageMode = OverageModeCapped
 	}
-	quota := planQuota(in.PlanSlug)
 	view := renderView{
 		AppStorageQuotaName: AppStorageQuotaName,
 		Inputs:              in,
+		OpenBaoPorts:        openBaoPorts,
 		Quota:               quota,
 		ControlPlane:        vclusterControlPlane,
 		OverheadText:        vclusterControlPlaneOverhead.String(),
@@ -2461,7 +2773,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		PlatformPriorityValue: orgPlatformPriorityValue,
 		PlatformQuotaName:     PlatformResourceQuotaName,
 		PlatformScopePolicy:   PlatformScopePolicyName,
-		Scope:                 platformScope,
+		Scope:                 recognisedScope,
 		PlatformScopeReadRole: PlatformScopeReadRoleName,
 		CoreDNSText:           podOverheadText(corednsOverhead),
 		VClusterPodText:       podOverheadText(vclusterPodOverhead),
@@ -2470,6 +2782,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 		FenceExemptions:     fenceExemptions(in.OrgFenceAllowNamespaces),
 		AgentRuntimeCallers: agentRuntimeCallers,
 		AgentRuntimeAPIPort: agentRuntimeAPIPort,
+
+		AuthzListener: in.AuthzListener,
 	}
 	if retired {
 		view.RetiredPlan = RetiredPlanFlexi
@@ -2480,12 +2794,13 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// to add to (and renders no quota). The stack term is per plan because a
 	// chart-unsized container takes this plan's LimitRange defaults.
 	if PlanRendersResourceQuota(in.PlanSlug) {
-		ps := platformStackOverheadFor(quota)
+		ps, th := presentPlatformOverhead(quota, in)
 		// Overage mode. capped: the limits plan term is the headline — the
 		// table's own strings, so the hard cap is byte-identical to the
 		// render before the mode existed. grow: the limits plan term is the
-		// grow ceiling (default the XL headline; clamped to [plan headline,
-		// XL headline] — see quotaLimitsFor). Either way the requests plan
+		// grow ceiling (the package's grow block, else the offer's top
+		// headline; never below the package headline — see growTops and
+		// quotaLimitsFor). Either way the requests plan
 		// term stays the guaranteed share (headline ÷ overcommit), and both
 		// overheads are added exactly as before; the platform-stack term is
 		// still sized from the HEADLINE (its chart-unsized containers take
@@ -2494,7 +2809,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		//
 		// Storage: NO requests.storage on THIS host quota in either mode,
 		// deliberately. The per-Organization platform stack's PVCs (the
-		// keycloak and newapi postgresql volumes) share the host namespace
+		// keycloak postgresql volume) share the host namespace
 		// with the customer's synced claims and are not sized in this
 		// controller, so a host storage cap would refuse the Organization's
 		// own databases (see "Storage is not counted" above
@@ -2502,7 +2817,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// capped INSIDE the vCluster instead (appStorageQuotaTemplate,
 		// quotaDiskFor: the package disk in capped, the disk ceiling in
 		// grow). Bandwidth renders no cap; growCeiling.bandwidthMbps is BSS's.
-		limCPU, limMem, grow := quotaLimitsFor(quota, in.OverageMode, in.GrowCeilingCPU, in.GrowCeilingMemory)
+		limCPU, limMem, grow := quotaLimitsFor(in.Offer, quota, in.OverageMode, in.GrowCeilingCPU, in.GrowCeilingMemory)
 		limitsQuota := quota
 		limitsQuota.CPULimit, limitsQuota.MemLimit = limCPU, limMem
 		// #7067 — two scopes: the customer's plan-quota carries the plan
@@ -2510,8 +2825,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 		// stack + the transient headroom (platform_scope.go).
 		view.Hard, view.CreditText = planQuotaHardWithCredit(limitsQuota, in)
 		view.IncludedText = includedCreditFor(quota).String()
-		view.PlatformHard = platformQuotaHard(quota)
-		view.TransientText = overheadText(transientHeadroomFor(quota))
+		view.PlatformHard = platformQuotaHardFor(quota, in)
+		view.TransientText = overheadText(th)
 		view.EffectiveOverageMode = OverageModeCapped
 		if grow {
 			view.EffectiveOverageMode = OverageModeGrow
@@ -2520,7 +2835,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		view.PlanCapText = fmt.Sprintf("cpu=%s memory=%s", quota.CPULimit, quota.MemLimit)
 		view.PlanGuaranteedText = fmt.Sprintf("cpu=%s memory=%s", quota.CPURequest, quota.MemRequest)
 		view.PlatformStackText = ps.String()
-		disk, growDisk := quotaDiskFor(quota, in.OverageMode, in.GrowCeilingDisk)
+		disk, growDisk := quotaDiskFor(in.Offer, quota, in.OverageMode, in.GrowCeilingDisk)
 		view.StorageHard = disk
 		if growDisk {
 			view.GrowDiskText = disk
@@ -2612,12 +2927,25 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Kustomization's `kustomize build ./vcluster/host-apps` enumerates the CNP
 	// + provisioning RBAC + the fence + the External Secrets reader
 	// deterministically.
-	view.HostAppsResources = sortedResources([]string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc})
+	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc}
+	// NET-171 — the fence's exception for the authorization listener of the
+	// open-banking product, only in an Organization that declares the product
+	// (orgFenceAuthzTemplate).
+	if view.AuthzListener {
+		files["vcluster/host-apps/"+orgFenceAuthzDoc] = orgFenceAuthzTemplate
+		hostAppsResources = append(hostAppsResources, orgFenceAuthzDoc)
+	}
+	view.HostAppsResources = sortedResources(hostAppsResources)
 	files["vcluster/host-apps/kustomization.yaml"] = hostAppsKustomizationTemplate
 	// ADR-0015 D1 (Refs #7067) — the controller-owned baseline copies the
 	// non-home regions reconcile instead of the funnel-shared trees, and the
 	// region-local kubeconfig producer (region_local.go).
 	addRegionBaselineTrees(files)
+	// CTL-208 — the per-Organization Keycloak and Certificate, home region
+	// only: added after the baseline copy so no other region gets them.
+	if err := addOrgTenant(files, &view, in); err != nil {
+		return nil, err
+	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate
 	res = append(res, kubeconfigMirrorDoc)
 
@@ -2674,7 +3002,71 @@ func funcs() template.FuncMap {
 		"join": func(ss []string) string { return strings.Join(ss, ", ") },
 		// celList renders a string list as the body of a CEL list literal.
 		"celList": func(ss []string) string { return "'" + strings.Join(ss, "', '") + "'" },
+		// labelValue renders a label value that always decodes as a string.
+		"labelValue": labelValue,
 	}
+}
+
+// labelValue renders a label value as a YAML scalar that always decodes as a
+// string. The plan slug comes from the offer and the CRD admits any
+// `^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$`, so "100", "true" or "null" are legal
+// slugs that a bare YAML scalar would read as a number, a bool or nothing — and
+// the apiserver refuses a label that is not a string. A slug that starts with a
+// letter, holds only [A-Za-z0-9._-] and is not a YAML 1.1 bool or null word
+// stays bare, so every package slug of the default offer renders byte-identical.
+// labelValue only quotes: checkPlanLabels is what refuses a value that is not a
+// label value at all, before any template runs.
+func labelValue(s string) string {
+	if s == "" || isBareYAMLString(s) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+func isBareYAMLString(s string) bool {
+	switch strings.ToLower(s) {
+	case "y", "n", "yes", "no", "on", "off", "true", "false", "null":
+		return false
+	}
+	if c := s[0]; (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// InvalidPlanLabelError is what Render returns, writing nothing, when a plan
+// slug it would stamp as the openova.io/plan label is not a Kubernetes label
+// value. The Organization's own slug is held to a label value by the CRD's
+// pattern, but the offer's plan-sku rule still admits a trailing dash, so a
+// package the controller chose itself — the offer's smallest for an
+// Organization with an unknown or no plan, its top package for an internal one
+// with none — can carry a slug such as "pro-". The controller turns this error
+// into PlanKnown False, reason InvalidPlanSlug, and writes nothing to Git.
+type InvalidPlanLabelError struct {
+	Slug    string   // the slug that is not a label value
+	Reasons []string // validation.IsValidLabelValue's own words
+}
+
+func (e *InvalidPlanLabelError) Error() string {
+	return fmt.Sprintf("plan %q is not a valid label value: %s", e.Slug, strings.Join(e.Reasons, "; "))
+}
+
+// checkPlanLabels refuses the first slug that validation.IsValidLabelValue
+// refuses. Render passes it every slug the boundary names: the label value
+// (the effective plan) and the package the quota is sized as.
+func checkPlanLabels(slugs ...string) error {
+	for _, s := range slugs {
+		if reasons := validation.IsValidLabelValue(s); len(reasons) > 0 {
+			return &InvalidPlanLabelError{Slug: s, Reasons: reasons}
+		}
+	}
+	return nil
 }
 
 // OwnersFromOrg extracts spec.owners[] for re-use by useraccess writers.
@@ -2687,18 +3079,24 @@ func OwnersFromOrg(o *orgapi.Organization) []orgapi.OrganizationOwner {
 	return out
 }
 
-// PlanForOrganization resolves the plan a boundary is sized at from the
-// Organization's kind and purchased plan. A customer Organization is sized at
-// what it bought (an empty legacy slug still falls back to "s" in
-// planQuota, so a customer is never uncapped). An INTERNAL Organization (the
-// Sovereign's own, a department) buys nothing — it is not a customer and is
-// not billed (chargeback two-layer model) — so with no plan it is sized at
-// the largest catalog plan instead of the smallest paid tier. Live on hw307
-// (2026-11-11): the Sovereign's own Organization fell to plan S (167m
-// guaranteed), so one WordPress Pod starved its own database's initdb Job.
+// PlanForOrganization is PlanForOrganizationIn under the default offer.
 func PlanForOrganization(kind, planSlug string) string {
+	return PlanForOrganizationIn(nil, kind, planSlug)
+}
+
+// PlanForOrganizationIn resolves the plan a boundary is sized at from the
+// Organization's kind and purchased plan, read from the committed offer d
+// (nil: the default offer). A customer Organization is sized at what it
+// bought (an empty or unknown slug is sized as the offer's smallest package
+// in planQuotaIn, so a customer is never uncapped). An INTERNAL Organization
+// (the Sovereign's own, a department) buys nothing — it is not a customer and
+// is not billed (chargeback two-layer model) — so with no plan it is sized at
+// the offer's top package (topPackage) instead of the smallest one. Live on
+// hw307 (2026-11-11): the Sovereign's own Organization fell to plan S (167m
+// guaranteed), so one WordPress Pod starved its own database's initdb Job.
+func PlanForOrganizationIn(d *offer.Document, kind, planSlug string) string {
 	if strings.TrimSpace(planSlug) == "" && strings.EqualFold(strings.TrimSpace(kind), "internal") {
-		return "xl"
+		return topPackage(offerOr(d)).Slug
 	}
 	return planSlug
 }

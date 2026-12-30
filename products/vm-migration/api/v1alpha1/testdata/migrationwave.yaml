@@ -1,0 +1,18 @@
+# A wave of the worked example: the database tier, then the first
+# application tier, cut over in one night with at most five machines in
+# flight, after which the gateway of extension vlan210 may move. Every object
+# must pass the generated definitions in chart/crds (examples_test.go).
+apiVersion: migration.openova.io/v1alpha1
+kind: MigrationWave
+metadata:
+  name: vlan210-wave2
+  namespace: vm-migration-system
+spec:
+  window:
+    notBefore: "2026-12-05T20:00:00Z"
+    notAfter: "2026-12-06T02:00:00Z"
+  maxInFlight: 5
+  order:
+    - db-tier-run1
+    - app-tier-1-run1
+  extensionRef: vlan210

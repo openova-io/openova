@@ -4,7 +4,7 @@
 # ─────────────────────────────────────────────────────────────────────
 # The defect class
 # ─────────────────────────────────────────────────────────────────────
-# #5467: the step-03 harbor-prewarm cutover Job printed the first 8
+# #5467: the harbor-prewarm cutover Job printed the first 8
 # characters of the GHCR PAT into its pod logs on every cutover, on
 # every Sovereign:
 #

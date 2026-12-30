@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +30,7 @@ type onboardWorld struct {
 	mu sync.Mutex
 
 	env                     map[string]string
-	plans, apps, checkout   string
+	offer, apps, checkout   string
 	issueStatus, appStatus  int
 	mailCode, token, role   string
 	previewCredit           int
@@ -39,7 +41,14 @@ type onboardWorld struct {
 	seen, mailed            []string
 	issued, orgReq, provReq map[string]any
 	orgSlug                 string
-	deleted, revoked        bool
+	// The domains the storefront offers and the one the Organization is made
+	// under, whatever was ordered.
+	pool, madeUnder  string
+	deleted, revoked bool
+
+	// The first label of the application's routed host, and where its / sends
+	// a visitor who has no session ("": it answers itself with appStatus).
+	appLabel, signIn string
 
 	// The platform's delete: its answer (0: 204), whether it was called, and
 	// whether it removes the Organization (the storefront's delete alone does
@@ -101,8 +110,11 @@ func (w *onboardWorld) open(addr, serverName, user, password string) codeReader 
 }
 
 const (
-	onboardPlans = `[{"id":"sb","slug":"sandbox","product_slug":"sandbox","price_baisa":0},
-	  {"id":"id-m","slug":"m","price_baisa":4490},{"id":"id-s","slug":"s","price_baisa":2490}]`
+	// The committed offer the storefront sells from: a free plan and a
+	// package that is not a plan are never the plan of the journey.
+	onboardOffer = `{"currency":"OMR","packages":[{"sku":"plan.free","name":"Free","price_month":"0.000"},
+	  {"sku":"plan.m","name":"M","price_month":"4.490"},{"sku":"addon.backup","name":"Backup","price_month":"0.500"},
+	  {"sku":"plan.s","name":"S","price_month":"2.490"}]}`
 	onboardApps = `[{"id":"a-pg","slug":"postgres","system":true,"deployable":true},{"id":"a-wp","slug":"wordpress","deployable":true,"dependencies":["mysql"]},
 	  {"id":"a-gh","slug":"ghost","deployable":true},{"id":"a-cs","slug":"comingsoon","deployable":false},{"id":"a-rd","slug":"redis","kind":"service","deployable":true}]`
 	onboardCheckout = `{"order_id":"o-1","paid_by_credit":true,"amount_baisa":2490,"price_source":"bss:OpenOva plans@2026-11-19"}`
@@ -112,9 +124,10 @@ const (
 
 func newOnboardWorld(t *testing.T) *onboardWorld {
 	return &onboardWorld{t: t, env: map[string]string{envMailboxIMAP: "imap.test:993", envMailboxUser: "gate", envMailboxPhrase: "pw",
-		envMailboxAddress: "gate+{tag}@mail.test"}, plans: onboardPlans, apps: onboardApps, checkout: onboardCheckout,
+		envMailboxAddress: "gate+{tag}@mail.test"}, offer: onboardOffer, apps: onboardApps, checkout: onboardCheckout,
 		issueStatus: 200, appStatus: 200, mailCode: "123456", token: "customer-token", role: "member", previewCredit: 5,
-		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"error":"package-required"}`, quoteStatus: 409}
+		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490}`, quoteStatus: 200,
+		appLabel: "ghost"}
 }
 
 func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -172,14 +185,18 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case host == "chargeback.sov.test" && path == "/api/v1/public/packages":
 		rw.Header().Set("Access-Control-Allow-Origin", "https://marketplace.sov.test")
 		out(200, w.doc)
+	case strings.HasSuffix(host, ".omani.homes") && path == "/" && w.signIn != "":
+		http.Redirect(rw, r, w.signIn, http.StatusFound)
 	case strings.HasSuffix(host, ".omani.homes"):
 		out(w.appStatus, "<html>ok</html>")
 	case host != "marketplace.sov.test":
 		out(418, "")
-	case path == "/api/catalog/plans":
-		out(200, w.plans)
+	case path == "/api/billing/offer":
+		out(200, w.offer)
 	case path == "/api/catalog/apps":
 		out(200, w.apps)
+	case path == "/order-domains.json":
+		out(200, cmp.Or(w.pool, `{"domains":["omani.homes","omani.trade"]}`))
 	case path == "/api/auth/magic-link":
 		w.mailed = append(w.mailed, fmt.Sprint(body["email"]))
 		out(200, `{"message":"check your email","expires_in_sec":600}`)
@@ -197,7 +214,7 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		out(200, fmt.Sprintf(`{"user":{"email":%q,"role":%q}}`, w.mailed[0], w.role))
 	case path == "/api/tenant/orgs":
 		w.orgReq, w.orgSlug = body, fmt.Sprint(body["slug"])
-		out(200, fmt.Sprintf(`{"id":"t-1","slug":%q,"parent_domain":"omani.homes"}`, w.orgSlug))
+		out(200, fmt.Sprintf(`{"id":"t-1","slug":%q,"parent_domain":%q}`, w.orgSlug, cmp.Or(w.madeUnder, "omani.homes")))
 	case path == "/api/billing/checkout":
 		out(200, w.checkout)
 	case path == "/api/provisioning/start":
@@ -264,7 +281,7 @@ func (w *onboardWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, ar
 		}
 	case "httproutes.gateway.networking.k8s.io":
 		if there {
-			return []byte(fmt.Sprintf(`{"items":[{"spec":{"hostnames":["console.%s.omani.homes","ghost.%s.omani.homes"]}}]}`, w.orgSlug, w.orgSlug)), nil
+			return []byte(fmt.Sprintf(`{"items":[{"spec":{"hostnames":["console.%s.omani.homes","%s.%s.omani.homes"]}}]}`, w.orgSlug, w.appLabel, w.orgSlug)), nil
 		}
 		return []byte(`{"items":[]}`), nil
 	case "namespace":
@@ -338,7 +355,7 @@ func TestOnboardingJourneyPasses(t *testing.T) {
 	if w.issued["credit_omr"] != float64(5) || w.issued["max_redemptions"] != float64(1) || w.issued["plan_tier"] != "s" {
 		t.Errorf("voucher issued: %v", w.issued)
 	}
-	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "id-s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["defer_launch"] != true {
+	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["parent_domain"] != "omani.homes" || w.orgReq["defer_launch"] != true {
 		t.Errorf("organization request: %v", w.orgReq)
 	}
 	if w.provReq["order_id"] != "o-1" || w.provReq["subdomain"] != "g01-tag1" {
@@ -451,6 +468,73 @@ func TestOnboardingCleanUpRecordsThatNothingWasLeft(t *testing.T) {
 	}
 }
 
+// mailApps is a catalog whose application with the fewest dependencies is the
+// mail application, which serves on mail.<organization domain>.
+const mailApps = `[{"id":"a-wp","slug":"wordpress","deployable":true,"dependencies":["mysql"]},{"id":"a-ml","slug":"stalwart-mail","deployable":true}]`
+
+func TestOnboardingJourneyBuysTheMailApplication(t *testing.T) {
+	const host = "mail.g01-tag1.omani.homes"
+	for _, c := range []struct {
+		name, label, signIn string
+		status              int
+		fail                string // "": the journey passes
+	}{
+		{"it answers at its own address", "mail", "", 200, ""},
+		{"it sends a visitor to its sign-in page", "mail", "/login", 200, ""},
+		{"its sign-in page fails", "mail", "/login", 503, "https://" + host + "/ answered 503"},
+		{"it does not serve", "mail", "", 503, "https://" + host + "/ answered 503"},
+		{"the gateway does not know it", "mail", "", 404, "https://" + host + "/ answered 404"},
+		{"only another address is routed", "stalwart-mail", "", 200, "a: no HTTPRoute with a host mail.g01-tag1.*"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newOnboardWorld(t)
+			w.apps, w.appLabel, w.signIn, w.appStatus = mailApps, c.label, c.signIn, c.status
+			r := onboardRun(t, w)
+			got, step := r.run.Checks[0], onboardStep(r, "BSS-G01.6")
+			if fmt.Sprint(w.orgReq["apps"]) != "[a-ml]" {
+				t.Fatalf("bought %v, want the mail application", w.orgReq["apps"])
+			}
+			if c.fail == "" {
+				if got.Status != Pass || step.Evidence["app_host"] != host {
+					t.Errorf("want PASS at %s, got %s %q; step 6 evidence %v", host, got.Status, got.Reason, step.Evidence)
+				}
+				return
+			}
+			if got.Status != Fail || step.Status != Fail || !strings.Contains(got.Reason, c.fail) {
+				t.Errorf("want step 6 to fail with %q, got %s %q", c.fail, got.Status, got.Reason)
+			}
+		})
+	}
+}
+
+// The address the journey asks for the mail application is the one its
+// Blueprint publishes: this test fails when the Blueprint moves it.
+func TestAppHostLabelMirrorsTheMailBlueprint(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../platform/stalwart-tenant/blueprint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	product, template, launch := "", "", ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, val, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "- "), ":")
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		switch {
+		case key == "product":
+			product = val
+		case key == "hostnameTemplate":
+			template = val
+		case key == "launchDefault" && val == "true":
+			launch = template
+		}
+	}
+	if _, ok := appHostLabels[product]; !ok {
+		t.Errorf("the mail Blueprint sells the product %q, which appHostLabels %v does not hold", product, appHostLabels)
+	}
+	if want := appHostPrefix(product, "org"); strings.Replace(launch, "{{.OrgDomain}}", "org.", 1) != want {
+		t.Errorf("the mail Blueprint opens at %q, the journey asks a host that begins %q", launch, want)
+	}
+}
+
 func TestOnboardingJourneyFails(t *testing.T) {
 	for _, c := range []struct {
 		name, step, fail string
@@ -461,6 +545,8 @@ func TestOnboardingJourneyFails(t *testing.T) {
 			delete(w.env, envMailboxPhrase)
 			w.secrets = map[string]string{"a": sovSecret("")}
 		}},
+		{"the storefront offers no domain", "BSS-G01.5", "GET /order-domains.json answered no domain", func(w *onboardWorld) { w.pool = `{"domains":[]}` }},
+		{"another address than the one ordered", "BSS-G01.5", `ordered under "omani.homes" and the Organization was made under "omani.works"`, func(w *onboardWorld) { w.madeUnder = "omani.works" }},
 		{"no mailbox", "BSS-G01.1", "no region (a, b) holds the Secret platform/stalwart-sovereign-conformance", func(w *onboardWorld) { w.env = map[string]string{} }},
 		{"the Sovereign's Secret holds no password", "BSS-G01.1", "[b] the Secret platform/stalwart-sovereign-conformance holds no password", func(w *onboardWorld) {
 			w.env, w.secrets = map[string]string{}, map[string]string{"b": sovSecret("password")}
@@ -475,8 +561,11 @@ func TestOnboardingJourneyFails(t *testing.T) {
 			w.env, w.secrets, w.forwardErr = map[string]string{}, map[string]string{"a": sovSecret("")}, errors.New("[a] kubectl port-forward refused")
 		}},
 		{"an address without {tag}", "BSS-G01.1", "holds {tag} once", func(w *onboardWorld) { w.env[envMailboxAddress] = "gate@mail.test" }},
-		{"no priced plan", "BSS-G01.2", "lists no plan without a product and with a price", func(w *onboardWorld) {
-			w.plans = `[{"id":"id-free","slug":"free","price_baisa":0},{"id":"id-p","slug":"p","product_slug":"x","price_baisa":900}]`
+		{"no priced plan", "BSS-G01.2", "billing/offer lists no plan package with a price", func(w *onboardWorld) {
+			w.offer = `{"packages":[{"sku":"plan.free","price_month":"0.000"},{"sku":"addon.p","price_month":"0.900"}]}`
+		}},
+		{"a plan price that cannot be read", "BSS-G01.2", "package plan.s of GET https://marketplace.sov.test/api/billing/offer", func(w *onboardWorld) {
+			w.offer = `{"packages":[{"sku":"plan.s","price_month":"2,490"}]}`
 		}},
 		{"no application", "BSS-G01.2", "lists no deployable application", func(w *onboardWorld) {
 			w.apps = `[{"id":"a-cs","slug":"comingsoon","deployable":false}]`
@@ -494,7 +583,7 @@ func TestOnboardingJourneyFails(t *testing.T) {
 		{"no plan-quota", "BSS-G01.6", "no ResourceQuota plan-quota in g01-tag1", func(w *onboardWorld) { w.quota = false }},
 		{"the application does not serve", "BSS-G01.6", "https://ghost.g01-tag1.omani.homes/ answered 503", func(w *onboardWorld) { w.appStatus = 503 }},
 		{"the customer holds the console session", "BSS-G01.7", "is the console session of the sovereign-admin", func(w *onboardWorld) { w.token = onboardSession }},
-		{"the quote is priced from another list", "BSS-G01.8", "the quote of plan id-s is 3000 baisa and the price book shows 2.490 for plan.s", func(w *onboardWorld) {
+		{"the quote is priced from another list", "BSS-G01.8", "the storefront's quote of plan.s is 3000 baisa and the price book shows 2.490 for it", func(w *onboardWorld) {
 			w.quote, w.quoteStatus = `{"amount_baisa":3000}`, 200
 		}},
 		{"the Organization stays", "BSS-G01.9", "the Organization g01-tag1 is not gone after 60ms: left Organization g01-tag1 in a, Namespace g01-tag1 in a " +

@@ -127,6 +127,14 @@ func (r *CacheResolver) TopOwner(cluster, namespace, kind, name string) SubjectK
 	return k
 }
 
+// Holds reports whether the cache holds the object; a kind the cache cannot
+// list holds nothing. Rule R asks it of the Pod and the namespace of a
+// runtime detection (CMP-101).
+func (r *CacheResolver) Holds(cluster, namespace, kind, name string) bool {
+	_, ok := r.facts(cluster, namespace, kind, name)
+	return ok
+}
+
 // Subject returns k with the Organization, Environment and Application read
 // from the labels of the object k names, and its Exposure by rule E.
 func (r *CacheResolver) Subject(k SubjectKey) Subject {

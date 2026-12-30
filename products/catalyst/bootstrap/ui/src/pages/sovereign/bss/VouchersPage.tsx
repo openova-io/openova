@@ -17,8 +17,8 @@
  *     POSTs /api/v1/org/billing/vouchers/issue
  *
  * The "Plan" column is LIVE as of #5223 (UAT row 72): the Issue modal
- * carries a Plan-tier select fed by the commerce plans list (the same
- * catalog the funnel's plan step renders), the billing service persists
+ * carries a Plan-tier select fed by the plan packages of the committed
+ * commerce offer (the same offer the storefront sells), the billing service persists
  * `plan_tier` on the promo_codes row, and the table + drawer render it.
  * An empty plan tier = credit-only voucher usable with any plan.
  *
@@ -60,9 +60,9 @@ import {
   type VoucherStatus,
 } from '@/lib/bss.api'
 // #5223 (UAT row 72) — the Plan-tier select in the Issue modal is fed by
-// the SAME commerce plans list the funnel's plan step + the Commerce
-// editor render (catalyst-api /api/v1/org/commerce/plans read-proxy).
-import { listPlans, type CommercePlan } from '@/lib/commerce.api'
+// the plan packages of the committed commerce offer the storefront sells
+// (catalyst-api GET /api/v1/commerce/offer, BSS-108).
+import { listOfferPlans, type OfferPlan } from '@/lib/commerce.api'
 
 const QUERY_STALE_MS = 15_000
 
@@ -534,20 +534,19 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // #5223 (UAT row 72) — plan tiers come from the live commerce plans
-  // list (same catalog the funnel plan step renders), never hardcoded.
-  // Product-scoped plans (product_slug set) are excluded per the #3156
-  // generic-picker guard. A failed fetch degrades to the credit-only
-  // option — issuing stays possible without the catalog.
-  const plansQuery = useQuery<CommercePlan[]>({
-    queryKey: ['commerce-plans'],
-    queryFn: listPlans,
+  // #5223 (UAT row 72) — plan tiers are the plan packages of the committed
+  // commerce offer, in the offer's own order, never hardcoded; add-on
+  // packages are left out by listOfferPlans. The value is the slug (the
+  // sku without `plan.`), the form every plan field stores. A failed fetch
+  // degrades to the credit-only option — issuing stays possible without
+  // the offer.
+  const plansQuery = useQuery<OfferPlan[]>({
+    queryKey: ['commerce-offer-plans'],
+    queryFn: listOfferPlans,
     staleTime: 5 * 60_000,
     retry: false,
   })
-  const planOptions = (plansQuery.data ?? [])
-    .filter((p) => !p.product_slug)
-    .sort((a, b) => a.sort_order - b.sort_order)
+  const planOptions = plansQuery.data ?? []
 
   // Rows 73/74 — live inline strength hint while the operator types a
   // custom code (empty = the auto-generate path, no hint). The SAME rule
@@ -689,14 +688,14 @@ function IssueVoucherModal({ onClose, onIssued }: IssueVoucherModalProps) {
             <option value="">Any plan (credit only)</option>
             {planOptions.map((p) => (
               <option key={p.slug} value={p.slug}>
-                {/* Money from price_baisa (#6971), three decimals: "M — 4.490 OMR/mo". */}
-                {p.name} — {((typeof p.price_baisa === 'number' ? p.price_baisa : Math.round((p.price_omr ?? 0) * 1000)) / 1000).toFixed(3)} OMR/mo
+                {/* The offer's own decimal string, as published: "M — 4.490 OMR/mo". */}
+                {p.name} — {p.price_month} OMR/mo
               </option>
             ))}
           </select>
           <div className="mt-1 text-[10px] text-[var(--color-text-dim)]">
             {plansQuery.isError
-              ? 'Plan catalog unavailable — issuing as a credit-only voucher still works.'
+              ? 'Plan offer unavailable — issuing as a credit-only voucher still works.'
               : 'The plan this voucher targets. The credit is applied at checkout either way; the tier is shown to the operator on the voucher list.'}
           </div>
         </label>

@@ -1,0 +1,19 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000013", "title": "invoice-export failed", "severity": 4, "severitySetBy": "rules", "openedAt": "2026-12-01T02:01:00Z", "entities": ["cronjob/billing/invoice-export"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "job-failed", "entity": "cronjob/billing/invoice-export", "title": "invoice-export failed at 02:00 and its retry at 03:00 failed too; the job can run again by hand", "firstSeen": "2026-12-01T02:00:00Z", "lastSeen": "2026-12-01T03:00:00Z", "state": "open", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 3, "summary": "The nightly job invoice-export failed at 02:00 and again at 03:00, so last night's invoices are not exported; the job can run again by hand once the cause is fixed.", "evidence": ["Signal 01JFSA00000000000000000001: invoice-export failed at 02:00 and its retry at 03:00 failed too.", "Signal 01JFSA00000000000000000001: the job can run again by hand."]}
+  ],
+  "reject": [
+    {"severity": 4, "summary": "A job warns.", "evidence": ["Signal 01JFSA00000000000000000001: invoice-export failed."]}
+  ],
+  "notes": "A batch job that failed and can run again is a part failing, 3, not a warning without effect. The alert is informational, so the rules alone keep 4."
+}

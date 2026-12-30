@@ -11,12 +11,41 @@
 // (the claims of 22 November 2026). A resource that carries another
 // deployment's identity or none never matches; the bastion (its address and
 // any name that holds "bastion") never matches.
+//
+// The ObjectBucket module (infra/providers/huawei/day2/objectbucket) names its
+// bucket with name_prefix while name_prefix is at most objectBucketPlainMax
+// characters, and with objectBucketPrefix(name_prefix) beyond, and its IAM user
+// catalyst-<first 8 characters of the deployment id>-ob-<hash>: the scope
+// selects all three forms.
 package huawei
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 )
+
+const (
+	// objectBucketPlainMax is the longest name_prefix whose ObjectBucket names
+	// start with name_prefix itself: the longest the module accepted before
+	// the hashed form, so a bucket made then keeps its name.
+	objectBucketPlainMax = 54
+	// objectBucketCut is the length name_prefix is cut to in the hashed form,
+	// before its dashes are trimmed and the first 8 hex of its sha256 close it.
+	objectBucketCut = 36
+)
+
+// objectBucketPrefix is the prefix of the ObjectBucket module's bucket names
+// for a deployment of name_prefix namePrefix: the module computes the same
+// (local.prefix in infra/providers/huawei/day2/objectbucket/main.tf).
+func objectBucketPrefix(namePrefix string) string {
+	if len(namePrefix) <= objectBucketPlainMax {
+		return namePrefix
+	}
+	sum := sha256.Sum256([]byte(namePrefix))
+	return strings.TrimRight(namePrefix[:objectBucketCut], "-") + "-" + hex.EncodeToString(sum[:4])
+}
 
 // deploymentScope selects the resources of one deployment. The zero value
 // selects nothing: a caller that acts for no deployment (the project-wide
@@ -28,6 +57,12 @@ type deploymentScope struct {
 	// (catalyst-<first 8 characters of the deployment id>-nat-preflight-<n>);
 	// the addresses it chooses since then are named with prefix.
 	rotated string
+	// bucket is the hashed prefix of the ObjectBucket names, set only when
+	// it differs from prefix (a name_prefix longer than objectBucketPlainMax).
+	bucket string
+	// user is the name prefix of the ObjectBucket IAM users
+	// (catalyst-<first 8 characters of the deployment id>-ob-).
+	user string
 }
 
 // errNoDeploymentIdentity is the refusal of a destructive call that was not
@@ -43,8 +78,12 @@ func newDeploymentScope(fqdn, deploymentID string) (deploymentScope, error) {
 	if fqdn == "" || len(dep) < 8 {
 		return deploymentScope{}, errNoDeploymentIdentity
 	}
-	return deploymentScope{prefix: "catalyst-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + dep[:8],
-		rotated: "catalyst-" + dep[:8] + "-nat-preflight-"}, nil
+	s := deploymentScope{prefix: "catalyst-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + dep[:8],
+		rotated: "catalyst-" + dep[:8] + "-nat-preflight-", user: "catalyst-" + dep[:8] + "-ob-"}
+	if b := objectBucketPrefix(s.prefix); b != s.prefix {
+		s.bucket = b
+	}
+	return s, nil
 }
 
 // owns reports whether a resource name carries the deployment's identity.
@@ -52,7 +91,19 @@ func (s deploymentScope) owns(name string) bool {
 	if s.prefix == "" || strings.Contains(strings.ToLower(name), "bastion") {
 		return false
 	}
-	return name == s.prefix || strings.HasPrefix(name, s.prefix+"-") || strings.HasPrefix(name, s.rotated)
+	return name == s.prefix || strings.HasPrefix(name, s.prefix+"-") || strings.HasPrefix(name, s.rotated) ||
+		s.ownsObjectBucket(name)
+}
+
+// ownsObjectBucket reports whether a bucket or an IAM user name is one the
+// ObjectBucket module made for the deployment in the form the plain prefix
+// does not select: a bucket of the hashed prefix, or the bucket's IAM user.
+func (s deploymentScope) ownsObjectBucket(name string) bool {
+	if s.prefix == "" || strings.Contains(strings.ToLower(name), "bastion") {
+		return false
+	}
+	return strings.HasPrefix(name, s.user) ||
+		(s.bucket != "" && (name == s.bucket || strings.HasPrefix(name, s.bucket+"-")))
 }
 
 // ownsAddress reports whether an EIP carries the deployment's identity in its

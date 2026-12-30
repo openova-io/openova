@@ -34,6 +34,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
+	"github.com/openova-io/openova/core/controllers/pkg/offer"
 )
 
 // watched builds an unstructured object of kind gvk with the given labels and
@@ -219,13 +221,17 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	scheme := watchScheme(t)
 	rec := &recorder{seen: make(chan string, 64), started: make(chan struct{})}
 	// One fake informer per watched kind, made before the manager starts: the
-	// controller's three sources start at once, and the fake informer set
+	// controller's six sources start at once, and the fake informer set
 	// is not safe to fill from several goroutines.
-	hrInformer, gwInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
+	hrInformer, gwInformer, ksInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
+	uaInformer := &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): &controllertest.FakeInformer{},
-		helmReleaseGVK: hrInformer,
-		gatewayGVK:     gwInformer,
+		helmReleaseGVK:     hrInformer,
+		gatewayGVK:         gwInformer,
+		certificateGVK:     &controllertest.FakeInformer{},
+		sourcehandover.GVK: ksInformer,
+		userAccessGVK:      uaInformer,
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{
@@ -242,11 +248,15 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	}
 	// "pool-org" engages tenant networking; its slug differs from its name, so
 	// its reconcile stops at the slug check and touches nothing else.
+	// "held-org" is an Organization the signup funnel made (CTL-208), held the
+	// same way.
+	held := orgNamed("held-org", "held-org-mismatch", "")
+	held.Labels = map[string]string{orgSourceLabel: orgSourceFunnel, orgTenantIDLabel: "org-held"}
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&orgapi.Organization{}).
-		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes")).
+		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held).
 		Build()
-	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{})}
+	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{}), Offer: staticOffer{doc: offer.Default()}, Registry: &variablesDocument{}}
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)
 	}
@@ -281,9 +291,42 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 		watchedConsoleGateway("kube-system", "cilium-gateway-console", 2))
 	rec.waitFor(t, "pool-org")
 
+	// CTL-208: the delete of the retired source flux-system/org-tenants
+	// enqueues every Organization the signup funnel made.
+	retired := watchObject(sourcehandover.GVK)
+	retired.SetNamespace(sourcehandover.Namespace)
+	retired.SetName(sourcehandover.Name)
+	ksInformer.Delete(retired)
+	rec.waitFor(t, "held-org")
+
+	// The owner grant Flux applies enqueues its Organization, with no timer; a
+	// grant of the access routes ("route-org", sent first) enqueues nothing.
+	route := watched(userAccessGVK, "", "route-org-reader", map[string]string{OrganizationLabel: "route-org"}, 0, nil)
+	uaInformer.Add(route)
+	grant := watched(userAccessGVK, "", "grant-org-ceo-at-acme-com",
+		map[string]string{OrganizationLabel: "grant-org", "openova.io/managed-by": "organization-controller"}, 0, nil)
+	uaInformer.Add(grant)
+	rec.waitFor(t, "grant-org")
+
 	for _, name := range rec.reconciled() {
-		if name == "quiet-org" {
-			t.Fatalf("an update outside readiness enqueued its Organization; reconciled: %v", rec.reconciled())
+		if name == "quiet-org" || name == "route-org" {
+			t.Fatalf("an event that must be dropped enqueued %s; reconciled: %v", name, rec.reconciled())
 		}
+	}
+}
+
+func TestOwnerGrantChangedPassesTheCreateAndDeleteOfAnOwnerGrant(t *testing.T) {
+	t.Parallel()
+	p := ownerGrantChanged()
+	grant := watched(userAccessGVK, "", "acme-ceo-at-acme-com", map[string]string{OrganizationLabel: "acme", "openova.io/managed-by": "organization-controller"}, 0, nil)
+	route := watched(userAccessGVK, "", "acme-reader", map[string]string{OrganizationLabel: "acme"}, 0, nil)
+	if !p.Create(event.CreateEvent{Object: grant}) || !p.Delete(event.DeleteEvent{Object: grant}) {
+		t.Error("the create and the delete of an owner grant must pass")
+	}
+	if p.Create(event.CreateEvent{Object: route}) || p.Update(event.UpdateEvent{ObjectOld: grant, ObjectNew: grant}) || p.Generic(event.GenericEvent{Object: grant}) {
+		t.Error("a grant of the access routes, an update and a generic event must not pass")
+	}
+	if got := organizationForLabelledObject(context.Background(), grant); len(got) != 1 || got[0].Name != "acme" {
+		t.Errorf("the owner grant maps to %v; want the Organization acme", got)
 	}
 }

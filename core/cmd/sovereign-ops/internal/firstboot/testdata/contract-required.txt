@@ -1,0 +1,28 @@
+# Source: VALUES-CONTRACT.md, the values contract between this program and
+# the control-plane template; every field whose "Req" is "yes" in its
+# sections 2, 3, 4 and 7, in the contract's order. A name "variables.<KEY>"
+# is a key of the variables object. TestRequiredKeysMatchTheContract holds
+# the program's list of required keys to this file.
+deployment_id
+catalyst_api_url
+kubeconfig_bearer_token
+sovereign_fqdn
+sovereign_fqdn_slug
+sovereign_region_key
+sovereign_region_role
+region_canonical_label
+primary_region_canonical_label
+provider
+provider_overlay_path
+org_name
+org_email
+parent_domains_yaml
+cluster_cidr
+service_cidr
+node_ip_cmd
+node_external_ip_cmd
+k3s_version
+k3s_server_token
+k3s_agent_token
+variables
+variables.RELEASE_PUBLIC_KEY_B64

@@ -19,6 +19,8 @@ import {
 import { CLOUD_LIST_CSS } from '../cloud-list/cloudListCss'
 import { useCloudListState } from '../cloud-list/useCloudListState'
 import type { SortState } from '../cloud-list/sortState'
+import { isCatalystZeroURL } from '@/shared/config/urls'
+import { WorkerPoolsPanel } from './WorkerPoolsPanel'
 import type {
   ClusterSpec,
   NodePoolSpec,
@@ -100,6 +102,9 @@ export function NodePoolsPage() {
         count={rows.length}
         deploymentId={deploymentId}
       />
+
+      {/* The added pools are a Sovereign's own: the parent console has no pool routes (SOV-710). */}
+      {isCatalystZeroURL() ? null : <WorkerPoolsPanel />}
 
       {isLoading ? (
         <div className="flex h-48 items-center justify-center text-sm text-[var(--color-text-dim)]">

@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000002", "title": "payments-api replicas not ready", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:03:00Z", "entities": ["deployment/payments/payments-api", "ingress/payments/api"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "replicas-ready", "entity": "deployment/payments/payments-api", "title": "payments-api has 0 of 2 replicas ready since the rollout of version 4.2", "firstSeen": "2026-12-01T10:02:00Z", "lastSeen": "2026-12-01T10:12:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "http-errors", "entity": "ingress/payments/api", "title": "every request to the payments API answers 503 for 9 minutes", "firstSeen": "2026-12-01T10:03:00Z", "lastSeen": "2026-12-01T10:12:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "Nobody can pay: no replica of payments-api is ready since the rollout of version 4.2, so the payments API answers every request with 503. The likely cause is that version 4.2 does not start.", "evidence": ["Signal 01JFSA00000000000000000001: payments-api has 0 of 2 replicas ready since the rollout of version 4.2.", "Signal 01JFSA00000000000000000002: every request to the payments API answers 503 for 9 minutes."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "payments-api has replicas that are not ready.", "evidence": ["Signal 01JFSA00000000000000000001: payments-api has 0 of 2 replicas ready."]},
+    {"severity": 2, "summary": "payments work worse for their users.", "evidence": ["Signal 01JFSA00000000000000000002: the payments API answers 503."]}
+  ],
+  "notes": "No replica is ready and every payment is refused: the users cannot use the service, 1. The alerts are warnings, so the rules alone keep 3."
+}

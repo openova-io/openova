@@ -298,9 +298,8 @@ func TestRegistry_AllAndNames(t *testing.T) {
 // image d9e678f, exit 137 OOMKilled — see TBD-V50 evidence).
 //
 // Architecturally-correct fix: events are read directly from the
-// apiserver with FieldSelector + Limit by the two existing consumers
-// (handler/compliance_runtime.go listFalcoK8sEvents,
-// handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
+// apiserver with FieldSelector + Limit by the existing consumer
+// (handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
 // the same pattern — no cache, no informer.
 //
 // A regression that re-registers `event` here will cause an immediate
@@ -475,9 +474,10 @@ func TestFactory_ListResolvesPluralAlias(t *testing.T) {
 		}
 	}
 
-	// Negative — a truly unknown kind still returns "not registered".
-	if _, _, err := f.List("alpha", "notakind", labels.Everything()); err == nil {
-		t.Fatalf("List(notakind) should error — Registry has no entry")
+	// Negative — a truly unknown kind still returns "not registered". The
+	// migration pages of the console read this text as "not installed".
+	if _, _, err := f.List("alpha", "notakind", labels.Everything()); err == nil || err.Error() != `k8scache: kind "notakind" not registered` {
+		t.Fatalf("List(notakind) = %v; want the not-registered error — Registry has no entry", err)
 	}
 }
 

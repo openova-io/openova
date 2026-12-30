@@ -22,18 +22,15 @@ FQDN_LENGTH = 32
 # 14 Nov 2026, #7893): the limit is 32 KiB of raw user data. It stands in
 # profile.yaml and arrives here as `limit`. The module has no precondition of
 # its own, so the API is the limit for every surface.
+MOST_REGIONS = 6  # variables.tf: "At most six regions: the pod supernet 10.40.0.0/13 holds the pod CIDRs 10.42.0.0/16 to 10.47.0.0/16."
 
 
-def worst_case(c, limit):
+def worst_case(c, limit, n=2):
     fqdn = c.fqdn(FQDN_LENGTH)
-    regions = [
-        {"code": "me-east-215-a", "cloud_region": "me-east-215", "role": "primary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50},
-        {"code": "me-east-215-b", "cloud_region": "me-east-215", "role": "secondary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50},
-    ]
+    regions = [{"code": "me-east-215-" + s, "cloud_region": "me-east-215", "availability_zone": c.label("zone-a", 13), "role": "secondary" if i else "primary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50} for i, s in enumerate("abcdef"[:n])]
     variables = {
         "deployment_id": c.DEPLOYMENT_ID,
         "sovereign_fqdn": fqdn,
-        "pdns_api_host": "https://pdns." + c.PARENT_FQDN,
         "regions": regions,
         # The provisioner's Huawei form (provisioner.go: `{name: %q, role: %q}`).
         "parent_domains_yaml": "[" + ", ".join(
@@ -54,10 +51,7 @@ def worst_case(c, limit):
         # module defaulted to, and the GitOps repository of the variables document.
         "default_storage_class": "evs-ssd",
         "gitops_repo_url": c.variables_doc(fqdn, c.PARENT_FQDN, c.CATALYST_API_URL)["GITOPS_REPO_URL"],
-        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM),
-        "powerdns_api_key": c.filler("powerdns", c.TOKENS["powerdns"], c.ALNUM),
-        "pdm_basic_auth_user": c.filler("pdm-user", c.TOKENS["pdm_user"], c.ALNUM),
-        "pdm_basic_auth_pass": c.filler("pdm-pass", c.TOKENS["pdm_pass"], c.ALNUM),
+        "harbor_robot_token": c.filler("harbor", c.TOKENS["harbor"], c.ALNUM), "model_upstream_key": c.filler("model-key", c.TOKENS["model_key"], c.UPPER_ALNUM),
         "obs_bucket_name": "catalyst-" + fqdn.replace(".", "-") + "-" + c.DEPLOYMENT_ID[:8],
         "marketplace_enabled": "true",
         "console_isolation_enabled": "true",
@@ -69,12 +63,15 @@ def worst_case(c, limit):
         "qa_fixtures_enabled": "true",
         "variables": c.variables_doc(fqdn, c.PARENT_FQDN, c.CATALYST_API_URL),
         "provider_api_cidrs": c.PROVIDER_API_CIDRS,
+        # CLD-162: the installation values; the API domain is four labels of 15 characters and the identity address is derived from it.
+        "cloud_api_domain": ".".join(c.label("api-domain-" + str(i), 15) for i in range(4)), "cloud_auth_url": "", "cloud_api_insecure_tls": "true", "cloud_installation": c.label("installation", 63),
+        "image_id": c.filler("image", 36, c.HEX), "default_control_plane_flavor": "m7n.2xlarge.8", "default_worker_flavor": "m7n.2xlarge.8", "registry_mirror_endpoint": "http://" + c.ipv4("mirror") + ":5000",
     }
     codes = [r["code"] for r in regions]
     res = {
         "huaweicloud_vpc_eip": {
             "cp": {code: {"publicip": [{"ip_address": c.ipv4("eip-cp-" + code)}], "address": c.ipv4("eip-cp-" + code)} for code in codes},
-            "elb_primary": {"publicip": [{"ip_address": c.ipv4("eip-elb")}]},
+            "elb_primary": [{"publicip": [{"ip_address": c.ipv4("eip-elb")}]}],
             "elb_console": [{"publicip": [{"ip_address": c.ipv4("eip-console")}]}],
         },
         "random_password": {
@@ -82,17 +79,14 @@ def worst_case(c, limit):
             "k3s_agent_token": {code: {"result": c.filler("k3s-agent-" + code, c.TOKENS["k3s"], c.ALNUM)} for code in codes}, "keycloak_client_secret_salt": {"result": c.filler("keycloak-salt", 48, c.ALNUM)},
         },
     }
-    # The workers' join address: the DHCP address of the region's first control
-    # plane (huaweicloud_compute_instance.control_plane[...].access_ip_v4), of
-    # the longest form in its /24.
-    standins = {"cp_primary_private_ip_by_region": {code: f"10.{247 - i}.1.254" for i, code in enumerate(codes)}}
+    # The workers' join address: the DHCP address of the region's first control plane (huaweicloud_compute_instance.control_plane[...].access_ip_v4), of the
+    # longest form in its /24. site_tunnel_enabled: every region is measured as a region paired with a peer of another provider group (main.tf), whose control
+    # plane gains the substitute CILIUM_MTU, the larger first boot; the aws pack measures its paired line the same way (its stand-in site_tunnel_substitutes).
+    standins = {"cp_primary_private_ip_by_region": {code: f"10.{247 - i}.1.254" for i, code in enumerate(codes)}, "site_tunnel_enabled": True}
     roots = ["cp_cloud_init_by_region", "worker_cloud_init_by_region"]
 
-    def surfaces(out):
-        return [
-            ("control-plane, primary region (worst case)", out["cp_cloud_init_by_region"][codes[0]], limit),
-            ("control-plane, secondary region (worst case)", out["cp_cloud_init_by_region"][codes[1]], limit),
-            ("worker, primary region (worst case)", out["worker_cloud_init_by_region"][codes[0]], limit),
-            ("worker, secondary region (worst case)", out["worker_cloud_init_by_region"][codes[1]], limit),
-        ]
+    def surfaces(out):  # the primary and the last secondary
+        at = "" if n == 2 else f", {n} regions"
+        return [(f"{kind}, {role} region{at} (worst case)", out[root][code], limit) for kind, root in (("control-plane", "cp_cloud_init_by_region"), ("worker", "worker_cloud_init_by_region"))
+                for role, code in (("primary", codes[0]), ("secondary", codes[-1]))]
     return variables, res, standins, roots, surfaces

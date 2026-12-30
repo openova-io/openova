@@ -24,6 +24,10 @@
  * a change frame of the compliance stream whose scopes include it, or whose
  * kinds include `policy`, invalidates it, and so does a resync frame.
  *
+ * A query that reads the operations routes (incidents, judgements) names
+ * `ops`: true, or which hints of the operations stream concern it; such a
+ * hint invalidates it (AIP-228).
+ *
  * The streams are refused here, in one place, to an Organization session:
  * catalyst-api's OrgScopeGuard answers every stream endpoint with 403 for it,
  * and a refused EventSource would reconnect with back-off for as long as the
@@ -48,16 +52,19 @@ import {
 } from '@tanstack/react-query'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import {
+  ORGANIZATION_HUB,
   subscribeCompliance,
   subscribeJobs,
   subscribeK8s,
+  subscribeOps,
   type ComplianceFrame,
   type ComplianceScopeRef,
   type JobsHint,
   type K8sStreamEvent,
+  type OpsHint,
 } from './liveStream'
 
-export type { ComplianceFrame, ComplianceScopeRef, JobsHint, K8sStreamEvent } from './liveStream'
+export type { ComplianceFrame, ComplianceScopeRef, JobsHint, K8sStreamEvent, OpsHint } from './liveStream'
 
 /** The poll of a query while a stream it depends on is disconnected. */
 export const FALLBACK_POLL_MS = 60_000
@@ -96,6 +103,8 @@ export interface LiveOptions<T> {
   compliance?: boolean | ComplianceScopeRef
   /** The window in which the frames of the compliance stream make one invalidation (INVALIDATE_WINDOW_MS when absent). */
   complianceWindowMs?: number
+  /** Subscribe to the operations stream: true for every hint, or which hints concern this query. */
+  ops?: boolean | ((h: OpsHint) => boolean)
   enabled?: boolean
   retry?: boolean | number
   /** Keep the last value while a new read is in flight (no flicker through an empty state). */
@@ -143,9 +152,11 @@ export function complianceFrameConcerns(f: ComplianceFrame, scope: ComplianceSco
 const SOVEREIGN_SCOPE: ComplianceScopeRef = { scope: 'sovereign', id: '' }
 
 /**
- * Whether this session may open the streams: not in an Organization session
- * (OrgScopeGuard refuses both endpoints to it), and not while the scope is
- * still loading. The one place the console decides it.
+ * Whether this session may open the streams of a Sovereign: not in an
+ * Organization session (OrgScopeGuard refuses both endpoints to it), and not
+ * while the scope is still loading. The one place the console decides it;
+ * the compliance stream of the Organization of the session (ORGANIZATION_HUB)
+ * is the one an Organization session opens.
  */
 function useStreamsAllowed(): boolean {
   const { orgScoped, loading } = useConsoleScope()
@@ -164,7 +175,8 @@ export function useK8sEvents(sovereignId: string, kinds: readonly string[], onEv
     latest.current = onEvent
   })
   const kindsKey = [...kinds].sort().join(',')
-  const id = allowed && sovereignId && kindsKey ? sovereignId : ''
+  // The Organization of the session has no state stream of its own.
+  const id = allowed && sovereignId && sovereignId !== ORGANIZATION_HUB && kindsKey ? sovereignId : ''
   useEffect(() => {
     if (id === '') return
     return subscribeK8s(id, kindsKey.split(','), { event: (ev) => latest.current(ev), state: () => {}, reconnected: () => {} })
@@ -182,28 +194,38 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   const needJobs = o.jobsDeploymentId !== undefined
   const scope = o.compliance === true ? SOVEREIGN_SCOPE : o.compliance || null
   const needCompliance = scope !== null
+  const needOps = o.ops !== undefined && o.ops !== false
   // Which subscription reported which state. A state reported for another
   // subscription (the Sovereign, the kinds or the deployment changed, or the
   // query is disabled) reads as closed, so no state is reset by hand. Not
   // live on the first render: a mount reads as any query does (the events of
   // a time no subscriber of this key was mounted are lost).
   const kindsKey = [...kinds].sort().join(',')
-  const k8sId = enabled && allowed && needK8s && o.sovereignId ? `${o.sovereignId}|${kindsKey}` : ''
+  // The Organization of the session (CMP-141) opens its own compliance
+  // stream, which OrgScopeGuard lets through, and no state stream: a query
+  // of its that needs one polls.
+  const hub = o.sovereignId === ORGANIZATION_HUB
+  const k8sId = enabled && allowed && !hub && needK8s && o.sovereignId ? `${o.sovereignId}|${kindsKey}` : ''
   const jobsId = enabled && allowed && o.jobsDeploymentId ? o.jobsDeploymentId : ''
-  const compId = enabled && allowed && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
+  const compId = enabled && (allowed || hub) && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
   const [k8sState, setK8sState] = useState({ id: '', open: false })
   const [jobsState, setJobsState] = useState({ id: '', open: false })
+  // The operations stream is the session's own (catalyst-api scopes it); an
+  // Organization session is refused it like the other streams.
+  const opsId = enabled && allowed && needOps ? 'ops' : ''
   const [compState, setCompState] = useState({ id: '', open: false })
+  const [opsState, setOpsState] = useState({ id: '', open: false })
   const k8sOpen = k8sId !== '' && k8sState.id === k8sId && k8sState.open
   const jobsOpen = jobsId !== '' && jobsState.id === jobsId && jobsState.open
   const compOpen = compId !== '' && compState.id === compId && compState.open
-  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen) && (!needCompliance || compOpen)
+  const opsOpen = opsId !== '' && opsState.id === opsId && opsState.open
+  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen) && (!needCompliance || compOpen) && (!needOps || opsOpen)
   // Whether an open stream keeps the value current. A query that depends on
   // no stream (no kinds, no deployment: a page that stopped following a
   // finished deployment) is live, so it is not polled, but nothing pushes
   // it: it keeps the QueryClient's staleTime and reads again on a window
   // focus or a remount.
-  const pushed = (needK8s || needJobs || needCompliance) && live
+  const pushed = (needK8s || needJobs || needCompliance || needOps) && live
 
   // The latest options, read by the stream callbacks without resubscribing on every render.
   const latest = useRef(o)
@@ -272,6 +294,18 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
       },
     })
   }, [qc, compId])
+
+  useEffect(() => {
+    if (opsId === '') return
+    return subscribeOps({
+      state: (open) => setOpsState({ id: opsId, open }),
+      reconnected: () => invalidateSoon(qc, latest.current.queryKey),
+      event: (h) => {
+        const { queryKey, ops } = latest.current
+        if (typeof ops !== 'function' || ops(h)) invalidateSoon(qc, queryKey)
+      },
+    })
+  }, [qc, opsId])
 
   return Object.assign(query, { live })
 }

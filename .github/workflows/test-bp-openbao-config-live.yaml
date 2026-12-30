@@ -62,7 +62,7 @@ jobs:
             tar -xzf "$RUNNER_TEMP/bao.tgz" -C "$RUNNER_TEMP/bao" bao && got=release
           fi
           chmod +x "$RUNNER_TEMP/bao/bao"
-          "$RUNNER_TEMP/bao/bao" version | tee /dev/stderr | grep -q "v${OPENBAO_VERSION}"
+          "$RUNNER_TEMP/bao/bao" version | tee /dev/stderr | grep "v${OPENBAO_VERSION}" >/dev/null
           echo "BAO_BIN=$RUNNER_TEMP/bao/bao" >> "$GITHUB_ENV"
           echo "bao source: $got"
 

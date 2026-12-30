@@ -1,0 +1,75 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000003",
+      "reason": "orders fail because db went read-only because its volume is full; the volume incident, opened last, is the parent of both."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "persistentvolumeclaim/shop/db-data",
+      "statefulset/shop/db"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "deployment/shop/orders",
+          "statefulset/shop/db"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "orders fail to save"
+      },
+      {
+        "entities": [
+          "persistentvolumeclaim/shop/db-data",
+          "statefulset/shop/db"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "db goes read-only"
+      },
+      {
+        "entities": [
+          "persistentvolumeclaim/shop/db-data"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000003",
+        "openedAt": "2026-12-01T10:03:00Z",
+        "severity": 2,
+        "state": "open",
+        "title": "volume db-data full"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "orders fail because db went read-only because its volume is full; the volume incident, opened last, is the parent of both.",
+  "reject": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "wrong for this cluster"
+    },
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

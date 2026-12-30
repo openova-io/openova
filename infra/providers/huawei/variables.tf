@@ -29,16 +29,6 @@ variable "sovereign_fqdn" {
   }
 }
 
-# #2940 (2026-06-03): per-Sovereign PowerDNS API endpoint override.
-# Default keeps the mothership URL for back-compat with pre-cutover
-# provs. Franchised Sovereigns set this in tofu.auto.tfvars.json to
-# their post-cutover local PDNS hostname.
-variable "pdns_api_host" {
-  type        = string
-  default     = "https://pdns.openova.io"
-  description = "PowerDNS API endpoint URL. Mothership default; franchised Sovereigns override post-cutover."
-}
-
 variable "regions" {
   type = list(object({
     code               = string
@@ -48,6 +38,7 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = <<-EOT
     Per-region sizing + role assignment, in the type of contract version 1
@@ -55,24 +46,30 @@ variable "regions" {
     primary (runs Catalyst control plane + first CNPG cluster); indexes
     1..N = secondaries (carry vClusters + CNPG ReplicaCluster mirrors).
 
-    `code` is the operator-supplied fake-region tag (e.g. `me-east-215-a`,
-    `me-east-215-b`). HCS exposes one physical region (me-east-215) so
+    `code` is the operator-supplied fake-region tag (e.g. `region-a`,
+    `region-b`). HCS exposes one physical region so
     fake-regions are VPC-isolated overlays within the same physical
     region — the Sovereign multi-region DR contract is still satisfied
     because inter-region traffic flows over DMZ-WG on public EIPs.
 
     `cloud_region` is the cloud's own region identifier, the same in
     every entry: it is the region of the provider and of every service
-    endpoint. `availability_zone` is the region's zone; empty means the
-    value of var.huawei_az.
+    endpoint. `availability_zone` is the region's zone, the default zone of
+    the region in the installation document (CLD-162); it is required.
 
     `control_plane_size` defaults at the Go provisioner layer to
     `s7n.large.4` (2 vCPU / 8 GB) and `worker_size` to `m7n.xlarge.8`
     (4 vCPU / 32 GB) per the operator-confirmed Tier-B sizing.
   EOT
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry, and regions[0].role must be \"primary\" unless regions[0].index places it after the first region of the Sovereign."
+  }
+  # index is the position of the region in the whole Sovereign when more than
+  # one pack builds its regions; -1 is its place in this list.
+  validation {
+    condition     = alltrue([for r in var.regions : r.index == -1 || (r.index >= 0 && r.index <= 5 && floor(r.index) == r.index)]) && length(distinct([for i, r in var.regions : r.index >= 0 ? r.index : i])) == length(var.regions)
+    error_message = "regions[].index must be -1 or a whole number from 0 to 5, and no two regions may have the same position."
   }
   # NET-100: the pod supernet 10.40.0.0/13 holds the pod CIDRs of at most
   # six regions (10.42.0.0/16 to 10.47.0.0/16).
@@ -93,6 +90,11 @@ variable "regions" {
   validation {
     condition     = length(distinct([for r in var.regions : r.cloud_region])) == 1
     error_message = "Every regions[].cloud_region must be the same: this cloud cannot span cloud regions."
+  }
+  # CLD-162: the zone comes from the installation document, never a default.
+  validation {
+    condition     = alltrue([for r in var.regions : trimspace(r.availability_zone) != ""])
+    error_message = "Every regions[].availability_zone must be set: the zone is the region's default zone in the installation document, and this module has no default of its own."
   }
 }
 
@@ -139,75 +141,102 @@ variable "huawei_project_id" {
   description = "Huawei project ID (region-scoped). Operator-supplied at wizard StepCredentials; NOT a module default."
 }
 
-variable "huawei_az" {
+# ── Installation values (CLD-162) ────────────────────────────────────────
+#
+# The values of one installation of this cloud come from its installation
+# document (the effective cloud profile), which catalyst-api writes into
+# tofu.auto.tfvars.json. None has a value of its own here: `default = null`
+# only marks an absent value, which the variable's validation refuses at plan
+# time with a sentence; it is never replaced by another default further down
+# (tests/installation.tftest.hcl holds the table).
+
+variable "cloud_api_domain" {
   type        = string
-  description = "Availability zone of a region whose regions[].availability_zone is empty. HCS region me-east-215 exposes only `me-east-215a` (single-AZ); fake-regions overlay via VPC isolation."
-  default     = "me-east-215a"
+  description = "The cloud's API domain (spec.api.domain of the installation document): every service endpoint is https://<service>.<cloud region>.<this domain>."
+  default     = null
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.cloud_api_domain))
+    error_message = "cloud_api_domain must be the cloud's API domain from the installation document (spec.api.domain), a DNS name such as cloud.example.test; it has no default."
+  }
 }
 
-variable "huawei_insecure" {
-  type        = bool
-  description = "When true, skip TLS verify against the HCS endpoint (the on-prem HCS CA is not in the standard trust store). Public Huawei Cloud sets this false."
-  default     = true
+variable "cloud_auth_url" {
+  type        = string
+  description = "The identity address (spec.api.authURL of the installation document). Empty: https://iam.<cloud region>.<cloud_api_domain>/v3."
+  default     = null
+  validation {
+    condition     = try(var.cloud_auth_url == "", false) || can(regex("^https://[^\\s/]+(/\\S*)?$", var.cloud_auth_url))
+    error_message = "cloud_auth_url must be empty (derived from cloud_api_domain) or an https:// address from the installation document (spec.api.authURL)."
+  }
+}
+
+variable "cloud_api_insecure_tls" {
+  type        = string
+  description = "\"true\": TLS is not verified against the cloud's endpoints (spec.api.insecureTLS of the installation document: an on-premises CA outside the standard trust store); \"false\": it is. A string, as the other switches of this module, so that the deployment's variables file passes it on as text."
+  default     = null
+  validation {
+    condition     = try(contains(["true", "false"], var.cloud_api_insecure_tls), false)
+    error_message = "cloud_api_insecure_tls must be the installation document's spec.api.insecureTLS, \"true\" or \"false\"; it has no default."
+  }
+}
+
+variable "cloud_installation" {
+  type        = string
+  description = "The name of the installation document (its metadata.name) the installation values come from; the substitute CLOUD_INSTALLATION of the new Sovereign."
+  default     = null
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.cloud_installation))
+    error_message = "cloud_installation must be the metadata.name of the installation document; it has no default."
+  }
+}
+
+variable "registry_mirror_endpoint" {
+  type        = string
+  description = "The registry mirror of the installation (spec.registry.mirrorEndpoint of the installation document), the substitute HARBOR_PROXY_MIRROR_ENDPOINT. Empty: the installation has none."
+  default     = null
+  validation {
+    condition     = try(var.registry_mirror_endpoint == "", false) || can(regex("^https?://[^\\s/]+$", var.registry_mirror_endpoint))
+    error_message = "registry_mirror_endpoint must be empty or an http(s)://host[:port] address from the installation document (spec.registry.mirrorEndpoint)."
+  }
 }
 
 # ── Image + flavors (operator-confirmed live-API values) ─────────────────
 
 variable "image_id" {
   type        = string
-  description = <<-EOT
-    Huawei IMS image ID. Default is the operator-confirmed live
-    `Ubuntu 22.04 server 64bit (40 GB)` image at HCS me-east-215
-    (queried via IMS API 2026-05-22T20:08Z, gold imagetype). Public
-    Huawei Cloud or rotated HCS images override via wizard input.
-
-    catalyst-api writes the resolved value into tofu.auto.tfvars.json
-    at provision time so a stale baked-in default never blocks a fresh
-    image rotation. The default below is the live ID — NOT a placeholder.
-
-    Wave 5.5 (Refs #2140): the prior placeholder
-    `ec509d3b-0000-0000-0000-000000000000` triggered ECS create failure
-    `Ecs.0304 No image found with ID ec509d3b-0000-0000-0000-000000000000`
-    on deployment 0bbf240540c9351b. Real UUID baked here.
-  EOT
-  default     = "ec509d3b-e2c5-40b8-987b-ce9623d67a88"
+  description = "IMS image ID of every node (spec.compute.image of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.image_id) != "", false)
+    error_message = "image_id must be the image of the installation document (spec.compute.image); it has no default."
+  }
 }
 
 variable "default_control_plane_flavor" {
   type        = string
-  description = <<-EOT
-    Default ECS flavor for control-plane nodes when regions[].control_plane_size
-    is empty. `m7n.large.8` = 2 vCPU / 16 GB.
-
-    Wave 5.146 (hw30 RCA 2026-05-27): changed from `s7n.large.4` (2 vCPU / 8 GB).
-    HCS Kom4DC me-east-215a has `s7n.large.4` pool EXHAUSTED — direct API
-    CreateServer returns `Ecs.0219: No valid host was found`. Same test for
-    `m7n.large.8` returned SUCCESS reaching ACTIVE. m7n.large.8 is a drop-in
-    replacement with same vCPU and 2× RAM.
-
-    Old `Common.0021: CollectInfoTask-fail` errors were just the outer-job
-    wrapper around `Ecs.0219` (no-valid-host). The Wave 5.135-5.145 retry/
-    panic-guard chain (11 waves) was chasing a wrong "scheduler bad-cell
-    affinity" theory — the real bug was flavor-pool exhaustion the whole
-    time.
-
-    Future flavor changes: verify via direct HCS API POST + read sub_jobs[0]
-    .error_code for the actual capacity signal (NOT the Common.0021 wrapper).
-  EOT
-  default     = "m7n.large.8"
+  description = "ECS flavor of the control-plane nodes of a region whose regions[].control_plane_size is empty (spec.compute.defaults.controlPlaneFlavor of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.default_control_plane_flavor) != "", false)
+    error_message = "default_control_plane_flavor must be the installation document's spec.compute.defaults.controlPlaneFlavor; it has no default."
+  }
 }
 
 variable "default_worker_flavor" {
   type        = string
-  description = "Default ECS flavor for worker nodes when regions[].worker_size is empty. `m7n.xlarge.8` = 4 vCPU / 32 GB."
-  default     = "m7n.xlarge.8"
+  description = "ECS flavor of the worker nodes of a region whose regions[].worker_size is empty (spec.compute.defaults.workerFlavor of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.default_worker_flavor) != "", false)
+    error_message = "default_worker_flavor must be the installation document's spec.compute.defaults.workerFlavor; it has no default."
+  }
 }
 
 variable "huawei_control_plane_count" {
   type        = number
   description = <<-EOT
     Number of control-plane ECS instances per region. Wave 5.7 (Refs #2140)
-    default is 1, sized for the HCS me-east-215 publicIp quota (10) — the
+    default is 1, sized for an HCS publicIp quota of 10 — the
     earlier Hetzner-style fixed-3 design consumed 6 EIPs for a 2-region
     Tier-B Sovereign and left no headroom for mothership + a second
     Sovereign on the same tenancy (`eip:ListQuotas` confirmed
@@ -235,7 +264,7 @@ variable "huawei_control_plane_count" {
 
 variable "ssh_public_key" {
   type        = string
-  description = "Public SSH key (OpenSSH format) attached to every ECS instance for break-glass access."
+  description = "Public SSH key (OpenSSH format) attached to every ECS instance. catalyst-api makes it and drops the private half, so no one can log in to a node with it."
   validation {
     condition     = can(regex("^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256) ", var.ssh_public_key))
     error_message = "SSH public key must be in OpenSSH format starting with ssh-rsa, ssh-ed25519, or ecdsa-sha2-nistp256."
@@ -291,7 +320,7 @@ variable "org_email" {
 variable "k3s_version" {
   type        = string
   description = "k3s release pinned for CP + workers (INSTALL_K3S_VERSION format)."
-  default     = "v1.34.13+k3s1"
+  default     = "v1.35.10+k3s1"
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$", var.k3s_version))
     error_message = "k3s_version must match vMAJOR.MINOR.PATCH+k3sN."
@@ -321,7 +350,7 @@ variable "catalyst_api_url" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades. Default true; disable only for short-lived test sovereigns."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 
@@ -331,11 +360,34 @@ variable "enable_fail2ban" {
   default     = true
 }
 
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
+  default     = false
+}
+
 # ── Wave 5.34 (Refs #2208): Sovereign-side Secret seeds ─────────────────
 # Mirror Hetzner cloud-init pattern. Provisioner (provisioner.go) writes
 # these into tofu.auto.tfvars.json regardless of provider; without these
 # variable declarations the Huawei cloudinit-control-plane.tftpl could not
-# reference ${powerdns_api_key} et al.
+# reference ${harbor_robot_token} et al.
 
 variable "harbor_robot_token" {
   type        = string
@@ -352,35 +404,19 @@ variable "harbor_robot_token" {
   EOT
 }
 
-variable "powerdns_api_key" {
+variable "model_upstream_key" {
   type        = string
   sensitive   = true
+  default     = ""
   description = <<-EOT
-    Contabo central PowerDNS API key. Seeded into the Sovereign's
-    cert-manager/powerdns-api-credentials Secret so
-    bp-cert-manager-powerdns-webhook can write DNS-01 challenge TXT
-    records to contabo's authoritative omani.works zone. Empty = wildcard
-    cert never issues (HTTPS listener stays Programmed=False).
+    The virtual key the parent issued for this Sovereign on its own model
+    gateway. It travels the path of harbor_robot_token: the seed file, the
+    Secret flux-system/model-upstream-key (mirrored to model-gateway), then
+    a Job of the model gateway writes it into this Sovereign's OpenBao for
+    the meter. Empty when the Sovereign does not use the parent's model
+    gateway (the variables document then carries
+    ORIGIN_PARENT_MODEL_UPSTREAM false).
   EOT
-  default     = ""
-}
-
-variable "pdm_basic_auth_user" {
-  type        = string
-  sensitive   = true
-  description = <<-EOT
-    Pool-Domain-Manager basic-auth username. Seeded into the Sovereign's
-    flux-system/pdm-basicauth Secret; Reflector mirrors to catalyst-system.
-    catalyst-api mounts via secretKeyRef for Day-2 add-parent-domain calls.
-  EOT
-  default     = ""
-}
-
-variable "pdm_basic_auth_pass" {
-  type        = string
-  sensitive   = true
-  description = "PDM basic-auth password. Paired with pdm_basic_auth_user."
-  default     = ""
 }
 
 # ── OBS bucket (S3-protocol; mirrors Hetzner object-storage_* triplet) ───
@@ -447,18 +483,20 @@ variable "marketplace_enabled" {
 # ── #4053 console gateway isolation toggle (Refs #4431 #4212) ──────────────
 # When true (the canonical default), the Sovereign provisions the DEDICATED
 # console ELB (huaweicloud_elb_loadbalancer.console + its own EIP/pools/
-# listeners/members/monitors) so the console./api./marketplace. front doors
+# listeners/monitors) so the console./api./marketplace. front doors
 # ride an isolated cilium-gateway-console whose CEC can never be poisoned by a
-# half-converged app on the shared gateway (#4053).
+# half-converged app on the shared gateway (#4053). NET-184: one console ELB
+# and EIP PER REGION, as the gateway ELB (elb_primary); the region's cloud
+# controller (kit slot 55c) gives each only its own region's edge nodes as
+# members.
 #
 # When false, the dedicated console ELB stack is NOT created → the Sovereign
-# consumes ONE FEWER public EIP. #4686 — the gateway ELB (elb_primary) is
-# removed and the shared gateway serves on the primary CP-node EIP directly,
-# so the wildcard consumes NO extra EIP; the per-Sovereign EIP budget is now
-# cp + nat (+ console EIP only when isolation is on). The
+# consumes ONE FEWER public EIP PER REGION; the per-region EIP budget is
+# cp + nat + gateway ELB (+ console ELB only when isolation is on). The
 # console_load_balancer_ip output resolves EMPTY when isolation is off, which
 # the catalyst-api DNS-writer (sovereign_dns_records.go recordTargetIP, test-
-# covered) collapses onto load_balancer_ip (now the CP EIP) for every record —
+# covered) collapses onto load_balancer_ip (the primary region's gateway ELB
+# EIP) for every record —
 # and bp-catalyst-platform re-parents the catalyst-ui/catalyst-api HTTPRoutes
 # onto the shared cilium-gateway (SOVEREIGN_CONSOLE_GATEWAY substitute) so the
 # console still resolves (no #4070-shape 404). This is the seam that lets a
@@ -466,7 +504,7 @@ variable "marketplace_enabled" {
 # for those provs; production stays byte-identical on the 'true' default.
 variable "console_isolation_enabled" {
   type        = string
-  description = "When 'true' (canonical default) the Sovereign provisions the dedicated console ELB + EIP (#4053 gateway isolation). 'false' drops the console ELB stack (one fewer EIP; console front doors collapse onto load_balancer_ip — the primary CP-node EIP the shared cilium-gateway serves on per #4686) — used by tight-free-EIP single-region validation provs. Set from catalyst-api Request.ConsoleIsolationEnabled."
+  description = "When 'true' (canonical default) the Sovereign provisions the dedicated console ELB + EIP (#4053 gateway isolation). 'false' drops the console ELB stack (one fewer EIP per region; console front doors collapse onto load_balancer_ip — the primary region's gateway ELB EIP) — used by tight-free-EIP single-region validation provs. Set from catalyst-api Request.ConsoleIsolationEnabled."
   default     = "true"
   validation {
     condition     = contains(["true", "false"], var.console_isolation_enabled)
@@ -565,12 +603,6 @@ variable "wildcard_cert_use_staging" {
   EOT
 }
 
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
-}
-
 variable "retry_attempt" {
   type        = number
   default     = 0
@@ -625,7 +657,12 @@ variable "qa_fixtures_enabled" {
 }
 
 # variables — the variables document of this region (contract C5). The key
-# list equals the keys of docs/contracts/c5-upstream-variables.schema.json.
+# list equals the keys of docs/contracts/c5-upstream-variables.schema.json,
+# less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
+# optional here, and an absent key keeps the back end upstream of the model
+# gateway off (kit slot 81 reads them with an empty and a false default).
+# ORIGIN_PARENT_NOTIFY_URL is optional too: absent, the parent offers no
+# notification service.
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.
@@ -657,6 +694,10 @@ variable "variables" {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
   }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
+  }
 }
 
 # ── #4706 — Sovereign Gateway ELB member host ports (cilium 1.19.3) ──────────
@@ -674,8 +715,10 @@ variable "variables" {
 # were 31443/31080 placeholders that catalyst-api repointed post-convergence
 # (#4690/#4691). 1.16.x's hostNetwork bind bug (envoy NACK'd privileged host
 # binds) is fixed in 1.19, which removes the nodePort from the path entirely.
-# catalyst-api's post_handover_gateway_elb.go now only heals member-set drift
-# (node churn), always at these same ports.
+# Since NET-184 this module holds no member: it uses these ports for the
+# health monitors, and each region's in-Sovereign cloud controller
+# (cmd/cloud-controller, kit slot 55c) writes the members, that region's edge
+# nodes, at the same ports.
 variable "gateway_member_port_https" {
   type        = number
   description = "Gateway ELB HTTPS pool member port — the host port cilium-envoy binds on every node via gateway-api hostNetwork (cilium 1.19.3). Durable; matches the Gateway listener port."
@@ -698,12 +741,11 @@ variable "gateway_member_port_http" {
 
 # #4784 — clustermesh-proxy host-socket dial port. The bp-cilium
 # clustermesh-proxy DaemonSet (hostNetwork) binds this port on every node and
-# TCP-passthroughs to the clustermesh-apiserver etcd; catalyst-api points
-# cross-region peers here via CLUSTERMESH_APISERVER_DIAL_PORT. MUST NOT be
-# 2379/2380 (k3s' own embedded etcd on the CP-node host) nor in the forbidden
-# 30000-32767 NodePort range. Default 12379 (proven free on hw225 kom4dc CP
-# nodes). MUST equal the chart value cilium.clustermeshProxy.hostPort AND the
-# catalyst-api CLUSTERMESH_APISERVER_DIAL_PORT env.
+# TCP-passthroughs to the clustermesh-apiserver etcd; the mesh layer points
+# cross-region peers here. MUST NOT be 2379/2380 (k3s' own embedded etcd on
+# the CP-node host) nor in the forbidden 30000-32767 NodePort range. Default
+# 12379 (proven free on hw225 kom4dc CP nodes). MUST equal the chart value
+# cilium.clustermeshProxy.hostPort.
 variable "clustermesh_proxy_port" {
   type        = number
   description = "Cilium clustermesh-proxy host-socket dial port (non-2379, host bind; NOT a NodePort). Peers dial <CP-EIP>:<this> → hostNetwork socat → clustermesh-apiserver etcd. Dodges the CP-node k3s-etcd :2379 collision (#4784)."
@@ -720,49 +762,49 @@ variable "provider_api_cidrs" {
     CIDR allow-list for the cutover step-08 deny-egress hold. The hold
     black-holes the mothership but must NOT deny the cloud the Sovereign
     runs ON: the EVS CSI driver dials the provider API to attach volumes
-    for any pod that (re)schedules during the hold. On kom4dc every
-    provider API endpoint (ecs/evs/obs/iam/vpc/elb
-    .me-east-215.kom4dc.nationalcloud.om) resolves into 212.72.2.0/24 —
-    the API /24 ONLY: it excludes the bastion (.24.x) and the
-    GitHub/mothership ranges, which stay denied. Threads through
-    cloudinit-control-plane.tftpl postBuild substitute
-    PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
-    (egressTest.allowProviderCIDRs).
+    for any pod that (re)schedules during the hold. The ranges are those
+    of the installation (spec.network.apiCIDRs of the installation
+    document), which catalyst-api writes for every provider (CLD-162);
+    the default is that of module contract version 1, an empty list.
+    Threads through cloudinit-control-plane.tftpl postBuild substitute
+    PROVIDER_API_CIDRS_YAML, which the hold reads in each region
+    (SOV-679).
   EOT
   type        = list(string)
-  default     = ["212.72.2.0/24"]
+  default     = []
   validation {
     condition     = alltrue([for c in var.provider_api_cidrs : can(cidrhost(c, 0))])
     error_message = "provider_api_cidrs entries must be valid CIDR blocks."
   }
 }
 
-variable "secondary_region_lb_weight" {
-  type        = number
-  default     = 1
+# NET-181: the edge node pool of every region, added beside the current entry.
+# Each region gets `count` nodes with no public address, in a security group of
+# their own that admits only the four gateway host ports from anywhere and
+# everything from the cluster mesh. They join k3s as agents labelled
+# catalyst.openova.io/node-role=edge and tainted catalyst.openova.io/edge=true
+# (NoSchedule), and they are the only members of their region's gateway and
+# console balancer pools, which the region's cloud controller writes (NET-184).
+variable "edge_pool" {
+  type = object({
+    size  = string
+    count = number
+  })
+  default = {
+    size  = ""
+    count = 2
+  }
   description = <<-EOT
-    Gateway and console ELB member weight of the nodes of the SECONDARY regions
-    (indexes 1..N of `regions`); the primary region's members carry
-    local.gateway_lb_primary_weight (1), and the default keeps the two equal.
-
-    The cloud's balancer admits every region's entry points, each member at the
-    same positive weight. Which region SERVES a request is decided inside the
-    platform (Gateway API routes, the secondary edge of kit slot 13e forwarding
-    to the primary's backends over the cluster mesh, ADR-0015 placement), not
-    at the cloud's balancer.
+    The edge node pool of every region. `size` is the flavor of an edge node;
+    empty takes the region's worker flavor (regions[].worker_size, else
+    default_worker_flavor). `count` is the number of edge nodes per region and
+    is at least 2, so one edge node can be lost or replaced while the other
+    serves.
   EOT
 
-  # A weight of 0 can never be applied through this module: the huaweicloud
-  # provider (1.92.0 to 1.100.0) sends `weight` through utils.ValueIgnoreEmpty
-  # on create and on update (huaweicloud/services/elb/resource_huaweicloud_elb_member.go
-  # lines 202 and 371), which turns 0 into nil and drops the key; the cloud then
-  # applies its default of 1, the read stores 1, and every later plan shows the
-  # same in-place change (acceptance check CLD-G12, gate run 44903143049: 24
-  # members). A member at 0 would also never serve, not even with the primary
-  # region gone (#6837's own measurement), and nothing raises it at a failover.
   validation {
-    condition     = var.secondary_region_lb_weight >= 1 && var.secondary_region_lb_weight <= 100 && floor(var.secondary_region_lb_weight) == var.secondary_region_lb_weight
-    error_message = "secondary_region_lb_weight must be an integer from 1 to 100. 0 cannot be applied: the huaweicloud provider passes the member weight through utils.ValueIgnoreEmpty on create and update (resource_huaweicloud_elb_member.go lines 202 and 371), which drops a 0, so the cloud keeps its default of 1 and every later plan shows the drift."
+    condition     = var.edge_pool.count >= 2 && floor(var.edge_pool.count) == var.edge_pool.count
+    error_message = "edge_pool.count must be a whole number of at least 2: a region with one edge node has no entry while that node is replaced."
   }
 }
 
@@ -840,4 +882,54 @@ variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
   type        = number
   default     = 1
+}
+
+# NET-186 — make before break for the name servers. False (the default, and
+# the value of every var-file written before this variable existed): the
+# region group keeps 53 open and dnsdist runs on every node, so the
+# control-plane addresses the glue names keep answering while the edge
+# balancer's 53 listeners answer too. True: dnsdist runs on the edge nodes
+# only (POWERDNS_DNSDIST_EDGE_ONLY) and the region group's 53 rules are
+# removed. The provisioner writes true for a deployment it creates; an
+# installed Sovereign is moved by docs/RUNBOOKS.md §2.25.
+variable "dns_edge_only" {
+  description = "Serve the Sovereign's name servers on the edge node pool only (behind each region's gateway balancer) and close port 53 on the region group. Leave false on an installed Sovereign until its glue names the edge addresses (docs/RUNBOOKS.md §2.25)."
+  type        = bool
+  default     = false
+}
+
+variable "region_count_total" {
+  type        = number
+  description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet and the pod and service bands the node VPC ranges keep out of."
+  default     = 0
+  validation {
+    condition     = var.region_count_total >= 0 && var.region_count_total <= 6 && floor(var.region_count_total) == var.region_count_total
+    error_message = "region_count_total must be a whole number from 0 to 6."
+  }
+}
+
+variable "peer_registry_json" {
+  type        = string
+  description = "The network registry entries (a JSON list of regions[] entries) of the regions of the same Sovereign that other packs build. Each region's firewall admits every peer address, egressAddresses and meshEndpoint.ips, one address each, never a range; an entry whose code is a region of this pack is skipped. Empty: no peer."
+  default     = ""
+  validation {
+    condition = var.peer_registry_json == "" || try(alltrue([
+      for a in flatten([for p in jsondecode(var.peer_registry_json) : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))]) :
+      !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
+    ]), false)
+    error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. A pack that builds only some of the regions takes the primary and replica labels and the Sovereign's region list from it. Empty: the list of this pack's own regions."
+  default     = ""
+  validation {
+    condition = var.regions_total_json == "" || try(length(jsondecode(var.regions_total_json)) > 0 && alltrue([
+      for e in jsondecode(var.regions_total_json) :
+      length(setsubtract(["provider", "cloudRegion", "controlPlaneSize", "workerSize", "workerCount"], keys(e))) == 0 && e.cloudRegion != ""
+    ]), false)
+    error_message = "regions_total_json must be empty or a non-empty JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount} entries, each with a cloudRegion."
+  }
 }

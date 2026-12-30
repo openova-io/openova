@@ -1,0 +1,57 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "Slow then failing payments is one failure getting worse; either incident may be the parent, and the parent takes severity 1."
+    },
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000002",
+      "reason": "Slow then failing payments is one failure getting worse; either incident may be the parent, and the parent takes severity 1."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "deployment/shop/payments"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "deployment/shop/payments"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "payments latency above target"
+      },
+      {
+        "entities": [
+          "deployment/shop/payments"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 1,
+        "state": "open",
+        "title": "payments returns 5xx for all requests"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "Slow then failing payments is one failure getting worse; either incident may be the parent, and the parent takes severity 1.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

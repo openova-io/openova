@@ -147,3 +147,35 @@ func readOrgCR(t *testing.T, dyn *dynamicfake.FakeDynamicClient, slug string) *u
 	}
 	return obj
 }
+
+// orgSuspendedOnCR reads spec.suspended, the reason and the suspend actor off
+// the Organization as the cluster holds it.
+func orgSuspendedOnCR(t *testing.T, dyn *dynamicfake.FakeDynamicClient, slug string) (bool, string, string) {
+	t.Helper()
+	cr := readOrgCR(t, dyn, slug)
+	s, _, _ := unstructured.NestedBool(cr.Object, "spec", "suspended")
+	why, _, _ := unstructured.NestedString(cr.Object, "spec", "suspendReason")
+	return s, why, cr.GetAnnotations()[intent.SuspendActorAnnotation]
+}
+
+// The operator routes record the session as the actor: the audit line must
+// say WHO.
+func TestOrgSuspend_OperatorRouteRecordsTheSessionActor(t *testing.T) {
+	h, dyn := newOrgSuspendHarness(t)
+	rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", AdminEmail: "owner@acme.omani.homes", CompanyName: "Acme", DomainMode: store.OrganizationDomainFreeSubdomain, State: store.STSDone}
+	if err := h.orgTenantDeps.Store.Save(&rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOrganizationCR(context.Background(), dyn, rec, "otech.example"); err != nil {
+		t.Fatal(err)
+	}
+	w := callOrgSuspend(t, h, "acme", "suspend", `{"reason":"operator decision"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
+	}
+	// No session claims in the test request: the constant actor says a
+	// session did it, and it is on the CR.
+	if _, _, actor := orgSuspendedOnCR(t, dyn, "acme"); actor != "operator-session" {
+		t.Fatalf("actor annotation = %q, want operator-session", actor)
+	}
+}

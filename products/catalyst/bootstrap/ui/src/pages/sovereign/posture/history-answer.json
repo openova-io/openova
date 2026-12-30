@@ -1,0 +1,106 @@
+{
+  "axis": "",
+  "compare": [
+    {
+      "from": 75,
+      "fromHeld": true,
+      "id": "",
+      "scope": "sovereign",
+      "to": 68,
+      "toHeld": true
+    },
+    {
+      "from": 67,
+      "fromHeld": true,
+      "id": "c2",
+      "scope": "region",
+      "to": 75,
+      "toHeld": true
+    },
+    {
+      "from": 74,
+      "fromHeld": true,
+      "id": "acme",
+      "scope": "organization",
+      "to": 70,
+      "toHeld": true
+    },
+    {
+      "from": null,
+      "fromHeld": false,
+      "id": "shop",
+      "scope": "organization",
+      "to": 75,
+      "toHeld": true
+    },
+    {
+      "from": 74,
+      "fromHeld": true,
+      "id": "acme-prod",
+      "scope": "environment",
+      "to": 70,
+      "toHeld": true
+    },
+    {
+      "from": null,
+      "fromHeld": false,
+      "id": "shop-dev",
+      "scope": "environment",
+      "to": 75,
+      "toHeld": true
+    },
+    {
+      "from": 67,
+      "fromHeld": true,
+      "id": "acme/api",
+      "scope": "application",
+      "to": null,
+      "toHeld": false
+    },
+    {
+      "from": null,
+      "fromHeld": false,
+      "id": "shop/cart",
+      "scope": "application",
+      "to": 75,
+      "toHeld": true
+    }
+  ],
+  "days": 2,
+  "first": "2026-12-06",
+  "gaps": [],
+  "id": "",
+  "points": [
+    {
+      "axes": {
+        "capacity": 100,
+        "exposure": 66,
+        "reliability": 66,
+        "runtime": null
+      },
+      "commit": "commit-of-2026-12-06",
+      "date": "2026-12-06",
+      "held": true,
+      "overall": 75,
+      "value": null
+    },
+    {
+      "axes": {
+        "capacity": 50,
+        "exposure": 66,
+        "reliability": 88,
+        "runtime": null
+      },
+      "commit": "commit-of-2026-12-07",
+      "date": "2026-12-07",
+      "held": true,
+      "overall": 68,
+      "value": null
+    }
+  ],
+  "scope": "sovereign",
+  "window": {
+    "from": "2026-12-06",
+    "to": "2026-12-07"
+  }
+}

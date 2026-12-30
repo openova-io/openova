@@ -212,3 +212,26 @@ func (c *Client) Party(ctx context.Context, customer, account string) (*ledgerv1
 		return c.c.GetParty(ctx, &ledgerv1.GetPartyRequest{CustomerId: customer, AccountId: account})
 	})
 }
+
+// CheckFunds says whether the balance of one of the customer's accounts covers amount.
+func (c *Client) CheckFunds(ctx context.Context, customer, account string, amount *ledgerv1.Money) (*ledgerv1.CheckFundsResponse, error) {
+	return call(ctx, c, "CheckFunds", func(ctx context.Context) (*ledgerv1.CheckFundsResponse, error) {
+		return c.c.CheckFunds(ctx, &ledgerv1.CheckFundsRequest{CustomerId: customer, AccountId: account, Amount: amount})
+	})
+}
+
+// SubmitPayment asks the ledger to make a payment. The ledger makes it once per idempotency key:
+// the same key with the same content returns the same payment, so a call that failed with
+// ErrUnavailable is repeated with the same request.
+func (c *Client) SubmitPayment(ctx context.Context, r *ledgerv1.SubmitPaymentRequest) (*ledgerv1.Payment, error) {
+	return call(ctx, c, "SubmitPayment", func(ctx context.Context) (*ledgerv1.Payment, error) {
+		return c.c.SubmitPayment(ctx, r)
+	})
+}
+
+// Payment returns a payment the ledger made, by the identifier it gave.
+func (c *Client) Payment(ctx context.Context, id string) (*ledgerv1.Payment, error) {
+	return call(ctx, c, "GetPayment", func(ctx context.Context) (*ledgerv1.Payment, error) {
+		return c.c.GetPayment(ctx, &ledgerv1.GetPaymentRequest{PaymentId: id})
+	})
+}

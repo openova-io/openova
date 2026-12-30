@@ -54,6 +54,10 @@ type Server struct {
 	Begin   func(n int)                     // before the handshake of connection n
 	Finish  func(n int, how End, err error) // after connection n ended
 	Log     *slog.Logger
+	// Held, when set and true, refuses every tunnel: the sign-in fill of a
+	// web target still runs, and no user may see or type into the browser
+	// before it ended.
+	Held func() bool
 
 	mu       sync.Mutex
 	busy     bool
@@ -95,6 +99,10 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 	size, err := parseSize(r)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "bad-size", err.Error())
+		return
+	}
+	if s.Held != nil && s.Held() {
+		fail(w, http.StatusServiceUnavailable, "filling", "the sign-in fill has not ended")
 		return
 	}
 	n, code := s.claim()

@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000017", "title": "login restarts", "severity": 3, "severitySetBy": "agent", "openedAt": "2026-12-01T09:01:00Z", "entities": ["deployment/identity/login", "ingress/identity/sso"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "crash-loop", "entity": "deployment/identity/login", "title": "one of 2 replicas of login restarts again and again", "firstSeen": "2026-12-01T09:00:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "replicas-ready", "entity": "deployment/identity/login", "title": "login has 0 of 2 replicas ready", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000003", "kind": "http-errors", "entity": "ingress/identity/sso", "title": "every sign-in answers 503 for 9 minutes", "firstSeen": "2026-12-01T10:01:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "open", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "Nobody can sign in: since 10:00 neither replica of login is ready and every sign-in answers 503. It began with one replica restarting at 09:00; the second has failed the same way since.", "evidence": ["Signal 01JFSA00000000000000000001: one of 2 replicas of login restarts again and again since 09:00.", "Signal 01JFSA00000000000000000002: login has 0 of 2 replicas ready.", "Signal 01JFSA00000000000000000003: every sign-in answers 503 for 9 minutes."]}
+  ],
+  "reject": [
+    {"severity": 3, "summary": "login restarts.", "evidence": ["Signal 01JFSA00000000000000000001: one replica of login restarts."]}
+  ],
+  "notes": "An agent set 3 when one replica restarted. No person set it, so the severity follows the worst effect now: nobody can sign in, 1. The rules alone keep 3."
+}

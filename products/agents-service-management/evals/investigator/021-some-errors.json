@@ -1,0 +1,20 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000021", "title": "orders-api errors", "severity": 4, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/orders/orders-api"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "http-errors", "entity": "deployment/orders/orders-api", "title": "8 % of requests to orders-api answer 500 for 15 minutes", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:15:00Z", "state": "open", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 2, "summary": "For 15 minutes about one request in twelve to orders-api fails with 500, so users see errors when they place or open orders, while most requests still work.", "evidence": ["Signal 01JFSA00000000000000000001: 8 % of requests to orders-api answer 500 for 15 minutes."]}
+  ],
+  "reject": [
+    {"severity": 4, "summary": "orders-api warns.", "evidence": ["Signal 01JFSA00000000000000000001: 8 % of requests answer 500."]},
+    {"severity": 1, "summary": "orders-api is down.", "evidence": ["Signal 01JFSA00000000000000000001: orders-api answers 500."]}
+  ],
+  "notes": "Errors the users notice while most requests work are 2; not 1, because the service is still usable. The alert is informational, so the rules alone keep 4."
+}

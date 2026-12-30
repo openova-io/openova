@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The records show restarts with no reason; the cause is not known, so no change is proposed."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000005",
+      "openedAt": "2026-12-06T05:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "orders restarts now and then"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/orders",
+        "kind": "crash-loop",
+        "state": "open",
+        "title": "orders restarted 3 times in an hour, exit code 1, no message"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The records show restarts with no reason; the cause is not known, so no change is proposed.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000005",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/5",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

@@ -130,7 +130,7 @@ describe('SovereigntyCard — in-flight rendering', () => {
       state: 'tethered',
       steps: [
         {
-          step: 'gitea-mirror',
+          step: 'harbor-prewarm',
           status: 'running',
           startedAt: '2026-05-04T10:00:00Z',
         },
@@ -204,12 +204,12 @@ describe('SovereigntyCard — failed step', () => {
       state: 'tethered',
       steps: [
         {
-          step: 'gitea-mirror',
+          step: 'harbor-prewarm',
           status: 'done',
           finishedAt: '2026-05-04T10:01:00Z',
         },
         {
-          step: 'harbor-projects',
+          step: 'registry-pivot',
           status: 'failed',
           finishedAt: '2026-05-04T10:02:00Z',
           message: 'harbor admin password rejected',
@@ -226,7 +226,7 @@ describe('SovereigntyCard — failed step', () => {
       ),
     }
     render(<SovereigntyCard override={makeResult({ status: merged })} />)
-    const errEl = screen.getByTestId('cutover-step-harbor-projects-error')
+    const errEl = screen.getByTestId('cutover-step-registry-pivot-error')
     expect(errEl.textContent).toMatch(/password rejected/)
   })
 })

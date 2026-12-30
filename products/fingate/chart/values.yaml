@@ -1,0 +1,88 @@
+# bp-fingate. The application controller writes bindings and openova.*; the Organization writes
+# definitions (the configSchema of products/fingate/blueprint.yaml). Unbound, only the
+# ServiceAccounts render.
+
+image:
+  repository: ghcr.io/openova-io/openova/fingate
+  # Pinned by .github/workflows/build-bp-fingate.yaml; empty fails a bound render.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# bindings.db: the postgres v1 binding of the registrar's and the API's tables, mounted at
+# /bindings/db by the Secrets Store CSI driver from OpenBao.
+bindings: {}
+
+# The definitions document fingate-api and the registrar read from the ConfigMap
+# fingate-definitions: profile, host, ledger, products, partners, bindings.
+# The chart writes host from the endpoint api of openova.endpoints; a host given here must equal it.
+definitions: {}
+
+openbao:
+  # The platform's in-cluster address of OpenBao (platform/openbao/chart/values.yaml): the mount
+  # driver and the registrar both use it. The registrar accepts plain http only to a Service of the
+  # cluster (.svc, .svc.cluster.local) and https anywhere else.
+  addr: https://openbao.openbao.svc.cluster.local:8202
+  # The role of the database binding.
+  role: workload
+  # The role whose policy issues the serving certificate (pki-partner/issue/fingate-server).
+  serverRole: fingate-server
+  # The registrar's own sign-in role at OpenBao; it signs partner certificates through it.
+  registrarRole: fingate-registrar
+
+# The signature of the answers of payments, recurring payments and events (the configSchema's signing): key,
+# version, kid, issuer and trustAnchor, all of them or none. fingate-api signs with version `version`
+# of transit key <namespace>.fingate-api.<key> of OpenBao, signing in at openbao.role with its
+# projected service-account token; the policy of that role signs with the keys of its own namespace
+# and service account only, and the platform's transitKeys list (<namespace>/fingate-api/<key>)
+# writes the key. Empty: payments, recurring payments and events answer 503 and no relay runs.
+signing: {}
+
+# fingate-relay, which runs once signing is set and the definitions serve the events family:
+# financialId is the x-fapi-financial-id header of every push, the bank's id at the partners;
+# empty takes signing.issuer.
+events:
+  financialId: ""
+
+identity:
+  # The issuer of the partners' access tokens; empty takes openova.identity.issuerURL.
+  issuerURL: ""
+
+route:
+  # The console Gateway; the organization-controller holds the passthrough listener of
+  # fingate.<the Organization's domain> on it once the Organization lists the label fingate.
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+# fingate-portal: the developer portal and the bank-admin screens, served at
+# fingate-portal.<the Organization's domain> through the Organization's HTTPS listener of the same
+# Gateway. A developer's request is a row of its database; only the bank admin's approval, a commit of
+# the Application's parameters through the platform's Application route, makes a partner.
+portal:
+  # The public OIDC client of the portal's sign-in; tokens must name it as their audience.
+  clientId: fingate-portal
+  # The https address of the sandbox the portal's trial calls; empty leaves the trial out.
+  trialURL: ""
+  # The https base address of the Sovereign console whose Application route the admin screens call,
+  # and the deployment id of this Sovereign there. Both or neither: with neither the admin screens
+  # answer 503 and the developer screens still run.
+  platformURL: ""
+  sovereign: ""
+
+resources:
+  api:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  registrar:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  portal:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  relay:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}

@@ -1,0 +1,17 @@
+
+# Free-subdomain mode — wildcard *.omani.homes already covers
+# every Organization's console.<sub>.<parent_domain>; this file is intentionally
+# a placeholder so kustomization.yaml's resource list stays static.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cert-strategy-acme
+  namespace: acme
+data:
+  strategy: wildcard-parent-zone
+  parentDomain: omani.homes
+  notes: |
+    Free-subdomain Organizations use the per-parent-zone wildcard certificate
+    issued by cert-manager + powerdns-webhook. The parent zone is
+    one of the Sovereign's role:org-pool entries (epic #825).
+    No per-tenant Certificate resource is required.

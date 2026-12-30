@@ -1,4 +1,7 @@
-# ComplianceDecision - a waiver of one check for one target (CMP-081).
+# ComplianceDecision - a waiver of one check for one target (CMP-081), or a
+# request to fix it by a date (CMP-085). The request was added additively: a
+# second enum value and the optional dueAt, so an object written before
+# still validates.
 #
 # A module kind of the Blueprint bp-kyverno-policies, like ComplianceModel: its
 # definition ships only in this chart, never in the platform chart (guard M7 of
@@ -30,6 +33,7 @@ spec:
         - {name: Check, type: string, jsonPath: .spec.target.check}
         - {name: Namespace, type: string, jsonPath: .spec.target.namespace}
         - {name: Expires, type: string, jsonPath: .spec.expiresAt}
+        - {name: Due, type: string, jsonPath: .spec.dueAt}
       schema:
         openAPIV3Schema:
           type: object
@@ -42,7 +46,7 @@ spec:
               type: object
               required: [decision, organization, target, reason, requestedBy, requestedAt, approvals]
               properties:
-                decision: {type: string, enum: [waive]}
+                decision: {type: string, enum: [waive, remediate]}
                 organization:
                   description: Organization slug; "" for a decision at Sovereign scope.
                   type: string
@@ -63,7 +67,8 @@ spec:
                     text: {type: string, minLength: 20, maxLength: 2000}
                 requestedBy: {type: object, required: [email, name], properties: {email: {type: string, minLength: 3}, name: {type: string}}}
                 requestedAt: {type: string, format: date-time}
-                expiresAt: {description: Required when decision is waive; after it the waiver has no effect., type: string, format: date-time}
+                expiresAt: {description: Required when decision is waive; after it the waiver has no effect. Never on a remediation request., type: string, format: date-time}
+                dueAt: {description: Required when decision is remediate and only then; from it on the open request is overdue by the server clock in UTC., type: string, format: date-time}
                 approvals:
                   description: Append-only.
                   type: array
@@ -76,7 +81,7 @@ spec:
                       verdict: {type: string, enum: [approve, reject]}
                       note: {type: string, maxLength: 500}
                 revoked:
-                  description: Present when the requester withdrew the decision or an approver revoked it.
+                  description: Present when the requester withdrew the decision or an approver revoked it; of a remediation request, its resolution by a person, the note the stated reason.
                   type: object
                   required: [by, at]
                   properties:

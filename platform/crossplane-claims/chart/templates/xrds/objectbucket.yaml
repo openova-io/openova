@@ -1,0 +1,106 @@
+# Definition ObjectBucket: one bucket of contract object-storage v1
+# (platform/_capabilities/object-storage.yaml) and its binding, made by the
+# pack of the region whose cluster holds it (contract C6,
+# docs/contracts/c6-crossplane-conventions.md, sections Definitions,
+# Compositions and selection, and Single writer; CLD-221).
+#
+# An ObjectBucket lives in namespace catalyst-infra, the namespace of the
+# pack's variable files; the pack's template
+# infra/providers/<pack>/workspaces/objectbucket.yaml is the file a writer
+# fills, one object per Context. The pack's provider overlay installs its
+# Composition, clusters/_template/providers/<pack>/compositions/objectbucket-native.yaml:
+# it composes one unit Workspace named as the ObjectBucket, external name
+# <namespace>-<name>, of the pack's module day2/objectbucket, which makes the
+# bucket and its key and writes the binding's keys to OpenBao at
+# spec.binding.path. The consumer's namespace is the one that path names.
+#
+# Every field may change: a new binding path moves the binding (the bucket and
+# its key stay), versioning and retentionDays change the bucket. Deleting an
+# ObjectBucket deletes the binding, then the bucket and its key; the cloud
+# refuses to delete a bucket that holds an object.
+#
+# The API server enforces every rule below at admission. What a definition
+# cannot check is the writer's: the name. Crossplane keeps only
+# metadata.name's length (63, the module's bucket_name), so the writer gives a
+# DNS label, never the name of a Workspace of catalyst-infra (state-canary,
+# sovereign-base, or any that exists there), whose state a bucket of that name
+# would take over.
+{{- $default := dig "objectbucket" "" (.Values.defaults | default dict) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" ($default | toString)) }}
+{{- fail (printf "defaults.objectbucket is %q: it must name the default Composition of ObjectBucket, such as objectbucket-native" ($default | toString)) }}
+{{- end }}
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: objectbuckets.compose.openova.io
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/contract: objectbucket
+spec:
+  group: compose.openova.io
+  names:
+    kind: ObjectBucket
+    plural: objectbuckets
+  scope: Namespaced
+  defaultCompositionRef:
+    name: {{ $default }}
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - name: BUCKET
+          type: string
+          jsonPath: .status.bucket
+        - name: BINDING
+          type: string
+          jsonPath: .spec.binding.path
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: One bucket of contract object-storage v1 and its binding.
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 63
+            spec:
+              type: object
+              required: [binding]
+              x-kubernetes-validations:
+                - rule: '!(self.versioning && self.retentionDays > 0)'
+                  message: retentionDays with versioning true is not offered by the in-cluster implementation, so a Context with both could not move between the two. Choose one.
+              properties:
+                binding:
+                  type: object
+                  required: [path]
+                  description: Where the binding of object-storage v1 is written.
+                  properties:
+                    path:
+                      type: string
+                      pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/shared/binding-[a-z][a-z0-9-]{0,30}/e[1-9][0-9]*$'
+                      description: The OpenBao path of the binding, mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>.
+                versioning:
+                  type: boolean
+                  default: false
+                  description: true = the bucket keeps every version of an object (contextField versioning).
+                retentionDays:
+                  type: integer
+                  default: 0
+                  minimum: 0
+                  maximum: 255
+                  description: Days after which an object expires; 0 = never (contextField retentionDays). At most 255, the most the in-cluster implementation offers.
+            status:
+              type: object
+              properties:
+                bucket:
+                  type: string
+                  description: The bucket's name in the cloud, the module's output bucket.
+                endpoint:
+                  type: string
+                  description: The S3 endpoint of the bucket, the module's output endpoint.
+                bindingPath:
+                  type: string
+                  description: The path the binding was written to, the module's output binding_path.

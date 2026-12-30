@@ -1,0 +1,24 @@
+# A snapshot of a virtual machine of the Huawei pack, the shape its writer
+# creates in the machine's namespace (contract C6, sections Compositions and
+# selection and Single writer; INF-470): the patch controller before it
+# patches a machine, or the sovereign-admin. The writer fills __NAME__
+# (snapshot name), __MACHINE__ (the VirtualMachine's name) and __CLOUD_ID__
+# (its status.cloudId, copied because a Composition reads only its own
+# composite). The Composition virtualmachinesnapshot-native of the pack
+# (clusters/_template/providers/huawei/compositions/virtualmachinesnapshot-native.yaml)
+# makes it the unit Workspace of the module day2/virtualmachinesnapshot: an
+# image of the machine's system disk, crash-consistent, the facts, the cloud
+# credential and the bootstrap inputs from variable files.
+#
+# machineRef is fixed at creation. Deleting it deletes the image the cloud
+# made of it.
+apiVersion: compose.openova.io/v1alpha1
+kind: VirtualMachineSnapshot
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+spec:
+  machineRef:
+    name: "__MACHINE__"
+    cloudId: "__CLOUD_ID__"
+  retainDays: 7

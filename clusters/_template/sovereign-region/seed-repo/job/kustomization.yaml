@@ -1,0 +1,6 @@
+# FND-142: the seed Job of the region repository, applied by the Kustomization
+# seed-repo (../../base/seed-repo-kustomization.yaml) in the writer region only.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - job.yaml

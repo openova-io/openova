@@ -172,8 +172,10 @@ func aipG13Holders(secrets []kube.Object) []string {
 	return out
 }
 
-// aipG13IsDocument is the rule of the route for a credential document
-// (modelsim.Document): a JSON object with at least one member that is an
+// aipG13IsDocument tells a credential document by the rule of the route
+// (modelsim.Document): a JSON object that has the member apiKey, here
+// whatever is in it, since a malformed one may hold a key all the same, or
+// at least one member that is an
 // object whose accessToken and refreshToken are non-empty strings and whose
 // expiresAt is a whole number of milliseconds above zero, with these exact
 // names. The member's name is not written here (guard G2 of
@@ -182,6 +184,9 @@ func aipG13IsDocument(b []byte) bool {
 	var root map[string]json.RawMessage
 	if json.Unmarshal(b, &root) != nil {
 		return false
+	}
+	if _, ok := root["apiKey"]; ok {
+		return true
 	}
 	for _, member := range root {
 		var login map[string]json.RawMessage // exact names: encoding/json matches struct fields in any case

@@ -98,7 +98,7 @@ render > "$tmp/render.yaml" || fail "the chart does not render with the values o
 echo "[bp-reloader] case 1 (control): the slot render holds the workloads judged"
 pod_specs "$tmp/render.yaml" > "$tmp/specs"
 grep -qxF "Deployment/reloader-reloader spec.template.spec" "$tmp/specs" || fail "case 1: the slot render has no Pod spec of Deployment/reloader-reloader"
-grep -qxF "Pod/reloader-function-test spec" "$tmp/specs" || fail "case 1: the slot render has no test Pod reloader-function-test"
+grep -qxF "Job/reloader-function-test spec.template.spec" "$tmp/specs" || fail "case 1: the slot render has no test Job reloader-function-test"
 echo "  ok: $(grep -c . "$tmp/specs") Pod specs judged: $(cut -d' ' -f1 "$tmp/specs" | tr '\n' ' ')"
 
 # Case 2

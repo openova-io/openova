@@ -10,8 +10,8 @@ import (
 // The cutover chart a fixture release carries (#7938): the parts of
 // platform/self-sovereign-cutover/chart that the bootstrap's contract names
 // (README.md, "Release mechanism"), with this checkout's release contract,
-// release scripts, kit rewrite and pin extractor, and a step 03 of the test's
-// choosing. The bootstrap renders it with the values of the
+// release scripts, its release base (cutover-release) and a step 03 of the
+// test's choosing. The bootstrap renders it with the values of the
 // installed cutover HelmRelease (cutoverHelmReleaseJSON), so the step podSpecs
 // take the fixture's Gitea and upstream from those values.
 
@@ -31,16 +31,17 @@ func step03Marker(version string) string {
 const cutoverFixtureSteps = `apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: cutover-step-01-gitea-mirror
-  labels: {app.kubernetes.io/component: cutover-step}
+  name: cutover-release
+  labels: {app.kubernetes.io/component: release-base}
 data:
+  follower-job.yaml: |
+{{ tpl (.Files.Get "files/follower-job.yaml") . | indent 4 }}
   podSpec: |
     serviceAccountName: bp-self-sovereign-cutover-runner
     restartPolicy: Never
     containers:
-      - name: gitea-mirror
+      - name: release
         image: alpine/k8s:1.31.4
-        command: ["/bin/sh", "-c", "echo mirror"]
         env:
           - {name: UPSTREAM_REPO_URL, value: {{ .Values.upstreamRepo | quote }}}
           - {name: UPSTREAM_BRANCH, value: main}
@@ -87,46 +88,15 @@ data:
         configMap: {name: cutover-step-03-harbor-prewarm, items: [{key: run.sh, path: run.sh}]}
       - name: secondary-kubeconfigs
         secret: {secretName: cutover-secondary-kubeconfigs, optional: true}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cutover-step-06-helmrepository-patches
-  labels: {app.kubernetes.io/component: cutover-step}
-data:
-  kit-rewrite.sh: |
-{{ .Files.Get "files/kit-rewrite.sh" | indent 4 }}
-  podSpec: |
-    containers:
-      - name: helmrepository-patches
-        image: alpine/k8s:1.31.4
-        env:
-          - {name: UPSTREAM_PREFIX, value: {{ .Values.upstreamPrefix | quote }}}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cutover-bootstrap-kit-pins
-data:
-  extract-pins.sh: |
-{{ .Files.Get "files/extract-pins.sh" | indent 4 }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: cutover-secondary-pivot-script
-data:
-  secondary-pivot-job.yaml: |
-{{ tpl (.Files.Get "files/secondary-pivot-job.yaml") . | indent 4 }}
 `
 
 // writeCutoverChart writes the fixture cutover chart at version into the work
 // tree w, with step03 as its step 03, and the kit slot that pins it.
 func (f *fixture) writeCutoverChart(w, version, step03 string) {
 	f.t.Helper()
-	// The follower pivot Job of step 06, its Gitea a value: the follower's
+	// The release base's follower Job, its Gitea a value: the follower's
 	// Gitea exists only once the run fixture made it.
-	job, err := yaml.Marshal(followerPivotJob("{{ .Values.followerGiteaURL }}"))
+	job, err := yaml.Marshal(followerReleaseJob("{{ .Values.followerGiteaURL }}"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -135,9 +105,7 @@ func (f *fixture) writeCutoverChart(w, version, step03 string) {
 	f.write(c, "values.yaml", "upstreamRepo: \"\"\ngiteaURL: \"\"\nfollowerGiteaURL: \"\"\nupstreamPrefix: "+upstreamPrefix+"\n")
 	f.write(c, "templates/steps.yaml", cutoverFixtureSteps)
 	f.write(c, "files/step03.sh", step03)
-	f.write(c, "files/kit-rewrite.sh", chartScript(f.t, "06-helmrepository-patches-job.yaml", "kit-rewrite.sh"))
-	f.write(c, "files/extract-pins.sh", chartScript(f.t, "03b-bootstrap-kit-pins.yaml", "extract-pins.sh"))
-	f.write(c, "files/secondary-pivot-job.yaml", string(job))
+	f.write(c, "files/follower-job.yaml", string(job))
 	contract, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(f.t), cutoverChartPath, "files/release/contract")))
 	if err != nil {
 		f.t.Fatal(err)

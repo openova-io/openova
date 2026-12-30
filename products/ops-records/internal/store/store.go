@@ -1,8 +1,8 @@
 // Package store holds the records of the operations-records service and the interface every
 // store implements.
 //
-// The records are seven tables of one database schema, "ops": signals, incidents,
-// incident_events, problems, judgements, feedback and outbox. Every row carries the slug of
+// The records are eight tables of one database schema, "ops": signals, incidents,
+// incident_events, problems, judgements, feedback, change_links and outbox. Every row carries the slug of
 // its Organization. Two implementations satisfy the interface: the in-memory store of this
 // package (memory.go) and a PostgreSQL store. Both must pass the same contract test
 // (contract_test.go); the contract test is the definition of the behaviour described here.
@@ -16,9 +16,10 @@
 //   - Identifiers. A signal, judgement or outbox row has a ULID; an incident "INC-" and a
 //     ULID; a problem "PRB-" and a ULID (package ids). Identifiers are unique across
 //     Organizations: inserting an identifier that exists returns ErrConflict. Incident events
-//     and feedback get a rising number from the store; the ID given on append is ignored.
-//   - References. Signal.IncidentID, Incident.ParentID, IncidentEvent.IncidentID and
-//     Feedback.IncidentID name an incident, Incident.ProblemID a problem, of the same
+//     feedback and change links get a rising number from the store; the ID given on append is
+//     ignored. A change link's ChangeID is unique too: adding one that exists returns ErrConflict.
+//   - References. Signal.IncidentID, Incident.ParentID, IncidentEvent.IncidentID,
+//     Feedback.IncidentID and ChangeLink.IncidentID name an incident, Incident.ProblemID a problem, of the same
 //     Organization. A reference to a row that does not exist there returns ErrNotFound.
 //     An empty optional reference means none.
 //   - Values. A field with a fixed set of values (the constants below) accepts only those.
@@ -213,6 +214,26 @@ type Feedback struct {
 	At           time.Time
 }
 
+// Change link states.
+const (
+	ChangeOpen   = "open"
+	ChangeMerged = "merged"
+	ChangeClosed = "closed"
+)
+
+// ChangeLink is one row of ops.change_links: a change an agent proposed for an incident, as a
+// pull request a person merges.
+type ChangeLink struct {
+	ID             int64 // given by the store
+	Organization   string
+	IncidentID     string
+	ChangeID       string // ULID of the change proposal; unique
+	PullRequestURL string // https URL of the pull request
+	State          string // one of the Change constants
+	ProposedBy     string // the agent's name; not empty
+	At             time.Time
+}
+
 // OutboxRow is one row of ops.outbox: an event waiting to be published.
 type OutboxRow struct {
 	ID           string // ULID; sent as the message identifier
@@ -276,6 +297,9 @@ type Reader interface {
 	// ListFeedback returns the feedback on one incident, in the order it was added.
 	// An incident that does not exist returns ErrNotFound.
 	ListFeedback(ctx context.Context, organization, incidentID string) ([]Feedback, error)
+	// ListChangeLinks returns the changes proposed for one incident, in the order they were
+	// added. An incident that does not exist is ErrNotFound.
+	ListChangeLinks(ctx context.Context, organization, incidentID string) ([]ChangeLink, error)
 }
 
 // Writer is what can be written. It exists only inside a transaction.
@@ -300,6 +324,8 @@ type Writer interface {
 
 	// AddFeedback adds one correction and returns its number.
 	AddFeedback(ctx context.Context, f Feedback) (int64, error)
+	// AddChangeLink adds one proposed change and returns its number.
+	AddChangeLink(ctx context.Context, c ChangeLink) (int64, error)
 
 	// Enqueue writes an outbox row. Its PublishedAt is ignored and stored as none.
 	Enqueue(ctx context.Context, o OutboxRow) error
@@ -505,6 +531,29 @@ func ValidateFeedback(f Feedback) error {
 	return jsonOK("data", f.Data)
 }
 
+// pullRequestPattern is the URL of one pull request on the Git server.
+var pullRequestPattern = regexp.MustCompile(`^https://[^\s/]+(/[^\s/]+)+/pulls/[1-9][0-9]*$`)
+
+// ValidateChangeLink returns an error wrapping ErrInvalid when c breaks a rule of a change link.
+func ValidateChangeLink(c ChangeLink) error {
+	if err := need("organization", c.Organization, "proposed by", c.ProposedBy); err != nil {
+		return err
+	}
+	switch {
+	case !ids.ValidIncident(c.IncidentID):
+		return invalid("incident id %q", c.IncidentID)
+	case !ids.Valid(c.ChangeID):
+		return invalid("change id %q is not a ULID", c.ChangeID)
+	case !pullRequestPattern.MatchString(c.PullRequestURL):
+		return invalid("pull request url %q", c.PullRequestURL)
+	case !oneOf(c.State, ChangeOpen, ChangeMerged, ChangeClosed):
+		return invalid("change state %q", c.State)
+	case c.At.IsZero():
+		return invalid("at is required")
+	}
+	return nil
+}
+
 // ValidateOutboxRow returns an error wrapping ErrInvalid when o breaks a rule of an outbox row.
 func ValidateOutboxRow(o OutboxRow) error {
 	if err := need("organization", o.Organization); err != nil {
@@ -593,6 +642,11 @@ func normFeedback(f Feedback) Feedback {
 	f.Data = normJSON(f.Data, true)
 	f.At = normTime(f.At)
 	return f
+}
+
+func normChangeLink(c ChangeLink) ChangeLink {
+	c.At = normTime(c.At)
+	return c
 }
 
 func normOutboxRow(o OutboxRow) OutboxRow {

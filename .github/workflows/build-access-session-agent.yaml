@@ -8,6 +8,53 @@ name: Build access-session-agent
 # passes it to the access controller as ACCESS_IMAGE_AGENT, by digest only)
 # and dispatch blueprint-release for the chart, as access-controller-build.yaml
 # does for the controller's image.
+#
+# The same module builds the two images of a session of kind database (ACC-132):
+# access-db-proxy (db-proxy and PgBouncer) and access-tool-psql (hold and psql),
+# both with no shell, from images/db-proxy and images/tool-psql. The job images
+# builds them on every change, starts each binary in its image in one network
+# namespace (a PostgreSQL with TLS on, db-proxy with PgBouncer in front of it,
+# and the tool container), and runs the Go test TestImagesTogether, which checks
+# that psql through db-proxy logs in as the dynamic user over TLS and that, for
+# a normal close, the pooler killed and the pod deleted, a password set inside
+# the session is refused afterwards because the user is gone (the binder's
+# revocation statements stand in for OpenBao's revoke); on main the job
+# build pushes, signs and attests them and writes their digests into
+# access.session.images.dbProxy and access.session.images.toolPsql
+# (ACCESS_IMAGE_DB_PROXY and ACCESS_IMAGE_TOOL_PSQL of the controller).
+#
+# A session of kind web (ACC-211) runs one more image, access-browser (xinit,
+# Xvnc and Chromium from Alpine, with the managed policy
+# images/browser/session.json), from images/browser. The job images builds it
+# on every change and starts it as in a session pod (user 10001, a read-only
+# root, a memory /tmp, no capability, no network but the loopback) with the
+# arguments the controller's plan writes (TestBrowserArgs prints them): a
+# second container in its network namespace polls the display on
+# 127.0.0.1:5900 until its RFB greeting, then the step polls until Chromium
+# runs a renderer with every switch of the plan. On main the job
+# build pushes, signs and attests it and writes its digest into
+# access.session.images.browser (ACCESS_IMAGE_BROWSER of the controller).
+#
+# The image's launcher (ACC-212, internal/launcher) offers the browser's
+# --remote-debugging-pipe once, on a unix socket in the browser's /tmp, for the
+# sign-in fill of a target with signIn. The job images proves the fill once
+# against the real browser: the plan's arguments for a sign-in with the
+# target's address replaced by a page of one form, and the test TestProof of
+# internal/webfill, as user 10001 in a second container that mounts the
+# browser's /tmp as the agent does, fills the form with two values holding
+# quotes and markup. The step fails unless the page received the values as
+# they are, the socket is gone, the policy closed the developer tools, the
+# launcher answered that the filled page can no longer be reached over the
+# pipe (within its 26 s), the browser still runs and its log holds neither
+# value. The step prints the launcher's page probe, one line per probe cycle
+# of the first 5 s after the policy, whatever the outcome.
+#
+# The graphical client of a database (ACC-213) runs one more image,
+# access-tool-db-desktop (pgweb under the supervisor access-db-desktop, shown
+# by the launcher's Chromium on Xvnc), from images/tool-db-desktop. The job
+# images builds it on every change; on main the job build pushes, signs and
+# attests it and writes its digest into access.session.images.toolDbDesktop
+# (ACCESS_IMAGE_TOOL_DB_DESKTOP of the controller).
 
 on:
   push:
@@ -18,11 +65,19 @@ on:
   pull_request:
     paths:
       - 'core/cmd/access-session-agent/**'
+      - 'core/controllers/access/internal/kinds/kinds.go'
+      - 'core/controllers/access/internal/kinds/web.go'
+      - 'core/controllers/access/internal/kinds/web_test.go'
+      - 'core/controllers/access/internal/kinds/database.go'
       - '.github/workflows/build-access-session-agent.yaml'
   workflow_dispatch:
 
 env:
   IMAGE: ghcr.io/openova-io/openova/access-session-agent
+  IMAGE_DB_PROXY: ghcr.io/openova-io/openova/access-db-proxy
+  IMAGE_TOOL_PSQL: ghcr.io/openova-io/openova/access-tool-psql
+  IMAGE_BROWSER: ghcr.io/openova-io/openova/access-browser
+  IMAGE_TOOL_DB_DESKTOP: ghcr.io/openova-io/openova/access-tool-db-desktop
   VALUES: platform/guacamole/chart/values.yaml
 
 jobs:
@@ -35,7 +90,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
-          cache-dependency-path: core/cmd/access-session-agent/go.sum
+          cache: false
       - name: go vet
         working-directory: core/cmd/access-session-agent
         run: go vet ./...
@@ -43,8 +98,233 @@ jobs:
         working-directory: core/cmd/access-session-agent
         run: go test -count=1 -race ./...
 
-  build:
+  # The two images of kind database have no shell and carry binaries copied
+  # with the libraries ldd lists: before any image is pushed, psql of one image
+  # reaches a PostgreSQL through db-proxy and PgBouncer of the other, as in a
+  # session pod.
+  images:
     needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build access-db-proxy
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/db-proxy/Containerfile
+          load: true
+          push: false
+          tags: access-db-proxy:check
+          provenance: false
+      - name: Build access-tool-psql
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-psql/Containerfile
+          load: true
+          push: false
+          tags: access-tool-psql:check
+          provenance: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.23'
+          cache: false
+      # As in a session pod, the three share one network namespace (the
+      # PostgreSQL container's): db-proxy reads the dynamic user from /creds and
+      # serves it on 127.0.0.1:6432, and psql in the tool container connects
+      # there as session, with no password. This step only starts the
+      # containers; TestImagesTogether (internal/dbproxy/images_test.go) checks
+      # them: the two binaries, db-proxy with no flag, psql logged in as the
+      # dynamic user over TLS, no password in the log, no shell in either image,
+      # and the user ending with the session at each close it can produce (a
+      # normal close, db-proxy killed, both containers removed): the password
+      # set inside the session is refused from elsewhere once the binder's
+      # revocation statements ran; the test kills and removes the containers.
+      - name: Run PostgreSQL, db-proxy with PgBouncer, and the tool container together
+        env:
+          # postgres:16-bookworm: the Debian image carries the snakeoil certificate.
+          POSTGRES_IMAGE: docker.io/library/postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+        run: |
+          set -euo pipefail
+          db=app
+          mkdir -m 0755 creds
+          printf 'v-check-rw-1\n' > creds/db-username
+          printf 'check-password\n' > creds/db-password
+          chmod 0644 creds/db-username creds/db-password
+          # No bind mount: the steps may reach the HOST's docker daemon through its
+          # socket (our runner), and a mounted path is then read on the host, where
+          # the steps' files are not (the daemon mounts an empty directory there).
+          # The two files are copied in by docker cp, which streams through the
+          # client, between docker create and docker start.
+          pg="pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          proxy="db-proxy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tool="tool-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # db-proxy and the tool first: they hold the PostgreSQL container's network namespace.
+          rm_all() { for c in "${tool}" "${proxy}" "${pg}"; do docker rm -f -v "${c}" > /dev/null 2>&1 || true; done; }
+          rm_all
+          trap rm_all EXIT
+          docker run -d --name "${pg}" -e POSTGRES_PASSWORD=check-admin -e POSTGRES_DB="${db}" \
+            -e POSTGRES_INITDB_ARGS='--auth-host=scram-sha-256 --auth-local=trust' "${POSTGRES_IMAGE}" \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key > /dev/null
+          docker create --name "${proxy}" --network "container:${pg}" --tmpfs /tmp:mode=1777 access-db-proxy:check \
+            -host 127.0.0.1 -database "${db}" -creds /creds > /dev/null
+          docker cp creds/. "${proxy}":/creds
+          docker start "${proxy}" > /dev/null
+          docker run -d --name "${tool}" --network "container:${pg}" access-tool-psql:check > /dev/null
+          ACCESS_IMAGES_CLI=docker ACCESS_IMAGES_PG="${pg}" ACCESS_IMAGES_PROXY="${proxy}" ACCESS_IMAGES_TOOL="${tool}" \
+            ACCESS_IMAGES_DB_PROXY=access-db-proxy:check ACCESS_IMAGES_DATABASE="${db}" ACCESS_IMAGES_CREDS="${PWD}/creds" \
+            go -C core/cmd/access-session-agent test -count=1 -v -run '^TestImagesTogether$' ./internal/dbproxy/
+      - name: Build access-browser
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/browser/Containerfile
+          load: true
+          push: false
+          tags: access-browser:check
+          provenance: false
+      # The graphical client of a database (ACC-213): pgweb, the supervisor
+      # access-db-desktop and the launcher, built from images/tool-db-desktop;
+      # the build fails unless each binary is in the image and executable.
+      - name: Build access-tool-db-desktop
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-db-desktop/Containerfile
+          load: true
+          push: false
+          tags: access-tool-db-desktop:check
+          provenance: false
+      # As in a session pod of kind web, with the command and the arguments the
+      # controller's plan writes for https://example.com allowing example.com:
+      # TestBrowserArgs of the controller's module prints them (and holds them
+      # equal to the plan's), so this step keeps no copy. xinit starts Xvnc on
+      # 127.0.0.1:5900 and Chromium on its display, as user 10001, with a
+      # read-only root, a memory /tmp, no capability and no network but the
+      # loopback. The step waits on readiness, never on a fixed time: a second
+      # container in the same network namespace polls the display until it
+      # gives its RFB greeting, then the step polls the container's processes
+      # until Chromium has started a renderer, each poll bounded by a deadline;
+      # the container still runs and every switch of the plan is on its
+      # processes (xinit ends both when Chromium ends). docker top is asked
+      # for the columns pid,args: the daemon refuses ps output without a PID
+      # column, and the step shows what docker top gave when the wait fails.
+      - name: Run the browser with the plan's arguments and wait for its display
+        env:
+          PROBE_IMAGE: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+        run: |
+          set -euo pipefail
+          ACCESS_WEB_ARGS="${RUNNER_TEMP}/browser-args" ACCESS_WEB_URL=https://example.com ACCESS_WEB_HOSTS=example.com \
+            go -C core/controllers test -count=1 -run '^TestBrowserArgs$' ./access/internal/kinds/
+          mapfile -t plan < "${RUNNER_TEMP}/browser-args"
+          [ "${plan[0]}" = /usr/bin/xinit ] || { echo "::error::the plan's command is '${plan[0]}'"; exit 1; }
+          browser="browser-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm_browser() { docker rm -f -v "${browser}" > /dev/null 2>&1 || true; }
+          rm_browser
+          trap rm_browser EXIT
+          docker run -d --name "${browser}" --network none --user 10001:10001 --read-only --tmpfs /tmp:mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
+            access-browser:check "${plan[@]}" > /dev/null
+          fail() { docker logs "${browser}" 2>&1 | tail -n 50 || true; echo "::error::$1"; exit 1; }
+          running() { [ "$(docker inspect -f '{{.State.Running}}' "${browser}")" = true ] || fail "the browser container ended"; }
+          greeting=""
+          deadline=$((SECONDS + 90))
+          until case "${greeting}" in "RFB 003."*) true ;; *) false ;; esac; do
+            [ "${SECONDS}" -lt "${deadline}" ] || fail "the display of the browser gave no RFB greeting on 127.0.0.1:5900: '${greeting}'"
+            running
+            rfb="$(timeout 10 docker run --rm --network "container:${browser}" "${PROBE_IMAGE}" nc -w 2 127.0.0.1 5900 2> /dev/null || true)"
+            greeting="${rfb:0:12}"
+          done
+          deadline=$((SECONDS + 90))
+          top="$(docker top "${browser}" -o pid,args 2>&1 || true)"
+          until grep -q -- '--type=renderer' <<< "${top}"; do
+            [ "${SECONDS}" -lt "${deadline}" ] || fail "Chromium started no renderer on the display; docker top gave: ${top}"
+            running
+            timeout 5 docker wait --condition=not-running "${browser}" > /dev/null 2>&1 || true
+            top="$(docker top "${browser}" -o pid,args 2>&1 || true)"
+          done
+          running
+          procs="$(docker top "${browser}" -o pid,args)"
+          for a in "${plan[@]:1}"; do
+            case "${a}" in --*=*|--kiosk|--no-sandbox) grep -qF -- "${a}" <<< "${procs}" || fail "the browser runs without the plan's ${a}" ;; esac
+          done
+      # The sign-in fill through the launcher, once against the real browser.
+      # TestBrowserArgs with ACCESS_WEB_SIGNIN and ACCESS_WEB_PROOF writes the
+      # plan's arguments for a target with signIn, with the address replaced by
+      # a data: page of one form whose button removes the form only when its
+      # two fields hold the two values, and writes the values into the files
+      # username and password. As in a session pod, the browser's /tmp is a
+      # volume the agent's container mounts at /run/browser: a named volume,
+      # since a bind mount would be read on the host. The test binary of
+      # internal/webfill (static) and the two files are copied into the second
+      # container, which runs TestProof as user 10001 in the browser's network
+      # namespace: the fill must succeed (the success selector #ok shown), then the
+      # launcher must answer that the filled page is unreachable over the pipe
+      # (its attach to the page, or the evaluate of 1 over the session, refused
+      # or unanswered for 3 s in a row), the socket be gone, the policy hold
+      # DeveloperToolsAvailability 2 and the display still greet. The step
+      # prints the launcher's probe lines (attach and evaluate of each probe
+      # cycle of the first 5 s) on success and on failure, then checks that the
+      # launcher logged the page unreachable, that the browser still runs, that
+      # it was started with the pipe and no debugging port, and that its log
+      # holds neither value. The waits are the test's and the launcher's bounds.
+      - name: Fill a sign-in through the launcher in the real browser
+        env:
+          PROBE_IMAGE: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+        run: |
+          set -euo pipefail
+          proof="${RUNNER_TEMP}/fill-proof"
+          mkdir -m 0755 "${proof}"
+          ACCESS_WEB_ARGS="${RUNNER_TEMP}/browser-fill-args" ACCESS_WEB_URL=https://example.com ACCESS_WEB_HOSTS=example.com \
+            ACCESS_WEB_SIGNIN=1 ACCESS_WEB_PROOF="${proof}" \
+            go -C core/controllers test -count=1 -run '^TestBrowserArgs$' ./access/internal/kinds/
+          CGO_ENABLED=0 go -C core/cmd/access-session-agent test -c -o "${proof}/webfill.test" ./internal/webfill/
+          mapfile -t plan < "${RUNNER_TEMP}/browser-fill-args"
+          [ "${plan[0]}" = /usr/bin/xinit ] || { echo "::error::the plan's command is '${plan[0]}'"; exit 1; }
+          grep -qx -- -fill "${RUNNER_TEMP}/browser-fill-args" || { echo "::error::the plan of a sign-in does not start the launcher with -fill"; exit 1; }
+          browser="browser-fill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          agent="agent-fill-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          volume="browser-tmp-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm_all() {
+            docker rm -f -v "${agent}" "${browser}" > /dev/null 2>&1 || true
+            docker volume rm "${volume}" > /dev/null 2>&1 || true
+          }
+          rm_all
+          trap rm_all EXIT
+          docker volume create "${volume}" > /dev/null
+          docker run -d --name "${browser}" --network none --user 10001:10001 --read-only -v "${volume}:/tmp" \
+            --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
+            access-browser:check "${plan[@]}" > /dev/null
+          probes() {
+            echo "the launcher's page probe:"
+            docker logs "${browser}" 2>&1 | grep -E 'page probe|detached its target|the page is unreachable|the pipe is closed|the sign-in fill failed' || true
+          }
+          fail() { docker logs "${browser}" 2>&1 | tail -n 50 || true; probes; echo "::error::$1"; exit 1; }
+          docker create --name "${agent}" --network "container:${browser}" --user 10001:10001 -v "${volume}:/run/browser:ro" \
+            --cap-drop ALL --security-opt no-new-privileges -e ACCESS_FILL_PROOF=/proof \
+            "${PROBE_IMAGE}" /proof/webfill.test -test.run '^TestProof$' -test.count=1 -test.v > /dev/null
+          docker cp "${proof}/." "${agent}:/proof"
+          docker start -a "${agent}" || fail "the sign-in fill through the launcher failed"
+          probes
+          docker logs "${browser}" > "${RUNNER_TEMP}/browser-fill-log" 2>&1
+          grep -qF 'the page is unreachable' "${RUNNER_TEMP}/browser-fill-log" || fail "the launcher did not log the page unreachable"
+          [ "$(docker inspect -f '{{.State.Running}}' "${browser}")" = true ] || fail "the browser container ended after the fill"
+          procs="$(docker top "${browser}" -o pid,args)"
+          # The launcher's and xinit's arguments name Chromium too: the browser's own process is the line it heads.
+          grep -qE -- '^ *[0-9]+ +/usr/lib/chromium/chromium .*--remote-debugging-pipe' <<< "${procs}" || fail "Chromium does not run with the pipe after the fill: ${procs}"
+          grep -qF -- --type=renderer <<< "${procs}" || fail "Chromium runs no renderer after the fill: ${procs}"
+          if grep -qF -e --remote-debugging-port -e --remote-allow-origins <<< "${procs}"; then fail "Chromium runs with a debugging port"; fi
+          docker logs "${browser}" > "${RUNNER_TEMP}/browser-fill-log" 2>&1
+          if grep -qF -f "${proof}/username" -f "${proof}/password" "${RUNNER_TEMP}/browser-fill-log"; then
+            echo "::error::the browser container's log holds a value of the sign-in"; exit 1
+          fi
+
+  build:
+    needs: [test, images]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -52,6 +332,8 @@ jobs:
       packages: write
       id-token: write
       actions: write # the dispatch of blueprint-release
+    outputs:
+      sha_short: ${{ steps.vars.outputs.sha_short }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Set short SHA
@@ -88,25 +370,122 @@ jobs:
           digest: ${{ steps.build.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
-      - name: Write access.session.images.agent.digest into values.yaml
+      - name: Build and push access-db-proxy
+        id: build_db_proxy
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/db-proxy/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_DB_PROXY }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_DB_PROXY }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-db-proxy
+          provenance: false
+      - name: Sign and attest access-db-proxy
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_DB_PROXY }}
+          digest: ${{ steps.build_db_proxy.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-tool-psql
+        id: build_tool_psql
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-psql/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_TOOL_PSQL }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_TOOL_PSQL }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-tool-psql
+          provenance: false
+      - name: Sign and attest access-tool-psql
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_TOOL_PSQL }}
+          digest: ${{ steps.build_tool_psql.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-browser
+        id: build_browser
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/browser/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_BROWSER }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_BROWSER }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-browser
+          provenance: false
+      - name: Sign and attest access-browser
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_BROWSER }}
+          digest: ${{ steps.build_browser.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-tool-db-desktop
+        id: build_tool_db_desktop
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-db-desktop/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_TOOL_DB_DESKTOP }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_TOOL_DB_DESKTOP }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-tool-db-desktop
+          provenance: false
+      - name: Sign and attest access-tool-db-desktop
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_TOOL_DB_DESKTOP }}
+          digest: ${{ steps.build_tool_db_desktop.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Write the digests of access.session.images into values.yaml
         if: github.ref == 'refs/heads/main'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          AGENT: ${{ steps.build.outputs.digest }}
+          DB_PROXY: ${{ steps.build_db_proxy.outputs.digest }}
+          TOOL_PSQL: ${{ steps.build_tool_psql.outputs.digest }}
+          BROWSER: ${{ steps.build_browser.outputs.digest }}
+          TOOL_DB_DESKTOP: ${{ steps.build_tool_db_desktop.outputs.digest }}
         run: |
           set -euo pipefail
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
           sudo chmod +x /usr/local/bin/yq
-          case "${DIGEST}" in sha256:*) ;; *) echo "::error::the build gave no digest: '${DIGEST}'"; exit 1 ;; esac
-          yq -i '.access.session.images.agent.digest = strenv(DIGEST)' "${VALUES}"
-          got="$(yq '.access.session.images.agent.digest' "${VALUES}")"
-          [ "${got}" = "${DIGEST}" ] || { echo "::error::${VALUES} holds '${got}', not ${DIGEST}"; exit 1; }
+          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL browser=BROWSER toolDbDesktop=TOOL_DB_DESKTOP; do
+            key="${pair%%=*}"
+            var="${pair#*=}"
+            digest="${!var}"
+            case "${digest}" in sha256:*) ;; *) echo "::error::the build of ${key} gave no digest: '${digest}'"; exit 1 ;; esac
+            DIGEST="${digest}" yq -i ".access.session.images.${key}.digest = strenv(DIGEST)" "${VALUES}"
+            got="$(yq ".access.session.images.${key}.digest" "${VALUES}")"
+            [ "${got}" = "${digest}" ] || { echo "::error::${VALUES} holds '${got}' for ${key}, not ${digest}"; exit 1; }
+          done
       - name: Commit and push values.yaml bump
         id: deploy_commit
         if: github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
           paths: ${{ env.VALUES }}
-          commit-message: "deploy: bump access-session-agent image to ${{ steps.vars.outputs.sha_short }}"
+          commit-message: "deploy: bump access-session-agent images to ${{ steps.vars.outputs.sha_short }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
       # The bump commit starts no workflow ([skip ci]): this dispatch publishes the chart.
       - name: Dispatch blueprint-release for chart re-publish
@@ -114,3 +493,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run blueprint-release.yaml --repo "${GITHUB_REPOSITORY}" --ref main -f blueprint=guacamole -f tree=platform
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: |
+        ghcr.io/openova-io/openova/access-session-agent:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/access-db-proxy:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/access-tool-psql:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/access-browser:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/access-tool-db-desktop:${{ needs.build.outputs.sha_short }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

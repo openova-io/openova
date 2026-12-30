@@ -61,9 +61,9 @@
             },
             {
               "name": "ca.crt",
-              "required": false,
+              "required": true,
               "secret": false,
-              "description": "PEM bundle; present and not empty when the endpoint certificate is not publicly trusted."
+              "description": "PEM bundle of the endpoint certificate's issuer. Always written; empty when the endpoint is HTTP or its certificate is publicly trusted."
             }
           ],
           "contextFields": [
@@ -90,6 +90,144 @@
           "blueprint": "bp-object-bucket",
           "contract": "v1",
           "implementation": "in-cluster"
+        },
+        {
+          "blueprint": "bp-object-bucket-managed",
+          "contract": "v1",
+          "implementation": "cloud-native"
+        }
+      ],
+      "implementations": [
+        {
+          "blueprint": "bp-object-bucket",
+          "namespace": "seaweedfs",
+          "sharedInstance": "bp-object-bucket",
+          "module": "object-bucket",
+          "contexts": {
+            "epoch": "e[1-9][0-9]*",
+            "retentionLimit": "the most the in-cluster implementation offers",
+            "list": "buckets",
+            "namespaceValue": "seaweedfs.namespace"
+          }
+        },
+        {
+          "blueprint": "bp-object-bucket-managed",
+          "namespace": "catalyst-infra",
+          "sharedInstance": "bp-object-bucket-managed",
+          "module": "object-bucket-managed",
+          "instanceInModule": true,
+          "chartRepository": "bp-flux",
+          "contexts": {
+            "epoch": "e[1-9][0-9]*",
+            "retentionLimit": "the most a Context may move with to the in-cluster implementation",
+            "exclusive": true,
+            "list": "buckets",
+            "namespaceValue": "namespace"
+          }
+        }
+      ]
+    },
+    {
+      "name": "postgres",
+      "title": "PostgreSQL database",
+      "defaultImplementation": "bp-postgres",
+      "compositeKind": "PostgresInstance",
+      "contracts": [
+        {
+          "version": "v1",
+          "status": "current",
+          "keys": [
+            {
+              "name": "type",
+              "required": true,
+              "secret": false,
+              "description": "Constant postgresql."
+            },
+            {
+              "name": "provider",
+              "required": true,
+              "secret": false,
+              "description": "Name of the implementation Blueprint, for example bp-postgres."
+            },
+            {
+              "name": "host",
+              "required": true,
+              "secret": false,
+              "description": "Host name of the read-write endpoint, reachable from every region the consumer runs in. For the in-cluster implementation a service name of the cluster (*.svc.cluster.local)."
+            },
+            {
+              "name": "port",
+              "required": true,
+              "secret": false,
+              "description": "TCP port of the read-write endpoint, for example 5432."
+            },
+            {
+              "name": "database",
+              "required": true,
+              "secret": false,
+              "description": "Database name; the role below owns it."
+            },
+            {
+              "name": "username",
+              "required": true,
+              "secret": false,
+              "description": "Login role scoped to this database only."
+            },
+            {
+              "name": "password",
+              "required": true,
+              "secret": true,
+              "description": "Password of that role."
+            },
+            {
+              "name": "sslmode",
+              "required": true,
+              "secret": false,
+              "description": "require, verify-ca or verify-full. The server always speaks TLS; verify-ca and verify-full need a ca.crt that is not empty."
+            },
+            {
+              "name": "ca.crt",
+              "required": true,
+              "secret": false,
+              "description": "PEM bundle of the server certificate's issuer. Always written; empty when there is none, never empty when sslmode is verify-ca or verify-full."
+            }
+          ],
+          "contextFields": [],
+          "probe": "postgres-v1"
+        }
+      ],
+      "providers": [
+        {
+          "blueprint": "bp-postgres",
+          "contract": "v1",
+          "implementation": "in-cluster"
+        },
+        {
+          "blueprint": "bp-postgres-managed",
+          "contract": "v1",
+          "implementation": "cloud-native"
+        }
+      ],
+      "implementations": [
+        {
+          "blueprint": "bp-postgres",
+          "namespace": "consumer"
+        },
+        {
+          "blueprint": "bp-postgres-managed",
+          "namespace": "catalyst-infra",
+          "sharedInstance": "bp-postgres-managed",
+          "module": "postgres-managed",
+          "instanceInModule": true,
+          "chartRepository": "bp-flux",
+          "contexts": {
+            "epoch": "e[1-9][0-9]{0,8}",
+            "list": "databases",
+            "namespaceValue": "namespace",
+            "maxContexts": 64,
+            "maxReason": "the most one PostgresInstance holds",
+            "oneBindingPerStem": true
+          }
         }
       ]
     }

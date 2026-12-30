@@ -111,17 +111,100 @@ against 9 for the committed M plan of the same shape, and near zero while idle.
 The full derivation is written onto each book's `description`, where the
 operator can read it before changing a rate.
 
-**Billing hook (D6).** Off unless `BILLING_HOOK_URL` is set. After
-`POST /statements/{id}/issue` for a customer with `kind=organization` and
-`billing_mode=real`, the statement total is posted to
-`<BILLING_HOOK_URL>/billing/metering/record`
-(`core/services/billing/handlers/metering.go`) as a negative micro-OMR
-amount with `metadata.request_id` = the statement id — billing's
-`external_ref` — so a re-issue can never debit twice (billing answers
-`duplicate: true`). Auth is `Authorization: Bearer $BILLING_HOOK_TOKEN`
-(superadmin, per the metering endpoint's contract). A hook failure leaves
-the statement issued; issuing is idempotent, so re-POSTing issue repeats the
-hook.
+**The wallet (D6, BSS-122).** `WALLET_PROVIDER` says who owns a billed
+Organization's wallet: `internal` (default — the engine's own account credit,
+top-ups through a payment gateway) or `commerce` (the order service sold the
+credit and the billing service holds it). With `commerce`, the gateway named
+`wallet` (and the `stripe` alias) settles each issued invoice of a customer
+with `kind=organization` and `billing_mode=real`: it looks up the order the
+Organization came from (`spec.commerce.orderID`) and posts ONE debit of the
+whole open balance to `<BILLING_HOOK_URL>/billing/metering/record`
+(`core/services/billing/handlers/metering.go`) — `order_id`, a negative
+micro-OMR amount, reason `usage:chargeback:<period>` and
+`metadata.request_id` = the id of the wallet attempt below, billing's
+`external_ref`, so a repeat of one attempt can never debit twice (billing
+answers `duplicate: true` with the first ledger row). The bearer is the
+pod's projected ServiceAccount token of audience `billing-wallet`
+(`BILLING_HOOK_BEARER_FILE`, re-read on every call); billing reviews it and
+admits only `system:serviceaccount:chargeback:chargeback`. An Organization
+with no order, an order billing does not know (404) or a wallet that holds
+less than the balance (409) books nothing: the invoice stays open with that
+sentence and a declined audit row. Under `commerce` the engine keeps no credit
+for an Organization: a payment recorded for one (by the account or statement
+routes, a payment intent, the gateway confirmation or an import) is taken only
+when it is allocated in full to open issued invoices of that Organization, none
+above what it owes; anything else (a top-up, a part allocation) answers 409
+`wallet-owned-by-commerce` and writes nothing. Such a payment keeps the method
+and gateway it was recorded with; only the wallet debit's booking is labelled
+`wallet`. An external customer's top-up is taken as before. The binary
+refuses to start on `internal` with a URL, `commerce` without a URL or bearer file, an unknown provider, or
+`commerce` with the adapter off.
+
+**The wallet attempt and its state table (BSS-122).** The engine writes down
+what it asks before it asks, holds the statement while it is asked and books
+exactly what it wrote down. The attempt is a `payment_intents` row (purpose
+`collection`, gateway `wallet`): the engine's existing record of a payment
+request, so only `wallet_state` and `wallet_ledger_row` are added. The issue
+writes its own with the actor `system`, a collection intent is its own. It is
+committed BEFORE billing is called, with the exact amount (the whole open
+amount at that moment), the currency and the request id (the attempt's id).
+The partial unique index `payment_intents_one_open_wallet_attempt` allows ONE
+open attempt (`requested`, `taken`, `mismatch`) per statement. An open
+attempt is the HOLD: every writer below answers 409 `a wallet collection of
+<amount> is in progress for this statement` and writes nothing. The asker
+holds the attempt's row lock from the request until billing's answer is
+recorded; the booking books the attempt's amount under the recorded ledger
+row and sets `booked` in the payment's transaction, never reading the open
+amount. An answer that disagrees with the attempt (another ledger row than
+recorded, another amount than asked) books nothing, sets `mismatch`, keeps
+the hold and writes `billing answered <row/amount>; the engine asked <amount>
+under <request id>` to the trail for a sovereign-admin. Billing's answer
+carries no amount today, so the engine relies on one request id per amount.
+
+<!-- wallet-state-table:begin -->
+<!-- generated from walletTable in internal/store/walletattempt_table_test.go; TestWalletStateTableIsTheREADME fails when this block differs -->
+
+**The state table.** One column per state of the statement's wallet attempt (`none`: no attempt yet), one row per event. Every cell with a behaviour is one row of `walletTable` and runs as the subtest `TestIntegrationWalletAttemptTable/<state>/<event>`, through one harness: a wallet Organization's statement of 5 OMR, 1 of it paid before the wallet moved to billing, so 4 is open (for the issue, a draft of 4), its attempt brought to the column's state, the event applied, then read. A cell says what happens, then: the latest attempt's state after the event · the statement's status and open amount · payments and credit notes written · requests billing received · what the caller got (`ok`; `hold`: 409 `a wallet collection of <amount> is in progress for this statement`; `wallet`: refused, the wallet is billing's; `conflict`: 409; `invalid`: 400; `notfound`: 404) · the last trail entry the event wrote.
+
+| event \ state | none | requested | asked | taken | booked | declined | mismatch | released |
+|---|---|---|---|---|---|---|---|---|
+| issue | write the attempt, ask, record, book; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | cannot happen¹ | cannot happen¹ | cannot happen¹ | cannot happen¹ | cannot happen¹ | cannot happen¹ | cannot happen¹ |
+| retry (issue again) | write the attempt, ask, record, book; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | ask again, same id and amount; book → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | asked again under the same id: the duplicate's row; book → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | book the attempt, billing not asked → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | paid: nothing open, nothing asked → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · invalid · trail - | a new attempt, a new request id → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | 409, nothing asked or booked → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | a new attempt, a new request id → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked |
+| retry, the Organization's order gone | no attempt written, nothing asked → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | the first ask refused before the lookup: `declined` → `declined` · issued, open 4 · payments +0 · notes +0 · asked 1 · ok · trail statement.settlement.declined | billing was asked 2 times and can no longer find the order: `mismatch`, held → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 1 · ok · trail statement.settlement.mismatch | book the attempt, billing not asked → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | nothing open: no attempt written, nothing asked → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no attempt written, nothing asked → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409, nothing asked or booked → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | no attempt written, nothing asked → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - |
+| collection intent | write the attempt, ask, record, book; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | ask again, same id and amount; book → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | asked again under the same id: the duplicate's row; book → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | book the attempt, billing not asked → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | 409, nothing to collect → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | a new attempt, a new request id → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked | 409, nothing asked or booked → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | a new attempt, a new request id → `booked` · paid, open 0 · payments +1 · notes +0 · asked 1 · ok · trail statement.settlement.booked |
+| billing: settled | cannot happen² | `taken` with its row → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | `taken` with its row → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | a late answer, same row: stays `taken` → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: declined after the request lookup | cannot happen² | `declined`, the hold ends → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.declined | billing looked the request up and refused: `declined`, the hold ends → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.declined | contradicts the take: `mismatch` → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.mismatch | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: refused before the request lookup | cannot happen² | the first ask refused before the lookup: nothing taken, `declined` → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.declined | a second ask refused before the lookup proves nothing: `mismatch`, held → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.mismatch | contradicts the take: `mismatch` → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.mismatch | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: duplicate, agreeing | cannot happen² | `taken` with its row → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | `taken` with its row → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | a late answer, same row: stays `taken` → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: duplicate, another row, the same amount | cannot happen² | `taken` under the row billing names (nothing recorded to disagree with) → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | `taken` under the row billing names (nothing recorded to disagree with) → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | `mismatch`, nothing booked, the trail names both → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.mismatch | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: settled without a ledger row | cannot happen² | a take without a ledger row is no answer: stays `requested`, held → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | a take without a ledger row is no answer: stays `requested`, held → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | a take without a ledger row is no answer: stays `taken`, held → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: settled under a manual payment's reference, then the booking | cannot happen² | a manual reference is no ledger row: `taken`, then booked beside it; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | a manual reference is no ledger row: `taken`, then booked beside it; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | a late answer, same row: stays `taken`, then booked beside the manual payment; paid → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| billing: error or timeout | cannot happen² | stays `requested`, held → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | stays `requested`, held → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | stays `taken`, held → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.hook.error | cannot happen² | cannot happen² | cannot happen² | cannot happen² |
+| the booking | cannot happen³ | cannot happen³ | cannot happen³ | the attempt's amount under its row; `booked` → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | cannot happen³ | cannot happen³ | cannot happen³ | cannot happen³ |
+| the booking's database error | cannot happen³ | cannot happen³ | cannot happen³ | nothing of it stays; stays `taken`, held → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail statement.settlement.error | cannot happen³ | cannot happen³ | cannot happen³ | cannot happen³ |
+| sovereign-admin: book the mismatch under a ledger row | 409: no attempt in mismatch, nothing written → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: no attempt in mismatch, nothing written → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: no attempt in mismatch, nothing written → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | the row booked as one wallet payment; paid; the hold ends → `booked` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail statement.settlement.booked | 409: no attempt in mismatch, nothing written → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - |
+| sovereign-admin: release the mismatch | 409: no attempt in mismatch, nothing written → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: only a mismatch is resolved, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: no attempt in mismatch, nothing written → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409: no attempt in mismatch, nothing written → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | released, nothing booked; the hold ends → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail statement.settlement.released | 409: no attempt in mismatch, nothing written → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - |
+| CreditNote | no hold: the credit note is written → `none` · issued, open 3 · payments +0 · notes +1 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: it would leave credit in the engine → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · wallet · trail - | no hold: the credit note is written → `declined` · issued, open 3 · payments +0 · notes +1 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the credit note is written → `released` · issued, open 3 · payments +0 · notes +1 · asked 0 · ok · trail - |
+| StatementPayment | no hold: the payment is booked → `none` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: a paid statement is final → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no hold: the payment is booked → `declined` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the payment is booked → `released` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - |
+| CustomerPayment | no hold: the payment is booked → `none` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: not an open invoice → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · wallet · trail - | no hold: the payment is booked → `declined` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the payment is booked → `released` · issued, open 3 · payments +1 · notes +0 · asked 0 · ok · trail - |
+| Allocation | no hold; refused: no credit is kept in the engine → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: no credit is kept in the engine → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · wallet · trail - | no hold; refused: no credit is kept in the engine → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold; refused: no credit is kept in the engine → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - |
+| AppliedCredit | no hold: no credit to apply → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: the invoice is paid → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no hold: no credit to apply → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: no credit to apply → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - |
+| Cancel | no hold; refused: the credit note exceeds what is owed → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: a paid statement is final → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no hold; refused: the credit note exceeds what is owed → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold; refused: the credit note exceeds what is owed → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - |
+| Void | no hold; refused: the credit note exceeds what is owed → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: it would leave credit in the engine → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · wallet · trail - | no hold; refused: the credit note exceeds what is owed → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold; refused: the credit note exceeds what is owed → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - |
+| ReRate | no hold; refused: the period is issued → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: the period is paid → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no hold; refused: the period is issued → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold; refused: the period is issued → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · conflict · trail - |
+| Refund | no hold; refused: the engine hands no money back → `none` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: the engine hands no money back → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · wallet · trail - | no hold; refused: the engine hands no money back → `declined` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold; refused: the engine hands no money back → `released` · issued, open 4 · payments +0 · notes +0 · asked 0 · wallet · trail - |
+| Dispute upheld | no hold: the dispute's credit note is written → `none` · paid, open 0 · payments +0 · notes +1 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: nothing is open, the credit note would be 0 → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · invalid · trail - | no hold: the dispute's credit note is written → `declined` · paid, open 0 · payments +0 · notes +1 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the dispute's credit note is written → `released` · paid, open 0 · payments +0 · notes +1 · asked 0 · ok · trail - |
+| billing system import: paid | no hold: the reported difference is booked as a payment → `none` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | nothing to book: the reported amount is already paid → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · ok · trail - | no hold: the reported difference is booked as a payment → `declined` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the reported difference is booked as a payment → `released` · paid, open 0 · payments +1 · notes +0 · asked 0 · ok · trail - |
+| billing system import: cancelled | no hold: the statement is cancelled → `none` · cancelled, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `requested` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | 409 the hold, nothing written → `taken` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | refused: a paid statement is final → `booked` · paid, open 0 · payments +0 · notes +0 · asked 0 · conflict · trail - | no hold: the statement is cancelled → `declined` · cancelled, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - | 409 the hold, nothing written → `mismatch` · issued, open 4 · payments +0 · notes +0 · asked 0 · hold · trail - | no hold: the statement is cancelled → `released` · cancelled, open 4 · payments +0 · notes +0 · asked 0 · ok · trail - |
+
+¹ Cannot happen: an attempt is written only for an issued statement, and a statement is issued once: no issue follows an attempt. Proven by `TestIntegrationWalletAttemptCannotHappen/issued_once`.
+² Cannot happen: billing answers only the request the engine made, inside the ask, on a requested attempt under its row lock; the store records an answer only on a requested or taken attempt. Proven by `TestIntegrationWalletAttemptCannotHappen/answer_only_on_an_asked_attempt`.
+³ Cannot happen: only an attempt billing has taken is booked. Proven by `TestIntegrationWalletAttemptCannotHappen/only_a_taken_attempt_is_booked`.
+
+Two rules make the rest of the table: ONE open attempt per statement (the unique index `payment_intents_one_open_wallet_attempt` refuses a second; proven by `TestIntegrationWalletAttemptOneOpen`), and THE HOLD (every writer is refused while the attempt is requested, taken or mismatch; proven by the writer rows of those three columns).
+
+224 cells: 61 cannot happen, 163 with a behaviour.
+<!-- wallet-state-table:end -->
 
 **RBAC the chart needs (least privilege).** The adapter is read-only against
 the cluster:
@@ -136,6 +219,108 @@ change adding this ClusterRole (plus the
 `ADAPTER_ENABLED` / `BILLING_HOOK_*` env wiring and the image/appVersion
 roll) is the follow-up chart release — until it lands, the adapter decides
 itself off in-cluster because the API calls are forbidden, and logs why.
+
+## Standalone installation
+
+The chart installs on a Kubernetes cluster that runs no Catalyst: the installation option `operator-central`
+with the OpenOva adapter off. The engine then owns its customers, sources, price books, statements and account
+credit, and talks to nothing of a Sovereign. Every value of the option is in one committed file,
+[`chart/values-standalone.yaml`](chart/values-standalone.yaml); install with that file alone, after you have
+replaced the values it marks "yours":
+
+```bash
+helm install chargeback products/chargeback/chart --namespace chargeback --create-namespace \
+  -f products/chargeback/chart/values-standalone.yaml
+```
+
+**The engine cannot run without a secret store of the OpenBao kind.** Its master key is born in the store and
+mounted from it, and its database users are issued by the store's database engine; no setting replaces either.
+"No trace of the platform" therefore means that you bring your own OpenBao, at the address the file names.
+
+**Prerequisites.** The names below are those of the release `chargeback` in the namespace `chargeback`, as
+in the command above.
+
+- OpenBao at `openova.secrets.openbaoAddress`, its server pods in the namespace
+  `openova.secrets.openbaoNamespace` with the labels `app.kubernetes.io/name: openbao` and
+  `component: server`, and in it:
+  - Kubernetes auth at `auth/kubernetes`, accepting service-account tokens of the audience `openbao`, with
+    three roles: `workload` bound to the ServiceAccount `chargeback` (read on
+    `mounted/data/chargeback/sa/chargeback/app-encryption-key/*` and on
+    `db/creds/chargeback.chargeback.chargeback.rw`), `secrets-birth` bound to `chargeback-secrets-birth`
+    (create on `mounted/data/chargeback/*`, read on `mounted/metadata/chargeback/*`) and `db-binder` bound
+    to `chargeback-openbao-db-binder` (create and update on `db/config/chargeback.chargeback-pg` and on
+    `db/roles/chargeback.chargeback.chargeback.rw`);
+  - a KV version 2 mount at `mounted` and the database secrets engine at `db`, which reaches the database
+    on port 5432 (the chart's policy admits the OpenBao server pods there).
+- The Secrets Store CSI driver with the OpenBao provider (the master key is mounted through a
+  `SecretProviderClass` of provider `openbao`, role `workload`).
+- CloudNativePG (`postgresql.cnpg.io/v1`) for the engine's private database (`cnpg.enabled` must stay `true`;
+  there is no other way to the database), and a durable default StorageClass (never `local-path`), or
+  `cnpg.cluster.storageClassName` naming one.
+- Cilium for the network policies (`cilium.io/v2`) and the Gateway API with a Gateway of your own for the
+  route, or `httpRoute.enabled=false` and a door of your own. The Gateway must be one Cilium serves: the
+  ingress policy admits only Cilium's Gateway proxy, the reserved `ingress` entity, so a Gateway of another
+  implementation is refused at the API port.
+- A docker-registry Secret named `registry-credentials` in the release namespace, with credentials that can
+  read `ghcr.io/openova-io/chargeback`: the image is not public. The database and Job images are public.
+- A mail relay: a Secret whose keys are `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM`.
+  Without it the sign-in PIN and the invitations are only logged.
+
+**The values in `chart/values-standalone.yaml`.** "yours" marks an example under `example.test` to replace.
+
+| Value | Set to | Why |
+|---|---|---|
+| `config.profile` | `operator-central` | the option; the adapter never runs under it |
+| `config.defaultOffer` | `false` | the chart's default is `true` (a Sovereign's storefront); off, nothing is published until a sovereign-admin enters an offer |
+| `config.publicUrl` | yours: `https://<your hostname>` | invitation links and the Secure cookie |
+| `config.operatorEmails` | yours: the sovereign-admins' addresses | who signs in as a sovereign-admin |
+| `config.cloudApiEndpointTemplate` | yours: your cloud's endpoint pattern | required; the engine refuses to start without it |
+| `sovereignFqdn` | empty | no Sovereign: no derived host, no storefront origin |
+| `imagePullSecrets` | `registry-credentials` | yours: the Secret above; the image is not public |
+| `cnpg.cluster.imageName` | `ghcr.io/cloudnative-pg/postgresql:16.4` | the public upstream image, for the database and the init container that waits for it |
+| `cnpg.cluster.storageClassName` | empty | the default StorageClass; or name a durable one |
+| `openova.secrets.openbaoAddress` | `http://openbao.openbao.svc.cluster.local:8200` | where the engine, the birth Job and the binder Job reach OpenBao |
+| `openova.secrets.openbaoNamespace` | `openbao` | the namespace of the OpenBao server pods; the egress policy opens port 8200 to them |
+| `openova.secrets.birthImage` | `docker.io/curlimages/curl:8.10.1` | the birth Job of the master key, from the public registry |
+| `openova.secrets.dbBinderImage` | `docker.io/alpine/k8s:1.31.4` | the binder Job of the database users, from the public registry |
+| `generatedSecrets.app-encryption-key.sharedAcrossRegions` | `false` | peer trust off: the key is born in this store only |
+| `httpRoute.enabled` | `true` | the public route through your Gateway |
+| `httpRoute.hostnames` | yours: your hostname | with no hostname the route renders nothing |
+| `httpRoute.parentRef.name` | yours: your Gateway's name | the default `cilium-gateway` exists only on a Sovereign; without your Gateway the route is never accepted |
+| `httpRoute.parentRef.namespace` | yours: your Gateway's namespace | the default `kube-system` is the Sovereign's |
+| `networkPolicy.ingress.allowClusterEntity` | `false` | only the Gateway (the reserved `ingress` entity) reaches the API port; the default `true` admits every pod of the cluster for the platform console, which this cluster does not run. No other pod reaches port 8080, an in-cluster Prometheus included |
+| `networkPolicy.ingress.publicReaders` | empty | the default admits the platform marketplace's billing service, which this cluster does not run |
+| `forwardAuth.header` | empty | sign-in by the one-time PIN mailed through `smtp.existingSecret` |
+| `forwardAuth.fromEndpointSelector.app.kubernetes.io/name` | yours: your gate's pods | read only with OIDC: set `forwardAuth.header` to the header your gate passes the verified address in, and `httpRoute.enabled=false` (the chart refuses the two together) |
+| `forwardAuth.fromNamespace` | yours: your gate's namespace | read only with OIDC, as above |
+| `smtp.existingSecret` | yours: the mail relay Secret | PIN and invitation mail |
+| `adapter.enabled` | `false` | no ClusterRole, no Kubernetes API token in the pod, no Organizations |
+| `adapter.billingHook.walletProvider` | `internal` | the engine's own account credit pays an issued statement |
+| `adapter.billingHook.url` | empty | the debit at the platform's billing service needs the adapter |
+| `enforcement.transport` | `none` | an entitlement decision changes only the engine's state (below) |
+| `nats.url` | empty | no bus |
+| `nats.credsSecret` | empty | no bus |
+| `otel.instrumentation` | empty | no OpenTelemetry Operator: no injection annotation (the Prometheus scrape annotations stay) |
+
+**What it excludes.** The storefront (no package is published by default, and the public routes answer only
+the installation's own origin), the debit port (`WALLET_PROVIDER=commerce` needs the adapter), the Git
+projection and the model usage intake (the consumer of `catalyst.usage.recorded.v1` is part of the adapter).
+An entitlement decision (a suspension by collections, a prepaid balance at zero, a sovereign-admin's decision)
+changes the customer's status in the engine and writes the engine's audit log; it is NOT recorded in
+`entitlement_decisions` (only the bus transport writes that table) and reaches nothing outside the engine.
+Usage arrives from the engine's cloud collector, signed usage statements of a `bss-instance` source and
+imported bill files. The render keeps label and annotation keys under `catalyst.openova.io` and
+`secrets.openova.io` (the chart's and its secrets library's own names): they name no object and no API group,
+and nothing on a cluster without the platform reads them.
+
+**The checks.** `.github/workflows/build-chargeback.yaml` runs on every pull request that changes a file under
+`products/chargeback/` or the workflow itself, and on `main` only when a change can change the image (not the
+chart's templates, documents or `docrender/`). It runs `chart/tests/standalone-profile.sh`, which renders the
+chart with `chart/values-standalone.yaml` alone, fails on any trace of the platform in the render, fails when
+the ingress policy admits more than the Gateway at the API port, and fails when this table and the file name
+different keys; and `TestStandalone`
+(`internal/federation/standalone_integration_test.go`), which bills one customer against PostgreSQL with the
+engine configured as this file configures it.
 
 ## Architecture pointers (one line each; the tables live in ADR-0014)
 
@@ -312,6 +497,7 @@ highest-power binding.
 | Invites (public by token) | `GET /invites/{token}` · `POST /invites/{token}/activate` |
 | Sources | `GET /sources[?internal=true]` (operator-wide) · `GET/POST /customers/{id}/sources` · `GET/PATCH /customers/{id}/sources/{sid}` · `GET/PATCH /sources/{id}` (region, project_id, scope_token, domain_id, **price_book_id**) · `POST /sources/{id}/credential` (rotate + verify) · `POST /sources/{id}/verify` · `DELETE /sources/{id}` |
 | Usage | `GET /customers/{id}/usage?from&to&group_by=sku\|resource\|day` · `GET /customers/{id}/inventory` |
+| Model usage events (`metering.read` at the Sovereign or a partner) | `GET /usage-events/{id}?source=` (one event of `catalyst.usage.recorded.v1`: each measure booked — with its SKU, quantity in its unit (`1k-token` for tokens, `request` for `llm.<alias>.requests`, `second` for `llm.<alias>.audio_seconds`) and hour — or held with its reason; `unpriced_skus` are the booked SKUs the source's book has no item for) · `GET /usage-events?reason&limit` (the events with a held part, newest first, and the sentence of every reason). Each event is booked once by its source and id; an event the engine cannot book is held, never dropped or booked at zero, and booked by the hourly re-book once what it lacked arrives |
 | Price books | `GET/POST /pricebooks` (**`scope`**: cloud \| platform) · `GET /pricebooks/template.csv` · `GET/PUT /pricebooks/{id}` · `GET /pricebooks/{id}/coverage` · `PUT /pricebooks/{id}/items` · `POST /pricebooks/{id}/import` · **`PUT /pricebooks/{id}/public`** `{public}` (`rating.manage`; one public book at a time — a second is `409`, a platform book `400`) |
 | Public calculator (**unauthenticated**, rate-limited, DESIGN.md §12) | `GET /public/catalog` (the designated public list book + the catalog plans + the pay-per-use rates + regions + tax rate; every entry carries its product `family`, `service`, `display_name` and, where the SKU name says so, `vcpu` / `memory_gb` / `deployment` / `size` — the facts the `/estimate` service catalogue and its configurators are built from) · `POST /public/estimates` (`?preview=1` prices without saving) · `GET /public/estimates/{id}` (the shareable link). List prices only — never a negotiated book, a discount or a partner rate; no session is read and no cookie is set |
 | Leads | `GET /leads[?limit]` (`customers.manage`) — the estimates a prospect left an address on, newest first |
@@ -546,8 +732,8 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 | `OPERATOR_EMAILS` | empty | comma-separated operator sign-ins |
 | `PUBLIC_URL` | `http://localhost:8080` | used in invite links and to mark the cookie Secure |
 | `SMTP_HOST/PORT/USER/PASS/FROM` | unset | PIN + invite mail; unset ⇒ logged at info level (development mode) |
-| `HUAWEI_ENDPOINT_TEMPLATE` | `https://%s.%s.kom4dc.nationalcloud.om` | `(service, region)` |
-| `HUAWEI_INSECURE_TLS` | `true` | on-prem CA |
+| `CLOUD_API_ENDPOINT_TEMPLATE` | required, no default | the cloud's endpoint pattern, an https URL of a host alone with two `%s` (service, region), such as `https://%s.%s.<API domain>`; absent, empty or another shape stops the start. Kit slot 13f builds it from the Sovereign's variable `CLOUD_API_DOMAIN`. Chart: `config.cloudApiEndpointTemplate` |
+| `CLOUD_API_INSECURE_TLS` | `false` | `true` skips the check of the endpoint's certificate, only for an on-premises CA outside the image's trust store, as the installation says (slot 13f: the variable `CLOUD_API_INSECURE_TLS`). Chart: `config.cloudApiInsecureTls` |
 | `COLLECT_INTERVAL` / `CTS_POLL_INTERVAL` / `CES_INTERVAL` | `15m` / `5m` / `1h` | collector cadences |
 | `COLLECTOR_ENABLED` | `true` | set `false` on API-only replicas |
 | `COST_ROLLUP_ENABLED` | `true` | the daily cost rollup (DESIGN.md §20): the aggregated usage ledger the explorer and the Overview read. `false` is the kill switch for BOTH halves — nothing is built and no window is served from the rollup, so every read rates over the hourly `usage_records` (DESIGN.md §20.8 measures what that costs). The answers are identical either way, and no money is cached either way: a price change is always immediate |
@@ -555,12 +741,9 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 | `PACKAGE_INCLUDED_LINES` | `true` | a 0.000 line per boolean feature a package INCLUDES on every statement of an Organization on a plan (DESIGN.md §22.2), so the invoice shows the value the package carries. `false` keeps the included features on the published document and the console only — the statement carries no 0.000 lines for them; add-on lines, allowances, caps and the level / access rows (which never produce a line) are unaffected. Chart: `config.packageIncludedLines` |
 | `PROFILE` | `sovereign` | `sovereign` or `operator-central`; surfaced in `/auth/me` and `/overview` |
 | `ADAPTER_ENABLED` | auto | OpenOva adapter override: unset = on when `PROFILE=sovereign` AND in-cluster Kubernetes configuration exists; `true`/`false` force it |
-| `BILLING_HOOK_URL` | unset | billing service base URL for the D6 statement hook; unset ⇒ hook off |
-| `BILLING_HOOK_TOKEN` | unset | superadmin bearer token `POST /billing/metering/record` requires |
-| `BILLING_HOOK_CALLBACK_SECRET` | unset | shared secret the billing service signs its payment callbacks with (`POST /api/v1/gateways/stripe/callback`, DESIGN.md §9.2); unset ⇒ every callback for the stripe gateway is refused. Chart: `adapter.billingHook.callbackSecret` names the Secret |
-| `PLATFORM_API_URL` | unset | the Sovereign's sovereign-admin API, for suspend/resume at the platform (DESIGN.md §9.6: `POST /api/v1/internal/organizations/{slug}/suspend` / `resume`); unset ⇒ the Enforcer is a Nop and suspensions are recorded here only. Chart: `platformApi.url`; the Sovereign slot sets `http://catalyst-api.catalyst-system.svc.cluster.local:8080` |
-| `PLATFORM_API_BEARER_FILE` | unset | file holding the bearer for those routes — the projected ServiceAccount token the chart mounts at `/var/run/secrets/platform-api/token` (audience `platformApi.tokenAudience`, empty = the apiserver default); re-read on every call because the kubelet rotates it. Wins over `PLATFORM_API_TOKEN`. Named without TOKEN/KEY/SECRET because the Sovereign's Kyverno `secret-not-in-env` policy flags any such name carrying a literal value; `PLATFORM_API_TOKEN_FILE` (the name through chart 0.1.32) is still read as a deprecated alias for one release, the new name winning when both are set |
-| `PLATFORM_API_TOKEN` | unset | literal bearer for those routes when no file is mounted (a local run against a Sovereign) |
+| `WALLET_PROVIDER` | `internal` | who owns a billed Organization's wallet: `internal` (the engine's account credit) or `commerce` (the billing service's order wallet pays each issued invoice, DESIGN.md §9.2); any other value, `commerce` without `BILLING_HOOK_URL` or `BILLING_HOOK_BEARER_FILE`, or `commerce` with the adapter off stops the start. Chart: `adapter.billingHook.walletProvider`; slot 13f sets `commerce` |
+| `BILLING_HOOK_URL` | unset | billing service base URL of the wallet debit port; required with `commerce`, refused with `internal`. Chart: `adapter.billingHook.url` |
+| `BILLING_HOOK_BEARER_FILE` | unset | file holding the bearer of the wallet debit — the projected ServiceAccount token of audience `billing-wallet` the chart mounts at `/var/run/secrets/billing-wallet/token` under `commerce`; re-read on every call. Named without TOKEN/KEY/SECRET for the Kyverno `secret-not-in-env` policy |
 | `TRUSTED_FORWARD_AUTH_HEADER` | unset | the request header carrying the identity the Sovereign's SSO gate verified (`X-Forwarded-Email`); unset = the header is ignored entirely. Only safe when the gate owns the public hostname — the chart refuses `forwardAuth.header` together with `httpRoute.enabled` |
 | `TRUSTED_FORWARD_GROUPS_HEADER` | `X-Forwarded-Groups` | the header carrying the identity's directory groups (comma-separated), each looked up in `group_role_mappings` (DESIGN.md §10). Honoured only while `TRUSTED_FORWARD_AUTH_HEADER` is set |
 | `PUBLIC_CALCULATOR_ORIGINS` | empty | comma-separated origins allowed to call `/api/v1/public/*` cross-origin and to frame `/estimate` (the marketplace, a partner site); empty = same origin only and the page cannot be framed, `*` = any. Every other path keeps `X-Frame-Options: DENY` |
@@ -570,13 +753,17 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 | `EINVOICE_SIGNER_PATH` | unset | file holding the PEM signing key — the Secret the chart mounts. RSA, ECDSA or Ed25519; PKCS#8, PKCS#1 or SEC1. Wins over `EINVOICE_SIGNING_KEY`. Named without PASSWORD/TOKEN/KEY/SECRET anywhere in it, per the Sovereign's Kyverno `secret-not-in-env` policy — that match is on a SUBSTRING, so a `_FILE` suffix does not rescue a name containing KEY (`EINVOICE_SIGNING_KEY_FILE` is read as a deprecated alias for one release). With a profile configured and NO key, issuing is refused with a message naming this variable — never a half-signed invoice. The key is never logged, never returned by any endpoint and never archived; what is archived is the document and its SHA-256 hash |
 | `EINVOICE_SIGNING_KEY` | unset | the literal PEM, for a local run where no file is mounted |
 | `EINVOICE_SIGNER_ID` | unset | a NAME for the signing key, recorded on the document so a rotation is traceable. Never key material |
+| `NATS_URL` | unset | the platform's bus (BSS-090). An event is a row of `event_outbox` written in the transaction of the state change it reports; the relay publishes the rows in the order written, with `Nats-Msg-Id` = the row's id (also the CloudEvents id), and marks a row published only after the bus acknowledged it. Connected only when the adapter is on as well; unset or adapter off ⇒ no connection and no relay. A bus that is down fails no request: the events wait in the table. Chart: `nats.url`; the Sovereign slot sets `nats://nats-jetstream.nats-system.svc.cluster.local:4222` |
+| `NATS_CREDS_FILE` | unset | path of a NATS credentials file; the chart mounts the Secret `nats.credsSecret` at `/var/run/secrets/nats/nats.creds`. Unset ⇒ no credentials |
+| `EVENT_SOURCE` | `chargeback` | the CloudEvents `source` of every event the engine sends; the chart sets `chargeback/<sovereignFqdn>` |
+| `ENFORCEMENT_TRANSPORT` | `events` | how an entitlement decision (suspend, resume, overage-stop, overage-resume) reaches the platform (DESIGN.md §9.6, BSS-112). Every decision is a row of `entitlement_decisions` with an identifier (a ULID) and a sequence that rises with each decision about the same Organization. `events`: the row and its event `catalyst.entitlement.decision.v1` are written in one transaction and the relay publishes it; only while the bus is on (the adapter on and `NATS_URL` set), else nothing is enforced at the platform. catalyst-api commits the decision with the trailer `Decision-Id` and stamps the Organization with `catalyst.openova.io/decision-id`; the org sync marks the decision applied (`applied_at`) when it reads that decision's own id in the annotation, marks an earlier decision a later one of another id overtook superseded (`superseded_at`, `superseded_by`), never applied, tells the operator once of a decision neither applied nor superseded after 15 minutes, and `GET /api/v1/customers/{id}/suspensions` lists the decisions with `applied_at`, `superseded_at` and `superseded_by`. `none`: nothing is enforced at the platform. Any other value stops the engine at start; the engine calls no API of the Sovereign. A retry of a decision carries the identifier and the sequence of the first attempt. Chart: `enforcement.transport` |
 | `LISTEN_ADDR` | `:8080` | |
 
 ## Development
 
 ```
 make test                        # go vet + unit tests (no database needed)
-make dev-db                      # local Postgres in a container
+make dev-db                      # local Postgres in a container, for tests: no disk syncs
 make integration                 # unit + integration tests against CHARGEBACK_TEST_DATABASE_URL, one package at a time
 make key                         # fresh APP_ENCRYPTION_KEY
 APP_ENCRYPTION_KEY=... OPERATOR_EMAILS=you@example.com make run

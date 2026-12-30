@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -162,6 +164,63 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// engineDefault is the document the billing engine publishes from its default
+// plans book, written by the engine's own builder
+// (products/chargeback/internal/offerpub, TestDefaultBook_PublishesWhatTheContractAccepts).
+const engineDefault = "../../../../products/chargeback/internal/offerpub/testdata/published-default-offer.json"
+
+// TestParse_TheEngineDefaultOffer: what the engine publishes from its default
+// plans book parses, so catalyst-api commits it. Its quantity features name no
+// add-on: the units above a package are metered usage. The document as the
+// engine built it before, with the meter item as the add-on of bandwidth and
+// disk, is refused on exactly those two.
+func TestParse_TheEngineDefaultOffer(t *testing.T) {
+	body, err := os.ReadFile(engineDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Parse(body)
+	if err != nil {
+		t.Fatalf("Parse refuses the engine's default offer: %v", err)
+	}
+	if d.Version != 1 || d.Seller != "t01.omani.works" || len(d.Packages) != 4 || d.Smallest().SKU != "plan.s" {
+		t.Fatalf("header: version %d, seller %q, %d packages", d.Version, d.Seller, len(d.Packages))
+	}
+	quantity := map[string]string{}
+	for _, f := range d.Features {
+		if f.Kind != "quantity" {
+			continue
+		}
+		quantity[f.Key] = f.AddonSKU
+		for sku, c := range f.Cells {
+			if c.State == "included" && c.Overage != "metered" {
+				t.Errorf("%s on %s: overage %q, want metered", f.Key, sku, c.Overage)
+			}
+		}
+	}
+	if len(quantity) != 2 || quantity["bandwidth"] != "" || quantity["disk"] != "" {
+		t.Fatalf("the quantity features and their add-on: %v, want bandwidth and disk with none", quantity)
+	}
+	var doc map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	for i, sku := range []string{"eip.bandwidth_mbps", "k8s.pvc_gb"} {
+		doc["features"].([]any)[i].(map[string]any)["addon_sku"] = sku
+	}
+	b, _ := json.Marshal(doc)
+	if doc["content_hash"], err = Hash(b); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(doc)
+	_, err = Parse(b)
+	if err == nil || !strings.Contains(err.Error(), `features[0].addon_sku: "eip.bandwidth_mbps" does not match`) || !strings.Contains(err.Error(), `features[1].addon_sku: "k8s.pvc_gb" does not match`) {
+		t.Errorf("a meter item as the add-on of bandwidth and disk: Parse error %v", err)
+	}
+}
+
 func TestHash(t *testing.T) {
 	// Known answer: the canonical text is written out here, not taken from Hash.
 	sum := sha256.Sum256([]byte(`{"a":"x<y","b":[1,{"c":true,"d":2.50}]}`))
@@ -249,5 +308,93 @@ func TestConfigMap(t *testing.T) {
 	}
 	if _, err := ConfigMap(d, ""); err == nil {
 		t.Error("a ConfigMap without a change id")
+	}
+}
+
+// verdictCase is one case of testdata/verdicts.json: the verdicts every
+// parser of the contract reaches. Billing's parser reads the same file, so a
+// rule changed in one parser alone fails the other's test.
+type verdictCase struct {
+	Name   string                     `json:"name"`
+	Set    map[string]json.RawMessage `json:"set"`
+	Delete []string                   `json:"delete"`
+	Accept bool                       `json:"accept"`
+}
+
+func readVerdicts(t *testing.T, path string) []verdictCase {
+	t.Helper()
+	raw, err := os.ReadFile(path) //nolint:gosec // the test's own testdata file, path fixed by the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []verdictCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Cases) < 20 {
+		t.Fatalf("%s: %d cases, %v", path, len(f.Cases), err)
+	}
+	return f.Cases
+}
+
+// parentOf walks a '/'-separated path to the node holding its last part.
+func parentOf(t *testing.T, root any, path string) (any, string) {
+	t.Helper()
+	parts := strings.Split(path, "/")
+	cur := root
+	for _, p := range parts[:len(parts)-1] {
+		switch n := cur.(type) {
+		case map[string]any:
+			cur = n[p]
+		case []any:
+			i, err := strconv.Atoi(p)
+			if err != nil || i < 0 || i >= len(n) {
+				t.Fatalf("%s: no index %q", path, p)
+			}
+			cur = n[i]
+		default:
+			t.Fatalf("%s: %q is not an object or an array", path, p)
+		}
+	}
+	return cur, parts[len(parts)-1]
+}
+
+func applyVerdict(t *testing.T, doc map[string]any, c verdictCase) {
+	t.Helper()
+	for path, raw := range c.Set {
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("%s: %s: %v", c.Name, path, err)
+		}
+		switch n, key := parentOf(t, doc, path); p := n.(type) {
+		case map[string]any:
+			p[key] = v
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(p) {
+				t.Fatalf("%s: %s: no index", c.Name, path)
+			}
+			p[i] = v
+		default:
+			t.Fatalf("%s: %s: no parent", c.Name, path)
+		}
+	}
+	for _, path := range c.Delete {
+		n, key := parentOf(t, doc, path)
+		p, ok := n.(map[string]any)
+		if _, has := p[key]; !ok || !has {
+			t.Fatalf("%s: %s: nothing to delete", c.Name, path)
+		}
+		delete(p, key)
+	}
+}
+
+func TestParseVerdicts(t *testing.T) {
+	for _, c := range readVerdicts(t, "testdata/verdicts.json") {
+		_, err := Parse(variant(t, func(doc map[string]any) { applyVerdict(t, doc, c) }))
+		if (err == nil) != c.Accept {
+			t.Errorf("%s: the verdict is accept=%v; Parse said %v", c.Name, c.Accept, err)
+		}
 	}
 }

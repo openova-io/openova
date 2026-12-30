@@ -88,11 +88,15 @@ import { ParentDomainsPage } from '@/pages/admin/parent-domains/ParentDomainsPag
 // EPIC-2 (#1097) slice P — Blueprint publishing + curate.
 import { PublishPage as BlueprintPublishPage } from '@/pages/admin/blueprints/PublishPage'
 import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/CuratePage'
-import { SREDashboardPage } from '@/pages/admin/compliance/SREDashboardPage'
-import { PolicyDrilldownPage } from '@/pages/admin/compliance/PolicyDrilldownPage'
-// Wave-2 Family-E (#1583, C11-008): standalone Falco runtime-alerts page.
-import { RuntimeAlertsPage } from '@/pages/admin/compliance/RuntimeAlertsPage'
+import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
+import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
+import { MachineOpsLayout } from '@/pages/sovereign/machine-operations/MachineOpsLayout'
+import { MigrationLayout } from '@/pages/sovereign/migration/sources/MigrationLayout'
+import { SessionReviewPage } from '@/pages/sovereign/access/SessionReviewPage'
+import { IncidentListPage } from '@/pages/sovereign/ops/IncidentListPage'
+import { IncidentRoute } from '@/pages/sovereign/ops/IncidentPage'
+import { JudgementsPage } from '@/pages/sovereign/ops/JudgementsPage'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
 // Sovereign-mode /console/* routes use the same canonical components as
@@ -163,7 +167,9 @@ import { VouchersPage as BillingVouchersPage } from '@/pages/sovereign/bss/Vouch
 import { OrganizationsDirectoryPage } from '@/pages/sovereign/organizations/OrganizationsDirectoryPage'
 // Organizations commerce editors (issue #3378 DoD 7/8) — one kind-aware
 // editor over the EXISTING /catalog/admin/* endpoints, mounted at
-// /organizations/commerce/{plans,addons,bundles,industries,apps}.
+// /organizations/commerce/{bundles,industries,apps}. Plans and add-ons are
+// packages of the committed commerce offer, edited in the BSS offer editor
+// (BSS-108).
 import { CommerceEditorPage } from '@/pages/sovereign/organizations/CommerceEditorPage'
 // Org detail (issue #3378 §4) — identity card + consumption panel +
 // Enter-org button (sub-orgs only). Wires the dead data-href-todo.
@@ -171,12 +177,14 @@ import { OrganizationDetailPage } from '@/pages/sovereign/organizations/Organiza
 // B4 mode-aware billing (issue #3378 DoD 5) — wraps the moved billing
 // pages; payment flows render only in real mode, showback/chargeback get
 // the consumption view with zero payment actions.
+import { NotFoundPage } from '@/pages/sovereign/NotFoundPage'
 import { BillingModeGate } from '@/pages/sovereign/organizations/BillingModeGate'
 import {
   canonicalisePath,
   hasCatalystSession,
   isPublicPath,
   probeWhoamiAndCacheMarker,
+  rememberWantedPath,
   reservedProvisionIdSegment,
   sanitizeNextParam,
 } from './auth-gate'
@@ -396,6 +404,8 @@ export async function attemptSilentSovereignSSO(): Promise<boolean> {
       return false
     }
     sessionStorage.setItem(SILENT_SSO_GUARD_KEY, '1')
+    // AuthCallbackPage takes it back on both outcomes of the attempt.
+    rememberWantedPath(currentPathRelativeToBasepath())
   } catch {
     // Private browsing may throw — without a usable guard we cannot
     // safely loop-protect, so decline silent SSO and use /login.
@@ -421,7 +431,11 @@ export async function attemptSilentSovereignSSO(): Promise<boolean> {
 }
 
 // Root
-const rootRoute = createRootRoute({ component: RootLayout, beforeLoad: rootBeforeLoad })
+const rootRoute = createRootRoute({
+  component: RootLayout,
+  beforeLoad: rootBeforeLoad,
+  notFoundComponent: NotFoundPage,
+})
 
 /**
  * Index redirect — mode-aware.
@@ -1251,42 +1265,10 @@ const provisionNotificationsRoute = createRoute({
   beforeLoad: provisionAuthGuard,
 })
 
-/* ── Compliance dashboards (slice U, #1096) ──────────────────────────
- *
- * Mother-side admin surface. Mounted at root under `/admin/compliance/*`
- * (per the slice brief) — sibling to the /provision/$id tree because
- * compliance is fleet-scoped, not per-deployment. The auth gate is the
- * same provisionAuthGuard used by every other admin surface.
- *
- *   /admin/compliance/sre                  — SRE Lead dashboard (U1)
- *   /admin/compliance/policy/$policyName   — per-policy drill-down (U4)
- *
- * Chroot Sovereign Console mirrors live under `/sre/compliance`,
- * `/compliance/policy/$policyName` (added below in the
- * consoleLayoutRoute children).
- */
-const adminComplianceSREDashboardRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/sre',
-  component: SREDashboardPage,
-  beforeLoad: provisionAuthGuard,
-})
-const adminCompliancePolicyDrilldownRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/policy/$policyName',
-  component: PolicyDrilldownPage,
-  beforeLoad: provisionAuthGuard,
-})
-// Wave-2 Family-E (#1583, C11-008): /admin/compliance/runtime — Falco
-// runtime-security alerts feed. Chroot mirror lives below as
-// `consoleComplianceRuntimeRoute`.
-const adminComplianceRuntimeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/runtime',
-  component: RuntimeAlertsPage,
-  beforeLoad: provisionAuthGuard,
-})
-
+// CMP-053 — the old compliance dashboards are gone; their addresses
+// redirect to the posture hub (complianceRedirects.ts): here the
+// mother-side /admin/compliance/sre and /admin/compliance/policy/$policyName.
+const adminComplianceRedirectRoutes = complianceRedirectRoutes('root', () => rootRoute)
 // Legacy DAG provision view — preserved at a sub-path so existing
 // links and CI smoke tests (which still curl `/provision/legacy/...`)
 // don't 404 mid-rollout.
@@ -1679,36 +1661,13 @@ const consoleOrgRolesRoute = createRoute({
   component: OrgRolesPage,
 })
 
-/* ── Compliance dashboards — chroot Sovereign Console (slice U, #1096) ──
- *
- * Chroot mounts: `/sre/compliance`,
- * `/compliance/policy/$policyName`. Pages are the same components as
- * the mother-side `/admin/compliance/*` routes — `useResolvedDeploymentId`
- * resolves the active sovereign id from `/api/v1/sovereign/self` so the
- * components stay component-id agnostic.
- */
-const consoleSREComplianceRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/sre/compliance',
-  component: SREDashboardPage,
-})
-const consoleCompliancePolicyDrilldownRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/compliance/policy/$policyName',
-  component: PolicyDrilldownPage,
-})
-// Wave-2 Family-E (#1583, C11-008): /compliance/runtime — chroot
-// mirror of /admin/compliance/runtime. Standalone Falco runtime-
-// security alerts page so the operator can deep-link directly.
-const consoleComplianceRuntimeRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/compliance/runtime',
-  component: RuntimeAlertsPage,
-})
+// CMP-053 — the console addresses of the deleted compliance dashboards,
+// /sre/compliance and /compliance/policy/$policyName, redirect to the
+// posture hub (complianceRedirects.ts).
+const consoleComplianceRedirectRoutes = complianceRedirectRoutes('console', () => consoleLayoutRoute)
 // CMP-052 — the posture hub: Overview (/posture) and Readiness
 // (/posture/readiness). The whole view is in the query of the address,
 // which the hub reads and writes itself (pages/sovereign/posture/state.ts).
-// The pages above keep working until CMP-053 deletes them.
 const consolePostureRoute = createRoute({
   getParentRoute: () => consoleLayoutRoute,
   path: '/posture',
@@ -1718,6 +1677,212 @@ const consolePostureReadinessRoute = createRoute({
   getParentRoute: () => consoleLayoutRoute,
   path: '/posture/readiness',
   component: () => <PostureLayout tab="readiness" />,
+})
+// CMP-101 — Security › Runtime (S5): the runtime detections of the sensor,
+// pushed by the compliance stream. It replaces the page that polled
+// /compliance/runtime, which is deleted with its panel.
+const consolePostureRuntimeRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/runtime',
+  component: () => <PostureLayout tab="runtime" />,
+})
+// CMP-093 — Security › Vulnerabilities, Hardening and Network and secrets,
+// pushed by the compliance stream.
+const consolePostureVulnerabilitiesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/vulnerabilities',
+  component: () => <PostureLayout tab="vulnerabilities" />,
+})
+const consolePostureHardeningRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/hardening',
+  component: () => <PostureLayout tab="hardening" />,
+})
+const consolePostureNetworkSecretsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/network-secrets',
+  component: () => <PostureLayout tab="network-secrets" />,
+})
+// CMP-082 — Decisions (S10): what I asked for and what waits for my verdict,
+// pushed by the compliance stream; the waiver request is a dialog of the
+// workload view and of Readiness.
+const consolePostureDecisionsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/decisions',
+  component: () => <PostureLayout tab="decisions" />,
+})
+// CMP-150 — Clusters (S12): every region with its producers, the group
+// Platform conformance and the platform exemptions, pushed by the streams.
+const consolePostureClustersRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/clusters',
+  component: () => <PostureLayout tab="clusters" />,
+})
+// CMP-072 — Policies (S11): the mode of every policy in every region, from
+// each region's engine, and the switch, one commit to every region.
+const consolePosturePoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/policies',
+  component: () => <PostureLayout tab="policies" />,
+})
+// CMP-123 — Frameworks (S9): every framework route R15 returns, and one
+// framework with its controls; the server hides the drafts from a session
+// that is not a sovereign-admin's.
+const consolePostureFrameworksRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/frameworks',
+  component: () => <PostureLayout tab="frameworks" />,
+})
+const consolePostureFrameworkRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/frameworks/$fid',
+  component: () => <PostureLayout tab="frameworks" />,
+})
+// CMP-131 — History (S13): the posture of the scope in each daily snapshot
+// committed to Git (route R16), two snapshots compared, and the snapshot of
+// the day taken now by a sovereign-admin (route R20).
+const consolePostureHistoryRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/history',
+  component: () => <PostureLayout tab="history" />,
+})
+// CMP-113 — Resilience (S8): the storage locations and the backup schedules
+// (rule B), and the Continuums with rule C on each (route R14); it only
+// reads, and no control of it moves a Primary.
+const consolePostureResilienceRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/resilience',
+  component: () => <PostureLayout tab="resilience" />,
+})
+// ACC-122 — Access: the targets a person may ask to reach, the requests that
+// wait for an approval, the grants of the signed-in person with Connect, and
+// the sessions of the access tool. One tab strip, one address a tab.
+const consoleAccessTargetsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access',
+  component: () => <AccessLayout tab="targets" />,
+})
+const consoleAccessRequestsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/requests',
+  component: () => <AccessLayout tab="requests" />,
+})
+const consoleAccessMineRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/mine',
+  component: () => <AccessLayout tab="mine" />,
+})
+const consoleAccessSessionListRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/sessions',
+  component: () => <AccessLayout tab="sessions" />,
+})
+// ACC-204 — the review of one recorded session: its findings, each with its
+// source and its clock, and the reviewer's confirm or dismiss.
+const consoleAccessSessionReviewRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/access/sessions/$namespace/$name',
+  component: function ConsoleAccessSessionReview() {
+    const { namespace, name } = consoleAccessSessionReviewRoute.useParams() as { namespace: string; name: string }
+    return <SessionReviewPage namespace={namespace} name={name} />
+  },
+})
+// INF-490 — Machine operations: the maintenance windows, patch and scan
+// policies, hardening baselines, runs and machine sources of
+// bp-machine-operations. One tab strip, one address a tab; a change is a
+// commit into the folder of every region.
+const consoleMachineOpsWindowsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations',
+  component: () => <MachineOpsLayout tab="windows" />,
+})
+const consoleMachineOpsPatchPoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/patch-policies',
+  component: () => <MachineOpsLayout tab="patch-policies" />,
+})
+const consoleMachineOpsScanPoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/scan-policies',
+  component: () => <MachineOpsLayout tab="scan-policies" />,
+})
+const consoleMachineOpsBaselinesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/baselines',
+  component: () => <MachineOpsLayout tab="baselines" />,
+})
+const consoleMachineOpsRunsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/runs',
+  component: () => <MachineOpsLayout tab="runs" />,
+})
+const consoleMachineOpsSourcesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/sources',
+  component: () => <MachineOpsLayout tab="sources" />,
+})
+// INF-520 — the test scopes with Approve and Kill: a tab of the same strip, no
+// entry of its own on the left.
+const consoleMachineOpsTestScopesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/test-scopes',
+  component: () => <MachineOpsLayout tab="test-scopes" />,
+})
+// MIG-152 — Migration: the sources of machines with their logins, and the
+// plans with each machine's concerns, of bp-vm-migration. One tab strip; a
+// change is a commit into Git.
+const consoleMigrationSourcesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/sources',
+  component: () => <MigrationLayout tab="sources" />,
+})
+const consoleMigrationPlansRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/plans',
+  component: () => <MigrationLayout tab="plans" />,
+})
+const consoleMigrationPlanRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/plans/$name',
+  component: function ConsoleMigrationPlan() {
+    const { name } = consoleMigrationPlanRoute.useParams() as { name: string }
+    return <MigrationLayout tab="plans" plan={name} />
+  },
+})
+// MIG-153 — Migration: the migrations of bp-vm-migration with each machine's
+// phase, and the actions on one (cutover time, accept, roll back, cancel).
+const consoleMigrationMigrationsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/migrations',
+  component: () => <MigrationLayout tab="migrations" />,
+})
+const consoleMigrationMigrationRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/migrations/$name',
+  component: function ConsoleMigrationMigration() {
+    const { name } = consoleMigrationMigrationRoute.useParams() as { name: string }
+    return <MigrationLayout tab="migrations" migration={name} />
+  },
+})
+// AIP-228 — Operations: the incidents of ops-records, one incident with its
+// timeline, its signals and the actions on it, and the judgements.
+const consoleOpsIncidentsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops',
+  component: IncidentListPage,
+})
+const consoleOpsIncidentRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops/incidents/$id',
+  component: () => {
+    const { id } = consoleOpsIncidentRoute.useParams() as { id: string }
+    return <IncidentRoute id={id} />
+  },
+})
+const consoleOpsJudgementsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/ops/judgements',
+  component: JudgementsPage,
 })
 
 /**
@@ -1822,7 +1987,7 @@ const consoleOrgDomainsRoute = createRoute({
 
 /* Commerce editors (issue #3378 DoD 7/8) — one CommerceEditorPage per
  * kind over the EXISTING /catalog/admin/* endpoints. */
-const COMMERCE_KINDS = ['plans', 'addons', 'bundles', 'industries', 'apps'] as const
+const COMMERCE_KINDS = ['bundles', 'industries', 'apps'] as const
 const consoleOrgCommerceRoutes = COMMERCE_KINDS.map((kind) =>
   createRoute({
     getParentRoute: () => consoleLayoutRoute,
@@ -1985,7 +2150,8 @@ const consoleLegacyCloudRedirectRoutes = LEGACY_CLOUD_REDIRECTS.map((r) =>
  * `/app/$deploymentId/<feature>/<sub>` — `applications`, `resources`,
  * `rbac`, `users`, `blueprints`, `install`, `networking`,
  * `shells`, `organizations`, `settings`, plus mothership-level
- * `/app/dashboard`, `/app/install/*` and `/app/sre/compliance`.
+ * `/app/dashboard` and `/app/install/*` (`/app/sre/compliance` only
+ * redirects to the posture hub since CMP-053).
  *
  * These routes are mounted as ALIASES that re-use the canonical page
  * components from /provision/$deploymentId/* and /admin/* — there is
@@ -2019,13 +2185,9 @@ const appInstallBlueprintRoute = createRoute({
   },
 })
 
-// /app/sre/compliance — mother-side compliance dashboard (sister to
-// /admin/compliance/sre).
-const appSREComplianceRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/sre/compliance',
-  component: SREDashboardPage,
-})
+// /app/sre/compliance — the deleted mother-side compliance dashboard
+// redirects to the posture hub (CMP-053, complianceRedirects.ts).
+const appComplianceRedirectRoutes = complianceRedirectRoutes('app', () => appRoute)
 
 // /app/$deploymentId — landing (re-uses AppsPage like /provision/$deploymentId).
 const appDeploymentRoute = createRoute({
@@ -2279,7 +2441,7 @@ const routeTree = rootRoute.addChildren([
           // dynamic $deploymentId catch-all.
           appInstallRoute,
           appInstallBlueprintRoute,
-          appSREComplianceRoute,
+          ...appComplianceRedirectRoutes,
           // /app/$deploymentId tree.
           appDeploymentRoute,
           appAppsRoute,
@@ -2351,11 +2513,8 @@ const routeTree = rootRoute.addChildren([
   provisionBlueprintsCurateRoute,
   provisionSettingsRoute,
   provisionNotificationsRoute,
-  // Compliance — slice U (#1096). Mother-side admin routes.
-  adminComplianceSREDashboardRoute,
-  adminCompliancePolicyDrilldownRoute,
-  // Wave-2 Family-E (#1583, C11-008): standalone Falco runtime alerts.
-  adminComplianceRuntimeRoute,
+  // The deleted compliance dashboards' mother-side addresses (CMP-053).
+  ...adminComplianceRedirectRoutes,
   legacyProvisionRoute,
   designsRoute,
   designsJobsDepsVizRoute,
@@ -2398,13 +2557,41 @@ const routeTree = rootRoute.addChildren([
     // tabs land on the #3378 chain (then /org/users + /org/roles redirect).
     consoleOrgUsersRoute,
     consoleOrgRolesRoute,
-    // Compliance dashboards — chroot routes (slice U, #1096).
-    consoleSREComplianceRoute,
-    consoleCompliancePolicyDrilldownRoute,
-    // Wave-2 Family-E (#1583, C11-008): chroot Falco runtime alerts.
-    consoleComplianceRuntimeRoute,
+    // The deleted compliance dashboards' console addresses (CMP-053).
+    ...consoleComplianceRedirectRoutes,
     consolePostureRoute,
     consolePostureReadinessRoute,
+    consolePostureRuntimeRoute,
+    consolePostureVulnerabilitiesRoute,
+    consolePostureHardeningRoute,
+    consolePostureNetworkSecretsRoute,
+    consolePostureDecisionsRoute,
+    consolePostureClustersRoute,
+    consolePosturePoliciesRoute,
+    consolePostureFrameworksRoute,
+    consolePostureFrameworkRoute,
+    consolePostureHistoryRoute,
+    consolePostureResilienceRoute,
+    consoleAccessTargetsRoute,
+    consoleAccessRequestsRoute,
+    consoleAccessMineRoute,
+    consoleAccessSessionListRoute,
+    consoleAccessSessionReviewRoute,
+    consoleMachineOpsWindowsRoute,
+    consoleMachineOpsPatchPoliciesRoute,
+    consoleMachineOpsScanPoliciesRoute,
+    consoleMachineOpsBaselinesRoute,
+    consoleMachineOpsRunsRoute,
+    consoleMachineOpsSourcesRoute,
+    consoleMachineOpsTestScopesRoute,
+    consoleMigrationSourcesRoute,
+    consoleMigrationPlansRoute,
+    consoleMigrationPlanRoute,
+    consoleMigrationMigrationsRoute,
+    consoleMigrationMigrationRoute,
+    consoleOpsIncidentsRoute,
+    consoleOpsIncidentRoute,
+    consoleOpsJudgementsRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains
@@ -2427,7 +2614,11 @@ const routeTree = rootRoute.addChildren([
 // basepath is resolved at runtime (see top of file).
 // Catalyst-Zero (contabo): '/sovereign' — browser URL has /sovereign prefix.
 // Sovereign clusters: '/' — served at the domain root.
-export const router = createRouter({ routeTree, basepath })
+//
+// notFoundMode 'root': every unknown address, at any depth, gets the one
+// NotFoundPage of the root route, which brings the signed-in frame itself.
+// The default ('fuzzy') picks the nearest matching parent instead.
+export const router = createRouter({ routeTree, basepath, notFoundMode: 'root' })
 
 declare module '@tanstack/react-router' {
   interface Register {

@@ -1,0 +1,47 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000019",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/19",
+      "reason": "One worker cannot keep up with the queue of orders; the change raises the replicas of the worker from 1 to 4."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000019",
+      "openedAt": "2026-12-02T19:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "orders are confirmed hours late"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/order-worker",
+        "kind": "queue-lag",
+        "state": "open",
+        "title": "the queue of orders holds 48000 messages and grows; the one worker handles 20 a second"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "One worker cannot keep up with the queue of orders; the change raises the replicas of the worker from 1 to 4.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

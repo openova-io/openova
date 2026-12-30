@@ -65,6 +65,7 @@ function mockSelf(status: number, body?: unknown) {
 
 // Import AFTER the mocks are registered.
 import { useResolvedDeploymentId } from './useResolvedDeploymentId'
+import { SELF_QUERY_KEY } from './sovereignSelf'
 
 afterEach(() => {
   cleanup()
@@ -133,5 +134,23 @@ describe('useResolvedDeploymentId — #4193 two-id resolution', () => {
 
     await waitFor(() => expect(result.current.isLoading).toBe(false))
     expect(result.current.deploymentId).toBe(TOFU_ID)
+  })
+
+  it('Sovereign host: reads the answer the console already holds under the one self key, and fetches nothing', () => {
+    // The Resilience tab or the dashboard has read the self route: the hook shows that answer. A hook with a key
+    // of its own would fetch again, and the fetch here never answers.
+    mockMode = 'sovereign'
+    mockParams = { deploymentId: TOFU_ID }
+    const pending = vi.fn(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', pending)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryDefaults(SELF_QUERY_KEY, { gcTime: Infinity })
+    qc.setQueryData(SELF_QUERY_KEY, { deploymentId: CONSOLE_ID, sovereignFQDN: 'demo.omani.homes' })
+    const seeded = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
+
+    const { result } = renderHook(() => useResolvedDeploymentId(), { wrapper: seeded })
+
+    expect(result.current.deploymentId).toBe(CONSOLE_ID)
+    expect(pending).not.toHaveBeenCalled()
   })
 })

@@ -5,19 +5,12 @@
 # (bp-cert-manager-powerdns-webhook) — to preserve the existing
 # numbering plan.
 #
-# INTENTIONALLY SUSPENDED on non-Hetzner providers (e.g. HCS / Huawei).
-# `kubectl get hr bp-cluster-autoscaler-hcloud` showing empty
-# READY/STATUS columns is BY DESIGN — Flux does not reconcile suspended
-# HRs, so no Ready condition is ever written. See
-# `${HCLOUD_HR_SUSPEND:=false}` gate on `spec.suspend` below (Wave
-# 5.102 / PR #2447). The cloudinit at
-# `infra/providers/huawei/cloudinit-control-plane.tftpl` substitutes
-# HCLOUD_HR_SUSPEND="true" on HCS Sovereigns; the Hetzner cloudinit
-# leaves the default (false). The gate check FND-G04 counts this
-# suspended HR and does not judge it — no action needed.
-# Do NOT investigate this HR's empty status on HCS Sovereigns; that
-# is the correct end-state. An HCS-native autoscaler equivalent is
-# tracked as a Wave 6 follow-up.
+# The release part of slot 50. The shared kit does not list this file: the
+# overlay of the Hetzner provider pack, clusters/_template/providers/hetzner/
+# kustomization.yaml, lists it, and the Flux Kustomization provider-pack
+# applies that overlay on a Hetzner Sovereign only. A release in an overlay
+# is always on: no suspend flag. Its chart source is the source
+# part, 50-cluster-autoscaler-source.yaml, which the kit applies on every cloud.
 #
 # Adds and removes Hetzner Cloud worker nodes on demand in response to
 # `FailedScheduling` events on the Sovereign's k3s cluster. Bounded by
@@ -34,48 +27,28 @@
 # over upstream kubernetes/autoscaler cluster-autoscaler chart 9.46.6
 # (appVersion 1.32.0). Catalyst-curated values flow under the
 # `cluster-autoscaler:` key + a vendor-agnostic
-# `clusterAutoscalerHcloud.*` block that ships the namespace-local
-# Hetzner-API-token Secret (`hcloud-token`).
+# `clusterAutoscalerHcloud.*` block (the node bootstrap Secret
+# `hetzner-node-config`).
 #
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
-# Hetzner-token wiring (mirrors the velero/harbor object-storage pattern
-# in 19-harbor.yaml + 34-velero.yaml):
-#   - cloud-init writes `flux-system/cloud-credentials` Secret with the
-#     `hcloud-token` key (see infra/hetzner/cloudinit-control-plane.tftpl
-#     §"cloud-credentials-secret"). That Secret is the canonical Hetzner-
-#     API-token holder for every Day-2 mutation seam (Crossplane provider-
-#     hcloud, this autoscaler, future hcloud Floating-IP claims).
-#   - This HelmRelease lifts the `hcloud-token` value into the umbrella
-#     chart's `clusterAutoscalerHcloud.hcloudToken` value via Flux
-#     `valuesFrom`. The umbrella chart then synthesises a namespace-local
-#     `cluster-autoscaler/hcloud-token` Secret (templates/hetzner-token-
-#     secret.yaml) the upstream chart's `extraEnvSecrets.HCLOUD_TOKEN`
-#     wiring binds as the deployment's HCLOUD_TOKEN env var.
+# Hetzner-token wiring (SEC-247): the chart renders ExternalSecret
+# `cloud-credential` on the namespace's store (templates/generated-
+# secrets.yaml), which writes Secret `cluster-autoscaler/cloud-credential`
+# (key token) from the store value openova/apps/cluster-autoscaler/
+# cloud-credential/e1 that the ownership step of the hand-over writes; the
+# upstream chart's `extraEnvSecrets.HCLOUD_TOKEN` binds it as the
+# deployment's HCLOUD_TOKEN env var. The pinned chart (past 1.3.0) reads
+# no token from values (`clusterAutoscalerHcloud.hcloudToken` defaults to
+# ""), so this release lifts no `hcloud-token` from
+# `flux-system/cloud-credentials` (SEC-198).
 #
-# dependsOn: (none) — cluster-autoscaler is independent of every other
-# bootstrap-kit blueprint at install time. The cloud-credentials Secret
-# is provisioned by cloud-init BEFORE Flux installs anything.
+# dependsOn: bp-external-secrets-stores (SEC-247) — the chart renders
+# SecretStore openbao and ExternalSecret cloud-credential, kinds of
+# bp-external-secrets, read from bp-openbao. The not-secret node names
+# still come from the cloud-credentials Secret cloud-init writes BEFORE
+# Flux installs anything (register entry cloud-credentials, class K).
 
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: cluster-autoscaler
-  labels:
-    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: bp-cluster-autoscaler-hcloud
-  namespace: flux-system
-spec:
-  type: oci
-  interval: 15m
-  url: oci://ghcr.io/openova-io
-  secretRef:
-    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -85,14 +58,16 @@ metadata:
   labels:
     catalyst.openova.io/slot: "50"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
-  # Wave 5.102 (#2447): suspend on non-Hetzner providers (see 55-bp-hcloud-ccm.yaml).
-  suspend: ${HCLOUD_HR_SUSPEND:=false}
   interval: 15m
   releaseName: cluster-autoscaler
   targetNamespace: cluster-autoscaler
+  dependsOn:
+    # bp-external-secrets-stores (SEC-247): the chart renders SecretStore
+    # openbao and ExternalSecret cloud-credential, kinds of
+    # bp-external-secrets, read from bp-openbao; before them a fresh
+    # install fails with `no matches for kind`.
+    - name: bp-external-secrets-stores
   chart:
     spec:
       chart: bp-cluster-autoscaler-hcloud
@@ -113,7 +88,7 @@ spec:
       # `cluster-autoscaler.autoscalingGroups[]` so the autoscaler
       # never FATALs with the generic
       # "HCLOUD_CLUSTER_CONFIG or HCLOUD_CLOUD_INIT is not specified".
-      version: 1.3.0
+      version: 1.3.11
       sourceRef:
         kind: HelmRepository
         name: bp-cluster-autoscaler-hcloud
@@ -133,20 +108,21 @@ spec:
     disableWait: true
     remediation:
       retries: 3
-  # ── Hetzner-token + node-bootstrap wiring (issue #921) ─────────────
+  # ── Node-bootstrap wiring (issue #921) ─────────────────────────────
   # Pulls keys from the canonical `flux-system/cloud-credentials`
   # Secret cloud-init writes at Phase 0
   # (infra/hetzner/cloudinit-control-plane.tftpl §"cloud-credentials-
-  # secret"):
-  #   - hcloud-token       → API token (mandatory)
-  #   - hcloud-cloud-init  → base64(cloud-init.yaml) — the autoscaler-
-  #                          spawned worker's bootstrap, identical to the
-  #                          Phase-0 worker user_data. Required by
-  #                          cluster-autoscaler 1.32.x's Hetzner provider
-  #                          (HCLOUD_CLOUD_INIT env var) — without it the
-  #                          autoscaler Pod exits at startup with FATAL
-  #                          "HCLOUD_CLUSTER_CONFIG or HCLOUD_CLOUD_INIT
-  #                          is not specified".
+  # secret"); the API token comes from the store (ExternalSecret
+  # cloud-credential, SEC-247), never from this Secret (SEC-198):
+  #   - hcloud-cloud-init  → base64(cloud-init.yaml) of the autoscaler-
+  #                          spawned worker, present only on a Sovereign
+  #                          installed before SOV-153; a stored value wins
+  #                          (upgrade in place). Since SOV-153 the first-
+  #                          boot user data no longer writes it and the
+  #                          chart renders the worker cloud-init itself
+  #                          from `workerCloudInit` below (tokens looked
+  #                          up in catalyst-infra/k3s-join and
+  #                          flux-system/harbor-robot-token).
   # Flux dereferences `valuesFrom` at HelmRelease apply time, so the
   # plaintext payloads never appear in this committed manifest.
   #
@@ -157,19 +133,11 @@ spec:
   valuesFrom:
     - kind: Secret
       name: cloud-credentials
-      valuesKey: hcloud-token
-      targetPath: clusterAutoscalerHcloud.hcloudToken
-    - kind: Secret
-      name: cloud-credentials
       valuesKey: hcloud-cloud-init
       targetPath: clusterAutoscalerHcloud.cloudInit
-      # When older Sovereigns provisioned BEFORE issue #921 lack the
-      # hcloud-cloud-init key, Flux skips this entry rather than failing
-      # the entire HelmRelease — the chart's empty-string default keeps
-      # the upstream Deployment shape valid (the autoscaler will still
-      # FATAL at startup, surfacing the missing-cloud-init in Pod logs;
-      # operators rotate by re-running cloud-init or by patching
-      # cloud-credentials directly).
+      # A Sovereign installed since SOV-153 has no hcloud-cloud-init
+      # key: Flux skips this entry and the chart renders the worker
+      # cloud-init from `workerCloudInit` below.
       optional: true
     # ── Issue #1778 — Hetzner network/firewall/ssh-key attachment ──────
     # The cluster-autoscaler-hcloud provider only attaches scale-up
@@ -212,6 +180,21 @@ spec:
   # Sovereign that forgets to patch this still gets a sensible
   # autoscaler.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # SOV-153: the inputs of the worker cloud-init the chart renders,
+    # from this region's variables document (contract C5); the defaults
+    # after := are the contract's.
+    clusterAutoscalerHcloud:
+      workerCloudInit:
+        enabled: true
+        k3sVersion: "${K3S_VERSION:=}"
+        localRegistryHost: "${LOCAL_REGISTRY_HOST:=}"
+        sovereignConsume: "${SOVEREIGN_CONSUME:=origin}"
+        registryProxyProjectsJson: '${REGISTRY_PROXY_PROJECTS_JSON:=}'
+        originRegistryScheme: "${ORIGIN_REGISTRY_SCHEME:=https}"
+        originRegistryHost: "${ORIGIN_REGISTRY_HOST:=}"
+        originProxyEndpointsJson: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
     cluster-autoscaler:
       autoscalingGroups:
         - name: workers

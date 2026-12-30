@@ -1,12 +1,19 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -64,7 +71,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/catalyst/v1/apps/instances",
 	}
 	for _, p := range safe {
-		if !pathIsOrgSafe(p) {
+		if !orgaccess.PathIsOrgSafe(p) {
 			t.Errorf("expected %q to be Org-safe", p)
 		}
 	}
@@ -77,7 +84,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/api/v1/org/billing/revenue",
 		"/api/v1/organizations",
 		"/api/v1/parent-domains",
-		"/api/v1/org/commerce/plans",
+		"/api/v1/org/commerce/bundles",
 		// #5516 — the DEPLOYMENT-ADDRESSED Application seam is Sovereign-wide
 		// (HandleApplicationList/Get resolve across every namespace) and stays
 		// denied for an Org session. This is why an Org-scoped bearer cannot be
@@ -86,8 +93,9 @@ func TestPathIsOrgSafe(t *testing.T) {
 		// /api/v1/org/applications (allowlisted above) is the reachable path.
 		"/api/v1/sovereigns/29b7e14918178f7e/applications",
 		"/api/v1/sovereigns/29b7e14918178f7e/applications/shop",
-		// #4937 stays NARROW: the sibling catalyst/v1 app surfaces (endpoint
-		// mutation, launch-url) are NOT opened to Org sessions by this change.
+		// #4937 stays NARROW: the sibling endpoint surface is not opened to Org
+		// sessions, and launch-url only as a read (this check knows no method;
+		// TestOrgOwner_LaunchURL_* cover the read).
 		"/catalyst/v1/apps/uid-1/endpoints",
 		"/catalyst/v1/apps/uid-1/launch-url",
 		// #5401 — the DESTRUCTIVE deployment routes, named explicitly.
@@ -107,7 +115,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/api/v1/sandbox/byos/claude-code/status",
 	}
 	for _, p := range unsafe {
-		if pathIsOrgSafe(p) {
+		if orgaccess.PathIsOrgSafe(p) {
 			t.Errorf("expected %q to be DENIED (not Org-safe)", p)
 		}
 	}
@@ -136,7 +144,7 @@ func orgScopeGuardTestHandler(w http.ResponseWriter, _ *http.Request) {
 // wrapped handler records whether it was invoked, and the assertion is that it
 // was not.
 //
-// The POST method is deliberate: pathIsOrgSafe is method-blind, and the guard
+// The POST method is deliberate: orgaccess.PathIsOrgSafe is method-blind, and the guard
 // must not become method-sensitive in a way that lets a write through on a path
 // whose reads are denied.
 func TestOrgScopeGuard_OrgScoped_CannotReachDeploymentWipe(t *testing.T) {
@@ -237,6 +245,7 @@ func TestOrgScopeGuard_OrgScoped_DeniesSovereignEndpoint(t *testing.T) {
 // the deployment-addressed seam 403s, the own-org seam passes.
 func TestOrgScopeGuard_OrgScoped_DeniesDeploymentAddressedApplicationRoutes(t *testing.T) {
 	h := &Handler{log: quietLog()}
+	h.SetSovereignDepsFactory(rosterDeps("acme", "openova-mcp@acme"))
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	// The exact claim set mintOrgScopedMCPBearer produces, PLUS a
@@ -296,6 +305,7 @@ func TestOrgScopeGuard_OrgScoped_AllowsOwnSurface(t *testing.T) {
 // mapping store next to it, and every write, stay denied.
 func TestOrgScopeGuard_OrgScoped_ReadsMergedSidebarOnly(t *testing.T) {
 	h := &Handler{log: quietLog()}
+	h.SetSovereignDepsFactory(rosterDeps("demo", "demo@openova.io"))
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 	claims := &auth.Claims{Email: "demo@openova.io", Tier: orgScopedTier, Org: "demo"}
 
@@ -324,18 +334,18 @@ func TestOrgScopeGuard_OrgScoped_ReadsMergedSidebarOnly(t *testing.T) {
 
 func TestResolveOrgScope_OrgHost(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.demo.omani.homes",
 		TenantID:   "7283eb4a",
 		TenantKind: store.TenantKindOrg,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 
 	// Org host → Org scope.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/pin/verify", nil)
@@ -365,18 +375,18 @@ func TestResolveOrgScope_OrgHost(t *testing.T) {
 // cookie sailed straight through to /deployments — the live god-mode leak.
 func TestOrgScopeGuard_HostAnchored_StaleAdminCookieOnOrgHost_Denied(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.demo.omani.homes",
 		TenantID:   "7283eb4a",
 		TenantKind: store.TenantKindOrg,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/4635277cae4ffed9", nil)
@@ -396,18 +406,18 @@ func TestOrgScopeGuard_HostAnchored_StaleAdminCookieOnOrgHost_Denied(t *testing.
 // Sovereign's OWN console host (tenant_kind=otech) is untouched.
 func TestOrgScopeGuard_HostAnchored_AdminOnSovereignHost_Passthrough(t *testing.T) {
 	dir := t.TempDir()
-	reg, err := store.NewTenantRegistry(dir)
+	reg, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:       "console.omantel.biz",
 		TenantID:   "4635277cae4ffed9",
 		TenantKind: store.TenantKindOTECH,
 	}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	h := &Handler{log: quietLog(), tenantRegistry: reg}
+	h := &Handler{log: quietLog(), tenants: reg}
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/4635277cae4ffed9", nil)
@@ -418,5 +428,185 @@ func TestOrgScopeGuard_HostAnchored_AdminOnSovereignHost_Passthrough(t *testing.
 	guard.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("operator on Sovereign host must pass, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestOrgComplianceRoutes_AreOnTheOrgAllowlist — the posture of an
+// Organization and its decisions pass the guard for the methods the console
+// sends; the routes of the Sovereign's posture stay refused.
+func TestOrgComplianceRoutes_AreOnTheOrgAllowlist(t *testing.T) {
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/org/compliance/posture"},
+		{http.MethodGet, "/api/v1/org/compliance/stream"},
+		{http.MethodGet, "/api/v1/org/compliance/decisions/policy"},
+		{http.MethodPost, "/api/v1/org/compliance/decisions"},
+		{http.MethodPost, "/api/v1/org/compliance/decisions/waiver-x/revocation"},
+	} {
+		if !orgaccess.RequestIsOrgSafe(c.method, c.path) {
+			t.Errorf("%s %s is refused for an Organization session", c.method, c.path)
+		}
+	}
+	for _, p := range []string{"/api/v1/sovereigns/dep/compliance/posture", "/api/v1/sovereigns/dep/compliance/decisions", "/api/v1/org/compliancex"} {
+		if orgaccess.RequestIsOrgSafe(http.MethodGet, p) {
+			t.Errorf("GET %s must stay refused for an Organization session", p)
+		}
+	}
+}
+
+// orgScopeTwoOrgs is a handler whose console index knows the console hosts of
+// the Organizations acme and demo.
+func orgScopeTwoOrgs(t *testing.T) *Handler {
+	t.Helper()
+	reg := NewTenantIndex()
+	for _, o := range []string{"acme", "demo"} {
+		if err := seedIndex(reg, store.TenantRegistration{Host: "console." + o + ".omani.homes", TenantID: "id-" + o, TenantKind: store.TenantKindOrg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &Handler{log: quietLog(), tenants: reg}
+}
+
+// orgScopeRequest is a request on host (none when empty) with the session claims.
+func orgScopeRequest(method, path, host string, claims *auth.Claims) *http.Request {
+	req := httptest.NewRequest(method, path, nil)
+	if host != "" {
+		req.Header.Set("X-Forwarded-Host", host)
+	}
+	if claims != nil {
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
+	}
+	return req
+}
+
+// TestOrgScopeForRequest_SessionMustEqualHost: the scope function answers an
+// Organization only when the session's Organization is the one the host
+// names; a session of one Organization on the host of another is refused and
+// answers no Organization. A sovereign-admin session keeps what it had: the
+// host's Organization on an Organization host, no scope elsewhere.
+func TestOrgScopeForRequest_SessionMustEqualHost(t *testing.T) {
+	h := orgScopeTwoOrgs(t)
+	acme := &auth.Claims{Email: "a@acme.test", Tier: orgScopedTier, Org: "acme"}
+	admin := &auth.Claims{Email: "owner@sov.test", Tier: "owner"}
+	for _, c := range []struct {
+		name, host      string
+		claims          *auth.Claims
+		org             string
+		scoped, refused bool
+	}{
+		{"acme session on demo host", "console.demo.omani.homes", acme, "", true, true},
+		{"acme session on acme host", "console.acme.omani.homes", acme, "acme", true, false},
+		{"acme session in capitals on acme host", "console.acme.omani.homes", &auth.Claims{Tier: orgScopedTier, Org: " ACME "}, "acme", true, false},
+		{"Organization session without Organization on demo host", "console.demo.omani.homes", &auth.Claims{Tier: orgScopedTier}, "", true, true},
+		{"acme session without host", "", acme, "acme", true, false},
+		{"sovereign-admin session on demo host", "console.demo.omani.homes", admin, "demo", true, false},
+		{"sovereign-admin session on the Sovereign host", "console.sov.omani.works", admin, "", false, false},
+		{"sovereign-admin session without host", "", admin, "", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := orgScopeRequest(http.MethodGet, "/api/v1/whoami", c.host, c.claims)
+			org, scoped, refused := orgScopeOf(h, req)
+			if org != c.org || scoped != c.scoped || refused != c.refused {
+				t.Fatalf("orgScopeOf = (%q, %v, %v), want (%q, %v, %v)", org, scoped, refused, c.org, c.scoped, c.refused)
+			}
+			if org, scoped := h.orgScopeForRequest(req); org != c.org || scoped != c.scoped {
+				t.Fatalf("orgScopeForRequest = (%q, %v), want (%q, %v)", org, scoped, c.org, c.scoped)
+			}
+		})
+	}
+}
+
+// orgScopeCallerRouter mounts every route whose handler calls
+// orgScopeForRequest behind OrgScopeGuard, as cmd/api mounts them, and
+// records the path a request reached past the guard.
+func orgScopeCallerRouter(h *Handler, reached *string) http.Handler {
+	r := chi.NewRouter()
+	r.Use(h.OrgScopeGuard)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			*reached = req.URL.Path
+			defer func() {
+				if recover() != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}()
+			next.ServeHTTP(w, req)
+		})
+	})
+	compliance.RegisterOrg(r, h.CompliancePosture())
+	(&decisions.Routes{Source: decisions.NewSource(nil)}).RegisterOrg(r, h.CompliancePosture().Org)
+	r.Get("/api/v1/sovereigns/{id}/console-ui/sidebar-entries", h.HandleConsoleUISidebarEntries)
+	r.Post("/catalyst/v1/apps/instances", h.HandleCreateInstance)
+	r.Get("/catalyst/v1/catalog/{blueprint}/instances", h.HandleListBlueprintInstances)
+	r.Get("/api/v1/refs/organizations", h.HandleListRefOrganizations)
+	r.Get("/api/v1/refs/organizations/{org}/environments", h.HandleListRefEnvironments)
+	r.Get("/api/v1/organizations", h.HandleListOrganizations)
+	return r
+}
+
+// orgScopeCallers is every caller of orgScopeForRequest (file:line) and the
+// route that serves it.
+var orgScopeCallers = []struct{ caller, method, path string }{
+	{"compliance.go:1353 posture of the Organization", http.MethodGet, "/api/v1/org/compliance/posture"},
+	{"compliance.go:1353 decisions of the Organization", http.MethodGet, "/api/v1/org/compliance/decisions"},
+	{"console_ui.go:210", http.MethodGet, "/api/v1/sovereigns/dep1/console-ui/sidebar-entries"},
+	{"endpoint_handler.go:572", http.MethodPost, "/catalyst/v1/apps/instances"},
+	{"endpoint_handler.go:999", http.MethodGet, "/catalyst/v1/catalog/bp-wordpress/instances"},
+	{"install_refs_api.go:56", http.MethodGet, "/api/v1/refs/organizations"},
+	{"install_refs_api.go:81", http.MethodGet, "/api/v1/refs/organizations/demo/environments"},
+	{"organization_provisioning.go:1003", http.MethodGet, "/api/v1/organizations"},
+}
+
+// TestOrgScope_EveryCallerRefusesAnotherOrganization: a session of acme on the
+// console host of demo gets 403 org-scope-mismatch, with the one sentence, at
+// every caller of the scope function, and no handler is entered; the scope
+// function itself answers no Organization for that request. On acme's own
+// host the same session is not refused.
+func TestOrgScope_EveryCallerRefusesAnotherOrganization(t *testing.T) {
+	h := orgScopeTwoOrgs(t)
+	acme := &auth.Claims{Email: "a@acme.test", Tier: orgScopedTier, Org: "acme"}
+	for _, c := range orgScopeCallers {
+		t.Run(c.caller, func(t *testing.T) {
+			var reached string
+			router := orgScopeCallerRouter(h, &reached)
+			req := orgScopeRequest(c.method, c.path, "console.demo.omani.homes", acme)
+			if org, scoped := h.orgScopeForRequest(req); org != "" || !scoped {
+				t.Fatalf("orgScopeForRequest = (%q, %v), want (\"\", true)", org, scoped)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var body map[string]string
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			if rec.Code != http.StatusForbidden || body["error"] != "org-scope-mismatch" || body["detail"] != orgScopeMismatch {
+				t.Fatalf("%s %s: got %d %s, want 403 org-scope-mismatch", c.method, c.path, rec.Code, rec.Body.String())
+			}
+			if reached != "" {
+				t.Fatalf("the handler was entered at %s", reached)
+			}
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, orgScopeRequest(c.method, c.path, "console.acme.omani.homes", acme))
+			if bytes.Contains(rec.Body.Bytes(), []byte("org-scope-mismatch")) {
+				t.Fatalf("acme on its own host was refused: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestOrgScopeGuard_SovereignAdminKeepsItsReach: a sovereign-admin session is
+// never refused as a mismatch: on an Organization host it reaches that
+// Organization's allowed routes as before, and off one it passes through.
+func TestOrgScopeGuard_SovereignAdminKeepsItsReach(t *testing.T) {
+	h := orgScopeTwoOrgs(t)
+	admin := &auth.Claims{Email: "owner@sov.test", Tier: "owner"}
+	for _, c := range []struct{ host, path string }{
+		{"console.demo.omani.homes", "/api/v1/org/compliance/posture"},
+		{"", "/api/v1/refs/organizations"},
+		{"", "/api/v1/organizations"},
+	} {
+		var reached string
+		rec := httptest.NewRecorder()
+		orgScopeCallerRouter(h, &reached).ServeHTTP(rec, orgScopeRequest(http.MethodGet, c.path, c.host, admin))
+		if reached != c.path || bytes.Contains(rec.Body.Bytes(), []byte("org-scope")) {
+			t.Fatalf("sovereign-admin on %q %s: reached %q, got %d %s", c.host, c.path, reached, rec.Code, rec.Body.String())
+		}
 	}
 }

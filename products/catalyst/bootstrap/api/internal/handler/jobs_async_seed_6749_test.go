@@ -127,7 +127,7 @@ func TestListJobs_WarmStore_ServesWithoutBlockingOnSeed(t *testing.T) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		r.ServeHTTP(w, adminRequest(http.MethodGet,
 			"/api/v1/deployments/"+depID+"/jobs?inventory=full", nil))
 		done <- w
 	}()

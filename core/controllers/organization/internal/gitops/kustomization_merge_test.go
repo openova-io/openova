@@ -95,7 +95,7 @@ resources:
   - app-wordpress-hostroute.yaml
   - ciliumnetworkpolicy.yaml
 `
-	merged, changed := MergeHostAppsKustomizationIndex(funnelFirst, rendered)
+	merged, changed := MergeHostAppsIndexWithout(funnelFirst, rendered, nil)
 	if !changed {
 		t.Fatalf("merge must report changed=true when provisioning-rbac.yaml is missing")
 	}
@@ -104,7 +104,7 @@ resources:
 			t.Errorf("merged host-apps index missing %q:\n%s", want, merged)
 		}
 	}
-	if _, changedAgain := MergeHostAppsKustomizationIndex(merged, rendered); changedAgain {
+	if _, changedAgain := MergeHostAppsIndexWithout(merged, rendered, nil); changedAgain {
 		t.Errorf("merge on a complete host-apps index must report changed=false")
 	}
 }

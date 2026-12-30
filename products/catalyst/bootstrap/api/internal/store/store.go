@@ -39,6 +39,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,14 +60,14 @@ const redactedMarker = provisioner.RedactedMarker
 // Field order intentionally mirrors the Deployment struct so a diff
 // between a live State() snapshot and an on-disk record is mechanical.
 type Record struct {
-	ID         string                  `json:"id"`
-	Status     string                  `json:"status"`
-	Request    RedactedRequest         `json:"request"`
-	Result     *provisioner.Result     `json:"result,omitempty"`
-	Error      string                  `json:"error,omitempty"`
-	StartedAt  time.Time               `json:"startedAt"`
-	FinishedAt time.Time               `json:"finishedAt,omitempty"`
-	Events     []provisioner.Event     `json:"events"`
+	ID         string              `json:"id"`
+	Status     string              `json:"status"`
+	Request    RedactedRequest     `json:"request"`
+	Result     *provisioner.Result `json:"result,omitempty"`
+	Error      string              `json:"error,omitempty"`
+	StartedAt  time.Time           `json:"startedAt"`
+	FinishedAt time.Time           `json:"finishedAt,omitempty"`
+	Events     []provisioner.Event `json:"events"`
 
 	// PDM reservation fields. The reservation token is a per-deployment
 	// opaque string, NOT a credential — it identifies the reservation
@@ -94,11 +95,16 @@ type Record struct {
 
 	// AdoptedAt — handover-finalisation timestamp (issue #317 writes;
 	// issue #319 reads). Once set, the Sovereign is operationally self-
-	// sufficient; console.openova.io/sovereign/<id> redirects to the
+	// sufficient; the parent console's /sovereign/<id> redirects to the
 	// customer's own console.<sovereign-fqdn>. Persisted across Pod
 	// restarts so a redirect that should fire still fires after a
 	// catalyst-api roll.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
+
+	// WipeAskedAt is the time of the first wipe request. It is never cleared:
+	// a wipe that did not finish leaves a partly destroyed cluster, and only a
+	// repeated wipe ends such a record (docs/adr/0047).
+	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
 
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
@@ -133,6 +139,79 @@ type Record struct {
 	// until the Sovereign confirms them all, after a restart too
 	// (retrycall.Log.Deliver). A Sovereign does not read it.
 	RetryCallsSent int `json:"retryCallsSent,omitempty"`
+
+	// Custody is what the parent keeps about its custody of the child and
+	// its release (SOV-430, lifecycle/custody.go).
+	Custody Custody `json:"custody,omitzero"`
+
+	// Installation says whether every region holds the installation document
+	// of its cloud, as the parent last saw it. nil: none is on record;
+	// the hand-over notes one before the first look.
+	// The parent looks again until nothing is owed (Settled), after a restart
+	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
+	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// InstallationDelivery is one look at the installation document in every
+// region of a deployment. It is not changed after it was written.
+type InstallationDelivery struct {
+	Complete  bool                 `json:"complete"`          // every region holds the parent's documents, or the clouds require none
+	Differs   bool                 `json:"differs,omitempty"` // every region holds documents that can be read, and at least one keeps its own version
+	Documents []string             `json:"documents,omitempty"`
+	Regions   []InstallationRegion `json:"regions,omitempty"`
+	// Delivered names, per cluster id, the documents that the parent read back
+	// there once. After the hand-over such a document is the installation's
+	// own: the parent never overwrites it.
+	Delivered map[string][]string `json:"delivered,omitempty"`
+	Error     string              `json:"error,omitempty"` // why no region was looked at
+	Attempts  int                 `json:"attempts"`        // the looks so far
+	CheckedAt time.Time           `json:"checkedAt"`
+}
+
+// Settled: the parent owes no region anything. A region that keeps its own
+// version is not owed the parent's.
+func (d *InstallationDelivery) Settled() bool {
+	return d != nil && (d.Complete || d.Differs)
+}
+
+// InstallationRegion is one region of an InstallationDelivery. Detail says why
+// the region does not hold the document, or that it keeps its own version.
+type InstallationRegion struct {
+	Cluster string `json:"cluster"`
+	Held    bool   `json:"held"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// StatusReleased is the status of a child that released its parent. Its
+// record is a tombstone, and Save keeps it one.
+const StatusReleased = "released"
+
+// Custody is what the parent keeps about its custody of a child.
+type Custody struct {
+	// CloudAccount says which account the child lives in: written once, at
+	// creation, and never a credential.
+	CloudAccount string `json:"cloudAccount,omitempty"`
+	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token,
+	// never the token. A tombstone holds none.
+	ReleaseTokenHash string `json:"releaseTokenHash,omitempty"`
+	// ReleasedAt, StateSerial and StateLineage are written by the release:
+	// when, and the OpenTofu state the child said it holds.
+	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
+	StateSerial  *int64     `json:"stateSerial,omitempty"`
+	StateLineage string     `json:"stateLineage,omitempty"`
+	// MailService is the mail service the child chose at its release: "own",
+	// "parent", or "" when it did not say (ADR-0044 N9).
+	MailService string `json:"mailService,omitempty"`
+	// OperatorCredentialSame and CredentialKnownElsewhere are the parent's
+	// last comparison of the child's cloud key, by provider: with the parent's
+	// own operator credential, and with the other deployments it knows. They
+	// are saved before the first purge, which removes what they compare, and
+	// nil until then.
+	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame,omitempty"`
+	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere,omitempty"`
+	// CredentialAdopted: the child goes on with the key it was created with.
+	// No key was revoked, whatever the release body says.
+	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -218,6 +297,9 @@ type RedactedRequest struct {
 
 	Regions []provisioner.RegionSpec `json:"regions,omitempty"`
 
+	// SSHPublicKey is the public half of the nodes' key. The request
+	// never reads it from a body; the record keeps it so a resumed run
+	// plants the same key and the clouds do not replace the nodes.
 	SSHPublicKey string `json:"sshPublicKey,omitempty"`
 
 	// Dynadot credentials are persisted ONLY as the redaction marker.
@@ -268,14 +350,32 @@ type RedactedRequest struct {
 	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
 	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
 	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
+	MailMode                string                     `json:"mailMode,omitempty"`  // local, relay or parent; empty: the default of the create
 	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
 	QAOrganization          string                     `json:"qaOrganization,omitempty"`
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
 	ClusterMeshID           int                        `json:"clusterMeshId,omitempty"`
 	GitopsBranch            string                     `json:"gitopsBranch,omitempty"`
+	ReleaseVersion          string                     `json:"releaseVersion,omitempty"`
 	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
+	RingsDisabled           []string                   `json:"ringsDisabled,omitempty"` // SOV-765: the kit's rings switched off at provisioning; names, no secret
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
+	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
+	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
+	// The mark of the cloud key and the fingerprint, by provider, of the key
+	// it speaks of (package cloudkeyuse); a tombstone keeps both.
+	CloudCredentialShared      *bool             `json:"cloudCredentialShared,omitempty"`
+	CloudCredentialFingerprint map[string]string `json:"cloudCredentialFingerprint,omitempty"`
+	// DNSEdgeOnly (NET-186): kept so that an apply after a restart writes the
+	// switch again; a record saved without the key restores it off.
+	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
+	// NodeContentDigest and NodeContentVersion: the node content the parent
+	// pinned when it created the deployment (provisioner/node_content.go),
+	// kept so that a variables file written again from the record names the
+	// same image; a record saved without them restores them empty.
+	NodeContentDigest  string `json:"nodeContentDigest,omitempty"`
+	NodeContentVersion string `json:"nodeContentVersion,omitempty"`
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -322,14 +422,24 @@ func Redact(req provisioner.Request) RedactedRequest {
 		QATestEnabled:           req.QATestEnabled,
 		FireCutoverOnHandover:   req.FireCutoverOnHandover,
 		MailRelay:               req.MailRelay,
+		MailMode:                req.MailMode,
 		QAFixturesNamespace:     req.QAFixturesNamespace,
 		QAOrganization:          req.QAOrganization,
 		ClusterMeshName:         req.ClusterMeshName,
 		ClusterMeshID:           req.ClusterMeshID,
 		GitopsBranch:            req.GitopsBranch,
+		ReleaseVersion:          req.ReleaseVersion,
 		KitKeys:                 maps.Clone(req.KitKeys),
+		RingsDisabled:           slices.Clone(req.RingsDisabled),
 		ZoneDelegation:          req.ZoneDelegation,
 		OrgNames:                req.OrgNames,
+		CloudCredentialMode:     req.CloudCredentialMode,
+		CloudIdentity:           req.CloudIdentity,
+
+		CloudCredentialShared: req.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(req.CloudCredentialFingerprint),
+		DNSEdgeOnly:        req.DNSEdgeOnly,
+		NodeContentDigest:  req.NodeContentDigest,
+		NodeContentVersion: req.NodeContentVersion,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -417,14 +527,24 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		QATestEnabled:           r.QATestEnabled,
 		FireCutoverOnHandover:   r.FireCutoverOnHandover,
 		MailRelay:               r.MailRelay,
+		MailMode:                r.MailMode,
 		QAFixturesNamespace:     r.QAFixturesNamespace,
 		QAOrganization:          r.QAOrganization,
 		ClusterMeshName:         r.ClusterMeshName,
 		ClusterMeshID:           r.ClusterMeshID,
 		GitopsBranch:            r.GitopsBranch,
+		ReleaseVersion:          r.ReleaseVersion,
 		KitKeys:                 maps.Clone(r.KitKeys),
+		RingsDisabled:           slices.Clone(r.RingsDisabled),
 		ZoneDelegation:          r.ZoneDelegation,
 		OrgNames:                r.OrgNames,
+		CloudCredentialMode:     r.CloudCredentialMode,
+		CloudIdentity:           r.CloudIdentity,
+
+		CloudCredentialShared: r.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(r.CloudCredentialFingerprint),
+		DNSEdgeOnly:        r.DNSEdgeOnly,
+		NodeContentDigest:  r.NodeContentDigest,
+		NodeContentVersion: r.NodeContentVersion,
 	}
 }
 
@@ -438,6 +558,40 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	// released holds, by id, the tombstone this Store saved or read with
+	// status released, encoded as Save writes it: Save refuses any other
+	// record for that id, so neither a late save of the full record nor a
+	// save that adds to the tombstone (an event, a field) changes it.
+	released map[string][]byte
+}
+
+// noteReleased keeps the tombstone of a released record. Called with s.mu
+// held. A record that does not encode keeps nil, which no saved record equals.
+func (s *Store) noteReleased(rec Record) {
+	if rec.Status != StatusReleased {
+		return
+	}
+	if s.released == nil {
+		s.released = map[string][]byte{}
+	}
+	s.released[rec.ID], _ = encode(rec)
+}
+
+// encode is rec as Save writes it. Encoder rather than MarshalIndent — we
+// disable HTML escaping so the redaction marker `<redacted>` lands
+// literally on disk instead of as `<redacted>`. The file is not
+// embedded in HTML; it's a flat JSON record consumed only by catalyst-api
+// itself, so HTML-escaping has no callers but breaks readability and grep
+// ergonomics.
+func encode(rec Record) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rec); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // New returns a Store rooted at dir. The directory is created (with
@@ -503,21 +657,13 @@ func (s *Store) Save(rec Record) error {
 	if err != nil {
 		return err
 	}
-
-	// Encoder rather than MarshalIndent — we disable HTML escaping so
-	// the redaction marker `<redacted>` lands literally on disk
-	// instead of as `<redacted>`. The file is not embedded
-	// in HTML; it's a flat JSON record consumed only by catalyst-api
-	// itself, so HTML-escaping has no callers but breaks readability
-	// and grep ergonomics.
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(rec); err != nil {
+	data, err := encode(rec)
+	if err != nil {
 		return fmt.Errorf("store: marshal deployment %q: %w", rec.ID, err)
 	}
-	data := buf.Bytes()
+	if tomb, ok := s.released[rec.ID]; ok && !bytes.Equal(data, tomb) {
+		return fmt.Errorf("store: deployment %q is released; only its tombstone is saved, not a record with status %q that differs from it", rec.ID, rec.Status)
+	}
 
 	tmp, err := os.CreateTemp(s.dir, "."+rec.ID+".*.json.tmp")
 	if err != nil {
@@ -542,6 +688,7 @@ func (s *Store) Save(rec Record) error {
 	if err := os.Rename(tmpName, final); err != nil {
 		return fmt.Errorf("store: rename %q to %q: %w", tmpName, final, err)
 	}
+	s.noteReleased(rec)
 	return nil
 }
 
@@ -599,6 +746,7 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 			}
 			continue
 		}
+		s.noteReleased(rec)
 		out = append(out, rec)
 	}
 	return out, nil
@@ -623,6 +771,7 @@ func (s *Store) Load(id string) (Record, error) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Record{}, fmt.Errorf("store: decode %q: %w", final, err)
 	}
+	s.noteReleased(rec)
 	return rec, nil
 }
 
@@ -639,5 +788,6 @@ func (s *Store) Delete(id string) error {
 	if err := os.Remove(final); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("store: remove %q: %w", final, err)
 	}
+	delete(s.released, id)
 	return nil
 }

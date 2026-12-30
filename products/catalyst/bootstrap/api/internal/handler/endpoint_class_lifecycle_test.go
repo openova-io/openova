@@ -32,7 +32,7 @@ func classLifecycleCatalog(class, lifecycle string) *fakeCatalogClient {
 func createWordpress(t *testing.T, class, lifecycle string, claims *testClaimsSpec) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
-	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
+	h.tenants = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(classLifecycleCatalog(class, lifecycle))
 	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wp-c1","topology":"singleton"}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))

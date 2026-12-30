@@ -1,0 +1,32 @@
+# The permanent canary Workspace catalyst-infra/state-canary (CLD-171, contract
+# C6, section Canary). A unit Workspace of the ClusterProviderConfig cloud whose
+# inline module holds one terraform_data resource: it costs nothing in the
+# cloud and gives gate check CLD-G05 a state object to read on every Sovereign
+# before any real unit exists. Its external name follows C6
+# (<namespace>-<name>), so its state is the object
+# tofu-state/catalyst-infra-state-canary/terraform.tfstate of the Sovereign's
+# bucket, which CLD-G05 reads (tests/acceptance/sovereign/internal/suite/
+# check_state_canary.go): it must be ciphertext and must not hold the marker
+# below in the clear. Namespace catalyst-infra is declared by kit slot 64
+# (clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml); this tree
+# does not declare it a second time.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: state-canary
+  namespace: catalyst-infra
+  labels:
+    catalyst.openova.io/component: crossplane
+    compose.openova.io/workspace-class: unit
+  annotations:
+    crossplane.io/external-name: catalyst-infra-state-canary
+spec:
+  providerConfigRef:
+    kind: ClusterProviderConfig
+    name: cloud
+  forProvider:
+    source: Inline
+    module: |
+      resource "terraform_data" "canary" {
+        input = "cld-g05-plaintext-marker"
+      }

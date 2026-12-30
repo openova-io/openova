@@ -30,11 +30,16 @@
 #      naming harbor-registry and Recreate.
 #   4. A copy whose patches also give harbor-jobservice RollingUpdate fails
 #      the judge of case 2, naming harbor-jobservice.
-#   5. Every patch names a Deployment of the render and carries only
-#      apiVersion, kind, metadata.name and spec.strategy, so the yq merge
+#   5. Every patch names a Deployment of the render. A strategy patch carries
+#      only apiVersion, kind, metadata.name and spec.strategy, so the yq merge
 #      equals the strategic merge Flux applies (a patch with more, or naming
-#      another kind, is refused); --effective harbor-registry prints one JSON
-#      line with replicas 2, the strategy of case 1 and the render's spread.
+#      another kind, is refused). Any other patch (the static database login
+#      of harbor-core, SEC-292) is a strategic merge patch that sets no
+#      replicas, spread or claim and carries no directive but $patch: delete
+#      on a variable, so the judge leaves it out (one that sets the spread or
+#      replaces the pod spec is refused); --effective harbor-registry prints
+#      one JSON line with replicas 2, the strategy of case 1 and the render's
+#      spread.
 #
 # Usage: roll-strategy.sh [--effective <Deployment>] [chart dir]
 #   SLOT   the slot file (default: the kit's 19-harbor.yaml beside the chart)
@@ -104,8 +109,48 @@ only() {
   done < "$TMP/keys"
 }
 
+# strategy_patch <hr file> <patch path>: true when the patch is a map that
+# carries spec.strategy, the patches the judge merges.
+strategy_patch() {
+  yq "$2.patch" "$1" > "$TMP/sp.yaml"
+  [ "$(yq 'tag' "$TMP/sp.yaml")" = '!!map' ] && [ "$(yq '.spec.strategy | tag' "$TMP/sp.yaml")" != '!!null' ]
+}
+
+# other_patch <hr file> <patch path>: one line per way a patch that is no
+# strategy patch (the static database login of SEC-292) could change what the
+# judge reads: copies, strategy, spread or a claim; nothing when it leaves
+# them alone. Such a patch is a strategic merge patch of a Deployment of the
+# render; its only directive is $patch: delete on a variable of a container.
+other_patch() {
+  local hr="$1" p="$2" target d
+  target="$(yq "$p.target.kind" "$hr")/$(yq "$p.target.name" "$hr")"
+  case "$target" in
+    Deployment/*) grep -q -x -F -e "${target#Deployment/}" "$TMP/deployments" \
+                    || echo "$p.target names $target, which the render does not hold" ;;
+    *) echo "$p.target names $target, not a Deployment" ;;
+  esac
+  yq "$p.patch" "$hr" > "$TMP/op.yaml"
+  if [ "$(yq 'tag' "$TMP/op.yaml")" != '!!map' ]; then
+    echo "$p.patch is no strategic merge patch: the judge cannot see what it changes"
+    return 0
+  fi
+  [ "$(yq '.apiVersion + "/" + .kind + "/" + .metadata.name' "$TMP/op.yaml")" = "apps/v1/$target" ] \
+    || echo "$p.patch is not apiVersion apps/v1, kind and metadata.name of $target"
+  [ "$(yq '.spec.replicas | tag' "$TMP/op.yaml")" = '!!null' ] || echo "$p.patch sets spec.replicas"
+  [ "$(yq '.spec.template.spec.topologySpreadConstraints | tag' "$TMP/op.yaml")" = '!!null' ] \
+    || echo "$p.patch sets spec.template.spec.topologySpreadConstraints"
+  [ "$(yq '[.spec.template.spec.volumes[]? | select(has("persistentVolumeClaim"))] | length' "$TMP/op.yaml")" = 0 ] \
+    || echo "$p.patch mounts a claim"
+  yq '.. | select((key | tostring) | test("^[$]")) | (path | join(".")) + "=" + (. | tostring)' "$TMP/op.yaml" > "$TMP/directives"
+  while IFS= read -r d; do
+    [[ "$d" =~ ^spec\.template\.spec\.containers\.[0-9]+\.env\.[0-9]+\.\$patch=delete$ ]] \
+      || echo "$p.patch carries the directive $d"
+  done < "$TMP/directives"
+}
+
 # validate <hr file>: one line per patch that the judge cannot read as Flux
-# applies it; nothing when every patch is a strategy patch of a Deployment.
+# applies it; nothing when every patch is a strategy patch of a Deployment or
+# leaves the judge's reading alone (other_patch).
 validate() {
   local hr="$1" i j n m p target bad
   n="$(yq '.spec.postRenderers | length' "$hr")"
@@ -117,6 +162,10 @@ validate() {
     m="$(yq ".spec.postRenderers[$i].kustomize.patches | length" "$hr")"
     for ((j = 0; j < m; j++)); do
       p=".spec.postRenderers[$i].kustomize.patches[$j]"
+      if ! strategy_patch "$hr" "$p"; then
+        other_patch "$hr" "$p"
+        continue
+      fi
       bad="$(only "$hr" "$p" target patch)"
       [ -z "$bad" ] || echo "$p carries more than target and patch: $bad"
       bad="$(only "$hr" "$p.target" group version kind name namespace)"
@@ -177,6 +226,7 @@ effective() {
     m="$(yq ".spec.postRenderers[$i].kustomize.patches | length" "$hr")"
     for ((j = 0; j < m; j++)); do
       p=".spec.postRenderers[$i].kustomize.patches[$j]"
+      strategy_patch "$hr" "$p" || continue
       d="$(yq "$p.target.name" "$hr")"
       yq "$p.patch" "$hr" > "$TMP/patch.yaml"
       yq ea -N '. as $item ireduce ({}; . * $item)' "$out/$d.yaml" "$TMP/patch.yaml" > "$TMP/merged.yaml"
@@ -268,7 +318,7 @@ grep -q -E '^harbor-jobservice mounts a ReadWriteOnce claim and rolls with Rolli
   || fail "case 4: the judge of case 2 does not name harbor-jobservice on a patch that rolls it: $(tr '\n' ';' < "$TMP/judged")"
 say "[bp-harbor] roll case 4: PASS"
 
-say "[bp-harbor] roll case 5: every patch is a strategy patch of a Deployment; --effective"
+say "[bp-harbor] roll case 5: every patch is a strategy patch of a Deployment or leaves the judge's reading alone; --effective"
 validate "$TMP/hr.yaml" > "$TMP/problems"
 [ ! -s "$TMP/problems" ] || fail "case 5: $(tr '\n' ';' < "$TMP/problems")"
 [ "$(yq '[.spec.postRenderers[].kustomize.patches[]] | length' "$TMP/hr.yaml")" -ge 1 ] \
@@ -282,6 +332,21 @@ yq '.spec.postRenderers[0].kustomize.patches[0].target.kind = "StatefulSet"' "$T
 validate "$TMP/hr-kind.yaml" > "$TMP/problems"
 grep -q -F -e 'not a Deployment' "$TMP/problems" \
   || fail "case 5: a patch whose target is no Deployment is not refused: $(tr '\n' ';' < "$TMP/problems")"
+# The patches that are no strategy patch: the slot's own pass, and one that
+# moves the spread or replaces the pod spec is refused.
+others="$(yq '[.spec.postRenderers[].kustomize.patches[] | select((.patch | from_yaml | .spec.strategy) == null)] | length' "$TMP/hr.yaml")"
+[ "$others" -ge 1 ] || fail "case 5: HelmRelease bp-harbor carries no patch besides strategy patches, expected the database login of harbor-core"
+k="$(yq '[.spec.postRenderers[0].kustomize.patches[] | (.patch | from_yaml | .spec.template.spec.containers | tag)] | to_entries | map(select(.value == "!!seq")) | .[0].key' "$TMP/hr.yaml")"
+[ "$k" != null ] || fail "case 5: no patch of postRenderers[0] carries containers"
+yq ".spec.postRenderers[0].kustomize.patches[$k].patch |= sub(\"spec:\n      containers:\", \"spec:\n      topologySpreadConstraints: []\n      containers:\")" "$TMP/hr.yaml" > "$TMP/hr-spread.yaml"
+validate "$TMP/hr-spread.yaml" > "$TMP/problems"
+grep -q -F -e 'sets spec.template.spec.topologySpreadConstraints' "$TMP/problems" \
+  || fail "case 5: a login patch that also sets the spread is not refused: $(tr '\n' ';' < "$TMP/problems")"
+# $$ is one $ in the replacement of sub.
+yq ".spec.postRenderers[0].kustomize.patches[$k].patch |= sub(\"spec:\n      containers:\", \"spec:\n      \$\$patch: replace\n      containers:\")" "$TMP/hr.yaml" > "$TMP/hr-replace.yaml"
+validate "$TMP/hr-replace.yaml" > "$TMP/problems"
+grep -q -F -e 'carries the directive spec.template.spec.$patch=replace' "$TMP/problems" \
+  || fail "case 5: a login patch that replaces the pod spec is not refused: $(tr '\n' ';' < "$TMP/problems")"
 SLOT="$slot" bash "$0" --effective harbor-registry "$chart_dir" > "$TMP/effective.json"
 [ "$(grep -c . "$TMP/effective.json")" = 1 ] || fail "case 5: --effective harbor-registry printed $(grep -c . "$TMP/effective.json") lines, expected 1"
 v="$(yq -p=json -o=yaml '(.replicas | tostring) + "," + .strategy.type + "," + (.strategy.rollingUpdate.maxUnavailable | tostring) + "," + (.strategy.rollingUpdate.maxSurge | tostring)' "$TMP/effective.json")"

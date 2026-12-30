@@ -19,7 +19,8 @@ A count above "max" fails. A file with a hit that is not in "allow" fails. A cou
 passes with a NOTE that says to lower it.
 
 Hard rules, on every .yaml or .yml file under platform/kagent/ or products/agents-<name>/:
-  G7a  a line that sets the key apiKeySecret.
+  G7a  a line that sets the key apiKeySecret, outside a YAML document with a top-level line
+       "kind: CustomResourceDefinition" (its schema declares the key, it cannot set it).
   G7b  a line that is not a comment and names a tool of the baseline's forbiddenTools as a
        whole word ("_", "-", letters and digits next to it do not end a word).
   G7c  under products/agents-<name>/ only: a YAML document (documents split at lines that start
@@ -91,6 +92,7 @@ AGENT_TREE = re.compile(r"^(?:platform/kagent/|products/agents-[^/]+/)")
 PRODUCT = re.compile(r"^(products/agents-[^/]+)/")
 API_KEY = re.compile(rb"^\s*(?:-\s+)?[\"']?apiKeySecret[\"']?\s*:")
 KIND_AGENT = re.compile(r"^kind:\s*[\"']?Agent[\"']?\s*(?:#.*)?$")
+KIND_CRD = re.compile(rb"^kind:\s*[\"']?CustomResourceDefinition[\"']?\s*(?:#.*)?$")
 NAME = r"[\"']?([a-z0-9][a-z0-9.-]*)[\"']?\s*(?:[,}#].*)?$"
 FLOW_NAME = re.compile(r"^metadata:\s*\{\s*name:\s*" + NAME)
 BLOCK_NAME = re.compile(r"^(\s+)name:\s*" + NAME)
@@ -104,12 +106,10 @@ class CannotJudge(Exception):
 
 
 def list_files(root):
-    r = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0:
         raise CannotJudge("git cannot list the files: " + r.stderr.decode("utf-8", "replace").strip())
-    paths = sorted({p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
-    paths = [p for p in paths if os.path.isfile(os.path.join(root, p)) and not os.path.islink(os.path.join(root, p))]
+    paths = [p for p in sorted({p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p}) if os.path.isfile(os.path.join(root, p)) and not os.path.islink(os.path.join(root, p))]
     if not paths:
         raise CannotJudge("no file was found under " + root)
     return paths
@@ -199,8 +199,7 @@ def case_error(path, name):
 
 def judge(root, base=None, write=False):
     """Returns (exit code, output lines)."""
-    path = os.path.join(root, BASELINE)
-    old = None
+    path, old = os.path.join(root, BASELINE), None
     try:
         files = list_files(root)
         if os.path.isfile(path):
@@ -218,8 +217,7 @@ def judge(root, base=None, write=False):
                 old = parse_baseline(r.stdout.decode("utf-8"), "%s at %s" % (BASELINE, base))
     except CannotJudge as e:
         return 2, ["%s: cannot judge: %s" % (ME, e)]
-    hits = {k: {} for k in KEYS}
-    g7 = {"G7a": [], "G7b": [], "G7c": []}
+    hits, g7 = {k: {} for k in KEYS}, {"G7a": [], "G7b": [], "G7c": []}
     tool = re.compile(rb"(?<![A-Za-z0-9_-])(?:" + b"|".join(re.escape(t.encode()) for t in ft) + rb")(?![A-Za-z0-9_-])")
     for p in files:
         with open(os.path.join(root, p), "rb") as f:
@@ -231,8 +229,13 @@ def judge(root, base=None, write=False):
                     hits[key][p] = n
         if not (AGENT_TREE.match(p) and p.endswith((".yaml", ".yml"))):
             continue
-        for i, l in enumerate(data.split(b"\n"), 1):
-            if API_KEY.match(l):
+        lines, schema, start = data.split(b"\n"), set(), 0  # schema: the line numbers of the documents (split at "---") that are definitions
+        for j, l in enumerate(lines + [b"---"]):
+            if l.startswith(b"---"):
+                schema.update(range(start + 1, j + 1) if any(KIND_CRD.match(x) for x in lines[start:j]) else ())
+                start = j + 1
+        for i, l in enumerate(lines, 1):
+            if API_KEY.match(l) and i not in schema:
                 g7["G7a"].append("FAIL G7a: %s:%d sets apiKeySecret" % (p, i))
             if not l.lstrip().startswith(b"#") and tool.search(l):
                 g7["G7b"].append("FAIL G7b: %s:%d names a forbidden tool" % (p, i))
@@ -263,8 +266,7 @@ def judge(root, base=None, write=False):
                 for k in KEYS if rules[k]["max"] > old[1][k]["max"]]
         out += ["FAIL forbiddenTools: %s was listed at %s and is gone" % (t, base) for t in old[0] if t not in ft]
     fails = sum(1 for l in out if l.startswith("FAIL "))
-    out += ["%s=%d" % (k, counts[k]) for k in KEYS[:6]] + ["%s=%d" % (k, len(g7[k])) for k in sorted(g7)]
-    out.append("G7d=%d" % counts["G7d"])
+    out += ["%s=%d" % (k, counts[k]) for k in KEYS[:6]] + ["%s=%d" % (k, len(g7[k])) for k in sorted(g7)] + ["G7d=%d" % counts["G7d"]]
     if fails:
         out.append("%s: FAIL, %d finding(s)%s" % (ME, fails, "; the baseline was not written" if write else ""))
         return 1, out
@@ -286,8 +288,7 @@ def build(t, files, baseline):
 
 def commit(t):
     subprocess.run(["git", "-C", t, "add", "-A"], check=True)
-    subprocess.run(["git", "-C", t, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-                    "commit", "-q", "-m", "t"], check=True)
+    subprocess.run(["git", "-C", t, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "t"], check=True)
 
 
 def self_test():
@@ -330,6 +331,8 @@ def self_test():
         ("G7a fails on apiKeySecret", {"platform/kagent/c/m.yaml": "spec:\n  apiKeySecret: k\n"}, None, 1, "FAIL G7a: platform/kagent/c/m.yaml:2"),
         ("G7a skips a comment", {"platform/kagent/m.yaml": "# apiKeySecret: k\n"}, None, 0, "G7a=0"),
         ("G7a reads only the agent trees", {"platform/other/m.yaml": "apiKeySecret: k\n"}, None, 0, "G7a=0"),
+        ("G7a skips a definition's schema", {"platform/kagent/c/d.yaml": "---\nkind: CustomResourceDefinition\nspec:\n  apiKeySecret:\n    type: string\n"}, None, 0, "G7a=0"),
+        ("G7a reads the other documents of a definition's file", {"platform/kagent/c/d.yaml": "kind: CustomResourceDefinition\nspec:\n  apiKeySecret: {}\n---\nkind: ModelConfig\nspec:\n  apiKeySecret: k\n"}, None, 1, "FAIL G7a: platform/kagent/c/d.yaml:7"),
         ("G7b fails on a forbidden tool", {pa: "tools: [get_x, create_application]\n"}, None, 1, "FAIL G7b: %s:1" % pa),
         ("G7b fails on a list item", {"platform/kagent/t.yml": "tools:\n- create_application\n"}, None, 1, "FAIL G7b: platform/kagent/t.yml:2"),
         ("G7b needs a whole word", {pa: "tools: [create_applications, create_application_x, re-create_application, create_application-2]\n"}, None, 0, "G7b=0"),

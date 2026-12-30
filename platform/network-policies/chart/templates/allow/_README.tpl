@@ -5,7 +5,10 @@ A namespace under default deny (chart value enforcedNamespaces, object
 baseline-default-deny) receives only what its allow object lets in, and sends
 only DNS to the cluster resolver and what its allow object lets out. The
 allow object of namespace <namespace> is written in this folder, in the file
-<namespace>.yaml, and in no other place.
+<namespace>.yaml, and in no other place; the one exception is the namespaces
+of the cloud's own disk driver, which a provider pack names (chart value
+cloudDrivers): cloud-drivers.yaml renders theirs from one rule set, so that
+no shared file names a cloud.
 
 THE RULE TEMPLATE. A whole file, for a namespace named gitea (the ports and
 peers are an illustration of the form, not the rules of that namespace):
@@ -37,8 +40,12 @@ The rules of an allow file:
      is a namespace, by the label io.kubernetes.pod.namespace in each endpoint
      selector; the namespaces of the Organizations, whose names are not fixed,
      by their namespace label openova.io/tier (the key
-     io.cilium.k8s.namespace.labels.openova.io/tier, operator In); one of the
-     entities ingress, kube-apiserver, host and remote-node; a range; or, for
+     io.cilium.k8s.namespace.labels.openova.io/tier, operator In); the session
+     pods of the access plane, by the one label access.openova.io/session "true"
+     alone, without a namespace, because that label is fenced by admission and
+     its holders are as narrow as a namespace; one of the
+     entities ingress, kube-apiserver, host and remote-node (and, in the
+     ingress of a pods entry, world and cluster: rule 6); a range; or, for
      egress, a DNS name. A peer that may run in the other region also names
      the key io.cilium.k8s.policy.cluster with Exists, without which Cilium
      matches only the local cluster. A chart value that names a service
@@ -63,6 +70,22 @@ The rules of an allow file:
      step is in no chart default: it is admitted both before the step and
      after it, the local endpoint by its namespace, or through the gateway by
      its DNS name and the entities ingress, host and remote-node on 443.
+  6. A rule that only some pods of the namespace need goes into the list
+     `pods` of the rules, in an entry that selects those pods by the labels
+     their chart (or the component that creates them) gives them:
+     matchLabels, or matchExpressions terms with the operator In. The helper
+     renders the entry as one rule of `specs` of the same object, for the
+     pods of the namespace that are not session pods and carry those labels.
+     Cilium admits for a pod the union of every rule that selects it, so a
+     rule for an outside host selects the pods that dial it, never the whole
+     namespace when another pod of it must find that host closed (the
+     hand-over proof's test Job of namespace catalyst must find the
+     mothership closed while other Jobs of the namespace fetch from it). The
+     ingress of a pods entry may name the entity world, the internet as the
+     caller of a public listener (the name servers on port 53), and the
+     entity cluster, every pod and node of the cluster as the caller of the
+     cluster resolver (CoreDNS of kube-system on port 53); no other rule
+     names them.
 
 THE STANDING RULE. A change that adds a kit namespace, or that adds a flow to
 a namespace in enforcedNamespaces (a step of the cutover that moves one

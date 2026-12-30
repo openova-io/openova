@@ -9,7 +9,7 @@
 catalystBlueprint:
   upstream:
     chart: falco
-    version: "8.0.2"
+    version: "9.2.2"
     repo: "https://falcosecurity.github.io/charts"
 
 # ─── Upstream chart values (subchart key: falco) ─────────────────────────
@@ -26,7 +26,7 @@ falco:
   image:
     registry: harbor.openova.io
     repository: proxy-dockerhub/falcosecurity/falco
-    tag: "0.43.1"
+    tag: "0.45.2"
     pullPolicy: IfNotPresent
 
   # falcoctl — the artifact-install initContainer + artifact-follow sidecar
@@ -63,7 +63,10 @@ falco:
     log_level: info
     priority: notice
 
-  # Resources — DaemonSet pod per host, modest defaults.
+  # Resources — DaemonSet pod per host. The CPU request stays above the rule of
+  # tools/guards/cmd/kit-policies/agents.go: the sensor's use grows with the load
+  # of the other Pods, and a sensor without CPU drops events. Lower it only after
+  # a reading under load.
   resources:
     requests:
       cpu: 100m
@@ -77,18 +80,58 @@ falco:
   # not exist yet on a fresh Sovereign).
   serviceMonitor:
     create: false
+  # The periodic metrics event (CMP-101): once an hour the sensor emits the
+  # rule "Falco internal: metrics snapshot" (priority Informational) as an
+  # output, and the side-car publishes it with the detections. It is the
+  # heartbeat of the runtime detections: catalyst-api reports the sensor as
+  # not reporting when no event, this one included, arrived in 24 hours.
+  # No metrics Service is created: nothing scrapes it.
   metrics:
-    enabled: false
+    enabled: true
+    interval: 1h
+    outputRule: true
+    service:
+      create: false
 
-  # Falcosidekick — event router for the SIEM pipeline. Default disabled;
-  # per-Sovereign overlays enable it once bp-opensearch reconciles.
+  # Falcosidekick — the side-car that publishes every event of the sensor
+  # to NATS (CMP-101): the subject is the fixed string of contract C3
+  # (docs/contracts/C3-event-subjects.yaml), captured by the JetStream stream
+  # CATALYST_ORG, and catalyst-api reads it from the stream of its own
+  # region. The address is the in-cluster NATS that catalyst-api uses
+  # (the default of CATALYST_NATS_URL).
+  #
+  # The NATS minimum priority is left unset on purpose: lab test CMP-S2
+  # (docs/ledger/plan/spikes/CMP-S2.md) measured that the side-car ignores
+  # it when it is given as the chart gives it, and that a working filter at
+  # warning would drop the Informational metrics event, the heartbeat.
+  # catalyst-api drops detections below the model's runtime.minPriority.
+  #
+  # The image goes through the Sovereign-local Harbor proxy and the pod has
+  # requests, as the sensor's own (#5017-class): the harbor-proxy-pull
+  # policy denies a raw docker.io image.
   falcosidekick:
-    enabled: false
+    enabled: true
     replicaCount: 1
+    image:
+      registry: harbor.openova.io
+      repository: proxy-dockerhub/falcosecurity/falcosidekick
+      tag: "2.32.0"
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    config:
+      nats:
+        hostport: "nats://nats-jetstream.nats-system.svc.cluster.local:4222"
+        subjecttemplate: "catalyst.security.runtime_detected.v1"
     webui:
       enabled: false
 
-  # Service — ClusterIP, port 8765 for gRPC events / health.
+  # Service — ClusterIP, port 9765 of the k8saudit webhook. The sensor has
+  # no gRPC server or output since 0.44 (dropped upstream).
   services:
     - name: k8saudit-webhook
       ports:

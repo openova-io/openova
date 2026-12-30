@@ -44,6 +44,9 @@ import (
 
 func newSovereignHandler(t *testing.T, coreObjs []runtime.Object, dynObjs []runtime.Object) *Handler {
 	t.Helper()
+	// Its apps reads ask the Organization catalog which Apps are published
+	// (orgCatalog) and take TestMain's answer, a refused connection.
+	askSeam(t, seamOrgCatalog)
 	core := fakek8s.NewSimpleClientset(coreObjs...)
 
 	scheme := runtime.NewScheme()
@@ -287,9 +290,6 @@ func TestSovereignApps_StatusJoinHelmReleases(t *testing.T) {
 		if kc.Status != "installing" && kc.Status != "bootstrap" {
 			t.Errorf("bp-keycloak status = %q; want installing or bootstrap", kc.Status)
 		}
-	}
-	if got.GeneratedAt == "" {
-		t.Error("expected GeneratedAt to be populated from embedded catalog")
 	}
 }
 

@@ -1,11 +1,15 @@
 // secondary_kubeconfig_forward_client.go — #6058.
 //
 // `secondaryKubeconfigForwardClient` (deployment_handover_export.go) is the
-// test seam that lets the #6015 suite drive the REAL
-// reforwardSecondaryKubeconfigsToChild / runSecondaryKubeconfigDelivery
-// against an httptest server instead of re-implementing the production loop.
-// Keeping that seam is right — a test that re-implements the loop cannot fail
-// on a defect in the loop.
+// test seam that lets a test drive the REAL one-shot hand-over export
+// (exportSecondaryKubeconfigsToChild) against an httptest server instead of
+// re-implementing it. Keeping that seam is right — a test that re-implements
+// the sender cannot fail on a defect in the sender.
+//
+// The account below names the standing re-forward and its delivery loop,
+// which were the reader when the race was caught. SOV-340 deleted both: the
+// parent sends a Sovereign nothing on a period. The one-shot export runs on a
+// detached goroutine too, so the guard stays.
 //
 // What was wrong is that it was a PLAIN package var, written by one goroutine
 // and read by another with nothing in between:
@@ -42,8 +46,8 @@ import (
 var secondaryKubeconfigForwardClientMu sync.RWMutex
 
 // currentSecondaryKubeconfigForwardClient resolves the seam and builds a
-// client. This is the ONLY read path; reforwardSecondaryKubeconfigsToChild
-// calls it once per pass.
+// client. This is the ONLY read path; exportSecondaryKubeconfigsToChild
+// calls it once per export.
 func currentSecondaryKubeconfigForwardClient() *http.Client {
 	secondaryKubeconfigForwardClientMu.RLock()
 	build := secondaryKubeconfigForwardClient

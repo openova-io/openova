@@ -20,7 +20,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -36,6 +36,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 3m
   interval: 15m
   releaseName: cert-manager
   targetNamespace: cert-manager
@@ -56,7 +59,7 @@ spec:
       # 1.2.6 (issue #3734): the two Catalyst ClusterIssuers split out to
       # bp-cert-manager-issuers (slot 02a) to dodge the helm-controller
       # RESTMapper-cache CRD-ordering race. crd-gate Job/RBAC stay here.
-      version: 1.2.10
+      version: 1.2.12
       sourceRef:
         kind: HelmRepository
         name: bp-cert-manager

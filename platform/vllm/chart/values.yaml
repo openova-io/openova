@@ -1,192 +1,109 @@
-# Catalyst Blueprint scratch chart for vLLM — no upstream Helm chart is
-# published by vllm-project. All values consumed by templates/ in this
-# chart.
-#
-# Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every
-# operationally-meaningful value (model, GPU count, context length,
-# memory utilization) is configurable; cluster overlays in
-# clusters/<sovereign>/ may override any of these without rebuilding the
-# Blueprint OCI artifact.
+# bp-vllm: one chat model served by vLLM's OpenAI-compatible server, with tool
+# calls, behind the model gateway. The serving rules this chart holds are in
+# README.md and docs/adr/0034-later-products-ai-hub-and-open-banking.md.
+# The keys home, enabled, model, gpu, cache, startup, apiKey, hubToken and
+# networkPolicy are the Blueprint's configSchema (blueprint.yaml); the chart
+# refuses a value the schema refuses.
 
-catalystBlueprint:
-  upstream:
-    chart: ""               # scratch chart — no upstream Helm chart
-    version: ""
-    repo: ""
-    images:
-      # Harbor-proxy path (kyverno K1 enforce) — see vllm.image below.
-      vllm: "harbor.openova.io/proxy-dockerhub/vllm/vllm-openai"
+# home: true in the region that serves the model plane. The kit slot sets it
+# from SECONDARY_EDGE_SUSPEND.
+home: false
+# enabled: the Sovereign serves a self-hosted chat model. The kit slot sets it.
+# The chart renders its workloads only when home and enabled are both true.
+enabled: false
 
-# ─── vLLM inference server ───────────────────────────────────────────────
-vllm:
-  enabled: true
+# model: ONE chat model per release.
+#   source:         oci://<registry>/<path>@sha256:<64 hex> (a model image of the
+#                   Sovereign's registry, by digest) or hf://<owner>/<name>.
+#   revision:       the 40-character commit of an hf:// model; refused for oci://.
+#                   An overlay that serves an oci:// model sets revision: ""
+#                   (null in a Kustomize patch deletes the key, this default
+#                   comes back and the chart refuses it).
+#   servedName:     the model name a request gives; the gateway's upstream model.
+#   contextLength:  the longest prompt plus answer, in tokens (at least 1024).
+#   toolCallParser: vLLM's parser of the model's tool-call format, for example
+#                   hermes, mistral or llama3_json. Tool calls are always on.
+#   quantization:   "", fp8 or awq.
+# The default is a small chat model the CPU smoke render can name; a Sovereign
+# sets its own in the kit slot.
+model:
+  source: hf://Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  servedName: qwen2.5-1.5b-instruct
+  contextLength: 4096
+  toolCallParser: hermes
+  quantization: ""
 
-  # Solo-Sovereign minimum — single replica. Per-Sovereign overlays bump
-  # for HA once a regional Sovereign serves multiple tenants.
-  replicas: 1
+# gpu: the accelerators of the one serving Pod, all on one node.
+#   count:             0 to 8. 0 runs on CPU, a smoke test only: it needs a CPU
+#                      build of the image (the default image is a CUDA build).
+#   pool:              required when count is above 0: the node pool, matched on
+#                      the node label catalyst.openova.io/pool. The Pod tolerates
+#                      openova.io/gpu=true:NoSchedule and is split over count
+#                      GPUs (tensor parallel).
+#   memoryUtilization: the share of each GPU's memory vLLM takes (0.5 to 0.98).
+gpu:
+  count: 0
+  memoryUtilization: 0.9
 
-  # Pinned upstream image tag. DO NOT use floating tags per
-  # docs/INVIOLABLE-PRINCIPLES.md #4. vllm-openai 0.6.4 is the latest
-  # GA release as of 2026-04 with stable Llama-3.1-8B support.
-  #
-  # Image MUST pull through the Sovereign's local Harbor proxy
-  # (kyverno K1 `harbor-proxy-pull` ENFORCING — allowed globs are
-  # `*/proxy-*/*` or `*/openova-io/*`; a bare `vllm/vllm-openai`
-  # docker.io ref is DENIED at admission on first scale-up, #3380
-  # row D). `harbor.openova.io/proxy-dockerhub/...` is the canonical
-  # default every chart uses (cnpg/flux/guacamole/openbao/...) and the
-  # bootstrap-kit slot overlays the host via `${REGISTRY_MIRROR}` so a
-  # post-cutover Sovereign rewrites it to its local Harbor.
-  image:
-    repository: harbor.openova.io/proxy-dockerhub/vllm/vllm-openai
-    tag: "v0.6.4"
-    pullPolicy: IfNotPresent
+# cache: the model's weights on a claim, so a restart does not fetch them again.
+#   sizeGi:       whole Gi, at least 10.
+#   storageClass: "" takes the cluster's default class.
+cache:
+  sizeGi: 20
+  storageClass: ""
 
-  # Model — default to Llama-3.1-8B-Instruct (fits on a single 24GB GPU
-  # at fp16). Per-Sovereign overlays override per tenant requirement
-  # (e.g. Qwen3-32B-AWQ on multi-GPU nodes, smaller model on dev).
-  model: "meta-llama/Llama-3.1-8B-Instruct"
+# startup: loadSeconds is how long the model takes to load; the startup probe
+# allows one and a half times that before the kubelet restarts the server.
+startup:
+  loadSeconds: 600
 
-  # vLLM REST API port (OpenAI-compatible). Catalyst convention is 8000
-  # for inference servers; bp-llm-gateway routes to this on the
-  # ClusterIP.
-  port: 8000
+# The server image, by digest: vllm/vllm-openai v0.6.4.post1 (linux/amd64, CUDA).
+image: harbor.openova.io/proxy-dockerhub/vllm/vllm-openai:v0.6.4.post1@sha256:55a88146a4da0b6e193431b5b1d3492dfd7bebdc16919df4d031273e85a6157c
+port: 8000
 
-  # vLLM engine knobs — every one operator-tunable.
-  args:
-    maxModelLen: 8192               # --max-model-len
-    gpuMemoryUtilization: 0.9       # --gpu-memory-utilization
-    dtype: "auto"                   # --dtype (auto|half|float16|bfloat16|float|float32)
-    quantization: ""                # --quantization (awq|gptq|fp8|empty for none)
-    tensorParallelSize: 1           # --tensor-parallel-size
-    enablePrefixCaching: false      # --enable-prefix-caching
-    extraArgs: []                   # arbitrary extra CLI args appended verbatim
+# CPU and memory of the server. The GPU limit is gpu.count, set by the chart.
+resources:
+  requests:
+    cpu: "2"
+    memory: 8Gi
+  limits:
+    memory: 16Gi
 
-  # GPU configuration — DEFAULT FALSE for the dev/CPU path. A real
-  # production Sovereign overlays this to true with `gpu.count: N` to
-  # match the node's `nvidia.com/gpu` capacity. CPU mode is non-trivial
-  # in vLLM (extremely slow); offered only as a smoke-test path on
-  # dev Sovereigns without GPU hardware.
-  gpu:
-    enabled: false
-    count: 1                        # number of nvidia.com/gpu requested
-    nodeSelector: {}                # e.g. {gpu-type: a100} for tier routing
-    tolerations: []                 # e.g. [{key: nvidia.com/gpu, effect: NoSchedule}]
+# Shared memory of the server (/dev/shm), used between tensor-parallel workers.
+shmSize: 8Gi
 
-  # Resources — split CPU vs GPU shape because they differ wildly.
-  resources:
-    cpu:
-      requests:
-        cpu: "2"
-        memory: "8Gi"
-      limits:
-        cpu: "8"
-        memory: "16Gi"
-    gpu:
-      requests:
-        cpu: "4"
-        memory: "16Gi"
-      limits:
-        cpu: "16"
-        memory: "64Gi"
+# apiKey: the key a request must send as "Authorization: Bearer <key>".
+# secretProviderClass names a SecretProviderClass of the release's namespace
+# that mounts ONE file, config.yaml, holding the single line
+#   api-key: "<key>"
+# (quoted, so a key of digits stays a string). The server reads it as its
+# config file (--config); the function test reads it too. "" serves without a key;
+# the network policy then is the only gate. The model gateway sends no key to its
+# selfhosted back end yet, so a key refuses the gateway's requests until it does.
+apiKey:
+  secretProviderClass: ""
 
-  # HuggingFace token — pulled from External Secret on Sovereigns where
-  # gated models (Llama family) are served. Empty = anonymous, only
-  # works for fully-public models.
-  huggingfaceToken:
-    enabled: false
-    secretName: ""                  # ExternalSecret-managed K8s Secret
-    secretKey: "token"
+# hubToken: for a gated hf:// model only. secretProviderClass names a
+# SecretProviderClass that mounts ONE file, hf-token, holding the hub token.
+hubToken:
+  secretProviderClass: ""
 
-  # Model cache — backing PVC so model weights survive pod restarts and
-  # rolling upgrades. Default is emptyDir so a fresh Sovereign smoke-
-  # tests without provisioning storage; production overlays MUST switch
-  # to a PVC bound to a SeaweedFS / longhorn class.
-  modelCache:
-    type: emptyDir                  # emptyDir | pvc
-    pvc:
-      claimName: ""
-      storageClass: ""
-      size: "100Gi"
-
-  # SecurityContext — non-root. vLLM container runs as UID 1000.
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    fsGroup: 1000
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: false   # vllm writes triton compile cache to /root/.triton
-    capabilities:
-      drop: ["ALL"]
-
-  # Liveness + readiness — vLLM exposes /health on the API port.
-  probes:
-    liveness:
-      path: /health
-      initialDelaySeconds: 600      # model load can take many minutes for 8B+
-      periodSeconds: 30
-      timeoutSeconds: 10
-    readiness:
-      path: /health
-      initialDelaySeconds: 60
-      periodSeconds: 15
-      timeoutSeconds: 10
-
-# ─── Service ─────────────────────────────────────────────────────────────
-service:
-  type: ClusterIP
-  port: 8000
-  targetPort: 8000
-  annotations: {}
-
-# ─── ServiceAccount ──────────────────────────────────────────────────────
-serviceAccount:
-  create: true
-  name: ""
-  annotations: {}
-
-# ─── ConfigMap (chat template / engine config overrides) ─────────────────
-# vLLM accepts a chat-template file via --chat-template; per-tenant
-# overlays may set additional engine-config knobs here.
-configMap:
-  enabled: true
-  chatTemplate: ""                  # raw Jinja2 chat template; empty = use model default
-  extraConfig: {}                   # arbitrary key:value rendered into vllm-config.yaml
-
-# ─── ServiceMonitor — DEFAULT FALSE per docs/BLUEPRINT-AUTHORING.md §11.2
-# vLLM exposes Prometheus metrics on the API port at /metrics. The
-# `monitoring.coreos.com/v1` CRD ships with kube-prometheus-stack — a
-# downstream Application Blueprint that depends on the bootstrap-kit.
-# Defaulting `enabled: true` would render a ServiceMonitor that the
-# apiserver rejects on a fresh Sovereign install.
-#
-# Operator opts in via clusters/<sovereign>/bootstrap-kit/39-vllm.yaml
-# values overlay once kube-prometheus-stack reconciles.
-serviceMonitor:
-  enabled: false
-  interval: "30s"
-  scrapeTimeout: "10s"
-  path: "/metrics"
-  labels: {}
-
-# ─── NetworkPolicy (egress to HuggingFace + ingress from gateway) ────────
+# networkPolicy: ingress only from the model gateway's namespace (and the
+# release's function test) on the serving port; egress to cluster DNS and,
+# when hubEgress is true, to public addresses on 443 for an hf:// model.
 networkPolicy:
-  enabled: false
-  # Namespace where bp-llm-gateway runs (slot 40). Per-Sovereign
-  # overlays override if gateway lives elsewhere.
-  llmGatewayNamespace: "ai-runtime"
-  # Allow egress to HuggingFace Hub for model download. Disable on air-
-  # gapped Sovereigns where models are pre-downloaded into the PVC.
-  allowHuggingfaceEgress: true
+  enabled: true
+  llmGatewayNamespace: "model-gateway"
+  hubEgress: false
 
-# ─── HorizontalPodAutoscaler — DEFAULT FALSE ─────────────────────────────
-# vLLM scaling is non-trivial (model load takes minutes); HPA off by
-# default to avoid scale-up flapping. Per-Sovereign overlays enable on
-# multi-GPU clusters with hot pre-warmed pools.
-hpa:
-  enabled: false
-  minReplicas: 1
-  maxReplicas: 4
-  targetCPUUtilizationPercentage: 80
-  targetMemoryUtilizationPercentage: 80
+# functionTest: `helm test` sends one chat request with one tool definition and
+# passes when the answer holds a tool call. timeoutSeconds is the bound T of
+# docs/RUNBOOKS.md section 4.5, equal to the release's install timeout; the test
+# waits for the model to load until 120 seconds before it.
+functionTest:
+  image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+  timeoutSeconds: 300
+
+nameOverride: ""
+fullnameOverride: ""

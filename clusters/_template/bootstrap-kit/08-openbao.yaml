@@ -3,21 +3,10 @@
 # Wrapper chart: platform/openbao/chart/
 # Catalyst-curated values: platform/openbao/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
-#
-# G92.2 #2661 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt (kubeconfig
-# Secret exported by bp-mgmt-vcluster slot 58). Per docs/SOVEREIGN-
-# MULTI-REGION-DOD.md §A4 the secret backend lives in MGMT so it's
-# co-located with catalyst-api / org-services. The HR CR itself lives
-# in host ns `mgmt` so helm-controller resolves the kubeConfig Secret
-# from the same namespace (Flux v2 SecretReference contract). The
-# bp-cnpg-backed audit/storage adjuncts continue to use the host's
-# CNPG-operator-reconciled Service via cross-vCluster DNS (vCluster
-# CoreDNS forwards unknown queries to host kube-dns).
 
 ---
 # Host namespace for openbao's host-bridge Secret (openbao-sso-oidc-credentials).
-# #3642 re-homed openbao into the mgmt vCluster; its host-MINTED SSO Secret lands
+# openbao's host-MINTED SSO Secret lands
 # in this HOST `openbao` namespace and the raw ExternalSecret (now in the
 # bootstrap-kit-crs tier) targets it. Flux applies Namespace kinds before
 # namespaced resources, so declaring it here guarantees it exists before
@@ -40,7 +29,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -48,13 +37,6 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-openbao
-  # G92.2 #2661: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
-  # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
-  # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
-  # the Helm valuesFrom lookup of secrets like 'object-storage'
-  # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   labels:
     catalyst.openova.io/slot: "08"
@@ -97,6 +79,15 @@ spec:
     # cross-ns (flux-system).
     - name: bp-cnpg
       namespace: flux-system
+    # SEC-330: the listener certificate is a cert-manager Certificate
+    # (templates/listener-tls.yaml); the CRDs and the controller come from
+    # bp-cert-manager. Its authority is the chart's own (a self-signed Issuer
+    # and the ClusterIssuer openbao-listener-ca of that template), so no
+    # issuer of bp-cert-manager-issuers is needed: depending on that release
+    # would pull it into every kit that holds this one, the local pack's too,
+    # where the mesh test makes sovereign-mesh-ca itself.
+    - name: bp-cert-manager
+      namespace: flux-system
   chart:
     spec:
       chart: bp-openbao
@@ -114,7 +105,7 @@ spec:
       # byte-identical. Pin in lockstep.
       # 1.2.42 (#3562 #3373): unwedge the install — snapshot-replication.yaml
       # defaulted the S3-creds Role/RoleBinding namespace to `seaweedfs`, which
-      # #3477 re-homed INTO the rtz vCluster (host ns gone), so `helm install`
+      # #3477 re-homed INTO a vCluster (host ns gone), so `helm install`
       # FAILED `namespaces "seaweedfs" not found` → openbao ✗ → sso-bridge ✗ →
       # gitea hang → catalyst-platform ✗ → console 000 (hw144). $credNs now
       # defaults to the release ns (where the CronJob's secretKeyRef reads the
@@ -195,7 +186,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.109
+      version: 1.2.134
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -208,9 +199,6 @@ spec:
   # initialised — the init hook drives that out-of-band). Replaces
   # PR #221 spec.timeout: 15m.
   install:
-    # G92.2 #2661: createNamespace=true so helm-controller provisions
-    # the inner `openbao` namespace inside the mgmt vCluster on first
-    # install.
     createNamespace: true
     disableWait: true
     timeout: 15m
@@ -273,12 +261,16 @@ spec:
     # zero-touch on every fresh Sovereign.
     sso:
       sovereignFqdn: ${SOVEREIGN_FQDN}
-    # Issue #517: with spec.releaseName=openbao the upstream openbao chart's
-    # `fullname` is just `openbao` (Release.Name contains the chart name), so
-    # the Service is `openbao` in the openbao namespace. The chart's own
-    # clients (configuration reconciler, sign-on reconciler, function test)
-    # dial this address.
-    baoAddress: http://openbao.openbao.svc.cluster.local:8200
+    # SEC-330: the listener stage (tls, both-clients-plain, both-clients-tls;
+    # platform/openbao values listenerStage). The chart's own clients dial
+    # the Service openbao of the stage (Issue #517: with
+    # spec.releaseName=openbao the fullname is just `openbao`). The kit's
+    # default is the first stage, both-clients-plain: the server serves both
+    # ports and the clients dial the plain one. The chart hands the address
+    # and the CA file of the stage to the raw manifests of
+    # clusters/_template/infrastructure in the ConfigMap openbao-client-vars.
+    # docs/RUNBOOKS.md section 2.29 orders the later stages.
+    listenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Issue #517 (Phase-8a single-node): openbao upstream chart's
     # 3-replica StatefulSet uses required pod-anti-affinity by hostname.
     # On single-node Phase-8a Sovereigns this leaves 2/3 pods Pending
@@ -329,8 +321,15 @@ spec:
           repository: proxy-quay/openbao/openbao-csi-provider
           tag: "2.0.3"
         resources:
-          requests: { cpu: 20m, memory: 64Mi }
+          requests: { cpu: 10m, memory: 64Mi }
           limits: { cpu: 200m, memory: 128Mi }
+        # On every node, as the driver of slot 15b: the driver finds the
+        # provider only on its own node. Without this no Pod on a tainted node
+        # (the edge nodes) could mount a value, and the nightly scan of that
+        # node ended with: provider not found: provider "openbao".
+        pod:
+          tolerations:
+            - operator: Exists
     # ADR-0015 (Refs #7067) — peer-region trust: every region keeps its own
     # OpenBao; a multi-region Application's primary writes its shared material
     # into each peer's OpenBao over ClusterMesh (bp-openbao values §peerTrust).
@@ -355,7 +354,30 @@ spec:
       # of slot 19 is declared shared and goes to the peers the same way
       # (pushToPeers). The kit's other mounted value
       # (org-services jwt-refresh-secret) is not shared.
-      birthNamespaces: [chargeback, gitea, harbor, keycloak]
+      birthNamespaces: [chargeback, gitea, harbor, keycloak, powerdns]
+    # SEC-224: the reader copies a namespace's seed Job writes, create only,
+    # for a reader in another namespace (secrets-lib readers; role
+    # secrets-birth-readers-<namespace>, bp-openbao templates/_config.tpl).
+    # keycloak (slot 09): the client secrets of the pin broker and of the
+    # catalyst-api-server service account, read by catalyst-api in
+    # catalyst-system (slot 13) as files; the catalyst-api-server client
+    # secret and the admin password, read by the reconciler in sso-bridge
+    # (slot 13b) as files. In every region: the primary's seed Job writes the
+    # copy from the value it seeds, a secondary's from the value it received
+    # (pushToPeers); nobody writes a peer's store.
+    birthReaders:
+      - namespace: keycloak
+        readers:
+          - catalyst-system/catalyst-pin-broker
+          - catalyst-system/catalyst-api-server
+          - sso-bridge/catalyst-api-server
+          - sso-bridge/keycloak-admin
+      # gitea (slot 10, SOV-716): the password of the Git user with which the
+      # OpenTofu provider clones the Workspaces' modules
+      # (infrastructure/base/provider-pack-reader.yaml).
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its
@@ -367,10 +389,12 @@ spec:
     # SEC-250 — the internal PKI (bp-openbao values §pki): the root in the
     # primary region, this region's intermediate, and the roles the
     # ClusterIssuers openbao-internal and sovereign-mesh-ca of slot 02a sign
-    # through. A secondary region (SOVEREIGN_REGION_ROLE=secondary) renders
-    # nothing that needs the primary region's OpenBao: no root mount and no
-    # bootstrap Job; its intermediate is signed by a later package.
+    # through. A secondary region (SOVEREIGN_REGION_ROLE=secondary) has no root
+    # mount; SEC-252: its bootstrap Job has the root in region
+    # SOVEREIGN_PRIMARY_REGION sign its intermediates over
+    # bao-<that region>.<SOVEREIGN_FQDN>. MUST stay quoted: an empty value.
     pki:
       enabled: true
       regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
       domain: ${SOVEREIGN_FQDN}
+      primaryRegion: '${SOVEREIGN_PRIMARY_REGION:-}'

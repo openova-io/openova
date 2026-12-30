@@ -1,0 +1,22 @@
+# NodePool sample fixture (contract C6, CLD-175): one additional pool of two
+# nodes with a label and a taint, as a writer commits it in the region's
+# folder clusters/<fqdn>/regions/<region-id>/platform/infrastructure/nodepools/.
+apiVersion: compose.openova.io/v1alpha1
+kind: NodePool
+metadata:
+  name: gpu-a
+  namespace: catalyst-infra
+  labels:
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    catalyst.openova.io/change-id: sample-0001
+spec:
+  zone: ""
+  flavor: small
+  replicas: 2
+  labels:
+    workload.example.org/class: gpu
+  taints:
+    - key: workload.example.org/class
+      value: gpu
+      effect: NoSchedule

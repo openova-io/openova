@@ -3,15 +3,18 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova"
 	"github.com/openova-io/openova/products/chargeback/internal/collections"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial/external"
@@ -50,22 +53,68 @@ func (g *recGateway) RequestSettlement(_ context.Context, req settle.Request) (s
 	return settle.Result{Outcome: settle.Pending, Gateway: "omantel", Reference: "OMT-INV", PayURL: "https://pay.omantel.example/x"}, nil
 }
 
+// WalletOrder: every Organization of these tests has the billing order
+// ord-test, decided before an attempt is written.
+func (g *recGateway) WalletOrder(context.Context, settle.Request) (string, string, error) {
+	return "ord-test", "", nil
+}
+
 func (g *recGateway) ConfirmSettlement(_ context.Context, c settle.Confirmation) (settle.Payment, error) {
 	return settle.Normalise(c, "omantel")
 }
 
-// callbackSecret is what the test gateway signs its callbacks with; the
-// scheme is the billing hook's (HMAC-SHA256 over the raw body).
+// callbackSecret is what the test gateway signs its callbacks with:
+// HMAC-SHA256 over the raw body, in testCallbackSignatureHeader.
 const callbackSecret = "omantel-callback-secret"
 
+const testCallbackSignatureHeader = "X-Gateway-Signature"
+
+func signTestCallback(secret string, body []byte) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write(body)
+	return "sha256=" + hex.EncodeToString(m.Sum(nil))
+}
+
+// VerifyCallback checks the signature over the raw bytes in constant time
+// before it decodes the body, as a real gateway adapter must.
 func (g *recGateway) VerifyCallback(r *http.Request) (settle.Confirmation, error) {
-	hook := &openova.BillingHook{CallbackSecret: callbackSecret}
-	conf, err := hook.VerifyCallback(r)
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
-		return conf, err
+		return settle.Confirmation{}, fmt.Errorf("%w: could not read the body", settle.ErrCallbackRejected)
 	}
-	conf.GatewayName, conf.Actor = "omantel", "gateway:omantel"
-	return conf, nil
+	sig := strings.TrimSpace(r.Header.Get(testCallbackSignatureHeader))
+	if sig == "" || !hmac.Equal([]byte(signTestCallback(callbackSecret, raw)), []byte(sig)) {
+		return settle.Confirmation{}, fmt.Errorf("%w: the signature does not match the body", settle.ErrCallbackRejected)
+	}
+	var body struct {
+		CustomerID   string        `json:"customer_id"`
+		CustomerSlug string        `json:"customer_slug"`
+		StatementID  string        `json:"statement_id"`
+		IntentID     string        `json:"intent_id"`
+		Amount       store.Decimal `json:"amount"`
+		PaidAt       string        `json:"paid_at"`
+		Reference    string        `json:"reference"`
+		Status       string        `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return settle.Confirmation{}, fmt.Errorf("%w: invalid body: %v", store.ErrInvalid, err)
+	}
+	paidAt := time.Now().UTC()
+	if s := strings.TrimSpace(body.PaidAt); s != "" {
+		t, perr := time.Parse("2006-01-02", s)
+		if perr != nil {
+			if t, perr = time.Parse(time.RFC3339, s); perr != nil {
+				return settle.Confirmation{}, fmt.Errorf("%w: paid_at must be YYYY-MM-DD or an RFC3339 timestamp", store.ErrInvalid)
+			}
+		}
+		paidAt = t.UTC()
+	}
+	return settle.Confirmation{
+		CustomerID: strings.TrimSpace(body.CustomerID), CustomerSlug: strings.TrimSpace(body.CustomerSlug),
+		StatementID: strings.TrimSpace(body.StatementID), IntentID: strings.TrimSpace(body.IntentID),
+		Amount: body.Amount, PaidAt: paidAt, Reference: strings.TrimSpace(body.Reference), Status: strings.TrimSpace(body.Status),
+		Method: store.PaymentMethodGateway, GatewayName: "omantel", Actor: "gateway:omantel",
+	}, nil
 }
 
 // The saved-method half of the seam (DESIGN.md §16): this gateway hosts the
@@ -435,6 +484,71 @@ func TestIntegrationExternalEnforcementIsExplicitOnly(t *testing.T) {
 	}
 }
 
+// The suspension trail carries the decisions sent about the customer's
+// Organization, newest first, each with applied_at: null until the adapter
+// saw the Organization carry it, then the time it did; superseded_at and
+// superseded_by when the Organization carried another decision that
+// overtook it; and never the time the operators were alerted.
+func TestIntegrationSuspensionsReportWhetherADecisionWasApplied(t *testing.T) {
+	env := setupAccountAPI(t)
+	ctx := context.Background()
+	op := operatorSession()
+	c, err := env.st.CreateCustomer(ctx, store.CustomerInput{Slug: "org-d", Name: "Org D", AdminEmail: "ap@d.example", Kind: "organization", OrgSlug: "org-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := mustDo(t, env.h, op, "GET", "/api/v1/customers/"+c.ID+"/suspensions", 200)
+	if list, ok := empty["decisions"].([]any); !ok || len(list) != 0 {
+		t.Fatalf("decisions of a customer without any = %#v; want an empty list", empty["decisions"])
+	}
+	id, seq, err := env.st.RecordDecision(ctx, "org-d", store.DecisionSuspend, "unpaid", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := func() map[string]any {
+		t.Helper()
+		trail := mustDo(t, env.h, op, "GET", "/api/v1/customers/"+c.ID+"/suspensions", 200)
+		list, _ := trail["decisions"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("decisions = %+v; want the one suspend", trail["decisions"])
+		}
+		d := list[0].(map[string]any)
+		if d["id"] != id || num(d["sequence"]) != float64(seq) || d["decision"] != store.DecisionSuspend || d["org_slug"] != "org-d" {
+			t.Fatalf("decision = %+v; want suspend %s, sequence %d", d, id, seq)
+		}
+		if _, ok := d["notified_at"]; ok {
+			t.Fatalf("decision = %+v; the time the operators were alerted is not the members' to read", d)
+		}
+		return d
+	}
+	if told, err := env.st.ClaimDecisionNotice(ctx, "org-d", seq, time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)); err != nil || !told {
+		t.Fatalf("claim the notice = %v, %v; want the alert time set before the answer is read", told, err)
+	}
+	if d := decision(); d["applied_at"] != nil || d["superseded_at"] != nil {
+		t.Fatalf("decision before the Organization carried anything = %+v; want applied_at and superseded_at null", d)
+	}
+
+	// The owner's resume overtakes the suspend: the Organization carries
+	// another decision, so the suspend is superseded, never applied.
+	owner := "resume-org-d-req1"
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	if _, _, err := env.st.MarkDecisionsCarried(ctx, "org-d", owner, seq+1, at); err != nil {
+		t.Fatal(err)
+	}
+	if d := decision(); d["applied_at"] != nil || d["superseded_at"] != at.Format(time.RFC3339) || d["superseded_by"] != owner {
+		t.Fatalf("decision = %+v; want superseded by %s at %s, applied_at null", d, owner, at.Format(time.RFC3339))
+	}
+
+	// Carried by its own id, it is applied.
+	at2 := at.Add(time.Hour)
+	if _, _, err := env.st.MarkDecisionsCarried(ctx, "org-d", id, seq, at2); err != nil {
+		t.Fatal(err)
+	}
+	if d := decision(); d["applied_at"] != at2.Format(time.RFC3339) || d["superseded_at"] != nil {
+		t.Fatalf("decision = %+v; want applied_at %s, superseded_at null", d, at2.Format(time.RFC3339))
+	}
+}
+
 // The operator's own suspend / resume, and a sent invoice cancelled through
 // a full credit note over the API.
 func TestIntegrationOperatorSuspendResumeAndCancelSentInvoice(t *testing.T) {
@@ -502,6 +616,7 @@ func TestAccountEndpointsAreOperatorOnly(t *testing.T) {
 		{"POST", "/api/v1/payments/1/refund"},
 		{"POST", "/api/v1/customers/" + a + "/account/apply-credit"},
 		{"POST", "/api/v1/statements/x/credit-notes"},
+		{"POST", "/api/v1/statements/x/wallet-attempt/resolve"},
 		{"POST", "/api/v1/collections/run"},
 		{"POST", "/api/v1/customers/" + a + "/suspend"},
 		{"POST", "/api/v1/customers/" + a + "/resume"},

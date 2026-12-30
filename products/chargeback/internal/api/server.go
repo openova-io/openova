@@ -20,33 +20,20 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/crypto"
 	"github.com/openova-io/openova/products/chargeback/internal/docs"
 	"github.com/openova-io/openova/products/chargeback/internal/einvoice"
+	"github.com/openova-io/openova/products/chargeback/internal/federation"
 	"github.com/openova-io/openova/products/chargeback/internal/mail"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
+	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/settle"
+	"github.com/openova-io/openova/products/chargeback/internal/sourcekind"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
-// VerifyError classifies a failed credential check. Message never carries
-// the secret; Code is the gateway/service error code when one was returned.
-type VerifyError struct {
-	Code         string
-	Message      string
-	Unauthorized bool
-	NotPublished bool
-}
-
-func (e *VerifyError) Error() string {
-	if e.Code != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Message
-}
-
-// Verifier performs the activation check against the cloud.
-type Verifier interface {
-	VerifyProject(ctx context.Context, region, projectID, accessKey, secretKey string) error
-}
+// VerifyError classifies a failed credential check: a source kind's Verify
+// answers with it (sourcekind holds it so the kind never imports this
+// package). Message never carries the secret.
+type VerifyError = sourcekind.VerifyError
 
 // StatementHook is notified after a statement is issued (ADR-0014 D6).
 // The OpenOva adapter's billing hook implements it; nil = off. A hook
@@ -58,15 +45,14 @@ type StatementHook interface {
 
 // Deps wires the handler.
 type Deps struct {
-	Store    *store.Store
-	Keys     *crypto.Keyring
-	Mail     mail.Sender
-	Verifier Verifier
-	Config   config.Config
-	Metrics  *metrics.Registry
-	UI       fs.FS
-	Now      func() time.Time
-	Version  string
+	Store   *store.Store
+	Keys    *crypto.Keyring
+	Mail    mail.Sender
+	Config  config.Config
+	Metrics *metrics.Registry
+	UI      fs.FS
+	Now     func() time.Time
+	Version string
 
 	// Notify is notification management (DESIGN.md §21): every message this
 	// product sends goes through it — the catalogue, the templates, the
@@ -121,6 +107,25 @@ type Deps struct {
 	Enforcer    *collections.Enforcer
 	Wallet      *collections.Wallet
 	Collections *collections.Evaluator
+
+	// Offer publishes the offer of the plans book after a write of the
+	// features or a price book (offerpub, BSS-106); nil = the bus is off and
+	// nothing is published.
+	Offer OfferPublisher
+
+	// Modules reads the provider-module setting (BSS-150, modules.go); nil
+	// reads it from Store. Without either, every module is refused.
+	Modules ModuleSource
+
+	// Uplink reports this instance's usage to its parent (BSS-302,
+	// uplink.go); nil = the run route answers 503, the settings still read
+	// and write.
+	Uplink *federation.Uplink
+}
+
+// OfferPublisher is offerpub.Publisher as the handler uses it.
+type OfferPublisher interface {
+	PublishIfChanged(ctx context.Context) (offerpub.Result, error)
 }
 
 // Handler serves the API.
@@ -147,6 +152,12 @@ const (
 
 // New builds the full http.Handler.
 func New(d Deps) http.Handler {
+	hd, _ := build(d)
+	return hd
+}
+
+// build is New with the table of the routes it registered.
+func build(d Deps) (http.Handler, *routeTable) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -224,7 +235,7 @@ func New(d Deps) http.Handler {
 		d.Importer.Enforcer = d.Enforcer
 	}
 	h := &Handler{Deps: d, limiter: newIPLimiter(d.Config.PublicCalculatorRatePerMinute, d.Now), assetLimiter: newIPLimiter(assetRatePerMinute(d.Config.PublicCalculatorRatePerMinute), d.Now)}
-	mux := http.NewServeMux()
+	mux := &routeTable{ServeMux: http.NewServeMux()}
 
 	// The public calculator (DESIGN.md §11): unauthenticated, rate-limited,
 	// CORS for the configured origins, no cookie, no principal. The session
@@ -382,6 +393,10 @@ func New(d Deps) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/billing-settings", h.getBillingSettings)
 	mux.HandleFunc("PUT /api/v1/billing-settings", h.putBillingSettings)
+	// BSS-302 — where this instance reports its usage, and a day reported now.
+	mux.HandleFunc("GET /api/v1/billing-settings/uplink", h.getUplink)
+	mux.HandleFunc("PUT /api/v1/billing-settings/uplink", h.putUplink)
+	mux.HandleFunc("POST /api/v1/billing-settings/uplink/run", h.runUplink)
 	mux.HandleFunc("POST /api/v1/customers/{id}/sources", h.createSource)
 	// DESIGN.md §2 — a price book is assigned PER SOURCE: GET/PATCH a source
 	// under its customer (price_book_id, scope-checked against the source's
@@ -395,10 +410,15 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/sources/{id}/verify", h.verifySource)
 	mux.HandleFunc("DELETE /api/v1/sources/{id}", h.deleteSource)
 	mux.HandleFunc("POST /api/v1/sources/{id}/purge-excluded", h.purgeExcluded)
+	mux.HandleFunc("POST /api/v1/sources/{id}/usage/import", h.importUsageFile)
 
 	// Usage + inventory.
 	mux.HandleFunc("GET /api/v1/customers/{id}/usage", h.customerUsage)
 	mux.HandleFunc("GET /api/v1/customers/{id}/inventory", h.customerInventory)
+	// BSS-131 — the received model usage events: how one was booked, and
+	// the held ones with their reasons (usage_events.go).
+	mux.HandleFunc("GET /api/v1/usage-events", h.usageEvents)
+	mux.HandleFunc("GET /api/v1/usage-events/{id}", h.usageEvent)
 
 	// Resources with cost (#6867, DESIGN.md §3.4). A resource id may itself
 	// contain slashes (k8s "namespace/pod"), hence the rest-of-path wildcard.
@@ -461,6 +481,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PATCH /api/v1/statements/{id}", h.patchStatement)
 	mux.HandleFunc("POST /api/v1/statements/{id}/send", h.sendStatement)
 	mux.HandleFunc("POST /api/v1/statements/{id}/payments", h.recordStatementPayment)
+	mux.HandleFunc("POST /api/v1/statements/{id}/wallet-attempt/resolve", h.resolveWalletAttempt)
 	mux.HandleFunc("GET /api/v1/statements/{id}/payments", h.listStatementPayments)
 	// The e-invoice (DESIGN.md §17): the structured document and the signed
 	// archival XML. Both follow reading the statement.
@@ -504,6 +525,10 @@ func New(d Deps) http.Handler {
 	// verified by the gateway's signature through settle.Gateway.VerifyCallback,
 	// booked through the commercial provider, idempotent on the reference.
 	mux.HandleFunc("POST /api/v1/gateways/{name}/callback", h.gatewayCallback)
+	// A child instance's usage statement (instance_statements.go):
+	// unauthenticated, verified by the signature of the link secret its
+	// source was issued, over the raw bytes, before the body is read.
+	mux.HandleFunc("POST /api/v1/instances/{instanceId}/usage-statements", h.instanceStatement)
 
 	// Customer self-service (DESIGN.md §16) — what a paying customer does
 	// without the operator. A saved payment method rides the SAME gateway
@@ -643,7 +668,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeErr(w, http.StatusNotFound, "not found") })
 	mux.Handle("/", h.uiHandler())
 
-	return h.chain(mux)
+	// The provider modules (modules.go) guard their route groups between the
+	// session and every route.
+	return h.chain(h.moduleGuard(mux)), mux
 }
 
 // chain applies recovery, request logging, security headers and session
@@ -675,11 +702,34 @@ func (h *Handler) chain(next http.Handler) http.Handler {
 		}
 		sw := &statusWriter{ResponseWriter: w, status: 200}
 		next.ServeHTTP(sw, r)
+		if h.Offer != nil && changesOffer(r.Method, r.URL.Path, sw.status) {
+			h.publishOffer(r.Context())
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Metrics.Inc("chargeback_http_requests_total", "API requests by method and status", map[string]string{"method": r.Method, "status": http.StatusText(sw.status)}, 1)
 			slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}
 	})
+}
+
+// changesOffer reports whether a request may have changed the offer: a write
+// (not GET or HEAD) answered with a 2xx status on the routes of the features,
+// the feature groups (their icons are in the document) or the price books.
+func changesOffer(method, path string, status int) bool {
+	return method != http.MethodGet && method != http.MethodHead && status >= 200 && status < 300 &&
+		(strings.HasPrefix(path, "/api/v1/features") || strings.HasPrefix(path, "/api/v1/feature-groups/") || strings.HasPrefix(path, "/api/v1/pricebooks"))
+}
+
+// publishOffer runs Offer.PublishIfChanged before the chain returns: the short
+// answer of a write, which the server buffers, reaches the caller after the
+// version is stored. A failure is logged: the next write and the daily tick of
+// cmd/chargeback publish what this one did not.
+func (h *Handler) publishOffer(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := h.Offer.PublishIfChanged(ctx); err != nil {
+		slog.Warn("offer: publication after a write failed; the next write or the daily tick publishes it", "error", err)
+	}
 }
 
 type statusWriter struct {

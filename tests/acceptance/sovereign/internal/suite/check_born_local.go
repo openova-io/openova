@@ -18,18 +18,20 @@ import (
 )
 
 // Check SOV-G01, Born local: at its root a region reads nothing from outside
-// the Sovereign. In every region (primary first) it asserts three clauses; the
-// fourth of the design, the catalogue as a verified OCIRepository, is SOV-510's.
+// the Sovereign. In every region (primary first) it asserts four clauses:
 //
 //  1. Every Node carries the annotation k3s.io/node-args, the arguments k3s
 //     started with, and they hold --disable-default-registry-endpoint, not
 //     followed by a false value. The registry file
 //     /etc/rancher/k3s/registries.yaml of every node, read by the node probe
 //     (sec_probe.go, namespace born-local-<run>, one Pod per node), lists
-//     https://<LOCAL_REGISTRY_HOST> first for every name, and has the entry
-//     "*", so that a name it does not list goes to that registry too.
-//     LOCAL_REGISTRY_HOST is the region's, from the ConfigMap
-//     flux-system/sovereign-variables. The file is read as YAML (bornLocalYAML),
+//     https://<LOCAL_REGISTRY_HOST> for every name, and has the entry "*", so
+//     that a name it does not list goes to that registry too. That registry is
+//     the first of every name, except while SOVEREIGN_CONSUME is origin: then
+//     the origin may come before it, because a node boots before its region's
+//     registry is installed and must not wait on it (SOV-654). Both variables
+//     are the region's, from the ConfigMap flux-system/sovereign-variables.
+//     The file is read as YAML (bornLocalYAML),
 //     of which the JSON the provider modules write is one form and the block
 //     form of the local pack another; only its mirrors are recorded, never its
 //     configs, which hold a login, and an error names a line, never its text.
@@ -44,11 +46,23 @@ import (
 //     GitRepository inside the Sovereign with the path
 //     openova/sovereign-regions, and that Kustomization is Ready with a
 //     lastAppliedRevision equal to the revision of its source's artifact.
+//     The labels name whichever Kustomization applied last, and the
+//     first-boot root (bornLocalFirstBoot) holds the same objects. So they
+//     are judged only after a run of the first-boot root that began when the
+//     last run of the owner had ended (status.history of both): if the
+//     first-boot root still wrote them, they would name it by then. Without
+//     such a run, or with the first-boot root absent or suspended, the
+//     ownership is not measured and the step fails with NOT MEASURED.
 //     Each pass reads the Kustomizations, then the GitRepositories, and
 //     judges them together. While every fault of a pass is an owner that is
 //     not Ready or has not applied the revision its source holds, as after a
-//     commit to the Sovereign's repository, the pass is repeated every
-//     bornLocalEvery for up to bornLocalSettle; any other fault fails at once.
+//     commit to the Sovereign's repository, or a run of the first-boot root
+//     that is still to come, the pass is repeated every bornLocalEvery for
+//     up to bornLocalSettle; any other fault fails at once.
+//  4. The catalogue is the kit artifact (SOV-510): the OCIRepository
+//     flux-system/catalog exists with verification on (spec.verify.provider
+//     cosign and a spec.verify.secretRef) and is Ready, so what the region
+//     applies verified with the release key.
 //
 // A ConfigMap, key, annotation, file or list the check cannot read fails the
 // step that needs it; an absent value is never read as a pass.
@@ -57,9 +71,11 @@ const bornLocalID = "SOV-G01"
 const (
 	bornLocalFlag        = "--disable-default-registry-endpoint"
 	bornLocalPrimaryOnly = "infrastructure-providers"
+	bornLocalFirstBoot   = "sovereign-root"
 	bornLocalRepository  = "/openova/sovereign-regions"
 	bornLocalGit         = "gitrepositories.source.toolkit.fluxcd.io"
 	bornLocalKs          = "kustomizations.kustomize.toolkit.fluxcd.io"
+	bornLocalOCI         = "ocirepositories.source.toolkit.fluxcd.io"
 )
 
 // bornLocalRoots are RootKustomizations of core/cmd/sovereign-ops/internal/
@@ -68,18 +84,21 @@ const (
 var bornLocalRoots = []string{"bootstrap-kit", "bootstrap-kit-crs", "sovereign-tls", "infrastructure-providers"}
 
 // bornLocalScript runs in a probe Pod as `sh -s -- /host born-local <registry
-// host>`. It prints the host it was given and the registry file in base64, or
-// registries=unreadable; it judges nothing and writes nothing.
+// host> <SOVEREIGN_CONSUME>`. It prints the two values it was given and the
+// registry file in base64, or registries=unreadable; it judges nothing and
+// writes nothing.
 const bornLocalScript = `f=$1/etc/rancher/k3s/registries.yaml
 echo "own=$3"
+echo "consume=$4"
 if [ -r "$f" ]; then echo "registries=$(base64 < "$f" | tr -d '\n')"; else echo registries=unreadable; fi
 `
 
 // bornLocalSettle and bornLocalEvery bound the repeated pass of step 3: the
 // owner sovereign-region reconciles within its spec.timeout (5m) once its
 // source has fetched the commit, every spec.interval (1m), both in
-// clusters/_template/sovereign-region/base.
-const bornLocalSettle, bornLocalEvery = 6 * time.Minute, 15 * time.Second
+// clusters/_template/sovereign-region/base. The first-boot root runs again
+// within its spec.interval (5m) after that; one minute is for its run.
+const bornLocalSettle, bornLocalEvery = 12 * time.Minute, 15 * time.Second
 
 // bornLocalCheck is check SOV-G01. get reads the Flux objects (kube.Region.GetList);
 // settle and every bound the repeated pass of step 3, and a zero settle makes one pass.
@@ -134,15 +153,23 @@ func (c bornLocalCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 			ev["passes"] = passes
 			return err
 		})
+		n++
+		checkStep(rec, bornLocalID, n, "the catalogue of region "+region.ID+" is the OCIRepository flux-system/catalog, verified with cosign, and Ready", func(ev Evidence) error {
+			cats, err := c.get(region, ctx, bornLocalOCI, "flux-system")
+			if err != nil {
+				return err
+			}
+			return bornLocalCatalog(region, cats, ev)
+		})
 	}
 	return secProbe{id: bornLocalID, prefix: "born-local", mode: "born-local", script: bornLocalScript, selector: "kubernetes.io/hostname",
-		first: n, kubectl: c.kubectl, what: "the registry file lists the region's own registry first for every name",
+		first: n, kubectl: c.kubectl, what: "the registry file lists the region's own registry for every name, first unless the Sovereign consumes from its origin",
 		setup: func(ctx context.Context, region kube.Region, _ string) ([]string, error) {
 			vars, err := bornLocalVariables(ctx, region)
 			if err == nil && vars["LOCAL_REGISTRY_HOST"] == "" {
 				err = fmt.Errorf("sovereign-variables of region %s has no LOCAL_REGISTRY_HOST", region.ID)
 			}
-			return []string{vars["LOCAL_REGISTRY_HOST"]}, err
+			return []string{vars["LOCAL_REGISTRY_HOST"], vars["SOVEREIGN_CONSUME"]}, err
 		},
 		judge: judgeBornLocalRegistry}.run(ctx, cc, rec)
 }
@@ -222,6 +249,27 @@ func bornLocalSources(region kube.Region, repos []kube.Object, fqdn string, ev E
 	return nil
 }
 
+// bornLocalCatalog is clause 4: the OCIRepository flux-system/catalog verifies
+// the kit artifact with cosign and a key Secret, and is Ready.
+func bornLocalCatalog(region kube.Region, cats []kube.Object, ev Evidence) error {
+	for _, o := range cats {
+		if o.Name() != "catalog" {
+			continue
+		}
+		provider, key := o.Str("spec", "verify", "provider"), o.Str("spec", "verify", "secretRef", "name")
+		status, _, message, _ := o.Condition("Ready")
+		ev["catalog"] = map[string]string{"url": o.Str("spec", "url"), "tag": o.Str("spec", "ref", "tag"), "verify": provider + " " + key, "ready": status}
+		switch {
+		case provider != "cosign" || key == "":
+			return fmt.Errorf("region %s: the OCIRepository flux-system/catalog verifies with %q and the key Secret %q, not cosign and the release key", region.ID, provider, key)
+		case status != "True":
+			return fmt.Errorf("region %s: the OCIRepository flux-system/catalog is not Ready (%s)", region.ID, message)
+		}
+		return nil
+	}
+	return fmt.Errorf("region %s: Flux has no OCIRepository flux-system/catalog: the catalogue is not the verified kit artifact", region.ID)
+}
+
 // bornLocalInside reports whether the host of a source URL is a cluster
 // Service, the Sovereign's FQDN or a name under it.
 func bornLocalInside(raw, fqdn string) bool {
@@ -234,7 +282,7 @@ func bornLocalInside(raw, fqdn string) bool {
 }
 
 // bornLocalOwned judges one pass of step 3. settling reports that it failed
-// and that every fault is an owner that settles by itself (bornLocalOwner).
+// and that every fault settles by itself (bornLocalOwner, bornLocalLetGo).
 func bornLocalOwned(region kube.Region, primary bool, ks, repos []kube.Object, fqdn string, ev Evidence) (settling bool, err error) {
 	byName, sources := map[string]kube.Object{}, map[string]kube.Object{}
 	for _, k := range ks {
@@ -278,7 +326,64 @@ func bornLocalOwned(region kube.Region, primary bool, ks, repos []kube.Object, f
 	if len(faults) > 0 {
 		return settles == len(faults), fmt.Errorf("region %s: %s", region.ID, strings.Join(faults, "; "))
 	}
+	for _, o := range slices.Sorted(maps.Keys(owners)) {
+		if fault, settling := bornLocalLetGo(byName, o, ev); fault != "" {
+			return settling, fmt.Errorf("region %s: NOT MEASURED: %s, so the owner %s of [%s] may only be the last of two writers",
+				region.ID, fault, o, strings.Join(owners[o], " "))
+		}
+	}
 	return false, nil
+}
+
+// bornLocalLetGo says why the ownership of a pass is not measured, "" when it
+// is: the last run of the first-boot root began after the last run of the
+// owner had ended, so a root that still wrote the objects would own them.
+// settling reports that the run that is missing comes by itself.
+func bornLocalLetGo(byName map[string]kube.Object, owner string, ev Evidence) (fault string, settling bool) {
+	root, ok := byName[bornLocalFirstBoot]
+	if !ok {
+		return "no Kustomization flux-system/" + bornLocalFirstBoot, false
+	}
+	if suspended, _ := root.Get("spec", "suspend").(bool); suspended {
+		return bornLocalFirstBoot + " is suspended", false
+	}
+	_, applied, err := bornLocalLastRun(byName[owner])
+	if err != nil {
+		return "the last run of " + owner + " is unknown (" + err.Error() + ")", false
+	}
+	if status, _, message, _ := root.Condition("Ready"); status != "True" {
+		return bornLocalFirstBoot + " is not Ready (" + message + ")", true
+	}
+	began, _, err := bornLocalLastRun(root)
+	if err != nil {
+		return "the last run of " + bornLocalFirstBoot + " is unknown (" + err.Error() + ")", false
+	}
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	ev["first_boot_root"] = Evidence{"began": at(began), "owner_applied": at(applied)}
+	if began.Before(applied) {
+		return fmt.Sprintf("%s has not run since %s applied (it began at %s, %s ended at %s)", bornLocalFirstBoot, owner, at(began), owner, at(applied)), true
+	}
+	return "", false
+}
+
+// bornLocalLastRun is the begin and the end of the last run of a
+// Kustomization, from status.history, whose first entry is the newest. Flux
+// writes the end in whole seconds, rounded down: the begin is the earliest
+// and the end the latest that it can have been.
+func bornLocalLastRun(k kube.Object) (began, ended time.Time, err error) {
+	runs := k.Objects("status", "history")
+	if len(runs) == 0 {
+		return began, ended, errors.New("status.history is empty")
+	}
+	last, err := time.Parse(time.RFC3339, runs[0].Str("lastReconciled"))
+	if err != nil {
+		return began, ended, err
+	}
+	took, err := time.ParseDuration(runs[0].Str("lastReconciledDuration"))
+	if err != nil {
+		return began, ended, err
+	}
+	return last.Add(-took), last.Add(time.Second), nil
 }
 
 // bornLocalOwner judges the Kustomization that applied a root Kustomization:
@@ -315,8 +420,8 @@ func bornLocalOwner(byName, sources map[string]kube.Object, name, fqdn string) (
 
 // judgeBornLocalRegistry judges what the probe printed in the mode born-local.
 func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
-	own := "https://" + v.one("own")
-	ev["own_registry"] = own
+	own, origin := "https://"+v.one("own"), v.one("consume") == "origin"
+	ev["own_registry"], ev["consume"] = own, v.one("consume")
 	switch raw := v["registries"]; {
 	case len(raw) == 0:
 		return errors.New("the probe did not finish")
@@ -345,7 +450,7 @@ func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
 	mirrors, other := map[string][]string{}, []string{}
 	for name, m := range file.Mirrors {
 		mirrors[name] = m.Endpoint
-		if len(m.Endpoint) == 0 || m.Endpoint[0] != own {
+		if at := slices.Index(m.Endpoint, own); at < 0 || at > 0 && !origin {
 			other = append(other, name)
 		}
 	}
@@ -358,7 +463,11 @@ func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
 		faults = append(faults, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry`)
 	}
 	if len(other) > 0 {
-		faults = append(faults, fmt.Sprintf("the first endpoint is not %s for [%s]", own, strings.Join(other, " ")))
+		what := "the first endpoint is not"
+		if origin {
+			what = "no endpoint is"
+		}
+		faults = append(faults, fmt.Sprintf("%s %s for [%s]", what, own, strings.Join(other, " ")))
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, "; "))

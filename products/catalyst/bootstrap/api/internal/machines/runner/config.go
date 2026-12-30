@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -8,27 +9,36 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode, the task test in the Job shape of SSH mode, and the task match,
-// which has no target and no mode; any other valid task or mode gives outcome Refused.
+// hardening in node mode and in SSH mode, the tasks facts, enrol, patch and harden in SSH mode, the
+// task test in the Job shape of SSH mode, the tasks facts and patch of a Windows Server
+// before 2022 in winrm mode (HTTPS remote management), and the task match, which has no
+// target and no mode; any other valid task or mode gives outcome Refused. The task harden
+// is the task hardening with the remediation of the profile applied before the evaluation.
 var (
-	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskPatch, TaskTest, TaskMatch}
-	modes = []string{ModeNode, ModeSSH}
+	tasks = []string{TaskFacts, TaskEnrol, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch}
+	modes = []string{ModeNode, ModeSSH, ModeWinRM}
 )
 
 // Task and mode names.
 const (
 	TaskFacts     = "facts"
+	TaskEnrol     = "enrol"
 	TaskInventory = "inventory"
 	TaskHardening = "hardening"
+	TaskHarden    = "harden"
 	TaskPatch     = "patch"
 	TaskTest      = "test"
 	TaskMatch     = "match"
 	ModeNode      = "node"
 	ModeSSH       = "ssh"
+	ModeWinRM     = "winrm"
 )
 
 // Ref names an object as <namespace>/<name>.
@@ -67,8 +77,28 @@ type Config struct {
 	TestProfiles   []string // test: the profiles of the scope, each once
 	Ports          []int    // test: the destination ports of the scope, each once
 	RequestsPerSec int      // test: the rate limit passed to the tool
-	Evidence       Evidence
+	// patch: the classifications of the updates applied, each once; the reboot
+	// policy; and the health checks made from the runner after the patch and
+	// again after a reboot.
+	Classifications []string
+	Reboot          string
+	HealthChecks    []HealthCheck
+	// SSH mode (facts, inventory, hardening, patch) and winrm mode (facts, patch): the
+	// address of OpenBao, which signs the run's SSH certificate or keeps the
+	// remote-management password; the host keys pinned on the Machine,
+	// none at its first facts run; and the fingerprint the inventory knows,
+	// nil when it knows none.
+	OpenBaoAddress      string
+	PinnedHostKeys      []runresult.HostKey
+	ExpectedFingerprint *runresult.Fingerprint
+	// enrol: the version of the one-time credential the run reads, the one its
+	// MachineRun names; the controller destroys that version when the run ends.
+	EnrolVersion int64
+	Evidence     Evidence
 }
+
+// hostKeyRE is the SHA256 fingerprint of a host key, as ssh-keygen prints it.
+var hostKeyRE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 
 // The profiles of the task test, and the rate limit of --requests-per-second.
 const (
@@ -103,14 +133,23 @@ var (
 // required flag and on a value that does not have the form of its flag. The flags
 // --profile-id and --content-release are required, and --disabled-rules is allowed,
 // only for the task hardening. The task match takes --run, --sbom-keys, the evidence
-// flags and, optionally, --db-repository, and none of the flags of a target.
+// flags and, optionally, --db-repository, and none of the flags of a target. The
+// task enrol, and no other, takes --enrol-version.
 func ParseArgs(args []string) (Config, error) {
 	fs := flag.NewFlagSet("machine-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c Config
-	var machine, run, disabled, sboms, profiles, ports, rate string
+	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
+	var classes, reboot, checks, enrolVersion string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
-	fs.StringVar(&c.Mode, "mode", "", "the mode: node or ssh")
+	fs.StringVar(&enrolVersion, "enrol-version", "", "enrol: the version of the one-time credential the run reads, 1 or more")
+	fs.StringVar(&classes, "classifications", "", "patch: comma-separated classifications, security, bugfix or all; default security")
+	fs.StringVar(&reboot, "reboot", "", "patch: the reboot policy, IfRequired or Never; default IfRequired")
+	fs.StringVar(&checks, "health-checks", "", `patch: the health checks, JSON [{"type":"tcp","port":22}, {"type":"http","port":80,"path":"/","expectStatus":200,"timeout":"5m"}]`)
+	fs.StringVar(&c.OpenBaoAddress, "openbao-address", "", "SSH and winrm mode: the address of OpenBao, which signs the SSH certificate or keeps the remote-management password")
+	fs.StringVar(&pins, "pinned-host-keys", "", `SSH and winrm mode: the pinned host keys or certificate, JSON [{"type":"ssh-ed25519","sha256":"SHA256:..."}]; empty: none pinned`)
+	fs.StringVar(&fingerprint, "expected-fingerprint", "", `SSH and winrm mode: the fingerprint the inventory knows, JSON {"firmwareUUID":"..."}; empty: none`)
+	fs.StringVar(&c.Mode, "mode", "", "the mode: node, ssh or winrm")
 	fs.StringVar(&machine, "machine", "", "the Machine, as <namespace>/<name>")
 	fs.StringVar(&run, "run", "", "the MachineRun, as <namespace>/<name>")
 	fs.StringVar(&c.Address, "address", "", "the address of the target")
@@ -171,17 +210,19 @@ func ParseArgs(args []string) (Config, error) {
 		if c.Address != "" && net.ParseIP(c.Address) == nil {
 			bad("--address must be an IP address")
 		}
-		if !familyRE.MatchString(c.OSFamily) {
+		// The tasks facts and enrol read the operating system, so they may run without one.
+		unknownOS := (c.Task == TaskFacts || c.Task == TaskEnrol) && c.OSFamily == "" && c.OSVersion == ""
+		if !unknownOS && !familyRE.MatchString(c.OSFamily) {
 			bad("--os-family must be a lower-case word")
 		}
-		if !versionRE.MatchString(c.OSVersion) {
+		if !unknownOS && !versionRE.MatchString(c.OSVersion) {
 			bad("--os-version must be a version such as 24.04")
 		}
 		if sboms != "" || c.DBRepository != "" {
 			bad("--sbom-keys and --db-repository belong to the task match")
 		}
 	}
-	if c.Task == TaskHardening {
+	if c.Task == TaskHardening || c.Task == TaskHarden {
 		if !profileRE.MatchString(c.ProfileID) {
 			bad("--profile-id must be an XCCDF profile identifier")
 		}
@@ -197,7 +238,7 @@ func ParseArgs(args []string) (Config, error) {
 			}
 		}
 	} else if c.ProfileID != "" || c.ContentRelease != "" || disabled != "" {
-		bad("--profile-id, --content-release and --disabled-rules belong to the task hardening")
+		bad("--profile-id, --content-release and --disabled-rules belong to the task hardening and to the task harden")
 	}
 	if c.Task == TaskTest {
 		if c.TestProfiles = splitKeys(profiles); len(c.TestProfiles) == 0 || !eachOnce(c.TestProfiles, testProfiles) {
@@ -214,6 +255,25 @@ func ParseArgs(args []string) (Config, error) {
 		}
 	} else if profiles != "" || ports != "" || rate != "" {
 		bad("--test-profile, --ports and --requests-per-second belong to the task test")
+	}
+	if c.Task == TaskPatch {
+		parsePatch(&c, classes, reboot, checks, bad)
+	} else if classes != "" || reboot != "" || checks != "" {
+		bad("--classifications, --reboot and --health-checks belong to the task patch")
+	}
+	if c.Task == TaskEnrol {
+		var err error
+		if c.EnrolVersion, err = strconv.ParseInt(enrolVersion, 10, 64); err != nil || c.EnrolVersion < 1 {
+			bad("--enrol-version must be a whole number of 1 or more")
+		}
+	} else if enrolVersion != "" {
+		bad("--enrol-version belongs to the task enrol")
+	}
+	if c.Task == TaskFacts || c.Task == TaskEnrol || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) ||
+		(c.Mode == ModeWinRM && c.Task == TaskPatch) {
+		parseFacts(&c, pins, fingerprint, bad)
+	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {
+		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts, to a scan, a patch or a remediation in SSH mode and to a patch in winrm mode")
 	}
 	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
@@ -235,6 +295,68 @@ func ParseArgs(args []string) (Config, error) {
 		return Config{}, errors.New(strings.Join(problems, "; "))
 	}
 	return c, nil
+}
+
+// parsePatch reads the flags of the task patch: the classifications default to security
+// and all stands alone; the reboot policy defaults to IfRequired.
+func parsePatch(c *Config, classes, reboot, checks string, bad func(string, ...any)) {
+	c.Classifications = []string{ClassSecurity}
+	if classes != "" {
+		c.Classifications = splitKeys(classes)
+		if len(c.Classifications) == 0 || !eachOnce(c.Classifications, classifications) ||
+			(contains(c.Classifications, ClassAll) && len(c.Classifications) > 1) {
+			bad("--classifications must name security and bugfix, each once, or all alone")
+		}
+	}
+	c.Reboot = RebootIfRequired
+	if reboot != "" {
+		if c.Reboot = reboot; !contains(rebootPolicies, reboot) {
+			bad("--reboot must be one of %s", strings.Join(rebootPolicies, ", "))
+		}
+	}
+	var err error
+	if c.HealthChecks, err = ParseHealthChecks(checks); err != nil {
+		bad("--health-checks %s", err)
+	}
+}
+
+// parseFacts reads the flags of an SSH session: those of the task facts and of a
+// scan in SSH mode. In SSH mode the run needs the target's address and OpenBao's;
+// a pin is a key type and a SHA256 fingerprint, and the expected fingerprint a
+// JSON object of the fields of a Machine's fingerprint. A scan with no pin is
+// refused when it runs, before any certificate is signed. Winrm mode needs the
+// same two addresses: the target's and that of OpenBao, which holds its password.
+func parseFacts(c *Config, pins, fingerprint string, bad func(string, ...any)) {
+	if c.Mode == ModeSSH || c.Mode == ModeWinRM {
+		if c.Address == "" {
+			bad("--address is required for the task %s in %s mode", c.Task, c.Mode)
+		}
+		if _, err := CheckEndpoint(c.OpenBaoAddress); err != nil {
+			bad("--openbao-address %s", err)
+		}
+	}
+	if pins != "" {
+		dec := json.NewDecoder(strings.NewReader(pins))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&c.PinnedHostKeys); err != nil {
+			bad("--pinned-host-keys must be a JSON list of {type, sha256}")
+		}
+		for _, k := range c.PinnedHostKeys {
+			if k.Type == "" || !hostKeyRE.MatchString(k.SHA256) {
+				bad("--pinned-host-keys: %q is not a key type and a SHA256 fingerprint", k.Type+" "+k.SHA256)
+			}
+		}
+	}
+	if fingerprint != "" {
+		var fp runresult.Fingerprint
+		dec := json.NewDecoder(strings.NewReader(fingerprint))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&fp); err != nil {
+			bad("--expected-fingerprint must be a JSON object of firmwareUUID, instanceUUID, serial and machineID")
+		} else {
+			c.ExpectedFingerprint = &fp
+		}
+	}
 }
 
 // ValidRepository reports whether s has the form of the OCI repository of

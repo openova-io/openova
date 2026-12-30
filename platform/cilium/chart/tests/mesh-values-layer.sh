@@ -32,7 +32,7 @@
 #      platform registry mirror, binds hostPort 12379 and forwards to Service
 #      clustermesh-apiserver port 2379; an empty image fails the render.
 #   5. The upstream facts the layer relies on, read from the bundled chart
-#      (cilium 1.19.3): kvstoremesh on, authMode migration, certificate method
+#      (cilium 1.20.4): kvstoremesh on, authMode migration, certificate method
 #      helm and Service type NodePort by default (so the layer must set the
 #      method and the chart the Service type), and a peer item documents ips.
 #   6. The slot holds no inline clustermesh key and no postRenderer, and reads
@@ -43,6 +43,8 @@
 #   bash mesh-values-layer.sh [CHART_DIR]   run the cases (CI runs every chart/tests/*.sh this way)
 # Needs helm, yq (v4) and tar. Exit 0 pass, 1 fail.
 set -euo pipefail
+# The seven kinds templates/gateway-api-kinds-required.yaml refuses to render without.
+GWAPI_V1_KINDS="gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 ROOT="$(cd "$CHART_DIR/../../.." && pwd)"
@@ -84,7 +86,7 @@ layer() {
 render() {
   local out=$1
   shift
-  helm template cilium . --namespace kube-system "$@" > "$out"
+  helm template cilium . --api-versions "$GWAPI_V1_KINDS" --namespace kube-system "$@" > "$out"
 }
 
 # count <file> <kind> <name>: how many documents of that kind and name.

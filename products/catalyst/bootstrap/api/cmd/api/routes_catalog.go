@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capabilityapi"
@@ -26,9 +28,13 @@ func registerSessionCatalog(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/catalog/{name}", h.HandleCatalogGet)
 	rg.Get("/api/v1/catalog/{name}/versions/{version}", h.HandleCatalogGetVersion)
 	// SVC-280 — the capability registry over the cached Blueprint objects.
-	capabilities := capabilityapi.New(h.K8sCache)
+	// SVC-300 — the sovereign-admin's catalogue choices: read from the
+	// Sovereign object, set by a commit through package intent (intentOnce).
+	capabilities := capabilityapi.New(h.K8sCache, (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
 	rg.Get("/api/v1/catalog/capabilities", capabilities.List)
 	rg.Get("/api/v1/catalog/capabilities/{name}", capabilities.Get)
+	rg.Get("/api/v1/catalog/policy", capabilities.Policy)
+	rg.Put("/api/v1/catalog/policy", capabilities.PutPolicy)
 	// #3668 §5D — the full-CR catalog IaC editor. Commits the WHOLE
 	// blueprint.yaml the admin edited (spec.source / manifests / sso /
 	// placementSchema / endpoints / shareable / contextSchema — fields

@@ -42,7 +42,7 @@ grep -q -x '    pod-security.kubernetes.io/enforce: restricted' "$TMP/off.yaml" 
 
 echo "[render] Case 2: hf:// models with hub egress: a ClusterIP Service, one replica, the pinned revision, no route"
 render "${SERVE[@]}" --set networkPolicy.hubEgress=true > "$TMP/hf.yaml"
-[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "Deployment Namespace NetworkPolicy Pod Service ServiceAccount " ] \
+[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "Deployment Job Namespace NetworkPolicy Service ServiceAccount " ] \
   || fail "the hf:// render has the kinds $(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')"
 if grep -q -E '^kind: (HTTPRoute|Ingress|Gateway|GRPCRoute)$' "$TMP/hf.yaml"; then fail "the chart renders a route"; fi
 render "${SERVE[@]}" --set networkPolicy.hubEgress=true --show-only templates/service.yaml > "$TMP/svc.yaml"
@@ -79,7 +79,7 @@ render "${SERVE[@]}" --set networkPolicy.hubEgress=true --show-only templates/se
 echo "[render] Case 4: rule 7: no secretKeyRef, the hub token is one CSI file"
 if grep -r -q 'secretKeyRef' templates; then fail "a template contains secretKeyRef"; fi
 if grep -q 'secretKeyRef' "$TMP/hf.yaml"; then fail "the render contains secretKeyRef"; fi
-if yq '.spec.template.spec.volumes[].csi' "$TMP/dep.yaml" | grep -q -v '^null$'; then fail "a CSI volume renders without hubToken"; fi
+if yq '.spec.template.spec.volumes[].csi' "$TMP/dep.yaml" | grep -v '^null$' >/dev/null; then fail "a CSI volume renders without hubToken"; fi
 render "${SERVE[@]}" --set networkPolicy.hubEgress=true --set hubToken.secretProviderClass=bge-hub --show-only templates/deployment.yaml > "$TMP/token.yaml"
 [ "$(yq '.spec.template.spec.volumes[2].csi.driver' "$TMP/token.yaml")" = "secrets-store.csi.k8s.io" ] || fail "the hub token is not a CSI volume"
 [ "$(yq '.spec.template.spec.volumes[2].csi.volumeAttributes.secretProviderClass' "$TMP/token.yaml")" = "bge-hub" ] || fail "the CSI volume does not name the SecretProviderClass"

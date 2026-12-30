@@ -1,0 +1,175 @@
+{{/*
+coraza-filter: places the Coraza filter file on every edge node, for
+cilium-envoy to read from a read-only host path.
+
+The filter is coraza-proxy-wasm (envoy.filters.http.wasm in cilium-envoy).
+Its image holds one file, /plugin.wasm. cilium-envoy cannot pull an image,
+so this DaemonSet copies that file onto the node:
+
+  stage-placer  sovereign-ops file-place --self copies the sovereign-ops
+                program into the emptyDir placer, because the filter image
+                is built FROM scratch and holds no program of its own;
+  place         in the filter image, the staged program copies /plugin.wasm
+                to <hostPath>/coraza-proxy-wasm-<version>.wasm, mode 0444,
+                only when the file's SHA-256 is the pinned one. A file of
+                another SHA-256 is never placed, and a placed file stays as
+                it is. The pod starts only after this pass;
+  keep-placed   the same pass every hour, which puts back a file that was
+                removed or changed on the node.
+
+Both images come through the platform registry mirror (the node's
+registries.yaml sends every name to the region's own registry), the filter
+image by digest, so nothing is fetched from a public registry at run time.
+cilium-envoy mounts the directory read-only through
+cilium.envoy.extraHostPathMounts at the same path, so the file a front
+listener names is the file placed here. The render fails when that mount is
+missing or writable. No front listener is written here.
+
+Values, catalystOverlay.corazaFilter of the chart's values.yaml:
+  enabled   on by default; off renders nothing;
+  version   the coraza-proxy-wasm release, part of the placed file name;
+  image     <mirror>/proxy-<name>/<repository>@sha256:<64 hex>;
+  sha256    the SHA-256 of /plugin.wasm in that image;
+  hostPath  the node directory, absolute;
+  placer    the sovereign-ops image (repository, tag), whose tag the
+            sovereign-ops build moves with its other pins;
+  imagePullSecrets  the pod's pull secrets: the placer image is first-party,
+            private in the Sovereign's registry after the cutover.
+*/}}
+{{- $cf := dig "corazaFilter" (dict) (.Values.catalystOverlay | default dict) }}
+{{- if $cf.enabled }}
+{{- $version := required "bp-cilium: catalystOverlay.corazaFilter.version is not set. It names the coraza-proxy-wasm release of the placed file." $cf.version }}
+{{- $image := required "bp-cilium: catalystOverlay.corazaFilter.image is not set. The filter image comes through the platform registry mirror, pinned by digest." $cf.image }}
+{{- if not (regexMatch "^[^/@]+/proxy-[^/@]+/[^@]+@sha256:[0-9a-f]{64}$" $image) }}
+{{- fail (printf "bp-cilium: catalystOverlay.corazaFilter.image %q is not <mirror>/proxy-<name>/<repository>@sha256:<64 hex>. The filter image is pulled through the platform registry mirror, pinned by its digest." $image) }}
+{{- end }}
+{{- $sum := required "bp-cilium: catalystOverlay.corazaFilter.sha256 is not set. Without it no filter file is placed." $cf.sha256 }}
+{{- if not (regexMatch "^[0-9a-f]{64}$" $sum) }}
+{{- fail (printf "bp-cilium: catalystOverlay.corazaFilter.sha256 %q is not 64 lower-case hex digits." $sum) }}
+{{- end }}
+{{- $dir := required "bp-cilium: catalystOverlay.corazaFilter.hostPath is not set. It is the node directory cilium-envoy reads the filter from." $cf.hostPath }}
+{{- if not (regexMatch "^/[^ ]*[^/ ]$" $dir) }}
+{{- fail (printf "bp-cilium: catalystOverlay.corazaFilter.hostPath %q is not an absolute directory path." $dir) }}
+{{- end }}
+{{- $placer := $cf.placer | default dict }}
+{{- $placerImage := printf "%s:%s" (required "bp-cilium: catalystOverlay.corazaFilter.placer.repository is not set." $placer.repository) (required "bp-cilium: catalystOverlay.corazaFilter.placer.tag is not set." $placer.tag) }}
+{{- $envoy := dig "envoy" (dict) (.Values.cilium | default dict) }}
+{{- $mounted := false }}
+{{- range $m := (dig "extraHostPathMounts" (list) $envoy) }}
+{{- if and (kindIs "map" $m) (eq ($m.hostPath | toString) $dir) }}
+{{- if not (and (eq ($m.readOnly | toString) "true") (eq ($m.mountPath | toString) $dir)) }}
+{{- fail (printf "bp-cilium: cilium.envoy.extraHostPathMounts item %q mounts %s writable or at another path. cilium-envoy reads the filter read-only, at the path the placer writes." ($m.name | toString) $dir) }}
+{{- end }}
+{{- $mounted = true }}
+{{- end }}
+{{- end }}
+{{- if not (and $envoy.enabled $mounted) }}
+{{- fail (printf "bp-cilium: cilium-envoy does not mount %s. catalystOverlay.corazaFilter places the filter there; cilium.envoy.enabled and an extraHostPathMounts item with hostPath and mountPath %s, readOnly true, are required." $dir $dir) }}
+{{- end }}
+{{- $file := printf "%s/coraza-proxy-wasm-%s.wasm" $dir $version }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: coraza-filter
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/component: coraza-filter
+    k8s-app: coraza-filter
+    catalyst.openova.io/blueprint: bp-cilium
+    catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
+spec:
+  selector:
+    matchLabels:
+      k8s-app: coraza-filter
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        k8s-app: coraza-filter
+        app.kubernetes.io/name: bp-cilium
+        app.kubernetes.io/component: coraza-filter
+    spec:
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      {{- with $cf.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        catalyst.openova.io/node-role: edge
+      tolerations:
+        - key: catalyst.openova.io/edge
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: stage-placer
+          image: {{ $placerImage | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["file-place", "--self", "--to", "/placer/sovereign-ops"]
+          volumeMounts:
+            - {name: placer, mountPath: /placer}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+        - name: place
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/placer/sovereign-ops"]
+          args: ["file-place", "--from", "/plugin.wasm", "--sha256", {{ $sum | quote }}, "--to", {{ $file | quote }}]
+          volumeMounts:
+            - {name: placer, mountPath: /placer, readOnly: true}
+            - {name: coraza-filter, mountPath: {{ $dir | quote }}}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            # The node directory is root's, mode 0755: the placer writes it as
+            # its owner, with no capability.
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: keep-placed
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/placer/sovereign-ops"]
+          args: ["file-place", "--from", "/plugin.wasm", "--sha256", {{ $sum | quote }}, "--to", {{ $file | quote }}, "--every", "1h"]
+          volumeMounts:
+            - {name: placer, mountPath: /placer, readOnly: true}
+            - {name: coraza-filter, mountPath: {{ $dir | quote }}}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: placer
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: coraza-filter
+          hostPath:
+            path: {{ $dir | quote }}
+            type: DirectoryOrCreate
+{{- end }}

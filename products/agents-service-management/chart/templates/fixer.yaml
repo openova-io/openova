@@ -1,0 +1,63 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The fixer: ops-records hands it one open incident with its signals and takes
+back the change it proposed, or none. Its prompt is agent-prompts fixer.md,
+its answer schema agent-schemas fixer.json (strict). Its tools are the read
+tools of the Organization's RemoteMCPServer ops-records, and propose_change of
+the Organization's RemoteMCPServer openova-mcp, which writes the change as a
+pull request on a branch change/<id>: nothing is applied until a person merges
+it, so the tool needs no approval of its own. add_incident_note is not among
+them: the records write the link from the answer.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: fixer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "fixer" "ctx" .) | nindent 4 }}
+spec:
+  description: Reads one open incident and proposes the change that fixes its cause as a pull request a person merges, or none.
+  modelConfig:
+    name: {{ .Values.modelAlias }}
+  systemPromptFrom:
+    name: agent-prompts
+    key: fixer.md
+  outputSchemaFrom:
+    name: agent-schemas
+    key: fixer.json
+  outputSchemaStrict: true
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: ops-records
+        tools:
+          - get_incident
+          - get_incident_timeline
+          - get_problem
+          - list_incidents
+          - list_signals
+          - search_problems
+        requireApproval: false
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: openova-mcp
+        tools:
+          - propose_change
+        requireApproval: false
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: fixer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "fixer" "ctx" .) | nindent 4 }}
+spec:
+  harnessRef:
+    name: kagent-default
+  template:
+    ref:
+      name: fixer

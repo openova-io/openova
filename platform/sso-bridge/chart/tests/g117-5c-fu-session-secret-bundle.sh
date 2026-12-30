@@ -66,6 +66,10 @@ printf 'upsert_per_org_client "$(cat "${T_DIR}/cm.json")" || exit 3\n' >>"${TMP}
 mkdir -p "${TMP}/bin"
 cat >"${TMP}/bin/kubectl" <<'EOF'
 #!/bin/sh
+# The namespace acme belongs to the Organization acme.
+case "$*" in
+  *"get namespace acme "*) printf '%s' '{"metadata":{"name":"acme","labels":{"openova.io/organization":"acme"}}}' ;;
+esac
 exit 0
 EOF
 cat >"${TMP}/bin/curl" <<'EOF'
@@ -80,7 +84,7 @@ while [ $# -gt 0 ]; do
     -X) method="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
     -w) wfmt="$2"; shift 2 ;;
-    -o|-H|--max-time|--connect-timeout) shift 2 ;;
+    -o|-H|-K|--max-time|--connect-timeout) shift 2 ;;
     -*) shift ;;
     *) u="$1"; shift ;;
   esac

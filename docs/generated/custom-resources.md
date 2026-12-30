@@ -14,10 +14,22 @@ This file says what the tree defines. It does not say what a cluster has install
 | Kind | Group | Versions | Scope | Plural | File | Named in Go code |
 |---|---|---|---|---|---|---|
 | AccessGrant | access.openova.io | v1alpha1 | Namespaced | accessgrants | platform/guacamole/chart/crds/accessgrant.yaml | yes |
-| AccessTarget | access.openova.io | v1alpha1 | Namespaced | accesstargets | platform/guacamole/chart/crds/accesstarget.yaml | no |
+| AccessSession | access.openova.io | v1alpha1 | Namespaced | accesssessions | platform/guacamole/chart/crds/accesssession.yaml | yes |
+| AccessTarget | access.openova.io | v1alpha1 | Namespaced | accesstargets | platform/guacamole/chart/crds/accesstarget.yaml | yes |
 | UserAccess | access.openova.io | v1alpha1 | Cluster | useraccesses | platform/crossplane-claims/chart/templates/crds/useraccess.yaml | yes |
+| Agent | api.kagent.dev | v1alpha3 | Namespaced | agents | platform/kagent/chart/files/crds/api.kagent.dev_agents.yaml | yes |
+| AgentTemplate | api.kagent.dev | v1alpha3 | Namespaced | agenttemplates | platform/kagent/chart/files/crds/api.kagent.dev_agenttemplates.yaml | no |
+| EgressPolicy | api.kagent.dev | v1alpha3 | Namespaced | egresspolicies | platform/kagent/chart/files/crds/api.kagent.dev_egresspolicies.yaml | no |
+| Harness | api.kagent.dev | v1alpha3 | Namespaced | harnesses | platform/kagent/chart/files/crds/api.kagent.dev_harnesses.yaml | no |
+| ModelConfig | api.kagent.dev | v1alpha3 | Namespaced | modelconfigs | platform/kagent/chart/files/crds/api.kagent.dev_modelconfigs.yaml | no |
+| ModelProviderConfig | api.kagent.dev | v1alpha3 | Namespaced | modelproviderconfigs | platform/kagent/chart/files/crds/api.kagent.dev_modelproviderconfigs.yaml | no |
+| RemoteMCPServer | api.kagent.dev | v1alpha3 | Namespaced | remotemcpservers | platform/kagent/chart/files/crds/api.kagent.dev_remotemcpservers.yaml | no |
+| SandboxTemplate | api.kagent.dev | v1alpha3 | Namespaced | sandboxtemplates | platform/kagent/chart/files/crds/api.kagent.dev_sandboxtemplates.yaml | no |
 | Application | apps.openova.io | v1 | Namespaced | applications | products/catalyst/chart/crds/application.yaml | yes |
-| Blueprint | catalyst.openova.io | v1alpha1, v1 (storage) | Cluster | blueprints | products/catalyst/chart/crds/blueprint.yaml | yes |
+| CSIDriverConfig | ate.dev | v1 | Cluster | csidriverconfigs | platform/kagent/chart/files/crds/ate.dev_csidriverconfigs.yaml | no |
+| SandboxConfig | ate.dev | v1 | Cluster | sandboxconfigs | platform/kagent/chart/files/crds/ate.dev_sandboxconfigs.yaml | no |
+| WorkerPool | ate.dev | v1 | Namespaced | workerpools | platform/kagent/chart/files/crds/ate.dev_workerpools.yaml | no |
+| Blueprint | catalyst.openova.io | v1 | Cluster | blueprints | products/catalyst/chart/crds/blueprint.yaml | yes |
 | Environment | catalyst.openova.io | v1 | Cluster | environments | products/catalyst/chart/crds/environment.yaml | yes |
 | EnvironmentPolicy | catalyst.openova.io | v1 | Cluster | environmentpolicies | products/catalyst/chart/crds/environmentpolicy.yaml | yes |
 | Sovereign | catalyst.openova.io | v1alpha1 | Cluster | sovereigns | products/catalyst/chart/crds/sovereign.yaml | yes |
@@ -30,6 +42,19 @@ This file says what the tree defines. It does not say what a cluster has install
 | Machine | machines.openova.io | v1alpha1 | Namespaced | machines | platform/machine-operations/chart/crds/machines.yaml | yes |
 | MachineRun | machines.openova.io | v1alpha1 | Namespaced | machineruns | platform/machine-operations/chart/crds/machineruns.yaml | yes |
 | MachineSource | machines.openova.io | v1alpha1 | Namespaced | machinesources | platform/machine-operations/chart/crds/machinesources.yaml | yes |
+| MaintenanceWindow | machines.openova.io | v1alpha1 | Namespaced | maintenancewindows | platform/machine-operations/chart/crds/maintenancewindows.yaml | yes |
+| PatchPolicy | machines.openova.io | v1alpha1 | Namespaced | patchpolicies | platform/machine-operations/chart/crds/patchpolicies.yaml | yes |
 | ScanPolicy | machines.openova.io | v1alpha1 | Namespaced | scanpolicies | platform/machine-operations/chart/crds/scanpolicies.yaml | yes |
+| TestScope | machines.openova.io | v1alpha1 | Namespaced | testscopes | platform/machine-operations/chart/crds/testscopes.yaml | yes |
+| Migration | migration.openova.io | v1alpha1 | Namespaced | migrations | products/vm-migration/chart/crds/migration.openova.io_migrations.yaml | yes |
+| MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | yes |
+| MigrationWave | migration.openova.io | v1alpha1 | Namespaced | migrationwaves | products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml | yes |
+| NetworkMap | migration.openova.io | v1alpha1 | Namespaced | networkmaps | products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml | yes |
+| SourceProvider | migration.openova.io | v1alpha1 | Namespaced | sourceproviders | products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml | yes |
+| StorageMap | migration.openova.io | v1alpha1 | Namespaced | storagemaps | products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml | yes |
 | Instrumentation | opentelemetry.io | v1alpha1 | Namespaced | instrumentations | platform/opentelemetry-operator/chart/crds/instrumentation-crd.yaml | no |
 | Organization | orgs.openova.io | v1 | Cluster | organizations | products/catalyst/chart/crds/organization.yaml | yes |
+| PartnerClient | orgs.openova.io | v1alpha1 | Namespaced | partnerclients | products/catalyst/chart/crds/partnerclient.yaml | yes |
+| ReplicaTemplate | rollout-operator.grafana.com | v1 | Namespaced | replicatemplates | platform/mimir/chart/crds/replica-templates-custom-resource-definition.yaml | no |
+| ZoneAwarePodDisruptionBudget | rollout-operator.grafana.com | v1 | Namespaced | zoneawarepoddisruptionbudgets | platform/mimir/chart/crds/zone-aware-pod-disruption-budget-custom-resource-definition.yaml | no |
+| Plan | upgrade.cattle.io | v1 | Namespaced | plans | platform/system-upgrade-controller/chart/crds/plan.yaml | yes |

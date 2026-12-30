@@ -39,11 +39,13 @@ import (
 // test using it therefore asserts nothing about the engine, and a floor test
 // using it would be measuring a surface that cannot fail.
 //
-// This variant answers 404 for the cutover-complete path (which the client maps
-// to ErrSecretNotFound → "not sealed") and the archive envelope for everything
-// else, so the trigger actually walks the gate.
+// This variant records phase HandedOver in the cutover status (the hand-over
+// gate) and answers 404 for the cutover-complete path (which the client maps
+// to ErrSecretNotFound → "not sealed") and a KV envelope for everything else,
+// so the trigger actually walks the gate.
 func withHandoverArchiveNotYetCutOver(t *testing.T, h *Handler) {
 	t.Helper()
+	recordHandedOver(t, h)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "cutover-complete") {
 			w.WriteHeader(http.StatusNotFound)

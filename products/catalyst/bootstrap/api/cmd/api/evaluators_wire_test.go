@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
@@ -68,13 +70,34 @@ func TestSyntheticEventReachesTheEvaluatorAdapter(t *testing.T) {
 	}
 }
 
-// TestEvaluatorEngineWiring starts wireEvaluatorEngine over a running cache
-// of one cluster that holds the StatefulSet acme/db and no backup kind. The
-// engine's first pass publishes the row of backup-schedule-declared for it,
-// which needs the backup evaluator in the wired set and the cluster ids for
-// the empty id; deleting the StatefulSet withdraws the row, which needs the
-// cache's DELETED event to reach the engine as deleted.
-func TestEvaluatorEngineWiring(t *testing.T) {
+// watchOpensWithin bounds the time from an informer's list to its watch on a
+// fake client: no input or output lies between them, only the scheduling of
+// the informer's goroutine on a loaded machine.
+const watchOpensWithin = 30 * time.Second
+
+// awaitWatch returns once the fake client whose calls are actions has the watch
+// of resource in namespace open. A test that deletes an object an informer has
+// read needs it: the informer lists first and watches after, and the fake,
+// unlike an API server, never replays to a new watch a deletion that fell
+// between the two. The fake records the watch and opens it under one lock.
+func awaitWatch(t *testing.T, actions func() []k8stesting.Action, resource, namespace string) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if slices.ContainsFunc(actions(), func(a k8stesting.Action) bool {
+			return a.Matches("watch", resource) && a.GetNamespace() == namespace
+		}) {
+			return
+		}
+		if time.Since(start) > watchOpensWithin {
+			t.Fatalf("no watch of %s in namespace %q opened within %s", resource, namespace, watchOpensWithin)
+		}
+	}
+}
+
+// oneStatefulSet is a started factory whose cache holds the StatefulSet
+// acme/db of the cluster c1.
+func oneStatefulSet(t *testing.T) (*k8scache.Factory, *dynamicfake.FakeDynamicClient, *slog.Logger, schema.GroupVersionResource) {
+	t.Helper()
 	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
 	reg := k8scache.NewRegistry()
 	if err := reg.Add(k8scache.Kind{Name: "statefulset", GVR: gvr, Namespaced: true}); err != nil {
@@ -103,6 +126,59 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 			t.Fatal("the StatefulSet never reached the cache")
 		}
 	}
+	return f, dyn, log, gvr
+}
+
+// TestEvaluatorEngineWaitsForTheAggregator: the engine sends a row once, so
+// its first judgement waits for the aggregator however long that takes, and
+// the wait does not hold up the caller.
+func TestEvaluatorEngineWaitsForTheAggregator(t *testing.T) {
+	f, _, log, _ := oneStatefulSet(t)
+	rows, unsubscribe := f.Subscribe("test", map[string]struct{}{k8scache.KindComplianceEvaluator: {}})
+	defer unsubscribe()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	subscribed := make(chan struct{})
+	wired := make(chan error, 1)
+	go func() {
+		wired <- wireEvaluatorEngine(ctx, log, f, func(ctx context.Context) error {
+			select {
+			case <-subscribed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case err := <-wired:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wiring holds up its caller until the aggregator has subscribed")
+	}
+	select {
+	case ev := <-rows:
+		t.Fatalf("a row went out before the aggregator had subscribed: %v", ev.Object)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(subscribed)
+	select {
+	case <-rows:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no row after the aggregator had subscribed")
+	}
+}
+
+// TestEvaluatorEngineWiring starts wireEvaluatorEngine over a running cache
+// of one cluster that holds the StatefulSet acme/db and no backup kind. The
+// engine's first pass publishes the row of backup-schedule-declared for it,
+// which needs the backup evaluator in the wired set and the cluster ids for
+// the empty id; deleting the StatefulSet withdraws the row, which needs the
+// cache's DELETED event to reach the engine as deleted.
+func TestEvaluatorEngineWiring(t *testing.T) {
+	f, dyn, log, gvr := oneStatefulSet(t)
 	rows, unsubscribe := f.Subscribe("test", map[string]struct{}{k8scache.KindComplianceEvaluator: {}})
 	defer unsubscribe()
 	ctx, stop := context.WithCancel(context.Background())
@@ -126,10 +202,28 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 		}
 	}
 	await(k8scache.EventModified, "no row of backup-schedule-declared for acme/db after the first pass: the backup evaluator or the cluster ids are not wired")
+	awaitWatch(t, dyn.Actions, "statefulsets", metav1.NamespaceAll)
 	if err := dyn.Resource(gvr).Namespace("acme").Delete(context.Background(), "db", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	await(k8scache.EventDeleted, "deleting acme/db withdrew no row: the DELETED event of the cache does not reach the engine as deleted")
+	// The engine reads the cache as a consumer that loses no subject: only a
+	// SubscribeLatest consumer has the gauge of its waiting subjects.
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "catalyst_k8scache_latest_subjects_waiting" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			if m.GetLabel()[0].GetValue() == "system:catalyst-evaluator" {
+				return
+			}
+		}
+	}
+	t.Fatal("the engine's subscription can drop the event of a quiet object")
 }
 
 // noObjects is a snapshot of a cluster that holds nothing.
@@ -191,5 +285,49 @@ func TestEvaluatorSetJudgesStabilityCertificateDelivery(t *testing.T) {
 		if len(fs) != 1 || fs[0].Result != compliance.Fail || fs[0].Source != compliance.SourceEvaluator || fs[0].Subject != c.subject {
 			t.Errorf("an event of kind %s gave the findings %+v of %s, want one fail on %v", c.kind, fs, c.check, c.subject)
 		}
+	}
+}
+
+// continuums is a snapshot of a cluster that holds only the Continuums.
+type continuums []*unstructured.Unstructured
+
+func (c continuums) List(kind string, _ labels.Selector) ([]*unstructured.Unstructured, error) {
+	if kind != "continuum" {
+		return nil, nil
+	}
+	return c, nil
+}
+
+// TestEvaluatorSetJudgesContinuity: the wired set holds continuity-healthy
+// (CMP-113), and its row reaches the read model on the Application the
+// Continuum governs, with the Continuum as the evidence: a Degraded
+// Continuum fails continuity-healthy on the Application acme/shop.
+func TestEvaluatorSetJudgesContinuity(t *testing.T) {
+	app := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps.openova.io/v1", "kind": "Application",
+		"metadata": map[string]any{"namespace": "acme", "name": "shop"}}}
+	cr := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "dr.openova.io/v1", "kind": "Continuum",
+		"metadata": map[string]any{"namespace": "acme", "name": "shop"},
+		"spec":     map[string]any{"applicationRef": "acme/shop"},
+		"status":   map[string]any{"phase": "Degraded", "converged": false}}}
+	r := compliance.NewCacheResolver(nil)
+	var fs []compliance.Finding
+	for _, e := range evaluatorSet(evaluators.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}) {
+		if !slices.Contains(e.Kinds(), "application") {
+			continue
+		}
+		for _, row := range e.Evaluate(context.Background(), continuums{cr}, app) {
+			ev, err := syntheticEvent("c", row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs = append(fs, adapters.Evaluator{}.Apply(ev, r)...)
+		}
+	}
+	want := compliance.SubjectKey{Cluster: "c", Namespace: "acme", Kind: "Application", Name: "shop"}
+	evidence := compliance.ObjectRef{APIVersion: "dr.openova.io/v1", Kind: "Continuum", Namespace: "acme", Name: "shop"}
+	if len(fs) != 1 || fs[0].Check != evaluators.CheckContinuityHealthy || fs[0].Result != compliance.Fail ||
+		fs[0].Subject != want || fs[0].Evidence != evidence {
+		t.Errorf("an Application over a Degraded Continuum gave the findings %+v, want one fail of %s on %v with the evidence %v",
+			fs, evaluators.CheckContinuityHealthy, want, evidence)
 	}
 }

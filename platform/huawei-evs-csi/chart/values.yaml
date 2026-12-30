@@ -37,17 +37,18 @@ huaweiSecretKey: ""
 huaweiProjectId: ""
 huaweiRegion: ""
 
-# `cloud` — the HCS API domain suffix. The driver derives every service
-# endpoint as `https://<service>.<region>.<cloud>/` (verified in
-# pkg/config/cloud.go newServiceClient). For kom4dc this resolves EVS to
-# `https://evs.me-east-215.kom4dc.nationalcloud.om/` — exactly the live
-# endpoint probed on hw174.
-cloud: "kom4dc.nationalcloud.om"
+# `cloud` — the cloud's API domain. The driver derives every service endpoint
+# as `https://<service>.<region>.<cloud>/` (verified in pkg/config/cloud.go
+# newServiceClient). The value of one installation: slot 55b sets it from the
+# substitute CLOUD_API_DOMAIN, the installation document's spec.api.domain
+# (CLD-162); the chart holds none.
+cloud: ""
 
-# `auth-url` — the HCS IAM v3 token endpoint. Pin it EXPLICITLY: the driver's
-# auto-default drops the region (`https://iam.<cloud>:443/v3/`) which is wrong
-# for HCS. The slot substitutes the live region.
-authUrl: "https://iam.me-east-215.kom4dc.nationalcloud.om/v3"
+# `auth-url` — the IAM v3 token endpoint. Pin it EXPLICITLY: the driver's
+# auto-default drops the region (`https://iam.<cloud>:443/v3/`), which is wrong
+# for HCS. Slot 55b sets it from the substitute CLOUD_AUTH_URL (CLD-162); the
+# chart holds none.
+authUrl: ""
 
 # everest must skip TLS verification against the on-prem HCS CA (not in the
 # standard trust store) — mirrors the tofu provider's `insecure = true`.

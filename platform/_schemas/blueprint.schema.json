@@ -22,6 +22,15 @@
               {"required": ["catalyst.openova.io/section"]}
             ]
           }
+        },
+        "annotations": {
+          "type": "object",
+          "properties": {
+            "catalyst.openova.io/image-state": {
+              "description": "The image of the Blueprint itself is not published by any build yet. The release builder leaves such a Blueprint out of a release. Allowed on an unlisted Blueprint only.",
+              "const": "not-built"
+            }
+          }
         }
       }
     },
@@ -81,6 +90,39 @@
           "required": ["title"],
           "properties": {"title": {"type": "string", "minLength": 1}},
           "not": {"anyOf": [{"required": ["category"]}, {"required": ["family"]}]}
+        },
+        "storefront": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sold": {"type": "boolean"},
+            "product": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$"},
+            "name": {"type": "string", "minLength": 1},
+            "tagline": {"type": "string"},
+            "description": {"type": "string"},
+            "category": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "icon": {"type": "string"},
+            "iconBg": {"type": "string"},
+            "minimumSize": {"type": "string"},
+            "recommendedSize": {"type": "string"},
+            "website": {"type": "string"},
+            "license": {"type": "string"},
+            "featured": {"type": "boolean"},
+            "popular": {"type": "boolean"},
+            "free": {"type": "boolean"},
+            "features": {"type": "array", "items": {"type": "string"}},
+            "relatedApps": {"type": "array", "items": {"type": "string"}},
+            "dependencies": {"type": "array", "items": {"type": "string"}},
+            "ramMB": {"type": "integer", "minimum": 0},
+            "cpuMilli": {"type": "integer", "minimum": 0},
+            "diskGB": {"type": "integer", "minimum": 0},
+            "helmChart": {"type": "string"},
+            "helmRepo": {"type": "string"}
+          },
+          "if": {"required": ["sold"], "properties": {"sold": {"const": false}}},
+          "then": {"maxProperties": 1},
+          "else": {"required": ["product", "name"]}
         }
       },
       "not": {"anyOf": [{"required": ["backingServices"]}, {"required": ["placementCapability"]}, {"required": ["producesInstances"]}]},
@@ -103,5 +145,15 @@
         }
       ]
     }
-  }
+  },
+  "if": {
+    "required": ["metadata"],
+    "properties": {
+      "metadata": {
+        "required": ["annotations"],
+        "properties": {"annotations": {"type": "object", "required": ["catalyst.openova.io/image-state"]}}
+      }
+    }
+  },
+  "then": {"properties": {"spec": {"properties": {"visibility": {"const": "unlisted"}}}}}
 }

@@ -19,9 +19,20 @@ WHERE EXISTS (SELECT 1 FROM source_acl a WHERE a.source_id = s.id AND a.principa
                WHERE d.source_id = s.id AND x.principal = ANY ($1::text[]))
 ORDER BY s.id`
 
-// documentsSQL reads the documents $1; row-level security leaves out those the caller may not read.
+// documentsSQL reads the documents $1 that a principal of $2 reads. It repeats the access term of
+// the row policy document_read with the principals bound, as documentChunksSQL binds the readers:
+// row-level security is the second wall, never the only one.
 const documentsSQL = `SELECT d.id::text, d.source_id, d.title, d.uri, d.state, d.updated_at
-FROM document d WHERE d.id = ANY ($1::uuid[]) ORDER BY d.id`
+FROM document d WHERE d.id = ANY ($1::uuid[])
+  AND (EXISTS (SELECT 1 FROM source_acl s WHERE s.source_id = d.source_id
+          AND (d.acl_inherit OR s.role = 'manager') AND s.principal = ANY ($2::text[]))
+    OR EXISTS (SELECT 1 FROM document_acl a WHERE a.document_id = d.id AND a.principal = ANY ($2::text[])))
+ORDER BY d.id`
+
+// documentChunksSQL reads the chunks of document $1 that a principal of $2 reads, as SearchSQL binds
+// the principals again under row-level security.
+const documentChunksSQL = `SELECT c.ordinal, coalesce(c.page, 0), c.text FROM chunk c
+WHERE c.document_id = $1::uuid AND c.readers && $2::text[] ORDER BY c.ordinal`
 
 // CheckPrincipal refuses p when the store does not take it as a principal. The parser of the
 // definitions applies it, so a version the store would refuse is refused there, once.
@@ -55,7 +66,7 @@ func (p *Postgres) Documents(ctx context.Context, principals []string, ids []str
 		if len(ids) == 0 {
 			return nil
 		}
-		rows, err := tx.Query(ctx, documentsSQL, ids)
+		rows, err := tx.Query(ctx, documentsSQL, ids, principals)
 		if err != nil {
 			return fmt.Errorf("store: documents: %w", err)
 		}
@@ -66,6 +77,30 @@ func (p *Postgres) Documents(ctx context.Context, principals []string, ids []str
 		})
 		if err != nil {
 			return fmt.Errorf("store: documents: %w", err)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Passages returns the chunks of documentID the principals read, by ordinal.
+func (p *Postgres) Passages(ctx context.Context, principals []string, documentID string) ([]Passage, error) {
+	if !uuidForm.MatchString(documentID) {
+		return nil, fmt.Errorf("%w: document %q", ErrNotFound, documentID)
+	}
+	var out []Passage
+	err := p.trimmed(ctx, principals, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, documentChunksSQL, documentID, principals)
+		if err != nil {
+			return fmt.Errorf("store: passages: %w", err)
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Passage, error) {
+			var c Passage
+			err := r.Scan(&c.Ordinal, &c.Page, &c.Text)
+			return c, err
+		})
+		if err != nil {
+			return fmt.Errorf("store: passages: %w", err)
 		}
 		return nil
 	})

@@ -5,24 +5,25 @@ Kyverno marks a policy Ready only after its admission controller has loaded
 the policy and registered it with the webhooks. The test reads, through the
 Kubernetes API, the condition Ready of every ClusterPolicy and the field
 status.conditionStatus.ready (the READY column of the engine's CRD) of every
-ValidatingPolicy and MutatingPolicy this release renders. It passes when each
-one reports ready within 180 seconds. It reads nothing else and writes nothing.
+ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy this release renders.
+It passes when each one reports ready within 180 seconds. It reads nothing else
+and writes nothing.
 
 The names are taken from the policy templates themselves: each file of the
 list below is rendered with this release's values, and the name of every
-ClusterPolicy, ValidatingPolicy and MutatingPolicy it renders is kept. So a
-policy that its own switch turns off is not asked for, and the lists of names always equal
-what the release installs. The list holds every file under templates/baseline
-and templates/mutate; tests/function-test-render.sh fails when a file is added
-there and not here.
+ClusterPolicy, ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy it
+renders is kept. So a policy that its own switch turns off is not asked for, and
+the lists of names always equal what the release installs. The list holds every
+file under templates/baseline and templates/mutate; tests/function-test-render.sh
+fails when a file is added there and not here.
 
-A policy of any of the three kinds has no namespace, so a ClusterRole and a
+A policy of any of the four kinds has no namespace, so a ClusterRole and a
 ClusterRoleBinding of this file (verb get on clusterpolicies of kyverno.io and
-on validatingpolicies and mutatingpolicies of policies.kyverno.io) give the
-test Pod that right. Their names carry the namespace, so two releases never
-share them.
+on validatingpolicies, mutatingpolicies and imagevalidatingpolicies of
+policies.kyverno.io) give the test Pod that right. Their names carry the
+namespace, so two releases never share them.
 
-It renders nothing when the chart renders no policy of the three kinds. The image
+It renders nothing when the chart renders no policy of the four kinds. The image
 is the kubectl image the kit already pulls for bp-cnpg and bp-kyverno;
 functionTest.image overrides it.
 */ -}}
@@ -43,18 +44,20 @@ functionTest.image overrides it.
   "baseline/14-networkpolicy-present.yaml"
   "baseline/15-otel-injected.yaml"
   "baseline/17-runasnonroot-readonlyrootfs.yaml"
-  "baseline/18-cosign-verified.yaml"
   "baseline/19-secret-not-in-env.yaml"
   "baseline/21-app-label-mutate.yaml"
   "baseline/22-substrate-on-host.yaml"
   "baseline/23-forbid-local-path.yaml"
   "baseline/24-forbid-nodeport-service.yaml"
   "baseline/25-useraccess-boundary.yaml"
+  "baseline/26-image-signature.yaml"
+  "baseline/27-base-workspace-maintenance-window.yaml"
   "mutate/00-stamp-cilium-enforced-label.yaml"
   "mutate/01-inject-gitea-source-secretref.yaml" }}
 {{- $names := list }}
 {{- $validating := list }}
 {{- $mutating := list }}
+{{- $imageValidating := list }}
 {{- range $file := $files }}
 {{- range $doc := splitList "\n---" (include (printf "%s/%s" $.Template.BasePath $file) $) }}
 {{- $obj := fromYaml $doc }}
@@ -64,17 +67,19 @@ functionTest.image overrides it.
 {{- $validating = append $validating $obj.metadata.name }}
 {{- else if and $obj (eq ($obj.kind | default "") "MutatingPolicy") }}
 {{- $mutating = append $mutating $obj.metadata.name }}
+{{- else if and $obj (eq ($obj.kind | default "") "ImageValidatingPolicy") }}
+{{- $imageValidating = append $imageValidating $obj.metadata.name }}
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if or $names $validating $mutating }}
+{{- if or $names $validating $mutating $imageValidating }}
 {{- $ft := .Values.functionTest | default dict }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
 {{- $clusterName := printf "%s-%s-function-test" .Release.Namespace .Release.Name | trunc 63 | trimSuffix "-" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -82,7 +87,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -94,7 +99,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: ["kyverno.io"]
     resources: ["clusterpolicies"]
@@ -105,29 +110,32 @@ rules:
   - apiGroups: ["policies.kyverno.io"]
     resources: ["mutatingpolicies"]
     verbs: ["get"]
+  - apiGroups: ["policies.kyverno.io"]
+    resources: ["imagevalidatingpolicies"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $clusterName }}
+  name: {{ $clusterName }}-binding
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
     app.kubernetes.io/instance: {{ .Release.Name }}
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
   name: {{ $clusterName }}
   apiGroup: rbac.authorization.k8s.io
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -137,88 +145,103 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: POLICIES
-          value: {{ join " " $names | quote }}
-        - name: VALIDATING_POLICIES
-          value: {{ join " " $validating | quote }}
-        - name: MUTATING_POLICIES
-          value: {{ join " " $mutating | quote }}
-      volumeMounts:
-        - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          deadline=$(( $(date +%s) + 180 ))
-          count=0
-          for policy in ${POLICIES}; do
-            while :; do
-              if ready="$(kubectl --request-timeout=15s get clusterpolicy "${policy}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/tmp/error)"; then
-                [ "${ready}" = "True" ] && break
-                reason="Ready is '${ready}': $(kubectl --request-timeout=15s get clusterpolicy "${policy}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null | cut -c1-160)"
-              else
-                reason="$(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-              fi
-              [ "$(date +%s)" -lt "${deadline}" ] || fail "the ClusterPolicy ${policy} is not Ready within 180 seconds: ${reason}"
-              sleep 10
-            done
-            count=$(( count + 1 ))
-          done
-          # await_ready <resource> <kind> <names...>: status.conditionStatus.ready
-          # of each named policy of a kind of policies.kyverno.io.
-          await_ready() {
-            local resource="$1" kind="$2" policy ready reason
-            shift 2
-            for policy in "$@"; do
-              while :; do
-                if ready="$(kubectl --request-timeout=15s get "${resource}" "${policy}" -o jsonpath='{.status.conditionStatus.ready}' 2>/tmp/error)"; then
-                  [ "${ready}" = "true" ] && break
-                  reason="status.conditionStatus.ready is '${ready}': $(kubectl --request-timeout=15s get "${resource}" "${policy}" -o jsonpath='{.status.conditionStatus.message}' 2>/dev/null | cut -c1-160)"
-                else
-                  reason="$(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-                fi
-                [ "$(date +%s)" -lt "${deadline}" ] || fail "the ${kind} ${policy} is not ready within 180 seconds: ${reason}"
-                sleep 10
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test-account
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: POLICIES
+              value: {{ join " " $names | quote }}
+            - name: VALIDATING_POLICIES
+              value: {{ join " " $validating | quote }}
+            - name: MUTATING_POLICIES
+              value: {{ join " " $mutating | quote }}
+            - name: IMAGE_VALIDATING_POLICIES
+              value: {{ join " " $imageValidating | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              deadline=$(( $(date +%s) + 180 ))
+              count=0
+              for policy in ${POLICIES}; do
+                while :; do
+                  if ready="$(kubectl --request-timeout=15s get clusterpolicy "${policy}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/tmp/error)"; then
+                    [ "${ready}" = "True" ] && break
+                    reason="Ready is '${ready}': $(kubectl --request-timeout=15s get clusterpolicy "${policy}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null | cut -c1-160)"
+                  else
+                    reason="$(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+                  fi
+                  [ "$(date +%s)" -lt "${deadline}" ] || fail "the ClusterPolicy ${policy} is not Ready within 180 seconds: ${reason}"
+                  sleep 10
+                done
+                count=$(( count + 1 ))
               done
-              count=$(( count + 1 ))
-            done
-          }
-          await_ready validatingpolicies.policies.kyverno.io ValidatingPolicy ${VALIDATING_POLICIES}
-          await_ready mutatingpolicies.policies.kyverno.io MutatingPolicy ${MUTATING_POLICIES}
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} all ${count} policies of this release are ready"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+              # await_ready <resource> <kind> <names...>: status.conditionStatus.ready
+              # of each named policy of a kind of policies.kyverno.io.
+              await_ready() {
+                local resource="$1" kind="$2" policy ready reason
+                shift 2
+                for policy in "$@"; do
+                  while :; do
+                    if ready="$(kubectl --request-timeout=15s get "${resource}" "${policy}" -o jsonpath='{.status.conditionStatus.ready}' 2>/tmp/error)"; then
+                      [ "${ready}" = "true" ] && break
+                      reason="status.conditionStatus.ready is '${ready}': $(kubectl --request-timeout=15s get "${resource}" "${policy}" -o jsonpath='{.status.conditionStatus.message}' 2>/dev/null | cut -c1-160)"
+                    else
+                      reason="$(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+                    fi
+                    [ "$(date +%s)" -lt "${deadline}" ] || fail "the ${kind} ${policy} is not ready within 180 seconds: ${reason}"
+                    sleep 10
+                  done
+                  count=$(( count + 1 ))
+                done
+              }
+              await_ready validatingpolicies.policies.kyverno.io ValidatingPolicy ${VALIDATING_POLICIES}
+              await_ready mutatingpolicies.policies.kyverno.io MutatingPolicy ${MUTATING_POLICIES}
+              await_ready imagevalidatingpolicies.policies.kyverno.io ImageValidatingPolicy ${IMAGE_VALIDATING_POLICIES}
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} all ${count} policies of this release are ready"
+      volumes:
+        - name: tmp
+          emptyDir: {}
 {{- end }}

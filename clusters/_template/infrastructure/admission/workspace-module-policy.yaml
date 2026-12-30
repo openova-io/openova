@@ -1,0 +1,84 @@
+# The admission rule on the module address of a namespaced Workspace (CLD-177,
+# contract C6): the module runs with the cloud credentials, so it must come from
+# the provider pack in the region's own Git server. Admitted: anywhere, source
+# Remote, git::<GITOPS_REPO_URL>//infra/providers/<pack>/day2/<unit>[?query], each
+# folder segment [a-z0-9][a-z0-9_-]*; in catalyst-infra also sovereign-base on the
+# base module .../<pack>[?query] and state-canary with the inline module of
+# state-canary.yaml; an UPDATE that keeps source and module. DELETE, status and the
+# cluster-scoped Workspace of opentofu.upbound.io are not matched. The Kustomization
+# infrastructure-admission substitutes GITOPS_REPO_URL; no parameter object (k3s
+# v1.31 refused one). Tested in core/cmd/cert-manager-dynadot-webhook/workspacemodule.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: workspace-module-address
+  labels:
+    catalyst.openova.io/component: crossplane
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opentofu.m.upbound.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workspaces"]
+        scope: Namespaced
+  variables:
+    - name: name
+      expression: "has(object.metadata.name) ? object.metadata.name : ''"
+    - name: source
+      expression: >-
+        has(object.spec) && has(object.spec.forProvider) && has(object.spec.forProvider.source)
+        ? object.spec.forProvider.source : ''
+    - name: module
+      expression: >-
+        has(object.spec) && has(object.spec.forProvider) && has(object.spec.forProvider.module)
+        ? object.spec.forProvider.module : ''
+    - name: unchanged
+      expression: >-
+        request.operation == 'UPDATE'
+        && (has(oldObject.spec) && has(oldObject.spec.forProvider) && has(oldObject.spec.forProvider.source)
+        ? oldObject.spec.forProvider.source : '') == variables.source
+        && (has(oldObject.spec) && has(oldObject.spec.forProvider) && has(oldObject.spec.forProvider.module)
+        ? oldObject.spec.forProvider.module : '') == variables.module
+    - name: prefix
+      expression: "'git::${GITOPS_REPO_URL}//infra/providers/'"
+    # The segments of the folder after the prefix: the address up to its
+    # query. Empty when the address does not begin with the prefix.
+    - name: segments
+      expression: >-
+        variables.source == 'Remote' && variables.module.startsWith(variables.prefix)
+        ? variables.module.substring(size(variables.prefix)).split('?')[0].split('/') : []
+    - name: segmentsValid
+      expression: >-
+        variables.segments.all(s, s.matches('^[a-z0-9]') && !s.matches('[^a-z0-9_-]'))
+    - name: unit
+      expression: >-
+        size(variables.segments) == 3 && variables.segments[1] == 'day2' && variables.segmentsValid
+    - name: base
+      expression: >-
+        request.namespace == 'catalyst-infra' && variables.name == 'sovereign-base'
+        && size(variables.segments) == 1 && variables.segmentsValid
+    - name: canary
+      expression: >-
+        request.namespace == 'catalyst-infra' && variables.name == 'state-canary'
+        && variables.source == 'Inline'
+        && variables.module == 'resource "terraform_data" "canary" {\n  input = "cld-g05-plaintext-marker"\n}\n'
+  validations:
+    - expression: variables.unchanged || variables.unit || variables.base || variables.canary
+      message: >-
+        A Workspace of opentofu.m.upbound.io must have source Remote and a module
+        address git::${GITOPS_REPO_URL}//infra/providers/<pack>/day2/<unit>; in
+        namespace catalyst-infra the Workspace sovereign-base may also name the base
+        module infra/providers/<pack> and the Workspace state-canary may hold the
+        inline canary (contract C6, CLD-177).
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: workspace-module-address
+  labels:
+    catalyst.openova.io/component: crossplane
+spec:
+  policyName: workspace-module-address
+  validationActions: ["Deny"]

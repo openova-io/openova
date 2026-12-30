@@ -44,6 +44,14 @@
 //	listener  a listener (hostname and port) of a Gateway or of a listener
 //	          value of the primary that the Gateway or the value of the same
 //	          name in the secondary render lacks
+//	region    a route of the primary labelled catalyst.openova.io/edge-scope=region
+//	          (it routes its own region's name, which only that region's edge
+//	          address reaches, so its hostnames are not compared) for which
+//	          the secondary render holds no route of the same kind,
+//	          namespace/name and Gateway with that label: each region routes
+//	          its own name (SEC-252: bao-<region>.<fqdn> of
+//	          platform/openbao/chart templates/httproute.yaml, the name a
+//	          secondary's OpenBao has its intermediates signed over)
 //
 // A finding names the hostname, what renders it on the primary (chart, kind,
 // namespace/name) and the files of the secondary edge that lack it. It stops
@@ -55,7 +63,9 @@
 // Service is ClusterIP, no load balancer of the edge reaches it, and it runs in
 // the primary region only; the other regions reach it through the global
 // Service model-gateway, kit slot 81); a route without hostnames (it names no public
-// hostname and is not compared); the routes that a controller writes at run
+// hostname and is not compared); the hostnames of a route labelled
+// catalyst.openova.io/edge-scope=region (each region routes a name of its own,
+// so the rule region compares the route, never its hostnames); the routes that a controller writes at run
 // time and no chart of the kit renders: the console of each Organization
 // (core/controllers/organization tenant_route.go and the hand-over handler
 // org_console_tls.go of catalyst-api) and the applications an Organization
@@ -88,6 +98,9 @@ const (
 	edgeChart = "platform/catalyst-edge-routes/chart"
 	// meshOnlyClass is the class of the model plane's gateway, which the edge never serves.
 	meshOnlyClass = "agentgateway"
+	// scopeLabel set to scopeRegion marks a route of its own region's name.
+	scopeLabel  = "catalyst.openova.io/edge-scope"
+	scopeRegion = "region"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -108,11 +121,15 @@ type render struct {
 	// listeners: "Gateway namespace/name" or "ConfigMap namespace/name key" ->
 	// "hostname:port" -> what renders it.
 	listeners map[string]map[string][]origin
-	charts    map[string]bool
+	// regional: gateway "namespace/name" -> "kind namespace/name" of a route
+	// labelled scopeLabel=scopeRegion -> what renders it.
+	regional map[string]map[string][]origin
+	charts   map[string]bool
 }
 
 func newRender() *render {
-	return &render{routes: map[string]map[string][]origin{}, listeners: map[string]map[string][]origin{}, charts: map[string]bool{}}
+	return &render{routes: map[string]map[string][]origin{}, listeners: map[string]map[string][]origin{},
+		regional: map[string]map[string][]origin{}, charts: map[string]bool{}}
 }
 
 func add(m map[string]map[string][]origin, key, item string, o origin) {
@@ -125,8 +142,9 @@ func add(m map[string]map[string][]origin, key, item string, o origin) {
 type object struct {
 	Kind     string `json:"kind"`
 	Metadata struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
+		Name      string            `json:"name"`
+		Namespace string            `json:"namespace"`
+		Labels    map[string]string `json:"labels"`
 	} `json:"metadata"`
 	Spec struct {
 		Hostnames  []string `json:"hostnames"`
@@ -217,6 +235,12 @@ func readFile(f, chart, releaseNS string, r *render) error {
 				if pns == "" {
 					pns = ns
 				}
+				if o.Metadata.Labels[scopeLabel] == scopeRegion {
+					if len(o.Spec.Hostnames) > 0 {
+						add(r.regional, pns+"/"+p.Name, o.Kind+" "+ns+"/"+o.Metadata.Name, at)
+					}
+					continue
+				}
 				for _, h := range o.Spec.Hostnames {
 					add(r.routes, pns+"/"+p.Name, strings.ToLower(h), at)
 				}
@@ -295,6 +319,16 @@ func judge(primary, secondary *render) (findings []string, compared int) {
 				h, gw, names(primary.routes[gw][h]), edge))
 		}
 	}
+	for _, gw := range sortedKeys(primary.regional) {
+		for _, id := range sortedKeys(primary.regional[gw]) {
+			compared++
+			if _, ok := secondary.regional[gw][id]; ok {
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("region: %s on Gateway %s routes the primary region's own name (label %s=%s, rendered by %s) and the secondary render holds no such route for its own name",
+				id, gw, scopeLabel, scopeRegion, names(primary.regional[gw][id])))
+		}
+	}
 	for _, owner := range sortedKeys(primary.listeners) {
 		for _, l := range sortedKeys(primary.listeners[owner]) {
 			if _, ok := secondary.listeners[owner][l]; ok {
@@ -343,7 +377,7 @@ func run(args []string, out, errw io.Writer) int {
 		say(out, "edge-hosts: %d of the public entries the primary's edge serves are missing on the secondary's edge; a request for one that enters in the secondary region answers 404\n", len(findings))
 		return 1
 	}
-	say(out, "edge-hosts: every one of the %d hostnames the primary's edge routes, and every listener, is routed by the secondary's edge too\n", compared)
+	say(out, "edge-hosts: every one of the %d hostnames and per-region routes the primary's edge routes, and every listener, is routed by the secondary's edge too\n", compared)
 	return 0
 }
 

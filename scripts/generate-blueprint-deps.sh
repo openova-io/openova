@@ -38,6 +38,9 @@ for f in *.yaml; do
   key="${hr#bp-}"
   list=""
   for d in $raw_deps; do
+    # A name the provider pack fills (${STORAGE_DRIVER_RELEASE:=...} of slot 15b)
+    # is another release on every cloud: the wizard's graph is the same for all.
+    [[ "${d}" == '${'* ]] && continue
     bare="${d#bp-}"
     list="${list}${bare}\n"
   done

@@ -1,0 +1,85 @@
+{{- /*
+Step 03x - ownership-pivot (SOV-420): its sub-steps, volumes and sizes are in DESIGN.md, step 4.
+No value passes through an environment variable, an argument or a log.
+*/ -}}
+{{- $deadline := int .Values.stepTimeouts.ownershipPivotSeconds }}
+{{- if le $deadline 0 }}
+{{- fail (printf "stepTimeouts.ownershipPivotSeconds (%d) must be above 0" $deadline) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cutover-step-03x-ownership-pivot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cutover-step
+    bp.openova.io/cutover-order: "4"
+    bp.openova.io/cutover-mode: "job"
+data:
+  stepName: ownership-pivot
+  # The kit's opentofu-cli-config, for this Pod: providers from the Sovereign's mirror alone.
+  .tofurc: |
+    provider_installation {
+      oci_mirror {
+        repository_template = "{{ include "bp-self-sovereign-cutover.localRegistryHost" . }}/{{ .Values.tofuProviders.localPath }}/${namespace}/${type}"
+        include             = ["registry.opentofu.org/*/*"]
+      }
+    }
+    oci_default_credentials {
+      docker_style_config_files = ["/etc/opentofu/oci/config.json"]
+    }
+  podSpec: |
+    serviceAccountName: {{ .Values.ownershipPivot.serviceAccountName }}
+    restartPolicy: Never
+    activeDeadlineSeconds: {{ $deadline }}
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: ownership-pivot
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        args:
+          - ownership-pivot
+          - --status-configmap={{ .Values.status.configMapName }}
+          - --workdir=/work
+          - --tree-dir=/tree
+          - --tofu-cli-config=/etc/opentofu/cli/.tofurc
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
+          - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
+          - --openbao-jwt=/var/run/secrets/openbao/token
+          - --bucket-credentials-secret=flux-system/{{ .Values.ownershipPivot.objectStorageSecretName }}
+          - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
+          - --kubeconfig-dir=/secondary-kubeconfigs
+          - --git-url={{ .Values.sovereign.giteaInternalURL }}
+          - --repo={{ .Values.upstreamFlip.repo }}
+          - --git-token-secret={{ .Values.gitRepositorySecretRef.patSourceNamespace }}/{{ .Values.gitRepositorySecretRef.patSourceSecretName }}/{{ .Values.gitRepositorySecretRef.patSourceKey }}
+        volumeMounts:
+          - {name: work, mountPath: /work}
+          - {name: tree, mountPath: /tree}
+          - {name: tofu-cli, mountPath: /etc/opentofu/cli, readOnly: true}
+          - {name: tofu-oci-login, mountPath: /etc/opentofu/oci, readOnly: true}
+          - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+          - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
+          - {name: openbao-listener-peer-ca, mountPath: /etc/openbao-listener-peer-ca, readOnly: true}
+        resources:
+          requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 1Gi }
+          limits:   { memory: 2Gi }
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+    volumes:
+      - {name: work, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
+      - {name: tree, emptyDir: {sizeLimit: 2Gi}}
+      - {name: tofu-cli, configMap: {name: cutover-step-03x-ownership-pivot, items: [{key: .tofurc, path: .tofurc}]}}
+      - {name: tofu-oci-login, secret: {secretName: {{ (first (.Values.imagePullSecrets | default (list (dict "name" "ghcr-pull")))).name }}, optional: true, items: [{key: .dockerconfigjson, path: config.json}]}}
+      - {name: openbao-token, projected: {sources: [{serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}}]}}
+      - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
+      - {name: openbao-listener-peer-ca, configMap: {name: openbao-listener-peer-ca, optional: true}}
+      - {name: secondary-kubeconfigs, secret: {secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}, optional: true}}

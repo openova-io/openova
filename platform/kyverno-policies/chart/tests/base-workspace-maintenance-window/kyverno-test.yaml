@@ -1,0 +1,47 @@
+# Suite of the policy base-workspace-maintenance-window
+# (templates/baseline/27-base-workspace-maintenance-window.yaml), SOV-740.
+#
+# Every case here has a fixed end time: an observed base passes, a managed
+# base with no window, an ended window, a window past 8 hours, an end that
+# is not a time or an end with no zone fails, and a Workspace of another class or with no labels is
+# skipped. A window that is open now needs an end time relative to the run,
+# so that case is tests/base-workspace-window-now.sh.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/base-workspace-maintenance-window
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: base-workspace-maintenance-window-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: base-workspace-maintenance-window
+    isValidatingPolicy: true
+    kind: Workspace
+    resources:
+      - catalyst-infra/observed
+      - catalyst-infra/observed-leftover
+    result: pass
+  - policy: base-workspace-maintenance-window
+    isValidatingPolicy: true
+    kind: Workspace
+    resources:
+      - catalyst-infra/managed-all
+      - catalyst-infra/managed-no-window
+      - catalyst-infra/window-ended
+      - catalyst-infra/window-too-long
+      - catalyst-infra/window-not-a-time
+      - catalyst-infra/window-no-zone
+      - catalyst-infra/no-policies
+    result: fail
+  - policy: base-workspace-maintenance-window
+    isValidatingPolicy: true
+    kind: Workspace
+    resources:
+      - catalyst-infra/unit-workspace
+      - catalyst-infra/unlabelled
+    result: skip

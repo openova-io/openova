@@ -55,7 +55,7 @@ helm template bp-cnpg "$CHART_DIR" --namespace org-7283eb4a \
 # A1. THE keystone — NO webhookconfigurations grant survives anywhere. This is
 #     the whole point: the per-Org operator cannot patch the cluster singleton.
 if grep -q "webhookconfigurations" "$TMP/perorg.yaml"; then
-  echo "--- offending ---"; grep -n "webhookconfigurations" "$TMP/perorg.yaml" | head
+  echo "--- offending ---"; grep -n "webhookconfigurations" "$TMP/perorg.yaml" | sed -n '1,10p'
   fail "webhook-less per-Org render STILL grants *webhookconfigurations — the hijack vector is NOT removed (#4322)"
 fi
 echo "PASS: webhook-less per-Org render grants NO *webhookconfigurations (hijack vector removed)"
@@ -129,7 +129,7 @@ echo "PASS: platform webhook-FULL render keeps the legitimate webhookconfigurati
 
 # B2. the per-Org replacement RBAC must NOT render in platform mode.
 if grep -q "per-org-operator-rbac" "$TMP/full.yaml"; then
-  echo "--- offending ---"; grep -n "per-org-operator-rbac" "$TMP/full.yaml" | head
+  echo "--- offending ---"; grep -n "per-org-operator-rbac" "$TMP/full.yaml" | sed -n '1,10p'
   fail "platform webhook-FULL render WRONGLY emits the per-Org replacement RBAC"
 fi
 echo "PASS: platform webhook-FULL render does NOT emit the per-Org replacement RBAC"

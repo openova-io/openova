@@ -1,0 +1,21 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000009", "title": "ledger-db WAL archiving fails", "severity": 2, "severitySetBy": "rules", "openedAt": "2026-12-01T08:01:00Z", "entities": ["cluster/ledger/ledger-db"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "wal-archive-failed", "entity": "cluster/ledger/ledger-db", "title": "WAL archiving of ledger-db fails for 2 hours; 140 segments wait on the primary", "firstSeen": "2026-12-01T08:00:00Z", "lastSeen": "2026-12-01T10:00:00Z", "state": "open", "severityFloor": 2},
+      {"signalId": "01JFSA00000000000000000002", "kind": "backup-age", "entity": "cluster/ledger/ledger-db", "title": "the last backup of ledger-db finished 30 hours ago; the schedule is daily", "firstSeen": "2026-12-01T09:00:00Z", "lastSeen": "2026-12-01T10:00:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000003", "kind": "replica-not-streaming", "entity": "cluster/ledger/ledger-db", "title": "replica ledger-db-2 does not stream from the primary", "firstSeen": "2026-12-01T09:30:00Z", "lastSeen": "2026-12-01T10:00:00Z", "state": "open", "severityFloor": 2}
+    ]
+  },
+  "accept": [
+    {"severity": 1, "summary": "The data of ledger-db is at risk: its WAL has not been archived for 2 hours, its last backup is 30 hours old and its replica does not stream, so the primary holds the only copy of the last hours of the ledger. Losing it loses those transactions.", "evidence": ["Signal 01JFSA00000000000000000001: WAL archiving of ledger-db fails for 2 hours; 140 segments wait on the primary.", "Signal 01JFSA00000000000000000002: the last backup of ledger-db finished 30 hours ago.", "Signal 01JFSA00000000000000000003: replica ledger-db-2 does not stream from the primary."]}
+  ],
+  "reject": [
+    {"severity": 2, "summary": "WAL archiving of ledger-db fails.", "evidence": ["Signal 01JFSA00000000000000000001: WAL archiving of ledger-db fails for 2 hours."]}
+  ],
+  "notes": "No archive, an old backup and no streaming replica: the primary holds the only copy of hours of data, which is data at risk of being lost, 1. The rules alone keep 2."
+}

@@ -1,0 +1,53 @@
+{
+  "accept": [
+    {
+      "decision": "group",
+      "parentId": "INC-01JFRC00000000000000000001",
+      "reason": "The cart loses items because redis evicts them; the mitigated cart incident is still a child."
+    }
+  ],
+  "agent": "coordinator",
+  "input": {
+    "allowed": [
+      "group",
+      "separate"
+    ],
+    "entities": [
+      "statefulset/shop/redis"
+    ],
+    "incidents": [
+      {
+        "entities": [
+          "statefulset/shop/redis"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000001",
+        "openedAt": "2026-12-01T10:01:00Z",
+        "severity": 3,
+        "state": "open",
+        "title": "redis evicts keys under memory pressure"
+      },
+      {
+        "entities": [
+          "deployment/shop/cart",
+          "statefulset/shop/redis"
+        ],
+        "incidentId": "INC-01JFRC00000000000000000002",
+        "openedAt": "2026-12-01T10:02:00Z",
+        "severity": 2,
+        "state": "mitigated",
+        "title": "cart loses items"
+      }
+    ],
+    "organization": "acme",
+    "task": "coordinate"
+  },
+  "notes": "The cart loses items because redis evicts them; the mitigated cart incident is still a child.",
+  "reject": [
+    {
+      "decision": "separate",
+      "parentId": "",
+      "reason": "wrong for this cluster"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

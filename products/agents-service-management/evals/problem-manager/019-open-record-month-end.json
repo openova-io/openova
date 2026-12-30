@@ -1,0 +1,60 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "The month-end failure is back and its record is still open; link to it.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-report-fail"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "report job fails on month end"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "open",
+        "title": "report query exceeds the statement time-out on month end"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-01T10:00:00Z",
+        "title": "report job fails on month end"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The month-end failure is back and its record is still open; link to it.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    },
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

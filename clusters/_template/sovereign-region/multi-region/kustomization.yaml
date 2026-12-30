@@ -31,3 +31,26 @@ resources:
   - gitea-sync-ingress.yaml
   - gitea-follower-stub.yaml
   - gitea-follower-egress.yaml
+patches:
+  # FND-142 — the writer seeds every region's root from each follower's own
+  # cluster, through the peer access of the last cutover step (the Secret
+  # catalyst/cutover-secondary-kubeconfigs, written by catalyst-api once the
+  # peer set is complete). Here the Job's volume of that Secret is not
+  # optional: the kubelet holds the Pod at the mount until the Secret exists,
+  # so the seed never starts without the peer access; a follower the Secret
+  # does not name still fails the run, naming the region.
+  - patch: |-
+      apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      metadata:
+        name: seed-repo
+        namespace: flux-system
+      spec:
+        patches:
+          - target:
+              kind: Job
+              name: seed-repo
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/volumes/0/secret/optional
+                value: false

@@ -41,25 +41,10 @@
 # consumer of CNPG (registry metadata DB), and its presence gates
 # Cosign signing in bp-sigstore (slot 32) and image pinning across
 # all later HRs.
-#
-# G92.3 #2662 (2026-06-01): the HelmRelease installs INSIDE the MGMT
-# vCluster via Flux v2 spec.kubeConfig.secretRef → vc-mgmt. Per docs/
-# SOVEREIGN-MULTI-REGION-DOD.md §A4 harbor is MGMT-tier (intra-cluster
-# HA, primary region only). The chart's CNPG `Cluster` CR
-# (templates/cnpg-cluster.yaml) lands in the vCluster apiserver where
-# the bp-mgmt-vcluster 0.2.1 sync.toHost.customResources policy mirrors
-# it back to the host k3s for the cnpg-operator (G92.6 substrate) to
-# reconcile. Object Storage S3 credentials still come from the host's
-# flux-system/object-storage Secret via Flux valuesFrom — the
-# helm-controller running on host resolves valuesFrom from the HR's
-# OWN namespace (now `mgmt`), so the Secret must be mirrored from
-# flux-system into mgmt via bp-reflector. That's a separate follow-up;
-# this PR ships the pivot pattern only and the existing flux-system
-# Secret continues to work via the chart's fallback path.
 
 ---
 # Host namespace for the harbor host-bridge Secret (harbor-oauth-source-credentials).
-# #3642 re-homed harbor into the mgmt vCluster, but its host-MINTED SSO Secret
+# harbor's host-MINTED SSO Secret
 # still lands in this HOST `harbor` namespace (the raw ExternalSecret below targets
 # it). Flux applies Namespace kinds before namespaced resources, so declaring it
 # here guarantees it exists in the first pass — without it the ExternalSecret
@@ -81,7 +66,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -89,11 +74,9 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-harbor
-  # G92.3 #2662: HR lives in host ns `mgmt` (where bp-mgmt-vcluster
-  # exports vc-mgmt Secret). helm-controller authenticates against the
   # G105-followup #2697 (2026-06-01): metadata.namespace reverted to
   # flux-system. With G92.x slot-level forcing dropped, the HR no
-  # longer needs to colocate with vc-mgmt. Reverting also restores
+  # longer needs to colocate with the vCluster Secret. Reverting also restores
   # the Helm valuesFrom lookup of secrets like 'object-storage'
   # (cloud-init seeds it in flux-system; lookup is in HR's own ns).
   namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
@@ -104,6 +87,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total (5 × 1m) instead of 45min (3 × 15m).
   # Catches the cnpg-webhook caBundle race (~30-60s clear time) where the
@@ -116,6 +102,10 @@ spec:
   releaseName: harbor
   targetNamespace: harbor
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-cert-manager
@@ -215,7 +205,7 @@ spec:
       # 1.2.34 (#3934 / Refs #3642, 2026-06-20): split-gate — the in-vCluster
       # sso-configure Deployment survives the host-bridge suppress (only the
       # ExternalSecret is suppressed via sso.externalSecret.enabled), so
-      # auth_mode=oidc_auth is PUT in the mgmt vCluster placement (caught live
+      # auth_mode=oidc_auth is PUT in the vCluster placement (caught live
       # hw171: systeminfo auth_mode=db_auth). Refs #3374 #3642.
       # 1.2.36 (#4059 / Refs #3642 #3953): decouple the harbor-pg-app →
       # harbor-database-secret rename bridge onto postgres.databaseSecretSync
@@ -256,7 +246,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.65
+      version: 1.2.78
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -269,7 +259,7 @@ spec:
   # before Harbor reaches Ready (prov #24 c776423270f4ae30 04:17 incident).
   install:
     # G92.3 #2662: createNamespace=true so helm-controller provisions
-    # the inner `harbor` namespace inside the mgmt vCluster on first
+    # the `harbor` namespace on first
     # install.
     createNamespace: true
     timeout: 15m
@@ -319,6 +309,124 @@ spec:
                   rollingUpdate:
                     maxUnavailable: 0
                     maxSurge: 1
+          # The registry takes the object storage's key pair as environment,
+          # fixed at its start: Reloader (kit slot 28) rolls it when a
+          # hand-over or a rotation changes the pair, and sovereign-ops
+          # (package bringup) waits for the roll before the old key is revoked.
+          - target:
+              kind: Deployment
+              name: harbor-registry
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-registry
+                annotations:
+                  secret.reloader.stakater.com/reload: harbor-objectstorage-credentials
+          # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
+          # false) the core logs in as the static role harbor_app of OpenBao's
+          # database engine (kit slot 16a, databaseCredentials.static), with
+          # the password read as a file. The first patch writes the mode on
+          # the Deployment; the second selects it by that annotation (patches
+          # apply in order) and mounts SecretProviderClass harbor-core-db
+          # (platform/harbor/chart, templates/database-static.yaml), starts
+          # the core through the shim of platform/secrets-lib
+          # (openova.envFromFiles: POSTGRESQL_PASSWORD from the file db-password,
+          # then the image's entrypoint), removes the variable that read
+          # Secret harbor-database-secret and sets the user. Reloader rolls
+          # the core when the CSI driver mounts a new version of the password
+          # (a rotation, a region switch); with two copies and the API's
+          # default strategy one copy keeps serving. The annotation
+          # secrets.openova.io/db-login is what the retire gate of bp-postgres
+          # reads before it takes the owner's login away.
+          # platform/harbor/chart/tests/database-static-login.sh holds these
+          # patches to the chart and to the shim.
+          - target:
+              kind: Deployment
+              name: harbor-core
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-core
+                annotations:
+                  bp-harbor.openova.io/database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-core
+              annotationSelector: bp-harbor.openova.io/database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-core
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
+              spec:
+                template:
+                  metadata:
+                    annotations:
+                      secrets.openova.io/db-login: harbor_app
+                  spec:
+                    containers:
+                      - name: core
+                        command: ["/bin/sh", "-c"]
+                        args:
+                          - |
+                            set -eu
+                            while IFS='=' read -r var file; do
+                              [ -n "$var" ] || continue
+                              [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }
+                              export "$var=$(cat "/var/run/secrets/openova/$file")"
+                            done <<'OPENOVA_ENV_MAP'
+                            POSTGRESQL_PASSWORD=db-password
+                            OPENOVA_ENV_MAP
+                            exec '/harbor/entrypoint.sh'
+                        env:
+                          - name: POSTGRESQL_PASSWORD
+                            $patch: delete
+                          - name: POSTGRESQL_USERNAME
+                            value: harbor_app
+                        volumeMounts:
+                          - name: openova-db
+                            mountPath: /var/run/secrets/openova
+                            readOnly: true
+                    volumes:
+                      - name: openova-db
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: harbor-core-db
+          # The job service logs in to the same database without a login of its
+          # own: at its start it reads the core's configuration, password
+          # included, over the core's API, opens its connections with it and
+          # never asks again. So it is replaced together with the core: the
+          # same class named on the Deployment, which Reloader follows without
+          # a mount. A job service that starts while an old copy of the core
+          # still answers gets the old password, fails its first ping of the
+          # database and ends; the kubelet starts it again.
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  openova.io/harbor-database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+              annotationSelector: openova.io/harbor-database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical
@@ -331,6 +439,17 @@ spec:
   # NOTE: targetPath uses dot notation; keys are required by default
   # (`optional: false` is the implicit default).
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: Secret
       name: object-storage
       valuesKey: s3-bucket
@@ -366,6 +485,8 @@ spec:
   # - harbor.persistence.imageChartStorage.s3.existingSecret matches the
   #   credentials Secret name templated by the umbrella chart.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Cross-region session/queue/cache store (#5406) ──────────────────
     # Harbor's OIDC session lives in Redis db 0 (`_REDIS_URL_CORE`), its job
     # queue in db 1, its registry blob-descriptor cache in db 2. On a 2-region
@@ -385,6 +506,14 @@ spec:
     # via one Object Storage bucket. Redis is simply brought in line: it is
     # anchored in the ACTIVE region and the standby reaches it over ClusterMesh.
     #
+    # ADR-0048 supersedes this sharing for an installation created with
+    # SOVEREIGN_REGISTRY_PER_REGION=true (every new multi-region one): two
+    # regions on two clouds have two buckets, and one database over two buckets
+    # lists images a region cannot serve. Each region then keeps its own
+    # database, session store and storage path, the global Redis Service and its
+    # policies are not rendered, and the registry's name answers the region's own
+    # gateway. The value is fixed at installation; without it nothing changes.
+    #
     # SOVEREIGN_ENABLE_CNPG_PAIR is stamped `true` on BOTH regions by
     # catalyst-api ONLY after Cilium ClusterMesh is established, so:
     #   - single-region prov  → stays false → chart renders NOTHING here
@@ -394,13 +523,14 @@ spec:
     #     bootstrap-ordering crashloop window.
     crossRegion:
       enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+      regionLocal: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       # Peer ClusterMesh cluster name(s) — same source var bp-postgres (16a/16c/
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY
       # (single-region) → no CiliumNetworkPolicy rendered.
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
-    # SEC-234: where the admin password is born. The regions share Harbor's
-    # database, so it is one value in every region: the primary
+    # SEC-234: where the admin password is born. It is one value in
+    # every region (also where each region has its own registry): the primary
     # (crossRegion.role above) births it in its own store and the library's
     # PushSecret harbor-admin-e<epoch> writes it into each peer's store; a
     # secondary reads it there and births nothing (bp-harbor.secretRegions,
@@ -452,6 +582,8 @@ spec:
       sovereignFqdn: ${SOVEREIGN_FQDN}
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         # #3971 (Refs #3992 #4012) — name the per-provider durable CSI class
@@ -501,7 +633,7 @@ spec:
         charts: ${REGISTRY_PATH_CHARTS:=openova-io}
         release: ${REGISTRY_PATH_RELEASE:=openova-io/release}
         providerPacks: ${REGISTRY_PATH_PROVIDER_PACKS:=openova-io/provider-packs}
-        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=tofu-providers}
+        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}
         nodeArtifacts: ${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}
       xpkgPath: ${REGISTRY_PATH_XPKG:=proxy-xpkg}
       # SOV-336: the pull-through project of the vulnerability database.
@@ -512,10 +644,13 @@ spec:
         scheme: ${ORIGIN_REGISTRY_SCHEME:=https}
     # SOV-161: the pull robot's login goes into the pull Secret named by
     # REGISTRY_PULL_SECRET, under this region's registry host. Without
-    # LOCAL_REGISTRY_HOST the chart renders no Job.
+    # LOCAL_REGISTRY_HOST the chart renders no Job. Once the region consumes
+    # its own registry the Job runs again and writes the login for the
+    # first-party images' public name too (SOV-677).
     pullRobot:
       host: "${LOCAL_REGISTRY_HOST:=}"
       originHost: "${ORIGIN_REGISTRY_HOST:=}"
+      consume: "${SOVEREIGN_CONSUME:=origin}"
       secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
       regionKey: "${SOVEREIGN_REGION_KEY:=}"
     harbor:
@@ -550,6 +685,10 @@ spec:
       database:
         external:
           host: ${SOVEREIGN_HARBOR_PG_HOST:=harbor-pg-rw.harbor.svc.cluster.local}
+          # ADR-0048: a second region with a database of its own reads its own
+          # Secret; harbor-database-secret is the shared database's, reflected
+          # into this namespace in every region.
+          existingSecret: ${SOVEREIGN_HARBOR_PG_SECRET:=harbor-database-secret}
       persistence:
         imageChartStorage:
           # #4573 F2 (Refs #3379): serve registry blobs DIRECTLY from the
@@ -582,3 +721,8 @@ spec:
             v4auth: true
             secure: true
             storageclass: STANDARD
+            # ADR-0048: the second region's own path. On a pair inside one cloud
+            # both regions have the same bucket, and two databases must never
+            # share blobs: one's garbage collection would delete the other's.
+            # Empty = the bucket's root, as on every other region.
+            rootdirectory: "${SOVEREIGN_REGISTRY_STORAGE_PATH:=}"

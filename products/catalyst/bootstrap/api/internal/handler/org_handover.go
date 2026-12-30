@@ -53,6 +53,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // orgHandoverClaims is the subset of the marketplace member-session token
@@ -111,16 +113,14 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	// sovereign-admin session.
 	scope, ok := h.resolveOrgScope(r)
 	if !ok {
-		// On-demand registry sync (the #3376 terminal-step race): a fresh
-		// MARKETPLACE funnel Org is registered only by the periodic 60s
-		// ReconcileTenantRegistryFromOrgCRs loop — the funnel door never runs
-		// the BSS pipeline that writes the row synchronously. A stranger who
-		// completes checkout is redirected here IMMEDIATELY, so the row may not
-		// exist yet. Resolve the Org CR for THIS exact request host and register
-		// it now, then retry the scope resolution once. If the host still has no
-		// matching Org CR (or we're out-of-cluster), we refuse exactly as before
-		// — no regression for a genuinely-unknown host.
-		if h.ensureTenantRegisteredForHost(r.Context(), requestHost(r)) {
+		// On-demand index rebuild (the #3376 terminal-step race): a fresh
+		// MARKETPLACE funnel Org enters the console index on the pass its
+		// Organization event triggers. A customer who completes checkout is
+		// redirected here IMMEDIATELY, so the row may not exist yet. Rebuild
+		// the index now, then retry the scope resolution once. If the host
+		// still has no Organization (or we're out-of-cluster), we refuse
+		// exactly as before — no regression for a genuinely-unknown host.
+		if h.tenants.Ensure(r.Context(), requestHost(r), h.tenantSources(), h.log) {
 			scope, ok = h.resolveOrgScope(r)
 		}
 	}
@@ -159,6 +159,11 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	if email == "" {
 		writeAuthError(w, "missing email claim")
+		return
+	}
+	// The token proves who the person is, the host which Organization is
+	// meant. Whether the person belongs to it is the Organization's record.
+	if !admitToOrg(h, w, r, orgaccess.Scope(scope), email) {
 		return
 	}
 
@@ -201,16 +206,15 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	// ── 5. Set the cookie + redirect to a clean /jobs ───────────────────
 	cookieMaxAge := int(pinSessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	// Derive the Domain from the REQUEST HOST (#4101) so the cookie is
-	// accepted by the Org pool-domain console (console.<slug>.<pool>) and
-	// covers console./api. of the same Org family — never the unrelated
-	// Sovereign zone (which the browser would reject for this host).
-	cookieDomain := sessionCookieDomain(r)
+	// The session stays on this Organization's console host: see
+	// sessionCookieDomain.
+	cookieDomain := sessionCookieDomain()
 
 	// Drop any stale Set-Cookie an upstream middleware may have appended so
 	// the freshly minted JWT is the ONLY catalyst_session the browser sees
 	// (same defence as HandlePinVerify, TBD-F7/#1730).
 	w.Header().Del("Set-Cookie")
+	expireWideSessionCookies(w, r, secure)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "catalyst_session",
 		Value:    accessToken,
@@ -225,7 +229,7 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	// carrying this Org's slug so the marketplace can bounce a returning
 	// customer to THEIR console rather than a generic one. No token, no
 	// claims — see session_hint.go. Emitted after the Del above.
-	setSessionHintCookie(w, scope.Org, cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, scope.Org, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("auth_org_handover: org session established",
 		"email", email, "org", scope.Org, "host", scope.Host)

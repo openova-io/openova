@@ -23,6 +23,12 @@
 //     release to start again, main keeps the old version, and the step tried at
 //     least five times as many pushes as case 1 has charts before it gave up.
 //
+// In every case the kit slot of each chart ends with a values key named version
+// at the indent of the chart pin (kitValues, the shape of spec.values.k3s.version
+// of 04a-bp-system-upgrade-controller.yaml): a step that writes the chart version
+// there too is a finding. On 18 Dec 2026 (44d4a4dea0) the step's re-apply did,
+// and the chart of that slot no longer rendered.
+//
 // It needs bash, git and python3 (the step compares versions with
 // scripts/lib/version_order.py and reads what a package holds with
 // scripts/lib/chart-file-deps.sh, both copied from the repository into the
@@ -186,8 +192,17 @@ func runCases(st step, repoFiles map[string]string, base string, out io.Writer) 
 				return nil, fmt.Errorf("%s: the origin's hook saw %d push(es) of %s, which it was to refuse %d times: the case did not run as planned", c.name, r.pushes, chart, c.refusals[k])
 			}
 		}
+		for k := range res {
+			f, err := valuesKept(dir, k)
+			if err != nil {
+				return nil, err
+			}
+			if f != "" {
+				findings = append(findings, c.name+": "+f)
+			}
+		}
 		if len(findings) == before {
-			say(out, "ok   %s: all %d charts landed at every site; %d refused tries logged\n", c.name, len(res), logged)
+			say(out, "ok   %s: all %d charts landed at every site, the values of each kit slot untouched; %d refused tries logged\n", c.name, len(res), logged)
 		}
 	}
 
@@ -221,6 +236,11 @@ func runCases(st step, repoFiles map[string]string, base string, out io.Writer) 
 		if v != oldVersion {
 			findings = append(findings, fmt.Sprintf("%s: main carries %s %s at %s although every push was refused", name, site.name, v, site.file))
 		}
+	}
+	if f, err := valuesKept(dir, 0); err != nil {
+		return nil, err
+	} else if f != "" {
+		findings = append(findings, name+": "+f)
 	}
 	if len(findings) == before {
 		say(out, "ok   %s: the step failed after %d pushes, named %s %s on an ::error line and in its summary with %q\n", name, r.pushes, chart, newVersion, again)
@@ -283,8 +303,28 @@ func siteText(k int, i int, version string) string {
 	case 1:
 		return fmt.Sprintf("apiVersion: catalyst.openova.io/v1alpha1\nkind: Blueprint\nmetadata:\n  name: %s\nspec:\n  version: %s\n", chartName(k), version)
 	default:
-		return fmt.Sprintf("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: %s\nspec:\n  chart:\n    spec:\n      chart: %s\n      version: %s\n", chartName(k), chartName(k), version)
+		return fmt.Sprintf("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: %s\nspec:\n  chart:\n    spec:\n      chart: %s\n      version: %s\n%s", chartName(k), chartName(k), version, kitValues)
 	}
+}
+
+// kitValues ends the kit slot of every chart: a values key named version at the
+// indent of the chart pin, as spec.values.k3s.version of
+// 04a-bp-system-upgrade-controller.yaml. It is not the chart pin, and no release
+// moves it.
+const kitValues = "  values:\n    k3s:\n      version: \"${K3S_VERSION:=}\"\n"
+
+// valuesKept says how main lost the values of the kit slot of chart k, or ""
+// when the slot on main still ends with them.
+func valuesKept(dir string, k int) (string, error) {
+	file := sites(k)[2].file
+	text, err := gitEnv(dir, baseEnv(dir), "--git-dir", filepath.Join(dir, "origin.git"), "show", "main:"+file)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(text, kitValues) {
+		return "", nil
+	}
+	return fmt.Sprintf("%s: the step rewrote the values of %s, whose key version is not the chart pin: main ends with %q, not %q", chartName(k), file, tail(text, 4), kitValues), nil
 }
 
 // The pre-receive hook of the scratch origin: it counts the pushes of each chart

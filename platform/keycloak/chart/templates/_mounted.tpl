@@ -37,3 +37,58 @@ mountedCopies entry. The library checks the value's fields (epoch required). */ 
 {{- end -}}
 {{- printf "mounted/data/%s/sa/%s/%s/e%d" .ctx.Release.Namespace $sa .name (int (required (printf "generatedSecrets.%s.epoch is required" .name) $spec.epoch)) -}}
 {{- end -}}
+
+{{- /* SEC-292 — the static login to the shared database.
+
+bp-keycloak.dbLogin, given the keycloak subchart's context: the role the
+Keycloak pods log in to the database with when it is the static role of
+OpenBao's database engine, <externalDatabase.user>_app, else empty. That is
+when the StatefulSet carries annotation bp-keycloak.openova.io/admin-password-
+mount (kit slot 09: its post-render mounts SecretProviderClass keycloak-admin
+and adds envFrom keycloak-admin-file; the chart refuses the annotation outside
+sovereign mode) and the subchart's postgresql.enabled is not true (the
+external database: slot 09 on a Sovereign whose shared database is on). It is
+the one predicate of the static login: the pod annotation
+secrets.openova.io/db-login (values.yaml keycloak.podAnnotations, which the
+subchart renders in its own context) and bp-keycloak.dbStatic both call it.
+
+bp-keycloak.dbStatic: "true" when bp-keycloak.dbLogin is set. Keycloak then
+logs in as bp-keycloak.dbRole, the static role that bp-postgres declares a
+member of the owner externalDatabase.user (kit slot 16a,
+databaseCredentials.static), with KC_DB_USERNAME and KC_DB_PASSWORD_FILE of
+ConfigMap keycloak-admin-file and the file db-password of SecretProviderClass
+keycloak-admin.
+
+bp-keycloak.dbCopyPath: where that password is, openova.dbCopyPath of
+platform/secrets-lib for the database namespace database.namespace, this
+namespace, the service account of the Keycloak pods and
+externalDatabase.database: the copy the engine's store writes every minute in
+this region. Policy workload of bp-openbao lets the pods of that namespace and
+service account read it. */ -}}
+{{- define "bp-keycloak.dbLogin" -}}
+{{- $mount := index (.Values.statefulsetAnnotations | default dict) "bp-keycloak.openova.io/admin-password-mount" -}}
+{{- if and $mount (ne (toString .Values.postgresql.enabled) "true") }}{{ printf "%s_app" (toString .Values.externalDatabase.user) }}{{ end -}}
+{{- end -}}
+
+{{- define "bp-keycloak.dbStatic" -}}
+{{- if include "bp-keycloak.dbLogin" (index .Subcharts "keycloak") }}true{{ end -}}
+{{- end -}}
+
+{{- define "bp-keycloak.dbRole" -}}
+{{- include "bp-keycloak.dbLogin" (index .Subcharts "keycloak") -}}
+{{- end -}}
+
+{{- define "bp-keycloak.dbCopyPath" -}}
+{{- $s := index .Subcharts "keycloak" -}}
+{{- $ns := toString ((.Values.database | default dict).namespace) -}}
+{{- $sa := include "keycloak.serviceAccountName" $s -}}
+{{- $db := toString $s.Values.externalDatabase.database -}}
+{{- $label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- range $k, $v := dict "database.namespace" $ns "the Keycloak pods' service account" $sa -}}
+{{- if not (regexMatch $label $v) }}{{ fail (printf "bp-keycloak: %s %q is not a DNS label: the static login to the shared database needs it (SEC-292)" $k $v) }}{{ end -}}
+{{- end -}}
+{{- range $k, $v := dict "keycloak.externalDatabase.database" $db "keycloak.externalDatabase.user" (toString $s.Values.externalDatabase.user) -}}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]*$" $v) }}{{ fail (printf "bp-keycloak: %s %q is not [a-z_][a-z0-9_]*: the static login to the shared database needs it (SEC-292)" $k $v) }}{{ end -}}
+{{- end -}}
+{{- include "openova.dbCopyPath" (dict "dbNamespace" $ns "namespace" .Release.Namespace "serviceAccount" $sa "database" $db) -}}
+{{- end -}}

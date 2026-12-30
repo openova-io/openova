@@ -8,7 +8,8 @@
 # defaults; with enabled=true and no image; with enabled=true, an image, a
 # runner image and an evidence endpoint and region ("switched on"); switched
 # on with sources.nodes.enabled=false; switched on with
-# defaults.nodeScan.enabled=false; switched on with each of runner.image,
+# defaults.nodeScan.enabled=false; switched on with
+# defaults.vmScan.enabled=false; switched on with each of runner.image,
 # evidence.endpoint and evidence.region set empty, one at a time; and switched
 # on with vulnerabilityDb.repository set.
 #
@@ -29,14 +30,23 @@
 #       and ROLE_RULES below.
 #   R7  Each binding binds its role to the service account
 #       machine-controller-inventory of the release namespace.
-#   R8  The MachineSource catalyst-infra/nodes has the spec {type: nodes}, and
-#       with sources.nodes.enabled=false no MachineSource is rendered.
+#   R8  At the defaults the MachineSources catalyst-infra/nodes and
+#       catalyst-infra/declared are rendered, with the specs {type: nodes} and
+#       {type: declared}; with sources.nodes.enabled=false and
+#       sources.declared.enabled=false no MachineSource is rendered.
 #   R9  The Deployment machine-controller-operations: one replica, strategy
 #       Recreate, service account machine-controller-operations, one container
 #       with the given image and exactly the command OPS_COMMAND below, and the
 #       CSI volume evidence-store (driver secrets-store.csi.k8s.io, class
 #       evidence-store, read-only) mounted read-only at
-#       /var/run/secrets/evidence-store.
+#       /var/run/secrets/evidence-store; with openbao.address set (the
+#       default), also the projected token openbao-token (audience openbao,
+#       600 s, path token) mounted read-only at /var/run/secrets/openova-token,
+#       which erases the credential of an enrol run (INF-460), and the
+#       ConfigMap openbao-listener-ca mounted read-only at
+#       /etc/openbao-listener-ca (SEC-330); no other volume and no other mount. The command passes the NATS server of the
+#       stream CATALYST_ORG last, whose migration phases hold a machine under
+#       migration from every Job (INF-495).
 #   R10 The operations ClusterRole and Role grant exactly the rules of
 #       OPS_CLUSTER_RULES and OPS_ROLE_RULES below: the Job and Pod verbs are
 #       in the Role of the release namespace only.
@@ -49,12 +59,47 @@
 #   R14 The ScanPolicy and the HardeningBaseline catalyst-infra/nodes have the
 #       specs SCAN_POLICY and BASELINE below, and with
 #       defaults.nodeScan.enabled=false neither is rendered.
-#   R15 Switched on with vulnerabilityDb.repository set, the command of the
-#       operations controller is OPS_COMMAND with that repository passed last
-#       as --vulnerability-db-repository; switched on without it, the flag is
-#       absent (R9).
+#   R15 Switched on with vulnerabilityDb.repository set and events.natsURL
+#       empty, the command of the operations controller is OPS_COMMAND without
+#       its last flag --nats-url, with that repository passed last as
+#       --vulnerability-db-repository; switched on without it, the flag is
+#       absent (R9). Without --nats-url no machine is held for a migration
+#       (INF-495).
+#   R16 Every file of crds/ parses as YAML. helm template leaves crds/ out, so
+#       a description holding an unquoted ': ' passed R1 to R15 and still made
+#       the chart impossible to install.
+#   R17 Switched on, judged with yq before R1 to R15: the Role
+#       catalyst-infra/machine-controller-inventory-access grants exactly
+#       create on configmaps and get and update on the ConfigMap
+#       machine-access, and its RoleBinding binds it to the service account
+#       machine-controller-inventory of the release namespace only; each
+#       Deployment passes the OpenBao address of the defaults once, and its
+#       container names the listener CA in CATALYST_OPENBAO_CA_FILE and mounts
+#       the optional ConfigMap openbao-listener-ca read-only at
+#       /etc/openbao-listener-ca, the CA it trusts the store with; the rules
+#       of the operations roles that name serviceaccounts,
+#       ciliumnetworkpolicies or machinesources grant exactly create and get
+#       on serviceaccounts and create, get, patch and delete on
+#       ciliumnetworkpolicies (Role) and get on machinesources (ClusterRole).
+#       R17 then takes these objects, flags and rules out of the renders, and
+#       R3 to R15 judge the rest.
+#   R18 Switched on, judged with yq before R1 to R15: the ScanPolicy and the
+#       HardeningBaseline catalyst-infra/virtual-machines have exactly the
+#       fields of r18 below: the policy selects the class virtual-machine,
+#       runs inventory, hardening and vulnerability on the baseline
+#       virtual-machines daily with two hours of jitter, and fires on
+#       machine-created; the baseline holds Ubuntu 22.04 and 24.04, RHEL 9 and
+#       AlmaLinux 9. With defaults.vmScan.enabled=false neither is rendered and
+#       the two objects catalyst-infra/nodes stay; with
+#       defaults.nodeScan.enabled=false both stay. R18 then takes the two
+#       objects out of the renders, and R3 to R15 judge the rest.
+#   R19 Switched on, judged with jq before R1 to R15: the Service
+#       machine-controller-inventory is rendered once, a ClusterIP with the one
+#       port 8082 and no node port, which reaches the pods of the Deployment of
+#       the same name, and of no other, at a container port 8082. R19 then takes
+#       the Service out of the render, and R3 to R15 judge the rest.
 #
-# Tools: bash, helm, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
+# Tools: bash, helm, yq, jq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,6 +115,18 @@ chart="$(cd "$chart" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# R16
+crds=0
+for f in "$chart"/crds/*.yaml; do
+  if ! yq eval-all '.' "$f" > /dev/null 2> "$tmp/crd.err"; then
+    echo "FAIL R16: crds/${f##*/} is not valid YAML: $(head -1 "$tmp/crd.err")"
+    exit 1
+  fi
+  crds=$((crds + 1))
+done
+[ "$crds" -gt 0 ] || { echo "FAIL R16: no file in crds/"; exit 1; }
+echo "R16: the $crds files of crds/ parse"
+
 ns=machine-ops
 image=registry.example/catalyst-api:test
 helm template mo "$chart" --namespace "$ns" > "$tmp/default.yaml"
@@ -81,7 +138,7 @@ on=(--skip-tests --set enabled=true --set image="$image" --set runner.image="$ru
     --set evidence.endpoint=https://objects.example --set evidence.region=example-1)
 helm template mo "$chart" --namespace "$ns" "${on[@]}" > "$tmp/on.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
-  --set sources.nodes.enabled=false > "$tmp/nosource.yaml"
+  --set sources.nodes.enabled=false --set sources.declared.enabled=false > "$tmp/nosource.yaml"
 for v in runner.image evidence.endpoint evidence.region; do
   rc=0
   helm template mo "$chart" --namespace "$ns" "${on[@]}" --set "$v=" \
@@ -91,7 +148,166 @@ done
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set defaults.nodeScan.enabled=false > "$tmp/nodefaults.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
-  --set vulnerabilityDb.repository=registry.example/trivy-db:2 > "$tmp/db.yaml"
+  --set defaults.vmScan.enabled=false > "$tmp/novm.yaml"
+helm template mo "$chart" --namespace "$ns" "${on[@]}" \
+  --set vulnerabilityDb.repository=registry.example/trivy-db:2 --set events.natsURL= > "$tmp/db.yaml"
+
+# R17
+export acc=machine-controller-inventory-access ops=machine-controller-operations
+export ob=--openbao-address=https://openbao.openbao.svc.cluster.local:8202
+added='((.resources // []) | any_c(. == "serviceaccounts" or . == "ciliumnetworkpolicies" or . == "machinesources"))'
+r17() { # $1: a render switched on; prints a line per difference and fails on one
+  local want got
+  want="$(printf '%s\n' "object Role catalyst-infra" "object RoleBinding catalyst-infra" \
+    "binding Role $acc: ServiceAccount $ns machine-controller-inventory" \
+    "openbao machine-controller-inventory 1" "openbao $ops 1" "listener-ca machine-controller-inventory 1 1" "listener-ca $ops 1 1" \
+    "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
+    "rule Role $acc |configmaps|create|" "rule Role $acc |configmaps|get|machine-access" \
+    "rule Role $acc |configmaps|update|machine-access" "rule Role $ops |serviceaccounts|create|" \
+    "rule Role $ops |serviceaccounts|get|" "rule Role $ops cilium.io|ciliumnetworkpolicies|"{create,get,patch,delete}"|" \
+    | LC_ALL=C sort)"
+  got="$(yq -N '(select(.metadata.name == env(acc)) | "object " + .kind + " " + .metadata.namespace),
+    (select(.kind == "RoleBinding" and .metadata.name == env(acc)) | "binding " + .roleRef.kind + " " + .roleRef.name
+      + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
+    (select(.kind == "Deployment") | "openbao " + .metadata.name + " "
+      + ([.spec.template.spec.containers[].command[] | select(. == env(ob))] | length | tostring)),
+    (select(.kind == "Deployment") | "listener-ca " + .metadata.name + " "
+      + ([.spec.template.spec.containers[] | select((.env // []) | any_c(.name == "CATALYST_OPENBAO_CA_FILE"
+          and .value == "/etc/openbao-listener-ca/ca.crt")) | select((.volumeMounts // []) | any_c(.name == "openbao-listener-ca"
+          and .mountPath == "/etc/openbao-listener-ca" and .readOnly == true))] | length | tostring) + " "
+      + ([.spec.template.spec.volumes[] | select(.name == "openbao-listener-ca" and .configMap.name == "openbao-listener-ca"
+          and .configMap.optional == true)] | length | tostring)),
+    (select(.kind == "Role" or .kind == "ClusterRole") | . as $d | .rules[]
+      | select($d.metadata.name == env(acc) or ($d.metadata.name == env(ops) and '"$added"'))
+      | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v | ($r.resourceNames // [""])[] as $n
+      | "rule " + $d.kind + " " + $d.metadata.name + " " + $g + "|" + $s + "|" + $v + "|" + $n)' "$1" | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R17: lacks /p; s/^> /FAIL R17: has more: /p'
+  return 1
+}
+r17 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case17() { # $1: the case, $2: a yq edit of the render switched on
+    yq "$2" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r17 "$tmp/case.yaml" > /dev/null; then echo "FAIL R17: did not fail when $1"; bad=1
+    else echo "ok   R17: fails when $1"; fi
+  }
+  case17 "the access Role may update every ConfigMap" \
+    'del(select(.kind == "Role" and .metadata.name == env(acc)) | .rules[].resourceNames)'
+  case17 "the access RoleBinding binds mr-node" \
+    '(select(.kind == "RoleBinding" and .metadata.name == env(acc)) | .subjects[0].name) = "mr-node"'
+  case17 "the access RoleBinding is missing" 'select(.kind != "RoleBinding" or .metadata.name != env(acc))'
+  case17 "the inventory gets no OpenBao address" \
+    'del(select(.metadata.name == "machine-controller-inventory") | .spec.template.spec.containers[0].command[2])'
+  case17 "the operations Role may delete a service account" \
+    '(select(.kind == "Role" and .metadata.name == env(ops)) | .rules[] | select(.resources[0] == "serviceaccounts") | .verbs) += ["delete"]'
+  case17 "the operations ClusterRole may list MachineSources" \
+    '(select(.kind == "ClusterRole" and .metadata.name == env(ops)) | .rules[] | select(.resources[0] == "machinesources") | .verbs) += ["list"]'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults db; do
+  yq -i 'select(.metadata.name != env(acc))
+    | del(select(.kind == "Deployment") | .spec.template.spec.containers[].command[] | select(. == env(ob)))
+    | del(select(.metadata.name == env(ops)) | .rules[] | select('"$added"'))' "$tmp/$f.yaml"
+done
+echo "R17: the access Role, the OpenBao address and the added operations rules hold"
+
+# R18
+export vm=virtual-machines
+scan='(.kind == "ScanPolicy" or .kind == "HardeningBaseline") and .metadata.namespace == "catalyst-infra"'
+r18() { # $1: a folder with on.yaml, novm.yaml and nodefaults.yaml; prints a line per difference and fails on one
+  local want got b="HardeningBaseline spec" s="ScanPolicy spec" p=xccdf_org.ssgproject.content_profile_cis
+  want="$(printf '%s\n' "$b.content.source=complianceascode" "$b.content.release=0.1.82" \
+    "$b.profiles."{0,1}".osFamily=ubuntu" "$b.profiles.0.osVersion=22.04" "$b.profiles.1.osVersion=24.04" \
+    "$b.profiles."{0,1}".profileId=${p}_level1_server" "$b.profiles.2.osFamily=rhel" \
+    "$b.profiles.3.osFamily=almalinux" "$b.profiles."{2,3}".osVersion=9" "$b.profiles."{2,3}".profileId=${p}_server_l1" \
+    "$s.machineSelector.matchLabels.machines.openova.io/class=virtual-machine" "$s.profiles.0=inventory" \
+    "$s.profiles.1=hardening" "$s.profiles.2=vulnerability" "$s.hardeningBaselineRef.name=$vm" \
+    "$s.schedule=0 3 * * *" "$s.jitter=2h" "$s.triggers.0=machine-created" \
+    "vmScan off: "{ScanPolicy,HardeningBaseline}" nodes" "nodeScan off: "{ScanPolicy,HardeningBaseline}" $vm" \
+    | LC_ALL=C sort)"
+  got="$( { yq -N '(select('"$scan"' and .metadata.name == env(vm)) | . as $d | .spec | ..
+      | select(tag != "!!map" and tag != "!!seq") | $d.kind + " " + (path | map(tostring) | join(".")) + "=" + tostring)' "$1/on.yaml"
+    yq -N 'select('"$scan"') | "vmScan off: " + .kind + " " + .metadata.name' "$1/novm.yaml"
+    yq -N 'select('"$scan"') | "nodeScan off: " + .kind + " " + .metadata.name' "$1/nodefaults.yaml"
+  } | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R18: lacks /p; s/^> /FAIL R18: has more: /p'
+  return 1
+}
+r18 "$tmp" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  mkdir "$tmp/case"
+  case18() { # $1: the case; $2: the render it replaces, made with the yq edit $4 of the render $3
+    cp "$tmp"/{on,novm,nodefaults}.yaml "$tmp/case/"
+    yq "$4" "$tmp/$3.yaml" > "$tmp/case/$2.yaml"
+    if r18 "$tmp/case" > /dev/null; then echo "FAIL R18: did not fail when $1"; bad=1
+    else echo "ok   R18: fails when $1"; fi
+  }
+  case18 "the virtual machines are not scanned when created" on on \
+    '(select(.kind == "ScanPolicy" and .metadata.name == env(vm)) | .spec.triggers) = []'
+  case18 "the policy of the virtual machines does not harden" on on \
+    'del(select(.kind == "ScanPolicy" and .metadata.name == env(vm)) | .spec.profiles[1])'
+  case18 "the baseline of the virtual machines lacks a profile" on on \
+    'del(select(.kind == "HardeningBaseline" and .metadata.name == env(vm)) | .spec.profiles[3])'
+  case18 "the policy of the virtual machines is missing" on on \
+    'select(.kind != "ScanPolicy" or .metadata.name != env(vm))'
+  case18 "the switched-off scan of the virtual machines still renders" novm on '.'
+  case18 "the switch of the virtual machines leaves out the nodes" novm novm 'select(.metadata.name != "nodes")'
+  case18 "the switch of the nodes leaves out the virtual machines" nodefaults nodefaults \
+    'select(.metadata.name != env(vm))'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults db; do
+  yq -i 'select(('"$scan"' and .metadata.name == env(vm)) | not)' "$tmp/$f.yaml"
+done
+echo "R18: the scan of the virtual machines and its switch hold"
+
+# R19
+r19() { # $1: a render switched on; prints a line per difference and fails on one
+  local got
+  got="$(yq -o=json -I=0 '.' "$1" | jq -rs --arg ns "$ns" --arg name machine-controller-inventory '
+    def named($kind): map(select(. != null and .kind == $kind and .metadata.namespace == $ns and .metadata.name == $name));
+    named("Service") as $svc | named("Deployment") as $dep
+    | if ($svc | length) != 1 or ($dep | length) != 1
+      then "\($svc | length) Services and \($dep | length) Deployments \($name), want one of each"
+      else $svc[0].spec as $s | $dep[0].spec.template as $pod | ($pod.metadata.labels // {}) as $labels
+      | ($s.selector // {}) as $chosen
+      | [$pod.spec.containers[].ports[]? | select(.name != null)] as $named
+      | [$s.ports[]? | . as $p | [.port, ($named | map(select(.name == $p.targetPort)) | last | .containerPort), .nodePort]] as $ports
+      | (select(($s.type // "ClusterIP") != "ClusterIP" or $ports != [[8082, 8082, null]])
+          | "the Service is \($s.type) with [port, container port, node port] \($ports), want ClusterIP with [[8082,8082,null]]"),
+        (select($chosen["app.kubernetes.io/component"] != "inventory" or ($chosen | to_entries | any(.value != $labels[.key])))
+          | "the Service selects \($chosen), not the pods of the inventory controller alone")
+      end')" || { echo "FAIL R19: the render cannot be read"; return 1; }
+  [ -n "$got" ] || return 0
+  sed 's/^/FAIL R19: /' <<< "$got"
+  return 1
+}
+r19 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case19() { # $1: the case, $2: the words of its failure, $3: a yq edit of the render switched on
+    yq "$3" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r19 "$tmp/case.yaml" > "$tmp/case.out"; then echo "FAIL R19: did not fail when $1"; bad=1
+    elif ! grep -q -F "$2" "$tmp/case.out"; then echo "FAIL R19: another failure when $1: $(cat "$tmp/case.out")"; bad=1
+    else echo "ok   R19: fails when $1"; fi
+  }
+  case19 "the Service reaches the health port" "[[8082,8081,null]]" \
+    '(select(.kind == "Service") | .spec.ports[0].targetPort) = "health"'
+  case19 "the Service has a node port" "[[8082,8082,30082]]" '(select(.kind == "Service") | .spec.ports[0].nodePort) = 30082'
+  case19 "the Service is a LoadBalancer" "the Service is LoadBalancer" '(select(.kind == "Service") | .spec.type) = "LoadBalancer"'
+  case19 "the Service selects both controllers" "the Service selects" \
+    'del(select(.kind == "Service") | .spec.selector["app.kubernetes.io/component"])'
+  case19 "the Service selects a label the pods do not carry" "the Service selects" \
+    '(select(.kind == "Service") | .spec.selector["app.kubernetes.io/instance"]) = "another"'
+  case19 "the Service is missing" "0 Services" 'select(.kind != "Service")'
+  [ "$bad" = 0 ] || exit 1
+fi
+yq -i 'select((.kind == "Service" and .metadata.name == "machine-controller-inventory") | not)' "$tmp/on.yaml"
+echo "R19: the Service of the inventory controller holds"
 
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys
@@ -111,7 +327,7 @@ EXPECTED = {
     ("ClusterRoleBinding", None, NAME),
     ("Role", NS, ROLE),
     ("RoleBinding", NS, ROLE),
-    ("MachineSource", "catalyst-infra", "nodes"),
+    ("MachineSource", "catalyst-infra", "nodes"), ("MachineSource", "catalyst-infra", "declared"),
     ("Deployment", NS, OPS),
     ("ServiceAccount", NS, OPS),
     ("ServiceAccount", NS, "mr-node"),
@@ -125,11 +341,11 @@ EXPECTED = {
 M = "machines.openova.io"
 OPS_CLUSTER_RULES = {
     (M, "machines", "get", ""), (M, "machines", "list", ""), (M, "machines", "watch", ""),
-    (M, "machines/status", "patch", ""),
+    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
-    (M, "machineruns/status", "patch", ""),
-    (M, "scanpolicies/status", "update", ""), (M, "scanpolicies/status", "patch", ""),
-} | {(M, res, v, "") for res in ("scanpolicies", "hardeningbaselines") for v in ("get", "list", "watch")} \
+    (M, "machineruns/status", "patch", ""), *{("compose.openova.io", "virtualmachinesnapshots", v, "") for v in ("get", "list", "create", "delete")},
+} |{(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes") for v in ("update", "patch")} \
+  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows", "testscopes") for v in ("get", "list", "watch")} \
   | {(g, res, v, "") for g, res in ((M, "machineruns"), ("wgpolicyk8s.io", "policyreports"))
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
 OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "watch", "delete")} | {
@@ -143,29 +359,26 @@ OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "w
 OPS_COMMAND = ["/usr/local/bin/machine-controller", "--controllers=operations", "--job-namespace=" + NS,
                "--runner-image=" + RUNNER, "--evidence-endpoint=https://objects.example",
                "--evidence-region=example-1", "--evidence-bucket=machine-evidence", "--runs-retention=720h",
-               "--rematch-schedule=30 3 * * *"]
+               "--rematch-schedule=30 3 * * *", "--testing-enabled=false", "--nats-url=nats://nats-jetstream.nats-system.svc.cluster.local:4222"]
 DB_FLAG = "--vulnerability-db-repository=registry.example/trivy-db:2"
 SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": "node"}},
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
                "schedule": "0 2 * * *", "jitter": "2h"}
-EVIDENCE_CSI = {"driver": "secrets-store.csi.k8s.io", "readOnly": True,
-                "volumeAttributes": {"secretProviderClass": "evidence-store"}}
-EVIDENCE_PATH = "/var/run/secrets/evidence-store"
+VOLUMES = [("evidence-store", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "evidence-store"}}, None),
+           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]}), ("openbao-listener-ca", None, None)]
+MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True), ("openbao-listener-ca", "/etc/openbao-listener-ca", True)]
 PROFILE = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}
 CLUSTER_RULES = {
     ("", "nodes", "get", ""), ("", "nodes", "list", ""), ("", "nodes", "watch", ""),
-    ("machines.openova.io", "machinesources", "get", ""),
-    ("machines.openova.io", "machinesources", "list", ""),
-    ("machines.openova.io", "machinesources", "watch", ""),
-    ("machines.openova.io", "machinesources/status", "update", ""),
-    ("machines.openova.io", "machinesources/status", "patch", ""),
-    ("machines.openova.io", "machines/status", "get", ""),
-    ("machines.openova.io", "machines/status", "update", ""),
-    ("machines.openova.io", "machines/status", "patch", ""),
-} | {("machines.openova.io", "machines", v, "")
-     for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
+    ("", "configmaps", "get", "infrastructure-facts"),
+} | {(g, res, v, "") for g, res, verbs in (
+    ("machines.openova.io", "machinesources", ("get", "list", "watch")),
+    ("machines.openova.io", "machinesources/status", ("update", "patch")),
+    ("machines.openova.io", "machines/status", ("get", "update", "patch")),
+    ("compose.openova.io", "virtualmachines", ("get", "list", "watch")),
+    ("machines.openova.io", "machines", ("get", "list", "watch", "create", "update", "patch", "delete"))) for v in verbs}
 ROLE_RULES = {
     ("coordination.k8s.io", "leases", "create", ""),
     ("coordination.k8s.io", "leases", "get", NAME),
@@ -302,11 +515,11 @@ def check(r):
             if subjects != [("ServiceAccount", NS, NAME)]:
                 fails.append(f"R7: {k[0]} {k[2]} binds {subjects}")
     # R8
-    src = find(on, ("MachineSource", "catalyst-infra", "nodes"))
-    if src and src.get("spec") != {"type": "nodes"}:
-        fails.append(f"R8: the spec of MachineSource nodes is {src.get('spec')}")
+    for t, src in ((t, find(on, ("MachineSource", "catalyst-infra", t))) for t in ("nodes", "declared")):
+        if src is None or src.get("spec") != {"type": t}:
+            fails.append(f"R8: the spec of MachineSource {t} is {src and src.get('spec')}, want {{'type': {t!r}}}")
     if any(d.get("kind") == "MachineSource" for d in r["nosource"]):
-        fails.append("R8: sources.nodes.enabled=false still renders a MachineSource")
+        fails.append("R8: with sources.nodes and sources.declared switched off a MachineSource is still rendered")
     # R9
     dep = find(on, ("Deployment", NS, OPS))
     if dep:
@@ -319,12 +532,9 @@ def check(r):
             fails.append("R9: the service account is not " + OPS)
         if len(cs) != 1 or cs[0].get("image") != IMAGE or cs[0].get("command") != OPS_COMMAND or cs[0].get("args"):
             fails.append(f"R9: the container is {[(c.get('image'), c.get('command'), c.get('args')) for c in cs]}")
-        vols = [v for v in pod.get("volumes") or [] if v.get("name") == "evidence-store"]
-        if [v.get("csi") for v in vols] != [EVIDENCE_CSI]:
-            fails.append(f"R9: the volume evidence-store is {vols}, want the CSI volume {EVIDENCE_CSI}")
-        mounts = [(m.get("name"), m.get("mountPath"), m.get("readOnly")) for c in cs for m in c.get("volumeMounts") or []]
-        if mounts != [("evidence-store", EVIDENCE_PATH, True)]:
-            fails.append(f"R9: the mounts are {mounts}, want [('evidence-store', {EVIDENCE_PATH!r}, True)]")
+        got = ([(v.get("name"), v.get("csi"), v.get("projected")) for v in pod.get("volumes") or []], [(m.get("name"), m.get("mountPath"), m.get("readOnly")) for c in cs for m in c.get("volumeMounts") or []])
+        if got != (VOLUMES, MOUNTS):
+            fails.append(f"R9: the (volumes, mounts) are {got}, want {(VOLUMES, MOUNTS)}")
     # R10
     for k, want in ((("ClusterRole", None, OPS), OPS_CLUSTER_RULES), (("Role", NS, OPS), OPS_ROLE_RULES)):
         role = find(on, k)
@@ -367,8 +577,8 @@ def check(r):
     # R15
     dep = find(r["db"], ("Deployment", NS, OPS))
     cs = ((((dep or {}).get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or [{}]
-    if cs[0].get("command") != OPS_COMMAND + [DB_FLAG]:
-        fails.append(f"R15: with vulnerabilityDb.repository set the command is {cs[0].get('command')}, want OPS_COMMAND and {DB_FLAG}")
+    if cs[0].get("command") != OPS_COMMAND[:-1] + [DB_FLAG]:
+        fails.append(f"R15: with vulnerabilityDb.repository set and events.natsURL empty the command is {cs[0].get('command')}, want OPS_COMMAND without --nats-url and with {DB_FLAG}")
     return fails
 
 
@@ -396,7 +606,7 @@ def self_test(r):
     crole = ("ClusterRole", None, NAME)
     role = ("Role", NS, ROLE)
     crb = ("ClusterRoleBinding", None, NAME)
-    src = ("MachineSource", "catalyst-infra", "nodes")
+    src = ("MachineSource", "catalyst-infra", "declared")
 
     def container(d):
         return d["spec"]["template"]["spec"]["containers"][0]
@@ -421,7 +631,7 @@ def self_test(r):
         ("R8", "the switched-off source still renders", changed(nosource=copy.deepcopy(r["on"]))),
         ("R3", "the operations Deployment is missing", changed(on=[d for d in r["on"] if key(d) != ("Deployment", NS, OPS)])),
         ("R9", "the operations controller runs the inventory", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].__setitem__(1, "--controllers=inventory"))),
-        ("R9", "the evidence bucket is not passed", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].pop())),
+        ("R9", "the evidence bucket is not passed", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].remove("--evidence-bucket=machine-evidence"))),
         ("R5", "the operations ClusterRole reads Secrets", edit(("ClusterRole", None, OPS), lambda d: d["rules"].append({"apiGroups": [""], "resources": ["secrets"], "verbs": ["list"]}))),
         ("R10", "the Job verbs are in the ClusterRole", edit(("ClusterRole", None, OPS), lambda d: d["rules"].append({"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]}))),
         ("R10", "the Role may not delete a Job", edit(("Role", NS, OPS), lambda d: d["rules"][0]["verbs"].remove("delete"))),
@@ -429,6 +639,8 @@ def self_test(r):
         ("R12", "mr-node mounts a token", edit(("ServiceAccount", NS, "mr-node"), lambda d: d.pop("automountServiceAccountToken"))),
         ("R9", "the evidence volume is not read-only", edit(("Deployment", NS, OPS), lambda d: d["spec"]["template"]["spec"]["volumes"][0]["csi"].update(readOnly=False))),
         ("R9", "the evidence volume is not mounted", edit(("Deployment", NS, OPS), lambda d: container(d).pop("volumeMounts"))),
+        ("R9", "the token is for another audience", edit(("Deployment", NS, OPS), lambda d: d["spec"]["template"]["spec"]["volumes"][1]["projected"]["sources"][0]["serviceAccountToken"].update(audience="kubernetes"))),
+        ("R9", "the token is not mounted", edit(("Deployment", NS, OPS), lambda d: container(d)["volumeMounts"].pop(1))),
         ("R13", "a render without the runner image succeeds", changed(missing=dict(r["missing"], **{"runner.image": (0, "")}))),
         ("R13", "a render without the evidence endpoint succeeds", changed(missing=dict(r["missing"], **{"evidence.endpoint": (0, "")}))),
         ("R13", "the failed render without the region names another value", changed(missing=dict(r["missing"], **{"evidence.region": (1, r["missing"]["evidence.endpoint"][1])}))),

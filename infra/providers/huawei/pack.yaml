@@ -9,10 +9,13 @@ spec:
   module: infra/providers/huawei
   overlay: clusters/_template/providers/huawei
   adapter: products/catalyst/bootstrap/api/internal/providers/huawei
-  charts: [huawei-evs-csi, velero-hcs]
+  charts: [huawei-evs-csi, huawei-cloud-controller]
+  bootstrapUnits: [provisioner-access]
   tofuProviders:
     - source: registry.opentofu.org/hashicorp/aws
     - source: registry.opentofu.org/hashicorp/random
     - source: registry.opentofu.org/hashicorp/time
+    - source: registry.opentofu.org/hashicorp/vault
     - source: registry.opentofu.org/huaweicloud/huaweicloud
   leakTokens: [huawei, huaweicloud, myhuaweicloud, hcso, evs, elb, eip, ecs, cce, hcs, obs]
+  displayTerms: {eip: EIP, evs: EVS}

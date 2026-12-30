@@ -7,9 +7,11 @@
 # ServiceAccount gate (jobs and pods: create, get, list, watch, delete; pods/log: get; secrets:
 # create, delete, never read; networkpolicies: create, get, delete), Pod Security restricted, a quota
 # of 4 pods. The namespace's standing NetworkPolicy denies everything but DNS; each run creates its own
-# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, and port 53 over UDP
-# and TCP (the name servers, check NET-G19), of the addresses of the install under
-# test only (/32 each, given with --targets), and deletes it with the Job. The manifest of the access is
+# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, port 53 over UDP
+# and TCP (the name servers, check NET-G19), and TCP 80, 8080 and 8443 (the ports checks NET-G13 and
+# NET-G15 prove closed: without them the probe would time out on this policy and read as closed), of the
+# addresses of the install under test only (/32 each, given with --targets), and deletes it with the Job.
+# The suite's test TestGatePolicyAdmitsEveryProbedPort holds these ports equal to the ones its checks probe. The manifest of the access is
 # scripts/gate-parent-access.yaml. The node's container runtime pulls the images, outside the Pod's
 # network, so every image is named by its digest.
 #
@@ -21,6 +23,12 @@
 #        the API servers named by GATE_KUBECONFIG_A and _B (read from the files; a name is resolved),
 #        and the IPv4 addresses the DNS gives for console.<label>.omani.works (required) and the other
 #        hosts of GATEWAY_HOSTS that the suite and the probe dial. Nothing is dialed.
+#   gate-parent-job.sh region-addresses <region>.json...
+#        Prints a line {"region": <name>, "addresses": [...]} for each file: the outside addresses of the
+#        region's control plane, as gate-outside-dial.py addresses takes them (region_addresses; no cluster).
+#   gate-parent-job.sh outside-addresses <region>.json...
+#        Prints list=<addresses, joined by commas> and way=<how they were found>: the addresses the program
+#        sovereign-acceptance on the PATH finds, or region-addresses when that program is older (outside_addresses).
 #   gate-parent-job.sh policy <name> <addresses>   prints the NetworkPolicy a run creates (no cluster)
 #   gate-parent-job.sh image --candidate <dir> --commit <sha> --output <file>
 #        Builds or reuses, and pushes with docker buildx: the suite image of the commit under test,
@@ -29,8 +37,11 @@
 #        repository root a run in cloud reads); the probe image, the Playwright image by digest
 #        plus the playwright package. Writes job=<ref@digest>, probe=<ref@digest> and, when it
 #        built it, suite=<ref@digest> into <file>. Needs GH_TOKEN and GITHUB_ACTOR.
-#   gate-parent-job.sh run --mode addresses|live|regions|update --out <dir> --targets <addresses>
-#                         --job-image <ref@digest> [--probe-image <ref@digest>]
+#        When the commit has a browser harness it also builds the browser image (the Job image's files
+#        plus the Playwright release the harness pins) and writes browser=<ref@digest>. A browser image
+#        that cannot be built is a warning: the line is missing and the browser checks are not run.
+#   gate-parent-job.sh run --mode addresses|live|regions|update|browser --out <dir> --targets <addresses>
+#                         --job-image <ref@digest> [--probe-image <ref@digest>] [--browser-image <ref@digest>]
 #        Creates the run's NetworkPolicy for <addresses> (as targets prints them; none, or one that is
 #        not the IPv4 address of a host, ends the run with exit code 2 before anything is created),
 #        writes the region kubeconfigs and the tool scripts into a Secret of the run (never into
@@ -43,6 +54,15 @@
 #        GATE_PULL_USER and GATE_PULL_TOKEN (else exit 2, nothing created), and the Secret of the
 #        run also carries that pull credential as the key pull, from which the update builds the
 #        credential of its delivery requests (the run makes no pull Secret in a region; the route does).
+#        Mode browser runs the browser checks GATE_BROWSER_CHECKS (their ids, one space between) against
+#        the Sovereign GATE_ENV of run GATE_RUN, in a Job of its own with two containers. The container
+#        gate makes the three users of the run, gives the container browser their sessions, waits for
+#        it for a bounded time, prints the result files and deletes the users in every case. The container
+#        browser runs the commit's own harness (e2e/gate/run.sh) headless. When it dies, does not start or
+#        does not end, the output not_run=<reason> says so and no result file is printed.
+#   gate-parent-job.sh not-run --record <file> --result <file> --check <id> --reason <text>
+#        Adds a check that nobody measured to the record as SKIP with the reason (record_not_run).
+#        Exit 0 added, 3 not such a case (use acceptance-gate.py merge-check), 2 cannot run.
 #   gate-parent-job.sh cleanup --out <dir>   deletes the Job, the Secrets and the NetworkPolicy named in <dir>
 #   gate-parent-job.sh wait --out <dir>
 #        In hosted execution, on the job's machine: the wait of the job live for the hand-over chain and
@@ -62,9 +82,12 @@
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
 #        discovery=true in every state, a complete chain's too. Any value of GATE_DISCOVERY but empty
 #        or false is a discovery run.
-#   gate-parent-job.sh recipe job <base>|probe   prints a generated Containerfile
-#   gate-parent-job.sh inner addresses|live|regions|update   in the Job, container gate
+#   gate-parent-job.sh redact [json]         stdin to stdout without the session and credential values that the browser
+#                                            harness may print (redact); json: a result file, which stays valid JSON
+#   gate-parent-job.sh recipe job <base>|probe|browser <job image>   prints a generated Containerfile
+#   gate-parent-job.sh inner addresses|live|regions|update|browser   in the Job, container gate
 #   gate-parent-job.sh probe                 in the Job, container probe (live only)
+#   gate-parent-job.sh browser               in the Job, container browser (browser only)
 #   gate-parent-job.sh --self-test           no cluster, no network, no docker
 #
 # Environment of run and cleanup (files are never printed):
@@ -74,12 +97,12 @@
 #   GATE_PULL_USER, GATE_PULL_TOKEN   the credential the node pulls the images with
 #   GATE_TOOLS               the checkout of the gate tools (default: the folder above this one)
 #   GATE_RESOURCES           optional: requests and limits of the Job's containers that differ from
-#                            RESOURCES_DEFAULT below, as <gate|probe>.<requests|limits>.<cpu|memory>=<quantity>
+#                            RESOURCES_DEFAULT below, as <gate|probe|browser>.<requests|limits>.<cpu|memory>=<quantity>
 #                            separated by commas (a CPU in m or cores, a memory in Ki, Mi or Gi); the
 #                            workflows pass the variable GATE_PARENT_RESOURCES of the environment gate.
 #                            A value that is not valid ends the run with exit code 2 before anything is created.
 #   The run's inputs, copied into the Job's environment: ENV_LABEL, GATE_RUN, CANDIDATE_COMMIT, CANDIDATE_ID,
-#   GITHUB_ACTIONS, GITHUB_WORKFLOW_REF, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GATE_DISCOVERY and every ACCEPT_*
+#   GITHUB_ACTIONS, GITHUB_WORKFLOW_REF, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GATE_DISCOVERY, GATE_BROWSER_CHECKS and every ACCEPT_*
 #   except the paths ACCEPT_KUBECONFIG_A, _B, ACCEPT_MANIFEST, ACCEPT_REPO_ROOT, ACCEPT_RECORD_DIR.
 # Every call to the parent retries a failure that looks like a lost connection, at most
 # GATE_PARENT_TRIES times (default 6, waiting GATE_PARENT_BACKOFF x attempt seconds, default 5).
@@ -102,6 +125,10 @@ NS=acceptance-gate
 IMAGE_REPO="${GATE_IMAGE_REPO:-ghcr.io/openova-io/openova/conformance}"
 PLAYWRIGHT_BASE="mcr.microsoft.com/playwright:v1.46.0-jammy@sha256:860c541d62e212fa2d857afca98730dad12b641f941b9b5ed892e379e9e121bb"
 PLAYWRIGHT_VERSION=1.46.0
+# The browser harness: the release products/catalyst/bootstrap/ui/package-lock.json pins; the self-test compares them.
+BROWSER_VERSION=1.59.1
+BROWSER_BASE=mcr.microsoft.com/playwright:v1.59.1-jammy@sha256:8a0360d39d1973be506dd59002904a774f6d697d4946c94063b3fd006461c8ff
+HARNESS_DIR=products/catalyst/bootstrap/ui
 SECRET_DIR=/run/gate-secret
 SHARED=/shared
 SCRATCH=/scratch
@@ -117,7 +144,7 @@ TRANSIENT_RE='connection (lost|refused|reset)|reset by peer|i/o timeout|TLS hand
 # pages in two contexts, as FND-G07 does for about a minute. A limit is the ceiling of that peak. A
 # container above its request is the first one evicted when the node runs short, so the parent's own
 # services stay. A larger parent raises any value with GATE_RESOURCES.
-RESOURCES_DEFAULT='gate.requests.cpu=250m,gate.requests.memory=256Mi,gate.limits.cpu=1,gate.limits.memory=1Gi,probe.requests.cpu=100m,probe.requests.memory=128Mi,probe.limits.cpu=1,probe.limits.memory=2Gi'
+RESOURCES_DEFAULT='gate.requests.cpu=250m,gate.requests.memory=256Mi,gate.limits.cpu=1,gate.limits.memory=1Gi,probe.requests.cpu=100m,probe.requests.memory=128Mi,probe.limits.cpu=1,probe.limits.memory=2Gi,browser.requests.cpu=100m,browser.requests.memory=256Mi,browser.limits.cpu=2,browser.limits.memory=3Gi'
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 TOOLS="${GATE_TOOLS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
@@ -228,7 +255,7 @@ policy_json() { # $1 the run's name, $2 its addresses (as norm_targets prints th
   printf '{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",\n'
   printf ' "metadata": {"name": "%s", "namespace": "%s", "labels": {"app.kubernetes.io/managed-by": "gate-parent-job", "openova.io/gate-run": "%s"}},\n' "$1" "$NS" "${run:-none}"
   printf ' "spec": {"podSelector": {"matchLabels": {"batch.kubernetes.io/job-name": "%s"}}, "policyTypes": ["Egress"],\n' "$1"
-  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]}}\n' "$to"
+  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]}}\n' "$to"
 }
 
 cmd_policy() {
@@ -270,14 +297,34 @@ USER 65534:65534
 EOF
 }
 
-recipe_hash() { # $1 job or probe: the first 12 hex of the recipe's SHA-256
-  if [ "$1" = job ]; then recipe_job BASE; else recipe_probe; fi | sha256sum | cut -c1-12
+recipe_browser() { # $1 the Job image by digest
+  cat <<EOF
+# The browser image of the gate (generated by scripts/gate-parent-job.sh, recipe $VERSION): the Playwright image by
+# digest of the release the console's lock file pins, with kubectl, the manifest and the commit's files of the Job
+# image, and the harness's packages.
+FROM $1 AS job
+FROM $BROWSER_BASE
+COPY --from=job /usr/local/bin/kubectl /usr/local/bin/kubectl
+COPY --from=job /opt/conformance/gates.json /opt/conformance/gates.json
+COPY --from=job --chown=65534:65534 /opt/candidate /opt/candidate
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+WORKDIR /opt/candidate/$HARNESS_DIR
+RUN npm ci --no-audit --no-fund \\
+ && node -e 'process.exit(require("fs").existsSync(require("@playwright/test").chromium.executablePath()) ? 0 : 1)' \\
+ && GATE_FQDN=gate.invalid GATE_RUN_IN=cloud GATE_MANIFEST=/opt/conformance/gates.json GATE_RESULTS=/var/tmp/r GATE_OUTPUT=/var/tmp/o npx playwright test -c e2e/gate/playwright.config.ts --list > /dev/null
+USER 65534:65534
+EOF
+}
+
+recipe_hash() { # $1 job, probe or browser: the first 12 hex of the recipe's SHA-256
+  case "$1" in job) recipe_job BASE ;; browser) recipe_browser BASE ;; *) recipe_probe ;; esac | sha256sum | cut -c1-12
 }
 
 cmd_recipe() {
   case "${1:-}" in
     job) [ -n "${2:-}" ] || usage; recipe_job "$2" ;;
     probe) recipe_probe ;;
+    browser) [ -n "${2:-}" ] || usage; recipe_browser "$2" ;;
     *) usage ;;
   esac
 }
@@ -322,7 +369,7 @@ cmd_image() {
   printf '%s' "$GH_TOKEN" | docker login "${IMAGE_REPO%%/*}" -u "$GITHUB_ACTOR" --password-stdin >&2 || die "docker login failed"
   docker buildx inspect gate-parent-job >/dev/null 2>&1 || docker buildx create --name gate-parent-job --driver docker-container >&2 \
     || die "the builder could not be created"
-  local work probe job suite="" jtag ptag d
+  local work probe job suite="" browser="" jtag ptag btag d
   work="$(mktemp -d)"
   ptag="$IMAGE_REPO:gate-probe-$(recipe_hash probe)"
   if d="$(existing_digest "$ptag")"; then
@@ -361,8 +408,23 @@ cmd_image() {
       || die "the Job image could not be built and pushed"
   fi
   job="$IMAGE_REPO@$d"
+  if [ -f "$cand/$HARNESS_DIR/e2e/gate/checks.ts" ]; then
+    btag="$IMAGE_REPO:gate-browser-$commit-$(recipe_hash browser)"
+    if d="$(existing_digest "$btag")"; then
+      echo "gate-parent-job: the browser image of this commit exists: $d" >&2
+      browser="$IMAGE_REPO@$d"
+    else
+      recipe_browser "$job" > "$work/browser.Containerfile"
+      mkdir -p "$work/browser"
+      if d="$(build_push "$btag" "$work/browser.Containerfile" "$work/browser" --label "org.opencontainers.image.revision=$commit")"; then
+        browser="$IMAGE_REPO@$d"
+      else
+        echo "::warning::gate-parent-job: the browser image could not be built; the browser checks of this run are recorded as not run" >&2
+      fi
+    fi
+  fi
   rm -rf "$work"
-  { echo "job=$job"; echo "probe=$probe"; [ -z "$suite" ] || echo "suite=$suite"; } > "$output"
+  { echo "job=$job"; echo "probe=$probe"; [ -z "$suite" ] || echo "suite=$suite"; [ -z "$browser" ] || echo "browser=$browser"; } > "$output"
   cat "$output"
 }
 
@@ -381,8 +443,8 @@ def parse(text):
     for item in (x for x in re.split(r"[\s,]+", text) if x):
         key, eq, value = item.partition("=")
         p = key.split(".")
-        if not eq or len(p) != 3 or p[0] not in ("gate", "probe") or p[1] not in ("requests", "limits") or p[2] not in ("cpu", "memory"):
-            bad("'%s' is not <gate|probe>.<requests|limits>.<cpu|memory>=<quantity>" % item)
+        if not eq or len(p) != 3 or p[0] not in ("gate", "probe", "browser") or p[1] not in ("requests", "limits") or p[2] not in ("cpu", "memory"):
+            bad("'%s' is not <gate|probe|browser>.<requests|limits>.<cpu|memory>=<quantity>" % item)
         if key in out:
             bad("%s is named twice" % key)
         out[key] = value
@@ -418,7 +480,9 @@ PY
 # manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json (when a pull
 # credential is set), job.json and resources (one line: what the Pod requests and its limits). Only
 # secret.json and pull.json hold a credential; they are written with mode 600 and removed by the
-# caller once created. Exit 2 when GATE_RESOURCES is not valid.
+# caller once created. Exit 2 when GATE_RESOURCES is not valid. The deadline of a live Job is 320
+# minutes as before plus 750 for the worst case of the child walk (SOV-G15), 10 minutes under the
+# timeout of the job live of foundation-gate.yaml.
 manifests() {
   local res
   res="$(resources_json)" || return 2
@@ -456,7 +520,7 @@ if user and token:
     json.dump(pull, open(os.path.join(out, "pull.json"), "w"))
 paths = {"ACCEPT_KUBECONFIG_A", "ACCEPT_KUBECONFIG_B", "ACCEPT_MANIFEST", "ACCEPT_REPO_ROOT", "ACCEPT_RECORD_DIR"}
 fixed = ["ENV_LABEL", "GATE_RUN", "CANDIDATE_COMMIT", "CANDIDATE_ID", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID",
-         "GITHUB_RUN_ATTEMPT", "GATE_DISCOVERY"]
+         "GITHUB_RUN_ATTEMPT", "GATE_DISCOVERY", "GATE_BROWSER_CHECKS"]
 names = fixed + sorted(k for k in os.environ if k.startswith("ACCEPT_") and k not in paths)
 env = [{"name": k, "value": os.environ[k]} for k in names if k in os.environ]
 env += [{"name": "HOME", "value": "/scratch/home"}, {"name": "TMPDIR", "value": "/scratch/tmp"}]
@@ -470,13 +534,13 @@ containers = [{"name": "gate", "image": job_image, "imagePullPolicy": "IfNotPres
 volumes = [{"name": "run", "secret": {"secretName": name, "defaultMode": 0o440}},
            {"name": "shared", "emptyDir": {"medium": "Memory", "sizeLimit": "16Mi"}},
            {"name": "scratch", "emptyDir": {"sizeLimit": "4Gi"}}]
-if mode == "live":
-    containers.append({"name": "probe", "image": probe_image, "imagePullPolicy": "IfNotPresent",
-                       "command": ["/bin/bash", "/run/gate-secret/gate-parent-job.sh", "probe"],
+if second := {"live": "probe", "browser": "browser"}.get(mode):
+    containers.append({"name": second, "image": probe_image, "imagePullPolicy": "IfNotPresent",
+                       "command": ["/bin/bash", "/run/gate-secret/gate-parent-job.sh", second],
                        "env": env, "securityContext": restricted,
                        "volumeMounts": mounts + [{"name": "shm", "mountPath": "/dev/shm"}],
-                       "resources": {k: dict(res["probe"][k]) for k in ("requests", "limits")}})
-    volumes.append({"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "256Mi"}})
+                       "resources": {k: dict(res[second][k]) for k in ("requests", "limits")}})
+    volumes.append({"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": {"probe": "256Mi", "browser": "1Gi"}[second]}})
 def total(kind):
     names = [c["name"] for c in containers]
     cpu = sum(res["amount"][n][kind]["cpu"] for n in names)
@@ -484,7 +548,7 @@ def total(kind):
     each = ", ".join("%s %s CPU %s" % (n, res[n][kind]["cpu"], res[n][kind]["memory"]) for n in names)
     return "%dm CPU and %dMi (%s)" % (cpu, mem >> 20, each)
 open(os.path.join(out, "resources"), "w").write("its Pod requests %s; limits %s\n" % (total("requests"), total("limits")))
-deadline = {"addresses": 900, "regions": 9000, "live": 19200, "update": 19200}[mode]
+deadline ={"addresses": 900, "regions": 9000, "live": 64200, "update": 19200, "browser": 10200}[mode]
 pod = {"restartPolicy": "Never", "automountServiceAccountToken": False, "enableServiceLinks": False,
        "securityContext": {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534,
                            "seccompProfile": {"type": "RuntimeDefault"}},
@@ -634,7 +698,7 @@ cmd_cleanup() {
 }
 
 cmd_run() {
-  local mode="" jimg="" pimg="" targets=""
+  local mode="" jimg="" pimg="" bimg="" targets=""
   RUN_OUT=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -643,14 +707,21 @@ cmd_run() {
       --targets) targets="$2"; shift 2 ;;
       --job-image) jimg="$2"; shift 2 ;;
       --probe-image) pimg="$2"; shift 2 ;;
+      --browser-image) bimg="$2"; shift 2 ;;
       *) usage ;;
     esac
   done
-  case "$mode" in addresses | live | regions | update) ;; *) echo "gate-parent-job: --mode must be addresses, live, regions or update" >&2; exit 2 ;; esac
+  case "$mode" in addresses | live | regions | update | browser) ;; *) echo "gate-parent-job: --mode must be addresses, live, regions, update or browser" >&2; exit 2 ;; esac
   [ -n "$RUN_OUT" ] || usage
   [[ "$jimg" =~ $DIGEST_RE ]] || { echo "gate-parent-job: --job-image must name a digest: <repository>@sha256:<64 hex>, not '$jimg'" >&2; exit 2; }
   if [ "$mode" = live ] && ! [[ "$pimg" =~ $DIGEST_RE ]]; then
     echo "gate-parent-job: --probe-image must name a digest: <repository>@sha256:<64 hex>, not '$pimg'" >&2; exit 2
+  fi
+  if [ "$mode" = browser ]; then
+    if ! [[ "$bimg" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then echo "gate-parent-job: --mode browser needs --browser-image by digest" >&2; exit 2; fi
+    if ! [[ "${GATE_BROWSER_CHECKS:-}" =~ ^[A-Z]{3}-G[0-9]+(\ [A-Z]{3}-G[0-9]+)*$ ]]; then echo "gate-parent-job: --mode browser needs GATE_BROWSER_CHECKS: check ids with one space between" >&2; exit 2; fi
+    if ! [[ "${GATE_RUN:-}" =~ ^[0-9]+$ ]]; then echo "gate-parent-job: --mode browser needs the run id GATE_RUN" >&2; exit 2; fi
+    pimg="$bimg"
   fi
   if [ "$mode" = update ] && { [ -z "${GATE_PULL_USER:-}" ] || [ -z "${GATE_PULL_TOKEN:-}" ] || ! [[ "${CANDIDATE_ID:-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$ ]]; }; then
     echo "gate-parent-job: --mode update needs CANDIDATE_ID (the id of rc/<id>), GATE_PULL_USER and GATE_PULL_TOKEN" >&2; exit 2
@@ -675,7 +746,7 @@ cmd_run() {
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
-  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443 and 443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
+  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
   pk create -f "$RUN_OUT/secret.json" > /dev/null || die "the Secret of the run could not be created"
   rm -f "$RUN_OUT/secret.json"
   if [ -s "$RUN_OUT/pull.json" ]; then
@@ -745,6 +816,7 @@ cmd_run() {
   # 3. The whole log, and the files the Job printed in it.
   pk logs "job/$name" -c gate > "$RUN_OUT/gate.log" || die "the log of the Job could not be read"
   [ "$mode" = live ] && { pk logs "job/$name" -c probe > "$RUN_OUT/probe-container.log" || true; }
+  [ "$mode" = browser ] && { pk logs "job/$name" -c browser > "$RUN_OUT/browser-container.log" || true; }
   parse_log "$RUN_OUT/gate.log" "$RUN_OUT" || return 1
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$RUN_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
   local e
@@ -760,6 +832,21 @@ emit_file() { # $1 the name in the folder of the run, $2 the file
   echo "GATE-FILE-BEGIN $1 $(sha256sum < "$2" | cut -c1-64)"
   base64 -w 76 < "$2"
   echo "GATE-FILE-END $1"
+}
+
+redact() { # stdin to stdout, the values of a session and of a credential blanked; $1 = json: valid JSON stays valid
+  # The one filter of everything that the browser harness writes and that leaves its Job or its machine: on a refused
+  # request Playwright prints the request's headers, the console session among them, into its output and its files.
+  # Blanked: the rest of a line after cookie:, set-cookie: and authorization:, the value of catalyst_session=, a bearer
+  # token and anything shaped like a JWT. In JSON a value ends where its string ends. LC_ALL=C: a byte that is no
+  # UTF-8 must not end a match early.
+  local quote="\\\\*[\"']" rest='.*'
+  [ "${1:-}" != json ] || { quote="\\\\[\"']|'"; rest='([^"\\]|\\.)*'; }
+  LC_ALL=C sed -E \
+    -e "s#((set-)?cookie|(proxy-)?authorization)($quote)?[[:space:]]*:$rest#\\1: [blanked]#Ig" \
+    -e "s#(catalyst_session(=|%3D))($quote)?[^;&[:space:]\"'\\,]*#\\1[blanked]#Ig" \
+    -e 's#(bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{16,}#\1[blanked]#Ig' \
+    -e 's#eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)*#[blanked]#g'
 }
 
 inner_setup() {
@@ -809,19 +896,81 @@ rk_until() { # rk_until REGION WHAT ARGS...: rk until the region answers (rk's c
   done
 }
 
+# region_addresses FILE...: what the installation states about the outside addresses of each region's control
+# plane. FILE is <region>.json and holds the outputs of kubectl, one after another: `get nodes -o json`, and the
+# ConfigMaps kube-system/cilium-config and flux-system/sovereign-network-registry (either may be absent). The
+# addresses are the ExternalIP addresses of the nodes with the label catalyst.openova.io/role=control-plane; when
+# no such node states one, the installation's own record: siteTunnel.endpoint of the region's entry in the
+# registry, which is the outside address of the control-plane node of a region that has a peer on another cloud.
+# The entry is the one whose clusterName and clusterID are the cluster-name and cluster-id of the region's
+# cilium-config. The list is empty when neither names one: gate-outside-dial.py refuses that, naming the region.
+# Exit 2, and no line at all, when a file cannot be read or the registry is not a JSON object.
+region_addresses() {
+  local f line lines=""
+  [ "$#" -gt 0 ] || usage
+  for f in "$@"; do
+    line="$(jq -cs --arg region "$(basename "$f" .json)" '
+      def config($name): first(.[] | select(.kind == "ConfigMap" and .metadata.name == $name) | .data // {});
+      def stated: [.[] | select(.kind != "ConfigMap") | .items[]?
+        | select(.metadata.labels["catalyst.openova.io/role"] == "control-plane")
+        | .status.addresses[]? | select(.type == "ExternalIP") | .address // "" | select(. != "")];
+      def recorded: [config("cilium-config") as $own | config("sovereign-network-registry")
+        | [.NETWORK_REGISTRY_JSON // "" | try fromjson catch null][0]
+        | if type == "object" then . else
+            "gate-parent-job: region \($region): NETWORK_REGISTRY_JSON of the ConfigMap sovereign-network-registry is not a JSON object\n" | halt_error(2) end
+        | first(.regions[]? | select(.clusterName == $own["cluster-name"] and (.clusterID | tostring) == $own["cluster-id"]))
+        | .siteTunnel.endpoint // "" | select(. != "")];
+      {region: $region, addresses: (if stated == [] then recorded else stated end)}' "$f")" || return 2
+    lines+="$line"$'\n'
+  done
+  printf '%s' "$lines"
+}
+
+# outside_addresses DIAL FILE...: the outside addresses of the control planes, as list=<joined by commas> and
+# way=<how they were found>. FILE as region_addresses takes it, with catalyst-infra/infrastructure-facts too. The
+# program of the commit under test reads them (sovereign-acceptance outside-addresses, the function NET-G01 and
+# NET-G02 use). Only when that program is older than its subcommand (exit 2, and a usage line that does not name it)
+# region_addresses and DIAL, the tool gate-outside-dial.py, do, and way= says so; any other error is passed on, exit 2.
+outside_addresses() {
+  local dial="$1" e list rc=0 way="the program of the commit under test (sovereign-acceptance outside-addresses)"
+  shift; [ "$#" -gt 0 ] || usage
+  e="$(dirname "$1")/outside-addresses.err"
+  list="$(sovereign-acceptance outside-addresses "$@" 2> "$e")" || rc=$?
+  if [ "$rc" = 2 ] && grep -q '^usage: sovereign-acceptance ' "$e" && ! grep '^usage: sovereign-acceptance ' "$e" | grep -q outside-addresses; then
+    list="$(region_addresses "$@" | python3 "$dial" addresses)" || return 2
+    way="the ExternalIP of the control-plane nodes or else the network registry: the program of the commit under test is older than its subcommand outside-addresses"
+  elif [ "$rc" != 0 ]; then
+    cat "$e" >&2; echo "gate-parent-job: sovereign-acceptance outside-addresses ended with exit code $rc" >&2; return 2
+  fi
+  printf 'list=%s\nway=%s\n' "$list" "$way"
+}
+
+# The nodes of each region, and the three ConfigMaps from which outside_addresses takes the address of a region whose
+# nodes state none: the facts of the infrastructure, which entry of the installation's network registry is the
+# region's own, and the registry. A ConfigMap that is absent or refused is left out: the region is named when that
+# leaves it without an address.
 inner_addresses() {
-  local r list rc=0
+  local r o found rc=0
   for r in a b; do
     rk_until "$r" "the nodes" get nodes -o json
     case "$?" in
       0) printf '%s\n' "$RK_OUT" > "$SCRATCH/$r.json" ;;
       3) rc=1; break ;;
-      *) echo "GATE-ERROR the nodes of region $r ($(region_addr "$r")) could not be read: $RK_ERR"; rc=1 ;;
+      *) echo "GATE-ERROR the nodes of region $r ($(region_addr "$r")) could not be read: $RK_ERR"; rc=1; continue ;;
     esac
+    for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do
+      rk_until "$r" "the ConfigMap $o" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json
+      case "$?" in
+        0) printf '%s\n' "$RK_OUT" >> "$SCRATCH/$r.json" ;;
+        3) rc=1; break 2 ;;
+        *) echo "gate: the ConfigMap $o of region $r ($(region_addr "$r")) could not be read: $RK_ERR" ;;
+      esac
+    done
   done
   if [ "$rc" = 0 ]; then
-    list="$(python3 "$SECRET_DIR/gate-outside-dial.py" addresses "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
-    out "list=$list"
+    found="$(outside_addresses "$SECRET_DIR/gate-outside-dial.py" "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
+    out "list=$(sed -n 's/^list=//p' <<< "$found")"
+    out "way=$(sed -n 's/^way=//p' <<< "$found")"
   fi
   out "rc=$rc"
 }
@@ -848,15 +997,16 @@ inner_update() { # the update of the standing environment through the release ro
   out "rc=$rc"
 }
 
-kc() { # kcadm.sh inside region A's identity provider; the password never leaves the Pod
+kc() { # kcadm.sh inside region A's identity provider; the password never leaves the Pod, whose own variable names its file
   kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
     c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+    p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
     "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-      --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+      --password "$p" >/dev/null || exit 1
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
-mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it
+mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it; $2 the life, $3 the tier
   local issuer signer
   issuer="$(kubectl --kubeconfig "$KA" -n catalyst-system get deploy catalyst-api \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CATALYST_PIN_ISSUER")].value}')"
@@ -866,7 +1016,7 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
   signer="${signer:-/var/lib/catalyst/handover-jwt-private.pem}"
   if [ -n "${1:-}" ]; then
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl 1h
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" ${3:+--tier "$3"}
   else
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer"
@@ -1134,8 +1284,214 @@ inner_live() {
   emit_file sso/result.json "$SCRATCH/sso/result.json"
 }
 
+# record_not_run: adds to the record $1 the check $3 as not run (status SKIP, with the reason $4), when nothing measured
+# it: its result file $2 is missing, or says itself that its tests did not all run (the words of the harness's
+# reporter.ts). That is neither a PASS nor a FAIL of the platform. A SKIP is never green (pass rule 4), and a required
+# check that did not run sets the result of the record to FAIL (pass rule 5).
+# Exit 0 added; 3 not a case of this function, the record is unchanged and acceptance-gate.py merge-check has the
+# answer (a measured result, a broken file, a check it refuses, a check whose needs the run does not declare); 2 cannot run.
+NO_TEST_RAN="the tests of the check did not all run"
+record_not_run() {
+  local rec="$1" result="$2" id="$3" why="$4" manifest new
+  [[ "$why" =~ [^[:space:]] ]] || { echo "gate-parent-job: not-run needs the reason why the check did not run" >&2; return 2; }
+  if [ -e "$result" ]; then
+    why="$(jq -er --arg w "$NO_TEST_RAN" 'select(.status != "PASS") | [.steps[].error // "" | select(startswith($w))][0] // empty' "$result" 2> /dev/null)" || return 3
+  fi
+  manifest="$(mktemp)" new="$(mktemp)"
+  if ! python3 "$TOOLS/scripts/acceptance-gate.py" export > "$manifest" \
+    || ! jq --slurpfile m "$manifest" --arg id "$id" --arg why "not run: $why" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      . as $r | [$m[0].checks[] | select(.id == $id)][0] as $c
+      | if $c == null or ($c.state != "required" and $c.state != "expected-fail") or ($c.runs_in | index([$r.run_in]) == null)
+          or any(.checks[]; .id == $id) or (($c.needs - (.capabilities // [])) != []) then empty
+        else .checks += [{id: $id, state_at_run: $c.state, status: "SKIP", reason: $why}]
+          | .steps += [{journey: $id, id: "-", name: "check not run", status: "SKIP", started_at: $now, finished_at: $now,
+                        duration_ms: 0, error: $why}]
+          | if $c.state == "required" then .result = "FAIL" else . end
+        end' "$rec" > "$new"; then
+    rm -f "$manifest" "$new"
+    echo "gate-parent-job: $rec: $id could not be added as not run" >&2
+    return 2
+  fi
+  if [ ! -s "$new" ]; then rm -f "$manifest" "$new"; return 3; fi
+  cat "$new" > "$rec" || return 2
+  rm -f "$manifest" "$new"
+  echo "$rec: $id SKIP added: not run: $why"
+}
+
+cmd_not_run() {
+  local rec="" result="" id="" why=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --record) rec="$2"; shift 2 ;;
+      --result) result="$2"; shift 2 ;;
+      --check) id="$2"; shift 2 ;;
+      --reason) why="$2"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$rec" ] && [ -n "$result" ] && [ -n "$id" ] || usage
+  record_not_run "$rec" "$result" "$id" "$why"
+}
+
+# mode browser, container gate. The signals to and from the container browser are files of the memory volume $SHARED:
+# browser.go (start), browser.skip (do not start), browser.beat (touched while the container lives), browser.rc and
+# browser.done (the harness ended). Its results lie in $SCRATCH/console.
+BROWSER_WHY="" BROWSER_FQDN="" BROWSER_OPEN=0
+
+browser_users() { # the gate's users of this Sovereign, id,username a line
+  kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username --format csv --noquotes < /dev/null
+}
+
+browser_cleanup() { # deletes the users and the sessions of this run; runs once, also when the Job is stopped
+  local list role id
+  [ "$BROWSER_OPEN" = 1 ] || return 0
+  BROWSER_OPEN=0
+  touch "$SHARED/browser.skip"
+  rm -rf "$SHARED/sessions"
+  if ! list="$(browser_users)"; then
+    echo "GATE-ERROR console regression: the users of this run could not be listed for their deletion; the next run deletes them"
+    return 0
+  fi
+  for role in run second viewer; do
+    for id in $(awk -F, -v u="gate-$GATE_RUN-$role@$BROWSER_FQDN" 'tolower($2) == tolower(u) { print $1 }' <<< "$list"); do
+      kc delete "users/$id" -r sovereign < /dev/null \
+        || echo "GATE-ERROR console regression: the user gate-$GATE_RUN-$role could not be deleted; the next run deletes it"
+    done
+  done
+}
+
+browser_prepare() { # the three users of the run and their sessions; on a failure the reason is in BROWSER_WHY
+  local list groups id role user uid gid group want have
+  BROWSER_WHY="the users of the realm could not be listed"
+  list="$(browser_users)" || return 1
+  BROWSER_WHY="a user left over from an earlier run could not be deleted"
+  for id in $(awk -F, -v f="@$BROWSER_FQDN" 'tolower($2) ~ /^gate-[0-9]+-(run|second|viewer)@/ && substr(tolower($2), length($2) - length(f) + 1) == tolower(f) { print $1 }' <<< "$list"); do
+    kc delete "users/$id" -r sovereign < /dev/null || return 1
+  done
+  BROWSER_WHY="the groups of the realm could not be listed"
+  groups="$(kc get groups -r sovereign -q search=sovereign- --limit 1000 --fields id,name --format csv --noquotes < /dev/null)" || return 1
+  for role in run second viewer; do
+    # the realm puts every new user into its default group sovereign-viewers
+    case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins sovereign-viewers" ;; viewer) want="sovereign-viewers" ;; esac
+    tier=owner; [ "$role" != viewer ] || tier=viewer
+    user="gate-$GATE_RUN-$role@$BROWSER_FQDN"
+    BROWSER_WHY="the user gate-$GATE_RUN-$role could not be created"
+    uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i < /dev/null)" || return 1
+    [[ "$uid" =~ ^[0-9a-f-]{36}$ ]] || return 1
+    for group in $want; do
+      BROWSER_WHY="the user gate-$GATE_RUN-$role could not be added to the group $group"
+      gid="$(awk -F, -v g="$group" '$2 == g { print $1 }' <<< "$groups")"
+      [[ "$gid" =~ ^[0-9a-f-]{36}$ ]] || return 1
+      kc update "users/$uid/groups/$gid" -r sovereign -s realm=sovereign -s "userId=$uid" -s "groupId=$gid" -n < /dev/null || return 1
+    done
+    BROWSER_WHY="the user gate-$GATE_RUN-$role does not have exactly the groups $want"
+    have="$(kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes < /dev/null | sort | tr '\n' ' ')" || return 1
+    [ "$have" = "$want " ] || return 1
+    BROWSER_WHY="no session could be made for the user gate-$GATE_RUN-$role"
+    # A session lives as long as browser_wait waits for the harness, and ten minutes for what lies before and after.
+    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" "$tier" > "$SHARED/sessions/$role" ) < /dev/null || return 1
+    [ -s "$SHARED/sessions/$role" ] || return 1
+  done
+  BROWSER_WHY=""
+}
+
+browser_wait() { # until the container browser says that the harness ended; a dead container ends the wait
+  local limit="${GATE_BROWSER_MINUTES:-150}" start=$SECONDS k=0 at
+  while [ ! -e "$SHARED/browser.done" ]; do
+    if at="$(stat -c %Y "$SHARED/browser.beat" 2> /dev/null)"; then
+      if [ $(($(date +%s) - at)) -gt 300 ]; then
+        BROWSER_WHY="the browser container died before its harness ended"; return 1
+      fi
+    elif [ $((SECONDS - start)) -ge "${GATE_BROWSER_START_SECONDS:-1500}" ]; then
+      BROWSER_WHY="the browser container did not start"; return 1
+    fi
+    if [ $((SECONDS - start)) -ge $((limit * 60)) ]; then
+      BROWSER_WHY="the browser harness did not end within $limit minutes"; return 1
+    fi
+    [ $((k % 10)) != 0 ] || echo "Console regression: waiting for the browser container"
+    k=$((k + 1))
+    sleep 5
+  done
+}
+
+inner_browser() {
+  local d="$SCRATCH/console" id f k=0 rc
+  BROWSER_FQDN="$ENV_LABEL.omani.works"
+  mkdir -p "$d/results" "$d/test-results" "$SHARED/sessions"
+  chmod 700 "$SHARED/sessions"
+  BROWSER_OPEN=1
+  trap browser_cleanup EXIT
+  trap 'exit 143' TERM INT
+  if browser_prepare; then
+    touch "$SHARED/browser.go"
+    if browser_wait; then
+      rc="$(cat "$SHARED/browser.rc" 2> /dev/null)" || rc=""
+      # The result files are valid at every moment (reporter.ts), so those of a harness that was cut are taken too.
+      case "$rc" in
+        0 | 1) ;;
+        124 | 137 | 143) BROWSER_WHY="the browser harness was stopped by its time limit" ;;
+        *) BROWSER_WHY="the browser harness ended with exit code ${rc:-unknown} before it reported" ;;
+      esac
+    fi
+  fi
+  browser_cleanup
+  trap - EXIT TERM INT
+  if [ -f "$d/harness.log" ]; then
+    # emit_file takes a file, not a pipe.
+    tail -n 2000 "$d/harness.log" | redact > "$SCRATCH/harness.log" && emit_file harness.log "$SCRATCH/harness.log"
+  fi
+  if [ -n "$BROWSER_WHY" ]; then
+    echo "GATE-ERROR console regression: not run to its end, $BROWSER_WHY"
+    summ "Console regression: not run to its end, $BROWSER_WHY"
+    out "not_run=$BROWSER_WHY"
+  fi
+  for id in $GATE_BROWSER_CHECKS; do
+    [ -f "$d/results/$id.json" ] || continue
+    redact json < "$d/results/$id.json" > "$SCRATCH/result.json" && emit_file "results/$id.json" "$SCRATCH/result.json"
+  done
+  # The screenshots of failed tests, bounded because the log of the container carries them. Nothing else of
+  # test-results leaves the Job: a trace and an error-context.md hold the requests of the test with its session cookie.
+  while IFS= read -r -d '' f; do
+    [ "$k" -lt 12 ] || break
+    k=$((k + 1))
+    emit_file "test-results/$k-$(basename "$(dirname "$f")" | tr -c 'A-Za-z0-9._\n-' _)/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' _)" "$f"
+  done < <(find "$d/test-results" -type f -name '*.png' -size -300k -print0 | sort -z)
+  [ -n "$BROWSER_WHY" ] || summ "Console regression: the harness ran in the browser Job on the parent"
+}
+
+cmd_browser() { # container browser: waits for the sessions, runs the commit's harness, leaves its exit code
+  local d="$SCRATCH/console" beat k=0 rc
+  mkdir -p "$SCRATCH/home" "$SCRATCH/tmp" "$d/results" "$d/test-results"
+  touch "$SHARED/browser.beat"
+  ( while sleep 20; do touch "$SHARED/browser.beat"; done ) &
+  beat=$!
+  while [ ! -e "$SHARED/browser.go" ]; do
+    if [ -e "$SHARED/browser.skip" ] || [ "$k" -ge 360 ]; then
+      echo "browser: the container gate asked for no browser check"
+      kill "$beat" 2> /dev/null || true
+      return 0
+    fi
+    [ $((k % 10)) != 0 ] || echo "browser: waiting for the users of this run"
+    k=$((k + 1))
+    sleep 5
+  done
+  rc=0
+  # shellcheck disable=SC2086  # the check ids are one argument each
+  ( cd "$CANDIDATE_ROOT/$HARNESS_DIR" && exec timeout -k 60 "${GATE_HARNESS_MINUTES:-140}m" env \
+      GATE_FQDN="$ENV_LABEL.omani.works" GATE_RUN_IN=cloud GATE_MANIFEST="${GATE_BROWSER_MANIFEST:-/opt/conformance/gates.json}" \
+      GATE_RESULTS="$d/results" GATE_OUTPUT="$d/test-results" \
+      GATE_SESSION_RUN="$SHARED/sessions/run" GATE_SESSION_SECOND="$SHARED/sessions/second" GATE_SESSION_VIEWER="$SHARED/sessions/viewer" \
+      GATE_KUBECONFIG_A="$SECRET_DIR/ka" GATE_KUBECONFIG_B="$SECRET_DIR/kb" \
+      bash e2e/gate/run.sh $GATE_BROWSER_CHECKS ) > "$d/harness.log" 2>&1 || rc=$?
+  echo "$rc" > "$SHARED/browser.rc"
+  touch "$SHARED/browser.done"
+  tail -n 300 "$d/harness.log" | redact
+  echo "browser: the harness ended with exit code $rc"
+  kill "$beat" 2> /dev/null || true
+}
+
 cmd_inner() {
-  case "${1:-}" in addresses | live | regions | update) ;; *) usage ;; esac
+  case "${1:-}" in addresses | live | regions | update | browser) ;; *) usage ;; esac
   inner_setup
   "inner_$1"
   echo "GATE-DONE"
@@ -1165,7 +1521,7 @@ cmd_plan() {
 
 # ---------------------------------------------------------------- in the Job: container probe
 cmd_probe() {
-  local deadline=$(( $(date +%s) + ${GATE_PROBE_WAIT_MINUTES:-330} * 60 )) d="$SCRATCH/probe" rc said=0
+  local deadline=$(( $(date +%s) + ${GATE_PROBE_WAIT_MINUTES:-1080} * 60 )) d="$SCRATCH/probe" rc said=0
   mkdir -p "$SCRATCH/home" "$SCRATCH/tmp"
   while [ ! -e "$SHARED/probe.go" ] && [ ! -e "$SHARED/probe.skip" ]; do
     [ "$(date +%s)" -ge "$deadline" ] && { echo "no sign of the container gate; the probe did not run"; exit 0; }
@@ -1245,7 +1601,10 @@ case "$a" in
            l="$(sed -n "${i}p" "$S/chain.seq")"; printf '%s' "${l:-$(tail -n 1 "$S/chain.seq")}" ;;
       *) printf '%s' "${STUB_CHAIN:-true||}" ;;
     esac ;;
-  *" get nodes "*) echo '{"items": []}' ;;
+  *" get nodes "*) r="$(basename "$k" .yaml)"; f="$S/nodes${r#k}.json"; if [ -f "$f" ]; then cat "$f"; else echo '{"items": []}'; fi ;;
+  *" get configmap infrastructure-facts "* | *" get configmap cilium-config "* | *" get configmap sovereign-network-registry "*)
+    if [ -n "${STUB_NO_RECORD:-}" ]; then echo 'Error from server (Forbidden): configmaps is forbidden' >&2; exit 1; fi
+    r="$(basename "$k" .yaml)"; f="${a#* get configmap }"; f="$S/${f%% *}${r#k}.json"; [ ! -f "$f" ] || cat "$f" ;;
   *" create -f "*) f="${a#* create -f }"; f="${f%% *}"; cp "$f" "$S/created-$(basename "$f")"; echo created ;;
   *" get job "*) printf '{"status": {%s}}\n' "$(cat "$S/job.state" 2>/dev/null)" ;;
   *" get pods "*) p=""; [ -z "${STUB_PROBE:-}" ] || p=', {"name": "probe", "state": '"$STUB_PROBE"'}'
@@ -1302,6 +1661,7 @@ STUB
 
   # the addresses of the install: the API servers of the kubeconfigs and the gateway hosts in the DNS, nothing dialed
   mkdir -p "$T/sec" "$T/scr" "$T/sh"
+  cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.1:6443\n  name: a\n' > "$T/sec/ka"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.24:6443\n  name: b\n' > "$T/sec/kb"
   sed 's#https://203.0.113.24:6443#https://api-b.example.org:6443#' "$T/sec/kb" > "$T/kb-name"
@@ -1315,13 +1675,13 @@ STUB
   [ $? = 1 ] && grep -q 'console.hw400.omani.works has no IPv4 address' "$T/t3.out"
   ok $? "targets: a console the DNS does not resolve stops before any Job"
 
-  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443 and 443 and UDP and TCP 53 only, the Pods of the run's Job only
+  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, the Pods of the run's Job only
   cmd_policy gate-9-1-live-abcdef ' 203.0.113.35, 203.0.113.1,203.0.113.1' > "$T/pol.json"
   jq -e '.kind == "NetworkPolicy" and .metadata.namespace == "acceptance-gate" and .metadata.name == "gate-9-1-live-abcdef"
     and .spec.podSelector == {"matchLabels": {"batch.kubernetes.io/job-name": "gate-9-1-live-abcdef"}} and .spec.policyTypes == ["Egress"]
     and .spec.egress == [{"to": [{"ipBlock": {"cidr": "203.0.113.1/32"}}, {"ipBlock": {"cidr": "203.0.113.35/32"}}],
-                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]' "$T/pol.json" > /dev/null
-  ok $? "policy: each address once as an exact /32, TCP 6443 and 443 and UDP and TCP 53 only, for the Pods of the run's Job only"
+                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]' "$T/pol.json" > /dev/null
+  ok $? "policy: each address once as an exact /32, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, for the Pods of the run's Job only"
   local bad_t rc_t=0
   for bad_t in '' ' , ' '203.0.113.0/24' '0.0.0.0' '203.0.113.256' '127.0.0.1' '224.0.0.1' 'console.hw399.omani.works' '203.0.113.1,*'; do
     ( cmd_policy gate-9-1-live-abcdef "$bad_t" ) > /dev/null 2>&1; [ $? = 2 ] || { echo "not refused: '$bad_t'"; rc_t=1; }
@@ -1360,8 +1720,24 @@ STUB
   # applies it. For each: whether the suite ran (with exactly its inputs of today), the state, the commit
   # decision and the result word. The status is the engine's (cutoverreconcile.Decide):
   # cutoverComplete|failedStep|currentStep|autoRetryHalted|autoRetryStep|autoRetryCount|autoRetryLimit|autoRetryNextAt
+  # Its outside-addresses answers from the documents the job wrote: every region file must hold the nodes and the three
+  # ConfigMaps. How an address is chosen is the suite's own, and tested there (outside_address_test.go).
   cat > "$T/bin/sovereign-acceptance" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = outside-addresses ]; then
+  # the program of a release older than the subcommand
+  [ -z "${STUB_OLD_PROGRAM:-}" ] || { echo "usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)" >&2; exit 2; }
+  # an error of the program: its exit code and its message
+  [ -z "${STUB_OUTSIDE_RC:-}" ] || { echo "$STUB_OUTSIDE_ERR" >&2; exit "$STUB_OUTSIDE_RC"; }
+  shift; [ "$#" = 2 ] || exit 2; list=""
+  for f in "$@"; do
+    r="$(basename "$f" .json)"
+    [ "$(jq -s -c '[.[] | .metadata.name // "nodes"]' "$f")" = '["nodes","infrastructure-facts","cilium-config","sovereign-network-registry"]' ] \
+      || { echo "outside-addresses: no control-plane node of region $r has an ExternalIP address" >&2; exit 2; }
+    list="$list,$(jq -r -s --arg r "$r" '.[1].data["facts.auto.tfvars.json"] | fromjson | .control_plane_public_ips_json | fromjson | .[$r]' "$f")"
+  done
+  echo "${list#,}"; exit 0
+fi
 d=""; p=""; for x in "$@"; do [ "$p" = --record-dir ] && d="$x"; p="$x"; done
 echo "$(env | sed -n 's/^\(ACCEPT_[A-Z0-9_]*\)=.*/\1/p' | sort | paste -sd' ') capabilities=${ACCEPT_CAPABILITIES:-}" > "$STUB_DIR/suite.env"
 echo "ACCEPTANCE run env=$ENV_LABEL result=PASS"
@@ -1468,7 +1844,8 @@ STUB
   state dunreachable a 180 true
   dran dunreachable no unreachable FAIL unreachable 0
   ok $? "discovery run, chain unreachable: the suite does not run and nothing is committed, as without the input"
-  grep -Eq "^[[:space:]]*defaultCutoverReconcileInterval[[:space:]]*=[[:space:]]*$ENGINE_TICK_MINUTES \* time\.Minute\$" \
+  # The constant stands alone or as a member of a block: both are forms Go allows for one and the same value.
+  grep -Eq "^[[:space:]]*(const[[:space:]]+)?defaultCutoverReconcileInterval[[:space:]]*=[[:space:]]*$ENGINE_TICK_MINUTES \* time\.Minute\$" \
     "$TOOLS/products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go" && [ "$NO_RECORD_MINUTES" = $(( 2 * ENGINE_TICK_MINUTES + 1 )) ]
   ok $? "the bound of a failure without a repetition record comes from the engine's pass interval, read in its source"
   # The hosted path waits with the same function: the same status gives the same outputs.
@@ -1536,6 +1913,88 @@ STUB
   grep -qx 'GATE-ERROR region a (203.0.113.1) could not be read for 0 minutes: Unable to connect to the server: dial tcp 203.0.113.1:6443: i/o timeout' "$T/w7.out" \
     && grep -qx 'GATE-OUTPUT rc=1' "$T/w7.out" && ! grep -q 'sec/kb' "$T/calls"
   ok $? "wait: the addresses end at once when a region cannot be read, naming it, without reading the other"
+  # Two regions on two providers: the node of region a states its outside address, the node of region b does not,
+  # and the installation's facts and its network registry hold it. The tool is this repository's own, as it is in the Job.
+  reset_stub
+  cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
+  # fx FILE ENTRIES PROGRAM ARGS...: the object PROGRAM makes; entries is the registry's list, own the entry of each region
+  fx() { jq -n --argjson entries "$2" "${@:4}" '
+      def node($role; $pairs): {metadata: {labels: {"catalyst.openova.io/role": $role}}, status: {addresses: [$pairs[] | {type: .[0], address: .[1]}]}};
+      def cm($name; $data): {kind: "ConfigMap", metadata: {name: $name}, data: $data};
+      def own($name; $id): cm("cilium-config"; {"cluster-name": $name, "cluster-id": $id});
+      def registry: cm("sovereign-network-registry"; {NETWORK_REGISTRY_JSON: ({regions: $entries} | tojson)});
+      '"$3" > "$1"; }
+  reg='[{"clusterName": "mesh-a", "clusterID": 1, "siteTunnel": {"endpoint": "203.0.113.1"}, "egressAddresses": ["198.51.100.1", "203.0.113.1"]},
+        {"clusterName": "mesh-b", "clusterID": 2, "siteTunnel": {"endpoint": "192.0.2.44"}, "egressAddresses": ["198.51.100.2", "192.0.2.44"]}]'
+  fx "$T/nodesa.json" "$reg" '{items: [node("control-plane"; [["InternalIP", "10.0.0.5"], ["ExternalIP", "203.0.113.1"]]), node("worker"; [["ExternalIP", "198.51.100.9"]])]}'
+  fx "$T/nodesb.json" "$reg" '{items: [node("control-plane"; [["InternalIP", "10.1.0.5"]]), node("worker"; [["ExternalIP", "198.51.100.8"]])]}'
+  fx "$T/cilium-configa.json" "$reg" 'own("mesh-a"; "1")'; fx "$T/cilium-configb.json" "$reg" 'own("mesh-b"; "2")'
+  fx "$T/sovereign-network-registrya.json" "$reg" registry; cp "$T/sovereign-network-registrya.json" "$T/sovereign-network-registryb.json"
+  facts='cm("infrastructure-facts"; {"facts.auto.tfvars.json": ({region_code: $r, control_plane_public_ips_json: ({a: "203.0.113.1", b: "192.0.2.44"} | tojson)} | tojson)})'
+  fx "$T/infrastructure-factsa.json" "$reg" "$facts" --arg r a; fx "$T/infrastructure-factsb.json" "$reg" "$facts" --arg r b
+  # What region_addresses reads out of one region's file: ra NAME WANTED-ADDRESSES FILE...
+  mkdir -p "$T/ra"
+  ra() { local name="$1" want="$2"; shift 2; cat "$@" > "$T/ra/b.json"
+    [ "$(region_addresses "$T/ra/b.json" 2>&1)" = "{\"region\":\"b\",\"addresses\":$want}" ]; ok $? "region-addresses: $name"; }
+  nb="$T/nodesb.json"; cb="$T/cilium-configb.json"; rb="$T/sovereign-network-registryb.json"
+  ra "a region whose node states no outside address has the one of its own registry entry" '["192.0.2.44"]' "$nb" "$cb" "$rb"
+  fx "$T/ra/n" "$reg" '{items: [node("control-plane"; [["ExternalIP", "203.0.113.2"], ["ExternalIP", ""]]), node("control-plane"; [["ExternalIP", "203.0.113.10"]])]}'
+  ra "the ExternalIP of every control-plane node, and the registry is not asked" '["203.0.113.2","203.0.113.10"]' "$T/ra/n" "$cb" "$rb"
+  ra "none without the registry" '[]' "$nb" "$cb"
+  ra "none without the cilium-config" '[]' "$nb" "$rb"
+  ra "none from an empty file" '[]' /dev/null
+  fx "$T/ra/c" "$reg" 'own("mesh-c"; "2")'; ra "none when the registry does not hold the cluster's name" '[]' "$nb" "$T/ra/c" "$rb"
+  fx "$T/ra/c" "$reg" 'own("mesh-b"; "3")'; ra "none when the registry does not hold the cluster's number" '[]' "$nb" "$T/ra/c" "$rb"
+  fx "$T/ra/r" '[{"clusterName": "mesh-b", "clusterID": 2, "egressAddresses": ["192.0.2.44"]}]' registry
+  ra "none from an entry without a site tunnel" '[]' "$nb" "$cb" "$T/ra/r"
+  for v in '{' '' '[]'; do
+    fx "$T/ra/r" "$reg" 'cm("sovereign-network-registry"; {NETWORK_REGISTRY_JSON: $v})' --arg v "$v"
+    cat "$nb" "$cb" "$T/ra/r" > "$T/ra/b.json"; cp "$T/nodesa.json" "$T/ra/a.json"
+    o="$(region_addresses "$T/ra/a.json" "$T/ra/b.json" 2> "$T/ra/err")"
+    [ "$?" = 2 ] && [ -z "$o" ] && [ "$(cat "$T/ra/err")" = "gate-parent-job: region b: NETWORK_REGISTRY_JSON of the ConfigMap sovereign-network-registry is not a JSON object" ]
+    ok $? "region-addresses: the registry '$v' is not a JSON object: refused by the region's name, and no region is printed"
+  done
+  echo '{' > "$T/ra/b.json"; o="$(region_addresses "$T/ra/a.json" "$T/ra/b.json" 2> /dev/null)"; [ "$?" = 2 ] && [ -z "$o" ]
+  ok $? "region-addresses: a file that cannot be read is refused, and no region is printed"
+  ( SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5; inner_setup; inner_addresses ) > "$T/w8.out" 2>&1
+  grep -qx 'GATE-OUTPUT list=203.0.113.1,192.0.2.44' "$T/w8.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w8.out" \
+    && grep -q '^GATE-OUTPUT way=the program of the commit under test' "$T/w8.out"
+  ok $? "addresses: both regions of two providers, as the program of the commit under test finds them"
+  ( export STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w9.out" 2>&1
+  grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
+    && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
+  ok $? "addresses: a region without an outside address is an error that names it"
+  # An installation created from an older release: its program answers with its usage line and exit 2.
+  ( export STUB_OLD_PROGRAM=1 STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w11.out" 2>&1
+  grep -q '^gate-outside-dial: region b: no control-plane node has an ExternalIP address' "$T/w11.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w11.out"
+  ok $? "addresses: an older program and a region without an outside address is an error that names it"
+  ( export STUB_OLD_PROGRAM=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w12.out" 2>&1
+  grep -qx 'GATE-OUTPUT list=192.0.2.44,203.0.113.1' "$T/w12.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w12.out" \
+    && grep -q '^GATE-OUTPUT way=the ExternalIP of the control-plane nodes or else the network registry: ' "$T/w12.out"
+  ok $? "addresses: an older program without the subcommand: from the nodes or else the registry, and the output says so"
+  # Every other error is passed on and never covered by the older way: oa NAME EXIT-CODE MESSAGE
+  cp "$T/nodesa.json" "$T/ra/a.json"; cat "$nb" "$cb" "$rb" > "$T/ra/b.json"
+  oa() { o="$(STUB_OUTSIDE_RC="$2" STUB_OUTSIDE_ERR="$3" outside_addresses "$T/sec/gate-outside-dial.py" "$T/ra/a.json" "$T/ra/b.json" 2> "$T/ra/err")"
+    [ "$?" = 2 ] && [ -z "$o" ] && [ "$(cat "$T/ra/err")" = "$3"$'\n'"gate-parent-job: sovereign-acceptance outside-addresses ended with exit code $2" ]
+    ok $? "outside-addresses: $1 is passed on, the older way is not taken"; }
+  oa "an error of the program's own" 2 'outside-addresses: no control-plane node of region b'
+  oa "a usage line that names the subcommand" 2 'usage: sovereign-acceptance run|discover|mint-session|waf-proof|outside-addresses [flags]  (see README.md)'
+  oa "another exit code beside an old usage line" 1 'usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)'
+  o="$(PATH=/usr/bin:/bin; outside_addresses "$T/sec/gate-outside-dial.py" "$T/ra/a.json" "$T/ra/b.json" 2> "$T/ra/err")"
+  [ "$?" = 2 ] && [ -z "$o" ] && grep -qx 'gate-parent-job: sovereign-acceptance outside-addresses ended with exit code 127' "$T/ra/err"
+  ok $? "outside-addresses: a program that is not there is an error, the older way is not taken"
+  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-parent-job.sh outside-addresses/ {printf "%s", b; exit}' "$wf")"
+  # wb OUT [NAME=VALUE]: that text, as GitHub runs it, with the outputs it wrote
+  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d "${@:2}" \
+    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/$1.out" 2>&1; }
+  wb w10; [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out" && grep -q '^way=the program of the commit under test' "$T/w10.out"
+  ok $? "workflow: a run on its own machine reads the same addresses"
+  wb w13 STUB_OLD_PROGRAM=1; [ -n "$body" ] && grep -qx 'list=192.0.2.44,203.0.113.1' "$T/w13.out" && grep -q '^way=the ExternalIP of the control-plane nodes or else' "$T/w13.out"
+  ok $? "workflow: a run on its own machine takes the older way for an older program too"
+  rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T"/infrastructure-facts*.json "$T/sec/gate-outside-dial.py"
 
   # the manifests
   mkdir -p "$T/tools/scripts" "$T/m"
@@ -1804,11 +2263,220 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     && grep -q 'delete secret gate-63-1-update-[0-9a-f]*-pull ' "$T/calls" && grep -q 'delete networkpolicy gate-63-1-update-[0-9a-f]* ' "$T/calls"
   ok $? "update: a run that fails deletes the Job, both Secrets and its NetworkPolicy"
 
+  # not-run: a check that nobody measured is recorded as not run, never as a PASS or a FAIL
+  local NR="$T/nr" AG="$TOOLS/scripts/acceptance-gate.py" DIED="the browser container ended with 137"
+  mkdir -p "$NR"
+  jq -n '{schema: "openova.io/acceptance-sovereign/v2", run_id: "20261102T100000Z-ab12", env: "envone", console: "c", deployment_id: "d", mode: "run",
+    run_in: "cloud", capabilities: [], suite_git_sha: ("a" * 40), started_at: "2026-11-02T10:00:00Z", finished_at: "2026-11-02T10:00:01Z",
+    result: "PASS", candidate: {id: "", commit: ("a" * 40)}, producer: {kind: "manual"}, provision: {provider: "p",
+    created_at: "2026-11-02T09:00:00Z", ready_at: "2026-11-02T09:30:00Z", regions: [], fresh: true}, checks: [], journeys: {}, subject: {}, steps: []}' > "$NR/base.json"
+  python3 "$AG" validate-record "$NR/base.json" > "$NR/out" 2>&1; ok $? "CONTROL: not-run: the record of these cases is valid"
+  cp "$NR/base.json" "$NR/r.json"
+  ( cmd_not_run --record "$NR/r.json" --result "$NR/none.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
+  o=$?
+  [ "$o" = 0 ] && jq -e --arg w "not run: $DIED" '.result == "FAIL" and .checks == [{id: "ACC-G04", state_at_run: "required", status: "SKIP", reason: $w}]
+    and (.steps | length) == 1 and .steps[0].status == "SKIP" and .steps[0].error == $w' "$NR/r.json" > /dev/null
+  ok $? "not-run: a required check that did not run is a SKIP with the reason, and the record is a FAIL"
+  python3 "$AG" validate-record "$NR/r.json" > "$NR/out" 2>&1; ok $? "not-run: the record with it is valid"
+  jq '.result = "PASS"' "$NR/r.json" > "$NR/hidden.json"
+  ! python3 "$AG" validate-record "$NR/hidden.json" > "$NR/out" 2>&1 && grep -q "ACC-G04 has status SKIP" "$NR/out"
+  ok $? "not-run: the same record with result PASS is refused: a required check that did not run cannot be hidden"
+  cp "$NR/r.json" "$NR/twice.json"
+  ( cmd_not_run --record "$NR/twice.json" --result "$NR/none.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
+  [ $? = 3 ] && cmp -s "$NR/r.json" "$NR/twice.json"; ok $? "not-run: a check that is in the record already is left to merge-check"
+  cp "$NR/base.json" "$NR/e.json"
+  ( cmd_not_run --record "$NR/e.json" --result "$NR/none.json" --check ACC-G02 --reason "$DIED" ) > "$NR/out" 2>&1
+  o=$?
+  [ "$o" = 0 ] && jq -e '.result == "PASS" and .checks[0].status == "SKIP"' "$NR/e.json" > /dev/null
+  ok $? "not-run: an expected-fail check that did not run is a SKIP and leaves the result as it was"
+  local step='{"journey": "ACC-G04", "id": "a", "name": "n", "status": "FAIL", "started_at": "2026-11-02T10:00:00Z", "finished_at": "2026-11-02T10:00:01Z", "duration_ms": 1}'
+  jq -n --argjson s "$step" --arg e "$NO_TEST_RAN" '{id: "ACC-G04", status: "FAIL", steps: [$s + {status: "PASS"}, $s + {error: ($e + ": 1 of 2")}]}' > "$NR/empty.json"
+  jq -n --argjson s "$step" '{id: "ACC-G04", status: "FAIL", steps: [$s + {error: "the button is missing"}]}' > "$NR/measured.json"
+  cp "$NR/base.json" "$NR/n.json"
+  ( cmd_not_run --record "$NR/n.json" --result "$NR/empty.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
+  o=$?
+  [ "$o" = 0 ] && jq -e --arg w "not run: $NO_TEST_RAN: 1 of 2" '.checks[0].status == "SKIP" and .checks[0].reason == $w' "$NR/n.json" > /dev/null
+  ok $? "not-run: a check whose tests did not all run is not run, with the count as the reason"
+  grep -qF "'$NO_TEST_RAN'" "$TOOLS/products/catalyst/bootstrap/ui/e2e/gate/reporter.ts"; ok $? "not-run: these are the words of the harness's reporter"
+  cp "$NR/base.json" "$NR/m.json"
+  ( cmd_not_run --record "$NR/m.json" --result "$NR/measured.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
+  [ $? = 3 ] && cmp -s "$NR/base.json" "$NR/m.json"; ok $? "not-run: a measured failure stays with merge-check, also when the harness was cut later"
+  echo '{"id": ' > "$NR/broken.json"
+  ( cmd_not_run --record "$NR/m.json" --result "$NR/broken.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
+  [ $? = 3 ]; ok $? "not-run: a broken result file stays with merge-check, which fails the check"
+  ( cmd_not_run --record "$NR/m.json" --result "$NR/none.json" --check ACC-G04 --reason " " ) > "$NR/out" 2>&1
+  [ $? = 2 ] && cmp -s "$NR/base.json" "$NR/m.json"; ok $? "not-run: without a reason nothing is recorded"
+
   # the recipes
   recipe_job "$JI" | grep -qx "FROM $JI"; ok $? "recipe: the Job image starts from the suite image by digest"
   recipe_probe | grep -Eq '^FROM mcr\.microsoft\.com/playwright:v1\.46\.0-jammy@sha256:[0-9a-f]{64}$' && recipe_probe | grep -q "playwright@1.46.0"
   ok $? "recipe: the probe image starts from the Playwright image by digest, with the same release of the package"
   [ "$(recipe_hash job)" != "$(recipe_hash probe)" ] && [[ "$(recipe_hash job)" =~ ^[0-9a-f]{12}$ ]]; ok $? "recipe: each recipe has its own hash for its tag"
+  recipe_browser "$JI" > "$T/browser.Containerfile"
+  grep -qx "FROM $JI AS job" "$T/browser.Containerfile" && grep -Eq "^FROM mcr\.microsoft\.com/playwright:v${BROWSER_VERSION//./\\.}-jammy@sha256:[0-9a-f]{64}$" "$T/browser.Containerfile" \
+    && [ "$(recipe_hash browser)" != "$(recipe_hash job)" ]
+  ok $? "recipe: the browser image takes the commit's files from the Job image and Playwright by digest"
+  [ "$(jq -r '[.packages | to_entries[] | select(.key | endswith("@playwright/test")) | .value.version] | join(" ")' "$TOOLS/products/catalyst/bootstrap/ui/package-lock.json")" = "$BROWSER_VERSION" ]
+  ok $? "recipe: the browser image has the Playwright release that the harness's lock file pins"
+
+  # mode browser: the Job
+  local BI="ghcr.io/openova-io/openova/x@sha256:$(printf 'b%.0s' {1..64})" CHECKS="ACC-G04 INF-G12"
+  mkdir -p "$T/mb"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl ENV_LABEL=envone \
+      GATE_RUN=70 GATE_BROWSER_CHECKS="$CHECKS"
+    TOOLS="$T/tools" manifests browser gate-70-1-browser-x "$JI" "$BI" "$T/mb" )
+  jq -e --arg j "$JI" --arg b "$BI" --arg c "$CHECKS" '.spec.activeDeadlineSeconds == 10200 and (.spec.template.spec.containers | length == 2
+      and .[0].name == "gate" and .[0].image == $j and .[0].command[-2:] == ["inner", "browser"]
+      and .[1].name == "browser" and .[1].image == $b and .[1].command[-1:] == ["browser"] and .[1].resources.limits.memory == "3Gi"
+      and all(.[]; [.env[] | select(.name == "GATE_BROWSER_CHECKS") | .value] == [$c]))' "$T/mb/job.json" > /dev/null
+  ok $? "browser: the Job runs the container gate in the mode browser and beside it the container browser, both with the checks"
+  jq -e 'all(.spec.template.spec.containers[]; .securityContext.allowPrivilegeEscalation == false and .securityContext.capabilities.drop == ["ALL"])' "$T/mb/job.json" > /dev/null \
+    && ! grep -q 'pull-token-jkl' "$T/mb/job.json"
+  ok $? "browser: both containers run without a capability, and the Job object holds no credential"
+  reset_stub
+  o=0
+  for cid in "|$CHECKS|71" "$BI||71" "$BI|ACC-G04;x|71" "$BI|$CHECKS|"; do
+    IFS='|' read -r b1 b2 b3 <<< "$cid"
+    ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=71 GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl \
+        GATE_BROWSER_CHECKS="$b2" GATE_RUN="$b3" ENV_LABEL=envone
+      TOOLS="$T/tools" cmd_run --mode browser --out "$T/r18" --targets "$TG" --job-image "$JI" --browser-image "$b1" ) > /dev/null 2>&1
+    o2=$?; [ "$o2" = 2 ] || o=1
+  done
+  [ "$o" = 0 ] && [ "$(calls)" = 0 ]
+  ok $? "browser: without the browser image, a list of check ids or the run id, the run ends with exit code 2 before anything is created"
+  reset_stub
+  { echo '{"id":"ACC-G04"}' > "$T/one.json"; emit_file results/ACC-G04.json "$T/one.json"; echo GATE-DONE; } > "$T/log.txt"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=72 GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl \
+      GATE_BROWSER_CHECKS="$CHECKS" GATE_RUN=72 ENV_LABEL=envone
+    TOOLS="$T/tools" cmd_run --mode browser --out "$T/r19" --targets "$TG" --job-image "$JI" --browser-image "$BI" ) > /dev/null 2>&1
+  o=$?
+  [ "$o" = 0 ] && cmp -s "$T/one.json" "$T/r19/files/results/ACC-G04.json" && grep -q 'delete job gate-72-1-browser-[0-9a-f]* ' "$T/calls" \
+    && grep -q 'delete secret gate-72-1-browser-[0-9a-f]* ' "$T/calls" && grep -q 'delete networkpolicy gate-72-1-browser-[0-9a-f]* ' "$T/calls"
+  ok $? "browser: a run hands back the result files and deletes the Job, its Secrets and its NetworkPolicy"
+  reset_stub; echo "cut" > "$T/log.txt"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GITHUB_RUN_ID=73 GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl \
+      GATE_BROWSER_CHECKS="$CHECKS" GATE_RUN=73 ENV_LABEL=envone
+    TOOLS="$T/tools" cmd_run --mode browser --out "$T/r20" --targets "$TG" --job-image "$JI" --browser-image "$BI" ) > /dev/null 2>&1
+  o=$?
+  [ "$o" != 0 ] && [ ! -d "$T/r20/files/results" ] && grep -q 'delete job gate-73-1-browser-[0-9a-f]* ' "$T/calls"
+  ok $? "browser: a Job that dies leaves no result file, ends the run with a failure and is deleted"
+
+  # redact: the one filter of what the browser harness wrote; the values are dummies
+  local DC=dummy-cookie-value-1 DB=dummy-bearer-value-2 DJ="ey""JhbGciOiJub25l.dummy-body-3.dummy-sign-4"
+  LEAKS() { grep -rqE 'dummy-(cookie|bearer|body|sign)' "$@"; }
+  mkdir -p "$T/rd"
+  printf '%s\n' "    - cookie: catalyst_session=$DC; other=\"a b\"; third=$DC" "Set-Cookie: x=$DC; Path=/" "  AUTHORIZATION: Bearer $DB" \
+    "{\"cookie\": \"catalyst_session=$DC\"}" "{ 'authorization': 'Basic $DB' }" "at /x?catalyst_session=$DC&a=1" "Bearer $DB" "value $DJ" \
+    $'cookie: \xff'"$DC" > "$T/rd/in"
+  redact < "$T/rd/in" > "$T/rd/out"
+  [ "$(wc -l < "$T/rd/out")" = 9 ] && [ "$(grep -c '\[blanked\]' "$T/rd/out")" = 9 ] && LEAKS "$T/rd/in" && ! LEAKS "$T/rd/out" \
+    && grep -qxF 'at /x?catalyst_session=[blanked]&a=1' "$T/rd/out"
+  ok $? "redact: no value of cookie:, set-cookie:, authorization:, catalyst_session=, a bearer token or a JWT passes, in any spelling"
+  printf '%s\n' "  1) ACC-G04 the cookie banner is shown" "Error: apiRequestContext.get: connect ECONNREFUSED 192.0.2.1:443" "431 passed (3.2m)" > "$T/rd/plain"
+  redact < "$T/rd/plain" | cmp -s - "$T/rd/plain"
+  ok $? "CONTROL: redact: a line without such a value stays as it is"
+  jq -n --arg a "GET cookie: catalyst_session=$DC; q=\"$DC\"" --arg b "{\"authorization\": \"Bearer $DB\"} \\" --arg c "$DJ" \
+    '{id: "ACC-G04", status: "FAIL", steps: [{error: $a, n: 1}, {error: $b, n: 2}, {error: $c, n: 3}], end: true}' > "$T/rd/in.json"
+  redact json < "$T/rd/in.json" > "$T/rd/out.json"
+  LEAKS "$T/rd/in.json" && ! LEAKS "$T/rd/out.json" \
+    && [ "$(jq -r '[.id, .status, .end, (.steps | length), .steps[2].n] | join(" ")' "$T/rd/out.json")" = "ACC-G04 FAIL true 3 3" ]
+  ok $? "redact: a result file loses the values only and stays valid JSON"
+  bash "$SELF" redact < "$T/rd/in" | cmp -s - "$T/rd/out" && bash "$SELF" redact json < "$T/rd/in.json" | cmp -s - "$T/rd/out.json"
+  ok $? "redact: the command that the workflow uses is the same filter"
+
+  # mode browser: the container gate, against a stand-in of the realm (a folder with one file a user)
+  browser_case() { # $1 name, $2 a line run after the containers' files are laid; prints into $T/$1/out
+    local B="$T/$1"
+    mkdir -p "$B/shared" "$B/scratch/console/results" "$B/scratch/console/test-results/a b" "$B/users" "$B/log"
+    echo "gate-5-run@envone.omani.works" > "$B/users/00000000-0000-0000-0000-000000000005"
+    echo "gatekeeper@envone.omani.works" > "$B/users/00000000-0000-0000-0000-000000000009"
+    echo '{"id":"ACC-G04","status":"PASS","steps":[]}' > "$B/scratch/console/results/ACC-G04.json"
+    echo png > "$B/scratch/console/test-results/a b/shot 1.png"
+    echo cookie > "$B/scratch/console/test-results/a b/trace.zip"
+    ( set +e
+      SHARED="$B/shared" SCRATCH="$B/scratch" SECRET_DIR="$B" ENV_LABEL=envone GATE_RUN=74 GATE_BROWSER_CHECKS="$CHECKS"
+      GATE_BROWSER_START_SECONDS=0
+      mint() { echo "$1 $2 $3" >> "$B/log/mint"; echo "session of $1"; }
+      kc() {
+        local a="$*" id f
+        echo "$a" >> "$B/log/kc"
+        case "$a" in
+          "get users "*) for f in "$B/users"/*; do echo "$(basename "$f"),$(cat "$f")"; done ;;
+          "get groups "*) echo "10000000-0000-0000-0000-000000000001,sovereign-admins"; echo "10000000-0000-0000-0000-000000000002,sovereign-viewers" ;;
+          "create users "*)
+            id="$(printf '20000000-0000-0000-0000-%012d' "$(grep -c '^create' "$B/log/kc")")"
+            f="${a#*username=}"; echo "${f%% *}" > "$B/users/$id"; echo "$id" ;;
+          "update users/"*) id="${a#update users/}"; echo "${id#*/groups/}" >> "$B/log/groups-${id%%/*}" ;;
+          "get users/"*) # the groups joined, and the realm's default group, which every new user has
+            id="${a#get users/}"
+            { echo sovereign-viewers; sed -e 's/ .*//' -e 's/^1.*1$/sovereign-admins/' -e 's/^1.*2$/sovereign-viewers/' "$B/log/groups-${id%%/*}"; } | sort -u ;;
+          "delete users/"*) id="${a#delete users/}"; rm "$B/users/${id%% *}" ;;
+          *) return 3 ;;
+        esac
+      }
+      eval "$2"
+      inner_browser ) > "$B/out" 2>&1
+  }
+  browser_left() { ls "$T/$1/users" | tr '\n' ' '; }
+  local KEPT="00000000-0000-0000-0000-000000000009 "
+  browser_case b1 'echo 1 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"'
+  grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b1/out" && ! grep -q '^GATE-FILE-BEGIN results/INF-G12.json ' "$T/b1/out" && ! grep -q not_run= "$T/b1/out"
+  ok $? "browser: the result files that the harness wrote are printed, and no file is made up for a check without one"
+  grep -q '^GATE-FILE-BEGIN test-results/1-a_b/shot_1.png ' "$T/b1/out" && ! grep -q trace "$T/b1/out"
+  ok $? "browser: a failed test's screenshot is printed, its trace with the session never is"
+  [ "$(browser_left b1)" = "$KEPT" ] && [ "$(grep -c '^create users' "$T/b1/log/kc")" = 3 ] && [ ! -e "$T/b1/shared/sessions" ] && [ -e "$T/b1/shared/browser.go" ]
+  ok $? "browser: the three users of the run and a left-over one are deleted, a user of another name is kept, no session file is left"
+  [ "$(sed 's/^gate-74-//; s/@[^ ]*//' "$T/b1/log/mint" | tr '\n' ',')" = "run 160m owner,second 160m owner,viewer 160m viewer," ]
+  ok $? "browser: each session lives ten minutes longer than the wait for the harness, and the viewer's has the tier viewer"
+  browser_case b2 'rm "$SCRATCH/console/results/ACC-G04.json"'
+  grep -qx 'GATE-OUTPUT not_run=the browser container did not start' "$T/b2/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b2/out" && [ "$(browser_left b2)" = "$KEPT" ]
+  ok $? "browser: a browser container that does not start is said as the reason, no result is printed, the users are deleted"
+  browser_case b3 'touch -d "10 minutes ago" "$SHARED/browser.beat"'
+  grep -qx 'GATE-OUTPUT not_run=the browser container died before its harness ended' "$T/b3/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b3/out" && [ "$(browser_left b3)" = "$KEPT" ]
+  ok $? "browser: a browser container that dies is said as the reason, the results it had written are printed, the users are deleted"
+  browser_case b4 'echo 124 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"'
+  grep -qx 'GATE-OUTPUT not_run=the browser harness was stopped by its time limit' "$T/b4/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b4/out"
+  ok $? "browser: a harness cut by its time limit gives the reason and the results it had written"
+  browser_case b5 'mint() { [ "${1#gate-74-second}" = "$1" ] && echo x; }'
+  grep -qx 'GATE-OUTPUT not_run=no session could be made for the user gate-74-second' "$T/b5/out" && [ ! -e "$T/b5/shared/browser.go" ] \
+    && [ -e "$T/b5/shared/browser.skip" ] && [ "$(browser_left b5)" = "$KEPT" ]
+  ok $? "browser: when a session cannot be made the harness is not started, and the users made so far are deleted"
+
+  # What Playwright writes when a request with the session is refused, in every file of the harness.
+  # shellcheck disable=SC2016  # browser_case expands it
+  browser_case b6 'echo 1 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"
+    cp "$T/rd/in" "$SCRATCH/console/harness.log"; echo "431 passed" >> "$SCRATCH/console/harness.log"
+    cp "$T/rd/in" "$SCRATCH/console/test-results/a b/error-context.md"; cp "$T/rd/in.json" "$SCRATCH/console/results/ACC-G04.json"'
+  echo GATE-DONE >> "$T/b6/out"
+  parse_log "$T/b6/out" "$T/b6/back" 2> /dev/null && ! LEAKS "$T/b6/out" "$T/b6/back" && [ -z "$(find "$T/b6/back" -name '*error-context*')" ] \
+    && grep -qx '431 passed' "$T/b6/back/files/harness.log" && [ "$(jq -r .status "$T/b6/back/files/results/ACC-G04.json")" = FAIL ] \
+    && [ -f "$T/b6/back/files/test-results/1-a_b/shot_1.png" ]
+  ok $? "browser: harness.log, the result files and the screenshots come back without a cookie or a bearer value, error-context.md never does"
+
+  # mode browser: the container browser, with a stand-in of the harness
+  mkdir -p "$T/bc/shared/sessions" "$T/bc/scratch" "$T/bc/cand/$HARNESS_DIR/e2e/gate"
+  # shellcheck disable=SC2016  # the stand-in expands them
+  printf '%s\n' 'echo "$*|$GATE_FQDN|$(cat "$GATE_SESSION_VIEWER")"' 'echo "{}" > "$GATE_RESULTS/$1.json"' 'exit 1' > "$T/bc/cand/$HARNESS_DIR/e2e/gate/run.sh"
+  echo v-session > "$T/bc/shared/sessions/viewer"; touch "$T/bc/shared/browser.go"
+  ( SHARED="$T/bc/shared" SCRATCH="$T/bc/scratch" SECRET_DIR="$T/bc" CANDIDATE_ROOT="$T/bc/cand" ENV_LABEL=envone GATE_BROWSER_CHECKS="$CHECKS"
+    cmd_browser ) > "$T/bc/out" 2>&1
+  o=$?
+  [ "$o" = 0 ] && [ "$(cat "$T/bc/shared/browser.rc")" = 1 ] && [ -e "$T/bc/shared/browser.done" ] && [ -e "$T/bc/shared/browser.beat" ] \
+    && [ -e "$T/bc/scratch/console/results/ACC-G04.json" ] && grep -qx 'ACC-G04 INF-G12|envone.omani.works|v-session' "$T/bc/out"
+  ok $? "browser: the container browser runs the commit's harness with the checks and the sessions, and leaves its exit code"
+  # shellcheck disable=SC2016  # the stand-in expands it
+  printf '%s\n' 'cat "$GATE_KUBECONFIG_A"' 'cat "$GATE_KUBECONFIG_A" >&2' 'echo "431 passed"' > "$T/bc/cand/$HARNESS_DIR/e2e/gate/run.sh"
+  cp "$T/rd/in" "$T/bc/ka"
+  ( SHARED="$T/bc/shared" SCRATCH="$T/bc/scratch" SECRET_DIR="$T/bc" CANDIDATE_ROOT="$T/bc/cand" ENV_LABEL=envone GATE_BROWSER_CHECKS="$CHECKS"
+    cmd_browser ) > "$T/bc/out" 2>&1
+  LEAKS "$T/bc/scratch/console/harness.log" && ! LEAKS "$T/bc/out" && grep -qx '431 passed' "$T/bc/out"
+  ok $? "browser: the log of the container browser holds the harness's output without a cookie or a bearer value"
+  mkdir -p "$T/bs/shared"; touch "$T/bs/shared/browser.skip"
+  ( SHARED="$T/bs/shared" SCRATCH="$T/bs/scratch" SECRET_DIR="$T/bs" CANDIDATE_ROOT="$T/bc/cand" ENV_LABEL=envone GATE_BROWSER_CHECKS="$CHECKS"
+    cmd_browser ) > "$T/bs/out" 2>&1
+  o=$?
+  [ "$o" = 0 ] && [ ! -e "$T/bs/shared/browser.done" ]
+  ok $? "browser: the container browser ends without a harness run when the container gate stopped first"
 
   echo "gate-parent-job self-test: $((n - fails)) of $n cases passed"
   [ "$fails" = 0 ]
@@ -1818,15 +2486,20 @@ case "${1:-}" in
   execution) shift; cmd_execution "$@" ;;
   preflight) shift; cmd_preflight "$@" ;;
   targets) shift; cmd_targets "$@" ;;
+  region-addresses) shift; region_addresses "$@" ;;
+  outside-addresses) shift; outside_addresses "$TOOLS/scripts/gate-outside-dial.py" "$@" ;;
   policy) shift; cmd_policy "$@" ;;
   image) shift; cmd_image "$@" ;;
   run) shift; cmd_run "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
+  not-run) shift; cmd_not_run "$@" ;;
+  redact) shift; redact "$@" ;;
   wait) shift; cmd_wait "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;
+  browser) shift; cmd_browser ;;
   --self-test) self_test ;;
   *) usage ;;
 esac

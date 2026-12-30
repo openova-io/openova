@@ -10,7 +10,8 @@ import (
 )
 
 // packProfile is the Huawei pack profile of this repository: no flavor, the
-// floors 4 vCPU / 32 GiB and 8 vCPU / 64 GiB, at least 3 workers.
+// floors 4 vCPU / 32 GiB and 8 vCPU / 64 GiB, at least 3 workers. The tests of
+// Normalize take installationProfile, the pack with the tests' installation.
 func packProfile(t *testing.T) *cloudprofile.Profile {
 	t.Helper()
 	profiles, err := cloudprofile.Load(filepath.Join("..", "..", "..", "..", "..", "..", "..", "infra", "providers"))
@@ -38,7 +39,7 @@ func TestNormalize_FlavorFloors_PackProfile(t *testing.T) {
 	}
 	for _, tc := range cases {
 		spec := providers.ProvisionSpec{Creds: creds(), Regions: []providers.RegionSpec{{CloudRegion: "r-a", ControlPlaneSize: tc.cp, WorkerSize: tc.worker, WorkerCount: 3}}}
-		if err := New().Normalize(&spec, packProfile(t)); err != nil {
+		if err := New().Normalize(&spec, installationProfile(t)); err != nil {
 			t.Fatalf("Normalize: %v", err)
 		}
 		if r := spec.Regions[0]; r.ControlPlaneSize != tc.wantCP || r.WorkerSize != tc.wantWorker {
@@ -53,7 +54,7 @@ func TestNormalize_WorkerMinimum(t *testing.T) {
 			{CloudRegion: "r-a", ControlPlaneSize: "m7n.xlarge.8", WorkerSize: "m7n.2xlarge.8", WorkerCount: in},
 			{CloudRegion: "r-b", ControlPlaneSize: "m7n.xlarge.8", WorkerSize: "m7n.2xlarge.8", WorkerCount: in},
 		}}
-		if err := New().Normalize(&spec, packProfile(t)); err != nil {
+		if err := New().Normalize(&spec, installationProfile(t)); err != nil {
 			t.Fatalf("Normalize: %v", err)
 		}
 		for i, r := range spec.Regions {
@@ -67,7 +68,7 @@ func TestNormalize_WorkerMinimum(t *testing.T) {
 // An effective profile that lists flavors replaces the built-in list: the
 // floor flavor is the smallest listed one that meets the floor.
 func TestNormalize_FlavorFloors_ListedFlavors(t *testing.T) {
-	p := *packProfile(t)
+	p := *installationProfile(t)
 	p.Spec.Compute.Flavors = []cloudprofile.Flavor{
 		{Name: "small", VCPU: 2, MemoryGiB: 8, Roles: []string{roleControlPlane, roleWorker}},
 		{Name: "big", VCPU: 16, MemoryGiB: 128, Roles: []string{roleControlPlane, roleWorker}},
@@ -93,16 +94,16 @@ func TestNormalize_FlavorFloors_ListedFlavors(t *testing.T) {
 // it as their code and pass the multiCloudRegion: false check.
 func TestNormalize_OneCloudRegion(t *testing.T) {
 	c := creds()
-	c.Raw["region"] = "cloud-1"
+	c.Raw["region"] = testRegion
 	spec := providers.ProvisionSpec{Creds: c, Regions: []providers.RegionSpec{
 		{CloudRegion: "cloud-1-a", ControlPlaneSize: "m7n.xlarge.8", WorkerSize: "m7n.2xlarge.8", WorkerCount: 3},
 		{Code: "b", CloudRegion: "cloud-1-b", ControlPlaneSize: "m7n.xlarge.8", WorkerSize: "m7n.2xlarge.8", WorkerCount: 3},
 	}}
-	if err := New().Normalize(&spec, packProfile(t)); err != nil {
+	if err := New().Normalize(&spec, installationProfile(t)); err != nil {
 		t.Fatalf("Normalize: %v", err)
 	}
-	if r := spec.Regions; r[0].Code != "cloud-1-a" || r[1].Code != "b" || r[0].CloudRegion != "cloud-1" || r[1].CloudRegion != "cloud-1" {
-		t.Errorf("regions = %+v, want codes cloud-1-a and b in cloud region cloud-1", r)
+	if r := spec.Regions; r[0].Code != "cloud-1-a" || r[1].Code != "b" || r[0].CloudRegion != testRegion || r[1].CloudRegion != testRegion || r[0].Zone != testZone || r[1].Zone != testZone {
+		t.Errorf("regions = %+v, want codes cloud-1-a and b in cloud region %s, zone %s", r, testRegion, testZone)
 	}
 }
 
@@ -112,7 +113,7 @@ func TestNormalize_RequiredCredentials(t *testing.T) {
 		delete(c.Raw, key)
 		spec := providers.ProvisionSpec{Creds: c, Regions: []providers.RegionSpec{{CloudRegion: "r-a", ControlPlaneSize: "m7n.xlarge.8", WorkerCount: 3}}}
 		var fe *providers.FieldError
-		if err := New().Normalize(&spec, packProfile(t)); !errors.As(err, &fe) || fe.Field != "credentials."+key {
+		if err := New().Normalize(&spec, installationProfile(t)); !errors.As(err, &fe) || fe.Field != "credentials."+key {
 			t.Errorf("without %s: got %v, want a field error on credentials.%s", key, err, key)
 		}
 	}

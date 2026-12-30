@@ -340,13 +340,18 @@ FROM document d WHERE d.source_id <> ALL ($1::text[])`, ids); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 	for _, d := range defs {
-		if _, err := tx.Exec(ctx, `INSERT INTO source (id, title, definition_sha256, connector, chunk_tokens, chunk_overlap)
-VALUES ($1, $2, $3, $4, $5, $6)
+		var config any
+		if len(d.Config) > 0 {
+			config = string(d.Config)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO source (id, title, definition_sha256, connector, chunk_tokens, chunk_overlap, connector_config)
+VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
 ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, definition_sha256 = EXCLUDED.definition_sha256,
-  connector = EXCLUDED.connector, chunk_tokens = EXCLUDED.chunk_tokens, chunk_overlap = EXCLUDED.chunk_overlap
-WHERE (source.title, source.definition_sha256, source.connector, source.chunk_tokens, source.chunk_overlap)
-  IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.definition_sha256, EXCLUDED.connector, EXCLUDED.chunk_tokens, EXCLUDED.chunk_overlap)`,
-			d.ID, d.Title, d.Digest, d.Connector, d.Chunk.Tokens, d.Chunk.Overlap); err != nil {
+  connector = EXCLUDED.connector, chunk_tokens = EXCLUDED.chunk_tokens, chunk_overlap = EXCLUDED.chunk_overlap,
+  connector_config = EXCLUDED.connector_config
+WHERE (source.title, source.definition_sha256, source.connector, source.chunk_tokens, source.chunk_overlap, source.connector_config)
+  IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.definition_sha256, EXCLUDED.connector, EXCLUDED.chunk_tokens, EXCLUDED.chunk_overlap, EXCLUDED.connector_config)`,
+			d.ID, d.Title, d.Digest, d.Connector, d.Chunk.Tokens, d.Chunk.Overlap, config); err != nil {
 			return fmt.Errorf("store: source %q: %w", d.ID, err)
 		}
 		principals := append(append([]string{}, d.Readers...), d.Managers...)

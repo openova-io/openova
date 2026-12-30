@@ -117,6 +117,12 @@ type MultiSubscriberConfig struct {
 	// Defaults to []string{"catalyst.>"}: a single Stream backs every
 	// catalyst.<domain>.<event> subject.
 	StreamSubjects []string
+	// RedeliverFor, when positive, is how long a handler that keeps failing
+	// must still be offered its event: the redelivery ceiling is raised to
+	// DeliveriesSpanning(RedeliverFor) when that is above the
+	// EVENTS_NATS_MAX_DELIVER ceiling, so the event is never dropped by the
+	// broker before the handler's own bound ends it.
+	RedeliverFor time.Duration
 }
 
 // StreamCatalystOrg is the canonical JetStream Stream backing every
@@ -216,7 +222,7 @@ func newMultiSubscriber(cfg MultiSubscriberConfig) (*MultiSubscriber, error) {
 		stream:         cfg.StreamName,
 		streamSubjects: cfg.StreamSubjects,
 		subjects:       subs,
-		maxDeliver:     resolveMaxDeliver(),
+		maxDeliver:     max(resolveMaxDeliver(), DeliveriesSpanning(cfg.RedeliverFor)),
 	}, nil
 }
 
@@ -476,20 +482,42 @@ func resolveMaxDeliver() int {
 // constant-rate behaviour this function exists to remove — and it must
 // never produce a TIGHTER loop than the old code.
 func nakBackoff(msg jetstream.Msg) time.Duration {
+	md, err := msg.Metadata()
+	if err != nil || md == nil || md.NumDelivered < 1 {
+		return nakDelay(1)
+	}
+	return nakDelay(md.NumDelivered)
+}
+
+// nakDelay is the redelivery delay after delivery n (nakBackoff): 5s doubling
+// with n, capped at 5m.
+func nakDelay(n uint64) time.Duration {
 	const (
 		base = 5 * time.Second
 		max  = 5 * time.Minute
 	)
-	md, err := msg.Metadata()
-	if err != nil || md == nil || md.NumDelivered < 1 {
-		return base
-	}
 	d := base
-	for i := uint64(1); i < md.NumDelivered; i++ {
+	for i := uint64(1); i < n; i++ {
 		d *= 2
 		if d >= max {
 			return max
 		}
 	}
 	return d
+}
+
+// DeliveriesSpanning is the number of deliveries of one failing event that
+// span at least d with the nakBackoff delays: the last of them arrives d or
+// more after the first. 0 when d is not positive.
+func DeliveriesSpanning(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	n, delivery, waited := 1, uint64(1), time.Duration(0)
+	for waited < d {
+		waited += nakDelay(delivery)
+		delivery++
+		n++
+	}
+	return n
 }

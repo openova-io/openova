@@ -61,21 +61,15 @@ Exit codes: 0 every render judged and none failed; 1 a budget blocks a drain, or
 that carries one cannot be judged; 2 nothing could be judged (no helm, no chart rendered,
 or no budget and no CNPG Cluster seen), or the self-test failed.
 """
-import glob
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tarfile
-import tempfile
+import glob, json, os, re, shutil, subprocess, sys, tarfile, tempfile
 
 ME = "check-budgets-allow-drain"
 CHART_GLOBS = ("platform/*/chart", "products/*/chart", "products/*/*/chart")
 KIT = "clusters/_template/bootstrap-kit"
 FIXTURE = "tests/fixtures/variables/today.env"
 CNPG_API = "postgresql.cnpg.io/v1"
+# A Sovereign's cluster (NET-310): k3s v1.35.10 (Helm assumes v1.31, below bp-gateway-api's kubeVersion) and the seven kinds bp-cilium needs at v1.
+CLUSTER = ["--kube-version", "v1.35.10", "--api-versions", ",".join("gateway.networking.k8s.io/v1/" + k for k in "GatewayClass Gateway HTTPRoute GRPCRoute TLSRoute ReferenceGrant BackendTLSPolicy".split())]
 HELM_TIMEOUT = int(os.environ.get("HELM_TIMEOUT", "60"))
 DEP_TIMEOUT = int(os.environ.get("DEP_TIMEOUT", "180"))
 SOURCE_MARKERS = (b"PodDisruptionBudget", b"postgresql.cnpg.io")
@@ -343,7 +337,7 @@ def ensure_dependencies(chart, deps, repo_config):
 def render(chart, release, namespace, values, tmp):
     """The documents of one render, or the reason it failed."""
     yaml = yaml_module()
-    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--api-versions", CNPG_API]
+    cmd = ["helm", "template", release, chart, "--namespace", namespace, "--api-versions", CNPG_API] + CLUSTER
     if values:
         vf = os.path.join(tmp, "values-%d.json" % len(os.listdir(tmp)))
         with open(vf, "w") as f:

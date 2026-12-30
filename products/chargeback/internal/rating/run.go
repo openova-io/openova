@@ -180,6 +180,11 @@ type Result struct {
 // the partner's party, from the lines the customer pass just froze. One run,
 // both kinds of statement.
 func Run(ctx context.Context, st *store.Store, period, customerID string) ([]Result, error) {
+	// While the engine waits for the committed offer it computes no money:
+	// the run writes nothing and says why (store.RefuseWhileWaiting).
+	if err := st.RefuseWhileWaiting(ctx); err != nil {
+		return nil, err
+	}
 	from, to, err := store.PeriodBounds(period)
 	if err != nil {
 		return nil, err

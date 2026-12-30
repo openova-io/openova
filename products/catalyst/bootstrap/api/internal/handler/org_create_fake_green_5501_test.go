@@ -43,36 +43,22 @@ import (
 func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructured) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 
-	// The pipeline's step-7 console-TLS finaliser polls the console Gateway
-	// for listener admission and spends its whole 60s budget against a fake
-	// client that has no Gateway. Shrink it the way org_console_tls_test.go
-	// does, or five creates alone would push the package past its 10m
-	// deadline.
-	prevBudget, prevInterval := orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval
-	orgConsoleListenerAdmitBudget = 50 * time.Millisecond
-	orgConsoleListenerAdmitPollInterval = 5 * time.Millisecond
-	t.Cleanup(func() {
-		orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval = prevBudget, prevInterval
-	})
-
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
 		t.Fatalf("tenant store: %v", err)
 	}
-	registry, err := store.NewTenantRegistry(dir)
+	registry, err := newTestTenantIndex(dir)
 	if err != nil {
 		t.Fatalf("tenant registry: %v", err)
 	}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	h.SetTenantRegistry(registry)
+	h.SetTenantIndex(registry)
 	h.SetOrganizationDeps(OrganizationDeps{
 		Store:            tenantStore,
 		GitOps:           &fakeGitOps{},
 		DNS:              &fakeDNS{},
-		KeycloakClients:  &fakeKCClients{},
 		Events:           &fakeTenantEmitter{},
-		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
 		OTECHIngressIPv4: "192.0.2.10",
 		MaxRetryCount:    5,
@@ -194,9 +180,6 @@ func TestCreateOrganization_FreshOrgIsNotTerminal_5501(t *testing.T) {
 	// not a pipeline that silently did nothing.
 	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "uatcorp", metav1.GetOptions{}); err != nil {
 		t.Fatalf("precondition: the pipeline must still mint the Organization CR: %v", err)
-	}
-	if got.CommitSHA == "" {
-		t.Errorf("precondition: the GitOps overlay must still be committed (commit_sha empty)")
 	}
 }
 

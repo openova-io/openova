@@ -37,21 +37,10 @@ env:
   # died with "manifest does not contain minimum number of descriptors".
   # Chart repos carry ONLY charts; images live at their own plain name.
   IMAGE: ghcr.io/openova-io/agenity
-  # Pin the PUBLIC agenity (chepherd daemon) SOURCE ref the Containerfile
-  # builds from. Never floating main: pinned to a COMMIT SHA on agenity main.
-  # Pinned to the agenity-org/agenity#752 merge COMMIT (main HEAD as of
-  # 2026-06-24) — promotes the WORKSPACES (v0.9.4) dashboard to /app. The
-  # prior pin (bcd38b1, the #745 merge) BUILT the new dashboard at /v0.9.4
-  # but /app still mounted the archaic single-column Dashboard.svelte, AND
-  # #750/#751 then deleted the workspaces tree entirely. #752 restores that
-  # tree and wires /app → Dashboardws, so the agenity host serves the
-  # workspaces UI at /app/ directly. No tag exists for the merge yet; the
-  # Containerfile's fetch stage accepts a full SHA. Carries the bp-agenity
-  # MCP seam (chepherd #747 / #4010: CHEPHERD_EXTRA_MCP_JSON +
-  # CHEPHERD_DEFAULT_MODEL). The old private base image
-  # (ghcr.io/agenity-org/chepherd) is GONE — built from source, no private
-  # cross-org dep (#4097). Overridable via the workflow_dispatch input.
-  AGENITY_REF: 5620ad668197f146dc529c4f18f932371249cb72
+  # The commit of the public agenity source that the Containerfile builds, never
+  # a branch. This one is agenity 0.15.0 (tag v0.15.0); chart/Chart.yaml says at
+  # appVersion what it brings. Overridable via the workflow_dispatch input.
+  AGENITY_REF: 5d91d7d443199b541254005e6a5490946a03dc07
 
 permissions:
   contents: read
@@ -64,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha_short: ${{ steps.vars.outputs.sha_short }}
+      app_version: ${{ steps.vars.outputs.app_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -131,7 +121,7 @@ jobs:
       #       original #4118 cache-miss shipped an agent-less image GREEN;
       #   (b) the dashboard bundle is the NEW build — the /app/ SPA entry must
       #       reference a hashed Dashboard.*.js AND the dist must carry the
-      #       #745-era preview routes (v0.9.4 + v09-stage4-preview), which the
+      #       #745-era dashboard route (v0.9.4), which the
       #       OLD (pre-#745) dashboard did NOT have. A cache-served archaic
       #       /app bundle fails here instead of reaching a live Sovereign.
       - name: Smoke-gate the built image (#4118)
@@ -168,8 +158,8 @@ jobs:
           # archaic) dashboard did NOT have. A cache-served old web layer fails
           # HERE, before push.
           docker run --rm --entrypoint sh "$IMG" \
-            -c 'test -d /app/web/dist/v09-stage4-preview && test -d /app/web/dist/v0.9.4' \
-            || { echo "FAIL: built /app dist is missing the #745 dashboard routes (v0.9.4 / v09-stage4-preview) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
+            -c 'test -d /app/web/dist/v0.9.4' \
+            || { echo "FAIL: built /app dist is missing the #745 dashboard route (v0.9.4) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
           echo "::endgroup::"
           echo "smoke gate PASSED — agent runtime present, /app serves the workspaces dashboard"
 
@@ -208,3 +198,17 @@ jobs:
       # scripts/check-appversion-bumped-with-source.sh.
       - name: Publish the version tag (an existing one is never moved)
         run: bash scripts/ci/push-version-tag.sh "${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}" "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build-bp-agenity
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/agenity:${{ needs.build-bp-agenity.outputs.app_version }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

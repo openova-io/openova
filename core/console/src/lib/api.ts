@@ -1,4 +1,7 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
+import { plansFromOffer, type Plan } from './offer';
+
+export { planFor, type Plan, type PlanShape } from './offer';
 
 // Dispatched whenever console auth state changes (login handoff, logout,
 // token refresh, active-org switch). Same pattern as marketplace (#51) /
@@ -156,21 +159,6 @@ export const deleteOrg = (orgId: string) =>
 export const getDomains = (orgId: string) => request<Domain[]>(`/domain/list?tenant_id=${orgId}`);
 
 // Billing
-export const getSubscription = () => request<Subscription>('/billing/subscription');
-// #85 — normalise money fields to baisa at the API boundary. The backend
-// emits both `amount_omr` (legacy int) and `amount_baisa` (canonical). The
-// UI should only ever see `amount_baisa`.
-export const getInvoices = async (): Promise<Invoice[]> => {
-  const raw = await request<any[]>('/billing/invoices');
-  return (raw ?? []).map(inv => ({
-    id: inv.id,
-    amount_baisa: typeof inv.amount_baisa === 'number'
-      ? inv.amount_baisa
-      : (typeof inv.amount_omr === 'number' ? inv.amount_omr * 1000 : 0),
-    status: inv.status || 'draft',
-    created_at: inv.created_at,
-  }));
-};
 // #85 — prefer `credit_baisa` from the new backend; fall back to the legacy
 // `credit_omr * 1000` for clients that still see the older payload shape.
 // Ledger entries get the same treatment per-row.
@@ -190,8 +178,9 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
   return { credit_baisa, entries };
 };
 
-// Catalog
-export const getPlans = () => request<Plan[]>('/catalog/plans');
+// Plans are the packages of billing's offer document (the one the storefront
+// renders), mapped to the fields the console's pages use; see ./offer.
+export const getPlans = async (): Promise<Plan[]> => plansFromOffer(await request<unknown>('/billing/offer'));
 
 // Keep in sync with apps/marketplace/src/lib/api.ts so console renders the
 // same GitHub-avatar logos as the marketplace and admin.
@@ -386,13 +375,14 @@ export interface User { id: string; email: string; name: string; }
 export interface Org {
   id: string; name: string; slug: string; plan_id: string;
   apps: string[]; status: string; created_at: string;
+  /** The address the Organization was sold: `<subdomain>.<parent_domain>` (orgAddress.ts reads them). */
+  subdomain?: string; parent_domain?: string;
   app_states?: Record<string, string>;
+  /** The offer package sku the Organization bought ("plan.m"): when set it is the authority for the plan, over plan_id (the slug of a plan of the offer; an Organization bought before 13 December may still hold an old catalog id there). */
+  package_sku?: string;
 }
 export interface Member { id: string; user_id: string; email: string; role: string; joined_at: string; }
 export interface Domain { id: string; domain: string; tld: string; subdomain: string; dns_status: string; }
-export interface Subscription { id: string; plan_id: string; status: string; current_period_end: string; }
-/** #85 — canonical money unit is baisa (1/1000 OMR). */
-export interface Invoice { id: string; amount_baisa: number; status: string; created_at: string; }
 export interface CreditEntry {
   id: string;
   amount_baisa: number;
@@ -460,9 +450,6 @@ export interface UninstallPreview {
   retained_services: UninstallPreviewService[];
   dependents: string[];
 }
-// price_baisa is the catalog's authoritative price (1 OMR = 1000 baisa, #6971);
-// price_omr is its decimal mirror (4.49). Format money from price_baisa.
-export interface Plan { id: string; slug: string; name: string; price_omr: number; price_baisa?: number; }
 export interface ConfigField {
   key: string;
   label: string;

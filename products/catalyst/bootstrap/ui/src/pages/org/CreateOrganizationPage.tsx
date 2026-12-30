@@ -23,17 +23,25 @@
  *      the back end.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { Globe, ServerCog, Plus } from 'lucide-react'
 import {
   createOrganization,
   isParentDomainReady,
+  listOrganizationRecords,
   listSovereignParentDomains,
   type OrgProvisionRecord,
   type OrgProvisionStepState,
   type OrgDomainMode,
   type SovereignParentDomain,
 } from './org.api'
+import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
+import {
+  useK8sCacheStream,
+  type K8sObject,
+  type K8sSnapshot,
+} from '@/widgets/architecture-graph/useK8sCacheStream'
 // Organizations model (issue #3378 B1) — the kind-derived billing default
 // that drives the internal door's rendering, plus the one boundary every
 // Organization gets.
@@ -254,370 +262,481 @@ export function CreateOrganizationPage({
         </div>
       )}
 
-      <form
-        data-testid="org-create-form"
-        onSubmit={onSubmit}
-        className="grid max-w-2xl gap-4 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-5"
-      >
-        {/* ── Organizations internal door (issue #3378 B1) ──
-            The kind toggle: Internal = a department (this menu's Create),
-            Customer = the external door the marketplace funnel uses. The
-            kind-derived billingMode and the fixed vCluster boundary render
-            beneath, with an advanced override for billing. */}
-        <fieldset className="grid gap-2 text-sm" data-testid="create-org-kind">
-          <legend className="text-[var(--color-text-dim)]">Organization kind</legend>
-          <div className="flex gap-2">
-            {(['internal', 'customer'] as OrgKind[]).map((k) => {
-              const active = orgKind === k
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  data-testid={`create-org-kind-${k}`}
-                  aria-pressed={active}
-                  onClick={() => setOrgKind(k)}
-                  className={`flex-1 rounded-md border px-3 py-2 text-left transition-colors ${
-                    active
-                      ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 text-[var(--color-text-strong)]'
-                      : 'border-[var(--color-border)] bg-[var(--color-input)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)]'
-                  }`}
-                >
-                  <span className="block font-medium capitalize">{k}</span>
-                  <span className="block text-xs text-[var(--color-text-dim)]">
-                    {k === 'internal'
-                      ? 'Department — people/app/cost boundary'
-                      : 'Customer — externally billed, own isolated runtime'}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-          {/* ── Plan (UAT row G7, Refs #4293/#4292) ──
-              The purchased plan. It sizes the ResourceQuota and LimitRange
-              inside the Organization's vCluster; the boundary is the same
-              dedicated vCluster on every plan. Options come from
-              ORG_PLAN_SLUGS — the same list the server normalises against,
-              so nothing offered here can be silently coerced on submit. */}
-          <label className="grid gap-1 text-sm">
-            <span className="text-[var(--color-text-dim)]">Plan</span>
-            <select
-              data-testid="create-org-plan-select"
-              value={planSlug}
-              onChange={(e) => setPlanSlug(e.target.value as OrgPlanSlug)}
-              className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
-            >
-              {ORG_PLAN_SLUGS.map((p) => (
-                <option key={p} value={p}>
-                  {p.toUpperCase()}
-                </option>
-              ))}
-            </select>
-            <span className="text-xs text-[var(--color-text-dim)]">
-              Every plan is built on a dedicated vCluster. The plan sets the
-              ResourceQuota and LimitRange that cap it.
-            </span>
-          </label>
-          {/* Kind-derived defaults — the §2.3 values that render the
-              moment Internal/Customer is selected. */}
-          <div
-            data-testid="create-org-defaults"
-            className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-xs"
-          >
-            <span className="text-[var(--color-text-dim)]">Defaults:</span>
-            <span
-              data-testid="create-org-billing-mode"
-              data-mode={billingMode}
-              className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-medium text-[var(--color-text)]"
-            >
-              billing: {billingMode}
-            </span>
-            <span
-              data-testid="create-org-isolation"
-              data-isolation={isolation}
-              className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-medium text-[var(--color-text)]"
-            >
-              isolation: {isolation}
-            </span>
-            <button
-              type="button"
-              data-testid="create-org-advanced-toggle"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="ml-auto text-[var(--color-accent)] hover:underline"
-            >
-              {advancedOpen ? 'Hide advanced' : 'Advanced override'}
-            </button>
-          </div>
-          {advancedOpen ? (
-            <div
-              data-testid="create-org-advanced"
-              className="grid gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-input)] p-3 sm:grid-cols-2"
-            >
-              <label className="grid gap-1">
-                <span className="text-[var(--color-text-dim)]">Billing mode</span>
-                <select
-                  data-testid="create-org-billing-select"
-                  value={billingMode}
-                  onChange={(e) => setBillingMode(e.target.value as OrgBillingMode)}
-                  className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5"
-                >
-                  <option value="real">real</option>
-                  <option value="chargeback">chargeback</option>
-                  <option value="showback">showback</option>
-                </select>
-              </label>
-              {/* No isolation picker: every organization gets a dedicated
-                  vCluster on every plan, so there is no other boundary to
-                  choose. Opening Advanced sends `isolation: vcluster` as an
-                  explicit assertion (see the submit body). */}
-              <div className="grid gap-1" data-testid="create-org-isolation-fixed">
-                <span className="text-[var(--color-text-dim)]">Isolation</span>
-                <span className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5">
-                  {isolation} — every organization gets a dedicated vCluster
-                </span>
-              </div>
-            </div>
-          ) : null}
-        </fieldset>
-
-        <label className="grid gap-1 text-sm">
-          <span className="text-[var(--color-text-dim)]">
-            Organization slug
-          </span>
-          <input
-            data-testid="org-create-subdomain"
-            type="text"
-            required
-            pattern="[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
-            value={subdomain}
-            onChange={(e) => setSubdomain(e.target.value)}
-            placeholder="acme"
-            className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
-          />
-          <span className="text-xs text-[var(--color-text-dim)]">
-            Used in resource names (namespace and per-Org resources) and the
-            URL when the organization picks free-subdomain mode.
-          </span>
-        </label>
-
-        <label className="grid gap-1 text-sm">
-          <span className="text-[var(--color-text-dim)]">Company name</span>
-          <input
-            data-testid="org-create-company"
-            type="text"
-            value={companyName}
-            onChange={(e) => setCompanyName(e.target.value)}
-            placeholder="Acme Corp"
-            className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
-          />
-        </label>
-
-        <label className="grid gap-1 text-sm">
-          <span className="text-[var(--color-text-dim)]">Admin email</span>
-          <input
-            data-testid="org-create-email"
-            type="email"
-            required
-            value={adminEmail}
-            onChange={(e) => setAdminEmail(e.target.value)}
-            placeholder="admin@acme.com"
-            className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
-          />
-        </label>
-
-        <fieldset className="grid gap-2">
-          <legend className="text-sm text-[var(--color-text-dim)]">
-            Domain mode
-          </legend>
-          <label
-            className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--color-border)] p-3 hover:bg-[var(--color-surface-strong,_rgba(255,255,255,0.04))]"
-            data-testid="org-create-mode-free"
-          >
-            <input
-              type="radio"
-              name="domain-mode"
-              value="free-subdomain"
-              checked={domainMode === 'free-subdomain'}
-              onChange={() => setDomainMode('free-subdomain')}
-              className="mt-1"
-            />
-            <span className="grid gap-1">
-              <span className="flex items-center gap-2 text-sm font-medium">
-                <Globe className="h-4 w-4" />
-                Free subdomain on a Sovereign parent
-              </span>
-              <span className="text-xs text-[var(--color-text-dim)]">
-                Console URL becomes
-                <code className="ml-1 rounded bg-[var(--color-input)] px-1">
-                  console.&lt;slug&gt;.&lt;parent&gt;
-                </code>
-                . Pick the parent below.
-              </span>
-            </span>
-          </label>
-
-          <label
-            className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--color-border)] p-3 hover:bg-[var(--color-surface-strong,_rgba(255,255,255,0.04))]"
-            data-testid="org-create-mode-byo"
-          >
-            <input
-              type="radio"
-              name="domain-mode"
-              value="byo"
-              checked={domainMode === 'byo'}
-              onChange={() => setDomainMode('byo')}
-              className="mt-1"
-            />
-            <span className="grid gap-1">
-              <span className="flex items-center gap-2 text-sm font-medium">
-                <ServerCog className="h-4 w-4" />
-                Bring your own domain
-              </span>
-              <span className="text-xs text-[var(--color-text-dim)]">
-                The organization owns an apex (e.g.
-                <code className="mx-1 rounded bg-[var(--color-input)] px-1">
-                  acme.com
-                </code>
-                ) and CNAMEs
-                <code className="mx-1 rounded bg-[var(--color-input)] px-1">
-                  console.acme.com
-                </code>
-                at any parent in this Sovereign&apos;s pool.
-              </span>
-            </span>
-          </label>
-        </fieldset>
-
-        {domainMode === 'free-subdomain' && (
-          <label className="grid gap-1 text-sm" data-testid="org-create-parent-row">
-            <span className="text-[var(--color-text-dim)]">Parent domain</span>
-            <select
-              data-testid="org-create-parent-select"
-              value={parentDomain}
-              onChange={(e) => setParentDomain(e.target.value)}
-              disabled={poolLoading || pool.length === 0}
-              className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
-              required
-            >
-              {poolLoading && <option value="">Loading…</option>}
-              {!poolLoading && pool.length === 0 && (
-                <option value="">
-                  No pool parents available — contact the Sovereign
-                  operator
-                </option>
-              )}
-              {pool.map((p) => {
-                const ready = isParentDomainReady(p)
+      {/* Once the Organization is accepted the form gives way to its
+          progress: the same name cannot be sent a second time. */}
+      {created ? (
+        <CreatedOrganizationProgress accepted={created} />
+      ) : (
+        <form
+          data-testid="org-create-form"
+          onSubmit={onSubmit}
+          className="grid max-w-2xl gap-4 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-5"
+        >
+          {/* ── Organizations internal door (issue #3378 B1) ──
+              The kind toggle: Internal = a department (this menu's Create),
+              Customer = the external door the marketplace funnel uses. The
+              kind-derived billingMode and the fixed vCluster boundary render
+              beneath, with an advanced override for billing. */}
+          <fieldset className="grid gap-2 text-sm" data-testid="create-org-kind">
+            <legend className="text-[var(--color-text-dim)]">Organization kind</legend>
+            <div className="flex gap-2">
+              {(['internal', 'customer'] as OrgKind[]).map((k) => {
+                const active = orgKind === k
                 return (
-                  <option
-                    key={p.name}
-                    value={p.name}
-                    disabled={!ready}
-                    data-testid={`org-create-parent-option-${p.name}`}
+                  <button
+                    key={k}
+                    type="button"
+                    data-testid={`create-org-kind-${k}`}
+                    aria-pressed={active}
+                    onClick={() => setOrgKind(k)}
+                    className={`flex-1 rounded-md border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 text-[var(--color-text-strong)]'
+                        : 'border-[var(--color-border)] bg-[var(--color-input)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)]'
+                    }`}
                   >
-                    {p.name}
-                    {ready ? '' : ` (${p.flipStatus.replace('-', ' ')})`}
-                  </option>
+                    <span className="block font-medium capitalize">{k}</span>
+                    <span className="block text-xs text-[var(--color-text-dim)]">
+                      {k === 'internal'
+                        ? 'Department — people/app/cost boundary'
+                        : 'Customer — externally billed, own isolated runtime'}
+                    </span>
+                  </button>
                 )
               })}
-            </select>
-          </label>
-        )}
+            </div>
+            {/* ── Plan (UAT row G7, Refs #4293/#4292) ──
+                The purchased plan. It sizes the ResourceQuota and LimitRange
+                inside the Organization's vCluster; the boundary is the same
+                dedicated vCluster on every plan. Options come from
+                ORG_PLAN_SLUGS — the same list the server normalises against,
+                so nothing offered here can be silently coerced on submit. */}
+            <label className="grid gap-1 text-sm">
+              <span className="text-[var(--color-text-dim)]">Plan</span>
+              <select
+                data-testid="create-org-plan-select"
+                value={planSlug}
+                onChange={(e) => setPlanSlug(e.target.value as OrgPlanSlug)}
+                className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
+              >
+                {ORG_PLAN_SLUGS.map((p) => (
+                  <option key={p} value={p}>
+                    {p.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-[var(--color-text-dim)]">
+                Every plan is built on a dedicated vCluster. The plan sets the
+                ResourceQuota and LimitRange that cap it.
+              </span>
+            </label>
+            {/* Kind-derived defaults — the §2.3 values that render the
+                moment Internal/Customer is selected. */}
+            <div
+              data-testid="create-org-defaults"
+              className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-xs"
+            >
+              <span className="text-[var(--color-text-dim)]">Defaults:</span>
+              <span
+                data-testid="create-org-billing-mode"
+                data-mode={billingMode}
+                className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-medium text-[var(--color-text)]"
+              >
+                billing: {billingMode}
+              </span>
+              <span
+                data-testid="create-org-isolation"
+                data-isolation={isolation}
+                className="rounded-full border border-[var(--color-border)] px-2 py-0.5 font-medium text-[var(--color-text)]"
+              >
+                isolation: {isolation}
+              </span>
+              <button
+                type="button"
+                data-testid="create-org-advanced-toggle"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className="ml-auto text-[var(--color-accent)] hover:underline"
+              >
+                {advancedOpen ? 'Hide advanced' : 'Advanced override'}
+              </button>
+            </div>
+            {advancedOpen ? (
+              <div
+                data-testid="create-org-advanced"
+                className="grid gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-input)] p-3 sm:grid-cols-2"
+              >
+                <label className="grid gap-1">
+                  <span className="text-[var(--color-text-dim)]">Billing mode</span>
+                  <select
+                    data-testid="create-org-billing-select"
+                    value={billingMode}
+                    onChange={(e) => setBillingMode(e.target.value as OrgBillingMode)}
+                    className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5"
+                  >
+                    <option value="real">real</option>
+                    <option value="chargeback">chargeback</option>
+                    <option value="showback">showback</option>
+                  </select>
+                </label>
+                {/* No isolation picker: every organization gets a dedicated
+                    vCluster on every plan, so there is no other boundary to
+                    choose. Opening Advanced sends `isolation: vcluster` as an
+                    explicit assertion (see the submit body). */}
+                <div className="grid gap-1" data-testid="create-org-isolation-fixed">
+                  <span className="text-[var(--color-text-dim)]">Isolation</span>
+                  <span className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5">
+                    {isolation} — every organization gets a dedicated vCluster
+                  </span>
+                </div>
+              </div>
+            ) : null}
+          </fieldset>
 
-        {domainMode === 'byo' && (
           <label className="grid gap-1 text-sm">
-            <span className="text-[var(--color-text-dim)]">Organization apex domain</span>
+            <span className="text-[var(--color-text-dim)]">
+              Organization slug
+            </span>
             <input
-              data-testid="org-create-byo"
+              data-testid="org-create-subdomain"
               type="text"
               required
-              value={byoDomain}
-              onChange={(e) => setByoDomain(e.target.value)}
-              placeholder="acme.com"
+              pattern="[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+              value={subdomain}
+              onChange={(e) => setSubdomain(e.target.value)}
+              placeholder="acme"
               className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
             />
             <span className="text-xs text-[var(--color-text-dim)]">
-              Ask the Organization to add a CNAME from
-              <code className="mx-1 rounded bg-[var(--color-input)] px-1">
-                console.{byoDomain || '<their-domain>'}
-              </code>
-              to any of this Sovereign&apos;s parent domains in the pool
-              before submitting; the orchestrator validates the CNAME
-              and refuses to advance until it points here.
+              Used in resource names (namespace and per-Org resources) and the
+              URL when the organization picks free-subdomain mode.
             </span>
           </label>
-        )}
 
-        <div className="rounded-md border border-dashed border-[var(--color-border)] bg-[var(--color-input)] p-3 text-sm">
-          <span className="text-[var(--color-text-dim)]">Console URL preview: </span>
-          <code data-testid="org-create-url-preview" className="font-mono text-[var(--color-text-strong)]">
-            {consolePreview || '—'}
-          </code>
-        </div>
+          <label className="grid gap-1 text-sm">
+            <span className="text-[var(--color-text-dim)]">Company name</span>
+            <input
+              data-testid="org-create-company"
+              type="text"
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+              placeholder="Acme Corp"
+              className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
+            />
+          </label>
 
-        {submitError && (
-          <div
-            data-testid="org-create-submit-error"
-            className="rounded-md border border-[var(--color-danger)] bg-[var(--color-danger-soft)] p-3 text-sm text-[var(--color-danger)]"
-          >
-            {submitError}
-          </div>
-        )}
+          <label className="grid gap-1 text-sm">
+            <span className="text-[var(--color-text-dim)]">Admin email</span>
+            <input
+              data-testid="org-create-email"
+              type="email"
+              required
+              value={adminEmail}
+              onChange={(e) => setAdminEmail(e.target.value)}
+              placeholder="admin@acme.com"
+              className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
+            />
+          </label>
 
-        <button
-          type="submit"
-          disabled={submitting}
-          data-testid="org-create-submit"
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-        >
-          <Plus className="h-4 w-4" />
-          {submitting ? 'Provisioning…' : 'Create organization'}
-        </button>
-      </form>
+          <fieldset className="grid gap-2">
+            <legend className="text-sm text-[var(--color-text-dim)]">
+              Domain mode
+            </legend>
+            <label
+              className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--color-border)] p-3 hover:bg-[var(--color-surface-strong,_rgba(255,255,255,0.04))]"
+              data-testid="org-create-mode-free"
+            >
+              <input
+                type="radio"
+                name="domain-mode"
+                value="free-subdomain"
+                checked={domainMode === 'free-subdomain'}
+                onChange={() => setDomainMode('free-subdomain')}
+                className="mt-1"
+              />
+              <span className="grid gap-1">
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <Globe className="h-4 w-4" />
+                  Free subdomain on a Sovereign parent
+                </span>
+                <span className="text-xs text-[var(--color-text-dim)]">
+                  Console URL becomes
+                  <code className="ml-1 rounded bg-[var(--color-input)] px-1">
+                    console.&lt;slug&gt;.&lt;parent&gt;
+                  </code>
+                  . Pick the parent below.
+                </span>
+              </span>
+            </label>
 
-      {created && (
-        <div
-          data-testid="org-create-result"
-          className="mt-6 max-w-2xl rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
-        >
-          <div className="mb-3 text-sm font-medium">
-            Provisioning {created.subdomain}
-          </div>
-          <dl className="mb-3 grid grid-cols-2 gap-2 text-xs">
-            <dt className="text-[var(--color-text-dim)]">Console URL</dt>
-            <dd className="font-mono">
-              <a
-                data-testid="org-create-result-console-href"
-                href={`https://${created.console_host}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[var(--color-accent)] hover:underline"
+            <label
+              className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--color-border)] p-3 hover:bg-[var(--color-surface-strong,_rgba(255,255,255,0.04))]"
+              data-testid="org-create-mode-byo"
+            >
+              <input
+                type="radio"
+                name="domain-mode"
+                value="byo"
+                checked={domainMode === 'byo'}
+                onChange={() => setDomainMode('byo')}
+                className="mt-1"
+              />
+              <span className="grid gap-1">
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <ServerCog className="h-4 w-4" />
+                  Bring your own domain
+                </span>
+                <span className="text-xs text-[var(--color-text-dim)]">
+                  The organization owns an apex (e.g.
+                  <code className="mx-1 rounded bg-[var(--color-input)] px-1">
+                    acme.com
+                  </code>
+                  ) and CNAMEs
+                  <code className="mx-1 rounded bg-[var(--color-input)] px-1">
+                    console.acme.com
+                  </code>
+                  at any parent in this Sovereign&apos;s pool.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+
+          {domainMode === 'free-subdomain' && (
+            <label className="grid gap-1 text-sm" data-testid="org-create-parent-row">
+              <span className="text-[var(--color-text-dim)]">Parent domain</span>
+              <select
+                data-testid="org-create-parent-select"
+                value={parentDomain}
+                onChange={(e) => setParentDomain(e.target.value)}
+                disabled={poolLoading || pool.length === 0}
+                className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
+                required
               >
-                {created.console_host}
-              </a>
-            </dd>
-            {created.parent_domain && (
-              <>
-                <dt className="text-[var(--color-text-dim)]">Parent domain</dt>
-                <dd
-                  className="font-mono"
-                  data-testid="org-create-result-parent"
-                >
-                  {created.parent_domain}
-                </dd>
-              </>
-            )}
-            <dt className="text-[var(--color-text-dim)]">Organization ID</dt>
-            <dd className="font-mono">{created.org_tenant_id}</dd>
-          </dl>
-          <ProvisionSteps steps={created.steps} />
-          {created.last_error && (
-            <div className="mt-2 text-xs text-[var(--color-danger)]">
-              {created.last_error}
+                {poolLoading && <option value="">Loading…</option>}
+                {!poolLoading && pool.length === 0 && (
+                  <option value="">
+                    No pool parents available — contact the Sovereign
+                    operator
+                  </option>
+                )}
+                {pool.map((p) => {
+                  const ready = isParentDomainReady(p)
+                  return (
+                    <option
+                      key={p.name}
+                      value={p.name}
+                      disabled={!ready}
+                      data-testid={`org-create-parent-option-${p.name}`}
+                    >
+                      {p.name}
+                      {ready ? '' : ` (${p.flipStatus.replace('-', ' ')})`}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+          )}
+
+          {domainMode === 'byo' && (
+            <label className="grid gap-1 text-sm">
+              <span className="text-[var(--color-text-dim)]">Organization apex domain</span>
+              <input
+                data-testid="org-create-byo"
+                type="text"
+                required
+                value={byoDomain}
+                onChange={(e) => setByoDomain(e.target.value)}
+                placeholder="acme.com"
+                className="rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm"
+              />
+              <span className="text-xs text-[var(--color-text-dim)]">
+                Ask the Organization to add a CNAME from
+                <code className="mx-1 rounded bg-[var(--color-input)] px-1">
+                  console.{byoDomain || '<their-domain>'}
+                </code>
+                to any of this Sovereign&apos;s parent domains in the pool
+                before submitting; the orchestrator validates the CNAME
+                and refuses to advance until it points here.
+              </span>
+            </label>
+          )}
+
+          <div className="rounded-md border border-dashed border-[var(--color-border)] bg-[var(--color-input)] p-3 text-sm">
+            <span className="text-[var(--color-text-dim)]">Console URL preview: </span>
+            <code data-testid="org-create-url-preview" className="font-mono text-[var(--color-text-strong)]">
+              {consolePreview || '—'}
+            </code>
+          </div>
+
+          {submitError && (
+            <div
+              data-testid="org-create-submit-error"
+              className="rounded-md border border-[var(--color-danger)] bg-[var(--color-danger-soft)] p-3 text-sm text-[var(--color-danger)]"
+            >
+              {submitError}
             </div>
           )}
-        </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            data-testid="org-create-submit"
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" />
+            {submitting ? 'Provisioning…' : 'Create organization'}
+          </button>
+        </form>
       )}
     </div>
+  )
+}
+
+/* The kinds whose events say that the new Organization moved on. A module
+ * constant: the stream hook reopens when the array's identity changes. */
+const PROGRESS_KINDS = ['organization', 'namespace'] as const
+
+function observed(snapshot: K8sSnapshot, kind: string, name: string): K8sObject[] {
+  return [...snapshot.entries()]
+    .filter(([key, obj]) => key.startsWith(`${kind}:`) && obj.metadata?.name === name)
+    .map(([, obj]) => obj)
+}
+
+/* The phase the Organization resource itself reports: the field the API's
+ * directory reads too (`status.vcluster.phase`, else the Ready condition). */
+function organizationPhase(obj: K8sObject): string {
+  const status = obj.status as
+    | {
+        vcluster?: { phase?: string }
+        conditions?: { type?: string; status?: string }[]
+      }
+    | undefined
+  if (status?.vcluster?.phase) return status.vcluster.phase
+  const ready = status?.conditions?.find((c) => c.type === 'Ready')
+  return ready?.status === 'True' ? 'Ready' : ''
+}
+
+/**
+ * CreatedOrganizationProgress — what the page shows once the API accepted the
+ * Organization. It follows the real state: every event of the Organization on
+ * the console's resource stream reads its record once, no timer.
+ */
+function CreatedOrganizationProgress({ accepted }: { accepted: OrgProvisionRecord }) {
+  const [record, setRecord] = useState(accepted)
+  const regionRef = useRef<HTMLElement>(null)
+  const { deploymentId } = useResolvedDeploymentId()
+  const { snapshot, status } = useK8sCacheStream(deploymentId ?? '', {
+    enabled: !!deploymentId,
+    kinds: PROGRESS_KINDS,
+  })
+
+  // The button that had the focus is gone with the form: the progress takes it
+  // (and the browser scrolls to it).
+  useEffect(() => {
+    regionRef.current?.focus()
+  }, [])
+
+  const organizations = observed(snapshot, 'organization', accepted.subdomain)
+  const namespaces = observed(snapshot, 'namespace', accepted.tenant_namespace)
+  const seen = [...organizations, ...namespaces]
+    .map((o) => o.metadata?.resourceVersion ?? '')
+    .join(',')
+
+  useEffect(() => {
+    let superseded = false
+    listOrganizationRecords()
+      .then((records) => {
+        const current = records.find((r) => r.subdomain === accepted.subdomain)
+        if (!superseded && current) setRecord({ ...current, steps: current.steps ?? {} })
+      })
+      .catch(() => {
+        // The last known state stays on the page; the next event reads again.
+      })
+    return () => {
+      superseded = true
+    }
+  }, [accepted.subdomain, seen, status])
+
+  const phases = organizations.map(organizationPhase)
+  const ready = record.state === 'done' || phases.includes('Ready')
+  const failed = !ready && (record.state === 'failed' || phases.includes('Failed'))
+  const title = ready
+    ? `${record.subdomain} is ready`
+    : failed
+      ? `Provisioning ${record.subdomain} failed`
+      : `Provisioning ${record.subdomain}`
+
+  return (
+    <section
+      ref={regionRef}
+      tabIndex={-1}
+      aria-labelledby="org-create-result-title"
+      data-testid="org-create-result"
+      data-state={ready ? 'ready' : failed ? 'failed' : 'provisioning'}
+      className="max-w-2xl rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
+    >
+      <div aria-live="polite" className="mb-3">
+        <h2
+          id="org-create-result-title"
+          data-testid="org-create-result-title"
+          className="text-sm font-medium"
+        >
+          {title}
+        </h2>
+        {!ready && !failed && (
+          <p className="text-xs text-[var(--color-text-dim)]">
+            This takes a few minutes. The steps below update by themselves; you
+            can leave this page, the work goes on.
+          </p>
+        )}
+      </div>
+      <dl className="mb-3 grid grid-cols-2 gap-2 text-xs">
+        <dt className="text-[var(--color-text-dim)]">Console URL</dt>
+        <dd className="font-mono">
+          <a
+            data-testid="org-create-result-console-href"
+            href={`https://${accepted.console_host}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--color-accent)] hover:underline"
+          >
+            {accepted.console_host}
+          </a>
+        </dd>
+        {accepted.parent_domain && (
+          <>
+            <dt className="text-[var(--color-text-dim)]">Parent domain</dt>
+            <dd className="font-mono" data-testid="org-create-result-parent">
+              {accepted.parent_domain}
+            </dd>
+          </>
+        )}
+        <dt className="text-[var(--color-text-dim)]">Organization ID</dt>
+        <dd className="font-mono">{accepted.org_tenant_id}</dd>
+      </dl>
+      <ProvisionSteps steps={record.steps} />
+      {record.last_error && (
+        <div className="mt-2 text-xs text-[var(--color-danger)]">{record.last_error}</div>
+      )}
+      <div className="mt-4 flex gap-4 text-sm">
+        {ready && (
+          <Link
+            to={'/organizations/$org' as never}
+            params={{ org: record.subdomain } as never}
+            data-testid="org-create-result-open"
+            className="font-medium text-[var(--color-accent)] hover:underline"
+          >
+            Open {record.subdomain}
+          </Link>
+        )}
+        <Link
+          to={'/organizations' as never}
+          data-testid="org-create-result-list"
+          className="text-[var(--color-accent)] hover:underline"
+        >
+          All organizations
+        </Link>
+      </div>
+    </section>
   )
 }
 

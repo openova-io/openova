@@ -1,0 +1,43 @@
+# access-tool-psql (ADR-0033, ACC-132), the container tool of a session of kind
+# database, built only by .github/workflows/build-access-session-agent.yaml.
+# The container runs hold (internal/dbproxy/cmd/hold), which waits for SIGTERM;
+# guacd's kubernetes protocol execs /usr/bin/psql in it, which reaches the
+# session's database through db-proxy on 127.0.0.1:6432. The image has no
+# shell: hold, psql, the libraries ldd lists for psql and the terminal
+# description of TERM=linux are copied from Alpine onto an empty base, with the
+# numeric non-root user 10001 (the session pod's). Without a shell psql starts
+# no pager and runs no \! command. The build context is the repository root.
+
+FROM docker.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS build
+# The packages are pinned to their versions in the base image's Alpine (3.24).
+RUN apk add --no-cache postgresql18-client=18.7-r0 ncurses-terminfo-base=6.6_p20260516-r0
+WORKDIR /workspace/core/cmd/access-session-agent
+COPY core/cmd/access-session-agent/go.mod core/cmd/access-session-agent/go.sum ./
+RUN go mod download
+COPY core/cmd/access-session-agent ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/usr/bin/hold ./internal/dbproxy/cmd/hold
+RUN set -eu; \
+    mkdir -p /out/usr/bin /out/etc /out/tmp; \
+    binary="$(readlink -f "$(command -v psql)")"; \
+    cp -L "$binary" /out/usr/bin/psql; \
+    for lib in $(ldd "$binary" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' | sort -u); do \
+      mkdir -p "/out$(dirname "$lib")"; \
+      cp -L "$lib" "/out$lib"; \
+    done; \
+    for dir in /etc/terminfo /usr/share/terminfo; do \
+      if [ -d "$dir" ]; then mkdir -p "/out$dir"; cp -R -L "$dir/." "/out$dir/"; fi; \
+    done; \
+    test -e /out/etc/terminfo/l/linux || test -e /out/usr/share/terminfo/l/linux; \
+    printf 'session:x:10001:10001::/nonexistent:/sbin/nologin\n' > /out/etc/passwd; \
+    printf 'session:x:10001:\n' > /out/etc/group; \
+    chmod 1777 /out/tmp; \
+    test -x /out/usr/bin/hold; \
+    test -x /out/usr/bin/psql; \
+    if [ -n "$(find /out \( -name sh -o -name ash -o -name bash -o -name busybox \))" ]; then \
+      echo "the image of psql would carry a shell" >&2; exit 1; \
+    fi
+
+FROM scratch
+COPY --from=build /out/ /
+USER 10001:10001
+ENTRYPOINT ["/usr/bin/hold"]

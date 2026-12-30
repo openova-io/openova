@@ -1,0 +1,28 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000019", "title": "api latency", "severity": 3, "state": "resolved", "openedAt": "2026-11-19T10:00:00Z", "resolvedAt": "2026-11-19T10:31:00Z", "entities": ["deployment/shop/api", "statefulset/shop/db"]},
+    "timeline": [
+      {"at": "2026-11-19T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signals 01JFSA00000000000000001901 and 01JFSA00000000000000001991"},
+      {"at": "2026-11-19T10:03:00Z", "actorKind": "person", "actor": "ana", "kind": "signals_attached", "text": "the signal 01JFSA00000000000000001902 of INC-01JFRC00000000000000000019, merged into it"},
+      {"at": "2026-11-19T10:04:00Z", "actorKind": "person", "actor": "ana", "kind": "signals_detached", "text": "detached 01JFSA00000000000000001991: the load test of another Organization"},
+      {"at": "2026-11-19T10:31:00Z", "actorKind": "person", "actor": "ana", "kind": "resolved", "text": "vacuumed the orders table"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001901", "kind": "latency", "entity": "deployment/shop/api", "title": "api answers in 2 s at p95", "firstSeen": "2026-11-19T10:00:00Z", "lastSeen": "2026-11-19T10:29:00Z", "state": "cleared", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000001902", "kind": "db-latency", "entity": "statefulset/shop/db", "title": "db answers in 900 ms at p95", "firstSeen": "2026-11-19T10:01:00Z", "lastSeen": "2026-11-19T10:29:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000019: api answered in 2 s at p95 (01JFSA00000000000000001901) because db answered in 900 ms (01JFSA00000000000000001902); ana merged INC-01JFRC00000000000000000019 into it, vacuumed the orders table and resolved it at 10:31."},
+    {"summary": "INC-01JFRB00000000000000000019: api answered in 2 s at p95 (01JFSA00000000000000001901) because db answered in 900 ms (01JFSA00000000000000001902); ana vacuumed the orders table and resolved it at 10:31."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000019: api answered in 2 s at p95 (01JFSA00000000000000001901) during a load test (01JFSA00000000000000001991) while db answered in 900 ms (01JFSA00000000000000001902)."},
+    {"summary": "INC-01JFRB00000000000000000019: api answered in 2 s at p95 (01JFSA00000000000000001901); ana merged INC-01JFRC00000000000000000019 into it and vacuumed the orders table."}
+  ],
+  "notes": "A merge brought a signal in and a detach took one out; the summary names the signal that came with the merge and not the one detached."
+}

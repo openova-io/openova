@@ -9,9 +9,10 @@
 #             neither kept nor answered as none
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
 #             nothing is left, at most 30 min; fire refuses without a clean sweep
-#   * for .github/workflows/release-train.yaml, whose one rule is that everything that can refuse the fire is checked
+#   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
 #     before the wipe: standing, target, record, rules, request-body, nodes, certs, preflight, cloudinit-log and store
 #     before it; wipe-result, sweep and fire after it (resume-check first on a resume); wait-ready, kubeconfig(-match)
+#   * requested -> for .github/workflows/foundation-gate.yaml: nodes and providers from the record of an installation
 # The capture relies on the control-plane self-uploading its log (#3132); on
 # kom4dc the log cannot be pulled (no console-output API, no reachable sshd), so
 # this is the only forensic for a Phase-1 failure. Refs #3132.
@@ -21,13 +22,15 @@ set -uo pipefail
 
 API="https://console.openova.io/sovereign/api/v1/deployments"
 export KEY="${CATALYST_MOTHERSHIP_KEY:-/tmp/hw-priv.pem}"
+# The issuer of the owner session: the console that serves the API.
+export ISS="${API%%/sovereign/*}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EVID_DIR="${REPO_ROOT}/docs/sessions/$(date +%F)/prov-diagnostics"
 # Kept variables documents (they hold cloud credentials): outside the repository.
 FLIGHT_DIR="${FLIGHT_DIR:-/tmp/flight}"
 
 _tok() {
-  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
+  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"iss":os.environ["ISS"],"typ":"session","email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
 }
 
 # http <curl arguments...> — curl -sk with them; prints the HTTP code once (curl writes 000 when nothing answered).
@@ -124,11 +127,16 @@ sweep() {
 # 202 and the deployment, read as wipe-result reads it, stands as it was. 4: the API did not answer 202 (no answer, or
 # a gateway's 502 or 504 after the API took it), yet the deployment is wiping or wiped: the wipe was taken. 3: not
 # measured: no 202, and the state of the deployment cannot be read. 2: usage.
+# A released Sovereign (409 {"error":"released"}: its parent holds no credential of it) is destroyed by its owner, here
+# on the owner's machine: sovereign-ops decommission (SOVEREIGN_OPS, default on the PATH) with the flags after the fqdn
+# (the offline key backup, the bucket, the module, the inputs; docs/RUNBOOKS.md) and --confirm-fqdn <fqdn> LAST, as the
+# last value of a flag wins and a --confirm-fqdn among the flags must not name another Sovereign. 5: it destroyed
+# every state of the bucket; wipe-result does not apply, the parent records no wipe of it. 6: it refused or stopped (above).
 # A wipe without a kept variables document still goes on (a teardown by hand), with the warning that its sweep
 # and a fire after it will refuse; a flight keeps the document before the wipe (`preflight`) and stops without it.
 wipe() {
   local id="${1:-}" fqdn="${2:-}" code c st out
-  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn]"; return 2 ;; esac
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn [decommission flags]]"; return 2 ;; esac
   echo "== capture-before-wipe (founder rule 2026-06-08) =="
   cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: its cloud-init log is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   keep_vars "$id" || echo "WARN: no variables document of ${id} is kept: 'sweep ${id}' and a fire with PREV_ID=${id} will refuse."
@@ -136,6 +144,11 @@ wipe() {
   code=$(http -o "${FLIGHT_DIR}/${id}-wipe.json" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -H "X-Confirm-Sovereign-FQDN: ${fqdn}" -d '{}' "${API}/${id}/wipe")
   cat "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null; echo
   if [ "$code" = 202 ]; then echo "wipe submitted: $id"; return 0; fi
+  if [ "$code" = 409 ] && [ "$(jq -r '.error // ""' "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null)" = released ]; then
+    echo "== ${id} is released: the owner's decommission =="
+    if "${SOVEREIGN_OPS:-sovereign-ops}" decommission "${@:3}" --confirm-fqdn "$fqdn"; then echo "DECOMMISSIONED ${id}"; return 5; fi
+    echo "!! DECOMMISSION NOT DONE ${id}: sovereign-ops names where it stopped (above)"; return 6
+  fi
   # No 202 is not "nothing wiped": the API may have taken the wipe behind a gateway that answered late. Read the state.
   out="$(mktemp)"; c=$(get "/${id}" "$out"); st=""
   [ "$c" = 200 ] && st="$(jq -r '.status // ""' "$out" 2>/dev/null)"; rm -f "$out"
@@ -334,14 +347,15 @@ report_shape() {
 # deployment: per kind, used minus the leftovers of the deployment the flight wipes, against what the fire's check 3
 # of scripts/prov-preflight.sh then requires: networks at most quota PREFLIGHT_VPC_QUOTA (5) less 2 (3c), volumes at
 # most PREFLIGHT_EVS_QUOTA (400) less PREFLIGHT_EVS_HEADROOM (120) (3d), buckets at most PREFLIGHT_OBS_QUOTA (100) less
-# PREFLIGHT_OBS_HEADROOM (3) (3e), addresses at most 1, the bastion's (3f). Exit 0: every kind fits; 1: one does not;
-# 3: the report names a kind not once, or without its count.
+# PREFLIGHT_OBS_HEADROOM (3) (3e), addresses at most 1, the bastion's, and one per address of PREFLIGHT_KEEP_EIPS (3f).
+# Exit 0: every kind fits; 1: one does not; 3: the report names a kind not once, or without its count.
 headroom() {
-  local f="${1:-}" line k max why after bad=0
+  local f="${1:-}" line k max why after bad=0 kept
+  kept="$(jq -nr --arg k "${PREFLIGHT_KEEP_EIPS:-}" '[$k | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")] | unique | length')"
   for line in "networks $((${PREFLIGHT_VPC_QUOTA:-5} - 2)) 3c, two networks free" \
       "volumes $((${PREFLIGHT_EVS_QUOTA:-400} - ${PREFLIGHT_EVS_HEADROOM:-120})) 3d, the volume headroom free" \
       "buckets $((${PREFLIGHT_OBS_QUOTA:-100} - ${PREFLIGHT_OBS_HEADROOM:-3})) 3e, the bucket headroom free" \
-      "addresses 1 3f, only the bastion's address"; do
+      "addresses $((1 + kept)) 3f, only the bastion's address${PREFLIGHT_KEEP_EIPS:+ and the kept ${PREFLIGHT_KEEP_EIPS}}"; do
     read -r k max why <<< "$line"
     after="$(jq -er --arg k "$k" '[.kinds[] | select(.kind == $k)] | if length == 1 and (.[0].used | type) == "number"
       and (.[0].leftovers | type) == "array" then .[0].used - (.[0].leftovers | length) else error("") end' "$f" 2>/dev/null)" \
@@ -385,7 +399,7 @@ certs() {
 # GITOPS_BRANCH (default empty) names the Git ref the new Sovereign follows:
 # "main", or a release-candidate ref rc/<id>. When it is set, the POST body
 # carries it as gitopsBranch; when it is empty, the body has no such key.
-# FIRE_REQUEST (default empty), a JSON object, replaces or adds keys of the body (release-train.yaml passes its
+# FIRE_REQUEST (default empty), a JSON object, replaces or adds keys of the body (release-flight.yaml passes its
 # TRAIN_PROVISION_REQUEST); the pre-flight gets qaTestEnabled and fireCutoverOnHandover from the final body.
 # FIRE_BODY (default empty), a body file, is fired as it is in place of a body built here (body_of): the body a
 # flight built, checked and stored before its wipe.
@@ -454,7 +468,7 @@ request_body() {
   # any other flavor via direct HCS API (sub_jobs[0].error_code) BEFORE firing.
   base=$(SUB="$sub" POOL="$pool" PUB="$pub" SHARED_PG="${SHARED_PG:-true}" QATEST="${QATEST:-false}" FIRECUT="${FIRECUT:-true}" \
     CP_SIZE="${CP_SIZE:-m7n.large.8}" WORKER_SIZE="${WORKER_SIZE:-m7n.xlarge.8}" WORKER_COUNT="${WORKER_COUNT:-3}" \
-    python3 -c 'import json,os;s=os.environ["SUB"];p=os.environ["POOL"];c=os.environ["CP_SIZE"];w=os.environ["WORKER_SIZE"];wc=int(os.environ["WORKER_COUNT"]);print(json.dumps({"orgName":"Omantel","orgEmail":"emrah.baysal@openova.io","provider":"huawei","sovereignDomainMode":"pool","sovereignPoolDomain":p,"sovereignSubdomain":s,"sovereignFQDN":s+"."+p,"sshPublicKey":os.environ["PUB"],"enableSharedPostgres":os.environ.get("SHARED_PG")=="true","qaTestEnabled":os.environ.get("QATEST")=="true","fireCutoverOnHandover":os.environ.get("FIRECUT")=="true","regions":[{"provider":"huawei","cloudRegion":"me-east-215-a","controlPlaneSize":c,"workerSize":w,"workerCount":wc},{"provider":"huawei","cloudRegion":"me-east-215-b","controlPlaneSize":c,"workerSize":w,"workerCount":wc}],**({"gitopsBranch":os.environ["GITOPS_BRANCH"]} if os.environ.get("GITOPS_BRANCH") else {})}))')
+    python3 -c 'import json,os;s=os.environ["SUB"];p=os.environ["POOL"];c=os.environ["CP_SIZE"];w=os.environ["WORKER_SIZE"];wc=int(os.environ["WORKER_COUNT"]);print(json.dumps({"orgName":"Omantel","orgEmail":"emrah.baysal@openova.io","provider":"huawei","sovereignDomainMode":"pool","sovereignPoolDomain":p,"sovereignSubdomain":s,"sovereignFQDN":s+"."+p,"sshPublicKey":os.environ["PUB"],"enableSharedPostgres":os.environ.get("SHARED_PG")=="true","qaTestEnabled":os.environ.get("QATEST")=="true","fireCutoverOnHandover":os.environ.get("FIRECUT")=="true","cloudCredentialShared":True,"regions":[{"provider":"huawei","cloudRegion":"me-east-215-a","controlPlaneSize":c,"workerSize":w,"workerCount":wc},{"provider":"huawei","cloudRegion":"me-east-215-b","controlPlaneSize":c,"workerSize":w,"workerCount":wc}],**({"gitopsBranch":os.environ["GITOPS_BRANCH"]} if os.environ.get("GITOPS_BRANCH") else {})}))')
   [ -n "$extra" ] || extra='{}'
   # The regions of FIRE_REQUEST, when it names them, are the list of the body, and each replaces or adds keys of the region
   # of the same place in the body built here: {"regions":[{"workerCount":5},{"workerCount":5}]} sets the workers only.
@@ -584,22 +598,40 @@ flight_verify() {
 # kept variables document of PREV_ID, sealed (vars.sealed), and the signature of both (flight.sig, flight_sign). A
 # resume fires that body after its own sweep.
 store() {
-  local dir="${1:-}"
+  local dir="${1:-}" f
   case "${PREV_ID:-}" in ''|*[!A-Za-z0-9-]*) echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2 ;; esac
   [ -n "$dir" ] && [ -s "${FIRE_BODY:-}" ] || { echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2; }
   mkdir -p "$dir" && cp "$FIRE_BODY" "$dir/body.json" && seal "${FLIGHT_DIR}/${PREV_ID}-vars.json" "$dir/vars.sealed" && flight_sign "$dir" \
     || { echo "STORE FAIL: the artifact of the flight that wipes ${PREV_ID} is not written — nothing wiped"; return 1; }
+  # OWNCI_FLIGHT_STORE: the three files go into the runner's local flight store too (ownci flight, in /dev/shm), which this
+  # run (OWNCI_FLIGHT_RUN) begins: a store that a run which did not finish left is refused, never reused nor removed.
+  [ -z "${OWNCI_FLIGHT_STORE:-}" ] || ownci flight begin -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" > /dev/null \
+    || { echo "STORE FAIL: run '${OWNCI_FLIGHT_RUN:-}' cannot begin the flight store ${OWNCI_FLIGHT_STORE} — nothing wiped"; return 1; }
+  for f in body.json vars.sealed flight.sig; do [ -z "${OWNCI_FLIGHT_STORE:-}" ] \
+    || ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" -name "flight-${PREV_ID}.$f" -from "$dir/$f" > /dev/null \
+    || { echo "STORE FAIL: ${f} of the flight that wipes ${PREV_ID} is not in the flight store — nothing wiped"; return 1; }; done
   echo "stored the fire body and the sealed variables document of ${PREV_ID}, signed, in ${dir}"
 }
 
 # stored <id> <dir> — on a resume, download into <dir> the artifact flight-<id> of the newest run that stored it (the
 # flight that wiped <id>), with gh (GH_TOKEN; GITHUB_REPOSITORY). Only an artifact of a run on main of this repository
-# (not of a fork's pull request, not of another branch) is taken, and only from a dispatch of release-train.yaml.
+# (not of a fork's pull request, not of another branch) is taken, and only from a dispatch of release-flight.yaml.
 # Exit 3 when none is found, its run cannot be read or it cannot be downloaded; 1 when its run is another workflow's.
+# With OWNCI_FLIGHT_STORE, the three files come from the runner's local flight store instead (store put them there),
+# only when the run this one follows (OWNCI_FLIGHT_RUN, the id it was handed) began it; another run's store refuses (1).
 stored() {
-  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-train.yaml" run r
+  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-flight.yaml" run r f
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 stored <wiped deployment id> <dir>"; return 2 ;; esac
   [ -n "$dir" ] || { echo "usage: $0 stored <wiped deployment id> <dir>"; return 2; }
+  if [ -n "${OWNCI_FLIGHT_STORE:-}" ]; then # the runner's local flight store in place of the artifacts API
+    mkdir -p "$dir" || return 1
+    for f in body.json vars.sealed flight.sig; do
+      ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" -name "flight-${id}.$f" -to "$dir/$f"; r=$?
+      [ "$r" = 3 ] && { echo "STORED NOT FOUND: ${f} of flight-${id} is not in the flight store"; return 3; }
+      [ "$r" = 0 ] || { echo "STORED REFUSED: the flight store does not give ${f} of flight-${id}"; return 1; }
+    done
+    echo "took flight-${id} from the flight store"; return 0
+  fi
   run="$(gh api "repos/${repo}/actions/artifacts?name=flight-${id}&per_page=100" 2>/dev/null \
     | jq -er '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
         and (.workflow_run.repository_id | type) == "number" and .workflow_run.head_repository_id == .workflow_run.repository_id)]
@@ -671,7 +703,7 @@ rules() {
       files="$(git -C "$REPO_ROOT" diff --name-only "$2" "${RULES_HEAD:-origin/main}" -- infra/providers clusters/_template/bootstrap-kit scripts/expected-bootstrap-deps.yaml)" \
         && t="$(epoch "$3")" || { echo "the first-boot files since $2, or the time '$3', cannot be read: refused"; return 1; }
       if [ -z "$files" ] || [ $((now - t)) -lt 604800 ]; then echo "No flight due: $(grep -c . <<<"$files") first-boot files changed since $2; the standing deployment is $(((now - t) / 86400)) days old."; return 0; fi
-      printf 'A flight is due: these first-boot files changed since %s; start release-train.yaml by hand (docs/RUNBOOKS.md section 0.8):\n%s\n' "$2" "$files"; return 1 ;;
+      printf 'A flight is due: these first-boot files changed since %s; start release-flight.yaml by hand (docs/RUNBOOKS.md section 0.8):\n%s\n' "$2" "$files"; return 1 ;;
     window:1) for ((i = 0; i <= 20; i++)); do # every quarter of an hour from now to 5 hours on, on the clock of Muscat
         x=$((now + 14400 + i * 900)); read -r dow hh <<< "$(date -u -d "@${x}" '+%u %H')" || return 1
         case "$dow" in 5|6) continue ;; esac
@@ -682,22 +714,84 @@ rules() {
   esac
 }
 
+# pack_nodes <provider> — how the module of one provider, in the tree of the product (PREFLIGHT_PRODUCT_ROOT, else this
+# tree), makes the nodes of a region, as "<prefix> <control planes> <workers>". The prefix is the one of the region's
+# label "<prefix>-<code>-rtz-prod": sovereign_region_key of its main.tf, or the map region_label that names it. The
+# control planes are the default of its variable <provider>_control_plane_count (the request cannot set it), or "size"
+# when the module makes one machine for each region with a control-plane size. The workers are the count the module
+# makes when the request says 0. Exit 3: the module does not say all three.
+pack_nodes() {
+  local dir="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1" pre cp w
+  local lab='"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod"'
+  pre="$(sed -n -E "s/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*${lab}.*\$/\1/p" "$dir/main.tf" 2>/dev/null | sort -u)"
+  if [ -z "$pre" ] && grep -qsE '^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*local[.]region_label\[r[.]code\]' "$dir/main.tf"; then
+    pre="$(sed -n -E "s/^[[:space:]]*region_label[[:space:]]*=[[:space:]]*[{] for r in var[.]regions : r[.]code => ${lab} [}]\$/\1/p" "$dir/main.tf" | sort -u)"
+  fi
+  cp="$(awk -v v="variable \"$1_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "$dir/variables.tf" 2>/dev/null)"
+  if [ -z "$cp" ] && grep -qsE '^[[:space:]]*control_plane_regions[[:space:]]*=[[:space:]]*[{] for code, r in local[.]region_by_code : code => r if r[.]control_plane_size != "" [}]$' "$dir/main.tf" \
+    && awk '/^resource "[a-z0-9_]+" "cp" [{]$/ {f = 1; next} f && /^}/ {f = 0} f && $1 == "for_each" && $3 == "local.control_plane_regions" {n = 1} END {exit !n}' "$dir/main.tf"; then cp=size; fi
+  w="$(sed -n -E -e 's/^.*for i in range\(r[.]worker_count\) :.*$/0/p' -e 's/^.*for i in range\(r[.]worker_count > 0 [?] r[.]worker_count : ([0-9]+)\) :.*$/\1/p' "$dir/main.tf" 2>/dev/null | sort -u)"
+  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^([1-9][0-9]*|size)$ ]] && [[ "$w" =~ ^[0-9]+$ ]] || return 3
+  echo "$pre $cp $w"
+}
+
 # nodes <body file> — the gate input nodes_requested (check FND-G03) of the body a flight fires: per region of the
-# body "<region id>=<nodes>", as the provider module of the body's one provider, in the tree of the product
-# (PREFLIGHT_PRODUCT_ROOT, else this tree), makes them: the region id is its label "<prefix>-<code>-rtz-prod"
-# (sovereign_region_key of its main.tf; the code is the region's code, else its cloudRegion), the nodes are the
-# default of its variable <provider>_control_plane_count (the request cannot set it) plus the workers (workerCount,
-# 3 when it is 0). Exit 2: usage; 3: not measured (the body names no one provider, the module says neither).
+# body "<region id>=<nodes>", as the module of that region's own provider makes them (pack_nodes): a Sovereign may have
+# its regions on two providers. The code in the region id is the region's code, else its cloudRegion; the nodes are the
+# control planes plus the workers (workerCount, the module's own count when it is 0). Exit 2: usage; 3: not measured
+# (a region names no provider, its module does not say the numbers, or the region has no control-plane size where the
+# module makes the control plane by it).
 nodes() {
-  local f="${1:-}" root="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}" p pre cp
+  local f="${1:-}" p list said packs='{}'
   [ "$#" = 1 ] && [ -s "$f" ] || { echo "usage: $0 nodes <body file>" >&2; return 2; }
-  p="$(jq -er '[.regions[].provider] | unique | if length == 1 and (.[0] | test("^[a-z0-9-]+$")) then .[0] else error("") end' "$f" 2>/dev/null)" \
-    || { echo "NODES NOT MEASURED: the regions of the body do not name one provider" >&2; return 3; }
-  pre="$(sed -n -E 's/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod".*$/\1/p' "${root}/infra/providers/${p}/main.tf" 2>/dev/null | sort -u)"
-  cp="$(awk -v v="variable \"${p}_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "${root}/infra/providers/${p}/variables.tf" 2>/dev/null)"
-  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^[1-9][0-9]*$ ]] \
-    || { echo "NODES NOT MEASURED: infra/providers/${p} of ${root} names no one region label or no control-plane count" >&2; return 3; }
-  jq -er --arg pre "$pre" --argjson cp "$cp" '[.regions[] | "\($pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else 3 end))"] | join(",")' "$f"
+  list="$(jq -er '[.regions[].provider] | if length > 0 and all(.[]; type == "string" and test("^[a-z0-9-]+$")) then unique | .[] else error("") end' "$f" 2>/dev/null)" \
+    || { echo "NODES NOT MEASURED: a region of the body names no provider" >&2; return 3; }
+  while IFS= read -r p; do
+    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: the tooling does not know the provider ${p}: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
+    packs="$(jq -c --arg p "$p" --arg s "$said" '.[$p] = ($s | split(" ") | {pre: .[0], cp: .[1], w: (.[2] | tonumber)})' <<<"$packs")" || return 3
+  done <<<"$list"
+  jq -er --argjson packs "$packs" '[.regions[] | $packs[.provider] as $m
+    | (if $m.cp != "size" then ($m.cp | tonumber) elif (.controlPlaneSize // "") != "" then 1 else error("no control-plane size") end) as $cp
+    | "\($m.pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else $m.w end))"] | join(",")' "$f" 2>/dev/null \
+    || { echo "NODES NOT MEASURED: a region of the body has no control-plane size" >&2; return 3; }
+}
+
+# providers <body file> — the gate input providers_requested (check D0.11) of the same body: per region
+# "<region id>=<provider>", the id that nodes gives the region (nodes keeps the order of the body) and the provider the
+# body names for it. Exits as nodes does.
+providers() {
+  local ids
+  ids="$(nodes "$@")" || return
+  jq -er --arg ids "$ids" '[($ids | split(",")), .regions] | transpose | map("\(.[0] | split("=")[0])=\(.[1].provider)") | join(",")' "$1"
+}
+
+# requested <deployment id> — the gate inputs of nodes and providers from the installation's own record, for a gate run at
+# which nobody gives them: the request the deployment was created from (.request of the record catalyst-api on the parent
+# keeps; every credential in it is redacted before it is stored), read with the kubeconfig GATE_PARENT_KUBECONFIG as
+# scripts/check-zero-change-plan.sh reads it. A region that names no provider has the one of the request. Prints
+# "nodes=<value>" and "providers=<value>". A value given by hand (NODES_REQUESTED, PROVIDERS_REQUESTED) wins, each on its
+# own; with both given the parent is not read. Exit 2: usage; 3: a value that was not given is not measured: it is
+# printed empty, never as zero, and the reason is on standard error.
+requested() {
+  local id="${1:-}" n="${NODES_REQUESTED:-}" p="${PROVIDERS_REQUESTED:-}" t why=""
+  [ "$#" -le 1 ] || { echo "usage: $0 requested <deployment id>" >&2; return 2; }
+  if [ -z "$n" ] || [ -z "$p" ]; then
+    t="$(umask 077; mktemp)" || return 3
+    # shellcheck disable=SC2016 # the Pod expands its own variable and the argument
+    if [ -z "$id" ]; then why="no deployment id is given"
+    elif ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]]; then why="the deployment id is not of the form letters, digits and hyphens"
+    elif [ ! -s "${GATE_PARENT_KUBECONFIG:-}" ]; then why="no kubeconfig of the parent is given (GATE_PARENT_KUBECONFIG)"
+    elif ! kubectl --kubeconfig "$GATE_PARENT_KUBECONFIG" --request-timeout=60s -n catalyst exec deploy/catalyst-api -- \
+      sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$id" 2>/dev/null \
+      | jq -ce '.request | (.provider // "") as $p | {regions: [.regions[] | if (.provider // "") == "" then .provider = $p else . end]}' > "$t" 2>/dev/null; then
+      why="the parent gives no record with a request and its regions for deployment ${id}"
+    elif [ -z "$n" ] && ! n="$(nodes "$t")"; then why="the request of deployment ${id} does not say its nodes"
+    elif [ -z "$p" ] && ! p="$(providers "$t")"; then why="the request of deployment ${id} does not say its regions"
+    fi
+    rm -f "$t"
+  fi
+  printf 'nodes=%s\nproviders=%s\n' "$n" "$p"
+  [ -z "$why" ] || { echo "REQUEST NOT MEASURED: ${why}" >&2; return 3; }
 }
 
 # writes <file> [canon] — every line of <file> that makes a write call, in any form: a method POST, PUT, PATCH or DELETE
@@ -748,7 +842,14 @@ self_test() {
   printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$STUB_GH.args"; case "$1:${2:-}" in api:*/actions/runs/*) cat "${STUB_GH_RUN:-/no-run}" ;; api:*) cat "$STUB_GH" ;;' \
     'run:*) [ -n "${STUB_GH_DIR:-}" ] || exit 1; while [ "$1" != -D ]; do shift; done; mkdir -p "$2"; cp "$STUB_GH_DIR"/* "$2"/ ;; *) exit 1 ;; esac' > "$d/bin/gh"
   printf '%s\n' '#!/bin/sh' 'exit 1' > "$d/bin/go"
-  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go"
+  printf '%s\n' '#!/bin/sh' 'echo "$*" > "$STUB_PLAN.ops"; exit "${STUB_OPS:-0}"' > "$d/bin/sovereign-ops"
+  # ownci: "flight begin -store <s> -run <r>" makes <s> for run <r> and refuses (2) one already there; "put|get -store <s>
+  # -run <r> -name <n> -from|-to <f>" copies into or out of the store of run <r> (another run's: 2); an absent fact exits 3.
+  printf '%s\n' '#!/bin/sh' 'v="$2"; shift 2; while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; *) f="$2" ;; esac; shift 2; done' \
+    'case "$v" in begin) [ ! -e "$s" ] && [ -n "$r" ] && mkdir -p "$s" && echo "$r" > "$s/.run" || exit 2 ;;' \
+    'put) [ -n "$r" ] && [ "$(cat "$s/.run" 2>/dev/null)" = "$r" ] || exit 2; cp "$f" "$s/$n" ;;' \
+    'get) [ -d "$s" ] || exit 3; [ "$(cat "$s/.run")" = "$r" ] || exit 2; [ -f "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; *) exit 2 ;; esac' > "$d/bin/ownci"
+  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go" "$d/bin/sovereign-ops" "$d/bin/ownci"
   _tok() { echo stand-in; }
   for s in wiping wiped ready provisioning failed; do printf '{"status":"%s","lastWipeReport":{"tofuDestroyed":true}}\n' "$s" > "$d/$s"; done
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"2026-11-20T10:00:00Z"},{"id":"bb22","status":"wiped"},{"id":"cc33","status":"failed"}]}\n' > "$d/list"
@@ -794,6 +895,14 @@ self_test() {
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 502 of the gateway while the deployment stands as it was: nothing was wiped" 1 "404 @nolog;502 @none;200 @ready" wipe aa11 t1.omani.works
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a cloud-init log that is not measured sends no wipe" 1 "502 @none;202 @none" wipe aa11 t1.omani.works
   if grep -q -F "${API}/aa11/wipe" "$d/plan.urls"; then echo "FAIL wipe: the POST was sent without the cloud-init log"; failed=1; else echo "ok   wipe: no POST is sent without the cloud-init log"; fi
+  printf '{"error":"released"}\n' > "$d/released"; printf '{"error":"other"}\n' > "$d/other409"
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --key-backup /k
+  [ "$(cat "$d/plan.ops")" = "decommission --key-backup /k --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: decommission gets the fqdn and the flags after it" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
+  [ "$(cat "$d/plan.ops")" = "decommission --confirm-fqdn t2.omani.works --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: the fqdn of the wipe comes after a --confirm-fqdn among the flags" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released" wipe aa11 t1.omani.works
+  rm -f "$d/plan.ops"; SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 409 other than released runs no decommission" 1 "404 @nolog;409 @other409;200 @ready" wipe aa11 t1.omani.works
+  [ ! -e "$d/plan.ops" ] && echo "ok   wipe: no decommission for a 409 other than released" || { echo "FAIL wipe: decommission ran for another 409"; failed=1; }
   FIRE_REQUEST='[1]' case_ "request body: a FIRE_REQUEST that is no JSON object is refused" 1 "200 @none" request_body t1 omani.works
   FIRE_REQUEST=null case_ "request body: a FIRE_REQUEST of null is refused" 1 "200 @none" request_body t1 omani.works
   local k='ssh-ed25519 AAAAstand-in t' f now old new r c1
@@ -817,11 +926,13 @@ self_test() {
   tin="$(date -u -d 2026-11-24T18:30:00Z +%s)"; tout="$(date -u -d 2026-11-24T10:00:00Z +%s)"
   late="$(date -u -d "@$((tin - 3 * 86400))" +%FT%TZ)"; old="$(date -u -d "@$((tin - 8 * 86400))" +%FT%TZ)"
   # Reports of one listing: the live deployment's resources (the headroom fits), one whose addresses leave more than the
-  # bastion's, one whose count is not the sum of its leftovers, one without addresses, and the clean one after a wipe.
+  # bastion's, one whose addresses leave the bastion's and three more, one whose count is not the sum of its leftovers,
+  # one without addresses, and the clean one after a wipe.
   printf '%s\n' '{"leftoverCount":13,"kinds":[{"kind":"servers","used":7,"leftovers":["s1","s2"]},{"kind":"networks","used":3,"leftovers":["n1","n2"]},' \
     '{"kind":"volumes","used":20,"leftovers":[]},{"kind":"addresses","used":7,"leftovers":["e1","e2","e3","e4","e5","e6"]},' \
     '{"kind":"buckets","used":50,"leftovers":["b1"]},{"kind":"dns_records","asked":3,"leftovers":["a","b"]}]}' > "$d/live.json"
   jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 8' "$d/live.json" > "$d/full.json"
+  jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 10' "$d/live.json" > "$d/kept.json"
   jq -c '.leftoverCount = 12' "$d/live.json" > "$d/badcount.json"; jq -c '.kinds |= map(select(.kind != "addresses")) | .leftoverCount = 7' "$d/live.json" > "$d/noaddr.json"
   jq -c '.kinds |= map(.leftovers = []) | .leftoverCount = 0' "$d/live.json" > "$d/clean.json"
   # The owner's list for certs: the standing deployment 8 days old (outside the budget), or two installs inside it.
@@ -887,6 +998,9 @@ self_test() {
   case_ "report shape: leftovers of null, not a list, fail" 1 "" report_shape "$d/null.json"
   case_ "headroom: the live deployment's resources leave the headroom the fire's check 3 needs passes" 0 "" headroom "$d/live.json"
   case_ "headroom: addresses beyond the bastion's after the wipe fail" 1 "" headroom "$d/full.json"
+  case_ "headroom: three addresses beyond the bastion's that PREFLIGHT_KEEP_EIPS does not keep fail" 1 "" headroom "$d/kept.json"
+  PREFLIGHT_KEEP_EIPS=192.0.2.10,198.51.100.7,203.0.113.5 case_ "headroom: the three addresses PREFLIGHT_KEEP_EIPS keeps pass" 0 "" headroom "$d/kept.json"
+  PREFLIGHT_KEEP_EIPS="192.0.2.10, 198.51.100.7,192.0.2.10" case_ "headroom: an address beyond the bastion's and the two PREFLIGHT_KEEP_EIPS keeps (one listed twice) fails" 1 "" headroom "$d/kept.json"
   case_ "headroom: a report without addresses is not measured" 3 "" headroom "$d/noaddr.json"
   PREFLIGHT_EVS_QUOTA=130 case_ "headroom: volumes beyond the quota less the headroom fail" 1 "" headroom "$d/live.json"
   # The certificate budget of the body's FQDN (two regions, two certificates; five for one name set in seven days).
@@ -963,7 +1077,7 @@ self_test() {
   PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: a stored body.json that is not the one the flight signed fails" 1 "" resume_check "$d/st-changed" 20261124T100000Z-2222222
   PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: a stored flight without its signature is not measured" 3 "" resume_check "$d/st-nosig" 20261124T100000Z-2222222
   printf '{"artifacts":[{"expired":false,"created_at":"2026-11-20T10:00:00Z","workflow_run":{"id":11,"repository_id":7,"head_repository_id":7,"head_branch":"main"}},{"expired":false,"created_at":"2026-11-21T10:00:00Z","workflow_run":{"id":22,"repository_id":7,"head_repository_id":7,"head_branch":"main"}},{"expired":true,"created_at":"2026-11-22T10:00:00Z","workflow_run":{"id":33,"repository_id":7,"head_repository_id":7,"head_branch":"main"}}]}\n' > "$d/arts"
-  printf '{"id":22,"path":".github/workflows/release-train.yaml","event":"workflow_dispatch"}\n' > "$d/run-ok"
+  printf '{"id":22,"path":".github/workflows/release-flight.yaml","event":"workflow_dispatch"}\n' > "$d/run-ok"
   jq -c '.path = ".github/workflows/other.yaml"' "$d/run-ok" > "$d/run-wf"; jq -c '.event = "pull_request"' "$d/run-ok" > "$d/run-ev"
   rm -f "$d/arts.args"; STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: the newest artifact that has not expired is downloaded" 0 "" stored aa11 "$d/dl"
   grep -q -F -x "run download 22 -R openova-io/openova -n flight-aa11 -D $d/dl" "$d/arts.args" && cmp -s "$d/dl/body.json" "$d/body.json" \
@@ -979,6 +1093,20 @@ self_test() {
   STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: a newer artifact that a run on another branch uploaded is not taken" 0 "" st22 "$d/arts-branch" "$d/dl5"
   STUB_GH="$d/arts" STUB_GH_RUN="$d/run-wf" STUB_GH_DIR="$d/st" case_ "stored: an artifact that another workflow stored is refused" 1 "" stored aa11 "$d/dl6"
   STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ev" STUB_GH_DIR="$d/st" case_ "stored: an artifact of a run that is no dispatch is refused" 1 "" stored aa11 "$d/dl7"
+  # The runner's local flight store in place of the artifacts API: store puts the three files there, stored takes them back without gh.
+  rm -rf "$d/fl" "$d/fs" "$d/arts.args"; mkdir -p "$d/fl"; cp "$d/doc.json" "$d/fl/aa11-vars.json"; : > "$d/fs-file"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: with a flight store, the three files are put in it" 0 "" store "$d/st4"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs-file" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: a flight store that cannot keep them fails" 1 "" store "$d/st5"
+  OWNCI_FLIGHT_STORE="$d/fs2" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: a flight store without the run it belongs to fails" 1 "" store "$d/st6"
+  for fr in run2 run1; do OWNCI_FLIGHT_RUN=$fr OWNCI_FLIGHT_STORE="$d/fs" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" \
+    case_ "store: a flight store a run that did not finish left is refused ($fr)" 1 "" store "$d/st7"; done
+  OWNCI_FLIGHT_RUN=run2 OWNCI_FLIGHT_STORE="$d/fs" case_ "stored: the flight store of another run is refused" 1 "" stored aa11 "$d/dl10"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs" STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: with a flight store, the flight is taken from it" 0 "" stored aa11 "$d/dl8"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs-none" STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: a flight store without the flight is not found" 3 "" stored aa11 "$d/dl9"
+  [ ! -e "$d/arts.args" ] && cmp -s "$d/dl8/body.json" "$d/body.json" && cmp -s "$d/dl8/vars.sealed" "$d/st4/vars.sealed" && cmp -s "$d/dl8/flight.sig" "$d/st4/flight.sig" \
+    && echo "ok   stored: the flight store's files, and no call of the artifacts API" || { echo "FAIL stored from the flight store"; failed=1; }
+  rm -rf "$d/fl"; mkdir -p "$d/fl"
+  PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: the flight taken from the flight store passes" 0 "" resume_check "$d/dl8" 20261124T100000Z-2222222
   # The fire after the wipe: the clean sweep of PREV_ID, the pre-flight on its document, and the POST of the stored body.
   rm -rf "$d/fl"; mkdir -p "$d/fl"; cp "$d/doc.json" "$d/fl/aa11-vars.json"
   printf '{"id":"ff66"}\n' > "$d/created"
@@ -1014,7 +1142,7 @@ self_test() {
   # create; the flight workflow makes no write call at all (its wipe and fire go through this script). One added call of
   # each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
   # line of this test is itself a write call).
-  local wf="${REPO_ROOT}/.github/workflows/release-train.yaml" X=-X D=-d K='kube'ctl mid mu nm pair
+  local wf="${REPO_ROOT}/.github/workflows/release-flight.yaml" X=-X D=-d K='kube'ctl mid mu nm pair
   if writes "${BASH_SOURCE[0]}" canon > "$d/writes" && [ -s "$wf" ] && writes "$wf" > "$d/writes-wf" && ! grep -q -E 'nodePort|NodePort' "$wf"; then
     echo "ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own"
   else echo "FAIL canon: $(cat "$d/writes" "$d/writes-wf" 2>&1 | tr '\n' ' ')"; failed=1; fi
@@ -1078,18 +1206,72 @@ self_test() {
   [ "$(FIRE_REQUEST='{"qaTestEnabled":true,"x":"y"}' request_body t1 omani.works | jq -c '[.qaTestEnabled, .x, .sovereignFQDN]')" = '[true,"y","t1.omani.works"]' ] \
     && echo "ok   request body: the keys of FIRE_REQUEST replace and add keys" || { echo "FAIL request body"; failed=1; }
   mkdir -p "$d/root/infra/providers/p1"
-  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '}' > "$d/root/infra/providers/p1/main.tf"
+  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '    for i in range(r.worker_count > 0 ? r.worker_count : 3) : {' '}' > "$d/root/infra/providers/p1/main.tf"
   printf '%s\n' 'variable "p1_control_plane_count" {' '  type        = number' '  default     = 2' '}' > "$d/root/infra/providers/p1/variables.tf"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p1","cloudRegion":"rb","code":"cb","workerCount":0}]}\n' > "$d/nb.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/nb.json" 2>&1)"
   [ "$got" = "px-ra-rtz-prod=7,px-cb-rtz-prod=5" ] && echo "ok   nodes: the region ids and the counts of the module of the product, from the body" || { echo "FAIL nodes: $got"; failed=1; }
+  got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/nb.json" 2>&1)"
+  [ "$got" = "px-ra-rtz-prod=p1,px-cb-rtz-prod=p1" ] && echo "ok   providers: the provider the body names, per region id of nodes" || { echo "FAIL providers: $got"; failed=1; }
   printf '{"regions":[{"provider":"p2","cloudRegion":"ra"}]}\n' > "$d/n2.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a provider whose module names no region label is not measured" 3 "" nodes "$d/n2.json"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra"},{"provider":"p2","cloudRegion":"rb"}]}\n' > "$d/n3.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body whose regions name two providers is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body with one region whose module does not say its nodes is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "providers: a body whose region ids are not measured gives none" 3 "" providers "$d/n3.json"
+  # Two providers: each region counts as its own module makes it. p3 makes one control plane for each region with a size.
+  mkdir -p "$d/root/infra/providers/p3"; : > "$d/root/infra/providers/p3/variables.tf"
+  printf '%s\n' 'locals {' '  region_label   = { for r in var.regions : r.code => "py-${r.code}-rtz-prod" }' '  workers = merge([for r in var.regions : { for i in range(r.worker_count) : "w" => {' \
+    '    sovereign_region_key  = local.region_label[r.code]' '  control_plane_regions = { for code, r in local.region_by_code : code => r if r.control_plane_size != "" }' '}' \
+    'resource "px_instance" "cp" {' '  for_each = local.control_plane_regions' '}' > "$d/root/infra/providers/p3/main.tf"
+  printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p3","cloudRegion":"rb","controlPlaneSize":"c","workerCount":3},{"provider":"p3","cloudRegion":"rc","controlPlaneSize":"c"}]}\n' > "$d/n4.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/n4.json" 2>&1) $(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/n4.json" 2>&1)"
+  [ "$got" = "px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1 px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3" ] \
+    && echo "ok   nodes: the regions of a body on two providers count as their own modules make them" || { echo "FAIL nodes on two providers: $got"; failed=1; }
+  jq -c 'del(.regions[1].controlPlaneSize)' "$d/n4.json" > "$d/n5.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a region without the control-plane size its module needs is not measured" 3 "" nodes "$d/n5.json"
+  # requested: the same values from the record of the deployment. The stand-in for kubectl gives STUB_KUBECTL_DOC.
+  req_() { # req_ <name> <wanted exit> <wanted standard output, the two lines joined by a space> <wanted words on standard error>
+    got="$(PATH="$d/bin:$PATH" PREFLIGHT_PRODUCT_ROOT="$d/root" STUB_KUBECTL_DOC="$d/rec.json" GATE_PARENT_KUBECONFIG="${PK-$d/ka}" requested "${ID-aa11}" 2> "$d/err")"; r=$?
+    if [ "$r" = "$2" ] && [ "${got//$'\n'/ }" = "$3" ] && if [ "$2" = 0 ]; then [ ! -s "$d/err" ]; else grep -q -F -- "$4" "$d/err"; fi; then echo "ok   requested: $1"
+    else echo "FAIL requested: $1: exit $r, $got, $(cat "$d/err")"; failed=1; fi
+  }
+  : > "$d/err"; local r
+  local n1="nodes=px-ra-rtz-prod=7,px-cb-rtz-prod=5" p1="providers=px-ra-rtz-prod=p1,px-cb-rtz-prod=p1"
+  local n4="nodes=px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1" p4="providers=px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3"
+  jq -c '{id: "aa11", request: .}' "$d/nb.json" > "$d/rec.json"; req_ "the record of an installation on one provider" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: {provider: "p1", regions: [.regions[] | del(.provider)]}}' "$d/nb.json" > "$d/rec.json"
+  req_ "a region that names no provider has the one of the request" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: .}' "$d/n4.json" > "$d/rec.json"; req_ "the record of an installation on two providers, another count per region" 0 "$n4 $p4" ""
+  NODES_REQUESTED="x=9" req_ "the nodes given by hand win, the providers come from the record" 0 "nodes=x=9 $p4" ""
+  PROVIDERS_REQUESTED="x=p9" req_ "the providers given by hand win, the nodes come from the record" 0 "$n4 providers=x=p9" ""
+  PK="" ID="" NODES_REQUESTED="x=9" PROVIDERS_REQUESTED="x=p9" req_ "with both given by hand nothing is read" 0 "nodes=x=9 providers=x=p9" ""
+  ID="" req_ "no deployment id is not measured" 3 "nodes= providers=" "no deployment id is given"
+  ID="../aa11" req_ "an id with a path in it is refused" 3 "nodes= providers=" "not of the form"
+  PK="" NODES_REQUESTED="x=9" req_ "without access to the parent the value given by hand stays" 3 "nodes=x=9 providers=" "no kubeconfig of the parent"
+  jq -c '{id: "aa11", request: .}' "$d/n3.json" > "$d/rec.json"
+  req_ "a provider the tooling does not know is named and gives no number" 3 "nodes= providers=" "the tooling does not know the provider p2"
+  echo '{"id":"aa11"}' > "$d/rec.json"; req_ "a record without a request is not measured" 3 "nodes= providers=" "no record with a request"
+  rm -f "$d/rec.json"; req_ "a record that cannot be read is not measured" 3 "nodes= providers=" "no record with a request"
+  # The gate workflow hands the suite what requested printed, and a value given at dispatch before it.
+  local gate="$REPO_ROOT/.github/workflows/foundation-gate.yaml"
+  if grep -q -F 'bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID"' "$gate" \
+    && grep -q -F 'ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}' "$gate" \
+    && grep -q -F 'ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}' "$gate"; then
+    echo "ok   requested: the gate workflow hands its values to the suite"; else echo "FAIL requested: the gate workflow does not hand its values to the suite"; failed=1; fi
+  # The modules of this tree: a body with one region of each that counts alone gives the same counts, joined.
+  local m one="" both="[]" mods=0
+  for m in "$REPO_ROOT"/infra/providers/*/main.tf; do
+    m="${m%/main.tf}"; m="${m##*/}"
+    jq -nc --arg p "$m" --arg r "r$mods" '{regions: [{provider: $p, cloudRegion: $r, controlPlaneSize: "c", workerCount: 3}]}' > "$d/n6.json"
+    got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n6.json" 2>/dev/null)" || continue
+    one="${one:+$one,}$got"; both="$(jq -c --argjson b "$both" '$b + .regions' "$d/n6.json")"; mods=$((mods + 1))
+  done
+  printf '{"regions":%s}\n' "$both" > "$d/n7.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n7.json" 2>&1)"
+  [ "$mods" -ge 2 ] && [ "$got" = "$one" ] && echo "ok   nodes: the $mods modules of this tree that count give one body its ids and counts" || { echo "FAIL nodes on the $mods modules of this tree: $got, want $one"; failed=1; }
   # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
   local r0 r1 req
-  req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-train.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
+  req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
   FIRE_REQUEST="${req:-x}" request_body t1 omani.works > "$d/real.json"; got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/real.json" 2>&1)"
   r0="$(jq -r '.regions[0].cloudRegion' "$d/real.json")"; r1="$(jq -r '.regions[1].cloudRegion' "$d/real.json")"
   [[ "$got" =~ ^[a-z0-9]+-${r0}-rtz-prod=6,[a-z0-9]+-${r1}-rtz-prod=6$ ]] && [ "$(jq -c '[.regions[] | .workerCount]' "$d/real.json")" = '[5,5]' ] \
@@ -1145,6 +1327,8 @@ case "${1:-}" in
   request-body) shift; body_checked "$@" ;;
   preflight)    shift; preflight "$@" ;;
   nodes)        shift; nodes "$@" ;;
+  providers)    shift; providers "$@" ;;
+  requested)    shift; requested "$@" ;;
   target)       shift; target "$@" ;;
   record)       shift; record "$@" ;;
   certs)        shift; certs "$@" ;;
@@ -1154,9 +1338,9 @@ case "${1:-}" in
   resume-check) shift; resume_check "$@" ;;
   unseal)       shift; unseal_file "$@" ;;
   --self-test) self_test ;;
-  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn] | capture <id> | sweep <id>"
+  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
-     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file>"
+     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;

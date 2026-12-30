@@ -1,26 +1,95 @@
 {{- /*
 guacamole: bp-guacamole (kit slot 52), the access controller, HTTP on 8080.
-The session pods it starts in this namespace carry the label
-access.openova.io/session, which no allow object selects: their rules are the
-session fence of the access plane (ACC-104, ACC-108); until it is in place a
-session pod has DNS only (two rows of
-platform/network-policies/audit/intended-denials.yaml). Written from the charts, not yet from a measured
-flow report: the 24-hour audit run is its proof
-(platform/network-policies/audit/README.md).
-In: the kubelet probes 8080. No caller dials the access controller yet: the
-guacamole entry of the sign-on gate (slot 13c) is off and names the removed
-web application, and no route serves guacamole.<sovereign FQDN>; the package
-that turns the gate on (ACC-107) adds its rule, for the gate of either region
-by the key io.cilium.k8s.policy.cluster, which replaces the chart's own
-cross-region policy, deleted with NET-163.
+The session pods it starts carry the label access.openova.io/session "true",
+which no allow object selects; a session pod runs in this namespace or, for a
+target of kind ssh, in the target's namespace (ACC-131). Their own rules are
+the session fence of the access plane, bp-guacamole's CiliumClusterwideNetworkPolicy
+access-session-base (templates/policy-session-base.yaml): from the controller
+on 8443, to the controller on 8081, and DNS (two rows of
+platform/network-policies/audit/intended-denials.yaml). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In: the kubelet probes 8080. The access controller alone (a pods entry) takes
+the broker's routes on 8080 from the guacamole gate's pods (slot 13c; ACC-107)
+of either region (the cluster key: on a pair of regions it dials the global
+Service whose endpoints are the writer region's controller, ACC-250), from the
+gate of this region's own host in this cluster, and from the gate of this
+region's host that runs in the other region (the label peer-gate
+guacamole-region, by the cluster key), and the reports and recording chunks of
+the session pods on 8081 (internal/agent), by the session label alone in this
+region's cluster (rule 2 of _README.tpl: the label is fenced by admission).
+On 8081 too, catalyst-api's pods of catalyst-system send the disposition of a
+finding (ACC-204: POST /internal/v1/sessions/{ns}/{name}/findings/{id}/disposition,
+internal/broker/internal.go), from this region's cluster only, as each
+region's catalyst-api forwards to its own broker; the broker takes it only
+with the token of audience access-disposition of the one account of its flag
+--disposition-account. The rule stays at port level: 8081 also takes the
+session pods' reports.
+The broker's tunnel to a session pod on 8443 (internal/broker/tunnel.go) is
+the controller's egress by the same label.
 Out: the bus, nats-jetstream.nats-system.svc:4222 (--nats-url, the audit
 events of the sessions); the API server (the access kinds, the session pods,
-the leader election).
+the leader election); for the controller alone, OpenBao on 8200
+(--openbao-address, bp-guacamole values.yaml line 131: the controller's login
+and the SSH roles of the targets of kind ssh, ACC-111 and ACC-131), the
+recordings bucket on the S3 gateway, seaweedfs-s3.seaweedfs.svc:8333
+(--recording-binding-dir: the controller writes, lists and seals the chunks
+the session pods send it, core/controllers/access/internal/recording; a store
+that refuses for recordingGrace, 30 seconds, ends the session
+recording-failed), and the realm's key document by
+which the broker verifies the gate's token (decision A7): auth.<sovereignFQDN>
+on 443 by its DNS name (an address outside the cluster) and through the
+in-cluster gateway, as powerdns-admin: ingress is the gateway VIP's identity,
+host and remote-node the hostNetwork cilium-envoy (hostPort 443) of the
+controller's node and of another node.
+The frame renderer (a pods entry; bp-guacamole templates/frame-renderer.yaml,
+ACC-205): in, the access controller on 8090 (the index of a sealed recording
+and the tool access_session_frame) and the kubelet's probes on 8090; out, the
+recordings bucket on the S3 gateway, seaweedfs-s3.seaweedfs.svc:8333, which
+seaweedfs.yaml admits from this pod and the access controller alone. The renderer lets in only the
+controller's account, by a token review of audience access-frame: the rule
+of the namespace (_helpers.tpl) still admits the other pods of this namespace
+at the network layer.
 */ -}}
 {{- define "allow.guacamole.rules" }}
 ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+pods:
+  - matchLabels: {app.kubernetes.io/name: access-controller}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole-region}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/peer-gate: guacamole-region}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+    egress:
+      - toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - matchLabels: {app.kubernetes.io/name: access-frame-renderer}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
+        toPorts: [{ports: [{port: "8090", protocol: TCP}]}]
+      - fromEntities: [host]
+        toPorts: [{ports: [{port: "8090", protocol: TCP}]}]
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]

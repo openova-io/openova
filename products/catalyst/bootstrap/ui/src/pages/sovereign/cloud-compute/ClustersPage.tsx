@@ -28,6 +28,7 @@ import {
 import { CLOUD_LIST_CSS } from '../cloud-list/cloudListCss'
 import { useCloudListState } from '../cloud-list/useCloudListState'
 import type { SortState } from '../cloud-list/sortState'
+import { ClusterClassChooser } from './ClusterClassChooser'
 import type {
   ClusterSpec,
   RegionSpec,
@@ -115,6 +116,9 @@ export function ClustersPage() {
   })
 
   const [openRow, setOpenRow] = useState<ClusterRow | null>(null)
+  // The cluster class of a region is a choice among the classes admitted on
+  // this cloud (NET-328, ADR-0037).
+  const [classesOpen, setClassesOpen] = useState(false)
 
   return (
     <div data-testid={`${TEST_ID}-page`}>
@@ -125,6 +129,8 @@ export function ClustersPage() {
         tagline="k3s / k8s control planes — one row per cluster across all regions."
         count={rows.length}
         deploymentId={deploymentId}
+        onNew={() => setClassesOpen(true)}
+        newLabel="Cluster classes"
       />
 
       {isLoading ? (
@@ -240,6 +246,15 @@ export function ClustersPage() {
             <DetailRow label="Control-plane SKU" value={openRow.region.skuCp} mono />
           </>
         ) : null}
+      </CloudListDetailDrawer>
+
+      <CloudListDetailDrawer
+        testId={`${TEST_ID}-class`}
+        open={classesOpen}
+        onClose={() => setClassesOpen(false)}
+        title="Cluster class of a region"
+      >
+        <ClusterClassChooser testId={`${TEST_ID}-class-chooser`} />
       </CloudListDetailDrawer>
     </div>
   )

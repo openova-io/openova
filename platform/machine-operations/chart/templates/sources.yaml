@@ -1,3 +1,13 @@
+{{- /*
+The one condition of the source cloud-account: the chart is switched on,
+sources.cloudAccount.enabled is set and the provider's adapter lists machines
+(provider.inventory, which the provider pack's document states). The source,
+its SecretProviderClass, the mount of its key and coverage rule 14 of the
+function test render on it and on nothing else. It gives "true" or nothing.
+*/ -}}
+{{- define "bp-machine-operations.cloudAccountSource" -}}
+{{- if and .Values.enabled .Values.sources.cloudAccount.enabled (.Values.provider).inventory }}true{{ end }}
+{{- end }}
 {{- if and .Values.enabled .Values.sources.nodes.enabled }}
 # The built-in source nodes: the Kubernetes Nodes of this cluster. Its Machines
 # live in the same namespace, catalyst-infra.
@@ -10,4 +20,40 @@ metadata:
     {{- include "bp-machine-operations.labels" . | nindent 4 }}
 spec:
   type: nodes
+{{- end }}
+{{- if and .Values.enabled .Values.sources.declared.enabled }}
+---
+# The built-in source declared: the VirtualMachines of catalyst-infra, one
+# Machine each, owned by its VirtualMachine.
+apiVersion: machines.openova.io/v1alpha1
+kind: MachineSource
+metadata:
+  name: declared
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+spec:
+  type: declared
+{{- end }}
+{{- if include "bp-machine-operations.cloudAccountSource" . }}
+{{- $cloud := .Values.sources.cloudAccount }}
+---
+# The built-in source cloud-account: the machines the cloud account lists in
+# the networks of this Sovereign. Its key is the file of the SecretProviderClass
+# cloud-credential. Only where the provider's adapter lists machines
+# (provider.inventory, which the provider pack's overlay states).
+apiVersion: machines.openova.io/v1alpha1
+kind: MachineSource
+metadata:
+  name: cloud-account
+  namespace: catalyst-infra
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+spec:
+  type: cloud-account
+  provider: {{ required "bp-machine-operations: .Values.sources.cloudAccount.provider is empty. Set it to the provider pack, the name of its folder under infra/providers." $cloud.provider | quote }}
+  cloudRegion: {{ required "bp-machine-operations: .Values.sources.cloudAccount.cloudRegion is empty. Set it to the cloud region of the account." $cloud.cloudRegion | quote }}
+  {{- with $cloud.interval }}
+  interval: {{ . | quote }}
+  {{- end }}
 {{- end }}

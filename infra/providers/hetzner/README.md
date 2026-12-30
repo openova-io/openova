@@ -13,7 +13,7 @@ This module is the implementation of [`docs/RUNBOOKS.md`](../../../docs/RUNBOOKS
 | `hcloud_network.region[*]` | **One private 10.0.0.0/16 PER REGION.** Each region gets its own isolated Network — never shared across regions. See [Network](#network) below. |
 | `hcloud_network_subnet.region[*]` | One 10.0.1.0/24 subnet inside each region's Network. Uniform layout: CP at .2, workers at .10+, LB anchor at .254. |
 | `hcloud_firewall.main` | Inbound rules for 80/443 (HTTPS), 53 (DNS) and ICMP, 6443 (k3s API) from `admin_cidrs` and `provisioner_cidrs` only, and an opt-in SSH rule from `ssh_allowed_cidrs`. |
-| `hcloud_ssh_key.main` | The operator's existing SSH key (from their Hetzner project) — never auto-generated. |
+| `hcloud_ssh_key.main` | A key catalyst-api makes per deployment; no one holds its private half (see §SSH key management). |
 | `hcloud_server.control_plane[*]` (primary) | 1 node by default (`ha_enabled=false`); 3 nodes when HA is on. Cloud-init installs k3s + Flux + the bootstrap kit pointer. Attaches to `hcloud_network.region["primary"]`. |
 | `hcloud_server.worker[*]` (primary) | `worker_count` nodes (default **2** — issue #733 multi-node Sovereign). Set to 0 explicitly for solo dev/POC. |
 | `hcloud_server.secondary_control_plane[*]` | One per secondary region, single-CP. Attaches to its own region's `hcloud_network.region[<key>]`. |
@@ -27,7 +27,7 @@ After Phase 0, the cluster's Flux pulls `clusters/<sovereign_fqdn>/` from the pu
 
 ## Network
 
-**Per [`docs/DOD.md`](../../../docs/DOD.md) A2 (founder ruling 2026-05-15): every region has its OWN `hcloud_network`. Provider private networks NEVER span regions — inter-region traffic flows exclusively over Cilium WireGuard (UDP 51871) on each region's public IP through the DMZ vCluster.**
+**Per [`docs/DOD.md`](../../../docs/DOD.md) A2 (founder decision of 2026-05-15): every region has its OWN `hcloud_network`. Provider private networks NEVER span regions — inter-region traffic flows exclusively over Cilium WireGuard (UDP 51871) on each region's public IP.**
 
 This is the same rule whether the secondary region is Hetzner, AWS, or Huawei (DoD A6). The Hetzner module is provider-mix-friendly: a sister-provider module owns its own regions, and the inter-region link sits ABOVE the provider layer.
 
@@ -43,10 +43,10 @@ Every region's Network carries an identical `/16` and `/24`:
 | `10.0.1.10` .. `10.0.1.<10+worker_count-1>` | Workers in that region. |
 | `10.0.1.254` | LB anchor (pinned via `hcloud_load_balancer_network.ip`). |
 
-### Phase-2 topology (DMZ-WG over public IPs)
+### Phase-2 topology (WireGuard over public IPs)
 
 ```
-                ┌────────────── DMZ WireGuard mesh (UDP 51871, public IPs) ──────────────┐
+                ┌──────────────── WireGuard mesh (UDP 51871, public IPs) ────────────────┐
                 │                                                                         │
    ┌────────────┴────────────┐    ┌─────────────────────────┐    ┌──────────────────────┐
    │ Region: primary (nbg1)  │    │ Region: fsn1-1 (fsn1)   │    │ Region: hel1-2 (hel1)│
@@ -65,7 +65,7 @@ Every region's Network carries an identical `/16` and `/24`:
    │   10.96.0.0/16          │    │   10.97.0.0/16          │    │   10.98.0.0/16       │
    │                         │    │                         │    │                      │
    │     ┌───────────────┐   │    │     ┌───────────────┐   │    │     ┌─────────────┐  │
-   │     │ DMZ vCluster  │◀──┼────┼────▶│ DMZ vCluster  │◀──┼────┼────▶│ DMZ vCluster│  │
+   │     │ Cilium WG     │◀──┼────┼────▶│ Cilium WG     │◀──┼────┼────▶│ Cilium WG   │  │
    │     └───────────────┘   │    │     └───────────────┘   │    │     └─────────────┘  │
    └─────────────────────────┘    └─────────────────────────┘    └──────────────────────┘
        │                              │                              │
@@ -73,7 +73,7 @@ Every region's Network carries an identical `/16` and `/24`:
               public IPs only, never NodePort (DoD A3+A5)
 ```
 
-The arrows between DMZ vClusters are WireGuard tunnels carried over each region's public IPv4 + UDP 51871. The provider's internal cross-region routing fabric is **never** in the path — even when all three regions are Hetzner.
+The arrows between the regions are WireGuard tunnels carried over each region's public IPv4 + UDP 51871. The provider's internal cross-region routing fabric is **never** in the path — even when all three regions are Hetzner.
 
 ### Per-region k3s CIDRs (DoD gate D11)
 
@@ -91,9 +91,9 @@ The flags `--cluster-cidr` and `--service-cidr` are threaded into the k3s instal
 
 ---
 
-## Multi-region wiring (slice G1, EPIC-0 #1095 → DMZ-WG refactor 2026-05-15)
+## Multi-region wiring (slice G1, EPIC-0 #1095 → WireGuard refactor 2026-05-15)
 
-The module accepts a `var.regions[]` list-of-objects payload that captures the wizard's per-region sizing. Slice G1 wires every entry in that list end-to-end; the 2026-05-15 DMZ-WG refactor replaced the shared-network model with one Network per region.
+The module accepts a `var.regions[]` list-of-objects payload that captures the wizard's per-region sizing. Slice G1 wires every entry in that list end-to-end; the 2026-05-15 WireGuard refactor replaced the shared-network model with one Network per region.
 
 | `var.regions[i]` | Realised by | Notes |
 |---|---|---|
@@ -104,7 +104,7 @@ The module accepts a `var.regions[]` list-of-objects payload that captures the w
 
 ### EPIC-6 (#1101) example: 3-region Continuum DR shape
 
-Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EPIC-6 demo brings up one mgmt cluster + two data-plane clusters with Cilium ClusterMesh between them. Slice G1 provisions the cloud substrate; slice G3 wires ClusterMesh.
+Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EPIC-6 demo brings up one management cluster + two data-plane clusters with Cilium ClusterMesh between them. Slice G1 provisions the cloud substrate; slice G3 wires ClusterMesh.
 
 ```jsonc
 {
@@ -124,7 +124,7 @@ Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EP
   "worker_count":       1,
 
   // Per-region payload — slice G1 wires every entry in this list.
-  // regions[0] = mgmt (Nuremberg), regions[1] = fsn data plane (Falkenstein),
+  // regions[0] = management (Nuremberg), regions[1] = fsn data plane (Falkenstein),
   // regions[2] = hel data plane (Helsinki) per the EPIC-6 §3.8 cluster table.
   "regions": [
     { "provider": "hetzner", "cloudRegion": "nbg1", "controlPlaneSize": "cpx32", "workerSize": "cpx32", "workerCount": 1 },
@@ -132,7 +132,7 @@ Per [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) §3.8 + §11, the EP
     { "provider": "hetzner", "cloudRegion": "hel1", "controlPlaneSize": "cpx32", "workerSize": "cpx32", "workerCount": 2 }
   ],
 
-  "k3s_version":        "v1.34.13+k3s1",
+  "k3s_version":        "v1.35.10+k3s1",
   "object_storage_region":      "nbg1",
   "object_storage_access_key":  "<from Hetzner Console>",
   "object_storage_secret_key":  "<from Hetzner Console>",
@@ -145,8 +145,8 @@ Outputs after `tofu apply`:
 
 | Output | Shape | EPIC-6 example value |
 |---|---|---|
-| `control_plane_ip` | string | `203.0.113.10` (mgmt CP, Nuremberg) |
-| `load_balancer_ip` | string | `203.0.113.11` (mgmt LB, Nuremberg) |
+| `control_plane_ip` | string | `203.0.113.10` (management CP, Nuremberg) |
+| `load_balancer_ip` | string | `203.0.113.11` (management LB, Nuremberg) |
 | `secondary_region_keys` | `list(string)` | `["fsn1-1", "hel1-2"]` |
 | `control_plane_ips_by_region` | `map(string)` | `{"fsn1-1": "203.0.113.20", "hel1-2": "203.0.113.30"}` |
 | `load_balancer_ips_by_region` | `map(string)` | `{"fsn1-1": "203.0.113.21", "hel1-2": "203.0.113.31"}` |
@@ -161,7 +161,7 @@ The catalyst-api joins `secondary_region_keys` with `Request.Regions[1+]` to pro
 
 ### Resource address contract
 
-The 2026-05-15 DMZ-WG refactor introduced one Network per region (replacing the singleton `hcloud_network.main` and the slice-G1 secondary overlay) — pre-2026-05-15 Sovereigns will recreate the network on the next apply per the DoD cycle protocol.
+The 2026-05-15 WireGuard refactor introduced one Network per region (replacing the singleton `hcloud_network.main` and the slice-G1 secondary overlay) — pre-2026-05-15 Sovereigns will recreate the network on the next apply per the DoD cycle protocol.
 
 Per-region resources (keyed by `for_each` on `toset(local.all_region_keys)`; the primary key is the literal string `"primary"`, secondary keys follow the slice-G1 `{cloudRegion}-{index}` shape):
 
@@ -247,7 +247,7 @@ If Hetzner ever opens cpx21/cpx31 ordering in EU DCs (re-probe with the script a
 
 ## Sizing rationale — why `cpx32 × 3` is the default (issue #733)
 
-`docs/ARCHITECTURE.md` §7.1 sets the RAM budget for a Catalyst-only mgt cluster at **~11.3 GB**, and §7.4 adds **~8.8 GB** for per-host-cluster infrastructure that runs on every host cluster including mgt (Cilium, Flux, Crossplane, cert-manager, ESO, Kyverno, Trivy Operator, Falco, Harbor, SeaweedFS, Velero, plus small operators).
+`docs/ARCHITECTURE.md` §7.1 sets the RAM budget for a Catalyst-only management cluster at **~11.3 GB**, and §7.4 adds **~8.8 GB** for per-host-cluster infrastructure that runs on every host cluster including the management cluster (Cilium, Flux, Crossplane, cert-manager, ESO, Kyverno, Trivy Operator, Falco, Harbor, SeaweedFS, Velero, plus small operators).
 
 The total Sovereign footprint is **~20 GB RAM, ~10 vCPU minimum**. There are two ways to land that:
 
@@ -335,20 +335,19 @@ k3s is installed via `curl get.k3s.io | sh -` from cloud-init. The `INSTALL_K3S_
 | `--node-label catalyst.openova.io/role=control-plane` | Used by NodeAffinity on Catalyst control-plane services (Console, projector, etc.) to pin them off worker nodes. |
 | `--write-kubeconfig-mode=0600` | The administrator kubeconfig `/etc/rancher/k3s/k3s.yaml` is readable by root only. Every reader of it on the node runs in cloud-init as root, and the parent receives a ServiceAccount kubeconfig instead (SOV-140). Gate check SEC-G02 proves the mode. |
 
-The `INSTALL_K3S_VERSION` environment variable is `var.k3s_version` (default `v1.34.13+k3s1`). Pinned so a Sovereign provisioned today and one provisioned next month land on the same Kubernetes minor — the Catalyst compatibility matrix in `docs/ARCHITECTURE.md` §8.1 is keyed to k3s minor versions.
+The `INSTALL_K3S_VERSION` environment variable is `var.k3s_version` (default `v1.35.10+k3s1`). Pinned so a Sovereign provisioned today and one provisioned next month land on the same Kubernetes minor — the Catalyst compatibility matrix in `docs/ARCHITECTURE.md` §8.1 is keyed to k3s minor versions.
 
 ---
 
-## SSH key management — why no auto-generated keys
+## SSH key management — a key no one holds
 
-The module **requires** the operator to provide their own SSH public key via `var.ssh_public_key`. We never generate an ephemeral keypair. Rationale:
+No node of a Sovereign accepts a static SSH key that a person or a service holds. A server created without any key gets a root password by mail, so the module still requires `var.ssh_public_key` and attaches it to every server. catalyst-api makes that key for each deployment, drops the private half at once, and keeps only the public half on the deployment record, so a resumed run attaches the same key and no server is replaced. The wizard asks for no key and the request body cannot set one.
 
-1. **Break-glass continuity.** A Sovereign lives for years. An ephemeral key generated at provisioning time disappears the moment the catalyst-provisioner container restarts; at that point the only way back into the cluster is via Hetzner Console password-reset, which itself disrupts the in-cluster SPIRE identity if it forces a kubelet restart. Operator-owned keys (rooted in their corporate identity provider or hardware token) survive provisioner restarts.
-2. **Audit trail.** Hetzner logs every `hcloud_ssh_key.create` and every login that uses it. With operator-owned keys, that log directly traces back to a named human in the operator's IdP. With auto-generated keys, the log says "catalyst-provisioner did it" — useless for incident forensics.
-3. **No private-key custody problem.** Catalyst would have to store the auto-generated private key somewhere to give the operator break-glass. Either we put it in OpenBao (chicken-and-egg: OpenBao isn't running yet during Phase 0), or we ship it back to the wizard (we're now responsible for the key never leaking through the browser, the catalyst-provisioner logs, the OpenTofu state file, ...). Operator-owned keys move that custody problem to whoever's already responsible for it (the operator).
-4. **Compliance.** Most enterprise frameworks (SOC 2 CC6.1, ISO 27001 A.9.4.3) require keys to trace back to a named individual. Auto-generated, vendor-held keys fail this.
+1. **No custody.** There is no private key to store, rotate, leak through the browser or the logs, or hand over.
+2. **Break-glass** is the Hetzner console (out of band); port 22 stays closed unless `ssh_allowed_cidrs` opens it.
+3. **Existing Sovereigns** keep the key they were created with until their servers are replaced.
 
-The validation regex on `var.ssh_public_key` accepts `ssh-rsa`, `ssh-ed25519`, and `ecdsa-sha2-nistp256` formats. Recommend `ssh-ed25519` from a YubiKey-resident key for production.
+The validation regex on `var.ssh_public_key` accepts `ssh-rsa`, `ssh-ed25519`, and `ecdsa-sha2-nistp256` formats; catalyst-api sends `ssh-ed25519`.
 
 ---
 
@@ -359,7 +358,7 @@ Both `cloudinit-control-plane.tftpl` and `cloudinit-worker.tftpl` apply the same
 | Item | Variable (default) | What happens |
 |---|---|---|
 | sshd drop-in | always on | `/etc/ssh/sshd_config.d/99-catalyst-hardening.conf` sets `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`, disables forwarding, tightens `MaxAuthTries=3` and `LoginGraceTime=30`. The `ssh-rsa`/`ssh-ed25519` key Hetzner injects via `ssh_keys[]` is the only path in. |
-| `unattended-upgrades` | `enable_unattended_upgrades=true` | Installs and enables the package. Its configuration (daily security-only upgrades, unused kernels removed, never a reboot) is written by bp-kured's `node-patch-config` on every node; a node that needs a reboot is restarted by kured, never by itself, and never a control-plane node (#7905, #7922). |
+| `unattended-upgrades` | `enable_unattended_upgrades=true` | Installs the package for a run by hand. No node changes its own packages (ADR-0046): the first boot masks the package timers and the service, and bp-kured's `node-patch-config` sets every periodic setting to 0 on every node. |
 | `fail2ban` (sshd jail) | `enable_fail2ban=true` | Defence-in-depth in case `ssh_allowed_cidrs` is later widened. `maxretry=5`, `findtime=10m`, `bantime=1h`, systemd backend. |
 
 The hardening explicitly does **not** include AppArmor profile authoring, kernel-module blacklisting, or a CIS Level-2 sweep. Those are a Phase-2 task delivered by a Kyverno policy + a privileged DaemonSet (`bp-cis-hardening`), not Phase-0 cloud-init.
@@ -377,7 +376,7 @@ See [`variables.tf`](variables.tf) for the authoritative source. Highlights:
 | `worker_size` | `cx32` | `^(cx[0-9]+|ccx[0-9]+|cax[0-9]+)$` |
 | `worker_count` | `0` | `0 ≤ n ≤ 50` |
 | `ha_enabled` | `false` | bool |
-| `k3s_version` | `v1.34.13+k3s1` | `^v\d+\.\d+\.\d+\+k3s\d+$` |
+| `k3s_version` | `v1.35.10+k3s1` | `^v\d+\.\d+\.\d+\+k3s\d+$` |
 | `ssh_public_key` | (required) | OpenSSH formats only |
 | `ssh_allowed_cidrs` | `[]` | every entry must be a valid CIDR |
 | `enable_unattended_upgrades` | `true` | bool |
@@ -415,7 +414,7 @@ cat > sovereign.tfvars.json <<EOF
   "control_plane_size": "cx42",
   "worker_count":       0,
   "ha_enabled":         false,
-  "k3s_version":        "v1.34.13+k3s1",
+  "k3s_version":        "v1.35.10+k3s1",
   "ssh_public_key":     "ssh-ed25519 AAAA... operator@laptop",
   "ssh_allowed_cidrs":  ["203.0.113.7/32"],
   "domain_mode":        "byo",

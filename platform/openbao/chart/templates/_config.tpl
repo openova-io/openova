@@ -27,7 +27,8 @@ reachable over the mesh) the op is skipped this tick and retried next tick.
 */ -}}
 
 {{- /* SEC-080: the legacy cluster-wide stores read sso/, catalyst/ and the
-apps prefix only, never the hand-over archive. */ -}}
+apps prefix only, never the hand-over archive: not its index and not the
+parts below it (SOV-655). */ -}}
 {{- define "openbao.policy.external-secrets-read" -}}
 path "{{ .kv }}/data/sso/*" {
   capabilities = ["read"]
@@ -51,6 +52,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["deny"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
   capabilities = ["deny"]
 }
 {{ end -}}
@@ -142,7 +149,26 @@ the identity templates of the caller's Kubernetes service account; the
 reconciler puts the accessor of its login mount in place of
 AUTH_ACCESSOR_KUBERNETES. One policy serves every namespace: never one per
 namespace. A pod reads its own service account's subtree and its namespace's
-shared subtree of mounted/. */ -}}
+shared subtree of mounted/. SEC-291: with the database engine it also reads
+the copy of a static role's password that the owner region of a database
+writes for it into both regions' stores (platform/secrets-lib, the rotator
+of openova.dbBinder with regions): <kv>/<apps>/<database namespace>/db.static/
+<its namespace>/<its service account>/<database>, from any database namespace
+(the segment +), for its own namespace and service account only. PRD-512: with
+the PKI on (.pki) it may also have role partner-client of pki/ sign a client
+certificate; that role signs only the one URI name that carries the caller's
+own namespace and service account, so the grant is the same text for every
+namespace. PRD-607: with the transit engine (.transit) it signs with the keys
+of transitKeys named for its own namespace and service account,
+transit/keys/<ns>.<sa>.<name>, and reads them: the read of an RSA key returns
+its public keys only (export is transit/export/, never granted, and the key is
+not exportable). No part of a key name holds a dot (transitKeys is checked), so
+<ns>.<sa>.* reaches no other service account's key and neither tofu-state nor
+access-recordings. Each region creates its own key under the same name, so
+with peers (.peers) it may also mint the token that lets it read the public
+keys of its namespace and service account in every peer region (role
+transit-keys of jwt-peer-<region>): a verifier is given all of them, and a
+signature of either region verifies after a failover. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -157,7 +183,57 @@ path "db/creds/{{ .ns }}.{{ .sa }}.*" {
 path "db/static-creds/{{ .ns }}.{{ .sa }}.*" {
   capabilities = ["read"]
 }
+path "{{ .kv }}/data/{{ .apps }}/+/db.static/{{ .ns }}/{{ .sa }}/*" {
+  capabilities = ["read"]
+}
 {{- end }}
+{{- if .transit }}
+path "transit/sign/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["update"]
+}
+path "transit/keys/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["read"]
+}
+{{- if .peers }}
+path "identity/oidc/token/openbao-peer-transit-keys" {
+  capabilities = ["read"]
+}
+{{- end }}
+{{- end }}
+{{- if .pki }}
+path "pki/sign/partner-client" {
+  capabilities = ["update"]
+}
+{{- end }}
+{{ end -}}
+
+{{- /* PRD-504 — the client registrar of bp-fingate (service account
+fingate-registrar in an Organization's namespace, role fingate-registrar,
+with the PKI on): exactly one path, the sign path of role fingate-partner
+of pki-partner/, the mount of partner certificates only; that role's names
+carry the caller's own namespace, so a registrar signs for its own
+Organization only. No revoke and no list on any mount: a partner certificate
+is honoured only while the registrar's table holds its thumbprint in an
+active row, so taking one back is the row's state. It holds no credential at
+the sign-in service: it asks for a partner's client with a PartnerClient
+object, which the organization controller answers. */ -}}
+{{- define "openbao.policy.fingate-registrar" -}}
+path "pki-partner/sign/fingate-partner" {
+  capabilities = ["update"]
+}
+{{ end -}}
+
+{{- /* PRD-507 — the serving certificates of bp-fingate (service account
+fingate-api) and its test ledger Blueprint (service account fingate-ledger)
+in an Organization's namespace, role fingate-server, with the PKI on: exactly
+one path, the issue path of role fingate-server of pki-partner/, whose names
+carry the caller's own namespace. A partner trusts fingate's host through the
+same chain it holds its client certificate from, and fingate-api trusts its
+ledger through it. */ -}}
+{{- define "openbao.policy.fingate-server" -}}
+path "pki-partner/issue/fingate-server" {
+  capabilities = ["update"]
+}
 {{ end -}}
 
 {{- /* SEC-290 — the binder Job of a database cluster (platform/secrets-lib,
@@ -166,8 +242,13 @@ its own namespace, the static and the dynamic roles of that namespace, and may
 rotate a static role of that namespace at once (gate check SEC-G13 measures a
 rotation through it). Every name starts with the caller's namespace and a dot,
 and a connection admits only the roles it lists (allowed_roles), so a binder
-reaches no other namespace's database. No read of a credential, no delete, no
-rotate-root. */ -}}
+reaches no other namespace's database. No read of a credential, no
+rotate-root. SEC-291: the same identity runs the rotator of a database across
+regions, which deletes the static roles of its namespace in the region that
+does not own them (a static role left there would rotate again the moment
+that region's database turns writable) and reads the view of each region of
+which one is primary, <kv>/<apps>/<its namespace>/db.regions/, that External
+Secrets writes into both stores. */ -}}
 {{- define "openbao.policy.db-binder" -}}
 path "db/config/{{ .ns }}.*" {
   capabilities = ["create", "update", "read"]
@@ -176,10 +257,27 @@ path "db/roles/{{ .ns }}.*" {
   capabilities = ["create", "update", "read"]
 }
 path "db/static-roles/{{ .ns }}.*" {
-  capabilities = ["create", "update", "read"]
+  capabilities = ["create", "update", "read", "delete"]
 }
 path "db/rotate-role/{{ .ns }}.*" {
   capabilities = ["update"]
+}
+path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
+{{- /* SVC-320 — the binding Jobs of bp-postgres (platform/postgres, capability
+postgres v1): each writes the contract keys of a Context to the binding of a
+consumer in its own namespace, and reads and deletes that binding's metadata
+(the version it writes against, the removal of a Context). Never reads a
+value back; no other namespace's binding. */ -}}
+{{- define "openbao.policy.postgres-binding" -}}
+path "mounted/data/{{ .ns }}/shared/binding-*" {
+  capabilities = ["create", "update"]
+}
+path "mounted/metadata/{{ .ns }}/shared/binding-*" {
+  capabilities = ["read", "delete"]
 }
 {{ end -}}
 
@@ -188,10 +286,35 @@ path "db/rotate-role/{{ .ns }}.*" {
 controller, role machine-controller. Each reads that one binding path and
 nothing else of mounted/. INF-410: with the SSH authority (engines.ssh),
 machine-runner alone may also sign at role machine-ops of ssh/, which puts
-the caller's own service account name as the certificate's only principal. */ -}}
+the caller's own service account name as the certificate's only principal.
+INF-920: machine-runner also lists the epochs of the remote-management password
+of an older Windows machine (winrm-<namespace>.<machine>), reads one and
+creates the next; never update or delete, so a written epoch is never changed.
+The epochs live in the caller's own service account subtree,
+<its namespace>/sa/<its service account>/, granted with the same templated
+names as the workload policy above: no other runner or workload service
+account reaches them, neither through this role nor through the workload
+role, whose sa/ grant is the caller's own subtree too, and shared/ holds none
+of them. Beyond the runner, only the policies over a whole namespace (eso-ns
+for the ESO reader, secrets-birth for the secret births of that namespace)
+and sovereign-admin reach that subtree; the render test C14 holds that list.
+INF-460: the one-time enrolment credential of a machine lives in the subtree
+of the runner account of that machine's namespace,
+machine-ops/sa/mr-<namespace>/enrol-<machine>. The runner reads it through the
+workload role, whose sa/ grant is the caller's own subtree, so machine-runner
+gains nothing for it and no other runner reaches it. catalyst-api writes it
+(producer pattern machine-ops/sa/+/enrol-*: create and update, no read of the
+data), and machine-enrol-erase, of the operations controller, destroys the one
+version an enrol run named once that run has ended, and reads nothing. */ -}}
 {{- define "openbao.policy.machine-runner" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
+}
+path "mounted/data/{{ .ns }}/sa/{{ .sa }}/winrm-*" {
+  capabilities = ["create", "read"]
+}
+path "mounted/metadata/{{ .ns }}/sa/{{ .sa }}/winrm-*" {
+  capabilities = ["list"]
 }
 {{- if .boot.ssh }}
 path "ssh/sign/machine-ops" {
@@ -204,18 +327,61 @@ path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
 }
 {{ end -}}
+{{- define "openbao.policy.machine-enrol-erase" -}}
+path "mounted/destroy/machine-ops/sa/+/enrol-*" {
+  capabilities = ["update"]
+}
+{{ end -}}
+{{- /* INF-320 — the inventory controller of bp-machine-operations (role
+machine-inventory) reads the cloud credential that the hand-over writes for
+reader machine-ops/cloud-credential (handoverReaders), and nothing else: no
+list, no metadata, no other path. */ -}}
+{{- define "openbao.policy.machine-cloud-credential-read" -}}
+path "{{ .kv }}/data/{{ .apps }}/machine-ops/cloud-credential/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
 
 {{- /* ACC-105 — the access plane (ADR-0033). access-session: a session pod
 in any namespace may ask role access-exec-self of pki/ for an exec
 certificate, whose URI name must carry the pod's own namespace;
 access-session-platform: a session pod of namespace guacamole may ask role
 access-exec, for any namespace; access-binder: the access controller signs
-and verifies with transit key access-recordings. The ssh/ lines of
-access-session and access-binder join with ACC-131, not here. */ -}}
+and verifies with transit key access-recordings. ACC-131, with the SSH
+authority (engines.ssh): access-session may also be issued a certificate by
+the SSH role of a target of its own namespace (acc.<namespace>.<target>, the
+identity template), and access-binder writes and removes those roles, the ones
+named acc.* and no other. ACC-132: access-binder revokes, by its accessor, the
+token of a database session's pod when the session closes; the session's
+database user is a lease of that token and is dropped with it. It looks the
+accessor up first and revokes it only when OpenBao names it a login of the role
+access-session-db, of that pod's service account and namespace. ACC-222, with
+the directory account library (engines.ldap): access-session may check out an
+account of a library set of its own namespace (acc.<namespace>.<target>) with
+ttl 55m and no other parameter, and access-binder writes and removes the sets
+of ldap/ (the mount is the access plane's own). The binder line names one path
+segment, never a sub-path: a glob such as ldap/library/acc.* would also let the
+binder check an account out (tests/access-ldap-live.sh holds both). The session
+line also matches the set itself and its check-in: the one value of ttl keeps a
+write there from changing the set. The binder's revocation by accessor checks
+the account in. */ -}}
 {{- define "openbao.policy.access-session" -}}
 path "pki/issue/access-exec-self" {
   capabilities = ["update"]
 }
+{{- if .boot.ssh }}
+path "ssh/issue/acc.{{ .ns }}.*" {
+  capabilities = ["update"]
+}
+{{- end }}
+{{- if .ldap }}
+path "ldap/library/acc.{{ .ns }}.*" {
+  capabilities = ["update"]
+  allowed_parameters = {
+    "ttl" = ["55m"]
+  }
+}
+{{- end }}
 {{ end -}}
 {{- define "openbao.policy.access-session-platform" -}}
 path "pki/issue/access-exec" {
@@ -229,13 +395,29 @@ path "transit/sign/access-recordings" {
 path "transit/verify/access-recordings" {
   capabilities = ["update"]
 }
+path "auth/token/revoke-accessor" {
+  capabilities = ["update"]
+}
+path "auth/token/lookup-accessor" {
+  capabilities = ["update"]
+}
+{{- if .boot.ssh }}
+path "ssh/roles/acc.*" {
+  capabilities = ["create", "update", "delete"]
+}
+{{- end }}
+{{- if .ldap }}
+path "ldap/library/+" {
+  capabilities = ["create", "update", "delete"]
+}
+{{- end }}
 {{ end -}}
 
 {{- /* The namespace's External Secrets identity: creates values below its own
 namespace of mounted/ (never reads one back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
 (managed-by: external-secrets) on the key's metadata path before the value
-(External Secrets 0.10.7, pkg/provider/vault/client_push.go): create on a new
+(External Secrets 0.16.2, pkg/provider/vault/client_push.go): create on a new
 key, update on one whose metadata exists. Beyond the push, update lets it set
 max_versions, cas_required and delete_version_after of its own keys, which
 it can already delete. */ -}}
@@ -337,19 +519,37 @@ path "{{ .kv }}/data/{{ .apps }}/{{ $n }}/*" {
 }
 {{ end -}}
 
+{{- /* PRD-607 — what a workload of peer region .peer may do here: read the
+public keys of the transit keys of the namespace and service account that its
+token names (alias metadata openova_namespace and openova_service_account of
+mount jwt-peer-<peer>), and nothing else: no signing, no other key. */ -}}
+{{- define "openbao.policy.transit-keys-peer" -}}
+{{- $a := printf "{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata" .peer -}}
+path "transit/keys/{{ $a }}.openova_namespace}}.{{ $a }}.openova_service_account}}.*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
 {{- /* SEC-259 — the label that marks an Organization's namespaces and the
-values it takes (values.yaml organizationNamespaces), checked. */ -}}
+values it takes (values.yaml organizationNamespaces), checked. `locked` is that
+label, openova.io/organization-kind (bp-sso-bridge grants by it) and
+lockedLabels: the keys that only labelWriters may set. The values can add a
+key; they cannot unlock one of the first two. */ -}}
 {{- define "openbao.organizationNamespaces" -}}
 {{- $o := .Values.organizationNamespaces | default dict -}}
 {{- $label := toString ($o.label | default "") -}}
-{{- if not (regexMatch `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-z0-9]([-a-z0-9_.]*[a-z0-9])?$` $label) }}{{ fail (printf "organizationNamespaces.label: %q is not a label key" $label) }}{{ end -}}
+{{- $keyRe := `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-z0-9]([-a-z0-9_.]*[a-z0-9])?$` -}}
+{{- if not (regexMatch $keyRe $label) }}{{ fail (printf "organizationNamespaces.label: %q is not a label key" $label) }}{{ end -}}
+{{- $l := $o.lockedLabels | default list -}}
+{{- if not (kindIs "slice" $l) }}{{ fail "organizationNamespaces.lockedLabels: a list of label keys" }}{{ end -}}
+{{- range $l }}{{ if not (regexMatch $keyRe (toString .)) }}{{ fail (printf "organizationNamespaces.lockedLabels: %q is not a label key" (toString .)) }}{{ end }}{{ end -}}
 {{- $tiers := $o.tiers | default list -}}
 {{- if or (not (kindIs "slice" $tiers)) (eq (len $tiers) 0) }}{{ fail "organizationNamespaces.tiers: a list of at least one value" }}{{ end -}}
 {{- range $tiers }}{{ if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString .)) }}{{ fail (printf "organizationNamespaces.tiers: %q is not a value a role name can carry" (toString .)) }}{{ end }}{{ end -}}
 {{- $w := $o.labelWriters | default list -}}
 {{- if or (not (kindIs "slice" $w)) (eq (len $w) 0) }}{{ fail "organizationNamespaces.labelWriters: a list of at least one identity" }}{{ end -}}
 {{- range $w }}{{ if not (regexMatch "^[a-zA-Z0-9:._@-]+$" (toString .)) }}{{ fail (printf "organizationNamespaces.labelWriters: %q is not a user name" (toString .)) }}{{ end }}{{ end -}}
-{{- dict "label" $label "tiers" (uniq $tiers) "writers" $w | toJson -}}
+{{- dict "label" $label "locked" (uniq (concat (list $label "openova.io/organization-kind") $l)) "tiers" (uniq $tiers) "writers" $w | toJson -}}
 {{- end -}}
 
 {{- /* The state key: what a minted token, or a Job that logs in itself, may do. */ -}}
@@ -380,8 +580,15 @@ path "auth/token/create/tofu-state" {
 account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
-so every version). No list, no other value. Not the human group sovereign-ops
-of sso-configure, which maps to policy sovereign-admin. */ -}}
+so every version): the index, and the parts below it, which it may list to find
+those of an earlier hand-over (SOV-655). No other list, no other value. Not the human group sovereign-ops
+of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
+inputs that External Secrets reads into Secret
+catalyst-infra/sovereign-base-secret-inputs, below that one name of the
+namespace's apps prefix and no other
+(clusters/_template/infrastructure/base/sovereign-base-secret-inputs.yaml).
+SEC-229: each reader path of handoverReaders, and with peers the identity
+token openbao-peer-sovereign-ops, which the peers accept for the same paths. */ -}}
 {{- define "openbao.policy.sovereign-ops" -}}
 path "{{ .kv }}/data/catalyst/tofu/*" {
   capabilities = ["create", "update", "read"]
@@ -389,13 +596,46 @@ path "{{ .kv }}/data/catalyst/tofu/*" {
 path "{{ .kv }}/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
+  capabilities = ["create", "update", "read"]
+}
+{{ include "openbao.policy.handover-readers" . -}}
+{{- if and .peers .handoverReaders -}}
+path "identity/oidc/token/openbao-peer-sovereign-ops" {
+  capabilities = ["read"]
+}
+{{ end -}}
 path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
 }
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read", "list", "delete"]
+}
 {{ end -}}
+
+{{- /* SEC-229 — the hand-over's cloud values: create, update and read at each
+reader path <reader namespace>/<value name> of handoverReaders, below the apps
+prefix (the form of SEC-197), nothing on metadata. The reader reads its own
+prefix (eso-ns). */ -}}
+{{- define "openbao.policy.handover-readers" -}}
+{{- range .handoverReaders -}}
+path "{{ $.kv }}/data/{{ $.apps }}/{{ . }}/*" {
+  capabilities = ["create", "update", "read"]
+}
+{{ end -}}
+{{- end -}}
+
+{{- /* SEC-229 — what sovereign-ops of a PEER region may do here: the same
+blocks, nothing else. */ -}}
+{{- define "openbao.policy.sovereign-ops-peer" -}}
+{{ include "openbao.policy.handover-readers" . }}
+{{- end -}}
 
 {{- /* The human administrators (groups sovereign-admins and sovereign-ops,
 templates/sso-configure-deployment.yaml): read-mostly, no value of any
@@ -426,7 +666,10 @@ path "sys/leases/revoke/*" {
 
 {{- /* SEC-192 — a producer identity (ADR-0018 S20), one per entry of the value
 `producers`: create and update on each listed pattern below mounted/data/,
-read and delete on its metadata, never a read of a value. */ -}}
+read and delete on its metadata, never a read of a value. INF-460: update on
+mounted/destroy/ of the same pattern destroys one version of a value the
+producer wrote; it adds no reach, since the delete on the metadata already
+removes every version. */ -}}
 {{- define "openbao.policy.producer" -}}
 {{- range .paths -}}
 path "mounted/data/{{ . }}" {
@@ -434,6 +677,9 @@ path "mounted/data/{{ . }}" {
 }
 path "mounted/metadata/{{ . }}" {
   capabilities = ["read", "delete"]
+}
+path "mounted/destroy/{{ . }}" {
+  capabilities = ["update"]
 }
 {{ end -}}
 {{- end -}}
@@ -463,29 +709,73 @@ path "pki/sign/mesh" {
 {{ end -}}
 
 {{- /* SEC-250 — the PKI bootstrap Job (templates/pki-bootstrap-job.yaml), primary
-region only: exactly the four paths it writes. It makes the root inside
+region only: exactly the six paths it writes. It makes the root inside
 pki-root/ and this region's key and signing request inside pki/, has the root
-sign that request and sets the signed certificate in pki/. No glob, so neither
+sign that request and sets the signed certificate in pki/; PRD-504: the same
+for the partner intermediate in pki-partner/. No glob, so neither
 generate/exported (which returns the private key) nor cross-sign is granted.
 The Job also lists issuers/ of both mounts; the PKI engine serves that list
 without a token check (OpenBao 2.7.2 builtin/logical/pki/backend.go, the
 Unauthenticated paths), so it needs no grant here. SEC-310: with engines.ssh,
 in every region, also ssh/config/ca, which it reads to learn whether this
-region's SSH authority exists and writes once to make it. */ -}}
+region's SSH authority exists and writes once to make it. SEC-252: in a
+secondary region whose primary is a peer (bootstrap remote), the key and
+signing request and the signed certificate of pki/ and pki-partner/ (the
+first issuer set in an empty mount is its default, as in the primary region),
+and the read that mints
+this region's identity token for audience openbao-pki, which the primary
+region's mount jwt-pki-<this region> takes. Nothing of pki-root/: the root
+signs in the primary region, under that region's own grant. */ -}}
 {{- define "openbao.policy.pki-bootstrap" -}}
 {{- if .boot.pki -}}
-{{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" -}}
+{{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" "pki-partner/intermediate/generate/internal" "pki-partner/intermediate/set-signed" -}}
 path "{{ . }}" {
   capabilities = ["create", "update"]
 }
 {{ end -}}
 {{- end -}}
+{{- if .boot.remote -}}
+{{- range list "pki/intermediate/generate/internal" "pki/intermediate/set-signed" "pki-partner/intermediate/generate/internal" "pki-partner/intermediate/set-signed" -}}
+path "{{ . }}" {
+  capabilities = ["create", "update"]
+}
+{{ end -}}
+path "identity/oidc/token/openbao-pki" {
+  capabilities = ["read"]
+}
+{{ end -}}
+{{- if or .boot.pki .boot.remote -}}
+path "pki/issuers/import/cert" {
+  capabilities = ["create", "update"]
+}
+path "pki/issuer/+" {
+  capabilities = ["read", "update"]
+}
+{{ end -}}
 {{- if .boot.ssh -}}
 path "ssh/config/ca" {
   capabilities = ["create", "update", "read"]
 }
 {{ end -}}
 {{- end -}}
+
+{{- /* SEC-252 — the grant of a login on jwt-pki-<peer> in the primary region:
+the root signs a signing request whose name is one of that peer's two
+intermediates ("<domain> <peer> intermediate" and "<domain> <peer> partner
+intermediate"), for exactly the intermediate lifetime. Any other parameter is
+refused (allowed_parameters), so neither another name, nor a longer life, nor
+the signing request's own values (use_csr_values), nor name constraints or
+alternative names can be asked for. */ -}}
+{{- define "openbao.policy.pki-sign-intermediate" -}}
+path "pki-root/root/sign-intermediate" {
+  capabilities = ["update"]
+  allowed_parameters = {
+    "csr" = []
+    "common_name" = [{{ printf "%s %s intermediate" .domain .peer | quote }}, {{ printf "%s %s partner intermediate" .domain .peer | quote }}]
+    "ttl" = [{{ .ttl | quote }}]
+  }
+}
+{{ end -}}
 
 {{- /* SEC-250 — the PKI of this region, from the value `pki`, as JSON:
 enabled (pki.enabled and kubernetesAuth.enabled), primary (pki.regionRole is
@@ -507,14 +797,24 @@ its own. */ -}}
 {{- /* SEC-310 — what Job openbao-pki-bootstrap does in this region, as JSON: pki
 (the root and the intermediate: the PKI on, primary region) and ssh (this
 region's SSH authority: engines.ssh and kubernetesAuth.enabled, every region).
-The Job, its role and its policy pki-bootstrap render when either is true. */ -}}
+SEC-252: remote (the PKI on, secondary region, and pki.primaryRegion is one of
+this region's peers): the Job makes this region's intermediates and has the
+primary region's root sign them over bao-<primary>.<pki.domain>; primary is
+that region's id. A secondary region whose primary is not a known peer, or
+with no pki.domain to address it by, signs nothing. The Job, its role and its
+policy pki-bootstrap render when any of the three is true. */ -}}
 {{- define "openbao.bootstrap" -}}
 {{- $pki := include "openbao.pki" . | fromJson -}}
+{{- $pt := include "openbao.peerTrust" . | fromJson -}}
+{{- $prim := (.Values.pki | default dict).primaryRegion | default "" | toString | trim -}}
+{{- $dom := (.Values.pki | default dict).domain | default "" | toString | trim -}}
 {{- $p := false -}}
 {{- if and $pki.enabled $pki.primary }}{{ $p = true }}{{ end -}}
+{{- $r := false -}}
+{{- if and $pki.enabled (not $pki.primary) (has $prim $pt.peers) (ne $dom "") }}{{ $r = true }}{{ end -}}
 {{- $s := false -}}
 {{- if and (hasKey (.Values.engines | default dict) "ssh") (.Values.kubernetesAuth | default dict).enabled }}{{ $s = true }}{{ end -}}
-{{- dict "pki" $p "ssh" $s "render" (or $p $s) | toJson -}}
+{{- dict "pki" $p "remote" $r "primary" $prim "ssh" $s "render" (or $p $r $s) | toJson -}}
 {{- end -}}
 
 {{- /*
@@ -550,10 +850,12 @@ path "sys/mounts/{{ $name }}" { capabilities = ["create", "update"] }
 {{- $pki := include "openbao.pki" . | fromJson }}
 {{- if $pki.enabled }}
 path "sys/mounts/pki" { capabilities = ["create", "update"] }
+path "sys/mounts/pki-partner" { capabilities = ["create", "update"] }
 {{- if $pki.primary }}
 path "sys/mounts/pki-root" { capabilities = ["create", "update"] }
 {{- end }}
 path "pki/roles/*" { capabilities = ["create", "update", "read"] }
+path "pki-partner/roles/*" { capabilities = ["create", "update", "read"] }
 {{- end }}
 {{- if (include "openbao.bootstrap" . | fromJson).ssh }}
 path "ssh/roles/*" { capabilities = ["create", "update", "read"] }
@@ -603,7 +905,9 @@ openbao.configOps — the ordered desired state as JSON
 {{- $idNs := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}" -}}
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
 {{- $db := hasKey $engines "db" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db -}}
+{{- $ldap := hasKey $engines "ldap" -}}
+{{- $transit := hasKey $engines "transit" -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db "ldap" $ldap "pki" $pki.enabled "transit" $transit -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}
@@ -638,6 +942,41 @@ secrets-birth-peer-<ns>. A reader path has one writer. */ -}}
 {{- end -}}
 {{- $_ := set $readerOf $bn (sortAlpha $rl) -}}
 {{- end -}}
+{{- /* SEC-229: handoverReaders, the reader paths <reader namespace>/<value
+name> the hand-over identity sovereign-ops writes below the apps prefix: one
+block each in policy sovereign-ops and, with peers, in sovereign-ops-peer. */ -}}
+{{- $hr := list -}}
+{{- $hrIn := .Values.handoverReaders | default list -}}
+{{- if not (kindIs "slice" $hrIn) }}{{ fail "handoverReaders must be a list of <reader namespace>/<value name>" }}{{ end -}}
+{{- range $hrIn -}}
+{{- $rp := toString . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9-]+$" $rp) }}{{ fail (printf "handoverReaders: %q is not <reader namespace>/<value name>" $rp) }}{{ end -}}
+{{- if has $rp $hr }}{{ fail (printf "handoverReaders: %q is listed twice: a reader path has one block" $rp) }}{{ end -}}
+{{- $hr = append $hr $rp -}}
+{{- end -}}
+{{- $_ := set $ctx "handoverReaders" $hr -}}
+{{- /* PRD-512: transitKeys, the signing keys of a product's process,
+<namespace>/<service account>/<key name> each; the key is
+transit/keys/<namespace>.<service account>.<key name>. The reconciler writes
+them, so the process never holds a right to create one. A name that is listed
+twice, or that would land on the state key or on its config (the payload of an
+op is stored under its path with every slash turned into a dot), fails the
+render, and so does a list without engines.transit, where no key could be
+written. Any value that is not a list fails too, an empty map, an empty string,
+false or 0 included (no default hides it); null or no key means no key. */ -}}
+{{- $tk := list -}}
+{{- $tkIn := list -}}
+{{- if not (kindIs "invalid" .Values.transitKeys) }}{{ $tkIn = .Values.transitKeys }}{{ end -}}
+{{- if not (kindIs "slice" $tkIn) }}{{ fail "transitKeys must be a list of <namespace>/<service account>/<key name>" }}{{ end -}}
+{{- range $tkIn -}}
+{{- $e := toString . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $e) }}{{ fail (printf "transitKeys: %q is not <namespace>/<service account>/<key name>" $e) }}{{ end -}}
+{{- $tn := join "." (splitList "/" $e) -}}
+{{- if has $tn $tk }}{{ fail (printf "transitKeys: %q is listed twice" $e) }}{{ end -}}
+{{- if has $tn (list $key (printf "%s.config" $key)) }}{{ fail (printf "transitKeys: %q names transit/keys/%s, which the chart writes as the state key or its config" $e $tn) }}{{ end -}}
+{{- $tk = append $tk $tn -}}
+{{- end -}}
+{{- if and $tk (not (hasKey $engines "transit")) }}{{ fail "transitKeys needs engines.transit: without the transit/ mount no key is written" }}{{ end -}}
 {{- $ns := .Release.Namespace -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
@@ -661,7 +1000,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "access-session" "access-session-platform" "access-binder") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -669,6 +1008,8 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $drill := (.Values.restoreDrill | default dict).enabled -}}
 {{- if $drill }}{{ $policies = append $policies "sec-g10-drill" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "pki-sign-internal" }}{{ end -}}
+{{- if $pki.enabled }}{{ $policies = append $policies "fingate-registrar" }}{{ end -}}
+{{- if $pki.enabled }}{{ $policies = append $policies "fingate-server" }}{{ end -}}
 {{- if $boot.render }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
 {{- if $db }}{{ $policies = append $policies "db-binder" }}{{ end -}}
 
@@ -677,7 +1018,7 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
 {{- $roles := list
   (dict "name" $esoRole "sa" $esoSA "ns" $esoNs "policies" (list "external-secrets-read" "external-secrets-push") "ttl" $ttl "max" $maxTTL)
   (dict "name" "sso-bridge" "sa" "sso-bridge-reconciler" "ns" "sso-bridge" "policies" (list "sso-bridge-write") "ttl" $ttl "max" $maxTTL)
-  (dict "name" "sso-configure" "sa" "openbao-sso-configure" "ns" $ns "policies" (list "sso-configure-admin") "ttl" $ttl "max" $maxTTL) -}}
+  (dict "name" "sso-configure" "sa" "openbao-sso-configure" "ns" $ns "policies" (list "sso-configure-admin") "ttl" $ttl "max" $maxTTL "aud" "openbao") -}}
 {{- if $capi.enabled -}}
 {{- $roles = append $roles (dict "name" ($capi.role | default "catalyst-api") "sa" ($capi.serviceAccountName | default "catalyst-api-cutover-driver") "ns" ($capi.serviceAccountNamespace | default "catalyst-system") "policies" (list "catalyst-api-write") "ttl" $ttl "max" $maxTTL) -}}
 {{- end -}}
@@ -689,6 +1030,14 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "workload" "sa" "*" "ns" "*" "policies" (list "workload") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "eso-ns" "sa" "eso-reader" "ns" "*" "policies" (list "eso-ns") "ttl" "15m" "max" "1h")
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
+{{- /* PRD-504: the client registrar of bp-fingate in an Organization's
+namespace, with the PKI on: policy workload for its mounted files, policy
+fingate-registrar to sign a partner's certificate. */ -}}
+{{- if $pki.enabled }}{{ $roles = append $roles (dict "name" "fingate-registrar" "sa" "fingate-registrar" "ns" "*" "policies" (list "workload" "fingate-registrar") "ttl" "15m" "max" "1h" "aud" "openbao") }}{{ end -}}
+{{- /* PRD-507: the serving processes of bp-fingate and of its test ledger
+in an Organization's namespace, with the PKI on: policy fingate-server alone,
+to issue their own serving certificate. */ -}}
+{{- if $pki.enabled }}{{ $roles = append $roles (dict "name" "fingate-server" "sa" (list "fingate-api" "fingate-ledger") "ns" "*" "policies" (list "fingate-server") "ttl" "15m" "max" "1h" "aud" "openbao") }}{{ end -}}
 {{- /* SEC-200: the birth Job of any namespace. Its service account is
 <release>-secrets-birth (secrets-lib names it per release, so several releases
 install into one namespace), or secrets-birth, the name of a release whose
@@ -698,15 +1047,23 @@ first and no other name; the policies name the namespace, never the account. */ 
 {{- $birthSAs := list "secrets-birth" "*-secrets-birth" -}}
 {{- $roles = append $roles (dict "name" "secrets-birth" "sa" $birthSAs "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- /* INF-160: the runner Jobs (service accounts mr-*) and the operations
-controller of bp-machine-operations, both of namespace machine-ops. */ -}}
+controller of bp-machine-operations, both of namespace machine-ops. INF-320:
+its inventory controller, which reads the cloud credential. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
-  (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
+  (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read" "machine-enrol-erase") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any
 namespace with policies workload and access-session, in namespace guacamole
-with access-session-platform), and the access controller of guacamole. */ -}}
+with access-session-platform), and the access controller of guacamole.
+ACC-132: access-session-db, the same account and policies for a session of
+kind database, whose dynamic database user is a lease of the mount's login
+token and dies with it: the controller revokes the token when the session
+closes, and the token lives 55 minutes at most, the longest such session, so
+the user never outlives the session's maximum. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "access-session" "sa" "access-session" "ns" "*" "policies" (list "workload" "access-session") "ttl" "5m" "max" "10m" "aud" "openbao")
+  (dict "name" "access-session-db" "sa" "access-session" "ns" "*" "policies" (list "workload" "access-session") "ttl" "55m" "max" "55m" "aud" "openbao")
   (dict "name" "access-session-platform" "sa" "access-session" "ns" "guacamole" "policies" (list "access-session-platform") "ttl" "5m" "max" "10m" "aud" "openbao")
   (dict "name" "access-binder" "sa" "access-controller" "ns" "guacamole" "policies" (list "access-binder") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* SEC-259: the birth and seed Jobs of an Organization's namespace, bound
@@ -753,9 +1110,19 @@ own role axon-credential (15 minutes, at most 15 minutes). */ -}}
 each ClusterIssuer of bp-cert-manager-issuers: audiences vault://<issuer> and
 openbao (serviceAccountRef.audiences). The role requires openbao, so a token
 cert-manager asked for another audience is refused. The bootstrap Job where it
-renders: the primary region of the PKI, and with engines.ssh every region. */ -}}
+renders: the primary region of the PKI, and with engines.ssh every region.
+A region that is not the primary gets its authority from the primary or from
+its parent, minutes or hours after its first start. cert-manager calls an
+issuer Ready as soon as its login works, and a signing that is refused then is
+asked again only after one hour, then two. So role cert-manager-pki is written
+there only once pki/ serves its default issuer: its public read answers 200
+then, and an error on an empty mount, on a request nobody signed and on a mount
+that holds the listener CA alone (OpenBao 2.7.2). Until then the login is
+refused, the ClusterIssuers are not Ready and requests wait. */ -}}
 {{- if $pki.enabled -}}
-{{- $roles = append $roles (dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- $cm := dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao" -}}
+{{- if not $pki.primary }}{{ $_ := set $cm "probe" (printf "%s/v1/pki/issuer/default/pem" (include "openbao.baoAddr" (dict "ctx" .))) }}{{ end -}}
+{{- $roles = append $roles $cm -}}
 {{- end -}}
 {{- if $boot.render -}}
 {{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
@@ -767,6 +1134,11 @@ glob like the birth role's; the policy names the namespace, never the account. *
 {{- if $db -}}
 {{- $roles = append $roles (dict "name" "db-binder" "sa" (list "openbao-db-binder" "*-openbao-db-binder") "ns" "*" "policies" (list "db-binder") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
+{{- /* SVC-320: the binding Jobs of bp-postgres in any namespace. The service
+account is <release>-postgres-binding (one per release, so several releases
+share a namespace), matched as a glob like db-binder's; the policy names the
+caller's namespace, never the account. */ -}}
+{{- $roles = append $roles (dict "name" "postgres-binding" "sa" (list "postgres-binding" "*-postgres-binding") "ns" "*" "policies" (list "postgres-binding") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 
 {{- $ops := list
   (dict "kind" "write" "path" "sys/policies/acl/openbao-config-admin" "payload" (dict "policy" (include "openbao.configAdminPolicy" $)))
@@ -774,9 +1146,12 @@ glob like the birth role's; the policy names the namespace, never the account. *
 {{- range $name, $spec := $engines -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" (printf "sys/mounts/%s" $name) "payload" $spec) -}}
 {{- end -}}
-{{- /* SEC-250: pki/ in every region, pki-root/ in the primary region only. */ -}}
+{{- /* SEC-250: pki/ in every region, pki-root/ in the primary region only.
+PRD-504: pki-partner/, the mount of partner client certificates only, in every
+region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- if $pki.enabled -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.intermediateTTL))) -}}
+{{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki-partner" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.intermediateTTL))) -}}
 {{- if $pki.primary -}}
 {{- $ops = append $ops (dict "kind" "secrets-mount" "path" "sys/mounts/pki-root" "payload" (dict "type" "pki" "config" (dict "max_lease_ttl" $pki.rootTTL))) -}}
 {{- end -}}
@@ -787,6 +1162,9 @@ glob like the birth role's; the policy names the namespace, never the account. *
 {{- if $pt.peers -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-peer-%s" .) "payload" (dict "policy" (include "openbao.policy.secrets-birth-peer" (dict "birthNs" . "kv" $kv "apps" $apps "readers" (index $readerOf . | default list))))) -}}
+{{- end -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/sovereign-ops-peer" "payload" (dict "policy" (include "openbao.policy.sovereign-ops-peer" $ctx))) -}}
 {{- end -}}
 {{- end -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
@@ -804,6 +1182,11 @@ one-way), so that the one offline backup can be taken; never deletable. */ -}}
 {{- /* ACC-105: the access controller's key for the signature of a session
 recording, ed25519, never exportable. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "transit/keys/access-recordings" "payload" (dict "type" "ed25519" "exportable" false)) -}}
+{{- /* PRD-512: the keys of transitKeys, RSA 3072, never exportable. The
+reconciler never deletes a key it no longer finds in the list. */ -}}
+{{- range $tk -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "transit/keys/%s" .) "payload" (dict "type" "rsa-3072" "exportable" false)) -}}
+{{- end -}}
 {{- end -}}
 {{- /* SEC-250: the two roles of pki/. internal-server signs names below
 svc.cluster.local and cluster.local for at most 30 days; mesh signs any name
@@ -824,6 +1207,49 @@ the caller's service account (the identity template). */ -}}
 {{- $exec := dict "allow_any_name" true "enforce_hostnames" false "allowed_uri_sans" (list "urn:openova:access:exec:*") "client_flag" true "server_flag" false "key_type" "ec" "key_bits" 256 "ttl" "5m" "max_ttl" "10m" "no_store" true -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec" "payload" $exec) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec-self" "payload" (merge (dict "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:access:exec:%s:*" $idNs))) $exec)) -}}
+{{- /* PRD-512: the client certificate a product's process presents to a
+partner, signed for any namespace by this one role: client only, at most 8760h
+(the cap of the pki/ mount), stored so that it can be revoked, any key the
+request carries. It signs one name only, the URI name
+urn:openova:partner-client:<namespace>:<service account> of the caller's own
+service account (the identity template, no glob): a request for the name of
+another service account, of the same namespace or another, is refused, and so
+is any other name: no common name, DNS name, localhost, wildcard, IP address
+or email (no domain is allowed, so every common name fails the check of
+cn_validations; "disabled" there would sign any common name that is not a
+hostname, OpenBao 2.7.2). The common name is not required. A request with no
+name at all is signed, and the certificate then carries no name (OpenBao 2.7.2
+neither refuses it nor adds the URI name): a partner that checks the URI name
+refuses it. Policy workload grants the sign path. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/partner-client" "payload" (dict "allow_any_name" false "allowed_domains" (list) "allow_bare_domains" false "allow_subdomains" false "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" false "require_cn" false "cn_validations" (list "email" "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:partner-client:%s:%s" $idNs $idSa)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" "8760h" "no_store" false)) -}}
+{{- /* PRD-504: the one role of pki-partner/, the client certificate of an
+open-banking partner's application, which the client registrar of bp-fingate
+(service account fingate-registrar, policy fingate-registrar) signs for the
+partner, never for itself: client only, at most $partnerMaxTTL, any key the
+request carries. Its common name is
+<partner>.<application>.<namespace of the caller> and its one URI name
+urn:openova:fingate-partner:<namespace of the caller>:<partner>.<application>:
+the identity template puts the caller's own namespace, the Organization's,
+in both (allowed_domains_template and allowed_uri_sans_template, OpenBao
+2.7.2 internal/builtin/logical/pki/path_roles.go lines 111 and 202), so a registrar signs a partner of
+its own Organization only. No bare domain, glob, wildcard, localhost, IP
+address or email; the common name is required and must be a host name. The
+registrar takes both names from the verified record of the application.
+fingate-api trusts this mount's intermediate alone for partner certificates
+and honours one only while the registrar's table holds its thumbprint in an
+active row. */ -}}
+{{- $partnerMaxTTL := "8760h" -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki-partner/roles/fingate-partner" "payload" (dict "allow_any_name" false "allowed_domains" (list $idNs) "allowed_domains_template" true "allow_bare_domains" false "allow_subdomains" true "allow_glob_domains" false "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" true "require_cn" true "cn_validations" (list "hostname") "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:fingate-partner:%s:*" $idNs)) "client_flag" true "server_flag" false "key_type" "any" "max_ttl" $partnerMaxTTL "no_store" false)) -}}
+{{- /* PRD-507: the second role of pki-partner/, the serving certificate of
+fingate's public host and of a ledger in the caller's namespace: server only,
+issued (the key never leaves OpenBao's answer to the mount), not stored, at
+most 720h (the mount driver fetches a new one every hour). Its names are fingate.<namespace of the caller>.<anything>, the
+public host on the Organization's own domain, and <name>.<namespace of the
+caller>.svc; never a name of another namespace, a wildcard, localhost or an IP
+address. A partner certificate and a serving certificate share the chain and
+are told apart by their key usage: fingate-api asks for client
+authentication, a partner's client for server authentication. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki-partner/roles/fingate-server" "payload" (dict "allow_any_name" false "allowed_domains" (list (printf "fingate.%s.*" $idNs) (printf "%s.svc" $idNs)) "allowed_domains_template" true "allow_bare_domains" false "allow_subdomains" true "allow_glob_domains" true "allow_localhost" false "allow_wildcard_certificates" false "allow_ip_sans" false "enforce_hostnames" true "require_cn" true "cn_validations" (list "hostname") "client_flag" false "server_flag" true "key_type" "ec" "key_bits" 256 "ttl" "72h" "max_ttl" "720h" "no_store" true)) -}}
 {{- end -}}
 {{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
 catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension
@@ -849,7 +1275,9 @@ which no service account name equals. */ -}}
 {{- $body := dict "bound_service_account_names" $sas "policies" .policies "ttl" .ttl "max_ttl" .max -}}
 {{- if .selector }}{{ $_ := set $body "bound_service_account_namespace_selector" (toJson .selector) }}{{ else }}{{ $_ := set $body "bound_service_account_namespaces" $nss }}{{ end -}}
 {{- if .aud }}{{ $_ := set $body "audience" .aud }}{{ end -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body) -}}
+{{- $op := dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body -}}
+{{- if .probe }}{{ $_ := set $op "probe" .probe }}{{ end -}}
+{{- $ops = append $ops $op -}}
 {{- end -}}
 {{- /* Token role tofu-state: what External Secrets mints every 15 minutes for
 the provider pod (an orphan, not renewable, at most 1h, policy tofu-state). */ -}}
@@ -865,7 +1293,10 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
-{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
+{{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
+{{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
+{{- if $transit }}{{ $clients = append $clients "openbao-peer-transit-keys" }}{{ end -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" $) "host" (index $pt.hosts $self))))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
 {{- /* SEC-200: one identity role per namespace; the token names the
@@ -878,8 +1309,27 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
+{{- /* PRD-607: the identity role with which a workload reads the public keys
+of its transit keys in the peers; the token names its own namespace and
+service account and this region. Only policy workload reads it. */ -}}
+{{- if $transit -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-transit-keys" "payload" (dict "key" $aud "client_id" "openbao-peer-transit-keys" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_service_account\":%s,\"openova_region\":%s}" $idNs $idSa (toJson $self)))) -}}
+{{- end -}}
+{{- /* SEC-229: the identity role of sovereign-ops; the token names this region,
+and only policy sovereign-ops reads it. */ -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-sovereign-ops" "payload" (dict "key" $aud "client_id" "openbao-peer-sovereign-ops" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
+{{- /* SEC-252: in a secondary region whose primary is a peer, the identity role
+of Job openbao-pki-bootstrap; the token names this region, lives 5 minutes,
+and only policy pki-bootstrap reads it. */ -}}
+{{- if $boot.remote -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-pki" "payload" (dict "key" $aud "client_id" "openbao-pki" "ttl" "5m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
+{{- $pkiDomain := (.Values.pki | default dict).domain | default "" | toString | trim -}}
+{{- $signer := and $pki.enabled $pki.primary (ne $pkiDomain "") -}}
 {{- range $pt.peers -}}
-{{- $issuer := printf "http://%s:8200/v1/identity/oidc" (index $pt.hosts .) -}}
+{{- $issuer := printf "%s/v1/identity/oidc" (include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" $) "host" (index $pt.hosts .))) -}}
 {{- $probe := printf "%s/.well-known/openid-configuration" $issuer -}}
 {{- $m := printf "jwt-peer-%s" . -}}
 {{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $m) "probe" $probe "payload" (dict "type" "jwt" "description" "ADR-0015 peer-region ESO push (bp-openbao)")) -}}
@@ -890,9 +1340,37 @@ token's namespace becomes alias metadata openova_namespace, on which the
 policy's paths are templated. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/org-birth-peer-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.org-birth-peer" (dict "peer" . "kv" $kv "apps" $apps)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/org-birth" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-org-birth") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace") "token_policies" (list (printf "org-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- /* PRD-607: a workload of the peer reads the public keys of its own
+transit keys here (alias metadata openova_namespace, openova_service_account). */ -}}
+{{- if $transit -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/transit-keys-peer-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.transit-keys-peer" (dict "peer" .)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
 {{- $peer := . -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/secrets-birth-%s" $m .) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list (printf "openbao-peer-birth-%s" .)) "user_claim" "sub" "bound_claims" (dict "openova_region" $peer "openova_namespace" .) "token_policies" (list (printf "secrets-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
+{{- /* SEC-229: sovereign-ops of that peer region writes the hand-over's cloud values here. */ -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/sovereign-ops" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-sovereign-ops") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "sovereign-ops-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
+{{- /* SEC-252: in the primary region, the mount on which Job
+openbao-pki-bootstrap of peer region <peer> logs in to have the root sign its
+intermediates. The peer's identity token is fetched over the peer's own name
+bao-<peer>.<pki.domain> (its keys, which the gateway serves); the issuer it
+names is the peer's cluster address, so oidc_discovery_url (whose issuer must
+match the fetched host) cannot be used. The probe is that keys URL: OpenBao
+fetches it when the config is written. The login gives policy
+pki-sign-intermediate-<peer> for 5 minutes and one use: the root signs only
+that peer's two intermediate names, for one year. */ -}}
+{{- if $signer -}}
+{{- $jwks := printf "https://bao-%s.%s/v1/identity/oidc/.well-known/keys" $peer $pkiDomain -}}
+{{- $pm := printf "jwt-pki-%s" $peer -}}
+{{- $sp := printf "pki-sign-intermediate-%s" $peer -}}
+{{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $pm) "probe" $jwks "payload" (dict "type" "jwt" "description" "SEC-252 peer-region intermediate signing (bp-openbao)")) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/config" $pm) "probe" $jwks "payload" (dict "jwks_url" $jwks "bound_issuer" $issuer)) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/%s" $sp) "probe" $jwks "payload" (dict "policy" (include "openbao.policy.pki-sign-intermediate" (dict "domain" $pkiDomain "peer" $peer "ttl" $pki.intermediateTTL)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/pki-sign" $pm) "probe" $jwks "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-pki") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list $sp) "token_ttl" "5m" "token_max_ttl" "5m" "token_num_uses" 1)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

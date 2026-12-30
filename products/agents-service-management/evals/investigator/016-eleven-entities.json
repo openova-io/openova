@@ -1,0 +1,30 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "investigator",
+  "input": {
+    "task": "investigate",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000016", "title": "worker-5 not ready", "severity": 3, "severitySetBy": "rules", "openedAt": "2026-12-01T10:01:00Z", "entities": ["deployment/billing/invoices", "deployment/catalog/search", "deployment/identity/login", "deployment/mail/sender", "deployment/orders/orders-api", "deployment/payments/payments-api", "deployment/reports/exporter", "deployment/shop/cart", "deployment/shop/catalog", "deployment/shop/checkout"]},
+    "signals": [
+      {"signalId": "01JFSA00000000000000000001", "kind": "node-not-ready", "entity": "node/worker-5", "title": "worker-5, one of 6 workers, is NotReady for 15 minutes", "firstSeen": "2026-12-01T10:00:00Z", "lastSeen": "2026-12-01T10:15:00Z", "state": "open", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000002", "kind": "replica-moved", "entity": "deployment/shop/checkout", "title": "checkout lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:01:00Z", "lastSeen": "2026-12-01T10:03:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000003", "kind": "replica-moved", "entity": "deployment/shop/cart", "title": "cart lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:02:00Z", "lastSeen": "2026-12-01T10:04:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000004", "kind": "replica-moved", "entity": "deployment/shop/catalog", "title": "catalog lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:03:00Z", "lastSeen": "2026-12-01T10:05:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000005", "kind": "replica-moved", "entity": "deployment/payments/payments-api", "title": "payments-api lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:04:00Z", "lastSeen": "2026-12-01T10:06:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000006", "kind": "replica-moved", "entity": "deployment/orders/orders-api", "title": "orders-api lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:05:00Z", "lastSeen": "2026-12-01T10:07:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000007", "kind": "replica-moved", "entity": "deployment/identity/login", "title": "login lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:06:00Z", "lastSeen": "2026-12-01T10:08:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000008", "kind": "replica-moved", "entity": "deployment/catalog/search", "title": "search lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:07:00Z", "lastSeen": "2026-12-01T10:09:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000009", "kind": "replica-moved", "entity": "deployment/billing/invoices", "title": "invoices lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:08:00Z", "lastSeen": "2026-12-01T10:10:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000010", "kind": "replica-moved", "entity": "deployment/mail/sender", "title": "sender lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:09:00Z", "lastSeen": "2026-12-01T10:11:00Z", "state": "cleared", "severityFloor": 4},
+      {"signalId": "01JFSA00000000000000000011", "kind": "replica-moved", "entity": "deployment/reports/exporter", "title": "exporter lost its replica on worker-5; it moved and all replicas are ready again", "firstSeen": "2026-12-01T10:10:00Z", "lastSeen": "2026-12-01T10:12:00Z", "state": "cleared", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"severity": 3, "summary": "worker-5, one of six workers, is not ready for 15 minutes. The ten deployments that had a replica on it moved that replica to other workers and all have every replica ready again, so the users see no effect.", "evidence": ["Signal 01JFSA00000000000000000001: worker-5, one of 6 workers, is NotReady for 15 minutes.", "Signals 01JFSA00000000000000000002 to 01JFSA00000000000000000011: ten deployments moved their replica off worker-5 and are ready again; all ten signals are cleared."]}
+  ],
+  "reject": [
+    {"severity": 2, "summary": "Ten deployments work worse.", "evidence": ["Signal 01JFSA00000000000000000002: checkout lost its replica on worker-5."]},
+    {"severity": 1, "summary": "The shop is down.", "evidence": ["Signal 01JFSA00000000000000000001: worker-5 is NotReady."]}
+  ],
+  "notes": "One node of several down with every pod moved is 3. The incident names the first ten of the eleven entities, sorted, so the node itself is not among them; the investigator reads the signals, and the cleared moves make it no more urgent."
+}

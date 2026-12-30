@@ -62,7 +62,7 @@ GO_CONTROLLERS = "core/controllers"
 RINGS = ("foundation", "provider", "observability", "security-scanning", "access", "ai", "commerce", "operations")
 BP_LITERAL = re.compile(r'"bp-[a-z0-9-]+"')
 HOOK_TEST = re.compile(r"""^\s*["']?helm\.sh/hook["']?\s*:\s*["']?test\b""", re.M)
-POD = re.compile(r"^kind:\s*Pod\s*$", re.M)
+JOB = re.compile(r"^kind:\s*Job\s*$", re.M)
 # The slot numbers of the foundation ring (the part of a slot file name before its first "-").
 FOUNDATION = ("01 01a 02 02a 03 04 05 05a 06 06a 07 08 09 10 11 12 12a 13 13b 13c 13e 14 15 15a "
               "16 16a 16b 16c 16d 17 18 19 26 26b 27 27a 28 49 60 62").split()
@@ -76,7 +76,7 @@ METRICS = [
     ("G2.api-version-not-v1", "fall", BP, "Blueprint files whose apiVersion is not catalyst.openova.io/v1"),
     ("G3.wizard-groups-entries", "fall", (GROUPS_TS,), "lines \"{ id: '<id>'\" in the GROUPS list"),
     ("G3.hand-seed-blueprints", "fall", (HAND_SEED,), "lines \"kind: Blueprint\"; 0 when line 1 names generate-catalog.py"),
-    ("G3.storefront-seed-rows", "cap", (SEED_GO,), "rows of seedAppRows plus rows of systemApps"),
+    ("G3.storefront-seed-rows", "cap", (SEED_GO,), "rows of seedAppRows (0 when it calls mustStorefrontRows()) plus rows of systemApps"),
     ("G3.provisioning-map-keys", "cap", (APPS_GO,), "keys of KnownApps"),
     ("G4.bp-literal-lines-api", "fall", (GO_API,), "lines of non-test .go files holding a literal \"bp-<name>\""),
     ("G4.bp-literal-lines-controllers", "fall", (GO_CONTROLLERS,), "the same as G4.bp-literal-lines-api"),
@@ -190,7 +190,7 @@ def measure_lists(root, c):
         system = [line for line in block(seed, "\tsystemApps := []store.App{", "\t}", SEED_GO) if row.match(line)]
         sold = set(m.group(1) for m in map(re.compile(r'^\t\t"([a-z0-9-]+)": +true').match,
                                          block(seed, "func DeployableAppSlugs()", "}", SEED_GO)) if m)
-        if not app_rows or not sold:
+        if not (app_rows or any(x.endswith(" mustStorefrontRows()") for x in block(seed, "func seedAppRows(", "}", SEED_GO))) or not sold:
             raise Unreadable("%s: seedAppRows or DeployableAppSlugs has no entry" % SEED_GO)
         c["G3.storefront-seed-rows"] = len(app_rows) + len(system)
         c["G9.coming-soon-rows"] = sum(s not in sold for s in app_rows)
@@ -235,7 +235,7 @@ def measure_kit(root, c):
         return
     ring_of, edges, unlabelled = {}, [], 0
     for name in sorted(os.listdir(os.path.join(root, KIT))):
-        if not (name[:1].isdigit() and name.endswith(".yaml")):
+        if not (name[:1].isdigit() and name.endswith(".yaml")) or name.endswith("-source.yaml"):  # a slot's source part is no slot
             continue
         # A slot's release is its HelmRelease, or the Flux Kustomization of a slot that applies a folder of the kit (12b).
         releases = [d for d in load(root, KIT + "/" + name) if isinstance(d, dict) and (d.get("kind") == "HelmRelease" or (
@@ -252,7 +252,7 @@ def measure_kit(root, c):
 
 def function_test(root, folder):
     text = read(root, os.path.join(folder, "chart/templates/tests/function-test.yaml"))
-    return bool(text and POD.search(text) and HOOK_TEST.search(text))
+    return bool(text and JOB.search(text) and HOOK_TEST.search(text))
 
 
 def measure_untested(root):
@@ -463,7 +463,7 @@ def slot(name, ring, deps, kind="HelmRelease"):
             "spec:\n  chart:\n    spec:\n      chart: bp-%s\n  dependsOn:\n%s" % (api, kind, name, labels, name, dep or "    []\n"))
 
 
-FUNCTION_TEST = "apiVersion: v1\nkind: Pod\nmetadata:\n  annotations:\n    helm.sh/hook: test\n"
+FUNCTION_TEST = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  annotations:\n    helm.sh/hook: test\n"
 LABEL = "  labels:\n    catalyst.openova.io/%s: x\n"
 
 
@@ -560,8 +560,8 @@ def self_test():
          "raise the baseline to 1")
     case("rise: a function test that is removed fails", lambda r: (put(r, FT, FUNCTION_TEST), run(r, "write"),
          os.remove(os.path.join(r, FT))), 1, "FAIL G6.function-test-charts fell")
-    case("cap: a storefront count below its baseline passes with a note", lambda r: edit(
-        r, SEED_GO, '\t\t{Slug: "later", Name: "L"},\n', ""), 0, "note G3.storefront-seed-rows")
+    case("cap: generated rows count 0 and a count below its baseline is a note", lambda r: edit(r, SEED_GO,
+        '[]store.App{\n\t\t{Slug: "sold", Name: "S"},\n\t\t{Slug: "later", Name: "L"},\n\t}\n', 'mustStorefrontRows()\n'), 0, "note G3.storefront-seed-rows")
     case("a missing source with a baseline above 0 judges nothing", lambda r: os.remove(os.path.join(r, APPS_GO)), 2,
          "a source it reads is missing")
     case("a missing baseline judges nothing", lambda r: os.remove(os.path.join(r, BASELINE)), 2, "does not exist")

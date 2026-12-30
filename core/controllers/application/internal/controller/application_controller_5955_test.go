@@ -83,6 +83,7 @@ func newAppOverCNPG(t *testing.T, backing ...*unstructured.Unstructured) *Reconc
 	)
 	env := makeEnv("acme-prod", "acme", "prod")
 	org := makeOrg("acme")
+	declaresItsCluster(bp)
 	app := makeApp("acme", "obs", "acme-prod", "bp-postgres", "0.2.6",
 		"single-region",
 		[]string{"hetzner-fsn-rtz-prod"},

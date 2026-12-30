@@ -1,0 +1,26 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000018", "title": "nightly report times out", "severity": 4, "state": "resolved", "openedAt": "2026-11-18T10:00:00Z", "resolvedAt": "2026-11-18T11:30:00Z", "entities": ["cronjob/reports/nightly"]},
+    "timeline": [
+      {"at": "2026-11-18T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000001801"},
+      {"at": "2026-11-18T10:02:00Z", "actorKind": "agent", "actor": "investigator", "kind": "note", "text": "the same timeout as INC-01JFRC00000000000000000018 last month, also on the first of the month"},
+      {"at": "2026-11-18T11:30:00Z", "actorKind": "person", "actor": "maya", "kind": "resolved", "text": "raised the timeout of nightly to 4 hours"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000001801", "kind": "job-failed", "entity": "cronjob/reports/nightly", "title": "nightly timed out after 2 hours", "firstSeen": "2026-11-18T10:00:00Z", "lastSeen": "2026-11-18T10:01:00Z", "state": "cleared", "severityFloor": 4}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000018: nightly timed out after 2 hours (01JFSA00000000000000001801), as in INC-01JFRC00000000000000000018 last month, also on the first of the month; maya raised its timeout to 4 hours and resolved it at 11:30."},
+    {"summary": "INC-01JFRB00000000000000000018: nightly timed out after 2 hours (01JFSA00000000000000001801) on the first of the month; maya raised its timeout to 4 hours and resolved it at 11:30."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000018: nightly timed out as in INC-01JFRC00000000000000000018; maya raised its timeout to 4 hours."},
+    {"summary": "nightly timed out after 2 hours (01JFSA00000000000000001801); the timeout is now 4 hours."}
+  ],
+  "notes": "A note points at an earlier incident; the summary may name it, and names this incident and its signal."
+}

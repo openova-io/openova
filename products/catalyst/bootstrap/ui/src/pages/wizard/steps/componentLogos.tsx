@@ -153,12 +153,6 @@ export const logo_trivy = Badge('#1904DA', '#fff',
     <path d="M10.5 10.5l2 2" stroke="#fff" strokeWidth="1.4" strokeLinecap="round"/></>
 )
 
-export const logo_sigstore = Badge('#7C3AED', '#fff',
-  // Sigstore: wax seal circle + S
-  <><circle cx="9" cy="9" r="5.5" stroke="#fff" strokeWidth="1.3" fill="none"/>
-    <path d="M7 7.5a2 2 0 0 1 4 0c0 1-1 1.5-2 2s-2 1-2 2a2 2 0 0 0 4 0" stroke="#fff" strokeWidth="1.5" fill="none" strokeLinecap="round"/></>
-)
-
 export const logo_keycloak = Badge('#4D9FEB', '#fff',
   // Keycloak: K + key
   <><path d="M5 5v8M5 9l5-4M5 9l5 4" stroke="#fff" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round"/></>
@@ -393,7 +387,6 @@ export const COMPONENT_LOGOS: Record<string, React.ReactNode> = {
   'cert-manager':   logo_certManager,
   falco:            logo_falco,
   trivy:            logo_trivy,
-  sigstore:         logo_sigstore,
   keycloak:         logo_keycloak,
   grafana:          logo_grafana,
   opentelemetry:    logo_opentelemetry,

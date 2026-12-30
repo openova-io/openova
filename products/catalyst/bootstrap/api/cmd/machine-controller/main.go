@@ -9,15 +9,20 @@
 // mounted at /var/run/secrets/evidence-store. At each time of --rematch-schedule it
 // creates one rematch run per ScanPolicy with the profile vulnerability; the match Jobs
 // fetch the vulnerability database from --vulnerability-db-repository, or from Trivy's
-// own repositories when that flag is empty. Leader election uses the Lease
+// own repositories when that flag is empty. With --nats-url it reads the phases of migrated
+// machines from the stream CATALYST_ORG, and a machine under migration gets no Job; until
+// that stream is read, no Job starts at all. Leader election uses the Lease
 // machine-controller-<names> in the namespace of the pod, so that one replica works at a
-// time. Health is served on :8081 (/healthz and /readyz); metrics are off.
+// time. Health is served on :8081 (/healthz and /readyz); metrics are off. "inventory"
+// also serves the version of the published SSH access key on :8082, the channel of the
+// Plan node-ssh-trust.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -36,6 +41,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/inventory"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 // known lists the controllers this binary can run.
@@ -100,7 +106,18 @@ func parseRematch(text string, now time.Time) (operations.Schedule, error) {
 	return sched, nil
 }
 
-func run(args []string) error {
+// controllerFlags are the settings run reads from its arguments.
+type controllerFlags struct {
+	names          []string            // the controllers to run
+	ops            operations.Settings // the settings of the operations controllers
+	rematch        operations.Schedule // when the daily rematch runs are created
+	rematchText    string              // the same, as given
+	withOperations bool                // whether the operations controllers run
+}
+
+// parseFlags reads run's arguments and checks them, the rematch schedule against now; with
+// the operations controllers it also builds their hold of machines under migration.
+func parseFlags(args []string, now time.Time) (controllerFlags, error) {
 	flags := flag.NewFlagSet("machine-controller", flag.ContinueOnError)
 	value := flags.String("controllers", "", "controllers to run, comma-separated; known: inventory, operations")
 	var s operations.Settings
@@ -112,27 +129,48 @@ func run(args []string) error {
 	flags.DurationVar(&s.Retention, "runs-retention", 720*time.Hour, "operations: how long a finished MachineRun is kept")
 	flags.StringVar(&s.VulnerabilityDB, "vulnerability-db-repository", "", "operations: the OCI repository of the vulnerability database; empty: Trivy's own repositories")
 	rematchText := flags.String("rematch-schedule", operations.DefaultRematchSchedule, "operations: when the daily rematch runs are created, five-field cron in UTC")
+	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "inventory and operations: the address of OpenBao, for the SSH CA; empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
+	flags.BoolVar(&s.TestingEnabled, "testing-enabled", false, "operations: whether test runs may start Jobs; off: every test run is refused with testing-disabled")
+	natsURL := flags.String("nats-url", "", "operations: the NATS server whose stream CATALYST_ORG carries "+operations.MigrationSubject+"; a machine under migration gets no Job; empty: none is held")
 	if err := flags.Parse(args); err != nil {
-		return err
+		return controllerFlags{}, err
+	}
+	if s.OpenBaoAddress != "" {
+		if _, err := runner.CheckEndpoint(s.OpenBaoAddress); err != nil {
+			return controllerFlags{}, fmt.Errorf("--openbao-address %q %w", s.OpenBaoAddress, err)
+		}
 	}
 	names, err := parseControllers(*value)
 	if err != nil {
+		return controllerFlags{}, err
+	}
+	f := controllerFlags{names: names, rematchText: *rematchText}
+	for _, name := range names {
+		f.withOperations = f.withOperations || name == "operations"
+	}
+	if f.withOperations {
+		if err := checkSettings(s); err != nil {
+			return controllerFlags{}, err
+		}
+		if f.rematch, err = parseRematch(*rematchText, now); err != nil {
+			return controllerFlags{}, err
+		}
+		// ctrl.Log delegates to the logger run sets next, so the hold's logger may be made now.
+		if s.Migration, err = migrationHold(*natsURL); err != nil {
+			return controllerFlags{}, err
+		}
+	}
+	f.ops = s
+	return f, nil
+}
+
+func run(args []string) error {
+	f, err := parseFlags(args, time.Now())
+	if err != nil {
 		return err
 	}
-	withOperations := false
-	for _, name := range names {
-		withOperations = withOperations || name == "operations"
-	}
-	var rematch operations.Schedule
-	if withOperations {
-		if err := checkSettings(s); err != nil {
-			return err
-		}
-		if rematch, err = parseRematch(*rematchText, time.Now()); err != nil {
-			return err
-		}
-	}
 	ctrl.SetLogger(logr.FromSlogHandler(slog.NewJSONHandler(os.Stderr, nil)))
+	names, s, withOperations := f.names, f.ops, f.withOperations
 
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -166,18 +204,18 @@ func run(args []string) error {
 			if err := r.SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("set up the inventory controller: %w", err)
 			}
+			// Always: the virtual-machine Compositions read the ConfigMap it writes, which
+			// holds no key without OpenBao.
+			publisher := &inventory.AccessPublisher{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), OpenBao: s.OpenBaoAddress}
+			if err := mgr.Add(publisher); err != nil {
+				return fmt.Errorf("set up the SSH access publisher: %w", err)
+			}
+			if err := mgr.Add(&inventory.AccessChannel{Reader: mgr.GetAPIReader()}); err != nil {
+				return fmt.Errorf("set up the SSH access channel: %w", err)
+			}
 		case "operations":
-			scheduler := &operations.Scheduler{Client: mgr.GetClient()}
-			if err := scheduler.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("set up the scan schedule controller: %w", err)
-			}
-			store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
-			runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s}
-			if err := runs.SetupWithManager(mgr); err != nil {
-				return fmt.Errorf("set up the machine run controller: %w", err)
-			}
-			if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: rematch, Text: *rematchText}); err != nil {
-				return fmt.Errorf("set up the rematch timer: %w", err)
+			if err := setupOperations(mgr, s, f.rematch, f.rematchText); err != nil {
+				return err
 			}
 		}
 	}
@@ -188,6 +226,80 @@ func run(args []string) error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// enrolRole is the OpenBao role the controller logs in with to erase the one-time
+// credential of an enrol run; its policy deletes those paths and reads none.
+const enrolRole = "machine-controller"
+
+// enrolEraser is the OpenBao client that erases the credential of an enrol run once the run
+// ends. It logs in as enrolRole with the token projected at modelkeys.TokenFile. Without an
+// OpenBao address there is none: no enrol run starts, and one that ended is kept with an error.
+func enrolEraser(addr string) operations.Eraser {
+	if addr == "" {
+		return nil
+	}
+	b := modelkeys.NewBao(addr)
+	b.Role = enrolRole
+	return b
+}
+
+// migrationHold is the hold of machines under migration read from the NATS server natsURL
+// (--nats-url): nats:// or tls:// with a host. Empty: none.
+func migrationHold(natsURL string) (*operations.MigrationHold, error) {
+	if natsURL == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(natsURL)
+	if err != nil || (u.Scheme != "nats" && u.Scheme != "tls") || u.Host == "" {
+		return nil, fmt.Errorf("--nats-url %q is not nats://host:port or tls://host:port", natsURL)
+	}
+	return &operations.MigrationHold{URL: natsURL, Log: ctrl.Log.WithName("migration-hold")}, nil
+}
+
+// setupOperations registers the controllers of "operations" with the manager: the hold of
+// machines under migration, the scan schedule, the machine-created trigger, the run
+// controllers of scans, patches and tests, the TestScope, PatchPolicy and MaintenanceWindow
+// controllers, and the rematch timer.
+func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations.Schedule, rematchText string) error {
+	if s.Migration != nil {
+		if err := mgr.Add(s.Migration); err != nil {
+			return fmt.Errorf("set up the hold of machines under migration: %w", err)
+		}
+	}
+	scheduler := &operations.Scheduler{Client: mgr.GetClient()}
+	if err := scheduler.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the scan schedule controller: %w", err)
+	}
+	if err := (&operations.Trigger{Client: mgr.GetClient(), Retention: s.Retention}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the machine-created trigger: %w", err)
+	}
+	store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
+	runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s, Eraser: enrolEraser(s.OpenBaoAddress)}
+	if err := runs.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the machine run controller: %w", err)
+	}
+	if err := (&operations.PatchRunReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the patch run controller: %w", err)
+	}
+	// Always, also with testing off: the test run controller is what refuses a test run then.
+	if err := (&operations.TestRunReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the test run controller: %w", err)
+	}
+	// The scope's own status, also when it has no run: a kill is recorded and Ready kept true.
+	if err := (&operations.TestScopeReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the test scope controller: %w", err)
+	}
+	if err := (&operations.PatchPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the patch policy controller: %w", err)
+	}
+	if err := (&operations.MaintenanceWindowReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the maintenance window controller: %w", err)
+	}
+	if err := mgr.Add(&operations.Rematcher{Client: mgr.GetClient(), Schedule: rematch, Text: rematchText}); err != nil {
+		return fmt.Errorf("set up the rematch timer: %w", err)
+	}
+	return nil
 }
 
 func main() {

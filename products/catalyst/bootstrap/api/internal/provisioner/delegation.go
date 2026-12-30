@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,33 +19,42 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
-// delegation.go — SOV-310: the Sovereign's zone is delegated to its own
-// PowerDNS, on a Sovereign of one region only.
+// delegation.go — SOV-310, NET-200: the Sovereign's zone is delegated to its
+// own PowerDNS, one name server per region.
 //
 // The parent decides it once, when the deployment is created
 // (DecideZoneDelegation, kept in Request.ZoneDelegation, so a retry keeps
-// the decision of the first provisioning): the zone is delegated only when
-// the variables document's DNS_MODE is delegated (contract C5: upstream-
-// managed keeps the central path) and the Sovereign has exactly one region.
-// Each region's PowerDNS has its own database, so a second name server would
-// not answer the challenges written into the first. The child does not decide
-// again: the provider modules get the kept decision as the input
-// zone_delegated (writeTfvars) and pass it to the kit as the value of the kit
-// key WILDCARD_CERT_ISSUER (the issuer pair of the own zone exactly when it is
-// delegated), which kit slot 11 reads to create the zone. A deployment created
-// before the decision existed has none and stays on the central path on both
-// sides. The decision also keeps the zone the delegation was written into
-// (WrittenInto): at its start the parent takes up every delegation decided
-// and not completed (DelegationOwed), and the wipe deletes what was written
-// (RemoveDelegation).
+// the decision of the first provisioning): the zone is delegated when the
+// variables document's DNS_MODE is delegated (contract C5), whatever the
+// number of regions; with upstream-managed the parent writes no delegation.
+// On a Sovereign of two or more regions every region's PowerDNS serves the
+// same zone: the first region's is the writer and the others are secondaries
+// that transfer the zone from it (NOTIFY and AXFR over port 53, signed with a
+// TSIG key) and forward the signed dynamic updates written into them to it
+// (the zone-bootstrap Job of bp-powerdns, NET-200). A deployment decided
+// before NET-200 keeps the decision it was given: a Sovereign of two regions
+// decided then is not delegated. The child does not decide at all (SOV-311):
+// it holds no key to the parent's PowerDNS, the provider modules get no input
+// for the decision, and the kit key WILDCARD_CERT_ISSUER is always the issuer
+// pair of the Sovereign's own zone, which kit slot 11 creates. A deployment
+// created before the decision existed has none, and the parent writes no
+// delegation for it. Without a delegation no referral comes and that issuer
+// never gets a certificate, so StartDelegation reports every decision that is
+// not to delegate as an error. The decision also keeps the zone the
+// delegation was written into (WrittenInto) and the glue it carried
+// (WrittenAddresses): at its start the parent takes up every delegation
+// decided and not completed, and every completed one whose name servers now
+// stand at other addresses (DelegationOwed, NET-186), and the wipe deletes
+// what was written (RemoveDelegation).
 //
-// The zone's name server is ns1.<fqdn>, at the public address of the
-// region's primary control-plane node: the contract output
+// The zone's name servers are ns<i>.<fqdn>, one per region in the order of the
+// regions, each at the public address of the region's primary control-plane
+// node: the contract output
 // control_plane_ips_per_region, which the node registers as its ExternalIP and
 // where check NET-G19 proves that port 53 answers. The parent writes, in the
 // zone of its own PowerDNS that encloses the Sovereign's FQDN, the NS set of
-// the Sovereign's zone and the glue address of the name server, and nothing
-// else under that name. It writes only after the name server has answered
+// the Sovereign's zone and the glue address of each name server, and nothing
+// else under that name. It writes only after every name server has answered
 // an authoritative SOA query for the zone over UDP and over TCP; until then it
 // writes nothing, says so on the deployment, and asks again. A copy of the
 // Sovereign's zone that the parent's PowerDNS hosts itself (the child zone the
@@ -52,20 +62,44 @@ import (
 // servers answer from such a copy instead of returning the referral.
 //
 // The child waits for this write before it asks for its certificate: the
-// zone-bootstrap Job of bp-powerdns (kit slot 11) waits for the referral and
-// copies the glue into the zone, and the certificate webhook (kit slot 49)
+// zone-bootstrap Job of bp-powerdns (kit slot 11) of the writer waits for the
+// referral and copies the glue into the zone (a secondary transfers it), and
+// the certificate webhook (kit slot 49)
 // depends on that release.
 
 // ZoneDelegation is the parent's kept decision on the zone of a Sovereign,
 // made once when the deployment is created, and the zone the delegation was
 // written into once it is completed. The zero value is a deployment created
-// before SOV-310: no decision, never delegated, the central path on both sides.
+// before SOV-310: no decision, never delegated, so no certificate (SOV-311).
 type ZoneDelegation struct {
-	// Decision is ZoneDelegated, or why the zone stays on the central path.
+	// Decision is ZoneDelegated, or why the zone is not delegated.
 	Decision string `json:"decision,omitempty"`
 	// WrittenInto is the zone of the parent's PowerDNS that holds the NS set
 	// and the glue the parent wrote; empty until the delegation is completed.
 	WrittenInto string `json:"writtenInto,omitempty"`
+	// WrittenAddresses is the glue the last write carried (GlueOf). A
+	// delegation completed before NET-186 has none and is owed once: the same
+	// glue written again.
+	WrittenAddresses string `json:"writtenAddresses,omitempty"`
+}
+
+// GlueOf is the glue of servers as WrittenAddresses keeps it: name=address of
+// each name server, sorted, joined by commas.
+func GlueOf(servers []NameServer) string {
+	glue := make([]string, 0, len(servers))
+	for _, s := range servers {
+		glue = append(glue, s.Name+"="+s.Address)
+	}
+	sort.Strings(glue)
+	return strings.Join(glue, ",")
+}
+
+// MarkWritten keeps the zone a completed write went into and the glue it
+// carried (NET-186: a later result naming other addresses owes the
+// delegation again, DelegationOwed).
+func (z *ZoneDelegation) MarkWritten(zone string, servers []NameServer) {
+	z.WrittenInto = zone
+	z.WrittenAddresses = GlueOf(servers)
 }
 
 // ZoneDelegated is the decision to delegate the zone to its own name servers.
@@ -78,30 +112,49 @@ func (z ZoneDelegation) Delegated() bool { return z.Decision == ZoneDelegated }
 func (z ZoneDelegation) Completed() bool { return z.WrittenInto != "" }
 
 // DecideZoneDelegation decides for the Sovereign of req: from the DNS_MODE of
-// its variables document and its number of regions (zoneDelegationOf).
-func DecideZoneDelegation(req Request) ZoneDelegation {
+// its variables document and its number of regions (zoneDelegationOf). The
+// parent's own document is req.OwnDoc, the one read of the create (SOV-810);
+// a req without it is refused, never read again here.
+func DecideZoneDelegation(req Request) (ZoneDelegation, error) {
+	if req.OwnDoc == nil {
+		return ZoneDelegation{}, errors.New("the parent's variables document was not read for this create (Request.OwnDoc)")
+	}
 	doc, err := childVariables(req, parentAPIURL())
 	if err != nil {
-		return ZoneDelegation{Decision: "the variables document cannot be built: " + err.Error()}
+		return ZoneDelegation{}, fmt.Errorf("the variables document cannot be built: %w", err)
 	}
-	return ZoneDelegation{Decision: zoneDelegationOf(doc["DNS_MODE"], len(moduleRegions(req)))}
+	mode := doc["DNS_MODE"]
+	if DNSModeOf != nil {
+		mode = DNSModeOf(req)
+	}
+	return ZoneDelegation{Decision: zoneDelegationOf(mode, len(moduleRegions(req)))}, nil
 }
+
+// DNSModeOf, when set, is the DNS_MODE DecideZoneDelegation reads in place of
+// the variables document's own; nil reads the document. No create request
+// sets the key (contract C5), so the tests of the handler replace it to create
+// a Sovereign whose zone the parent's DNS keeps.
+var DNSModeOf func(Request) string
 
 func zoneDelegationOf(dnsMode string, regions int) string {
 	switch {
 	case dnsMode != "delegated":
 		return fmt.Sprintf("DNS_MODE is %q: the parent's DNS keeps the zone (contract C5)", dnsMode)
-	case regions != 1:
-		return fmt.Sprintf("the Sovereign has %d regions: only a Sovereign of one region is delegated, each region's PowerDNS has its own database", regions)
+	case regions < 1:
+		return fmt.Sprintf("the Sovereign has %d regions: a zone is delegated to the name server of a region", regions)
 	}
 	return ZoneDelegated
 }
 
-// DelegationOwed reports a delegation that was decided and is not completed
-// while the result names its name servers: the one the parent takes up again
-// at its start (handler restoreFromStore), with the same idempotent write.
+// DelegationOwed reports a delegation the parent takes up again at its start
+// (handler restoreFromStore), with the same idempotent write, while the
+// result names its name servers: one decided and not completed, and one
+// completed whose glue differs from the name servers' addresses now (NET-186:
+// the glue follows the name servers from the control-plane nodes to the edge
+// balancer).
 func DelegationOwed(decision ZoneDelegation, result *Result) bool {
-	return decision.Delegated() && !decision.Completed() && result != nil && len(result.NameServers) > 0
+	return decision.Delegated() && result != nil && len(result.NameServers) > 0 &&
+		(!decision.Completed() || decision.WrittenAddresses != GlueOf(result.NameServers))
 }
 
 // moduleRegions is the regions of req as the provider module gets them
@@ -120,8 +173,36 @@ const DelegationTTL = 300
 // NameServer is one name server of the Sovereign's zone.
 type NameServer struct {
 	Name    string `json:"name"`    // ns<i>.<fqdn>., i counting the regions from 1
-	Address string `json:"address"` // public IPv4 address of the region's primary control-plane node
+	Address string `json:"address"` // public IPv4 address of the region's name server (nameServerAddresses)
 	Region  string `json:"region"`  // region code (regionCode)
+}
+
+// nameServerAddresses is the public address, per region code, at which the
+// name server of each region answers. A module that emits edge_addresses has
+// a balancer per region whose listeners on 53/UDP and 53/TCP lead to dnsdist
+// on the edge nodes: the glue is the edge address, and port 53 of the
+// control-plane nodes closes once the module's dns_edge_only is set (the old
+// path keeps answering until then). A module without that output serves port 53 on the
+// region's primary control-plane node (control_plane_ips_per_region). The two
+// are never mixed: the output decides (edge != nil), an edge address left
+// empty is an error, and a region the edge addresses leave out fails the
+// delegation (DelegationNameServers) rather than taking a control-plane
+// address.
+func nameServerAddresses(edge, controlPlane map[string]string) (map[string]string, error) {
+	if edge == nil {
+		return controlPlane, nil
+	}
+	regions := make([]string, 0, len(edge))
+	for region, address := range edge {
+		if address == "" {
+			regions = append(regions, region)
+		}
+	}
+	if len(regions) > 0 {
+		sort.Strings(regions)
+		return nil, fmt.Errorf("name servers: the module's edge_addresses has no address for region %q: the glue never falls back to a control-plane address", strings.Join(regions, `", "`))
+	}
+	return edge, nil
 }
 
 // DelegationNameServers returns one name server per region of regions, in
@@ -141,7 +222,7 @@ func DelegationNameServers(zone string, regions []RegionSpec, perRegion map[stri
 		code := strings.TrimSpace(regionCode(r))
 		address := strings.TrimSpace(perRegion[code])
 		if ip := net.ParseIP(address); ip == nil || ip.To4() == nil {
-			return nil, fmt.Errorf("name servers: region %q has no IPv4 address in control_plane_ips_per_region (got %q)", code, address)
+			return nil, fmt.Errorf("name servers: region %q has no public IPv4 address for its name server (got %q)", code, address)
 		}
 		out = append(out, NameServer{Name: "ns" + strconv.Itoa(i+1) + "." + zone, Address: address, Region: code})
 	}
@@ -261,7 +342,7 @@ func (d Delegator) whenAnswering(ctx context.Context, zone string, servers []Nam
 		if err != nil {
 			text = fmt.Sprintf("the delegation of %s was not written, it is written again: %v", zone, err)
 		}
-		if text != said {
+		if text != said && (ctx.Err() == nil || said == "") { // an answer cut by the end of ctx is no answer
 			emit("warn", text)
 			said = text
 		}
@@ -478,9 +559,15 @@ func canonicalZone(name string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".")) + "."
 }
 
-// DelegationDeadline bounds the wait of one delegation for the Sovereign's
-// name servers: the child creates its zone late in the install of its kit.
+// DelegationDeadline is how long a delegation waits for the Sovereign's name
+// servers after its deployment was last being installed: the child creates its
+// zone late in the install of its kit, so the wait has no end during it
+// (DelegationHolder.Installing).
 var DelegationDeadline = 2 * time.Hour
+
+// DelegationEvery is the pause between two rounds of a delegation that runs in
+// the background; 0 is 15 s. The tests shorten it.
+var DelegationEvery time.Duration
 
 // DelegationProbe asks a name server for the zone; nil is ProbeNameServer.
 // The tests of this package and of the handler replace it.
@@ -488,7 +575,7 @@ var DelegationProbe NameServerProbe
 
 // delegationRun is one running delegation of a zone, until its goroutine ends.
 type delegationRun struct {
-	cancel context.CancelFunc
+	cancel func()
 	done   chan struct{}
 }
 
@@ -505,15 +592,20 @@ var (
 // and not completed) when decision, the deployment's Request.ZoneDelegation,
 // is to delegate: it ends a run of the same zone, finds the zone of the
 // parent's PowerDNS that encloses the Sovereign's FQDN, runs Delegate there
-// until DelegationDeadline and gives that zone to written (nil: not kept).
+// and gives that zone to written (nil: not kept). It goes on while holder is
+// being installed and for DelegationDeadline after that; when it then stops,
+// the reason is kept by holder and is an error Event.
 // Every wait, write and failure is an Event of phase dns-delegation given to
 // emit (nil: discarded). A parent that hosts no enclosing zone writes nothing
 // and warns with the name servers and addresses its owner must delegate to.
-// Otherwise it says why it does not delegate: info for the central path,
-// error for no result or no name server (the child's install then waits for a
-// delegation that never comes), and warn without a client of the parent's
-// PowerDNS (zones nil): that start is parked until WireDelegationZones.
-func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Result, emit func(Event), written func(zone string)) {
+// Otherwise it says why it does not delegate: error for a decision that is not
+// to delegate (none, as for a deployment created before the decision existed,
+// or one kept for two regions before NET-200), for no result and for no name
+// server: no referral will come, so the child's install waits for a
+// delegation that never comes and the Sovereign gets no certificate; and warn
+// without a client of the parent's PowerDNS (zones nil): that start is parked
+// until WireDelegationZones.
+func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Result, holder DelegationHolder, emit func(Event), written func(zone string)) {
 	if emit == nil {
 		emit = func(Event) {} // the events are discarded; the delegation still runs
 	}
@@ -527,10 +619,10 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 	fqdn, servers := result.SovereignFQDN, append([]NameServer(nil), result.NameServers...)
 	switch {
 	case decision.Decision == "":
-		say("info", "the zone of "+fqdn+" stays on the central path: the deployment was created before the parent delegated zones")
+		say("error", "the zone of "+fqdn+" is not delegated: the deployment was created before the parent delegated zones, so no referral will come and the Sovereign gets no certificate")
 		return
 	case !decision.Delegated():
-		say("info", "the zone of "+fqdn+" stays on the central path: "+decision.Decision)
+		say("error", "the zone of "+fqdn+" is not delegated: "+decision.Decision+"; no referral will come and the Sovereign gets no certificate")
 		return
 	case len(servers) == 0:
 		say("error", "the delegation of "+fqdn+" is not written: the provisioning result names no name server")
@@ -538,24 +630,22 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 	case zones == nil:
 		say("warn", "the delegation of "+fqdn+" waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)")
 		delegationRunsMu.Lock()
-		parkedDelegations[canonicalZone(fqdn)] = func(z DelegationZones) { StartDelegation(z, decision, result, emit, written) }
+		parkedDelegations[canonicalZone(fqdn)] = func(z DelegationZones) { StartDelegation(z, decision, result, holder, emit, written) }
 		delegationRunsMu.Unlock()
 		return
 	}
 	key := canonicalZone(fqdn)
-	probe := DelegationProbe // read before the run, so a test that replaces it never races the run
-	startDelegationRun(key, func(ctx context.Context) {
-		d := Delegator{Zones: zones, Probe: probe, Emit: say}
-		parent, err := d.ParentZone(ctx, fqdn)
+	// Read before the run, so a test that replaces them never races the run.
+	d := Delegator{Zones: zones, Probe: DelegationProbe, Every: DelegationEvery, Emit: say}
+	startDelegationRun(key, holder, func(ctx context.Context) {
+		parent, err := d.parentZoneAnswering(ctx, fqdn)
 		switch {
 		case err != nil:
-			say("error", "the delegation of "+fqdn+" is not written: "+err.Error())
+			holder.ended(ctx, fqdn, err, say)
 		case parent == "":
 			say("warn", "the parent's PowerDNS holds no zone that encloses "+fqdn+": nothing is written, its owner must delegate "+key+" to "+nameServerList(servers)+" (the NS set and the glue in the zone above it), or the Sovereign's install waits for that delegation and fails at its deadline")
 		default:
-			if err := d.Delegate(ctx, parent, fqdn, servers); err != nil {
-				say("error", err.Error())
-			} else if written != nil {
+			if err := d.Delegate(ctx, parent, fqdn, servers); holder.ended(ctx, fqdn, err, say) && written != nil {
 				written(parent)
 			}
 		}
@@ -563,16 +653,18 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 }
 
 // startDelegationRun runs body in the background as the one run of key until
-// DelegationDeadline: a run of the same key ends first, StopDelegation(key)
-// ends this one.
-func startDelegationRun(key string, body func(ctx context.Context)) {
-	ctx, cancel := context.WithTimeout(context.Background(), DelegationDeadline)
-	run := &delegationRun{cancel: cancel, done: make(chan struct{})}
+// holder has not been installing for DelegationDeadline: a run of the same key
+// ends first, StopDelegation(key) ends this one.
+func startDelegationRun(key string, holder DelegationHolder, body func(ctx context.Context)) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	deadline := DelegationDeadline
+	run := &delegationRun{cancel: func() { cancel(nil) }, done: make(chan struct{})}
 	delegationRunsMu.Lock()
 	previous := delegationRuns[key]
 	delegationRuns[key] = run
 	delegationRunsMu.Unlock()
 	previous.end() // a run of the same zone ends before this one starts
+	go holder.watch(ctx, cancel, deadline)
 	go func() {
 		defer func() {
 			delegationRunsMu.Lock()
@@ -580,7 +672,7 @@ func startDelegationRun(key string, body func(ctx context.Context)) {
 				delete(delegationRuns, key)
 			}
 			delegationRunsMu.Unlock()
-			cancel()
+			cancel(nil)
 			close(run.done)
 		}()
 		body(ctx)

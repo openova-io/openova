@@ -31,8 +31,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // defaultGhostRecordMaxAge — a record must be at least this old (since its last
@@ -87,7 +88,7 @@ func apiserverReachable(ctx context.Context, kcPath string) (reachable bool, pro
 	if err != nil || len(raw) == 0 {
 		return false, false
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	cfg, err := kubeconfigrules.RESTConfig(raw)
 	if err != nil {
 		return false, false
 	}
@@ -102,6 +103,21 @@ func apiserverReachable(ctx context.Context, kcPath string) (reachable bool, pro
 		return false, true // probed, and it did NOT answer → unreachable
 	}
 	return true, true
+}
+
+// clientsetFromKubeconfigPath reads and parses a kubeconfig file into a
+// clientset with a short timeout (20s).
+func (h *Handler) clientsetFromKubeconfigPath(path string) (kubernetes.Interface, error) {
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	restCfg, err := kubeconfigrules.RESTConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	restCfg.Timeout = 20 * time.Second
+	return kubernetes.NewForConfig(restCfg)
 }
 
 // cleanGhostRecords scans in-memory deployments for ghosts (live-claimed status

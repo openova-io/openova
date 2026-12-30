@@ -16,7 +16,8 @@
 # USAGE:
 #   scripts/lint-cloudinit.sh hetzner
 #   scripts/lint-cloudinit.sh huawei
-#   scripts/lint-cloudinit.sh both      # lint both, aggregate exit status
+#   scripts/lint-cloudinit.sh aws
+#   scripts/lint-cloudinit.sh both      # lint every pack, aggregate exit status
 #
 # EXIT: 0 = all runcmd items parse under dash -n AND no sh-run item uses a
 #       bash-only construct; non-zero = a `dash -n` syntax error OR a bash-only
@@ -105,10 +106,8 @@ fixture_common() {
     ghcr_pull_token                   = "ghp_TESTtokenTESTtokenTESTtoken0001"
     ghcr_pull_auth_b64                = "b3Blbm92YS1ib3Q6Z2hwX1RFU1Q="
     harbor_robot_token                = "harborTESTrobotTESTtoken0001"
+    model_upstream_key                = "modelTESTupstreamkey0001"
     handover_jwt_public_key           = "{\"kty\":\"RSA\",\"n\":\"test-modulus\",\"e\":\"AQAB\"}"
-    powerdns_api_key                  = "pdnsTESTapikey0001"
-    pdm_basic_auth_user               = "pdm-user"
-    pdm_basic_auth_pass               = "pdmTESTpass0001"
     keycloak_client_secret_salt       = "keycloakTESTsalt0001"
     kubeconfig_bearer_token           = "kubeconfigTESTbearer0001"
     catalyst_api_url                  = "https://console.openova.io/sovereign"
@@ -135,7 +134,7 @@ fixture_common() {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -171,7 +170,7 @@ fixture_common() {
     enable_shared_pg                  = "false"
     default_storage_class             = "hcloud-volumes"
     sovereign_cnpg_instances          = "1"
-    wildcard_cert_issuer              = "letsencrypt-dns01-prod-powerdns"
+    wildcard_cert_issuer              = "letsencrypt-dns01-prod-own-zone"
     parent_domains_yaml               = "[{name: \"t99.omani.works\", role: \"primary\"}]"
     sovereign_regions_json            = "[{\"provider\":\"test\",\"cloudRegion\":\"xx-test-region-a-rtz-prod\",\"controlPlaneSize\":\"cx41\",\"workerSize\":\"cx41\",\"workerCount\":2}]"
     sovereign_configured_regions_yaml = "[\"xx-test-region-a-rtz-prod\"]"
@@ -183,7 +182,7 @@ fixture_common() {
     load_balancer_ipv4                = "203.0.113.10"
     console_load_balancer_ipv4        = "203.0.113.11"
     sovereign_region_role             = "primary"
-    # #5017 keystone — provider API CIDRs (inline-YAML array) for the step-08
+    # #5017 keystone — provider API CIDRs (inline-YAML array) for the egress-block-test
     # deny-egress allow-list; every real templatefile() map supplies it.
     provider_api_cidrs_yaml           = "[]"
 HCL
@@ -202,9 +201,13 @@ HCL
 fixture_substitutes() {
   printf '    provider_substitutes_yaml = templatefile("%s/%s/provider-substitutes.yaml.tftpl", {\n' "${PROVIDERS_DIR}" "${FUNCNAME[1]#fixture_}"
   fixture_common | grep -E '^    (region|sovereign_fqdn_slug|default_storage_class|sovereign_region_role) +=' | sed 's/^/  /'
-  # CLD-132: the shared template reads none of these three; only the
+  # CLD-132: the shared template reads neither of these two; only the
   # substitutes file of a pack does.
-  printf '      node_external_ip_value = "203.0.113.10"\n      clustermesh_proxy_port = 12379\n      pdns_api_host          = "pdns.openova.io"\n'
+  printf '      node_external_ip_value = "203.0.113.10"\n      clustermesh_proxy_port = 12379\n'
+  # CLD-162: the installation values of the huawei pack (the hetzner file
+  # reads none of them), with the neutral values of the shared render test.
+  printf '      cloud_api_domain         = "example-cloud.test"\n      cloud_auth_url           = "https://iam.region-1.example-cloud.test/v3"\n      cloud_region             = "region-1"\n'
+  printf '      cloud_api_insecure_tls   = "true"\n      cloud_installation       = "test-installation"\n      registry_mirror_endpoint = "http://192.0.2.10:5000"\n'
   printf '    })\n'
   # CLD-132: the overlay folder of the pack, named like the substitutes file.
   printf '    provider_overlay_path = "./clusters/_template/providers/%s"\n' "${FUNCNAME[1]#fixture_}"
@@ -222,6 +225,9 @@ fixture_hetzner() {
     seal_volume_device          = ""
     # NET-131: this module passes no mesh peers.
     mesh_peers_json             = ""
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4"
     node_ip_cmd          = "echo 10.0.1.2"
     k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-taint node-role.kubernetes.io/control-plane=true:NoSchedule"
@@ -247,7 +253,6 @@ fixture_hetzner() {
       type: Opaque
       stringData:
         hcloud-token: hcloudTESTtoken0001
-        hcloud-cloud-init: IyEvYmluL3NoCmVjaG8gd29ya2Vy
         hcloud-network-name: t99-omani-works-primary
     CREDS
     crossplane_provider_yaml = <<-XP
@@ -297,6 +302,9 @@ fixture_huawei() {
     seal_volume_device          = "/dev/vdb"
     # NET-131: the mesh peers of a two-region Sovereign, as the module passes them.
     mesh_peers_json             = "[{\"ips\":[\"203.0.113.11\"],\"name\":\"t99-omani-works-b\",\"port\":12379}]"
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "printf '%s' '203.0.113.10'"
     node_ip_cmd          = "ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1"
     k3s_extra_args       = "--node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/provider=huawei --kube-apiserver-arg=default-watch-cache-size=200 --kube-apiserver-arg=watch-cache-sizes=secrets#500,configmaps#500 --etcd-snapshot-retention=5"
@@ -367,37 +375,69 @@ fixture_huawei() {
         HOSTNAME=$(hostname)
         PRIMARY_HOST='catalyst-t99-omani-works-testdep0-test-region-a-cp1-abc123'
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ] && [ "$${HOSTNAME}" = "$${PRIMARY_HOST}" ]; then
-          sed "s|server: https://127.0.0.1:6443|server: https://203.0.113.10:6443|" /etc/rancher/k3s/k3s.yaml > /tmp/kubeconfig-rewritten.yaml
-          LAST_CODE=000
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            LAST_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X PUT \
-              -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-              -H "Content-Type: application/x-yaml" \
-              --data-binary @/tmp/kubeconfig-rewritten.yaml \
-              --max-time 15 \
-              "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig" || echo "000")
-            echo "primary kubeconfig PUT-back attempt $${attempt} -> HTTP $${LAST_CODE}"
-            case "$${LAST_CODE}" in 2*) break;; esac
-            sleep 30
-          done
-          case "$${LAST_CODE}" in
-            2*) ;;
-            *)
-              echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 attempts; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
-              export MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
-              python3 -c "import json,os; print(json.dumps({'deploymentId':'test-dep-0001','regionKey':'test-region-a','kubeconfigYaml':open('/tmp/kubeconfig-rewritten.yaml').read(),'nodeInternalIp':os.environ.get('MY_NODE_IP','')}))" > /tmp/primary-kubeconfig-body.json
-              FALLBACK_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X POST \
-                -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-                -H "Content-Type: application/json" \
-                --data-binary @/tmp/primary-kubeconfig-body.json \
-                --max-time 15 \
-                "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig" || echo "000")
-              echo "PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP $${FALLBACK_CODE}"
-              rm -f /tmp/primary-kubeconfig-body.json
-              sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true
-              ;;
+          sed -i "s|https://127.0.0.1:6443|https://203.0.113.10:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
+          LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig")
+          echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
+          case "$${LAST_CODE}" in 2*) ;; *)
+            echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
+            jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"test-dep-0001",regionKey:"test-region-a",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/json" --data-binary @- "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig"
+            sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
           esac
         fi
+    PUT
+HCL
+}
+
+# CLD-201: the control plane of the aws pack, as infra/providers/aws/main.tf
+# passes it (that module refuses a control-plane plan while the render is over
+# the EC2 user-data limit; the shell it would run is still parsed here).
+fixture_aws() {
+  fixture_common
+  fixture_substitutes
+  cat <<'HCL'
+    provider                    = "aws"
+    node_ipv4_only              = false
+    fail_mark_cmd               = "touch /var/lib/catalyst/"
+    render_region_kustomization = true
+    gateway_host_network        = true
+    seal_volume_device          = ""
+    mesh_peers_json             = ""
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
+    node_external_ip_cmd = "printf '%s' '203.0.113.10'"
+    node_ip_cmd          = "printf '%s' '10.0.1.2'"
+    k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/node-role=edge"
+    registry_mirror_yaml = <<-MIRROR
+      mirrors:
+        "docker.io":
+          endpoint:
+            - "https://registry.t99.omani.works"
+    MIRROR
+    cloud_credentials_secret_yaml = <<-CREDS
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: cloud-credentials
+        namespace: flux-system
+      type: Opaque
+      stringData:
+        aws-access-key-id: "awsTESTaccesskey0001"
+        aws-secret-access-key: "awsTESTsecretkey0001"
+        aws-region: "test-region-a"
+    CREDS
+    crossplane_provider_yaml = ""
+    provider_id_cmd          = ""
+    provider_prelude         = ""
+    kubeconfig_put_block = <<-PUT
+      - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+      - |
+        curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
+          -X PUT \
+          -H "Authorization: Bearer kubeconfigTESTbearer0001" \
+          -H "Content-Type: application/x-yaml" \
+          --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
+          "https://console.t98.omani.works/sovereign/api/v1/deployments/test-dep-0001/kubeconfig"
     PUT
 HCL
 }
@@ -418,7 +458,8 @@ render() {
   case "${provider}" in
     hetzner) fixture_fn=fixture_hetzner ;;
     huawei)  fixture_fn=fixture_huawei ;;
-    *) err "unknown provider: ${provider} (want hetzner|huawei)"; return 2 ;;
+    aws)     fixture_fn=fixture_aws ;;
+    *) err "unknown provider: ${provider} (want hetzner|huawei|aws)"; return 2 ;;
   esac
 
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/lint-cloudinit-${provider}.XXXXXX")"
@@ -723,20 +764,22 @@ lint_provider() {
 # ─────────────────────────────────────────────────────────────────────────────
 # main
 # ─────────────────────────────────────────────────────────────────────────────
-usage() { say "usage: $(basename "$0") <hetzner|huawei|both>"; }
+usage() { say "usage: $(basename "$0") <hetzner|huawei|aws|both>"; }
 
 target="${1:-}"
 [ -n "${target}" ] || { usage; exit 2; }
 
 rc_total=0
 case "${target}" in
-  hetzner|huawei)
+  hetzner|huawei|aws)
     lint_provider "${target}" || rc_total=1
     ;;
   both|all)
     lint_provider hetzner || rc_total=1
     say ""
     lint_provider huawei  || rc_total=1
+    say ""
+    lint_provider aws     || rc_total=1
     ;;
   -h|--help|help)
     usage; exit 0 ;;

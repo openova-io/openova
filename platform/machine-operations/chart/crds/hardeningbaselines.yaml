@@ -30,7 +30,8 @@ spec:
             HardeningBaseline names the hardening content and, per operating-system
             release, the profile of that content a machine is evaluated against. It is
             desired state, read by the operations controller for a ScanPolicy whose
-            profiles contain hardening. Fields that are not listed here are dropped.
+            profiles contain hardening and for a PatchPolicy that names it in
+            hardeningBaselineRef. Fields that are not listed here are dropped.
           required: [spec]
           properties:
             apiVersion: {type: string}
@@ -76,3 +77,8 @@ spec:
                       x-kubernetes-list-type: set
                       description: Rule identifiers of the content that are not evaluated.
                       items: {type: string, maxLength: 253, pattern: '^xccdf_[A-Za-z0-9.-]+_rule_[A-Za-z0-9_.-]+$'}
+                mode:
+                  type: string
+                  enum: [audit, enforce]
+                  default: audit
+                  description: audit only evaluates a machine against the profile. enforce also applies the remediation that the same content release ships for the profile, minus the disabled rules, on a machine patched by a PatchPolicy that names this baseline in hardeningBaselineRef, inside the window of that policy, and then starts a hardening scan of the machine.

@@ -42,6 +42,51 @@ type fakeRepo struct {
 	growPackages  map[string]store.PackageLimits
 	overageWrites int
 	prepaidWrites int // SetSourcePrepaid calls that reached the write
+	// offers are the published offer versions in order (offer_versions);
+	// offerErr fails the two offer calls.
+	offers   []fakeOffer
+	offerErr error
+}
+
+// fakeOffer is one row of offer_versions.
+type fakeOffer struct {
+	version   int64
+	hash      string
+	createdAt time.Time
+	committed bool
+}
+
+// MarkOfferCommitted mirrors store.MarkOfferCommitted: the row of this
+// version and hash, once.
+func (f *fakeRepo) MarkOfferCommitted(_ context.Context, version int64, hash string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.offerErr != nil {
+		return false, f.offerErr
+	}
+	for i := range f.offers {
+		o := &f.offers[i]
+		if o.version == version && o.hash == hash && !o.committed {
+			o.committed = true
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// OfferNotCommitted mirrors store.OfferNotCommitted: the newest version,
+// open when not committed and at least age old.
+func (f *fakeRepo) OfferNotCommitted(_ context.Context, age time.Duration) (int64, time.Time, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.offerErr != nil {
+		return 0, time.Time{}, false, f.offerErr
+	}
+	if len(f.offers) == 0 {
+		return 0, time.Time{}, false, nil
+	}
+	o := f.offers[len(f.offers)-1]
+	return o.version, o.createdAt, !o.committed && time.Since(o.createdAt) >= age, nil
 }
 
 // SetSourcePrepaid mirrors store.SetSourcePrepaid: a positive amount on a

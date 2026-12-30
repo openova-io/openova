@@ -25,18 +25,27 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
-
-// firstEpoch is the epoch of a binding the install route creates. A rotation writes a new epoch; that is the
-// secrets area's work, not the install route's.
-const firstEpoch = 1
 
 // Path is the OpenBao path of one binding, in the mounted tier of the secrets area:
 // mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>. One object at that path holds exactly the
-// contract keys. The install route computes it; nothing else does.
-func Path(consumerNamespace, alias string) string {
-	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/e%d", consumerNamespace, alias, firstEpoch)
+// contract keys, written by the one provider Application whose Context names it.
+func Path(consumerNamespace, alias string, epoch int) string {
+	return fmt.Sprintf("%se%d", pathStem(consumerNamespace, alias), epoch)
+}
+
+// PendingPath is the path the install route writes into a Context and a consumer's binding: its epoch is the
+// pending one of the capability (intent.PendingEpoch), which the commit that creates them replaces by an epoch
+// of the Organization never handed out before. So every provider Application writes a path of its own.
+func PendingPath(consumerNamespace, alias, capabilityName string) string {
+	return pathStem(consumerNamespace, alias) + intent.PendingEpoch(capabilityName)
+}
+
+func pathStem(consumerNamespace, alias string) string {
+	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/", consumerNamespace, alias)
 }
 
 // MountPath is where a consumer container mounts the files of one binding.
@@ -54,12 +63,19 @@ type Resolved struct {
 	Implementation capability.Implementation
 	// Context holds the contract's contextFields, defaults filled in.
 	Context map[string]interface{}
+	// Placement is where the implementation's instance lives; Shared() means one shared instance per region,
+	// which the consumer reaches through its Organization's section of the module's ConfigMap (shared.go).
+	Placement capability.Placement
 }
 
 // embeddedIndex is the capability index of this binary, internal/catalog/capabilities.json.
 var embeddedIndex = sync.OnceValues(func() (capability.Index, error) {
 	return capability.LoadIndex(catalog.CapabilitiesJSON())
 })
+
+// ProvidersDir is the directory of the cloud profiles Resolve reads the Sovereign's cloud services from:
+// cloudprofile.DefaultDir; tests repoint it.
+var ProvidersDir = cloudprofile.DefaultDir
 
 // Resolve checks a request against the consumer Blueprint's spec.requires and resolves every element of sels
 // that names a capability to one implementation. It writes nothing, so a refused request leaves no provider
@@ -111,7 +127,16 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 			if err != nil {
 				return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: "blueprint-unavailable", Message: err.Error()}
 			}
-			reg = capability.NewRegistry(idx, bps, nil, capability.NoCloudProfile{})
+			// A cloud-native implementation is offered only where the cloud profile of this Sovereign
+			// says the cloud offers its service (spec.services).
+			avail := capability.FromCloudProfile(ctx, idx, ProvidersDir, cloudprofile.InstallationFromCluster(client))
+			// The sovereign-admin's catalogue choices (spec.catalog.capabilities of the Sovereign object)
+			// narrow what is offered and name the default.
+			sov, err := SelfSovereign(ctx, client)
+			if err != nil {
+				return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: "sovereign-unavailable", Message: err.Error()}
+			}
+			reg = capability.NewRegistry(idx, bps, sov, avail)
 		}
 		impl, err := reg.Resolve(sel.Capability, sel.Implementation)
 		if errors.Is(err, capability.ErrWrongCapability) {
@@ -131,7 +156,8 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 		if err != nil {
 			return nil, refuse("context-field-invalid", "backing[%d]: %v", i, err)
 		}
-		out[i] = &Resolved{Requirement: req, Implementation: impl, Context: values}
+		pl, _ := idx.Placement(sel.Capability, impl.Blueprint)
+		out[i] = &Resolved{Requirement: req, Implementation: impl, Context: values, Placement: pl}
 	}
 	return out, nil
 }
@@ -180,7 +206,7 @@ func ContextEntry(r *Resolved, consumerBlueprint, consumerApp, consumerNS, conte
 		"contract":   r.Contract,
 		"alias":      r.Alias,
 		"consumer":   map[string]interface{}{"blueprint": consumerBP, "application": consumerApp, "namespace": consumerNS, "mode": "shared"},
-		"binding":    map[string]interface{}{"path": Path(consumerNS, r.Alias)},
+		"binding":    map[string]interface{}{"path": PendingPath(consumerNS, r.Alias, r.Capability)},
 	}
 	for k, v := range r.Context {
 		e[k] = v
@@ -197,7 +223,7 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 	bindings[r.Alias] = map[string]interface{}{
 		"capability": r.Capability,
 		"contract":   r.Contract,
-		"path":       Path(consumerNS, r.Alias),
+		"path":       PendingPath(consumerNS, r.Alias, r.Capability),
 		"mountPath":  MountPath(r.Alias),
 	}
 }
@@ -205,63 +231,95 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 // Plan holds the writes of one request's backing list. The install route judges every element first and plans
 // its write here; it makes the writes (Writes) only after the whole list is judged, so a refused element
 // leaves no provider Application and no Context behind. Plan itself writes nothing to the cluster.
-type Plan struct {
-	writes []PlannedWrite
-	// reused maps the namespace/name of each instance the request reuses to the element that reuses it.
-	reused map[string]int
-}
+type Plan struct{ writes []PlannedWrite }
 
 // PlannedWrite is one write of a backing list: the create of a provider Application (Create true) or the
-// update of a reused instance that carries the consumer's new Context. Org is the Organization whose IaC repo
-// receives the object.
+// update of a reused instance that carries the consumer's new Contexts. Org is the Organization whose IaC
+// repo receives the object, Kind the kind of the Contexts.
 type PlannedWrite struct {
-	Obj            *unstructured.Unstructured
-	Namespace, Org string
-	Create         bool
+	Obj                  *unstructured.Unstructured
+	Namespace, Org, Kind string
+	Create               bool
+	// valuesKey and entries are the Contexts a reused instance gets.
+	valuesKey string
+	entries   []map[string]interface{}
 }
 
-// Create plans the create of a provider Application in namespace.
-func (p *Plan) Create(namespace, org string, obj *unstructured.Unstructured) {
-	p.writes = append(p.writes, PlannedWrite{Obj: obj, Namespace: namespace, Org: org, Create: true})
+// Create plans the create of a provider Application in namespace, which carries a Context of kind.
+func (p *Plan) Create(namespace, org, kind string, obj *unstructured.Unstructured) {
+	p.writes = append(p.writes, PlannedWrite{Obj: obj, Namespace: namespace, Org: org, Kind: kind, Create: true})
 }
 
-// Writes are the planned writes in the order of the backing list.
+// Writes are the planned writes in the order of the backing list, one for each Application.
 func (p *Plan) Writes() []PlannedWrite { return p.writes }
 
-// Reuse plans element i's Context entry on target, an existing instance, appended to
-// spec.parameters[valuesKey]; kind names the Context in a refusal. The entry is named after the consumer, so
-// it refuses, HTTP 409 context-exists, an instance that already declares a Context of that name and an
-// instance an earlier element of the request already reuses: their two entries would carry one name.
-func (p *Plan) Reuse(i int, target *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
-	name, _ := entry["name"].(string)
-	key := target.GetNamespace() + "/" + target.GetName()
-	if j, ok := p.reused[key]; ok {
-		return &Refusal{Status: http.StatusConflict, Code: "context-exists", Message: fmt.Sprintf(
-			"backing[%d] and backing[%d] both reuse instance %q, and the consumer has one Context %s/%s on an instance", j, i, target.GetName(), kind, name)}
+// Reuse plans a Context entry on target, an existing instance, appended to spec.parameters[valuesKey]; kind
+// names the Context in a refusal. Several elements of one request may reuse one instance, each through its
+// own alias: they share one write, whose object is the target of the first. It refuses, HTTP 409
+// context-exists, an entry the instance or an earlier element already holds (sameContext).
+func (p *Plan) Reuse(target *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
+	for i := range p.writes {
+		w := &p.writes[i]
+		if w.Create || w.Namespace != target.GetNamespace() || w.Obj.GetName() != target.GetName() {
+			continue
+		}
+		if r := appendContext(w.Obj, valuesKey, kind, entry); r != nil {
+			return r
+		}
+		w.entries = append(w.entries, entry)
+		return nil
 	}
-	params, _, _ := unstructured.NestedMap(target.Object, "spec", "parameters")
+	if r := appendContext(target, valuesKey, kind, entry); r != nil {
+		return r
+	}
+	p.writes = append(p.writes, PlannedWrite{Obj: target, Namespace: target.GetNamespace(), Org: target.GetNamespace(),
+		Kind: kind, valuesKey: valuesKey, entries: []map[string]interface{}{entry}})
+	return nil
+}
+
+// AppendTo puts the planned Contexts of a reused instance on f, the instance's file as Git holds it; it
+// refuses one that f already holds.
+func (w PlannedWrite) AppendTo(f *unstructured.Unstructured) *Refusal {
+	for _, entry := range w.entries {
+		if r := appendContext(f, w.valuesKey, w.Kind, entry); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+// appendContext appends entry to spec.parameters[valuesKey] of app; a refusal leaves app as it was.
+func appendContext(app *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
+	params, _, _ := unstructured.NestedMap(app.Object, "spec", "parameters")
 	if params == nil {
 		params = map[string]interface{}{}
 	}
 	entries, _ := params[valuesKey].([]interface{})
 	for _, e := range entries {
-		if em, ok := e.(map[string]interface{}); ok {
-			if n, _ := em["name"].(string); n == name {
-				return &Refusal{Status: http.StatusConflict, Code: "context-exists",
-					Message: fmt.Sprintf("instance %q already declares Context %s/%s", target.GetName(), kind, name)}
+		if em, ok := e.(map[string]interface{}); ok && sameContext(em, entry) {
+			context := fmt.Sprintf("%s/%v", kind, entry["name"])
+			if alias, _ := entry["alias"].(string); alias != "" {
+				context += " with alias " + alias
 			}
+			return &Refusal{Status: http.StatusConflict, Code: "context-exists",
+				Message: fmt.Sprintf("instance %q already declares Context %s", app.GetName(), context)}
 		}
 	}
 	params[valuesKey] = append(entries, entry)
-	if err := unstructured.SetNestedMap(target.Object, params, "spec", "parameters"); err != nil {
+	if err := unstructured.SetNestedMap(app.Object, params, "spec", "parameters"); err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "context-write-failed", Message: err.Error()}
 	}
-	if p.reused == nil {
-		p.reused = map[string]int{}
-	}
-	p.reused[key] = i
-	p.writes = append(p.writes, PlannedWrite{Obj: target, Namespace: target.GetNamespace(), Org: target.GetNamespace()})
 	return nil
+}
+
+// sameContext reports whether two entries of one instance are one Context: they carry the consumer's name and
+// one alias. An entry without an alias (an element that named a Blueprint) is the consumer's only Context.
+func sameContext(a, b map[string]interface{}) bool {
+	nameA, _ := a["name"].(string)
+	nameB, _ := b["name"].(string)
+	aliasA, _ := a["alias"].(string)
+	aliasB, _ := b["alias"].(string)
+	return nameA == nameB && (aliasA == aliasB || aliasA == "" || aliasB == "")
 }
 
 // Write sets spec.parameters.bindings of a consumer Application object, the reserved key the consumer chart
@@ -284,7 +342,25 @@ func Write(app map[string]interface{}, bindings map[string]interface{}) error {
 var (
 	blueprintsV1       = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1", Resource: "blueprints"}
 	blueprintsV1alpha1 = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "blueprints"}
+	sovereigns         = schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "sovereigns"}
 )
+
+// SelfSovereign reads the Sovereign object of this cluster (sovereign-self), the source of the catalogue
+// choices. A cluster without one (or without the kind) answers nil: every installed implementation stays
+// offered.
+func SelfSovereign(ctx context.Context, client dynamic.Interface) (*unstructured.Unstructured, error) {
+	if client == nil {
+		return nil, errors.New("read the Sovereign object: no cluster client")
+	}
+	obj, err := client.Resource(sovereigns).Get(ctx, "sovereign-self", metav1.GetOptions{})
+	if err != nil && (apierrors.IsNotFound(err) || strings.Contains(err.Error(), "could not find the requested resource")) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the Sovereign object: %w", err)
+	}
+	return obj, nil
+}
 
 // ListBlueprints lists every Blueprint object of the cluster, v1, or v1alpha1 where v1 is not served: the
 // input of the capability registry.

@@ -1,8 +1,12 @@
 {{- if .Values.enabled }}
-# Access of the operations controller. It reads Machines, ScanPolicies and
-# HardeningBaselines, writes MachineRuns, the status of Machines and
-# ScanPolicies, and the hardening PolicyReports. Jobs and Pods it reaches only
-# in the release namespace, through a Role. It has no verb on Secrets.
+# Access of the operations controller. It reads Machines, ScanPolicies,
+# HardeningBaselines, PatchPolicies and MaintenanceWindows, writes MachineRuns,
+# the status of Machines and of the three kinds of policy and window, and the
+# hardening and patch PolicyReports. It reads a MachineSource by
+# name, to see whether a complete enumeration followed a quarantine for a
+# changed identity. Jobs, Pods, the service accounts mr-<namespace> of the runs
+# over SSH and their egress policies it reaches only in the release namespace,
+# through a Role. It has no verb on Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -53,14 +57,26 @@ rules:
     resources: [machineruns/status]
     verbs: [get, update, patch]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies, hardeningbaselines]
+    resources: [scanpolicies, hardeningbaselines, patchpolicies, maintenancewindows, testscopes]
     verbs: [get, list, watch]
   - apiGroups: [machines.openova.io]
-    resources: [scanpolicies/status]
+    resources: [machinesources]
+    verbs: [get]
+  - apiGroups: [machines.openova.io]
+    resources: [scanpolicies/status, patchpolicies/status, maintenancewindows/status, testscopes/status]
     verbs: [update, patch]
   - apiGroups: [wgpolicyk8s.io]
     resources: [policyreports]
     verbs: [get, list, watch, create, update, patch, delete]
+  # A patch policy's preSnapshot: the controller reads the VirtualMachine that owns a
+  # machine, takes its pre-patch VirtualMachineSnapshot and deletes the expired ones. The
+  # manager reads these composites uncached, so it needs no watch.
+  - apiGroups: [compose.openova.io]
+    resources: [virtualmachines]
+    verbs: [get]
+  - apiGroups: [compose.openova.io]
+    resources: [virtualmachinesnapshots]
+    verbs: [get, list, create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -95,6 +111,16 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
+  # A run over SSH: the service account mr-<namespace>, whose projected token
+  # signs in to OpenBao, the pull secrets copied from mr-node, and the egress
+  # policy of its Job (the machine on port 22, OpenBao, the evidence store, DNS);
+  # patch makes the Job the owner of its policy, so the policy goes with the Job.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create, get]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [create, get, patch, delete]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [create]

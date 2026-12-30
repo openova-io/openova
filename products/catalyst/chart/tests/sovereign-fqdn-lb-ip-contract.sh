@@ -124,7 +124,7 @@ if [ -s "$TMP/api.yaml" ]; then
     exit 1
   fi
   # The env MUST source from the sovereign-fqdn ConfigMap's lbIP key.
-  if ! awk '/CATALYST_OTECH_INGRESS_IPV4/,/key:/' "$TMP/api.yaml" | grep -q 'sovereign-fqdn'; then
+  if ! awk '/CATALYST_OTECH_INGRESS_IPV4/,/key:/' "$TMP/api.yaml" | grep 'sovereign-fqdn' >/dev/null; then
     echo "FAIL: CATALYST_OTECH_INGRESS_IPV4 not sourced from the sovereign-fqdn ConfigMap — key wiring drifted (#4330)" >&2
     exit 1
   fi
@@ -148,7 +148,7 @@ if [ -s "$TMP/org.yaml" ]; then
     echo "FAIL: organization-controller Deployment no longer references CATALYST_TENANT_CONSOLE_LB_IPV4 — per-Org console-host DNS will not resolve (#4330)" >&2
     exit 1
   fi
-  if ! awk '/CATALYST_TENANT_CONSOLE_LB_IPV4/,/key:/' "$TMP/org.yaml" | grep -q 'sovereign-fqdn'; then
+  if ! awk '/CATALYST_TENANT_CONSOLE_LB_IPV4/,/key:/' "$TMP/org.yaml" | grep 'sovereign-fqdn' >/dev/null; then
     echo "FAIL: CATALYST_TENANT_CONSOLE_LB_IPV4 not sourced from the sovereign-fqdn ConfigMap — key wiring drifted (#4330)" >&2
     exit 1
   fi

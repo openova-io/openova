@@ -10,9 +10,17 @@
 # Catalyst-curated values: platform/guacamole/chart/values.yaml
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
-# dependsOn (unchanged by ACC-102; scripts/expected-bootstrap-deps.yaml
-# holds the same list): bp-cilium, bp-cert-manager, bp-keycloak,
-# bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg.
+# dependsOn (scripts/expected-bootstrap-deps.yaml holds the same list):
+# bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy,
+# bp-cnpg; and, for the recordings (ACC-111), bp-openbao (the controller's
+# role that signs the manifests, and the store of the recordings bucket's
+# binding) and bp-secrets-store-csi (the driver that mounts the binding,
+# tools/guards/cmd/kit-spc-depends). bp-object-bucket (slot 63), which makes
+# the bucket and writes the binding, is not a dependency: it is in the ring
+# operations, and a release depends only on the rings foundation and
+# provider and its own (G8 of scripts/check-service-model.py). The
+# controller reaches the bucket through the binding alone, and its mount
+# waits until slot 63 has written it.
 #
 # The CI workflow .github/workflows/build-bp-guacamole.yaml mirrors the
 # upstream guacd image to GHCR, bumps Chart.yaml and dispatches
@@ -38,7 +46,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -59,7 +67,6 @@ spec:
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     - name: bp-cert-manager
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
-    # G92.2 #2661 (2026-06-01): bp-keycloak HR moved to host ns `mgmt`.
     - name: bp-keycloak
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     - name: bp-seaweedfs
@@ -70,6 +77,12 @@ spec:
     # permission store. ACC-102 removed that Cluster; the edge stays because
     # the dependency list does not change in this package.
     - name: bp-cnpg
+      namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    # ACC-111: the recordings. The binding slot 63 writes to OpenBao, mounted
+    # by the driver of slot 15b, and the role of OpenBao that signs each manifest.
+    - name: bp-openbao
+      namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    - name: bp-secrets-store-csi
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
   chart:
     spec:
@@ -152,7 +165,7 @@ spec:
       # + post-upgrade catch-up write the guacamole_user_group_member row binding
       # SSO users into sovereign-admins → admin DETERMINISTIC. 0.2.16 had the
       # USER_GROUP+ADMINISTER but the membership table stayed empty so the owner
-      # got no admin menu (#3475). Proven live on hw133.
+      # got no admin menu (#3475). Proven live on a test Sovereign.
       # 0.2.21 — #3642 host-bridge: CNPG Cluster gate honours explicit
       # database.cluster.enabled=false so the placement host-bridge can suppress
       # the in-vCluster Cluster CR (host-rendered instead). Default byte-identical.
@@ -166,7 +179,7 @@ spec:
       # server-side; the webapp consumes the gate's X-Forwarded-Email via
       # guacamole-auth-header. The chart no longer renders its own
       # HTTPRoute (gate owns the hostname) and the native openid implicit
-      # flow (fragment-replay "invalid/old nonce" on hw288, UAT rows
+      # flow (fragment-replay "invalid/old nonce" on a test Sovereign, UAT rows
       # 35/115) is retired from the canonical path — values below drop
       # httproute + oidc.issuer accordingly.
       # 0.2.34 (#5598): API_SESSION_TIMEOUT=10080 — the webapp REST token
@@ -174,7 +187,7 @@ spec:
       # oidc-gate session lives ~168h, so any >60-min revisit reused the
       # dead cached GUAC_AUTH token → 403 PERMISSION_DENIED on every
       # session API call → bare "An error has occurred" page (UAT rows
-      # 35/115 on hw292). Session lifetime now matches the gate cookie.
+      # 35/115 on a test Sovereign). Session lifetime now matches the gate cookie.
       #
       # 0.2.38 (#5991 / UAT row 115): the connection PRODUCER. Nothing had
       # ever inserted into `guacamole_connection`, so a signed-in
@@ -183,7 +196,7 @@ spec:
       # Sovereign's own node, address from the downward API) and the
       # per-minute enroll CronJob re-converges it. Credentials come from an
       # optional Secret, never from values.
-      version: 0.2.78
+      version: 0.2.80
       sourceRef:
         kind: HelmRepository
         name: bp-guacamole
@@ -201,8 +214,19 @@ spec:
     # The kinds AccessTarget and AccessGrant ride in the chart's crds/; Helm
     # skips crds/ on an upgrade unless this says CreateReplace.
     crds: CreateReplace
+    # The upgrade first waits, 5 minutes at most, until slot 63 has written
+    # the recordings binding below; till then the running controller keeps its
+    # Pod and its binding. A failed upgrade is tried again without an end, at
+    # first within seconds, later at most 15 minutes apart. Flux rolls back
+    # before each try; after a failed wait that restarts nothing, as the
+    # upgrade had changed no workload. Not upgrade.strategy: a Sovereign still
+    # on Flux 2.4 refuses that field, and with it this whole kit.
     remediation:
-      retries: 3
+      retries: -1
+  # The rollback does not wait for the workloads, so a Pod that is not ready
+  # cannot make it fail.
+  rollback:
+    disableWait: true
   # Per-Sovereign overlay surface. The Sovereign's FQDN is interpolated
   # at Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute env hook (see clusters/_template/README.md +
@@ -219,6 +243,11 @@ spec:
       name: platform-placement
       valuesKey: bp-guacamole.yaml
       optional: true
+    # ACC-222: access.rdp.accounts (names, no credential); absent, it is empty and fails closed.
+    - kind: ConfigMap
+      name: bp-guacamole-rdp-accounts
+      valuesKey: values.yaml
+      optional: true
   values:
     # #4885 / #4892: global.imageRegistry override seam for the step-07 cutover
     # image-registry pivot (imageRegistryPivot.additionalHRs). step-07 patches
@@ -226,6 +255,7 @@ spec:
     # file — the sed matches `^      imageRegistry:`, so the 6-space indent is
     # REQUIRED. Empty default = verbatim ghcr.io (byte-identical pre-cutover).
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     # ── Access plane (ADR-0033) ─────────────────────────────────────────
     # The source of the access controller's events is
@@ -234,19 +264,42 @@ spec:
     access:
       sovereignFQDN: ${SOVEREIGN_FQDN}
       regionID: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
-      # Cross-region singleton (#5358, decision A21). This slot installs on
-      # EVERY region's control plane; the access controller runs once per
-      # Sovereign, in the primary region, and the secondary renders its
-      # Service as a ClusterMesh stub. `enabled` follows
+      # Cross-region (#5358, ACC-250). This slot installs on EVERY region's
+      # control plane, and the access controller runs in each: it opens the
+      # sessions of its own region's targets and sends the browser to the
+      # broker of another region's target, guacamole-<region id>.<fqdn>
+      # (slot 13c's gate guacamole-region). `enabled` follows
       # SOVEREIGN_ENABLE_CNPG_PAIR — a single-region prov leaves it false.
       crossRegion:
         enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+        # The ids of the Sovereign's regions, the region registry substitute
+        # slots 08, 09 and 15a read. MUST stay quoted: SOVEREIGN_REGIONS_JSON
+        # is a JSON array string.
+        regions: '${SOVEREIGN_REGIONS_JSON:-}'
         # Per-region cloud-init substitute (primary on region-A + on every
         # single-region prov, secondary on region-B).
         role: ${SOVEREIGN_REGION_ROLE:=primary}
+        # The writer region's canonical id (ADR-0027 R4), read exactly as slots
+        # 10 and 11 read it (SOV-147): first boot does NOT write
+        # SOVEREIGN_WRITER_REGION_ID, so the read falls back to
+        # SOVEREIGN_PRIMARY_REGION, which first boot writes in every region;
+        # the ConfigMap flux-system/sovereign-writer (Continuum) overrides it on
+        # a promotion. Both regions of a pair therefore name the same writer.
+        # Its controller alone backs the Service access-controller-global of
+        # the common host. MUST stay quoted.
+        writerRegion: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
         # Peer ClusterMesh cluster name(s) — the SAME source var bp-harbor (19),
         # bp-postgres (16a/16c/16d) and bp-cnpg-pair (16b) consume.
         peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
+      # ACC-108: the fence of the session pods, on in every region: the
+      # admission policy access-session-pods (only the access controller
+      # creates a session pod, of the fixed shape; no session label changes)
+      # and the network policy access-session-base. Rollback: false here
+      # removes them; when pods are refused across the cluster, delete the
+      # binding access-session-pods first.
+      session:
+        admissionPolicy: true
+        basePolicy: true
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for guacamole (the
     # canonical instance representation every console surface reads),

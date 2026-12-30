@@ -104,8 +104,8 @@ export function OverviewTab({ hub }: { hub: Hub }) {
         <Tile
           id="runtime"
           label="Runtime findings to decide"
-          value={read(runtime, (items) => items.length)}
-          reason={runtime.error ? errorSentence(runtime.error) : undefined}
+          value={read(runtime, (a) => (a.known ? (a.items ?? []).length : null))}
+          reason={runtime.error ? errorSentence(runtime.error) : runtime.data && !runtime.data.known ? `Not known: ${runtime.data.reason}` : undefined}
         />
         <Tile
           id="backups"
@@ -189,7 +189,7 @@ const WORKLOAD_COLUMNS: Column<SubjectRow>[] = [
   { id: 'critical', label: 'Critical', value: (r) => nullIfUnscanned(r, r.vulnerabilities.critical) },
   { id: 'high', label: 'High', value: (r) => nullIfUnscanned(r, r.vulnerabilities.high) },
   { id: 'fixable', label: 'Fixable', value: (r) => nullIfUnscanned(r, r.vulnerabilities.fixable) },
-  { id: 'runtime', label: 'Runtime findings', value: (r) => r.runtimeOpen ?? null, render: (r) => r.runtimeOpen ?? <span className="text-[var(--color-text-dim)]">n/a not delivered</span> },
+  { id: 'runtime', label: 'Runtime findings', value: (r) => r.runtimeOpen ?? null, render: (r) => r.runtimeOpen ?? <span className="text-[var(--color-text-dim)]" title={r.runtimeReason}>n/a</span> },
   { id: 'exposure', label: 'Exposure', value: (r) => r.exposure },
   { id: 'organization', label: 'Organization', value: (r) => r.organization || null },
   { id: 'application', label: 'Application', value: (r) => r.application || null },
@@ -213,7 +213,7 @@ function PostureCard({ p, checks, go }: { p: PostureRow; checks: CheckRow[]; go:
                 <button key={a.id} type="button" data-testid={`posture-axis-${a.id}`} onClick={() => go({ axis: a.id }, 'readiness')} className="mb-2 block w-full text-left text-xs">
                   <span className="mr-2 font-medium text-[var(--color-text-strong)]">{a.title || a.id}</span>
                   <ScoreCell value={a.value} level={a.level} reason={a.reason} />
-                  <span className="ml-2 text-[var(--color-text-dim)]">Sovereign {p.comparison[a.id] ?? 'n/a'}</span>
+                  {Object.keys(p.comparison ?? {}).length > 0 ? <span className="ml-2 text-[var(--color-text-dim)]">Sovereign {p.comparison[a.id] ?? 'n/a'}</span> : null}
                   <span className="block text-[var(--color-text-dim)]">
                     {a.gap
                       ? `Biggest gap: ${c?.title || a.gap}, ${a.gapLost} weight lost. Fix: ${c?.remediation || 'none given'} (${c?.ownerSide === 'sovereign' ? 'sovereign-admin' : 'Organization'}).`

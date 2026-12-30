@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenc="http://schemas.xmlsoap.org/soap/encoding/" xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<RetrievePropertiesExResponse xmlns="urn:vim25">
+<returnval>
+<objects>
+<obj type="VirtualMachineSnapshot">snapshot-7</obj>
+<propSet>
+<name>config.hardware.device</name>
+<val xsi:type="ArrayOfVirtualDevice">
+<VirtualDevice xsi:type="ParaVirtualSCSIController">
+<key>1000</key>
+<deviceInfo><label>SCSI controller 0</label><summary>VMware paravirtual SCSI</summary></deviceInfo>
+<controllerKey>100</controllerKey>
+<unitNumber>3</unitNumber>
+<busNumber>0</busNumber>
+<device>2000</device>
+<hotAddRemove>true</hotAddRemove>
+<sharedBus>noSharing</sharedBus>
+<scsiCtlrUnitNumber>7</scsiCtlrUnitNumber>
+</VirtualDevice>
+<VirtualDevice xsi:type="VirtualDisk">
+<key>2000</key>
+<deviceInfo><label>Hard disk 1</label><summary>8,388,608 KB</summary></deviceInfo>
+<backing xsi:type="VirtualDiskFlatVer2BackingInfo">
+<fileName>[datastore1] app01/app01.vmdk</fileName>
+<datastore type="Datastore">datastore-11</datastore>
+<diskMode>persistent</diskMode>
+<split>false</split>
+<writeThrough>false</writeThrough>
+<thinProvisioned>true</thinProvisioned>
+<uuid>6000C29a-1b2c-3d4e-5f60-718293a4b5c6</uuid>
+<changeId>52 3c 9b 1a 7e 44 0f 21-8d 6a 55 b0 c2 19 e7 4d/14</changeId>
+<contentId>7f1e2d3c4b5a69788796a5b4c3d2e1f0</contentId>
+<digestEnabled>false</digestEnabled>
+<sharing>sharingNone</sharing>
+</backing>
+<controllerKey>1000</controllerKey>
+<unitNumber>0</unitNumber>
+<capacityInKB>8388608</capacityInKB>
+<capacityInBytes>8589934592</capacityInBytes>
+</VirtualDevice>
+</val>
+</propSet>
+</objects>
+</returnval>
+</RetrievePropertiesExResponse>
+</soapenv:Body>
+</soapenv:Envelope>

@@ -192,7 +192,7 @@ func TestScanRunEndsWithTheMatchAndWritesTheVulnerabilityReport(t *testing.T) {
 	}
 	fail := list[1].(map[string]interface{})
 	props := fail["properties"].(map[string]interface{})
-	if fail["severity"] != "high" || props["fixedVersion"] != "4.17.19" || props["installedVersion"] != "4.17.15" || props["publishedAt"] != lodash.PublishedAt {
+	if fail["severity"] != "high" || props["fixedVersion"] != "4.17.19" || props["installedVersion"] != "4.17.15" || props["publishedAt"] != lodash.PublishedAt || props["exposure"] != "other" {
 		t.Errorf("the fail result is %v", fail)
 	}
 	summary, _, _ := unstructured.NestedMap(rep.Object, "summary")
@@ -309,5 +309,45 @@ func TestVulnerabilityReportOrderAndCut(t *testing.T) {
 	summary, _, _ := unstructured.NestedMap(rep.Object, "summary")
 	if len(results(rep)) != MaxReportResults || rep.GetAnnotations()[AnnotationResultsTruncated] != "true" || count(summary["fail"]) != 250 || results(rep)[0] != "vulnerability-database/database-age=warn" {
 		t.Fatalf("%d results, annotations %v, summary %v", len(results(rep)), rep.GetAnnotations(), summary)
+	}
+}
+
+// Each advisory result names the exposure of its Machine: internet when any address is
+// public, other otherwise. The database age is no vulnerability and names none.
+func TestVulnerabilityResultsNameTheExposureOfTheMachine(t *testing.T) {
+	f := runner.Findings{DatabaseVersion: dbFresh, Vulnerabilities: []runner.Finding{lodash}}
+	previous := VulnerabilityReport(&v1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "cp-1", Namespace: ns}}, "r0",
+		runner.Findings{DatabaseVersion: dbFresh, Vulnerabilities: []runner.Finding{{ID: "CVE-0", Package: "z", Severity: "low"}}}, "k", nil, t0)
+	for name, c := range map[string]struct {
+		types []string
+		want  string
+	}{
+		"no address":                    {nil, "other"},
+		"private addresses only":        {[]string{"Private", "Internal"}, "other"},
+		"a public address among others": {[]string{"Private", "Public"}, "internet"},
+		"a type in another case":        {[]string{"public"}, "other"},
+	} {
+		m := &v1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "cp-1", Namespace: ns, UID: "uid-cp-1"}}
+		for _, ty := range c.types {
+			m.Status.Addresses = append(m.Status.Addresses, v1alpha1.Address{Type: ty, IP: "192.0.2.1"})
+		}
+		if got := Exposure(m); got != c.want {
+			t.Errorf("%s: the exposure is %q, want %q", name, got, c.want)
+		}
+		rep := VulnerabilityReport(m, "r1", f, "k", previous, t0)
+		list, _, _ := unstructured.NestedSlice(rep.Object, "results")
+		got := []string{}
+		for _, r := range list {
+			row := r.(map[string]interface{})
+			props, _ := row["properties"].(map[string]interface{})
+			s := row["policy"].(string) + "=" + row["result"].(string)
+			if e, ok := props["exposure"]; ok {
+				s += "/" + e.(string)
+			}
+			got = append(got, s)
+		}
+		if want := []string{"vulnerability-database=pass", "CVE-2020-8203=fail/" + c.want, "CVE-0=pass/" + c.want}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the results are %q, want %q", name, got, want)
+		}
 	}
 }

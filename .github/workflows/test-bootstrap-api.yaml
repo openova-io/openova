@@ -14,28 +14,37 @@ name: Test — Bootstrap API (Go)
 # would move a term the guard asserts on and never run the guard — green by
 # absence of measurement, the same fail-open shape as the go-test cache trap
 # #6235 closes. The added paths are the ones that guard reads:
-#   platform/newapi/chart/**                          sidecar + CNPG limits
-#   platform/openclaw/chart/**                        the controller's 250m term
 #   core/controllers/organization/internal/gitops/**  planQuotaTable["s"] — the cap
-#   core/services/provisioning/gitops/**              the OTHER per-Org producer,
-#                                                     cross-checked door-to-door
 # The test TestSchemasMatchSources of internal/intent reads the definition files
 # its schema bundle is built from (CTL-160):
 #   products/catalyst/chart/crds/**                   the CRDs and their samples
 #   products/continuum/chart/crds/**                  the Continuum CRD (CTL-815)
 #   platform/crossplane-claims/chart/templates/crds/** the UserAccess CRD
+#   platform/guacamole/chart/crds/**                  the AccessTarget and AccessGrant
+#                                                     CRDs (ACC-121); the routes of
+#                                                     internal/accessintent check their
+#                                                     rules too (ACC-202)
+#   products/vm-migration/chart/crds/**               the migration CRDs, whose schemas
+#                                                     the routes of internal/migration
+#                                                     validate against (MIG-151)
+#   products/vm-migration/api/v1alpha1/testdata/examples.yaml
+#                                                     the example objects the tests of
+#                                                     internal/migration submit (MIG-151)
+#   products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml
+#                                                     the example MigrationWave the tests
+#                                                     of internal/migration submit (MIG-170)
 # The test TestDefaultsAreTheContracts of internal/sovself reads the published
 # schema of the variables document (SOV-180):
 #   docs/contracts/c5-upstream-variables.schema.json
 # The test TestSchemaCopyMatchesSource of internal/blueprintedit keeps its
 # embedded copy of the Blueprint file schema (contract C1) equal to (SVC-200):
 #   platform/_schemas/blueprint.schema.json
-# The release tests of internal/lifecycle run the kit rewrite and the pin
-# extractor of the cutover chart, the lines of step 03 that read the pull
-# credential in a follower region (#7938), and check the route against the
-# API's ClusterRole (#7922):
-#   platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml
-#   platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml
+# The placement test of internal/handler installs the mail server of an
+# Organization on two regions, as its Blueprint declares it:
+#   platform/stalwart-tenant/blueprint.yaml
+# The release tests of internal/lifecycle run the lines of step 03 that read
+# the pull credential in a follower region (#7938), and check the route against
+# the API's ClusterRole (#7922):
 #   platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
 # and, since a delivery runs the candidate's own mechanism (#7938), the release
 # scripts and contract the cutover chart carries, which the tests render with
@@ -44,10 +53,9 @@ name: Test — Bootstrap API (Go)
 #   products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
 # and the RBAC the release scripts run with: every kubectl call of a replayed
 # delivery is checked against the runner account's rules as the chart renders
-# them, that account read from the pods of step 01 and step 03 (#7938):
+# them, that account read from the pods of step 03 (#7938):
 #   platform/self-sovereign-cutover/chart/templates/rbac.yaml
 #   platform/self-sovereign-cutover/chart/templates/_helpers.tpl
-#   platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml
 # The network-registry tests of internal/lifecycle read the two-region registry
 # fixture of the registry guard, and replay the registry's calls against the
 # role that the first-boot template binds to parent-bootstrap (#7938; the
@@ -59,64 +67,121 @@ name: Test — Bootstrap API (Go)
 #   scripts/check-zero-change-plan.sh
 #   infra/providers/_contract/**
 #   infra/providers/*/profile.yaml
+# The test TestTheSecretRegisterCopyIsCurrent of internal/compliance compares
+# the register of Secret objects that the API embeds with its source, so a
+# change of the source alone runs it:
+#   scripts/secret-guard-baselines/**
+# The test TestInputSync_AFollowersContinuumGetsTheWritersGitToken of
+# internal/crossregion reads the name of the Secret Continuum takes its Git
+# token from, which the API must copy to every follower region:
+#   products/continuum/chart/values.yaml
 on:
   push:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      # The package the API writes the hand-over archive with (SOV-655).
+      - 'core/controllers/pkg/custodybundle/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
       - 'scripts/check-zero-change-plan.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
-      - 'platform/newapi/chart/**'
-      - 'platform/openclaw/chart/**'
       - 'core/controllers/organization/internal/gitops/**'
-      - 'core/services/provisioning/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
+      - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
+      - 'platform/guacamole/chart/crds/**'
+      - 'products/vm-migration/chart/crds/**'
+      - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml'
-      - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
+      - 'platform/stalwart-tenant/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
-      - 'platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
     branches: [main]
   pull_request:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      # The package the API writes the hand-over archive with (SOV-655).
+      - 'core/controllers/pkg/custodybundle/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
       - 'scripts/check-zero-change-plan.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
-      - 'platform/newapi/chart/**'
-      - 'platform/openclaw/chart/**'
       - 'core/controllers/organization/internal/gitops/**'
-      - 'core/services/provisioning/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
+      - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
+      - 'platform/guacamole/chart/crds/**'
+      - 'products/vm-migration/chart/crds/**'
+      - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
-      - 'platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml'
-      - 'platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
+      - 'platform/stalwart-tenant/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
-      - 'platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
+      - 'clusters/_template/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/steps.go'
+      - 'core/cmd/sovereign-ops/internal/sovereignobject/**'
+      - 'core/controllers/pkg/offer/default-offer.json'
+      - 'core/controllers/pkg/upstream/contract/c5-kit-keys.txt'
+      - 'core/services/catalog/handlers/seed.go'
+      - 'core/services/provisioning/handlers/consumer.go'
+      - 'core/services/tenant/handlers/handlers.go'
+      - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
+      - 'docs/contracts/C9-mutating-routes.yaml'
+      - 'docs/contracts/c5-kit-keys-settable.txt'
+      - 'docs/contracts/c5-kit-keys.txt'
+      - 'infra/node-content/Containerfile'
+      - 'infra/node-content/manifest.yaml'
+      - 'infra/providers/**'
+      - 'keys/release-cosign.pub'
+      - 'platform/_capabilities/**'
+      - 'platform/_schemas/capability.schema.json'
+      - 'platform/cilium/chart/Chart.yaml'
+      - 'platform/cilium/chart/values.yaml'
+      - 'platform/cluster-classes/**'
+      - 'platform/cnpg/**'
+      - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml'
+      - 'platform/crossplane-claims/chart/values.yaml'
+      - 'platform/gateway-api/chart/Chart.yaml'
+      - 'platform/keycloak/chart/values.yaml'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/machine-operations/chart/**'
+      - 'platform/object-bucket/**'
+      - 'platform/self-sovereign-cutover/**'
+      - 'platform/wordpress-tenant/**'
+      - 'products/catalyst/bootstrap/ui/src/pages/sovereign/posture/history-answer.json'
+      - 'products/catalyst/chart/templates/api-deployment-kustomize.yaml'
+      - 'products/catalyst/chart/values.yaml'
+      - 'products/chargeback/internal/offerpub/testdata/published-offer.json'
+      - 'products/machine-runner/content/playbooks/**'
+      - 'products/openova-mcp/**'
+      - 'scripts/oscal/oscal_assessment-results_schema.json'
+      - 'scripts/oscal/oscal_component_schema.json'
   workflow_dispatch:
 
 jobs:
@@ -125,6 +190,25 @@ jobs:
     defaults:
       run:
         working-directory: products/catalyst/bootstrap/api
+    # The time limit of one package's tests (go test -timeout; Go's default is
+    # the same 10m, now stated). Measured on the CI runner in the two days to 4
+    # December 2026: internal/handler took 458 s to 574 s and internal/lifecycle
+    # 266 s to 596 s, and both timed out at 10m on loaded runners (pull requests
+    # 9648, 9652). Their tests were made faster at the cause (a live DNS lookup,
+    # a catalog read and a discovery probe of an unreachable cluster waited out
+    # per test, a real retry backoff, process-bound tests that share nothing run
+    # one after another): under -race on an 8-core development machine handler
+    # went from 670 s to 211 s and lifecycle from 290 s to 50 s. internal/jobs,
+    # not touched by that repair, took 30 s to 329 s on the CI runner by machine
+    # load. By 18 December handler took 416 s again on that machine (545 s to
+    # 600 s on the CI runner): five wipe tests reached the real Hetzner API and
+    # Object Storage, and the pair test of SVC-300 (156 s, the longest path of
+    # the package) read and wrote through a loopback Gitea server per case and
+    # ran its 1,552 cases, which share nothing, one after another. Both now
+    # answer inside the process and the cases run as parallel subtests: 255 s,
+    # the pair test 30 s.
+    env:
+      GO_TEST_TIMEOUT: 10m
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -133,7 +217,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
 
       - name: Download modules
         run: go mod download
@@ -156,4 +240,4 @@ jobs:
         run: go vet ./...
 
       - name: Run unit + integration tests
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -timeout "$GO_TEST_TIMEOUT" ./...

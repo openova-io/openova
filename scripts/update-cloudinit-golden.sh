@@ -5,12 +5,12 @@
 # cloud-init template with two fixtures (hetzner and huawei), strips the comment
 # lines as the provider modules do, and gives the SHA-256 of each render as an
 # output (sha256_hetzner, sha256_huawei). It also gives the SHA-256 of every
-# file cloud-init writes from each render, a packed (gz+b64) entry decoded
+# file cloud-init writes from each render, a seal key (b64) entry decoded
 # (#7893), and the whole golden file as the output golden_json. Its run "golden"
 # compares these outputs with the values stored in golden.auto.tfvars.json. So
 # a change to the rendered cloud-init fails that run until the stored values
 # are updated, and a change that only alters how the render carries a file
-# (packing it, say) keeps the file values.
+# (its indent in the block, say) keeps the file values.
 #
 # This script computes the values and writes that file. Run it when a
 # change to the rendered cloud-init is intended, commit the file with the
@@ -95,22 +95,27 @@ self_test() {
   tpl="$tree/infra/providers/_shared/cloudinit-control-plane.tftpl"
 
   # A fresh copy of what the render test reads: the shared template with the
-  # test folder, the folders of the committed Kustomization files, and the
-  # substitutes file of every pack, which render.tf reads (CLD-131). Every
-  # folder under clusters/ that render.tf reads is copied here, or the render
-  # in the copy fails (SEC-153: the bootstrap Secrets' manifests).
+  # test folder, the whole of clusters/_template, and the substitutes file of
+  # every pack, which render.tf reads (CLD-131). render.tf reads the committed
+  # Kustomization files, the bootstrap Secrets' manifests (SEC-153) and scans
+  # every file of the kit for the keys it reads (SOV-147), so the copy takes
+  # the folder whole, or the render or the scan in the copy differs from the
+  # checkout's.
   fresh() {
     rm -rf "$tree"
-    mkdir -p "$tree/infra/providers" "$tree/clusters/_template/infrastructure"
+    mkdir -p "$tree/infra/providers" "$tree/clusters"
     cp -R "$ROOT/infra/providers/_shared" "$tree/infra/providers/_shared"
-    cp -R "$ROOT/clusters/_template/infrastructure/providers" "$tree/clusters/_template/infrastructure/providers"
-    cp -R "$ROOT/clusters/_template/bootstrap-secrets" "$ROOT/clusters/_template/root" "$ROOT/clusters/_template/providers" "$tree/clusters/_template/"
+    cp -R "$ROOT/clusters/_template" "$tree/clusters/_template"
     local f pack
     for f in "$ROOT"/infra/providers/*/provider-substitutes.yaml.tftpl; do
       pack="$(basename "$(dirname "$f")")"
       mkdir -p "$tree/infra/providers/$pack"
       cp "$f" "$tree/infra/providers/$pack/provider-substitutes.yaml.tftpl"
     done
+    # render.tf reads the contract C5 schema for the keys that first boot
+    # leaves out at their default (SOV-153).
+    mkdir -p "$tree/docs/contracts"
+    cp "$ROOT/docs/contracts/c5-upstream-variables.schema.json" "$tree/docs/contracts/"
   }
   # expect <pass|fail> <text the output must hold> <name of the case>
   expect() {
@@ -124,16 +129,66 @@ self_test() {
       failed=1
     fi
   }
+  # change_flux_line <line> <new line>: in the copy, the line of the Flux
+  # bootstrap document /var/lib/catalyst/flux-bootstrap.yaml becomes <new
+  # line>, by its line in the template (the body is six spaces deeper there).
+  # It first renders the copy (the output flux_bootstrap_yaml) and asserts
+  # that the rendered document and the template each hold the line exactly
+  # once; else it prints a sentence naming the line and both counts, changes
+  # nothing, and exits 1.
+  change_flux_line() {
+    local line="$1" new="$2" state="$WORK/flux.tfstate" in_doc in_tpl
+    rm -f "$state"
+    if ! "$TOFU_BIN" -chdir="$dir" init -input=false -no-color > "$WORK/init.log" 2>&1 \
+      || ! "$TOFU_BIN" -chdir="$dir" apply -auto-approve -input=false -no-color -state="$state" > "$WORK/apply.log" 2>&1 \
+      || ! "$TOFU_BIN" -chdir="$dir" output -no-color -state="$state" -raw flux_bootstrap_yaml > "$WORK/flux.yaml"; then
+      echo "the copy did not render, so the line '$line' of the Flux bootstrap document cannot be checked"
+      return 1
+    fi
+    in_doc=$(grep -c -x -F -- "$line" "$WORK/flux.yaml" || true)
+    in_tpl=$(grep -c -x -F -- "      $line" "$tpl" || true)
+    if [ "$in_doc" != 1 ] || [ "$in_tpl" != 1 ]; then
+      echo "the line '$line' is in the rendered flux-bootstrap.yaml $in_doc times and in the template $in_tpl times, not once each: changing it would change no line or more than one"
+      return 1
+    fi
+    L="      $line" N="      $new" awk '$0 == ENVIRON["L"] { print ENVIRON["N"]; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
+  }
+  # guard_refuses <line> <count the sentence names> <name of the case>: the
+  # template must be as it was before the call.
+  guard_refuses() {
+    local out
+    cp "$tpl" "$WORK/tpl.before"
+    if out=$(change_flux_line "$1" '  golden self-test') ; then
+      echo "FAIL  $3: the line '$1' was changed"
+      failed=1
+    elif [[ "$out" == *"'$1' is in the rendered flux-bootstrap.yaml $2"* ]] && cmp -s "$tpl" "$WORK/tpl.before"; then
+      echo "ok    $3"
+    else
+      echo "FAIL  $3: the sentence does not name the line '$1' $2, or the template changed: $out"
+      failed=1
+    fi
+  }
 
   fresh
   expect pass 'run "golden"... pass' "the committed golden file matches the render"
+
+  # SOV-147: a copy without the kit fails the scan's own assertion, never
+  # passes as a kit that reads no copy.
+  fresh
+  rm -rf "$tree/clusters/_template/bootstrap-kit"
+  expect fail 'SOV-147: the scan found no file of the kit' "a copy without the kit fails the scan of the kit"
 
   fresh
   sed -i '1a # golden self-test: a comment line' "$tpl"
   expect pass 'run "golden"... pass' "a new comment line in the template changes no hash"
 
+  # The operative line goes at the end of the shell form (after its last
+  # runcmd line, the line before the fork to the image tail), the form the
+  # golden fixtures render: appended after the last "%{ endif ~}" it would
+  # land in the image form too, whose own run (image_form) refuses any key
+  # but write_files and runcmd.
   fresh
-  printf 'golden_self_test: "an operative line"\n' >> "$tpl"
+  sed -i '/^  - \${fail_mark_cmd}cloud-init-complete||true$/a golden_self_test: "an operative line"' "$tpl"
   expect fail 'the hetzner fixture renders to SHA-256' "a new operative line in the template fails the hetzner hash"
   expect fail 'the huawei fixture renders to SHA-256' "a new operative line in the template fails the huawei hash"
 
@@ -149,12 +204,35 @@ self_test() {
   rm -f "$dir/$GOLDEN_NAME"
   expect fail 'run "golden"... fail' "a missing golden file fails the run"
 
-  # #7893: the file hashes. A changed line inside the packed Flux bootstrap
+  # #7893: the file hashes. A changed line inside the Flux bootstrap
   # document fails the hash of that file, and a wrong stored file hash fails
   # the run even when the render hash is right.
+  # The line the case changes is the cosign check of the catalogue: SOV-510
+  # made the verified kit artifact the only source of first boot, with no
+  # fall-back, so that line stays while the document holds a catalogue at
+  # all. Until SOV-510 the case changed the GitRepository's "interval: 1m";
+  # SOV-510 removed that line, the edit changed nothing and the case passed
+  # where it must fail. change_flux_line refuses a line that is not in the
+  # rendered document exactly once, so the case cannot rot that way again.
   fresh
-  sed -i 's|^        interval: 1m$|        interval: 2m|' "$tpl"
-  expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the packed Flux bootstrap document fails its file hash"
+  local why
+  if why=$(change_flux_line '  verify: {provider: cosign,secretRef: {name: release-signing-key}}' '  verify: {provider: notation,secretRef: {name: release-signing-key}}'); then
+    expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the Flux bootstrap document fails its file hash"
+  else
+    echo "FAIL  a changed line of the Flux bootstrap document fails its file hash: $why"
+    failed=1
+  fi
+
+  # The guard of that case has teeth: a line the rendered document does not
+  # hold (the removed GitRepository's), or holds twice (a line this case adds
+  # twice to the copy's document, so the case does not depend on how many
+  # objects the document holds), is refused with a sentence that names it,
+  # and the template stays as it was.
+  fresh
+  guard_refuses '  interval: 1m' '0 times' "the case's guard refuses a line the rendered Flux bootstrap document does not hold"
+  fresh
+  awk '$0 == "  - path: /var/lib/catalyst/flux-bootstrap.yaml" { f = 1 } f && $0 == "    content: |" { print; print "      golden-self-test: twice"; print "      golden-self-test: twice"; f = 0; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
+  guard_refuses 'golden-self-test: twice' '2 times' "the case's guard refuses a line the rendered Flux bootstrap document holds more than once"
 
   fresh
   sed -i 's|^    "/etc/rancher/k3s/registries.yaml": "[0-9a-f]*"|    "/etc/rancher/k3s/registries.yaml": "0000000000000000000000000000000000000000000000000000000000000000"|' "$dir/$GOLDEN_NAME"
@@ -162,7 +240,7 @@ self_test() {
 
   # The writer: after the template changed, writing the golden file makes the run pass again.
   fresh
-  printf 'golden_self_test: "an operative line"\n' >> "$tpl"
+  sed -i '/^  - \${fail_mark_cmd}cloud-init-complete||true$/a golden_self_test: "an operative line"' "$tpl"
   if write_golden "$dir" > /dev/null; then
     expect pass 'run "golden"... pass' "the written golden file matches the changed render"
   else
@@ -184,7 +262,7 @@ self_test() {
     echo "self-test FAILED"
     return 1
   fi
-  echo "self-test passed: 11 cases"
+  echo "self-test passed: 14 cases"
 }
 
 case "${1:-}" in

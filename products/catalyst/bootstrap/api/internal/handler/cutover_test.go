@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 )
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -149,10 +152,52 @@ func installJobReactor(t *testing.T, client *fakek8s.Clientset, terminalConditio
 	})
 }
 
+// pivotClockFaked is true while a test runs on ackClock, so the fake handler
+// keeps that clock and its sleep counter.
+var pivotClockFaked bool
+
+// fastPivotClock gives the node-ack waits a clock that never waits on real
+// time: a sleep advances it by its duration at once. A test that reaches a
+// wait without the evidence fails at the wait's deadline straight away, with
+// the wait's own error, instead of after ten minutes of real time.
+func fastPivotClock(t *testing.T) {
+	t.Helper()
+	if pivotClockFaked {
+		return
+	}
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	savedNow, savedSleep := registrypivot.Now, registrypivot.Sleep
+	t.Cleanup(func() { registrypivot.Now, registrypivot.Sleep = savedNow, savedSleep })
+	registrypivot.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	registrypivot.Sleep = func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+		return nil
+	}
+}
+
 // fakeHandlerWithCutover wires a Handler bound to a fake clientset
-// pre-seeded with the given objects.
+// pre-seeded with the given objects. Unless the test declares its own regions,
+// the Sovereign is declared single-region: the registry pivot never infers
+// the region count from an absence (SOV-250). The check reads the value, not
+// the presence: an earlier test of the package can leave the variable set
+// but empty, which declares no region. The node-ack waits run on a fake
+// clock, so no test waits on real time.
 func fakeHandlerWithCutover(t *testing.T, objs ...k8sruntime.Object) (*Handler, *fakek8s.Clientset) {
 	t.Helper()
+	if strings.TrimSpace(os.Getenv("CATALYST_CONFIGURED_REGIONS")) == "" {
+		t.Setenv("CATALYST_CONFIGURED_REGIONS", "hw-me-east-215-a-rtz-prod")
+	}
+	fastPivotClock(t)
 	client := fakek8s.NewSimpleClientset(objs...)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCutoverDepsFactory(func() (*cutoverDeps, error) {
@@ -1718,6 +1763,7 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 			"step.vcluster-registry-pivot.result":    "failed",
 			"step.vcluster-registry-pivot.startedAt": "2026-06-15T04:58:30Z",
 			"failedStep":                             "vcluster-registry-pivot",
+			"ownerWaitStep":                          "vcluster-registry-pivot",
 		},
 	}
 	// A GENUINE failure (BackoffLimitExceeded) — exactly the hw139 step-10
@@ -1790,6 +1836,11 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 	if cm.Data["cutoverComplete"] != "true" {
 		t.Errorf("cutoverComplete = %q, want true (operator /start must re-run a genuinely-failed step)", cm.Data["cutoverComplete"])
 	}
+	// Only the new Job may say that the step waits for the owner: a mark of the
+	// Job before it would excuse a real failure of this one.
+	if cm.Data["ownerWaitStep"] != "" {
+		t.Errorf("ownerWaitStep = %q after a new Job was created, want it empty", cm.Data["ownerWaitStep"])
+	}
 	if cm.Data["step.vcluster-registry-pivot.result"] != "success" {
 		t.Errorf("step.vcluster-registry-pivot.result = %q, want success", cm.Data["step.vcluster-registry-pivot.result"])
 	}
@@ -1804,5 +1855,33 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 		t.Errorf("prior BackoffLimitExceeded Job %s still exists; want deleted before operator re-run", priorJobName)
 	} else if !apierrors.IsNotFound(gErr) {
 		t.Errorf("unexpected error checking prior Job deletion: %v", gErr)
+	}
+}
+
+// TestHandleCutoverStatus_SaysWhatTheOwnerHasToDo: the wait, the open request and
+// the time at which the bootstrap key was seen dead reach the console as fields.
+func TestHandleCutoverStatus_SaysWhatTheOwnerHasToDo(t *testing.T) {
+	h, _ := fakeHandlerWithCutover(t, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
+		Data: map[string]string{
+			"cutoverComplete": "false", "failedStep": "parent-release", "ownerWaitStep": "parent-release",
+			"ownerWait":               `{"reason":"bootstrap-key-still-valid","step":"parent-release","provider":"aws","detail":"d","checkedAt":"2026-12-25T08:00:00Z"}`,
+			"ownerKeyRequest":         `{"provider":"aws","fields":["access_key","secret_key"]}`,
+			"ownerBootstrapKeyDeadAt": "2026-12-25T08:30:00Z",
+		},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleCutoverStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereign/cutover/status", nil))
+	var got struct {
+		OwnerWait          struct{ Reason, Step, Provider string } `json:"ownerWait"`
+		OwnerKeyRequest    struct{ Fields []string }               `json:"ownerKeyRequest"`
+		BootstrapKeyDeadAt string                                  `json:"bootstrapKeyDeadAt"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerWait.Reason != "bootstrap-key-still-valid" || got.OwnerWait.Step != "parent-release" || got.OwnerWait.Provider != "aws" ||
+		len(got.OwnerKeyRequest.Fields) != 2 || got.BootstrapKeyDeadAt != "2026-12-25T08:30:00Z" {
+		t.Errorf("status response %s", rec.Body.String())
 	}
 }

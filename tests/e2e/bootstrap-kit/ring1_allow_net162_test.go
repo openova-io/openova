@@ -1,7 +1,7 @@
 package bootstrapkit
 
 // NET-162: ring 1 of default deny, observability and scanners. Kit slot 26
-// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the ten
+// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the nine
 // namespaces of the ring into enforcedNamespaces of bp-network-policies, and
 // each gets its rules from its allow file
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml). Five of
@@ -26,8 +26,7 @@ package bootstrapkit
 //     which Cilium matches only the local cluster;
 //  4. the dial table tests/acceptance/sovereign/policy-dials.yaml holds, for each
 //     namespace of ring 1, a row that expects allow and a row that expects deny
-//     with the namespace at one of its ends; falco has no allow row (its one
-//     flow out is to DNS names on the internet, which a row cannot name).
+//     with the namespace at one of its ends.
 
 import (
 	"encoding/json"
@@ -44,8 +43,9 @@ import (
 )
 
 // n162Ring1 is ring 1 without syft-grype, which leaves the ring with the
-// chart that removes it, and without alloy, whose slot FND-203 removed.
-var n162Ring1 = []string{"loki", "mimir", "tempo", "opentelemetry", "grafana", "reloader", "vpa", "trivy-system", "falco", "sigstore-system"}
+// chart that removes it, and without alloy and sigstore-system, whose slots
+// FND-203 and SEC-274 removed.
+var n162Ring1 = []string{"loki", "mimir", "tempo", "opentelemetry", "grafana", "reloader", "vpa", "trivy-system", "falco"}
 
 // n162Edge is one flow: from a namespace or an entity ("entity:<name>") to a
 // namespace, an entity or a DNS name outside the cluster ("dns:<name>"), on the
@@ -73,13 +73,24 @@ var n162Edges = []n162Edge{
 	{from: "entity:kube-apiserver", to: "opentelemetry", port: 9443},
 	{from: "grafana", to: "keycloak", port: 8080, peer: true},
 	{from: "mimir", to: "nats-system", port: 4222},
+	{from: "falco", to: "nats-system", port: 4222}, // the side-car of the runtime sensor publishes on the bus (CMP-101)
 	// Flows of the charts that the former entries did not name.
 	{from: "catalyst-system", to: "mimir", port: 8080},
 	{from: "entity:kube-apiserver", to: "mimir", port: 8443},
-	{from: "entity:kube-apiserver", to: "sigstore-system", port: 8443},
 	{from: "entity:kube-apiserver", to: "vpa", port: 8000},
 	{from: "opentelemetry", to: "entity:host", port: 10250},
 	{from: "opentelemetry", to: "catalyst-system", port: 8080, app: "catalyst-api"},
+	// The metrics of the database instances, their archive's state among them.
+	{from: "opentelemetry", to: "chargeback", port: 9187},
+	{from: "opentelemetry", to: "cnpg", port: 9187},
+	{from: "opentelemetry", to: "gitea", port: 9187},
+	{from: "opentelemetry", to: "harbor", port: 9187},
+	{from: "opentelemetry", to: "newapi", port: 9187},
+	{from: "opentelemetry", to: "ops-records", port: 9187},
+	{from: "opentelemetry", to: "org-services", port: 9187},
+	{from: "opentelemetry", to: "powerdns", port: 9187},
+	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
+	{from: "opentelemetry", to: "shared-data", port: 9187},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "entity:kube-apiserver", port: 6443},
 	{from: "mimir", to: "entity:kube-apiserver", port: 6443},
@@ -87,13 +98,14 @@ var n162Edges = []n162Edge{
 	{from: "reloader", to: "entity:kube-apiserver", port: 6443},
 	{from: "vpa", to: "entity:kube-apiserver", port: 6443},
 	{from: "trivy-system", to: "entity:kube-apiserver", port: 6443},
-	{from: "sigstore-system", to: "entity:kube-apiserver", port: 6443},
 	// DNS names: the sign-on host of the slot's SOVEREIGN_FQDN, falcoctl's
-	// index and registry, the scan Jobs' registries and the slot's registryHost.
+	// index, registry and Sigstore mirror (it verifies the signature of the rules
+	// at every pod start), the scan Jobs' registries and the slot's registryHost.
 	{from: "grafana", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "falco", to: "dns:falcosecurity.github.io", port: 443},
 	{from: "falco", to: "dns:ghcr.io", port: 443},
 	{from: "falco", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	{from: "falco", to: "dns:tuf-repo-cdn.sigstore.dev", port: 443},
 	{from: "trivy-system", to: "dns:harbor.openova.io", port: 443},
 	{from: "trivy-system", to: "dns:ghcr.io", port: 443},
 	{from: "trivy-system", to: "dns:mirror.gcr.io", port: 443},
@@ -369,7 +381,7 @@ func TestNetworkPolicies_Ring1(t *testing.T) {
 		if !rows[ns]["deny"] {
 			t.Errorf("the dial table has no deny row for namespace %s of ring 1", ns)
 		}
-		if ns != "falco" && !rows[ns]["allow"] {
+		if !rows[ns]["allow"] {
 			t.Errorf("the dial table has no allow row for namespace %s of ring 1", ns)
 		}
 	}

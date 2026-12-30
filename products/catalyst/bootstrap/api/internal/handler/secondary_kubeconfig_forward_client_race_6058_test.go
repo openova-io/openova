@@ -2,10 +2,12 @@
 //
 // `secondaryKubeconfigForwardClient` is a plain package-level var. It is
 // WRITTEN by withChrootForwardClient's t.Cleanup restore
-// (secondary_kubeconfig_coverage_6015_test.go) and READ by
-// reforwardSecondaryKubeconfigsToChild, which runs on the detached
-// runSecondaryKubeconfigDelivery goroutine the #6015 tests spawn. Nothing
-// synchronises the two.
+// (secondary_kubeconfig_coverage_6015_test.go) and was READ by
+// reforwardSecondaryKubeconfigsToChild, which ran on the detached
+// runSecondaryKubeconfigDelivery goroutine the #6015 tests spawned. Nothing
+// synchronised the two. (SOV-340 deleted that loop; the one-shot hand-over
+// export is the reader now, also on a detached goroutine, so this guard
+// stays.)
 //
 // The #6015 tests signal that goroutine to stop (dep.Status = "wiped") but
 // never observe it stopping, so the restore can land while the loop is
@@ -56,9 +58,9 @@ func TestSecondaryKubeconfigForwardClientSeam_IsRaceFree(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 
-	// The READER — stands in for reforwardSecondaryKubeconfigsToChild's
-	// `client := secondaryKubeconfigForwardClient()` on the detached
-	// delivery goroutine.
+	// The READER — stands in for the export's
+	// `client := currentSecondaryKubeconfigForwardClient()` on its detached
+	// goroutine.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()

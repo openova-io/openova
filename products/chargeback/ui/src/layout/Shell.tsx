@@ -1,6 +1,7 @@
-import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import type { Me, Permission } from '../api/types'
+import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import type { Me, Module, Permission } from '../api/types'
 import { BuildNotice } from '../components/BuildNotice'
+import { Notice } from '../components/ui'
 import { useSession } from '../auth/session'
 import { t, type Key } from '../i18n'
 import { can, canPartner, customerIds, displayRole, isPartner, isSovereign, primaryPartnerId, roleLabel } from '../lib/access'
@@ -168,6 +169,43 @@ const PARTNER_NAV: readonly NavGroupSpec[] = [
 
 export type Lens = 'sovereign' | 'partner' | 'customer'
 
+/**
+ * The pages of the provider modules (BSS-150). No entry is on or off here:
+ * a page of a module is in the menu only while GET /api/v1/me lists the
+ * module, and a page opened by its address while the module is off shows the
+ * module's refusal, the sentence its routes answer. A page below one of these
+ * paths (a partner, a contract) belongs to the same module.
+ */
+export const MODULE_PAGES: Readonly<Record<string, Module>> = {
+  '/capacity': 'capacity',
+  '/partners': 'partners',
+  '/contracts': 'contracts',
+  '/finance/journal': 'finance',
+  '/finance/reconciliation': 'finance',
+  '/finance/periods': 'finance',
+  '/finance/accounts': 'finance',
+  // The outbox the documents leave by for the operator's billing system.
+  '/finance/outbox': 'external-billing',
+  // The partner lens reads its own partner: every page but the cost analysis
+  // and the statements, which are the customers' own.
+  '/partner/overview': 'partners',
+  '/partner/account': 'partners',
+  '/partner/margin': 'partners',
+  '/partner/retail': 'partners',
+  '/partner/users': 'partners',
+}
+
+/** The module a console path belongs to, null for none. */
+export function moduleOfPage(path: string): Module | null {
+  for (const [page, module] of Object.entries(MODULE_PAGES)) if (path === page || path.startsWith(page + '/')) return module
+  return null
+}
+
+/** Whether the engine listed the module as on; false while it listed none. */
+export function moduleOn(me: Me, module: Module | null): boolean {
+  return module === null || (me.modules ?? []).includes(module)
+}
+
 /** One group with its keys resolved against the active locale. */
 function resolve([title, items]: readonly [NavKey, readonly NavItemSpec[]]): NavGroup {
   // An item without a permission keeps a THREE-element tuple, exactly as the
@@ -182,28 +220,42 @@ export function navFor(me: Me): readonly NavGroup[] {
   const partner = isPartner(me)
   if (partner) {
     const partnerId = primaryPartnerId(me)
-    return PARTNER_NAV.map(([title, items]) => [title, items.filter(([, , , needs]) => !needs || canPartner(me, needs, partnerId))] as const)
+    return PARTNER_NAV.map(([title, items]) => [title, items.filter(([to, , , needs]) => moduleOn(me, moduleOfPage(to)) && (!needs || canPartner(me, needs, partnerId)))] as const)
       .filter(([, items]) => items.length > 0)
       .map(resolve)
   }
   const customerId = sovereign ? null : (customerIds(me)[0] ?? null)
   const groups = sovereign ? SOVEREIGN_NAV : CUSTOMER_NAV
   return groups
-    .map(([title, items]) => [title, items.filter(([, , , needs]) => !needs || can(me, needs, customerId))] as const)
+    .map(([title, items]) => [title, items.filter(([to, , , needs]) => moduleOn(me, moduleOfPage(to)) && (!needs || can(me, needs, customerId)))] as const)
     .filter(([, items]) => items.length > 0)
     .map(resolve)
 }
 
 export function Shell({ lens }: { lens?: Lens }) {
-  const { me, loading, logout } = useSession()
+  const { me, loading, error, logout, refresh } = useSession()
   const nav = useNavigate()
+  const { pathname } = useLocation()
   if (loading) return <div className="single muted">{t('shell.loading')}</div>
+  // The menu is built from GET /api/v1/me (BSS-150): when that read fails,
+  // the shell says so; it neither signs the user out nor guesses a menu.
+  if (!me && error)
+    return (
+      <div className="single stack">
+        <Notice kind="bad">{t('shell.menuUnreadable', { error })}</Notice>
+        <button onClick={() => void refresh()}>{t('shell.retry')}</button>
+      </div>
+    )
   if (!me) return <Navigate to="/signin" replace />
   const mine: Lens = isSovereign(me) ? 'sovereign' : isPartner(me) ? 'partner' : 'customer'
   if (lens && lens !== mine) return <Navigate to="/" replace />
 
   const groups = navFor(me)
   const role = displayRole(me)
+  // A page of a module that is off shows the module's refusal (BSS-150).
+  const module = moduleOfPage(pathname)
+  const refused = module !== null && !moduleOn(me, module) ? (me.module_refusals?.[module] ?? t('shell.modulesUnreadable')) : null
+  const modulesNote = me.modules === undefined ? t('shell.modulesUnreadable') : (me.modules_error ?? null)
   return (
     <div className="shell">
       <aside className="side">
@@ -225,6 +277,7 @@ export function Shell({ lens }: { lens?: Lens }) {
             ))}
           </div>
         ))}
+        {modulesNote ? <div className="muted small">{modulesNote}</div> : null}
         <div className="spacer" />
         <div className="who">
           {me.email}
@@ -248,9 +301,7 @@ export function Shell({ lens }: { lens?: Lens }) {
             so here, above everything, and stays until the page is reloaded. */}
         <BuildNotice />
         {me.profile && me.profile !== 'sovereign' ? <div className="banner">{t('shell.profileBanner', { profile: me.profile })}</div> : null}
-        <div className="main-inner">
-          <Outlet />
-        </div>
+        <div className="main-inner">{refused ? <Notice kind="warn">{refused}</Notice> : <Outlet />}</div>
       </main>
     </div>
   )

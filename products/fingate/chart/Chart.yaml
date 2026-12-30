@@ -1,0 +1,24 @@
+apiVersion: v2
+name: bp-fingate
+description: |
+  Open banking of one Organization (docs/adr/0034-later-products-ai-hub-and-open-banking.md): the
+  accounts, payments, funds confirmation and recurring payments APIs of the open-banking profile
+  for the partners the Organization approves, served on
+  fingate.<the Organization's domain> through a TLS passthrough of the Gateway, so fingate-api
+  terminates TLS and verifies each partner's client certificate itself. The registrar signs the
+  partners' client certificates through OpenBao and keeps one PartnerClient per partner
+  application; the API reads the accounts from the ledger named in the definitions. The developer
+  portal at fingate-portal.<the Organization's domain> takes developers' requests; a partner comes
+  to be only by the bank admin's approval, a commit of the Application's parameters.
+type: application
+version: 0.1.9
+appVersion: "0.1.9"
+annotations:
+  # No upstream chart: the workloads run the fingate image of this repo (products/fingate).
+  catalyst.openova.io/no-upstream: "true"
+  # The workloads render only when the database binding is set (the application controller
+  # writes it), so the default values render the ServiceAccounts alone.
+  catalyst.openova.io/smoke-render-mode: default-off
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

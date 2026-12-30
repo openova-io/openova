@@ -29,7 +29,7 @@ func standInSweepKinds(t *testing.T, count int, fail string) *[]sweepCall {
 	var fake []sweepKind
 	for _, k := range orig {
 		name := k.name
-		fake = append(fake, sweepKind{name: name, budget: k.budget, sweep: func(_ *Provider, _ context.Context, _, _, _, region string, protected map[string]struct{}, destructive bool, _ func(string)) (int, error) {
+		fake = append(fake, sweepKind{name: name, budget: k.budget, sweep: func(_ *Provider, _ context.Context, _ hwCreds, region string, protected map[string]struct{}, destructive bool, _ func(string)) (int, error) {
 			calls = append(calls, sweepCall{kind: name, region: region, protected: protected, destructive: destructive})
 			if name == fail {
 				return count, errors.New("list failed")
@@ -41,7 +41,7 @@ func standInSweepKinds(t *testing.T, count int, fail string) *[]sweepCall {
 	return &calls
 }
 
-var sweepCreds = providers.ProviderCreds{Raw: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"}}
+var sweepCreds = providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}
 
 // TestSweepKinds_TheFiveSweeps — the kind names are the janitor's log keys
 // (orphanEIPsDeleted ... orphanOBSBucketsWouldReap, #5545): they must not change.
@@ -84,12 +84,12 @@ func TestSweepOrphans_EveryKindGetsTheInput(t *testing.T) {
 	}
 }
 
-// TestSweepOrphans_RegionFromTheCredentialsThenTheDefault — the handler
-// passes no region literal: the adapter reads the credentials' region and
-// falls back to its own default.
-func TestSweepOrphans_RegionFromTheCredentialsThenTheDefault(t *testing.T) {
+// TestSweepOrphans_RegionFromTheCredentials — the handler passes no region
+// literal: the adapter reads the region of the call's settings, and holds no
+// default of its own (CLD-162: a call without one is refused).
+func TestSweepOrphans_RegionFromTheCredentials(t *testing.T) {
 	calls := standInSweepKinds(t, 0, "")
-	withRegion := providers.ProviderCreds{Raw: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj", "region": "region-y"}}
+	withRegion := providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj", "region": "region-y"})}
 	if _, err := New().SweepOrphans(context.Background(), providers.SweepInput{Creds: withRegion, ProtectedIDs: map[string]struct{}{}}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func TestSweepOrphans_RegionFromTheCredentialsThenTheDefault(t *testing.T) {
 	if got := (*calls)[0].region; got != "region-y" {
 		t.Errorf("region = %q, want the credentials' region-y", got)
 	}
-	if got := (*calls)[n].region; got != defaultRegion {
-		t.Errorf("region = %q, want the default %q", got, defaultRegion)
+	if got := (*calls)[n].region; got != testRegion {
+		t.Errorf("region = %q, want the settings' %q", got, testRegion)
 	}
 }
 
@@ -162,10 +162,10 @@ func TestWipeVolumeStep_NeverDeletesAnAttachedVolume(t *testing.T) {
 	neutralizeEVSThrottle(t)
 	var deleted []string
 	defer fakeHCSEVS(t, evsAttachedFixture, &deleted)()
-	hw := hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"}
+	hw := testHW
 	spec := providers.WipeSpec{DeploymentID: "wiped001cafe0000", SovereignFQDN: "x.omani.works",
 		ProtectedIDs: map[string]struct{}{"wiped001": {}, "live0001": {}}}
-	if n := New().reapDetachedVolumes(context.Background(), spec, hw, defaultRegion, func(string) {}); n != 1 {
+	if n := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}); n != 1 {
 		t.Errorf("reaped %d, want 1", n)
 	}
 	if !slices.Equal(deleted, []string{"vol-own-detached"}) {
@@ -176,7 +176,7 @@ func TestWipeVolumeStep_NeverDeletesAnAttachedVolume(t *testing.T) {
 	}
 	deleted = nil
 	spec.ProtectedIDs = nil
-	if n := New().reapDetachedVolumes(context.Background(), spec, hw, defaultRegion, func(string) {}); n != 0 || len(deleted) != 0 {
+	if n := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}); n != 0 || len(deleted) != 0 {
 		t.Fatalf("nil ProtectedIDs reaped %d, deleted %v; want nothing", n, deleted)
 	}
 }
@@ -191,7 +191,7 @@ func TestHasLiveInfrastructure(t *testing.T) {
 	}))
 	defer srv.Close()
 	orig := endpointFor
-	endpointFor = func(string, string) string { return srv.URL }
+	endpointFor = func(string, string, string) string { return srv.URL }
 	defer func() { endpointFor = orig }()
 
 	p := New()

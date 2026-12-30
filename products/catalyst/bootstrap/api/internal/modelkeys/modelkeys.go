@@ -28,6 +28,18 @@
 // clusters/<fqdn>/intent/model-keys/<organization>.yaml of the fleet
 // repository, which the Flux Kustomization sovereign-intent applies; it is
 // never written to the cluster by this package.
+//
+// A child Sovereign this Sovereign provisions gets a key of its own (AIP-321):
+// Issue, which New registers as the provisioner's issuer, registers it under
+// the Organization ChildOrganization(<child FQDN>), a name no tenant
+// Organization can have, with the key name ChildKeyName(<deployment id>), in a
+// registry labelled ChildLabel and annotated with the child's FQDN, committed
+// as the controller, and returns the plaintext to the provisioner, which hands
+// it down with the child's other credentials. That plaintext is not written to
+// this Sovereign's OpenBao; the child stores it in its own, where its model
+// meter reads it. Revoke ends the key when the child's deployment is wiped;
+// Check validates a key kept from an earlier run. The routes refuse a child's
+// Organization: its keys are the provisioner's alone.
 package modelkeys
 
 import (
@@ -55,7 +67,12 @@ const (
 	RegistryNamespace = "model-gateway"
 	// RegistryLabel is the label the gateway's key policy selects registry ConfigMaps by.
 	RegistryLabel = "agentgateway.dev/apikey"
-	keyBytes      = 25 // 200 bits, exactly 40 characters of base32 without padding
+	// ChildLabel marks the registry of a child Sovereign's keys; the policy of
+	// the gateway's published listener (model-auth-children) selects by it.
+	ChildLabel = "openova.io/model-key-child"
+	// OwnerAnnotation names the child Sovereign (its FQDN) whose keys a registry holds.
+	OwnerAnnotation = "openova.io/child-sovereign"
+	keyBytes        = 25 // 200 bits, exactly 40 characters of base32 without padding
 )
 
 var (
@@ -122,23 +139,38 @@ func EntryValue(e Entry) string {
 }
 
 // Registry is the registry ConfigMap of org with data entries, name to value.
-// Package intent adds the label app.kubernetes.io/managed-by and the
-// change-id annotation when it commits the object.
-func Registry(org string, entries map[string]string) *unstructured.Unstructured {
+// The registry of a child's Organization carries ChildLabel; owner, when not
+// empty, is the OwnerAnnotation. Package intent adds the label
+// app.kubernetes.io/managed-by and the change-id annotation when it commits
+// the object.
+func Registry(org, owner string, entries map[string]string) *unstructured.Unstructured {
 	data := map[string]any{}
 	for k, v := range entries {
 		data[k] = v
 	}
+	labels := map[string]any{RegistryLabel: "true"}
+	if IsChildOrganization(org) {
+		labels[ChildLabel] = "true"
+	}
+	metadata := map[string]any{"name": RegistryName(org), "namespace": RegistryNamespace, "labels": labels}
+	if owner != "" {
+		metadata["annotations"] = map[string]any{OwnerAnnotation: owner}
+	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "ConfigMap",
-		"metadata": map[string]any{
-			"name":      RegistryName(org),
-			"namespace": RegistryNamespace,
-			"labels":    map[string]any{RegistryLabel: "true"},
-		},
-		"data": data,
+		"metadata":   metadata,
+		"data":       data,
 	}}
+}
+
+// RegistryOwner is the OwnerAnnotation of the registry file content, empty when it has none.
+func RegistryOwner(content []byte) string {
+	var doc map[string]any
+	if yaml.Unmarshal(content, &doc) != nil {
+		return ""
+	}
+	return (&unstructured.Unstructured{Object: doc}).GetAnnotations()[OwnerAnnotation]
 }
 
 // ParseRegistry returns the data entries of the registry file content of org.

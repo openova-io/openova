@@ -58,7 +58,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -74,6 +74,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total instead of 45min. Catches cnpg-webhook
   # caBundle race. See clusters/_template/bootstrap-kit/19-harbor.yaml G50 comment.
@@ -82,6 +85,9 @@ spec:
   releaseName: powerdns
   targetNamespace: powerdns
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
     - name: bp-cert-manager
     # bp-gateway-api (issue #503): chart ships an api-httproute.yaml
     # template; gateway.networking.k8s.io/v1 CRDs must be registered first.
@@ -99,6 +105,13 @@ spec:
     # release waits for both. Before them a fresh install fails with
     # `no matches for kind`, or its Secret is never written.
     - name: bp-external-secrets-stores
+    # bp-secrets-store-csi (NET-200): with an own zone and two or more regions
+    # the chart renders SecretProviderClass powerdns-zone-transfer, a kind of
+    # the Secrets Store CSI driver, in every region, and the Job that writes or
+    # copies the zone mounts the transfer key through it. Before the driver the
+    # install fails with `no matches for kind`. No cycle: the driver waits for
+    # bp-openbao, and nothing on that chain waits for this release.
+    - name: bp-secrets-store-csi
   chart:
     spec:
       chart: bp-powerdns
@@ -143,13 +156,13 @@ spec:
       # 1.2.12 (#3225): RequestRedirect carries explicit port 443 — the
       # Gateway-API default copied the cilium listener port (30443) into
       # the Location header, landing browsers on a port nothing serves
-      # externally (proven live hw129).
+      # externally (proven live on a test Sovereign).
       # 1.2.13 (#3380-D): REST-API Ingress gated off on the Gateway path so
       # no orphaned powerdns-api-tls Certificate (Ready=False) is spawned;
       # dnsdist + pdns-auth images routed through Harbor proxy-docker.
       # 1.2.14 (2026-06-13): REVERT the #3380-D image reroute — dnsdist +
       # pdns-auth go BACK to raw docker.io. proxy-docker is not
-      # bootstrap-pullable on a fresh prov, so #3380-D wedged hw131 + hw132
+      # bootstrap-pullable on a fresh prov, so #3380-D wedged two test Sovereigns
       # (powerdns pods never started → no DNS → no wildcard TLS → console
       # down). The kyverno-Enforce concern is handled by excluding the
       # `powerdns` ns from harbor-proxy-pull (bp-kyverno-policies 1.0.33).
@@ -169,7 +182,7 @@ spec:
       #         nodePort=32015/31425 at the same time (§854 violation invisible
       #         to every source-side check).
       # 1.2.22 (#5086): render-contract regression lock (no chart behaviour change).
-      version: 1.2.43
+      version: 1.2.57
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns
@@ -191,8 +204,14 @@ spec:
     # (budgets nest: innerPoll 1800s < jobDeadline 2100s < helm 2400s).
     timeout: 40m
     disableWait: true
+    # -1 = tried again until it succeeds (NET-614). The first try can fail
+    # for a reason outside this chart: in a second region the shared keys
+    # come over the link between the regions. A counted retry leaves the
+    # release Stalled after its last try, uninstalled, and Flux does not
+    # try again by itself when the reason has gone. The removal before each
+    # try is the one the counted retries made too.
     remediation:
-      retries: 5
+      retries: -1
       remediateLastFailure: true
   upgrade:
     # 40m — same nesting rationale as install (hook deadline 2100s).
@@ -212,12 +231,35 @@ spec:
   # Git: key bp-powerdns.yaml of ConfigMap flux-system/platform-placement,
   # which catalyst-api writes in the fleet intent of the writer region.
   # optional: a follower region has no such ConfigMap.
+  #
+  # ADR-0027 R9: the DNS items of the Applications placed in more than one
+  # region (geoFailover.records), which the Application controller commits in
+  # one fleet file (ConfigMap flux-system/powerdns-dns-items); the zone
+  # writer's hook writes each as a LUA record over the edges of its regions,
+  # the Primary first. optional: a Sovereign with no such Application has none.
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-powerdns.yaml
       optional: true
+    - kind: ConfigMap
+      name: powerdns-dns-items
+      valuesKey: values.yaml
+      optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for powerdns (the
     # canonical instance representation every console surface reads),
@@ -230,6 +272,8 @@ spec:
         namespace: flux-system
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
     api:
@@ -244,59 +288,29 @@ spec:
       uiRedirectHost: pdns-admin.${SOVEREIGN_FQDN}
       gateway:
         enabled: true
-    # ── Hetzner DNS front door (#5086, Refs #4765) ─────────────────────────
-    # On Hetzner the Cilium LB-IPAM sovereign-vip pool is gated OFF and
-    # hcloud-ccm cannot materialise the anycast Service, so node:53 never binds
-    # via the VIP path (below) and the tofu `dns` LB :53->node:53 forward is
-    # inert. hostPortMode flips dnsdist to a hostPort:53 DaemonSet that binds
-    # node:53 directly (§854-clean — hostPort, NEVER a NodePort). Every
-    # provider pack sets POWERDNS_DNSDIST_HOSTPORT=true since NET-185; where it
-    # is unset dnsdist stays a Deployment behind the LB-IPAM anycast VIP (below).
+    # ── DNS front door (#5086, NET-185, NET-186) ───────────────────────────
+    # PowerDNS :53 is the NS-delegated endpoint Let's Encrypt resolvers query
+    # for the DNS-01 challenges of *.${SOVEREIGN_FQDN}; per ADR-0001 the
+    # Sovereign answers them itself, with no registrar dependency.
+    # hostPortMode makes dnsdist a hostPort:53 DaemonSet that binds node:53
+    # directly (hostPort, NEVER a NodePort); every provider pack sets
+    # POWERDNS_DNSDIST_HOSTPORT=true. Each region's balancer carries 53/UDP
+    # and 53/TCP listeners onto node:53 of its edge nodes. edgeNodesOnly keeps
+    # dnsdist on the edge pool only once the module's switch is on
+    # (POWERDNS_DNSDIST_EDGE_ONLY, written from dns_edge_only: true for a
+    # deployment created since NET-186, absent and so false on an installed
+    # Sovereign); while it is false dnsdist runs on every node, so the
+    # control-plane addresses the glue names keep answering during a move
+    # (docs/RUNBOOKS.md §2.25). On Hetzner the `dns` load balancer forwards
+    # :53 to every node.
     dnsdist:
       hostPortMode: ${POWERDNS_DNSDIST_HOSTPORT:=false}
-    # DNS-01 wildcard cert: expose PowerDNS :53 as a Cilium LB-IPAM
-    # LoadBalancer VIP sharing the Sovereign EIP (§854 DIRECT,
-    # lbipam.cilium.io/sharing-key). This is the NS-delegated endpoint
-    # that Let's Encrypt resolvers query when validating ACME DNS-01
-    # challenges for *.${SOVEREIGN_FQDN}. Per ADR-0001 §9.4 the
-    # Sovereign must be self-sufficient post-handover — no Dynadot
-    # dependency for cert renewals.
-    # 🛑 NodePorts are FORBIDDEN (founder 2026-07-03, #4765): :53 rides
-    # the shared sovereign VIP, never node:3xxxx.
+      edgeNodesOnly: ${POWERDNS_DNSDIST_EDGE_ONLY:=false}
+    # The Cilium LB-IPAM VIP path (the powerdns-anycast LoadBalancer Service
+    # on the sovereign-vip pool) is gone with that pool (NET-186): no
+    # Service of type LoadBalancer fronts :53 any more.
     anycast:
-      enabled: true
-      serviceName: powerdns-anycast
-      serviceType: LoadBalancer
-      annotations:
-        lbipam.cilium.io/sharing-key: sovereign-vip
-        # #4765 residue (live-proven hw255, 2026-07-15): the sharing-key
-        # alone is NOT sufficient — Cilium LB-IPAM only shares a VIP
-        # across namespaces when BOTH Services carry
-        # `lbipam.cilium.io/sharing-cross-namespace` allowing the peer's
-        # namespace (docs.cilium.io lb-ipam, Cilium ≥1.16). Without it
-        # the clustermesh-apiserver (kube-system) takes the single /32
-        # and this Service starves: IPAMRequestSatisfied=False
-        # reason=out_of_ips, EXTERNAL-IP=<pending> forever. Explicit
-        # namespace (never "*") so tenant/Org LB Services can never
-        # co-locate onto the sovereign EIP by annotation hijack.
-        lbipam.cilium.io/sharing-cross-namespace: "kube-system"
-      # Known defect, not on the public path (NET-187): the Service selects
-      # the dnsdist Pods, which listen on 53, so a target of 5353 reaches
-      # nothing. Only traffic from inside the cluster to the VIP takes this
-      # Service; public port 53 reaches dnsdist's hostPort (hostPortMode
-      # above). It stays as it is: Service ports merge on `port` alone in
-      # Helm's upgrade patch, and with the tools/chart-upgrade model a new
-      # target changed only the first of these two port-53 entries over
-      # 1.2.33. The VIP path goes with the LB-IPAM pool (NET-186).
-      ports:
-        - name: dns-udp
-          port: 53
-          targetPort: 5353
-          protocol: UDP
-        - name: dns-tcp
-          port: 53
-          targetPort: 5353
-          protocol: TCP
+      enabled: false
     # ─── Multi-zone bootstrap (issue #827, parent epic #825) ───────────
     # The Sovereign creates one PowerDNS zone per parent domain at Helm
     # post-install/post-upgrade time via the chart's zone-bootstrap Job
@@ -324,10 +338,39 @@ spec:
     # glue of the parent's referral as the addresses of its name servers. On
     # an install it waits for that referral: slot 49 depends on this release,
     # so the certificate is asked for only after the parent's delegation
-    # (platform/powerdns/chart/values.yaml delegatedZone). Every other issuer
+    # (platform/powerdns/chart/values.yaml delegatedZone). With two or more
+    # regions the Job powerdns-zone-writer waits for it, not the install: the
+    # parent delegates only when every region answers. Every other issuer
     # keeps the central path: nothing of this is rendered.
     delegatedZone:
       issuer: "${WILDCARD_CERT_ISSUER:=}"
       name: ${SOVEREIGN_FQDN}
       lbIP: "${SOVEREIGN_LB_IP:=}"
       consoleLBIP: "${SOVEREIGN_CONSOLE_LB_IP:=}"
+      # ADR-0048: a registry per region; its public name answers the writer
+      # region alone, never the failover set of the wildcard.
+      registryPerRegion: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
+    # NET-200: with the own zone delegated and two or more regions listed,
+    # every zone is the same in every region: the primary region writes,
+    # the others hold each zone as a Slave of the writer, whose address and
+    # the regions' edge addresses come from the network registry
+    # (flux-system/sovereign-network-registry, read where the release
+    # renders; the parent writes it once every region's address is known). What
+    # needs another region is a Job beside the release, never the install:
+    # powerdns-zone-writer in the writer region, powerdns-zone-replica in
+    # every other one, and powerdns-region-names in a writer region rendered
+    # before the registry, which then writes the names bao-<region>. `self`
+    # names this region's
+    # entry of `json`: the primary region's store writes the zone-transfer
+    # key, one random entry, into its own store and each other region's
+    # (slot 08 peerTrust.birthNamespaces lists powerdns). One region renders
+    # as before (platform/powerdns/chart/values.yaml regions).
+    # ADR-0027 R4: writer is the region the writer value names
+    # (flux-system/sovereign-writer), else the primary region
+    # (SOVEREIGN_PRIMARY_REGION, SOV-147), so a promotion moves the zone's
+    # writer with it.
+    regions:
+      role: ${SOVEREIGN_REGION_ROLE:=primary}
+      json: '${SOVEREIGN_REGIONS_JSON:-}'
+      self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      writer: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"

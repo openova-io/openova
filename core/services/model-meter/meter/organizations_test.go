@@ -33,6 +33,9 @@ func org(name string, spec map[string]any) *unstructured.Unstructured {
 		"metadata": map[string]any{"name": name}, "spec": spec}}
 }
 
+// listed is the state of a meter whose Organization objects are listed (NewAdmin).
+func listed() bool { return true }
+
 func at(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
 
 // TestStoppedOrganization sends a request of acme beside the suspended Organization other.
@@ -114,10 +117,8 @@ func TestWatchOrganizationsFollowsTheObjects(t *testing.T) {
 		once.Do(func() { close(watching) })
 		return true, w, err
 	})
-	view, err := WatchOrganizations(ctx, client, 5*time.Second)
-	if err != nil {
-		t.Fatalf("WatchOrganizations: %v", err)
-	}
+	view := WatchOrganizations(ctx, client)
+	waitFor(t, "the Organization objects are not listed", view.Listed)
 	if !view.Stopped("acme", time.Now()) {
 		t.Fatal("acme is listed with spec.suspended true, and the view does not stop it")
 	}
@@ -137,14 +138,34 @@ func TestWatchOrganizationsFollowsTheObjects(t *testing.T) {
 	waitFor(t, "beta is created stopped for overage and the view does not stop it", func() bool { return view.Stopped("beta", time.Now()) })
 }
 
-func TestWatchOrganizationsFailsWhenTheObjectsCannotBeListed(t *testing.T) {
+// A list that fails is no end: the view stays unlisted, the wait ends only with its context.
+func TestWatchOrganizationsIsUnlistedWhileNoListSucceeds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := fakeOrgClient()
 	client.PrependReactor("list", "organizations", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, errors.New("organizations.orgs.openova.io is forbidden")
+		return true, nil, errors.New("the server could not find the requested resource")
 	})
-	if _, err := WatchOrganizations(ctx, client, 300*time.Millisecond); err == nil {
-		t.Fatal("WatchOrganizations returned a view although no list of the Organization objects succeeded")
+	view := WatchOrganizations(ctx, client)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancelWait()
+	if view.WaitListed(waitCtx) || view.Listed() {
+		t.Fatal("the view says the Organization objects are listed although no list succeeded")
+	}
+}
+
+func TestReadyzIs503UntilTheOrganizationsAreListed(t *testing.T) {
+	rg := newRig(t, http.StatusOK, "application/json", completion(usageWithCache))
+	done := false
+	admin := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()}, func() bool { return done })
+	if status, _ := adminGet(t, admin, "/readyz"); status != http.StatusServiceUnavailable {
+		t.Fatalf("readyz before the first list = %d, want 503", status)
+	}
+	if status, _ := adminGet(t, admin, "/healthz"); status != http.StatusOK {
+		t.Fatalf("healthz before the first list = %d, want 200", status)
+	}
+	done = true
+	if status, _ := adminGet(t, admin, "/readyz"); status != http.StatusOK {
+		t.Fatalf("readyz after the first list = %d, want 200", status)
 	}
 }

@@ -39,16 +39,12 @@ type TopologyResponse struct {
 
 // CloudTenant — one cloud-provider account/project this Sovereign
 // runs against. The catalyst-api derives this from the deployment
-// record's Request (e.g. HetznerProjectID) — credentials never flow
+// record's Request (its provider and status) — credentials never flow
 // into the response.
 type CloudTenant struct {
 	ID       string `json:"id"`
-	Provider string `json:"provider"` // hetzner | oci | aws | ...
+	Provider string `json:"provider"` // the provider pack's name
 	Name     string `json:"name"`     // human label
-
-	// ProjectID — opaque cloud-side identifier (e.g. Hetzner project
-	// number). Read-only metadata; never treated as a credential.
-	ProjectID string `json:"projectID,omitempty"`
 
 	// Status mirrors the deployment's overall status — healthy when
 	// the Sovereign is ready, unknown while provisioning, failed on
@@ -71,7 +67,7 @@ type Region struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	Provider       string `json:"provider"`
-	ProviderRegion string `json:"providerRegion"` // e.g. fsn1, hel1, ash
+	ProviderRegion string `json:"providerRegion"` // the provider's own region code
 
 	// SkuCP / SkuWorker — Hetzner server type slug (cpx21, cpx41).
 	// Empty when the deployment hasn't reached Validate yet.
@@ -149,12 +145,13 @@ type LoadBalancer struct {
 	Region       string `json:"region"`
 	Status       string `json:"status"`
 
-	// FrontDoorKind — provider-agnostic descriptor of HOW the cluster is
-	// fronted: "cloud-lb" (a real provider LB, e.g. Hetzner hcloud LB) or
-	// "gateway-eip" (Huawei EIP whose ELB targets node:443/:80 — the
-	// cilium-envoy hostNetwork host port, §854 / #4765, NOT a nodePort).
-	// Lets the UI explain the EIP+Gateway datapath when no cloud LB exists
-	// (Refs #3998). Empty when unknown.
+	// FrontDoorKind — HOW the cluster is fronted, the cloud profile's
+	// spec.network.loadBalancer.mode as it stands: "controller" (a cloud
+	// load balancer) or "external-hostport" (a public address whose
+	// balancer targets node:443/:80 — the cilium-envoy hostNetwork host
+	// port, §854 / #4765, NOT a nodePort). Lets the UI explain the
+	// address+Gateway datapath when no cloud LB exists (Refs #3998).
+	// Empty when unknown.
 	FrontDoorKind string `json:"frontDoorKind,omitempty"`
 }
 
@@ -181,8 +178,8 @@ type LoadBalancerTarget struct {
 type NodePool struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Role        string `json:"role"`        // control-plane | worker
-	SKU         string `json:"sku"`         // server type slug
+	Role        string `json:"role"` // control-plane | worker
+	SKU         string `json:"sku"`  // server type slug
 	Region      string `json:"region"`
 	DesiredSize int    `json:"desiredSize"` // declared size
 	CurrentSize int    `json:"currentSize"` // observed from informer

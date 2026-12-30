@@ -1,0 +1,33 @@
+{{- /*
+One PostgresInstance for the release, in .Values.namespace (catalyst-infra), holding one database per
+Context: its name and its owner are the Context's role, its binding path the Context's. The
+definition's default Composition chooses the pack of the region's cloud; this chart names no
+provider. With no Context the chart renders nothing, so the server goes when its last Context
+leaves. The server's name in the cloud, its password and the binding's keys are the Composition's
+module's.
+*/ -}}
+{{- $contexts := include "postgresManaged.contexts" . | fromJsonArray }}
+{{- if $contexts }}
+{{- $server := include "postgresManaged.server" . | fromJson }}
+apiVersion: compose.openova.io/v1alpha1
+kind: PostgresInstance
+metadata:
+  name: {{ include "postgresManaged.instanceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "postgresManaged.labels" . | nindent 4 }}
+spec:
+  version: {{ $server.version | quote }}
+  size: {{ $server.size }}
+  storageGiB: {{ $server.storageGiB | int64 }}
+  highAvailability: {{ $server.highAvailability }}
+  backupRetentionDays: {{ $server.backupRetentionDays | int64 }}
+  region: {{ $server.region | quote }}
+  databases:
+    {{- range $ctx := $contexts }}
+    - name: {{ $ctx.role }}
+      owner: {{ $ctx.role }}
+      binding:
+        path: {{ $ctx.path }}
+    {{- end }}
+{{- end }}

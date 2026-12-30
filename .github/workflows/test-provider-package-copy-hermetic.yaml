@@ -1,58 +1,47 @@
-# test-provider-package-copy-hermetic.yaml - step 03 copies the OpenTofu provider packages into a
-# real registry, digest for digest, with the real tool.
+# test-provider-package-copy-hermetic.yaml - the bastion warm-up copies each first-party list
+# whole into a real registry, digest for digest, with its own pinned skopeo.
 #
-# tests/hermetic/provider-package-copy/provider-package-copy-test.sh packs every package the
-# provider packs list with the publisher's command (tools/guards/cmd/tofu-providers), pushes it with
-# the publisher's ORAS to one registry:2 over TLS, and runs Phase A5 of cutover step 03, cut from
-# the chart's render, with step 03's skopeo in step 03's image against a second one; the case files
-# are uploaded as the artifact provider-package-copy-hermetic. Cases:
-#   copy     every tag serves the listed digest; the index, every manifest and every blob are
-#            byte-equal on both sides;
-#   again    a second run copies nothing;
-#   whole    skopeo alone at step 03's version copies each package index whole, digests equal;
-#   control  the same whole copy with skopeo 1.15.2 is refused as measured on 21 Nov 2026: if
-#            it is not, the test can no longer see the defect and the job fails;
-#   warmup   the copy_one of warmup-bastion-harbor.yaml (the parent's hosted project), with the
-#            step 03 functions it sources (scripts/cutover-copy-functions.sh), copies a
-#            first-party list (an image and its attestation) whole: the tag keeps the list's
-#            digest; its control shows skopeo's default writes the linux/amd64 child instead;
-#            the image of an unlisted Blueprint nothing installs is not in its list, and the
-#            missing image of a listed Blueprint fails it (case warmup-listed). The values pins
-#            of its list are read by scripts/values-image-pins.sh, whose self-test runs first.
+# Step 03 of the cutover copies the signed release by `sovereign-ops closure-copy`; the provider
+# packages ride its provider-pack and are tested in its own package. What this workflow tests is
+# the warm-up of warmup-bastion-harbor.yaml, which copies arbitrary first-party refs with no signed
+# BOM. tests/hermetic/provider-package-copy/provider-package-copy-test.sh runs the warm-up's
+# install step as written (the pins reader from the workflow's own commit, its pinned skopeo at
+# its sha256), then its copy_one, in the image of the cutover pod with the publisher's ORAS,
+# between two registry:2 over TLS; the case files are uploaded as the artifact
+# provider-package-copy-hermetic. Cases:
+#   warmup-workflow  the install step copies the pins reader and puts the pinned skopeo on PATH;
+#            the workflow reads no deleted file, verifies TLS and installs no apt skopeo;
+#   warmup   copy_one copies a first-party list (an image and its attestation) whole: the tag
+#            keeps the list's digest; the image of an unlisted Blueprint nothing installs is not
+#            in its list;
+#   warmup-fail  a list naming an image ghcr does not have fails the step;
+#   warmup-listed  the missing image of a listed Blueprint fails the step;
+#   warmup-control  skopeo's default (--multi-arch system) writes the linux/amd64 child instead.
+# The values pins of its list are read by scripts/values-image-pins.sh, whose self-test runs first.
 # Both registries and the copier share one network namespace with no other network: nothing
 # publishes a port and nothing uses a node port. No cluster is read or written.
 #
-# Triggers: a pull request or a push to main that changes the cutover chart (the copy), the
-# publisher (its command, its workflow), the lists of packages, the warm-up, its cut script and its
-# reader of the values pins,
-# the test or this workflow;
-# workflow_dispatch runs it on any branch.
+# Triggers: a pull request or a push to main that changes the cutover chart (the copier image),
+# the publisher's workflow (its ORAS), the warm-up and its reader of the values pins, the test or
+# this workflow; workflow_dispatch runs it on any branch.
 name: test-provider-package-copy-hermetic
 
 on:
   pull_request:
     paths:
       - 'platform/self-sovereign-cutover/**'
-      - 'tools/guards/cmd/tofu-providers/**'
       - '.github/workflows/mirror-tofu-providers.yaml'
       - '.github/workflows/warmup-bastion-harbor.yaml'
-      - 'scripts/cutover-copy-functions.sh'
       - 'scripts/values-image-pins.sh'
-      - 'infra/providers/*/tofu-providers.txt'
-      - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'tests/hermetic/provider-package-copy/**'
       - '.github/workflows/test-provider-package-copy-hermetic.yaml'
   push:
     branches: [main]
     paths:
       - 'platform/self-sovereign-cutover/**'
-      - 'tools/guards/cmd/tofu-providers/**'
       - '.github/workflows/mirror-tofu-providers.yaml'
       - '.github/workflows/warmup-bastion-harbor.yaml'
-      - 'scripts/cutover-copy-functions.sh'
       - 'scripts/values-image-pins.sh'
-      - 'infra/providers/*/tofu-providers.txt'
-      - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'tests/hermetic/provider-package-copy/**'
       - '.github/workflows/test-provider-package-copy-hermetic.yaml'
   workflow_dispatch:
@@ -73,12 +62,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: tools/guards/go.mod
-          cache: false
-
       - name: Install Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -90,7 +73,7 @@ jobs:
         # together, and a block with neither, which is an error by name.
         run: sh scripts/values-image-pins.sh --self-test
 
-      - name: Phase A5 copies every package into a real registry at the published digests
+      - name: The warm-up copies each first-party list whole with its pinned skopeo
         run: bash tests/hermetic/provider-package-copy/provider-package-copy-test.sh
 
       - name: Upload the case files

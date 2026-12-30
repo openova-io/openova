@@ -47,7 +47,7 @@ type Region struct {
 
 // ListRegions returns the Sovereign's configured regions from the
 // CATALYST_CONFIGURED_REGIONS env (comma-separated). Public + read-only —
-// same tier as /catalog/plans. Empty env → empty list (the frontend keeps
+// same tier as /catalog/apps. Empty env → empty list (the frontend keeps
 // its static fallback). Cache-friendly (5 min) like the other public
 // catalog reads.
 func (h *Handler) ListRegions(w http.ResponseWriter, r *http.Request) {

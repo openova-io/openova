@@ -1,0 +1,48 @@
+{
+  "accept": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "A mitigated incident is still a recurrence; the repeat with no record opens a new one.",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-cart-lost"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 3,
+      "state": "mitigated",
+      "title": "cart loses items"
+    },
+    "organization": "acme",
+    "problems": [],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-11-29T18:00:00Z",
+        "title": "cart loses items"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "A mitigated incident is still a recurrence; the repeat with no record opens a new one.",
+  "reject": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": ""
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

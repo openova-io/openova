@@ -25,8 +25,6 @@ vi.mock('@/shared/lib/useSession', () => ({
 }))
 vi.mock('@/widgets/auth/PinSignInModal', () => ({ PinSignInModal: () => null }))
 
-const SSH_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBdkRf2yAJ7E7g1zFJKj7xZl9Q3WkF0K3ZQp5Y7qXmHZ op@example.test'
-
 const fetchSpy = vi.fn(answering({
   ...cloudRoutes(),
   'POST /v1/credentials/validate': { status: 200, body: { valid: true } },
@@ -73,7 +71,6 @@ describe('the wizard against the providers routes of one pack with an installati
     fireEvent.change(screen.getByTestId('credential-project'), { target: { value: 'p-1' } })
     fireEvent.click(screen.getByTestId('credentials-validate'))
     await waitFor(() => expect(useWizardStore.getState().credentialValidated).toBe(true))
-    useWizardStore.getState().setSshPublicKey(SSH_KEY)
     await waitFor(() => expect(useWizardNav.getState().nav.nextDisabled).toBe(false))
     cleanup()
 
@@ -85,6 +82,7 @@ describe('the wizard against the providers routes of one pack with an installati
     const shown = screen.getByTestId('review-section-credentials').textContent ?? ''
     expect(shown).toContain('p-1')
     expect(shown).not.toContain('tok-123')
+    expect(screen.queryByText(/SSH/), 'the review shows no SSH key: the nodes get one no one holds').toBeNull()
     await waitFor(() => expect(useWizardNav.getState().nav.onNext).toBeTypeOf('function'))
     await (useWizardNav.getState().nav.onNext!() as unknown as Promise<void>)
     await waitFor(() => expect(callsTo('POST /v1/deployments')).toHaveLength(1))
@@ -97,7 +95,7 @@ describe('the wizard against the providers routes of one pack with an installati
       { provider: 'pack-a', cloudRegion: 'east-1', zone: 'east-1a', controlPlaneSize: 'm.large', workerSize: 'w.medium', workerCount: 2 },
       { provider: 'pack-a', cloudRegion: 'west-1', zone: 'west-1a', controlPlaneSize: 'm.small', workerSize: 'w.medium', workerCount: 2 },
     ])
-    expect(body.sshPublicKey).toBe(SSH_KEY)
+    expect('sshPublicKey' in body, 'no SSH key is posted: catalyst-api plants a key no one holds').toBe(false)
     const legacy = ['region', 'controlPlaneSize', 'workerSize', 'workerCount', 'objectStorageRegion', 'objectStorageAccessKey', 'objectStorageSecretKey']
     expect(legacy.filter((k) => k in body)).toEqual([])
     expect(Object.keys(body).filter((k) => /token|project/i.test(k))).toEqual([])

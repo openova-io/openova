@@ -2,21 +2,62 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // Validate reads the cloud profile of a request's provider; the tests read
-// the profiles of this repository.
+// the profiles of this repository. The parent of the tests has no variables
+// document of its own (SOV-810) unless a test wires one.
 func init() {
 	provisioner.ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "infra", "providers")
+	provisioner.OwnVariables = noDocument
+}
+
+// noDocument is the reader of a parent without a variables document of its
+// own: the ConfigMap does not exist.
+func noDocument(context.Context) (upstream.Variables, bool, error) {
+	return upstream.Variables{}, false, nil
+}
+
+// mothershipDocument is a complete variables document of a mothership whose
+// own registry is registry.t07.omani.works.
+func mothershipDocument() map[string]string {
+	v := upstream.Served("t06.omani.works", upstream.Variables{
+		LocalRegistryHost: "registry.t06.omani.works", PathCharts: "openova-io", PathRelease: "openova-io/release",
+		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "openova-io/tofu-providers",
+		PathNodeArtifacts: "node-artifacts", ProxyProjects: map[string]string{"ghcr.io": "proxy-ghcr"},
+		ReleaseChannel: "stable", ReleasePublicKeyB64: upstream.ReleasePublicKeyB64(),
+	})
+	v.Mode, v.LocalRegistryHost, v.K3sVersion = "mothership", "registry.t07.omani.works", "v1.33.1+k3s1"
+	v.MailMode, v.CloudCredentialMode = "local", "supplied"
+	return v.ToMap()
+}
+
+// keepHooks restores, when t ends, the readers of the parent a test rewires.
+func keepHooks(t *testing.T) {
+	t.Helper()
+	own, list, read := provisioner.OwnVariables, provisioner.ListInstallations, provisioner.ReadInstallation
+	t.Cleanup(func() {
+		provisioner.OwnVariables, provisioner.ListInstallations, provisioner.ReadInstallation = own, list, read
+	})
 }
 
 // pinEnv makes the test independent of the machine: every CATALYST_ variable
@@ -33,6 +74,7 @@ func pinEnv(t *testing.T) {
 	t.Setenv("CATALYST_GITOPS_BRANCH", "main")
 	t.Setenv("CATALYST_EGRESS_CIDRS", "198.51.100.10/32")
 	t.Setenv("CATALYST_DEFAULT_ADMIN_CIDRS", "203.0.113.0/24")
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.parent.example.org")
 }
 
 // request is a deployment request with every optional field set, the
@@ -42,35 +84,40 @@ func request(provider string) provisioner.Request {
 	addedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	off := false
 	r := provisioner.Request{
+		CloudCredentialShared: &off, CloudCredentialFingerprint: map[string]string{provider: strings.Repeat("0a", 32)},
 		OrgName: "Regenerate Org", OrgEmail: "owner@example.com",
 		SovereignFQDN: "rg.example.com", SovereignDomainMode: "pool",
 		SovereignPoolDomain: "example.com", SovereignSubdomain: "rg",
 		SovereignTimeZone: "Asia/Muscat",
 		MailRelay:         &provisioner.MailRelay{Host: "smtp.example.org", Port: "2525", From: "noreply@example.org"},
+		MailMode:          "relay",
 		ParentDomains: []provisioner.ParentDomain{
 			{Name: "example.com", Role: provisioner.ParentDomainRolePrimary, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-com", AddedAt: addedAt},
 			{Name: "orgs.example.net", Role: provisioner.ParentDomainRoleOrgPool, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-net", AddedAt: addedAt},
 		},
 		Provider:  provider,
-		HAEnabled: true, MarketplaceEnabled: true, EnableSharedPostgres: true, QATestEnabled: true,
+		HAEnabled: true, MarketplaceEnabled: true, EnableSharedPostgres: true, QATestEnabled: true, DNSEdgeOnly: true,
 		AdminCIDRs:          []string{"192.0.2.0/28"},
 		QAFixturesNamespace: "fixtures-custom", QAOrganization: "org-custom",
 		SSHPublicKey:  "ssh-ed25519 AAAAregeneratetestkey owner@example.com",
 		DynadotAPIKey: "test-dynadot-key", DynadotAPISecret: "test-dynadot-secret",
 		GHCRPullToken: "test-ghcr-pull-token", HarborRobotToken: "test-harbor-robot-token",
-		PowerDNSAPIKey: "test-powerdns-api-key", PDMBasicAuthUser: "test-pdm-user", PDMBasicAuthPass: "test-pdm-pass",
-		DeploymentID: "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
+		ModelUpstreamKey: "ovk_TESTMODELUPSTREAMKEYAAAAAAAAAAAAAAAAAAAA",
+		DeploymentID:     "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",
 		ObjectStorageBucket: "rg-bucket", BcpTopology: "active-active",
 		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off,
-		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc",
-		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
-		OrgNames: provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc", ReleaseVersion: "20260102T030405Z-0123abc",
+		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, RingsDisabled: []string{"ai"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
+		OrgNames:          provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		NodeContentDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", NodeContentVersion: "v9.99.0-k3s1-1",
 	}
+	r.CloudCredentialMode, r.CloudIdentity = provisioner.CredentialModeSupplied, provisioner.CloudIdentity{Identity: "sov-rg", KeyID: "key-rg", Revoked: true} // SOV-405
 	switch provider {
 	case "huawei":
 		r.Credentials = map[string]string{"access_key": "test-huawei-access-key", "secret_key": "test-huawei-secret-key", "project_id": "test-huawei-project", "region": "region-1"}
+		r.Installation = "test-installation" // CLD-162: installation_test.go
 		r.ObjectStorageRegion = "region-1"
 		r.StorageClass = "csi-disk-ssd"
 		r.Regions = []provisioner.RegionSpec{
@@ -99,7 +146,7 @@ func deployment(t *testing.T, req provisioner.Request) (string, string) {
 		t.Fatalf("the test request is not valid: %v", err)
 	}
 	work := t.TempDir()
-	if err := provisioner.WriteTfvars(work, req); err != nil {
+	if err := provisioner.WriteTfvars(context.Background(), work, req); err != nil {
 		t.Fatalf("WriteTfvars: %v", err)
 	}
 	raw, err := json.Marshal(store.Record{ID: req.DeploymentID, Status: "ready", Request: store.Redact(req)})
@@ -151,14 +198,50 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRebuildKeepsTheDNSEdgeOnlySwitch (NET-186): the command rebuilds the
+// request through the record, so a deployment fired with the switch dns_edge_only
+// on is written again with it on, and one fired with it off without it. It
+// fails when the record or the command drops the switch: the file written
+// again would lose dns_edge_only and silently move port 53 back.
+func TestRebuildKeepsTheDNSEdgeOnlySwitch(t *testing.T) {
+	pinEnv(t)
+	for _, on := range []bool{true, false} {
+		req := request("huawei")
+		req.DNSEdgeOnly = on
+		recordPath, work := deployment(t, req)
+		t.Setenv("TMPDIR", t.TempDir())
+		var rec store.Record
+		if err := readJSON(recordPath, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if got := fromRecord(rec).DNSEdgeOnly; got != on {
+			t.Errorf("switch %v: the request rebuilt from the record has DNSEdgeOnly %v", on, got)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 0 {
+			t.Fatalf("switch %v: exit code %d, stderr: %s", on, code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("switch %v: reported differences: %q", on, stdout.String())
+		}
+		var file map[string]any
+		if err := json.Unmarshal(readFile(t, filepath.Join(work, tfvarsName)), &file); err != nil {
+			t.Fatalf("decode the file written again: %v", err)
+		}
+		if got, held := file["dns_edge_only"]; held != on || (on && got != true) {
+			t.Errorf("switch %v: the file written again holds dns_edge_only %v (present %v)", on, got, held)
+		}
+	}
+}
+
 // TestCredentialKeys: the probe finds the key of every credential that the
 // variables file of each provider holds, and no key of a field that the
 // record holds.
 func TestCredentialKeys(t *testing.T) {
 	pinEnv(t)
-	common := []string{"dynadot_key", "dynadot_secret", "powerdns_api_key", "ghcr_pull_token", "harbor_robot_token",
-		"pdm_basic_auth_user", "pdm_basic_auth_pass", "kubeconfig_bearer_token", "handover_jwt_public_key",
-		"object_storage_access_key", "object_storage_secret_key"}
+	common := []string{"dynadot_key", "dynadot_secret", "ghcr_pull_token", "harbor_robot_token",
+		"kubeconfig_bearer_token", "handover_jwt_public_key",
+		"object_storage_access_key", "object_storage_secret_key", "model_upstream_key"}
 	for provider, own := range map[string][]string{
 		"huawei":  {"huawei_access_key", "huawei_secret_key", "huawei_project_id", "huawei_region"},
 		"hetzner": {"hcloud_token", "hcloud_project_id"},
@@ -168,7 +251,7 @@ func TestCredentialKeys(t *testing.T) {
 			if err := req.Validate(); err != nil {
 				t.Fatalf("the test request is not valid: %v", err)
 			}
-			keys, err := credentialKeys(req)
+			keys, err := credentialKeys(context.Background(), req)
 			if err != nil {
 				t.Fatalf("credentialKeys: %v", err)
 			}
@@ -210,7 +293,7 @@ func TestEveryKeptFieldMatters(t *testing.T) {
 	raw, _ := json.Marshal(kept{})
 	_ = json.Unmarshal(raw, &keys)
 	_ = req.Validate()
-	creds, err := credentialKeys(req)
+	creds, err := credentialKeys(context.Background(), req)
 	if err != nil {
 		t.Fatalf("credentialKeys: %v", err)
 	}
@@ -384,5 +467,192 @@ func TestRoundTrip_RecordWithoutCredentialsMap(t *testing.T) {
 				t.Errorf("the file written again differs from the kept file; reported: %q", stdout.String())
 			}
 		})
+	}
+}
+
+// testInstallationDoc is the one installation document of the parent of the
+// tests of this command (CLD-162): neutral names and addresses. It names two regions, so
+// that the region of a request comes from its credentials.
+const testInstallationDoc = `apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata:
+  name: test-installation
+spec:
+  extends: huawei
+  lifecycle: proven
+  api: {domain: example-cloud.test, authURL: "", insecureTLS: true}
+  regions:
+    - {code: region-1, label: Region 1, location: Test, zones: [region-1a], defaultZone: region-1a}
+    - {code: region-2, label: Region 2, location: Test, zones: [region-2a], defaultZone: region-2a}
+  compute:
+    image: 00000000-0000-4000-8000-000000000001
+    flavors:
+      - {name: m7n.large.8, vcpu: 2, memoryGiB: 16, roles: [control-plane, worker]}
+      - {name: m7n.xlarge.8, vcpu: 4, memoryGiB: 32, roles: [control-plane, worker]}
+      - {name: m7n.2xlarge.8, vcpu: 8, memoryGiB: 64, roles: [control-plane, worker]}
+    defaults: {controlPlaneFlavor: m7n.xlarge.8, workerFlavor: m7n.2xlarge.8}
+  network:
+    apiCIDRs: ["192.0.2.0/24"]
+`
+
+// init wires the reader of installation documents as main does, over
+// testInstallationDoc alone.
+func init() {
+	provisioner.ListInstallations = func(context.Context) ([][]byte, error) { return [][]byte{[]byte(testInstallationDoc)}, nil }
+	provisioner.ReadInstallation = provisioner.InstallationByName(provisioner.ListInstallations)
+}
+
+// A record from before the installation values became inputs names no
+// installation: the command takes the single document of the pack on the
+// parent and writes the same file the engine wrote with it; with no document
+// it refuses with the count.
+func TestARecordWithoutAnInstallation(t *testing.T) {
+	pinEnv(t)
+	recordPath, work := deployment(t, request("huawei"))
+	var rec store.Record
+	if err := json.Unmarshal(readFile(t, recordPath), &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Request.Installation = ""
+	raw, _ := json.Marshal(rec)
+	if err := os.WriteFile(recordPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := readFile(t, filepath.Join(work, tfvarsName))
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 0 || stdout.Len() != 0 {
+		t.Fatalf("exit code %d, stdout %q, stderr %s; want 0 and no change", code, stdout.String(), stderr.String())
+	}
+	if got := readFile(t, filepath.Join(work, tfvarsName)); !bytes.Equal(got, want) {
+		t.Errorf("the file changed:\n%s\nwant\n%s", got, want)
+	}
+	old := provisioner.ListInstallations
+	t.Cleanup(func() { provisioner.ListInstallations = old })
+	provisioner.ListInstallations = func(context.Context) ([][]byte, error) { return nil, nil }
+	stderr.Reset()
+	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 3 || !bytes.Contains(stderr.Bytes(), []byte("0 installation documents")) {
+		t.Errorf("with no document: exit code %d, stderr %s; want 3 and the count", code, stderr.String())
+	}
+}
+
+// TestStartRefusesAnUnwiredReader (SOV-810): without a client of its own
+// cluster the command cannot read the parent's variables document, so it
+// refuses to run with exit code 2 and names the ConfigMap; it never writes a
+// child's variables as if the parent had no document. A typed nil client is
+// refused like a nil one, and so is the command's own client builder out of a
+// cluster. The one line on stderr shows run was not reached.
+func TestStartRefusesAnUnwiredReader(t *testing.T) {
+	var typedNil *fake.Clientset
+	cases := map[string]func() (kubernetes.Interface, error){
+		"no builder":         nil,
+		"a nil client":       func() (kubernetes.Interface, error) { return nil, nil },
+		"a typed nil client": func() (kubernetes.Interface, error) { return typedNil, nil },
+		"a builder error":    func() (kubernetes.Interface, error) { return nil, errors.New("no in-cluster configuration") },
+		"out of a cluster":   jobauth.InCluster,
+	}
+	for name, newClient := range cases {
+		t.Run(name, func(t *testing.T) {
+			keepHooks(t)
+			t.Setenv("KUBERNETES_SERVICE_HOST", "")
+			t.Setenv("KUBERNETES_SERVICE_PORT", "")
+			provisioner.OwnVariables = noDocument
+			var stdout, stderr bytes.Buffer
+			code := start(newClient, []string{"-record", "absent.json", "-dir", t.TempDir()}, &stdout, &stderr)
+			if code != 2 {
+				t.Errorf("exit code %d, want 2", code)
+			}
+			for _, want := range []string{"refuses to run", "flux-system/sovereign-variables"} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr %q does not say %q", stderr.String(), want)
+				}
+			}
+			if lines := strings.Count(strings.TrimRight(stderr.String(), "\n"), "\n") + 1; lines != 1 {
+				t.Errorf("stderr has %d lines, want the one refusal: %q", lines, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout %q, want nothing", stdout.String())
+			}
+			if provisioner.OwnVariables != nil {
+				t.Error("the reader of the parent's document is still wired after the refusal")
+			}
+		})
+	}
+}
+
+// configMapGets counts the reads of a ConfigMap by name on cs.
+func configMapGets(cs *fake.Clientset) int {
+	n := 0
+	for _, a := range cs.Actions() {
+		if a.GetVerb() == "get" && a.GetResource().Resource == "configmaps" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestEngineAndCommandWriteTheSameFileForAMothership (SOV-810): for a parent
+// whose own cluster holds a mothership variables document, the engine and the
+// command, started as main starts it with one client of that cluster, write
+// the same variables file, and the file carries the parent's own registry
+// from the document. The command reads the document once per run.
+func TestEngineAndCommandWriteTheSameFileForAMothership(t *testing.T) {
+	pinEnv(t)
+	for _, provider := range []string{"huawei", "hetzner"} {
+		t.Run(provider, func(t *testing.T) {
+			keepHooks(t)
+			cs := fake.NewClientset(
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: upstream.Namespace, Name: upstream.Name}, Data: mothershipDocument()},
+				&corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: cloudprofile.InstallationNamespace, Name: "test-installation", Labels: map[string]string{cloudprofile.InstallationLabel: "true"}},
+					Data:       map[string]string{cloudprofile.InstallationKey: testInstallationDoc},
+				},
+			)
+			if err := provisioner.WireOwnVariables(cs); err != nil {
+				t.Fatal(err)
+			}
+			recordPath, work := deployment(t, request(provider))
+			want := readFile(t, filepath.Join(work, tfvarsName))
+			if !bytes.Contains(want, []byte("registry.t07.omani.works")) {
+				t.Fatalf("the engine's file does not carry the parent's own registry from its document:\n%s", want)
+			}
+			cs.ClearActions()
+			provisioner.OwnVariables = nil
+			var stdout, stderr bytes.Buffer
+			code := start(func() (kubernetes.Interface, error) { return cs, nil }, []string{"-record", recordPath, "-dir", work}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("exit code %d, stderr: %s", code, stderr.String())
+			}
+			if got := readFile(t, filepath.Join(work, tfvarsName)); !bytes.Equal(got, want) {
+				t.Errorf("the command's file differs from the engine's; reported: %q", stdout.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("reported differences: %q", stdout.String())
+			}
+			if n := configMapGets(cs); n != 1 {
+				t.Errorf("the run read the document %d times, want 1", n)
+			}
+		})
+	}
+}
+
+// TestAnUnreadableDocumentStopsTheRun (SOV-810): when the parent's own
+// variables document cannot be read, the command stops with exit code 2 and
+// says so; the kept file is left as it was, never written as if the parent
+// had no document.
+func TestAnUnreadableDocumentStopsTheRun(t *testing.T) {
+	pinEnv(t)
+	keepHooks(t)
+	recordPath, work := deployment(t, request("huawei"))
+	want := readFile(t, filepath.Join(work, tfvarsName))
+	provisioner.OwnVariables = func(context.Context) (upstream.Variables, bool, error) {
+		return upstream.Variables{}, false, errors.New("the API server does not answer")
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "the parent's variables document") || !strings.Contains(stderr.String(), "does not answer") {
+		t.Errorf("exit code %d, stderr %q; want 2 and the failed read", code, stderr.String())
+	}
+	if got := readFile(t, filepath.Join(work, tfvarsName)); !bytes.Equal(got, want) {
+		t.Error("the kept file changed after a failed read")
 	}
 }

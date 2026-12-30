@@ -30,15 +30,12 @@
 # against an EMPTY render — a chart that fails to template, a `--show-only`
 # typo, or a helper that yields "" all produce a green grep. So before any
 # host assertion this guard proves the render is real: the HOST_PROJECT_MAP env
-# must exist in >=3 consuming steps, its value must be non-empty, must parse
+# must exist in >=2 consuming steps, its value must be non-empty, must parse
 # into at least as many `host:project` tokens as the contract requires, and
 # every occurrence must be BYTE-IDENTICAL (one source of truth, per #4975).
 #
-# LOCKSTEP. Every non-empty project named by the map must also be created by
-# step-02 (`harbor.mirrorProjects`) — both read out of the SAME render. A host
-# mapped to a project step-02 never creates makes step-03's push 404 on a
-# non-existent Harbor project, i.e. it trades an `unmapped` failure for a
-# `copy_fail` one instead of fixing anything.
+# The Harbor projects the map names are created by the harbor chart
+# (registry-projects-job); closure-copy pushes into them.
 #
 # Usage:
 #   tests/offline-mirror-host-projects.sh [CHART_DIR]
@@ -120,11 +117,6 @@ extract_maps() {
     }' "$1"
 }
 
-# Extract step-02's rendered mirror-project list (the `for mirror_proj in …` loop).
-extract_mirror_projects() {
-  sed -n 's/^[[:space:]]*for mirror_proj in \(.*\); do[[:space:]]*$/\1/p' "$1" | head -1
-}
-
 # ── the assertion body, reusable so the self-tests can re-run it verbatim ─────
 # $1 = render file. Prints diagnostics; returns 0 pass / 1 fail.
 check_render() {
@@ -137,8 +129,8 @@ check_render() {
     return 1
   fi
   hpm_count=$(grep -c 'name: HOST_PROJECT_MAP' "${render}" || true)
-  if [ "${hpm_count}" -lt 3 ]; then
-    echo "FAIL[vacuity]: HOST_PROJECT_MAP env rendered ${hpm_count}x, expected >=3 (steps 03/04/08 must all consume the map) (#4975)" >&2
+  if [ "${hpm_count}" -lt 2 ]; then
+    echo "FAIL[vacuity]: HOST_PROJECT_MAP env rendered ${hpm_count}x, expected >=2 (steps 04 registry-pivot and 08 egress-block-test must both consume the map) (#4975)" >&2
     return 1
   fi
   maps="$(extract_maps "${render}")"
@@ -204,29 +196,6 @@ check_render() {
     fi
   done
 
-  # ---- LOCKSTEP: step-02 creates every project the map names --------------
-  local mirror_projects mp mp_found
-  mirror_projects="$(extract_mirror_projects "${render}")"
-  if [ -z "${mirror_projects}" ]; then
-    echo "FAIL[vacuity]: could not extract step-02's mirror-project loop from the render — the lockstep check would be vacuous (#5442)" >&2
-    return 1
-  fi
-  for tok in ${first_map}; do
-    mp="${tok#*:}"
-    [ -z "${mp}" ] && continue          # host-swap entry: no project to create
-    mp_found=0
-    for want in ${mirror_projects}; do
-      [ "${mp}" = "${want}" ] && { mp_found=1; break; }
-    done
-    if [ "${mp_found}" -ne 1 ]; then
-      echo "FAIL: HOST_PROJECT_MAP maps '${tok%%:*}' to Harbor project '${mp}', which step-02 does NOT create (#5442)" >&2
-      echo "  step-02 creates: ${mirror_projects}" >&2
-      echo "  FIX: add '${mp}' to harbor.mirrorProjects in values.yaml — otherwise step-03's skopeo push 404s on a non-existent project and one cutover failure is merely traded for a later one." >&2
-      rc=1
-    fi
-  done
-  [ "${rc}" -eq 0 ] && echo "  every mapped project is created by step-02 (${mirror_projects})"
-
   return "${rc}"
 }
 
@@ -290,11 +259,6 @@ echo "[offline-mirror-host-projects] NEGATIVE 2: removing the Scarf-gateway mapp
 mutate_and_expect_fail "drop-scarf" \
   'del(.offlineMirror.hostProjects[] | select(.host == "litmuschaos.docker.scarf.sh"))' \
   "missing the required entry 'litmuschaos.docker.scarf.sh:proxy-dockerhub'"
-
-echo "[offline-mirror-host-projects] NEGATIVE 3: breaking the step-02 lockstep must FAIL"
-mutate_and_expect_fail "drop-project" \
-  'del(.harbor.mirrorProjects[] | select(. == "proxy-chainguard"))' \
-  "which step-02 does NOT create"
 
 echo "[offline-mirror-host-projects] NEGATIVE 4: ordering the Scarf gateway AHEAD of docker.io must FAIL"
 mutate_and_expect_fail "scarf-first" \

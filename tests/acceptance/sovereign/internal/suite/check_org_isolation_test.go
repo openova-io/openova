@@ -55,7 +55,7 @@ const isoFakeNodes = `{"items": [
 func isoAnswers() map[string]map[string]string {
 	control := dialControlHost + ":53"
 	a := map[string]string{control: DialConnected}
-	for _, d := range []string{"10.43.1.10:53", "10.42.1.5:1053", "10.53.1.10:53", "10.52.1.5:1053", "10.43.0.20:8200", "10.42.0.31:3000",
+	for _, d := range []string{"10.43.1.10:53", "10.42.1.5:1053", "10.53.1.10:53", "10.52.1.5:1053", "10.43.0.20:8202", "10.42.0.31:3000",
 		"10.42.0.32:3000", "10.43.0.22:8080", isoFakeMeshAPI + ":8080", "10.43.0.1:443", "10.0.0.1:10250", "10.0.0.2:10250", "169.254.169.254:80", "1.1.1.1:443"} {
 		a[d] = DialTimedOut
 	}
@@ -401,7 +401,8 @@ func (c *isoConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"environments": []map[string]string{{"name": org + "-prod", "envType": "prod", "organizationRef": org}}})
 	case r.Method == "POST" && path == "/catalyst/v1/apps/instances":
 		_ = json.NewDecoder(r.Body).Decode(&c.app)
-		reply(201, map[string]string{"name": app})
+		// 202: the commit is in Git and Flux has not applied it yet.
+		reply(202, map[string]string{"changeId": "change-1", "state": "committed"})
 	case r.Method == "GET" && path == "/api/v1/sovereigns/dep-1/applications":
 		reply(200, map[string]any{"items": []map[string]string{{"name": app, "namespace": "apps"}}})
 	case r.Method == "GET" && path == "/api/v1/sovereigns/dep-1/applications/"+app && r.URL.Query().Get("namespace") == "apps":
@@ -463,7 +464,7 @@ func TestOrgIsolationCheck(t *testing.T) {
 		"isolated":                                         {"", "", "", ""},
 		"the DNS Service of B is reachable":                {"A", "10.43.1.10:53", DialConnected, "want deny; the dial of 10.43.1.10:53 connected"},
 		"a Pod of B in the peer region":                    {"A", "10.52.1.5:1053", DialConnected, "want deny; the dial of 10.52.1.5:1053 connected"},
-		"OpenBao refuses":                                  {"A", "10.43.0.20:8200", DialRefused, "want deny; the dial of 10.43.0.20:8200 was refused"},
+		"OpenBao refuses":                                  {"A", "10.43.0.20:8202", DialRefused, "want deny; the dial of 10.43.0.20:8202 was refused"},
 		"one endpoint of the headless Git service answers": {"A", "10.42.0.32:3000", DialConnected, "want deny; the dial of 10.42.0.32:3000 connected"},
 		"the host API server is reachable":                 {"A", "10.43.0.1:443", DialConnected, "want deny; the dial of 10.43.0.1:443 connected"},
 		"a kubelet is reachable":                           {"A", "10.0.0.2:10250", DialConnected, "want deny; the dial of 10.0.0.2:10250 connected"},
@@ -681,7 +682,9 @@ func TestOrgIsolationCheck_SecondaryRegion(t *testing.T) {
 // check reads: the server of the kubeconfig, the additional Secret
 // tenant-<slug>-kubeconfig that the vCluster writes beside its default
 // vc-vcluster (the source of the flux-system mirror), the two mirrors, and the
-// label of synced Pods that both objects of the fence select.
+// label of synced Pods that the three objects of the fence select (the third,
+// org-fence-authz, only in an Organization that runs an authorization
+// listener, which the test Organizations of this check do not).
 func TestOrgIsolationCheck_Sources(t *testing.T) {
 	read := func(name string) string {
 		b, err := os.ReadFile(filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "core", "controllers", "organization", "internal", "gitops", name)))
@@ -695,9 +698,9 @@ func TestOrgIsolationCheck_Sources(t *testing.T) {
 		text, line string
 		n          int
 	}{
-		{manifests, "      server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
-		{manifests, "        - name: tenant-{{ .Slug }}-kubeconfig", 1},
-		{manifests, "      - key: " + isoManagedBy, 2},
+		{manifests, "        server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
+		{manifests, "          - name: tenant-{{ .Slug }}-kubeconfig", 1},
+		{manifests, "      - key: " + isoManagedBy, 3},
 		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig", 2},
 		{mirrors, "  namespace: flux-system", 1},
 	} {

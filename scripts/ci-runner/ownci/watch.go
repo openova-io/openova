@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -78,7 +80,22 @@ type entry struct {
 	softFailure bool // act printed "Failed but continue next step": its next Failure line is that step's
 	// needsFailed names the jobs it needs that failed, when that is why it did not run.
 	needsFailed string
+	// unexpanded: a matrix job judged as a whole, before act made its combinations; its context
+	// is the template of a name.
+	unexpanded bool
 }
+
+// row is the context the entry's line of results.tsv carries: none for a matrix job that was
+// never expanded. The template of a name is no job a later try could judge (readResults).
+func (e *entry) row() string {
+	if e.unexpanded {
+		return ""
+	}
+	return e.context
+}
+
+// matrix is true for a job that act expands into combinations.
+func (j *selJob) matrix() bool { return len(j.MatrixKeys) > 0 || matrixExpr.MatchString(j.Name) }
 
 type watcher struct {
 	p        *poster
@@ -110,12 +127,18 @@ type watcher struct {
 	// its full-disk requeues and the run again); every line it writes to results.tsv carries it,
 	// and the readers of results.tsv judge the latest try only (latestResults).
 	try int
+	// began is when this try started (Unix milliseconds): the ledger's order of the results.
+	began int64
+	// alone: a report of this try did not reach the ledger (reportedAlone).
+	alone bool
 	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
 	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
 	// 3 December): its status is error "runner disk full" and the workflow is queued again.
 	minFree  float64
 	free     func() float64
 	diskFull []string
+	// tag names the run and this machine in the name of every log it writes (attemptTag).
+	tag string
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
@@ -135,12 +158,13 @@ func freeGB(path string) float64 {
 	return float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
 }
 
-var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
+var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download |fetch )`)
 
 // setupStep is true for a step of the runner's making rather than the check itself: a
 // checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
-// pull or a download. Under load these fail on the machine, not on the code (pull request
-// 9482: actions/checkout@v4 twice; 9474: Post Set up kind).
+// pull, a download or act's fetch of an action. Under load these fail on the machine, not on
+// the code (pull request 9482: actions/checkout@v4 twice; 9474: Post Set up kind; 11003:
+// github.com answered 503 to the fetch of actions/setup-go@v5).
 func setupStep(step string) bool {
 	return step != "" && setupStepRe.MatchString(step)
 }
@@ -223,6 +247,7 @@ func runWatch(args []string) error {
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
+	runID := fs.String("run", "", "the run, named in every log's name with this machine (default: the run folder of -results, run-<time>-<pid>)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -237,9 +262,12 @@ func runWatch(args []string) error {
 	if *results == "" {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
-	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
-		minFree: *minFree, free: func() float64 { return freeGB("/") }}
+	if r := filepath.Base(filepath.Dir(*results)); *runID == "" && strings.HasPrefix(r, "run-") {
+		*runID = r
+	}
+	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try, began: time.Now().UnixMilli(),
+		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner)}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -263,7 +291,7 @@ func runWatch(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	raw, rawPath, err := createAttempt(*logdir, "act-"+stem(*wfFile), ".jsonl")
+	raw, rawPath, err := createAttempt(*logdir, "act-"+stem(*wfFile), w.tag, ".jsonl")
 	if err != nil {
 		return err
 	}
@@ -275,6 +303,15 @@ func runWatch(args []string) error {
 	// and pending until it has one (latestResults).
 	w.result("", "", "start", 0, rawPath)
 
+	// The port of act's artifact server: the kernel's, held until act has ended (port.go).
+	cmdArgs, port, release, err := reserveArtifactPort(cmdArgs)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if port != 0 {
+		fmt.Fprintf(os.Stderr, "ownci: act's artifact server gets the port %d, reserved until act ends\n", port)
+	}
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -419,8 +456,13 @@ func (w *watcher) keep(b []byte) bool {
 }
 
 // inRetry is true when one of the jobs named has a run (a combination) that failed in a setup
-// step and waits for the run again.
+// step and waits for the run again, or waits itself for such a job (needs form no circle).
 func (w *watcher) inRetry(ids []string) bool {
+	for _, id := range ids {
+		if w.inRetry(w.failedNeeds(w.jobs[id])) {
+			return true
+		}
+	}
 	for _, k := range w.order {
 		e := w.entries[k]
 		for _, id := range ids {
@@ -475,12 +517,12 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 		return e
 	}
 	ctx := contextName(j.Name, j.MatrixKeys, matrix)
-	e := &entry{job: j, context: ctx, start: time.Now()}
+	e := &entry{job: j, context: ctx, start: time.Now(), unexpanded: len(matrix) == 0 && j.matrix()}
 	name := fileName(ctx)
 	if w.dupNames[j.Name] {
 		name += "--" + fileName(stem(w.workflow))
 	}
-	f, path, err := createAttempt(w.logdir, name, ".log")
+	f, path, err := createAttempt(w.logdir, logName(name), w.tag, ".log")
 	e.logPath = path
 	if err == nil {
 		e.log = f
@@ -559,6 +601,12 @@ func (w *watcher) handle(b []byte) {
 		}
 		e.failedStep = strings.TrimPrefix(s, "Main ")
 	}
+	// act fetches an action before its step runs (stage "Pre"); a failed fetch prints an error
+	// line of that step and no "❌  Failure - " line (pull request 11003: "failed to fetch
+	// \"https://github.com/actions/setup-go\" version \"v5\": ... status code: 503").
+	if !l.Raw && l.Level == "error" && l.Stage == "Pre" && strings.HasPrefix(l.Msg, "failed to fetch ") && e.failedStep == "" {
+		e.failedStep = "fetch " + l.Step
+	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult
 		// act keeps one result for all combinations of a matrix, and its end message follows
@@ -584,8 +632,11 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.diskFull = append(w.diskFull, e.context)
-			w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
-			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, e.logPath))
+			w.result(e.job.ID, e.row(), "error", e.seconds, e.logPath)
+			if e.unexpanded {
+				return // the run again posts under the names of the combinations, never this one
+			}
+			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, filepath.Base(e.logPath)))
 			return
 		}
 	}
@@ -598,7 +649,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.retry = append(w.retry, e.context)
-			w.result(e.job.ID, e.context, "pending", e.seconds, e.logPath)
+			w.result(e.job.ID, e.row(), "pending", e.seconds, e.logPath)
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
@@ -638,8 +689,10 @@ func (w *watcher) complete(e *entry, res, note string) {
 	if note != "" {
 		d += note
 	}
-	d += "; log " + e.logPath
-	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
+	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
+	// request and the head): the whole path cut the name off at GitHub's 140 characters.
+	d += "; log " + filepath.Base(e.logPath)
+	w.result(e.job.ID, e.row(), state, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
@@ -654,11 +707,13 @@ func (w *watcher) finish(code int, rawPath string) error {
 	defer w.em.Unlock()
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if w.attempt < 2 && len(w.retry) > 0 {
 		// The jobs that did not end, or never ran, are judged by the run again.
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
+		w.giveUp()
 		return errRunAgain
 	}
 	// done: the outcome of each job act started or skipped: failure when a run of it (a
@@ -697,6 +752,7 @@ func (w *watcher) finish(code int, rawPath string) error {
 	if len(unknown) > 0 && w.attempt < 2 && w.timedOut == "" {
 		fmt.Fprintf(os.Stderr, "ownci: %s: act neither started nor skipped %s (exit code %d%s): the workflow runs once more\n",
 			w.workflow, strings.Join(unknown, ", "), code, w.errNote())
+		w.giveUp()
 		return errRunAgain
 	}
 	failed := false
@@ -718,8 +774,9 @@ func (w *watcher) finish(code int, rawPath string) error {
 			continue
 		}
 		j := w.jobs[id]
-		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
-		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
+		// The status of a matrix job that never ran keeps the expression in its name, as GitHub
+		// shows it; results.tsv gets no such name (row).
+		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath, unexpanded: j.matrix()}
 		var bad []string
 		for _, n := range j.Needs {
 			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
@@ -743,12 +800,30 @@ func (w *watcher) finish(code int, rawPath string) error {
 	}
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if failed || code != 0 {
 		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
 	}
+	// The evidence that this try judged every job and all passed: a matrix may be smaller in it
+	// than in the try before, and only this line makes that try's combinations history.
+	if !w.p.cancelled.Load() {
+		w.result("", "", "end", 0, rawPath)
+	}
 	return nil
+}
+
+// giveUp writes the result error, and posts nothing, for every job and combination that started and
+// has no end, before the workflow runs again. The run again judges it (a later try's result takes
+// the place of this one), but its matrix may leave the combination out, because this try did part
+// of its work: then nobody would say that it never ended.
+func (w *watcher) giveUp() {
+	for _, k := range w.order {
+		if e := w.entries[k]; e.started && e.result == "" {
+			w.result(e.job.ID, e.row(), "error", int(time.Since(e.start).Seconds()), e.logPath)
+		}
+	}
 }
 
 // errNote is act's last error for a description, or "".
@@ -775,9 +850,15 @@ func (w *watcher) report(e *entry, state, desc string) {
 		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
 	base := fileName(e.context)
-	if err := os.WriteFile(filepath.Join(dir, base+"@"+fileName(stem(w.workflow))), []byte(state+"\t"+desc+"\n"), 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "ownci:", err)
+	if state == "pending" {
+		desc = withTry(desc, w.began)
 	}
+	w.keepState(e.context, state, desc)
+	mine := []share{{e.context, w.workflow, w.began, state, desc}}
+	if w.p.postNewest(mine, w.localParts, nil) {
+		return
+	}
+	w.reportedAlone()
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
 	// A part this machine has no state of (its workflow ran on another machine) is pending here:
@@ -798,9 +879,13 @@ func (w *watcher) report(e *entry, state, desc string) {
 	if len(matches) > 1 || len(missing) > 0 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
+		try := int64(0)
 		for _, m := range matches {
 			b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
-			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+			s, d, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+			if s == "pending" {
+				try = max(try, tryIn(d))
+			}
 			if rank[s] > rank[agg] {
 				agg = s
 			}
@@ -813,10 +898,37 @@ func (w *watcher) report(e *entry, state, desc string) {
 			others = append(others, s+" pending")
 		}
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+		if agg == "pending" {
+			desc = waitsFor(desc, try)
+		}
 	}
 	if err := w.p.post(e.context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
+}
+
+// keepState writes this workflow's part of a context for the other watchers of this machine.
+func (w *watcher) keepState(context, state, desc string) {
+	f := filepath.Join(w.logdir, "state", fileName(context)+"@"+fileName(stem(w.workflow)))
+	if err := os.WriteFile(f, []byte(state+"\t"+desc+"\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "ownci:", err)
+	}
+}
+
+// localParts names the parts of a context this machine knows, with their states ("": it knows
+// only that the part exists), for a part the ledger does not have.
+func (w *watcher) localParts(context string) map[string]string {
+	out := map[string]string{}
+	for _, f := range w.shared[context] {
+		out[fileName(stem(f))] = ""
+	}
+	base := fileName(context)
+	matches, _ := filepath.Glob(filepath.Join(w.logdir, "state", base+"@*"))
+	for _, m := range matches {
+		b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
+		out[strings.TrimPrefix(filepath.Base(m), base+"@")] = strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+	}
+	return out
 }
 
 // runQueue posts pending for every selected job whose name is known before it runs (a matrix
@@ -841,20 +953,42 @@ func runQueue(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	queueAll(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *logdir, *runner, runStart(filepath.Dir(*selPath)))
+	return nil
+}
+
+// queueAll records every named job as pending in one exchange with the ledger and posts them. An
+// entry is as old as its run (began, the selection lies in the run's folder), not as this call:
+// the error of a workflow that never started has the run's time (ownci unrun) and must end it.
+func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
+	now := time.Now().UTC()
+	var ws []*watcher
+	var parts []share
+	var texts []string
 	for i := range all {
 		j := &all[i]
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
 			continue
 		}
-		w := &watcher{p: p, logdir: *logdir, workflow: j.File, runner: *runner}
-		w.report(&entry{job: j, context: j.Name}, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", *runner, time.Now().UTC().Format("15:04"), j.File))
+		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
+		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
+		ws, texts = append(ws, w), append(texts, e.Desc)
+		e.Desc = withTry(e.Desc, w.began)
+		w.keepState(e.Context, e.State, e.Desc)
+		parts = append(parts, e)
 	}
-	return nil
+	if p.postNewest(parts, (&watcher{logdir: logdir}).localParts, nil) {
+		return
+	}
+	for i, w := range ws {
+		w.report(&entry{context: parts[i].Context}, parts[i].State, texts[i])
+	}
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
-// job's id (a matrix combination's line names the id of its job; the start line has none).
+// job's id (a matrix combination's line names the id of its job; the start line and the end
+// line have none; a matrix job that was never expanded has its id and no context), and when the
+// try started.
 func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {
@@ -862,7 +996,7 @@ func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	}
 	defer func() { _ = f.Close() }()
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath, w.try, job); err != nil {
+	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\t%s\t%d\n", w.workflow, ctx, state, secs, logPath, w.try, job, w.began); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -909,22 +1043,29 @@ var errRunAgain = errors.New("a job failed in a setup step: run the workflow onc
 // errDiskFull makes ownci watch exit with exitDiskFull.
 var errDiskFull = errors.New("a job ended while the runner's disk was full: queue the workflow again")
 
-// createAttempt creates the log of one attempt, <dir>/<name>.<n><ext> with n one more than
-// the last attempt there, and points the link <dir>/<name><ext> at it: a run again of a job
-// never overwrites the log of an earlier one (a second install of pull request 9492's head
-// overwrote the first one's log).
-func createAttempt(dir, name, ext string) (*os.File, string, error) {
+// createAttempt creates the log of one attempt, <dir>/<name>.<tag>.<n><ext> (<dir>/<name>.<n><ext>
+// without a tag) with n one more than the last attempt of that name and tag there, and points the
+// link <dir>/<name><ext> at it: a run again of a job never overwrites the log of an earlier one (a
+// second install of pull request 9492's head overwrote the first one's log). The tag names the run
+// and the machine (attemptTag): n alone was chosen per machine, and on 19 December two runs of
+// head fe62044d1e of pull request 11011 both wrote <job>.1.log, one on ci-runner-1 and one on
+// ci-runner-3, which the copies between the machines then put over each other.
+func createAttempt(dir, name, tag, ext string) (*os.File, string, error) {
+	prefix := name + "."
+	if tag != "" {
+		prefix += tag + "."
+	}
 	n := 1
-	if m, _ := filepath.Glob(filepath.Join(dir, name+".*"+ext)); len(m) > 0 {
+	if m, _ := filepath.Glob(filepath.Join(dir, prefix+"*"+ext)); len(m) > 0 {
 		for _, p := range m {
-			mid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), name+"."), ext)
+			mid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), prefix), ext)
 			if k, err := strconv.Atoi(mid); err == nil && k >= n {
 				n = k + 1
 			}
 		}
 	}
 	for ; n < 10000; n++ {
-		path := filepath.Join(dir, fmt.Sprintf("%s.%d%s", name, n, ext))
+		path := filepath.Join(dir, fmt.Sprintf("%s%d%s", prefix, n, ext))
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644) //nolint:gosec // G304: the log folder is the caller's, the name is made here
 		if errors.Is(err, os.ErrExist) {
 			continue
@@ -941,4 +1082,31 @@ func createAttempt(dir, name, ext string) (*os.File, string, error) {
 		return f, path, nil
 	}
 	return nil, "", fmt.Errorf("no free attempt number for %s", name)
+}
+
+// attemptTag is the part of a log's name that names its run (the run folder run-<time>-<pid>,
+// without "run-") and the machine that writes it, so that no two runs and no two machines write
+// one file: <job>.20261219T125357Z-3176779.ci-runner-3.1.log.
+func attemptTag(run, machine string) string {
+	var parts []string
+	for _, p := range []string{strings.TrimPrefix(run, "run-"), machine} {
+		if p != "" {
+			parts = append(parts, fileName(p))
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// maxLogName is the most characters of a job's part of a log's name: with the run, the machine
+// and the try, the name stays short enough for the status to name it whole.
+const maxLogName = 40
+
+// logName is a job's part of its log's name: the name itself, or a longer one's first characters
+// and a short hash of it (two long names with the same start still differ).
+func logName(name string) string {
+	if len(name) <= maxLogName {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:maxLogName-8] + "-" + hex.EncodeToString(sum[:])[:7]
 }

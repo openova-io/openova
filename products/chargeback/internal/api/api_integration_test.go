@@ -143,18 +143,18 @@ func setupAPI(t *testing.T) (http.Handler, *store.Store, *recMail, *fakeVerifier
 	keys, _ := crypto.NewKeyringFromBytes(bytes.Repeat([]byte{3}, 32))
 	mail := &recMail{}
 	ver := &fakeVerifier{}
+	useVerifier(ver)
 	var logbuf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := New(Deps{
-		Store:    st,
-		Keys:     keys,
-		Mail:     mail,
-		Verifier: ver,
-		Config:   config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "operator-central", OperatorEmails: []string{opEmail}},
-		Metrics:  metrics.New(),
-		Version:  "test",
+		Store:   st,
+		Keys:    keys,
+		Mail:    mail,
+		Config:  config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "operator-central", OperatorEmails: []string{opEmail}},
+		Metrics: metrics.New(),
+		Version: "test",
 	})
 	return h, st, mail, ver, &logbuf
 }

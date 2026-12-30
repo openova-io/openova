@@ -42,7 +42,7 @@ func funnelOrgAppsRec(t *testing.T, dynObjs []runtime.Object) *httptest.Response
 	t.Helper()
 	t.Setenv("SOVEREIGN_FQDN", "hw256.omani.works")
 	h := newSovereignHandler(t, nil, dynObjs)
-	h.SetTenantRegistry(funnelOrgTestRegistry(t))
+	h.SetTenantIndex(funnelOrgTestRegistry(t))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/org/applications", nil)
 	req.Header.Set("X-Tenant-Host", "console.acme256.omani.homes")
 	claims := &auth.Claims{Tier: orgScopedTier, Org: "acme256"}
@@ -53,17 +53,17 @@ func funnelOrgAppsRec(t *testing.T, dynObjs []runtime.Object) *httptest.Response
 }
 
 // funnelOrgTestRegistry registers a funnel-minted Org shaped exactly like the
-// hw256 walk's acme256: the tenant-registry reconciler
-// (tenantRegistrationFromOrgCR) sets OrganizationNamespace to the SLUG
+// hw256 walk's acme256: the console index
+// (orgconsole.FromOrgCR) sets OrganizationNamespace to the SLUG
 // namespace — the org-controller boundary ns the apps Kustomization targets —
 // not an `org-<uuid>` namespace.
-func funnelOrgTestRegistry(t *testing.T) *store.TenantRegistry {
+func funnelOrgTestRegistry(t *testing.T) *TenantIndex {
 	t.Helper()
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                  "console.acme256.omani.homes",
 		TenantID:              "acme256-tenant-uuid",
 		TenantKind:            store.TenantKindOrg,

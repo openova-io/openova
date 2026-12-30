@@ -8,7 +8,7 @@
 # and EVERY `*.<fqdn>` surface terminate on — they must NOT be gated on
 # all ~50 bootstrap-kit HRs being Ready. With `dependsOn: [bootstrap-kit]
 # + wait:true`, a SINGLE non-foundational leaf app failing (caught live
-# hw167: bp-guacamole slot 52's jdbc-seed post-install Job stuck on a
+# on an installation: bp-guacamole slot 52's jdbc-seed post-install Job stuck on a
 # missing guacamole-pg-app secret → DeadlineExceeded → bp-guacamole
 # never Ready → bootstrap-kit health-check never completes) wedged
 # bootstrap-kit, which blocked sovereign-tls, so the wildcard Certificate
@@ -30,6 +30,9 @@ metadata:
   namespace: flux-system
   annotations:
     openova.io/wildcard-cert-issuer-tag: "${WILDCARD_CERT_ISSUER}"
+    # First boot creates this object once; after the seed the Sovereign's own Git owns it
+    # (ADR-0017 decision 1; kustomization.yaml in this folder).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
 spec:
   interval: 5m
   # retryInterval short (cf. bootstrap-kit-crs): with NO dependsOn the
@@ -38,15 +41,18 @@ spec:
   # sovereign-tls-vars CM, so retry FAST to issue the wildcard promptly
   # after — not at the 5m interval.
   retryInterval: 1m
-  # #4706 point-3 — hetzner gets the -hetzner overlay (base + the
-  # hcloud-ccm LB annotation patches, git-side so cloud-init stays
-  # under the 32 KiB user_data cap); huawei gets the bare base with
-  # ZERO hetzner vendor annotations.
-  path: ./clusters/_template/sovereign-tls
+  # CLD-146: the folder sovereign-tls of the overlay of the Sovereign's
+  # provider pack (clusters/_template/providers/<pack>/sovereign-tls): the
+  # shared ./clusters/_template/sovereign-tls, with the values of the
+  # pack's cloud on its Gateways where the pack has any. The overlay comes
+  # from the kit key PROVIDER_OVERLAY_PATH and fails closed, as in
+  # provider-pack.yaml: empty or unset, the path names a folder that does
+  # not exist and the build fails with that name.
+  path: ${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}/sovereign-tls
   prune: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   wait: false
   postBuild:
     substituteFrom:
@@ -55,22 +61,16 @@ spec:
         optional: false
       - kind: ConfigMap
         name: sovereign-variables
-      # POWERDNS_API_KEY (#3888 / Refs #3847) — the central pdns.openova.io
-      # DNS-01 API key, base64-encoded so it threads into the cert-manager/
-      # powerdns-api-credentials Secret's `data.api-key` cluster-side
-      # (clusters/_template/sovereign-tls/powerdns-api-credentials.yaml).
-      # sovereign-tls is the natural home: it OWNS the wildcard-cert
-      # datapath (the Certificate issued by WILDCARD_CERT_ISSUER =
-      # letsencrypt-dns01-prod-powerdns), and the DNS-01 solver needs this
-      # key to PATCH the challenge TXT record. Carried via this postBuild
-      # channel so the raw key never lands in the reconciled Git tree —
-      # the same way cloud-init used to base64-seed it into the inline
-      # Secret. Evicting it OUT of cloud-init into this Flux-reconciled
-      # resource fixes #3847's prune-orphan (cloud-init applied it
-      # imperatively into the bootstrap-kit-pruned `cert-manager` ns) and
-      # reverts #3884 (whose flux-system+reflector workaround pushed the
-      # 3-region render past the 32256 cap). SOV-130: it is the one key of
-      # the Secret flux-system/sovereign-tls-secrets, never a value of the
-      # ConfigMap sovereign-variables or of this Kustomization's spec.
-      - kind: Secret
-        name: sovereign-tls-secrets
+      # SOV-650: the wiring between the regions of a pair; absent on an
+      # installation with one region.
+      - kind: ConfigMap
+        name: sovereign-wiring
+        optional: true
+      # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
+      # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true
+      # SOV-311: no Secret source. The wildcard Certificate is issued by the
+      # Sovereign's own zone (WILDCARD_CERT_ISSUER, an own-zone issuer of
+      # slot 49), so this Sovereign holds no key to the parent's PowerDNS.

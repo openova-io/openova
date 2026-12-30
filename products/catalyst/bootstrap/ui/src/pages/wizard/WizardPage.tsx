@@ -35,7 +35,7 @@ import { StepNSDelegation } from './steps/StepNSDelegation'
 //                         marketplace.<sovereign-fqdn>.
 //   6. StepDomain       — pool subdomain or BYO domain (admin email
 //                         decommissioned in #762).
-//   7. StepCredentials  — API tokens (per chosen provider) + SSH key.
+//   7. StepCredentials  — API tokens (per chosen provider).
 //                         Moved from position 4 to 7 in #973 so the
 //                         cloud API token is the final input captured
 //                         before Review — operators shape the

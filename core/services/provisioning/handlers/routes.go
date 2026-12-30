@@ -20,9 +20,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /provisioning/start", h.Start)
 	mux.HandleFunc("GET /provisioning/admin/list", h.List)
 
-	// Internal — day-2 apply endpoints. The tenant service calls these after
-	// persisting its tenant.Apps change; they mirror the event-bus path so
-	// the pipeline works when RedPanda is unavailable.
+	// Day-2 apply endpoints: a verified caller who is owner or admin of the
+	// Organization (caller.go; Serve puts them behind the JWT). They mirror the
+	// tenant.app_*_requested events and share their Job (IdempotencyKey).
 	mux.HandleFunc("POST /provisioning/apps/install", h.ApplyAppInstall)
 	mux.HandleFunc("POST /provisioning/apps/uninstall", h.ApplyAppUninstall)
 

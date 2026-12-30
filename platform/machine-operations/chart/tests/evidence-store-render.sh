@@ -52,7 +52,7 @@ expected() {
   cat <<EOF
 provider: openbao
 parameters:
-  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress: https://openbao.openbao.svc.cluster.local:8202
   roleName: $1
   audience: openbao
   objects: |
@@ -106,26 +106,29 @@ check() {
     fi
   done
   local s64="$kit/64-bp-machine-operations.yaml" s63="$kit/63-bp-object-bucket.yaml" ctx key want got
-  yq 'select(.kind == "HelmRelease") | .spec.values' "$s63" > "$w/v63.yaml"
+  # Flux's default of the listener stage applied: unset, the stage tls.
+  yq 'select(.kind == "HelmRelease") | .spec.values' "$s63" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$w/v63.yaml"
   yq 'select(.kind == "HelmRelease") | .spec.values.evidence' "$s64" > "$w/e64.yaml"
   ctx="$(yq '.buckets[] | select(.consumer.namespace == "machine-ops" and .name == "machine-operations" and .alias == "evidence") | .binding.path' "$w/v63.yaml")"
   helm template object-bucket "$repo/platform/object-bucket/chart" --namespace seaweedfs -f "$w/v63.yaml" > "$w/o63.yaml"
   # binding: the Context's path; bucket: the BUCKET of its Job; endpoint and region: what
   # bp-object-bucket writes into the binding, the JSON strings ENDPOINT_JSON and
-  # REGION_JSON of that Job.
+  # REGION_JSON of that Job. Slot 63 creates a bucket for other consumers too, so the
+  # Job is the one whose CONTEXT is this chart's evidence bucket.
+  local job='select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create" and (.spec.template.spec.containers[0].env | any_c(.name == "CONTEXT" and .value == "machine-ops/machine-operations/evidence"))) | .spec.template.spec.containers[0].env[]'
   for key in binding bucket endpoint region; do
     case "$key" in
       binding) want="$ctx" ;;
-      bucket) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "BUCKET") | .value' "$w/o63.yaml")" ;;
-      endpoint) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "ENDPOINT_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
-      region) want="$(yq ea 'select(.kind == "Job" and .metadata.labels."app.kubernetes.io/component" == "create") | .spec.template.spec.containers[0].env[] | select(.name == "REGION_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
+      bucket) want="$(yq ea "$job"' | select(.name == "BUCKET") | .value' "$w/o63.yaml")" ;;
+      endpoint) want="$(yq ea "$job"' | select(.name == "ENDPOINT_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
+      region) want="$(yq ea "$job"' | select(.name == "REGION_JSON") | .value' "$w/o63.yaml" | yq -p=json '.')" ;;
     esac
     got="$(yq ".$key" "$w/e64.yaml")"
     if [ -z "$want" ] || [ "$want" = null ] || [ "$got" != "$want" ]; then
       echo "E4: slot 64 names the $key '$got', slot 63 and bp-object-bucket give '$want'"; bad=1
     fi
   done
-  yq 'select(.kind == "HelmRelease") | .spec.values' "$s64" > "$w/v64.yaml"
+  yq 'select(.kind == "HelmRelease") | .spec.values' "$s64" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$w/v64.yaml"
   if ! helm template machine-operations "$c" --namespace "$NS" -f "$w/v64.yaml" > "$w/r64.yaml" 2> "$w/r64.err"; then
     echo "E5: the render at slot 64's values fails: $(tr '\n' ' ' < "$w/r64.err")"; return 1
   fi

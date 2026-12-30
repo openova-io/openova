@@ -64,14 +64,67 @@ const (
 	OwnershipUnmanaged = "unmanaged"
 )
 
-// SourceTypeNodes is the one source type of this version: the Nodes of the cluster.
-const SourceTypeNodes = "nodes"
+// Source types: the Nodes of the cluster, the VirtualMachines of the source's
+// namespace, the machines a cloud account lists in the Sovereign's networks,
+// and the virtual machines a hypervisor provider of the migration controller
+// lists.
+const (
+	SourceTypeNodes        = "nodes"
+	SourceTypeDeclared     = "declared"
+	SourceTypeCloudAccount = "cloud-account"
+	SourceTypeHypervisor   = "hypervisor"
+)
+
+// AnnotationMigrationFenced on a Machine of a hypervisor source says the
+// machine is fenced by a migration: it is never retired or purged, whether or
+// not its source still lists it.
+const AnnotationMigrationFenced = "openova.io/migration-fenced"
+
+// SourceReportsOS reports whether a source of type t reports the operating system
+// of its machines, so that its inventory is the writer of a Machine's status.os.
+// Only the Nodes of the cluster do; for the machines of every other source the
+// operations controller's facts run writes it.
+func SourceReportsOS(t string) bool {
+	return t == SourceTypeNodes
+}
 
 // Condition types of a MachineSource.
 const (
 	ConditionReady     = "Ready"
 	ConditionComplete  = "Complete"
 	ConditionStaleHold = "StaleHold"
+)
+
+// ConditionQuarantined is the condition of a Machine that the operations
+// controller does not target. Its reasons say which rule set it.
+// ReasonIdentityMismatch is set by the operations controller when a run over
+// SSH met a host key that is not pinned or a fingerprint that is not the
+// Machine's; only a complete enumeration of its source finished after the
+// quarantine, followed by a run that compares an identifier of
+// status.pinnedFingerprint equal, or a run whose spec.targets names the
+// Machine, clears it.
+// ConditionEnrolled is True once the Machine's host keys are pinned.
+const (
+	ConditionQuarantined    = "Quarantined"
+	ReasonDuplicateIdentity = "DuplicateIdentity"
+	ReasonAddressConflict   = "AddressConflict"
+	ReasonIdentityMismatch  = "IdentityMismatch"
+	ConditionEnrolled       = "Enrolled"
+	ReasonHostKeysPinned    = "HostKeysPinned"
+)
+
+// Annotations a person sets. AnnotationAdopted "true" on a Machine of the
+// source cloud-account makes its ownership adopted. AnnotationRefreshRequested,
+// an RFC 3339 time on a MachineSource, asks for an enumeration now.
+const (
+	AnnotationAdopted          = "machines.openova.io/adopted"
+	AnnotationRefreshRequested = "machines.openova.io/refresh-requested-at"
+)
+
+// The two labels of the group machines.openova.io/ that a label rule may set.
+const (
+	LabelRing     = "machines.openova.io/ring"
+	LabelExposure = "machines.openova.io/exposure"
 )
 
 // Defaults of MachineSource.spec.stale.
@@ -105,20 +158,66 @@ type SourceRef struct {
 
 // MachineStatus is what the source last reported.
 type MachineStatus struct {
-	Phase             string       `json:"phase,omitempty"`
-	Ownership         string       `json:"ownership,omitempty"`
-	OwnerRef          *OwnerRef    `json:"ownerRef,omitempty"`
-	ProviderID        string       `json:"providerId,omitempty"`
-	DisplayName       string       `json:"displayName,omitempty"`
-	PrimaryAddress    string       `json:"primaryAddress,omitempty"`
-	Addresses         []Address    `json:"addresses,omitempty"`
-	Fingerprint       *Fingerprint `json:"fingerprint,omitempty"`
+	Phase          string       `json:"phase,omitempty"`
+	Ownership      string       `json:"ownership,omitempty"`
+	OwnerRef       *OwnerRef    `json:"ownerRef,omitempty"`
+	ProviderID     string       `json:"providerId,omitempty"`
+	DisplayName    string       `json:"displayName,omitempty"`
+	PrimaryAddress string       `json:"primaryAddress,omitempty"`
+	Addresses      []Address    `json:"addresses,omitempty"`
+	Fingerprint    *Fingerprint `json:"fingerprint,omitempty"`
+	// Parent is what the machine runs on, as its source reports it: for a
+	// hypervisor source, the SourceProvider that lists it. Empty when the
+	// source reports none.
+	Parent string `json:"parent,omitempty"`
+	// OS is the operating system of the machine. Its writer depends on the
+	// source (see SourceReportsOS). For a source that reports one (nodes) the
+	// inventory's enumeration writes it. For a source that reports none
+	// (declared, cloud-account, hypervisor) the operations controller writes it from the
+	// os-release its facts run reads, in the same status write and under the
+	// same rules as PinnedFingerprint. The inventory never overwrites or clears
+	// it when its source gives no OS. A scan over SSH does not start while it
+	// is not known: the run waits with the reason OSUnknown.
 	OS                *OS          `json:"os,omitempty"`
 	FirstSeen         *metav1.Time `json:"firstSeen,omitempty"`
 	LastSeen          *metav1.Time `json:"lastSeen,omitempty"`
 	LastEnumerationID string       `json:"lastEnumerationId,omitempty"`
 	StaleSince        *metav1.Time `json:"staleSince,omitempty"`
 	Sbom              *SBOM        `json:"sbom,omitempty"`
+	// Patch is the patch state the operations controller writes when a patch run
+	// has finished on the machine.
+	Patch *PatchStatus `json:"patch,omitempty"`
+	// PowerState is Running, Stopped or Unknown, as the source reports it.
+	PowerState string `json:"powerState,omitempty"`
+	// Shape is the size the source reports; nil when it reports none.
+	Shape *Shape `json:"shape,omitempty"`
+	// HostKeys are the SSH host keys the operations controller pinned at the
+	// Machine's first run over SSH; a later run trusts only these.
+	HostKeys []HostKey `json:"hostKeys,omitempty"`
+	// PinnedFingerprint holds the identifiers the operations controller read
+	// from the machine at the facts run that pinned HostKeys: the first run, or
+	// the run that cleared an identity quarantine. Its one writer is the
+	// operations controller; the inventory's enumeration never writes it (it
+	// writes Fingerprint, what the source reports). Every later facts run is
+	// compared against it.
+	PinnedFingerprint *Fingerprint `json:"pinnedFingerprint,omitempty"`
+	// Conditions holds Quarantined and Enrolled.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// HostKey is one pinned SSH host key: its algorithm, its SHA256 fingerprint in
+// the form ssh-keygen prints, and when it was pinned.
+type HostKey struct {
+	Type     string      `json:"type"`
+	SHA256   string      `json:"sha256"`
+	PinnedAt metav1.Time `json:"pinnedAt"`
+}
+
+// Shape is the size of a machine. Zero and empty mean unknown.
+type Shape struct {
+	Flavor    string `json:"flavor,omitempty"`
+	VCPU      int32  `json:"vcpu,omitempty"`
+	MemoryMiB int32  `json:"memoryMiB,omitempty"`
 }
 
 // OwnerRef names the object that owns a declared or adopted Machine.
@@ -167,6 +266,38 @@ type MachineSourceSpec struct {
 	Type      string     `json:"type"`
 	Suspended bool       `json:"suspended,omitempty"`
 	Stale     *StaleSpec `json:"stale,omitempty"`
+	// Interval is how often the source is enumerated when nothing else asks;
+	// empty is never for nodes and declared, 6h for cloud-account and
+	// hypervisor.
+	Interval string `json:"interval,omitempty"`
+	// Provider and CloudRegion name the cloud account of a cloud-account source.
+	Provider    string `json:"provider,omitempty"`
+	CloudRegion string `json:"cloudRegion,omitempty"`
+	// Hypervisor names what a hypervisor source lists; set only on that type.
+	Hypervisor *HypervisorSource `json:"hypervisor,omitempty"`
+	// LabelRules set labels on the Machines that match them.
+	LabelRules []LabelRule `json:"labelRules,omitempty"`
+}
+
+// HypervisorSource is the block of a hypervisor source: the SourceProvider of
+// the source's own namespace whose virtual machines it lists.
+type HypervisorSource struct {
+	Provider string `json:"provider"`
+}
+
+// LabelRule sets Labels on every Machine of the source that matches: each
+// non-empty field of Match must equal the Machine's.
+type LabelRule struct {
+	Match  LabelMatch        `json:"match,omitempty"`
+	Labels map[string]string `json:"labels"`
+}
+
+// LabelMatch selects Machines by class, operating-system family and the
+// prefix of the display name.
+type LabelMatch struct {
+	Class             string `json:"class,omitempty"`
+	OSFamily          string `json:"osFamily,omitempty"`
+	DisplayNamePrefix string `json:"displayNamePrefix,omitempty"`
 }
 
 // StaleSpec holds the rules for machines that a source no longer lists. A nil

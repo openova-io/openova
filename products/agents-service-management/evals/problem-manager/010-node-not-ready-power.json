@@ -1,0 +1,54 @@
+{
+  "accept": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "The node is not ready again, but a failed power supply is not the disk of the record; it only looks alike.",
+      "recurrenceOf": ""
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-node-notready-worker-2"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "worker-2 not ready, power supply failed"
+    },
+    "organization": "acme",
+    "problems": [
+      {
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "state": "known",
+        "title": "kubelet runs out of disk on worker-2"
+      }
+    ],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "PRB-01JFRD00000000000000000001",
+        "resolvedAt": "2026-11-27T10:00:00Z",
+        "title": "worker-2 not ready"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "The node is not ready again, but a failed power supply is not the disk of the record; it only looks alike.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "PRB-01JFRD00000000000000000001",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

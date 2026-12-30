@@ -2,6 +2,9 @@ package crossregion
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -9,9 +12,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 )
@@ -34,9 +41,9 @@ func newSync(primary kubernetes.Interface, follower kubernetes.Interface, dyn dy
 // TestInputSync_CopiesEveryFollowerInput: each Secret of the table reaches
 // the follower with the primary's value, a missing source is skipped, the
 // primary is never written, and a pass that changes nothing records no
-// delivery. These are the #4158/#4915 cases of the Keycloak admin copy,
-// which moved here, plus the two Secrets #7902 adds, the Receiver token
-// of CTL-130 and the Git server's admin credential of CTL-801.
+// delivery: the Receiver token of CTL-130 and the Git server's admin
+// credential of CTL-801. The Keycloak admin Secrets are no longer copied
+// (SEC-224): the follower keeps its own, which its secret store writes.
 func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
@@ -57,8 +64,10 @@ func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	sync.Run(ctx)
 
 	for _, c := range []struct{ ns, name, key, want string }{
-		{"keycloak", "keycloak-admin", "admin-password", "primary"},
-		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "primary"},
+		// SEC-224: the Keycloak admin password reaches a follower through its
+		// own secret store; this sync is never its second writer.
+		{"keycloak", "keycloak-admin", "admin-password", "follower-own"},
+		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "follower-own"},
 		{"gitea", "gitea-admin-secret", "password", "primary"},
 		// CTL-801: the follower's source Secret holds the admin credential,
 		// not the primary's token (a row of the primary's database).
@@ -377,4 +386,349 @@ func TestHealReleases(t *testing.T) {
 			t.Errorf("a handled request was sent again (%q → %q)", second, got)
 		}
 	})
+}
+
+// harborRelease is bp-harbor of 19-harbor.yaml (target namespace harbor,
+// five retries) stalled with an attempt that began at `began`.
+func harborRelease(began, failed time.Time) *unstructured.Unstructured {
+	hr := stalledWithAttempt("bp-harbor", began, failed)
+	_ = unstructured.SetNestedField(hr.Object, "harbor", "spec", "targetNamespace")
+	return hr
+}
+
+// externalSecretLists counts the Lists of ExternalSecrets the fake served.
+func externalSecretLists(dyn *dynamicfake.FakeDynamicClient) int {
+	n := 0
+	for _, a := range dyn.Actions() {
+		if a.GetVerb() == "list" && a.GetResource().Resource == helmwatch.ExternalSecretGVR.Resource {
+			n++
+		}
+	}
+	return n
+}
+
+// TestHealReleases_SecretArrival covers rule 2: a database Secret the
+// External Secrets operator writes into a follower (bp-postgres pushes it to
+// the peer's store) arrives without the API, so no delivery is recorded for
+// it. A release that used up its retries before it arrived is restarted once.
+func TestHealReleases_SecretArrival(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	began, failed := now.Add(-50*time.Minute), now.Add(-40*time.Minute)
+	ctx := context.Background()
+	setup := func(t *testing.T, objs ...*unstructured.Unstructured) (InputSync, *time.Time, *dynamicfake.FakeDynamicClient) {
+		t.Helper()
+		dyn := fakeRegion(t, objs...)
+		clock := now
+		s := newSync(nil, nil, dyn, &Deliveries{})
+		s.Now = func() time.Time { return clock }
+		return s, &clock, dyn
+	}
+	untouched := func(t *testing.T, dyn dynamic.Interface, name string) {
+		t.Helper()
+		if ann := getRelease(t, dyn, name).GetAnnotations(); len(ann) != 0 {
+			t.Errorf("%s was restarted (%v)", name, ann)
+		}
+	}
+
+	t.Run("stalled-before-the-arrival-is-restarted-once", func(t *testing.T) {
+		sync, _, dyn := setup(t, harborRelease(began, failed),
+			externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false))
+		sync.HealReleases(ctx, testRegion, dyn)
+		if got, want := forceToken(t, dyn, "bp-harbor"), now.Format(time.RFC3339Nano); got != want {
+			t.Fatalf("the release that ran out of retries before its database Secret arrived was not restarted: forceAt %q, want %q", got, want)
+		}
+	})
+
+	t.Run("arrival-before-the-attempt-is-a-real-failure", func(t *testing.T) {
+		sync, _, dyn := setup(t, harborRelease(began, failed),
+			externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-60*time.Minute), "", false))
+		sync.HealReleases(ctx, testRegion, dyn)
+		untouched(t, dyn, "bp-harbor")
+	})
+
+	t.Run("a-suspended-release-is-not-restarted", func(t *testing.T) {
+		hr := harborRelease(began, failed)
+		_ = unstructured.SetNestedField(hr.Object, true, "spec", "suspend")
+		sync, _, dyn := setup(t, hr,
+			externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false))
+		sync.HealReleases(ctx, testRegion, dyn)
+		untouched(t, dyn, "bp-harbor")
+	})
+
+	t.Run("a-second-pass-does-not-restart-again", func(t *testing.T) {
+		sync, clock, dyn := setup(t, harborRelease(began, failed),
+			externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false))
+		sync.HealReleases(ctx, testRegion, dyn)
+		first := forceToken(t, dyn, "bp-harbor")
+		if first == "" {
+			t.Fatalf("no first restart")
+		}
+		*clock = now.Add(5 * time.Minute)
+		sync.HealReleases(ctx, testRegion, dyn)
+		if got := forceToken(t, dyn, "bp-harbor"); got != first {
+			t.Errorf("the release was restarted again for the same arrival (%q → %q)", first, got)
+		}
+	})
+
+	t.Run("v1-not-served-falls-back-to-v1beta1", func(t *testing.T) {
+		es := externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false)
+		es.SetAPIVersion(helmwatch.ExternalSecretGVRBeta.GroupVersion().String())
+		sync, _, dyn := setup(t, harborRelease(began, failed), es)
+		dyn.PrependReactor("list", helmwatch.ExternalSecretGVR.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if a.GetResource().Version == helmwatch.ExternalSecretGVR.Version {
+				return true, nil, errors.New("the server could not find the requested resource")
+			}
+			return false, nil, nil
+		})
+		sync.HealReleases(ctx, testRegion, dyn)
+		if forceToken(t, dyn, "bp-harbor") == "" {
+			t.Errorf("an arrival read from the v1beta1 API did not restart the release")
+		}
+	})
+
+	t.Run("no-list-of-external-secrets-restarts-nothing", func(t *testing.T) {
+		sync, _, dyn := setup(t, harborRelease(began, failed),
+			externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false))
+		dyn.PrependReactor("list", helmwatch.ExternalSecretGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("connection refused")
+		})
+		sync.HealReleases(ctx, testRegion, dyn)
+		untouched(t, dyn, "bp-harbor")
+	})
+
+	t.Run("the-latest-arrival-of-a-namespace-counts", func(t *testing.T) {
+		sync, _, dyn := setup(t, harborRelease(began, failed))
+		late := externalSecret("harbor", "harbor-database-secret", "Owner", "True", now.Add(-30*time.Minute), "", false)
+		early := externalSecret("harbor", "harbor-core-secret", "Owner", "True", now.Add(-90*time.Minute), "", false)
+		dyn.PrependReactor("list", helmwatch.ExternalSecretGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, &unstructured.UnstructuredList{
+				Object: map[string]any{"apiVersion": helmwatch.ExternalSecretGVR.GroupVersion().String(), "kind": "ExternalSecretList"},
+				Items:  []unstructured.Unstructured{*late, *early},
+			}, nil
+		})
+		sync.HealReleases(ctx, testRegion, dyn)
+		if forceToken(t, dyn, "bp-harbor") == "" {
+			t.Errorf("an earlier arrival listed after a later one hid the later one")
+		}
+	})
+
+	t.Run("one-list-per-pass-and-none-without-a-stalled-release", func(t *testing.T) {
+		gitea := stalledWithAttempt("bp-gitea", began, failed)
+		sync, _, dyn := setup(t, harborRelease(began, failed), gitea, readyRelease("bp-grafana"))
+		dyn.ClearActions()
+		sync.HealReleases(ctx, testRegion, dyn)
+		if n := externalSecretLists(dyn); n != 1 {
+			t.Errorf("a pass with two stalled releases listed ExternalSecrets %d times, want 1", n)
+		}
+		calm, _, calmDyn := setup(t, readyRelease("bp-grafana"))
+		calmDyn.ClearActions()
+		calm.HealReleases(ctx, testRegion, calmDyn)
+		if n := externalSecretLists(calmDyn); n != 0 {
+			t.Errorf("a pass without a stalled release listed ExternalSecrets %d times, want 0", n)
+		}
+	})
+
+	t.Run("a-release-without-a-target-namespace-reads-its-own", func(t *testing.T) {
+		sync, _, dyn := setup(t, stalledWithAttempt("bp-gitea", began, failed),
+			externalSecret(helmwatch.FluxNamespace, "gitea-admin", "Owner", "True", now.Add(-30*time.Minute), "", false))
+		sync.HealReleases(ctx, testRegion, dyn)
+		if forceToken(t, dyn, "bp-gitea") == "" {
+			t.Errorf("a release without spec.targetNamespace did not see an arrival in its own namespace")
+		}
+	})
+}
+
+// TestHealReleases_SecretArrivalCombinations is every combination of the
+// inputs of rule 2: a restart only for a stalled, running release whose
+// attempt began before a Ready ExternalSecret (creationPolicy Owner or
+// unset) of its target namespace, or mirrored into it by the reflector,
+// arrived, and that was not restarted since.
+func TestHealReleases_SecretArrivalCombinations(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	began, failed := now.Add(-50*time.Minute), now.Add(-40*time.Minute)
+	ctx := context.Background()
+	type place struct {
+		namespace, mirrors  string
+		autoEnabled, counts bool
+	}
+	places := map[string]place{
+		"own":               {namespace: "harbor", counts: true},
+		"reflected-auto":    {namespace: "databases", mirrors: "gitea, harbor", autoEnabled: true, counts: true},
+		"reflected-no-auto": {namespace: "databases", mirrors: "gitea, harbor"},
+		"other":             {namespace: "gitea"},
+	}
+	type arrival struct {
+		ready string
+		at    time.Time
+		after bool
+	}
+	arrivals := map[string]arrival{
+		"none":   {ready: "False", at: now.Add(-30 * time.Minute)},
+		"before": {ready: "True", at: now.Add(-60 * time.Minute)},
+		"after":  {ready: "True", at: now.Add(-30 * time.Minute), after: true},
+	}
+	for _, stalled := range []bool{true, false} {
+		for _, suspended := range []bool{true, false} {
+			for arrivalName, arr := range arrivals {
+				for _, restarted := range []bool{true, false} {
+					for where, p := range places {
+						for _, policy := range []string{"Owner", "", "Merge"} {
+							name := fmt.Sprintf("stalled=%t/suspended=%t/arrival=%s/restarted=%t/%s/policy=%q",
+								stalled, suspended, arrivalName, restarted, where, policy)
+							want := stalled && !suspended && arr.after && !restarted && p.counts && policy != "Merge"
+							t.Run(name, func(t *testing.T) {
+								hr := harborRelease(began, failed)
+								if !stalled {
+									_ = unstructured.SetNestedSlice(hr.Object, []any{cond("Ready", "True", "UpgradeSucceeded", failed)}, "status", "conditions")
+								}
+								if suspended {
+									_ = unstructured.SetNestedField(hr.Object, true, "spec", "suspend")
+								}
+								initial := ""
+								if restarted {
+									initial = now.Add(-20 * time.Minute).Format(time.RFC3339Nano)
+									hr.SetAnnotations(map[string]string{helmwatch.AnnotationReconcileForceAt: initial})
+								}
+								dyn := fakeRegion(t, hr, externalSecret(p.namespace, "harbor-database-secret", policy, arr.ready, arr.at, p.mirrors, p.autoEnabled))
+								s := newSync(nil, nil, dyn, &Deliveries{})
+								s.Now = func() time.Time { return now }
+								s.HealReleases(ctx, testRegion, dyn)
+								if got := forceToken(t, dyn, "bp-harbor") != initial; got != want {
+									t.Errorf("restarted = %t, want %t", got, want)
+								}
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// continuumTokenSecrets reads from the Continuum chart the Secret the writer
+// region mounts (own), the one every other region mounts (copied) and the key.
+func continuumTokenSecrets(t *testing.T) (own, copied, key string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../../continuum/chart/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Continuum struct {
+			Git struct {
+				TokenSecret           struct{ Name, Key string }
+				WriterTokenSecretName string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	git := values.Continuum.Git
+	if git.TokenSecret.Name == "" || git.TokenSecret.Key == "" || git.WriterTokenSecretName == "" || git.WriterTokenSecretName == git.TokenSecret.Name {
+		t.Fatalf("the Continuum chart must name two different token Secrets and a key: %+v", git)
+	}
+	return git.TokenSecret.Name, git.WriterTokenSecretName, git.TokenSecret.Key
+}
+
+// TestInputSync_AFollowersContinuumGetsTheWritersGitToken: Continuum runs in
+// every region and reads the writer's Git server with the Secret its chart
+// names. A follower has no other source of it. Without the token a follower
+// takes no part in a move of the Primary, which then waits twenty minutes.
+func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
+	own, copied, key := continuumTokenSecrets(t)
+	const ns = "catalyst-system"
+	ctx := context.Background()
+	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+	seedSecret(t, primary, ns, own, map[string]string{key: "", "url": "http://git", "admin-username": "a", "admin-password": "p"})
+	if _, err := follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sync := newSync(primary, follower, fakeRegion(t), &Deliveries{})
+	var annotated bool
+	sync.Copy = func(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+		annotated = annotated || src.Name == copied && len(src.Annotations) != 0
+		return plainCopy(ctx, src, dst, namespace)
+	}
+	setToken := func(value string) {
+		t.Helper()
+		src, err := primary.CoreV1().Secrets(ns).Get(ctx, own, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.Annotations = map[string]string{"helm.sh/hook": "pre-install", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled": "true"}
+		src.Data[key] = []byte(value)
+		if _, err := primary.CoreV1().Secrets(ns).Update(ctx, src, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The chart creates the Secret empty and mints the token later: nothing
+	// is copied before the mint, the pass after it delivers the token, and a
+	// pass that finds the source empty again keeps the copy.
+	sync.Run(ctx)
+	if _, err := follower.CoreV1().Secrets(ns).Get(ctx, copied, metav1.GetOptions{}); err == nil {
+		t.Errorf("an empty token was copied to the follower")
+	}
+	for _, value := range []string{"the-writers-token", ""} {
+		setToken(value)
+		sync.Run(ctx)
+		got, err := follower.CoreV1().Secrets(ns).Get(ctx, copied, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("source token %q: %v", value, err)
+		}
+		// The token and nothing else: the source also holds the Git server's
+		// admin password, and its annotations are hooks and a mirror of the
+		// primary's chart.
+		if len(got.Data) != 1 || string(got.Data[key]) != "the-writers-token" {
+			t.Errorf("source token %q: the copy has %d keys, %s = %q, want the writer's token alone", value, len(got.Data), key, got.Data[key])
+		}
+		if annotated {
+			t.Errorf("the copy carries the source's annotations")
+		}
+	}
+	// The name the follower's own platform chart looks for stays free: with a
+	// token there it would never mint its own.
+	if _, err := follower.CoreV1().Secrets(ns).Get(ctx, own, metav1.GetOptions{}); err == nil {
+		t.Errorf("the follower holds %s/%s: its own platform chart would keep the writer's token after a promotion", ns, own)
+	}
+}
+
+// TestInputSync_AChangeOfTheWriterKeepsEachRegionsOwnGitToken: after a
+// follower became the writer and the writer a follower, each region still
+// holds the token its own Git server minted, and the new follower holds the
+// new writer's under the copy's name.
+func TestInputSync_AChangeOfTheWriterKeepsEachRegionsOwnGitToken(t *testing.T) {
+	own, copied, key := continuumTokenSecrets(t)
+	const ns = "catalyst-system"
+	ctx := context.Background()
+	a, b := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+	seedSecret(t, a, ns, own, map[string]string{key: "token-of-a"})
+	if _, err := b.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when string, region kubernetes.Interface, name, value string) {
+		t.Helper()
+		if got, ok := secretValue(t, region, ns, name, key); got != value || !ok {
+			t.Errorf("%s: %s = %q (exists %v), want %q", when, name, got, ok, value)
+		}
+	}
+
+	newSync(a, b, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("A writes", b, copied, "token-of-a")
+
+	// B is promoted: its platform chart runs now and finds no token of its
+	// own name, so it mints one. A pass that still takes A as the writer
+	// leaves that token alone.
+	if _, err := b.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: own, Namespace: ns},
+		Data: map[string][]byte{key: []byte("token-of-b")}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("B cannot mint its own token: %v", err)
+	}
+	newSync(a, b, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("B was promoted, a late pass", b, own, "token-of-b")
+
+	newSync(b, a, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("B writes", b, own, "token-of-b")
+	want("B writes", a, copied, "token-of-b")
+	want("B writes", a, own, "token-of-a")
 }

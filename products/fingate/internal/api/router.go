@@ -41,6 +41,7 @@ import (
 	"github.com/openova-io/openova/products/fingate/internal/gen/events"
 	"github.com/openova-io/openova/products/fingate/internal/gen/paymentinitiation"
 	"github.com/openova-io/openova/products/fingate/internal/gen/vrp"
+	"github.com/openova-io/openova/products/fingate/internal/jws"
 	"github.com/openova-io/openova/products/fingate/internal/ledgerclient"
 	"github.com/openova-io/openova/products/fingate/internal/profile"
 	"github.com/openova-io/openova/products/fingate/internal/store"
@@ -76,6 +77,19 @@ type Config struct {
 	Ledger      *ledgerclient.Client // the ledger port, the only way to core banking
 	Now         func() time.Time     // nil: time.Now
 	NewID       func() string        // nil: 32 random hexadecimal characters
+
+	// The payment operations answer 503 while Payments, Signer or PartnerKeys is nil, or
+	// SigningIssuer or TrustAnchor is empty; the answer is signed only with all three of Signer,
+	// SigningIssuer and TrustAnchor.
+	Payments      store.Payments // the idempotency keys and the payments
+	Signer        jws.Signer     // signs every answer of the payment operations; the OpenBao transit key
+	SigningIssuer string         // the iss of the bank's signatures
+	TrustAnchor   string         // the tan of the bank's signatures and of the partners'
+	// PartnerKeys reads the key set document at the jwksUri of a partner application.
+	PartnerKeys func(ctx context.Context, uri string) ([]byte, error)
+	// Outbox keeps the events and the event subscriptions. The event operations answer 503 while
+	// Outbox, Signer or PartnerKeys is nil, or SigningIssuer or TrustAnchor is empty.
+	Outbox store.Outbox
 }
 
 // Operation is one route of the server.
@@ -93,19 +107,6 @@ type Operation struct {
 	Served     bool // implemented here: neither under a notOffered prefix nor listed in unimplemented.txt
 }
 
-// The documents of which this package implements no operation yet. Every one of their
-// operations is listed in unimplemented.txt, so its route answers before it reaches them.
-type (
-	paymentsPending struct {
-		paymentinitiation.ServerInterface
-	}
-	vrpPending   struct{ vrp.ServerInterface }
-	fundsPending struct {
-		confirmationfunds.ServerInterface
-	}
-	eventsPending struct{ events.ServerInterface }
-)
-
 // Server is the resource server. It is an http.Handler for every path under the profile's basePath.
 type Server struct {
 	cfg   Config
@@ -120,6 +121,7 @@ type contextKey int
 const (
 	claimsKey contextKey = 1
 	urlKey    contextKey = 2 // the URL of the call, for the links and the page of an answer
+	replayKey contextKey = 3 // the refusal of rule T9 of a call that may repeat a payment
 )
 
 // recorder registers every route on the mux and remembers it.
@@ -193,17 +195,20 @@ func New(cfg Config) (*Server, error) {
 			accountinfo.HandlerWithOptions(strict, accountinfo.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
 				Middlewares: []accountinfo.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
 		case "payment-initiation":
-			paymentinitiation.HandlerWithOptions(paymentsPending{}, paymentinitiation.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
-				Middlewares: []paymentinitiation.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
+			pis := &payments{s: s}
+			paymentinitiation.HandlerWithOptions(pis, paymentinitiation.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+				Middlewares: []paymentinitiation.MiddlewareFunc{s.check}, ErrorHandlerFunc: pis.badParam})
 		case "vrp":
-			vrp.HandlerWithOptions(vrpPending{}, vrp.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
-				Middlewares: []vrp.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
+			pis := &payments{s: s}
+			vrp.HandlerWithOptions(&vrps{p: pis}, vrp.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+				Middlewares: []vrp.MiddlewareFunc{s.check}, ErrorHandlerFunc: pis.badParam})
 		case "confirmation-funds":
-			confirmationfunds.HandlerWithOptions(fundsPending{}, confirmationfunds.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+			confirmationfunds.HandlerWithOptions(&funds{s: s}, confirmationfunds.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
 				Middlewares: []confirmationfunds.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
 		case "events":
-			events.HandlerWithOptions(eventsPending{}, events.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
-				Middlewares: []events.MiddlewareFunc{s.check}, ErrorHandlerFunc: s.badRequest})
+			ev := &eventsAPI{s: s}
+			events.HandlerWithOptions(ev, events.StdHTTPServerOptions{BaseURL: base, BaseRouter: rec,
+				Middlewares: []events.MiddlewareFunc{s.check}, ErrorHandlerFunc: ev.badParam})
 		}
 		mounted[d.API] = true
 	}
@@ -266,6 +271,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mux.ServeHTTP(w, r) // no route: the router answers 404 or 405
 		return
 	}
+	if op.API == "events" {
+		w = &charsetWriter{ResponseWriter: w}
+	}
 	defs := s.cfg.Definitions.Current()
 	if defs == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "the definitions of this installation are not loaded yet")
@@ -295,12 +303,32 @@ func (s *Server) check(next http.Handler) http.Handler {
 				desc.Permissions = p.permissions(op.Key)
 			}
 		}
-		claims, err := s.cfg.Checker.Check(r.Context(), token.Request{JWS: bearer(r), Thumbprint: thumbprint(r), Operation: desc})
+		claims, err := s.cfg.Checker.Check(r.Context(), token.Request{JWS: bearer(r), Thumbprint: thumbprint(r), URIs: uris(r), Operation: desc})
+		ctx := r.Context()
 		if err != nil {
-			s.refuse(w, err)
-			return
+			// A payment repeated with its key after its consent was consumed fails rule T9; its
+			// operation answers the payment made or refuses the call as T9 did.
+			replay, ok := s.replayable(r, op, err)
+			if !ok {
+				var te *token.Error
+				p := &payments{s: s}
+				switch {
+				case !strings.HasPrefix(op.Key, "payment-initiation ") && !strings.HasPrefix(op.Key, "vrp "):
+					s.refuse(w, err)
+				case errors.As(err, &te):
+					p.refuse(w, r, te)
+				case p.canSign():
+					// Every answer of a payment operation carries the bank's signature, a check
+					// that could not be made too.
+					p.fail(w, r, &answer{status: http.StatusInternalServerError, message: "the token could not be checked"})
+				default:
+					s.refuse(w, err)
+				}
+				return
+			}
+			claims, ctx = replay, context.WithValue(ctx, replayKey, err)
 		}
-		ctx := context.WithValue(context.WithValue(r.Context(), claimsKey, claims), urlKey, *r.URL)
+		ctx = context.WithValue(context.WithValue(ctx, claimsKey, claims), urlKey, *r.URL)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -326,6 +354,18 @@ func thumbprint(r *http.Request) string {
 		return ""
 	}
 	return token.Thumbprint(r.TLS.PeerCertificates[0].Raw)
+}
+
+// uris returns the URI names of the client certificate verified on this connection.
+func uris(r *http.Request) []string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return nil
+	}
+	var out []string
+	for _, u := range r.TLS.PeerCertificates[0].URIs {
+		out = append(out, u.String())
+	}
+	return out
 }
 
 // refuse answers a failed token rule, or 500 when the check could not run.

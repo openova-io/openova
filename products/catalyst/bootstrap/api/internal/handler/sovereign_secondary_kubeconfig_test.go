@@ -20,6 +20,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // secondaryKubeconfigFixture is a minimal but valid kubeconfig whose
@@ -117,6 +120,18 @@ func postSecondaryKubeconfig(t *testing.T, h *Handler, body map[string]string) *
 	t.Helper()
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(raw))
+	if !isChroot() {
+		// A parent takes the call only for a record it holds, with its bearer.
+		const token = "machine-token-of-the-test"
+		h.deployments.LoadOrStore(body["deploymentId"], &Deployment{
+			ID:                   body["deploymentId"],
+			kubeconfigBearerHash: deploymentbearer.Hash(token),
+			Request: provisioner.Request{Regions: []provisioner.RegionSpec{
+				{CloudRegion: "primary"}, {CloudRegion: strings.TrimSuffix(body["regionKey"], "-1")},
+			}},
+		})
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	rec := httptest.NewRecorder()
 	h.HandleSovereignSecondaryKubeconfig(rec, req)
 	return rec
@@ -131,7 +146,7 @@ func TestSecondaryKubeconfig_ChrootRewritesServerToPrivateIP(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works") // chroot
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -168,7 +183,7 @@ func TestSecondaryKubeconfig_MothershipKeepsEIP(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "") // mothership
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -209,7 +224,7 @@ func TestSecondaryKubeconfig_InvalidNodeIPRejected(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -233,7 +248,7 @@ func TestSecondaryKubeconfig_NoNodeIPLeavesServerUnchanged(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,

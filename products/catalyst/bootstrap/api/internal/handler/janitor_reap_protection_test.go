@@ -155,8 +155,8 @@ func TestBuildActivePrefixes_MergesExplicitAllowlist(t *testing.T) {
 // TestSweepCredentials_OperatorFilesFallback — #4466 cred-source gap. After the last
 // wipe deletes its own tofu.auto.tfvars.json no record of the provider is
 // left; the sweep must still run under the operator's configuration (the
-// credential files, CLD-106). The region is not defaulted here: the
-// adapter defaults its own.
+// credential files, CLD-106). The region is no default of the handler nor
+// of the adapter: it is the one region of the installation (CLD-162).
 func TestSweepCredentials_OperatorFilesFallback(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "ak-op", "secret_key": "sk-op", "project_id": "proj-op"})
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -169,8 +169,8 @@ func TestSweepCredentials_OperatorFilesFallback(t *testing.T) {
 	if c["access_key"] != "ak-op" || c["secret_key"] != "sk-op" || c["project_id"] != "proj-op" {
 		t.Fatalf("operator-file creds wrong: %v", c)
 	}
-	if c["region"] != "" {
-		t.Fatalf("the handler defaulted the region to %q; the adapter owns the default", c["region"])
+	if c["region"] != "me-east-215" {
+		t.Fatalf("region = %q; want the one region of the installation document", c["region"])
 	}
 }
 
@@ -488,6 +488,49 @@ func TestGateFailedReap_UnverifiedDestroy_Preserves(t *testing.T) {
 
 			if !f.recordPresent() || !f.tofuStatePresent(t) || !f.kubeconfigsPresent(t) {
 				t.Fatal("an UNVERIFIED destroy must preserve record + tofu state + kubeconfigs for the next pass / an operator wipe")
+			}
+		})
+	}
+}
+
+// A record marked "wiped" whose state still names a resource is kept, in
+// either provider group of a pair; an empty state is reaped as bookkeeping.
+func TestJanitor_WipedRecordWithAStandingStateIsKept(t *testing.T) {
+	const standing = `{"resources":[{"mode":"managed","type":"x","name":"y","instances":[{}]}]}`
+	const empty = `{"resources":[]}`
+	for name, tc := range map[string]struct {
+		first, second string
+		kept          bool
+	}{
+		"standing":                    {first: standing, kept: true},
+		"unreadable":                  {first: "{", kept: true},
+		"empty":                       {first: empty},
+		"pair, second group standing": {first: empty, second: standing, kept: true},
+		"pair, both groups are empty": {first: empty, second: empty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "bb7087wiped00001"
+			f := makeFailedReapFixture(t, id, "wiped")
+			write := func(dir, state string) {
+				if err := os.MkdirAll(filepath.Join(f.work, dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.work, dir, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(id, tc.first)
+			if tc.second != "" {
+				write(id+"~r1", tc.second)
+				value, _ := f.h.deployments.Load(id)
+				value.(*Deployment).Request.Regions = []provisioner.RegionSpec{{Provider: "huawei"}, {Provider: "aws"}}
+			}
+			f.runPass()
+			if got := f.recordPresent(); got != tc.kept {
+				t.Errorf("record kept = %v, want %v", got, tc.kept)
+			}
+			if got := f.tofuStatePresent(t); got != tc.kept {
+				t.Errorf("state kept = %v, want %v", got, tc.kept)
 			}
 		})
 	}

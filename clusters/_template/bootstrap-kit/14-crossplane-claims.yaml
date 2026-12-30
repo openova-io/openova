@@ -19,7 +19,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -35,6 +35,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   releaseName: crossplane-claims
   targetNamespace: crossplane-system
@@ -75,10 +78,10 @@ spec:
       # catalyst-useraccess-controller. Removes the retired legacy
       # Composition + the `userAccess.compositionEnabled` toggle.
       # 1.3.4 (#5270): cloudadoption Huawei endpoint hosts use the real HCS
-      # region — the kom4dc 2-VPC-mimic pseudo-region suffix (-a/-b) is
-      # stripped for the API host only (the me-east-215-a/-b hosts are
-      # NXDOMAIN; 16/24 adoptions never Observed on hw278).
-      version: 1.3.11
+      # region — the pseudo-region suffix (-a/-b) of two VPCs in one region is
+      # stripped for the API host only (the suffixed hosts are
+      # NXDOMAIN; 16/24 adoptions were never Observed).
+      version: 1.3.25
       sourceRef:
         kind: HelmRepository
         name: bp-crossplane-claims

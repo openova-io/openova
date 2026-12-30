@@ -3,12 +3,21 @@
 # A render test cannot see whether the API server accepts the policy: lab
 # test CTL-050 (docs/ledger/plan/spikes/CTL-050.md) found an expression that
 # the Kubernetes API server refuses and a render passes. So this workflow
-# starts one k3s v1.34.13+k3s1 server as a container, the release the
+# starts one k3s v1.35.10+k3s1 server as a container, the release the
 # Sovereigns run, and runs the chart test of the lock in its --apiserver
-# mode: the policy and the nine bindings are accepted; audit admits a create
+# mode: the policy and the ten bindings are accepted; audit admits a create
 # with a warning and counts it in the audit series; deny refuses a create and
-# lets a label change pass. The test reaches the API server with the kubectl
-# inside the container. No port is published and no Service is created.
+# lets a label change pass; at deny Crossplane may set spec.crossplane of a
+# NodePool and nothing else of its spec. The NodePool's CRD comes from the
+# definition of bp-crossplane-claims, whose own API-server test runs first,
+# before the lock is installed: the API server judges each rule of the
+# definition. The test of the definition VirtualMachine
+# (tests/e2e/bootstrap-kit, TestVirtualMachineRules) runs next, also before
+# the lock: the API server judges each row of its refusal table. The
+# ObjectBucket definition's API-server test runs after it, on the same server,
+# and the PostgresInstance definition's after that (SVC-330). The tests reach
+# the API server with the kubectl inside the container. No port is published
+# and no Service is created.
 name: intent-lock-apiserver
 
 on:
@@ -18,8 +27,79 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'products/catalyst/chart/tests/intent-lock.sh'
       - 'products/catalyst/chart/crds/application.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/objectbucket.yaml'
+      - 'platform/crossplane-claims/chart/values.yaml'
+      - 'platform/crossplane-claims/chart/tests/xrd-crd.yq'
+      - 'platform/crossplane-claims/chart/tests/nodepool-apiserver.sh'
+      - 'platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml'
+      - 'platform/crossplane-claims/chart/tests/virtualmachine-rules.yaml'
+      - 'tests/e2e/bootstrap-kit/virtualmachine_rules_inf230_test.go'
+      - 'platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh'
+      - 'platform/crossplane-claims/chart/tests/fixtures/objectbucket-sample.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/postgresinstance.yaml'
+      - 'platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh'
+      - 'platform/crossplane-claims/chart/tests/fixtures/postgresinstance-sample.yaml'
       - '.github/workflows/intent-lock-apiserver.yaml'
       - 'scripts/helm-dep.sh'
+      - 'clusters/_template/**'
+      - 'core/controllers/access/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
+      - 'core/cmd/sovereign-ops/internal/firstboot/testdata/*-2-primary/flux-bootstrap.yaml'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'infra/providers/*/day2/objectbucket/variables.tf'
+      - 'infra/providers/*/day2/objectbucket/versions.tf'
+      - 'infra/providers/*/main.tf'
+      - 'infra/providers/*/managed_cluster.tf'
+      - 'infra/providers/*/provider-substitutes.yaml.tftpl'
+      - 'infra/providers/*/variables.tf'
+      - 'infra/providers/**/cloudinit-worker.tftpl'
+      - 'infra/providers/aws/node-image/build-user-data.tftpl'
+      - 'platform/bge/chart/**'
+      - 'platform/cert-manager-issuers/chart/**'
+      - 'platform/cert-manager-powerdns-webhook/chart/Chart.yaml'
+      - 'platform/cert-manager-powerdns-webhook/chart/values.yaml'
+      - 'platform/cert-manager/chart/values.yaml'
+      - 'platform/cilium/chart/**'
+      - 'platform/cluster-classes/schema.json'
+      - 'platform/cnpg-pair/chart/**'
+      - 'platform/crossplane-claims/chart/**'
+      - 'platform/flux/chart/**'
+      - 'platform/*-cloud-controller/chart/**'
+      - 'platform/*-csi/chart/templates/node-daemonset.yaml'
+      - 'platform/*-csi/chart/values.yaml'
+      - 'platform/aws-ebs-csi/chart/**'
+      - 'platform/gitea/chart/**'
+      - 'platform/harbor/chart/**'
+      - 'platform/k8s-ws-proxy/chart/templates/_helpers.tpl'
+      - 'platform/kagent/chart/**'
+      - 'platform/kube-access-lib/chart/**'
+      - 'platform/kured/chart/templates/node-patch-config.yaml'
+      - 'platform/model-gateway/chart/**'
+      - 'platform/network-policies/audit/intended-denials.yaml'
+      - 'platform/openbao/chart/templates/_config.tpl'
+      - 'platform/openbao/chart/templates/backup-snapshot.yaml'
+      - 'platform/openbao/chart/values.yaml'
+      - 'platform/plane-isolation/chart/**'
+      - 'platform/postgres/chart/**'
+      - 'platform/powerdns/chart/**'
+      - 'platform/seaweedfs/chart/**'
+      - 'platform/speech/chart/**'
+      - 'platform/temporal/chart/**'
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
+      - 'products/catalyst/chart/**'
+      - 'products/chargeback/chart/**'
+      - 'products/openova-mcp/**'
+      - 'products/vm-migration/blueprint.yaml'
+      - 'products/vm-migration/chart/values.yaml'
+      - 'scripts/check-dr-pairs-declare-promotion.sh'
+      - 'tests/acceptance/sovereign/internal/suite/check_state_canary.go'
+      - 'tests/acceptance/sovereign/policy-dials.yaml'
+      - 'tests/e2e/bootstrap-kit/**'
+      - 'tests/fixtures/variables/today.env'
+      - 'platform/cluster-autoscaler-*/chart/**'
   workflow_dispatch:
 
 permissions:
@@ -41,26 +121,54 @@ jobs:
         with:
           version: v3.16.3
 
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
+          cache: false
+
+      - name: Install yq
+        run: |
+          set -euo pipefail
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          yq --version | grep -F 'v4.44.3'
+
       - name: Start one k3s server as a container
         run: |
           set -euo pipefail
-          docker run -d --name lock-k3s --hostname lock-k3s --privileged \
+          docker run -d --name "lock-k3s-${GITHUB_RUN_ID}" --hostname lock-k3s --privileged \
             --tmpfs /run --tmpfs /var/run --ulimit nofile=65535:65535 \
-            docker.io/rancher/k3s:v1.34.13-k3s1 server \
+            docker.io/rancher/k3s:v1.35.10-k3s1 server \
             --disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server \
             --kube-proxy-arg=conntrack-max-per-core=0
           for _ in $(seq 1 100); do
-            docker exec lock-k3s kubectl get --raw /readyz > /dev/null 2>&1 && break
+            docker exec "lock-k3s-${GITHUB_RUN_ID}" kubectl get --raw /readyz > /dev/null 2>&1 && break
             sleep 3
           done
-          docker exec lock-k3s kubectl get --raw /readyz
-          docker exec lock-k3s kubectl version
+          docker exec "lock-k3s-${GITHUB_RUN_ID}" kubectl get --raw /readyz
+          docker exec "lock-k3s-${GITHUB_RUN_ID}" kubectl version
+          echo "KUBECTL=docker exec -i lock-k3s-${GITHUB_RUN_ID} kubectl" >> "$GITHUB_ENV"
+
+      - name: The NodePool definition on the API server
+        run: bash platform/crossplane-claims/chart/tests/nodepool-apiserver.sh platform/crossplane-claims/chart --apiserver
+
+      - name: The VirtualMachine definition on the API server
+        working-directory: tests/e2e/bootstrap-kit
+        run: go test -count=1 -run '^TestVirtualMachineRules$' .
+
+      - name: The ObjectBucket definition on the API server
+        run: bash platform/crossplane-claims/chart/tests/objectbucket-apiserver.sh platform/crossplane-claims/chart --apiserver
+
+      - name: The PostgresInstance definition on the API server
+        run: bash platform/crossplane-claims/chart/tests/postgresinstance-apiserver.sh platform/crossplane-claims/chart --apiserver
 
       - name: The chart test of the lock, render and API server
-        env:
-          KUBECTL: docker exec -i lock-k3s kubectl
         run: bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart --apiserver
 
       - name: The last log lines of k3s
         if: failure()
-        run: docker logs --tail 60 lock-k3s 2>&1 | cut -c1-300
+        run: docker logs --tail 60 "lock-k3s-${GITHUB_RUN_ID}" 2>&1 | cut -c1-300
+
+      - name: Remove the server
+        if: always()
+        run: docker rm -f -v "lock-k3s-${GITHUB_RUN_ID}" || true

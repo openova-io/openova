@@ -150,6 +150,9 @@ func TestIntegrationDeliveryLogRecordsEveryAttemptAndIsScoped(t *testing.T) {
 	a := notifyCustomer(t, st, "acme")
 	b := notifyCustomer(t, st, "beta")
 	now := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
+	// Retention counts back from the store's clock: on the wall clock every
+	// row of 12 September 2026 was past 30 days from 12 October 2026 on.
+	st.SetClock(func() time.Time { return now })
 
 	write := func(event string, cust *string, to, status, reason string, attempt int, at time.Time) store.NotificationDelivery {
 		t.Helper()

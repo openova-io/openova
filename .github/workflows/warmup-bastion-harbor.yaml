@@ -23,7 +23,11 @@
 # omantel.biz demo Org: the `wordpress-tenant-pg` driver image took 20+ minutes
 # to pull. Making the warmup a `workflow_call` lets BOTH catalyst-build AND
 # blueprint-release (i.e. EVERY chart publish) re-warm the full private set, so
-# no private component tag can reach a Sovereign cold.
+# no private component tag can reach a Sovereign cold. Since SOV-646 every build
+# of an image of the bootstrap kit calls it too, as its last job, and hands it
+# the references it has just published (input `images`): the new pin is held on
+# release/pending, so the list of the checkout still names the old image. The
+# guard tools/guards/cmd/published-pins (R3) holds that every such build does.
 #
 # The image list is the first-party part of the list of a fresh install, built
 # by the SAME list builder as prov pre-flight check 7 and check 5 of the cut
@@ -41,13 +45,21 @@
 # another block) and the just-pushed catalyst SHA tags passed by
 # catalyst-build. A run started by hand warms the list of one ref.
 #
-# The copy IS the copy of the sovereignty-cutover 03-harbor-prewarm Job: its
-# skopeo (skopeo_fetch, the one pinned version of values skopeo) and its copy
-# function offlinemirror_copy (--multi-arch all, --preserve-digests: a list is
-# copied entry by entry, then its own bytes), cut from the chart's render by
-# scripts/cutover-copy-functions.sh, both from this workflow's own commit
-# (github.workflow_sha), with the same parallel fan-out and OUTER
-# per-image retry. Until 24 Nov 2026 this file ran its own `skopeo copy` at the
+# The list also holds the first-party images outside ghcr.io/openova-io/openova/
+# (the agent workspace every new Organization gets, for one). A node takes those
+# from the pull-through project proxy-ghcr, into which nobody can push: they are
+# read through it (`image-path origin-copy`), which makes the origin fetch and
+# keep them, and then judged (`image-path origin-has`).
+#
+# The copy is one pinned skopeo (the install step's SKOPEO_VERSION, SKOPEO_URL
+# and SKOPEO_SHA256: the file runs only if its sha256 matches) with
+# --multi-arch all --preserve-digests: a list is copied entry by entry, then
+# its own bytes, under ghcr's digest, with a parallel fan-out and an OUTER
+# per-image retry. The cutover's step 03 copies a Sovereign's closure with
+# `sovereign-ops closure-copy`, which reads a signed bill of materials; the
+# images of an arbitrary ref have none, so this file keeps its own skopeo
+# (the step's old copy functions, which this file used to cut from the chart,
+# were deleted with it). Until 24 Nov 2026 this file ran its own `skopeo copy` at the
 # default --multi-arch system: it wrote the linux/amd64 child of each list under
 # the tag, so a node that pulled before the cutover ran
 # catalyst-api:4166721@sha256:3097ff33... (the child) and, after the cutover,
@@ -61,6 +73,11 @@
 #     robot `robot$openova-warmup` (system-level, push+pull on openova-io/**,
 #     never-expiring). SET on this repo. (NOT robot$openova-bot, which is
 #     pull-only and cannot push.) Passed by the caller as a `secrets:` input.
+#     Our own runner (scripts/ci-runner) runs this workflow by dispatch and as
+#     a job of its callers: push-secrets.txt gives it and each caller the
+#     runner runs the robot's login from the file bastion-harbor-robot.token and
+#     the registry read credential OWNCI_REGISTRY_TOKEN from ghcr-pull.token; a
+#     missing file refuses the run by name before act starts.
 #   - The HOSTED project `openova-io` exists on the bastion Harbor (created;
 #     this workflow also ensures-creates it idempotently via the Harbor API).
 #   - The node-pull robot `robot$openova-bot` was granted openova-io:pull
@@ -70,7 +87,8 @@ name: Warmup Bastion Harbor (#4049)
 
 on:
   # By hand: warm the first-party images one ref pins (a branch, a tag such as
-  # rc/<id>, or a commit). The secret is the repository's BASTION_HARBOR_ROBOT_TOKEN.
+  # rc/<id>, or a commit). The secret is the repository's BASTION_HARBOR_ROBOT_TOKEN;
+  # our runner starts it with `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>`.
   workflow_dispatch:
     inputs:
       ref:
@@ -92,6 +110,15 @@ on:
         required: false
         type: string
         default: ''
+      # The references an image build has just published, one per line. The
+      # build holds its new pin on release/pending, so no list rendered from
+      # the checkout names it yet: the build hands it over, and this run
+      # copies exactly these.
+      images:
+        description: 'The just-published first-party image references, one per line (image builds only). Empty = every image the ref pins.'
+        required: false
+        type: string
+        default: ''
     secrets:
       # The dedicated PUSH robot secret. Callers pass
       # secrets.BASTION_HARBOR_ROBOT_TOKEN. Marked required:false so a caller in
@@ -99,6 +126,12 @@ on:
       # Guard step below emits a ::warning and exits clean) instead of a hard
       # workflow error.
       bastion_harbor_robot_token:
+        required: false
+      # The registry read credential of our runner (push-secrets.txt). A
+      # workflow our runner calls gets only the secrets its caller passes, so
+      # GITHUB_TOKEN is empty there; GitHub has no such secret and the read
+      # falls back to GITHUB_TOKEN.
+      OWNCI_REGISTRY_TOKEN:
         required: false
 
 jobs:
@@ -128,18 +161,21 @@ jobs:
       # Passed by a caller; a run started by hand reads the repository secret
       # BASTION_HARBOR_ROBOT_TOKEN under the same name (secret names ignore case).
       HARBOR_PASSWORD: ${{ secrets.bastion_harbor_robot_token }}
-      # ghcr source creds — this workflow runs in the same repo context, so
-      # github.actor + GITHUB_TOKEN has read on the private
-      # openova-io/openova/* packages.
+      # ghcr source creds: on our runner the registry read credential
+      # OWNCI_REGISTRY_TOKEN, on GitHub the repository's GITHUB_TOKEN; both read
+      # the private openova-io/openova/* packages. ghcr does not check the user
+      # name of a token login.
       GHCR_USER: ${{ github.actor }}
-      GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
+      GHCR_PAT: ${{ secrets.OWNCI_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
       CATALYST_SHA: ${{ inputs.catalyst_sha }}
+      # The references of an image build; empty for every other caller.
+      PUBLISHED_IMAGES: ${{ inputs.images }}
       # Mirror the cutover prewarm tunables.
       PREWARM_PARALLELISM: '6'
       PREWARM_COPY_ATTEMPTS: '3'
       PREWARM_SKOPEO_TIMEOUT: '1200s'
-      # offlinemirror_copy verifies the destination's certificate (the public
-      # front door), as this copy always did.
+      # The copy verifies the destination's certificate (the public front
+      # door), as this copy always did.
       PREWARM_DEST_TLS_VERIFY: 'true'
     steps:
       - name: Checkout openova (public source — the catalyst + component charts)
@@ -149,11 +185,13 @@ jobs:
           path: openova-src
           ref: ${{ inputs.ref || '' }}
 
-      # The copy (scripts/cutover-copy-functions.sh and the cutover chart it
-      # cuts the functions from) comes from this workflow's own commit, never
-      # from the ref being warmed: a ref older than the script has neither, and
-      # a run by hand for it would warm nothing. Only the image list is the ref's.
-      - name: Checkout openova at this workflow's own commit (the copy)
+      # The reader of the values pins (scripts/values-image-pins.sh) comes from
+      # this workflow's own commit, never from the ref being warmed: a ref older
+      # than the script lacks it, and a run by hand for it would warm nothing.
+      # Only the image list is the ref's. act (our runner) leaves workflow_sha
+      # empty; an empty ref makes actions/checkout take the commit of the event,
+      # which is the commit the workflow itself comes from there.
+      - name: Checkout openova at this workflow's own commit (the pins reader)
         uses: actions/checkout@v4
         with:
           repository: openova-io/openova
@@ -161,7 +199,6 @@ jobs:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: |
             scripts
-            platform/self-sovereign-cutover
 
       - name: Set up the Go of tools/guards (the image list builder)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -169,18 +206,36 @@ jobs:
           go-version-file: openova-src/tools/guards/go.mod
           cache: false
 
-      - name: Install helm, then step 03's copy functions and skopeo
+      # The one skopeo of this workflow: the static build of lework/skopeo-binary
+      # (1.16.1 is the first that copies a list whole with --multi-arch all
+      # --preserve-digests), run only when its sha256 matches. Three attempts,
+      # each curl --max-time 600; a file of another sha256 is deleted and fetched
+      # again. No apt skopeo: that would be a second, unpinned version.
+      - name: Install skopeo (pinned, sha256-checked)
+        env:
+          SKOPEO_VERSION: '1.16.1'
+          SKOPEO_URL: 'https://github.com/lework/skopeo-binary/releases/download/v1.16.1/skopeo-linux-amd64'
+          SKOPEO_SHA256: '8813fb7fcd7a723196ac287683dd929d280f6fe7f0782eace452fe1e3ff2b7eb'
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-          helm version --short
-          sh openova-workflow/scripts/cutover-copy-functions.sh openova-workflow/platform/self-sovereign-cutover/chart >"${RUNNER_TEMP}/copy-functions.sh"
-          # The reader of the values pins, like the copy, from this workflow's own commit.
+          # The reader of the values pins, from this workflow's own commit.
           cp openova-workflow/scripts/values-image-pins.sh "${RUNNER_TEMP}/values-image-pins.sh"
-          mkdir -p "${RUNNER_TEMP}/skopeo"
-          sh -c '. "$1"; skopeo_fetch "$2" "[warmup]"' sh "${RUNNER_TEMP}/copy-functions.sh" "${RUNNER_TEMP}/skopeo"
-          echo "${RUNNER_TEMP}/skopeo" >>"${GITHUB_PATH}"
-          "${RUNNER_TEMP}/skopeo/skopeo" --version
+          sd="${RUNNER_TEMP}/skopeo"; mkdir -p "${sd}"; n=1; got=""
+          while :; do
+            if curl -fsSL --retry 3 --max-time 600 -o "${sd}/skopeo" "${SKOPEO_URL}"; then
+              got=$(sha256sum "${sd}/skopeo" | cut -c1-64)
+              [ "${got}" = "${SKOPEO_SHA256}" ] && break
+            fi
+            rm -f "${sd}/skopeo"
+            if [ "${n}" -ge 3 ]; then
+              echo "::error title=warmup skopeo::skopeo ${SKOPEO_VERSION} from ${SKOPEO_URL} was not fetched at sha256 ${SKOPEO_SHA256} in ${n} attempts (last: ${got:-no file})"
+              exit 1
+            fi
+            n=$((n+1)); sleep 5
+          done
+          chmod 0755 "${sd}/skopeo"
+          echo "${sd}" >>"${GITHUB_PATH}"
+          "${sd}/skopeo" --version
 
       - name: Guard — warmup secret present
         run: |
@@ -217,91 +272,96 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The first-party images of a fresh install, from the list builder of
-          # prov pre-flight check 7 and of check 5 of the cut. A list that
-          # cannot be built is an error of this step, never an empty warmup:
-          # the images that do not depend on it (the catalyst SHA tags and the
-          # component pins below) are pushed all the same, then the step fails.
-          list_failed=0
-          if ! images="$(bash openova-src/scripts/check-mothership-proxy-image-path.sh --list-only --first-party 2>/tmp/list.err)"; then
-            grep -v '^WARNING: Kubernetes' /tmp/list.err || true
-            echo "::error title=warmup list::the first-party image list of the fresh install could not be built (see above); the images that do not depend on it are pushed, then this step fails"
-            images=""; list_failed=1
-          fi
-          grep -E '^  ℹ source ' /tmp/list.err || true
+          list_failed=0; pins_failed=0; extra=""; components=""
+          if [ -n "${PUBLISHED_IMAGES:-}" ]; then
+            # An image build hands over what it has just published: these and no
+            # other are copied. The images of the ref are the other callers' part.
+            images="${PUBLISHED_IMAGES}"
+          else
+            # The first-party images of a fresh install, from the list builder of
+            # prov pre-flight check 7 and of check 5 of the cut. A list that
+            # cannot be built is an error of this step, never an empty warmup:
+            # the images that do not depend on it (the catalyst SHA tags and the
+            # component pins below) are pushed all the same, then the step fails.
+            if ! images="$(bash openova-src/scripts/check-mothership-proxy-image-path.sh --list-only --first-party 2>/tmp/list.err)"; then
+              grep -v '^WARNING: Kubernetes' /tmp/list.err || true
+              echo "::error title=warmup list::the first-party image list of the fresh install could not be built (see above); the images that do not depend on it are pushed, then this step fails"
+              images=""; list_failed=1
+            fi
+            grep -E '^  ℹ source ' /tmp/list.err || true
 
-          # When a catalyst SHA was passed (catalyst-build caller only), ALSO warm
-          # the just-pushed catalyst-api/ui at this build's SHA + the rolling
-          # :latest. The chart's values.yaml is not bumped to ${CATALYST_SHA}
-          # until the parallel deploy job, so the rendered tags above may still be
-          # the PREVIOUS SHA. The node pulls whatever the bumped chart pins — that's
-          # ${CATALYST_SHA} after deploy — so it MUST be warm. Include :latest too.
-          extra=""
-          if [ -n "${CATALYST_SHA}" ]; then
-            extra="$(printf '%s\n' \
-              "ghcr.io/openova-io/openova/catalyst-api:${CATALYST_SHA}" \
-              "ghcr.io/openova-io/openova/catalyst-ui:${CATALYST_SHA}" \
-              "ghcr.io/openova-io/openova/catalyst-api:latest" \
-              "ghcr.io/openova-io/openova/catalyst-ui:latest")"
-          fi
+            # When a catalyst SHA was passed (catalyst-build caller only), ALSO warm
+            # the just-pushed catalyst-api/ui at this build's SHA + the rolling
+            # :latest. The chart's values.yaml is not bumped to ${CATALYST_SHA}
+            # until the parallel deploy job, so the rendered tags above may still be
+            # the PREVIOUS SHA. The node pulls whatever the bumped chart pins — that's
+            # ${CATALYST_SHA} after deploy — so it MUST be warm. Include :latest too.
+            if [ -n "${CATALYST_SHA}" ]; then
+              extra="$(printf '%s\n' \
+                "ghcr.io/openova-io/openova/catalyst-api:${CATALYST_SHA}" \
+                "ghcr.io/openova-io/openova/catalyst-ui:${CATALYST_SHA}" \
+                "ghcr.io/openova-io/openova/catalyst-api:latest" \
+                "ghcr.io/openova-io/openova/catalyst-ui:latest")"
+            fi
 
-          # #4049 ROOT-CAUSE #2 — the bootstrap-kit COMPONENT charts' PRIVATE
-          # images (k8s-ws-proxy, openova-flow-server, openova-flow-adapter-flux,
-          # evs-csi-plugin, wordpress-tenant-pg, …) are NOT in
-          # products/catalyst/chart, so the render above never warms them → they
-          # ImagePullBackOff / cold-pull on fresh kom4dc provs (anon proxy-ghcr
-          # 404s private packages → node cold-pulls DIRECT from ghcr → 15-min
-          # FirstSeenTimeout, and the live omantel.biz pg-driver 20-min stall).
-          # Warm them too, DATA-DRIVEN from each component chart's pinned image
-          # blocks (NOT a hardcoded list that rots — the deploy-bot /
-          # blueprint-release bump these pins, this tracks them). Every block of a
-          # `repository: ghcr.io/openova-io/openova/X` (quoted or not) is read by
-          # scripts/values-image-pins.sh from the keys of that block only: a
-          # `digest:` gives X@<digest> (with a `tag:` too: step 03's #4955 rule,
-          # the digest is the reference), a `tag:` alone X:<tag>; empty / "latest" /
-          # *placeholder* tags are skipped (unwarmable / non-pinned), and a block
-          # with neither key is an error by name: its file's other pins are pushed,
-          # then this step fails. Until 1 Dec 2026 this was a pattern that took the
-          # FIRST `tag:` after the repository line wherever it stood: the meter of
-          # bp-model-gateway, pinned by digest only, took the tag of the proxy image
-          # below it (v1.7.0), a tag ghcr never had, and every warm-up failed. These
-          # are the images an Organization installs later; the fresh install's are
-          # above.
-          #
-          # A chart whose Blueprint (the nearest blueprint.yaml above its
-          # values.yaml) the catalogue seed marks unlisted (spec.visibility of
-          # its object in products/catalyst/chart/templates/catalog-seed/
-          # blueprints.yaml, which scripts/generate-catalog.py writes from
-          # spec.visibility of the blueprint.yaml) and that no HelmRelease of
-          # the bootstrap kit installs contributes no image: no Organization can
-          # install it and no fresh install pulls it. bp-nemo-guardrails is one
-          # (#5468): its image was never published. Every other pin stays, and
-          # a copy of it that fails still fails this step.
-          unlisted="$(awk '/^---/ { m = 0; n = "" } /^metadata:/ { m = 1; next } m && /^  name:/ { n = $2; m = 0 } /^  visibility:[[:space:]]*unlisted[[:space:]]*$/ && n != "" { print n }' openova-src/products/catalyst/chart/templates/catalog-seed/blueprints.yaml 2>/dev/null || true)"
-          kit="$(sed -n 's/^[[:space:]]*chart:[[:space:]]*\(bp-[A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' openova-src/clusters/_template/bootstrap-kit/*.yaml 2>/dev/null || true)"
-          compfile="$(mktemp)"; pins_failed=0
-          # The files by find, not grep --include (GNU only): the same set on the
-          # runner, and the step also runs as written under busybox (the copier
-          # of tests/hermetic/provider-package-copy).
-          for f in $(find openova-src/platform openova-src/products -type f -name values.yaml -exec grep -lE "repository:[[:space:]]*[\"']?ghcr\.io/openova-io/openova/" {} + 2>/dev/null | sort -u); do
-            d="${f%/*}"; bp=""
-            while [ "${d}" != openova-src/platform ] && [ "${d}" != openova-src/products ] && [ "${d}" != "${d%/*}" ]; do
-              if [ -f "${d}/blueprint.yaml" ]; then
-                bp="$(awk '/^metadata:/ { m = 1; next } m && /^  name:/ { print $2; exit } /^[^ #]/ { m = 0 }' "${d}/blueprint.yaml")"
-                break
+            # #4049 ROOT-CAUSE #2 — the bootstrap-kit COMPONENT charts' PRIVATE
+            # images (k8s-ws-proxy, openova-flow-server, openova-flow-adapter-flux,
+            # evs-csi-plugin, wordpress-tenant-pg, …) are NOT in
+            # products/catalyst/chart, so the render above never warms them → they
+            # ImagePullBackOff / cold-pull on fresh kom4dc provs (anon proxy-ghcr
+            # 404s private packages → node cold-pulls DIRECT from ghcr → 15-min
+            # FirstSeenTimeout, and the live omantel.biz pg-driver 20-min stall).
+            # Warm them too, DATA-DRIVEN from each component chart's pinned image
+            # blocks (NOT a hardcoded list that rots — the deploy-bot /
+            # blueprint-release bump these pins, this tracks them). Every block of a
+            # `repository: ghcr.io/openova-io/openova/X` (quoted or not) is read by
+            # scripts/values-image-pins.sh from the keys of that block only: a
+            # `digest:` gives X@<digest> (with a `tag:` too: step 03's #4955 rule,
+            # the digest is the reference), a `tag:` alone X:<tag>; empty / "latest" /
+            # *placeholder* tags are skipped (unwarmable / non-pinned), and a block
+            # with neither key is an error by name: its file's other pins are pushed,
+            # then this step fails. Until 1 Dec 2026 this was a pattern that took the
+            # FIRST `tag:` after the repository line wherever it stood: the meter of
+            # bp-model-gateway, pinned by digest only, took the tag of the proxy image
+            # below it (v1.7.0), a tag ghcr never had, and every warm-up failed. These
+            # are the images an Organization installs later; the fresh install's are
+            # above.
+            #
+            # A chart whose Blueprint (the nearest blueprint.yaml above its
+            # values.yaml) the catalogue seed marks unlisted (spec.visibility of
+            # its object in products/catalyst/chart/templates/catalog-seed/
+            # blueprints.yaml, which scripts/generate-catalog.py writes from
+            # spec.visibility of the blueprint.yaml) and that no HelmRelease of
+            # the bootstrap kit installs contributes no image: no Organization can
+            # install it and no fresh install pulls it. bp-nemo-guardrails is one
+            # (#5468): its image was never published. Every other pin stays, and
+            # a copy of it that fails still fails this step.
+            unlisted="$(awk '/^---/ { m = 0; n = "" } /^metadata:/ { m = 1; next } m && /^  name:/ { n = $2; m = 0 } /^  visibility:[[:space:]]*unlisted[[:space:]]*$/ && n != "" { print n }' openova-src/products/catalyst/chart/templates/catalog-seed/blueprints.yaml 2>/dev/null || true)"
+            kit="$(sed -n 's/^[[:space:]]*chart:[[:space:]]*\(bp-[A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' openova-src/clusters/_template/bootstrap-kit/*.yaml 2>/dev/null || true)"
+            compfile="$(mktemp)"
+            # The files by find, not grep --include (GNU only): the same set on the
+            # runner, and the step also runs as written under busybox (the copier
+            # of tests/hermetic/provider-package-copy).
+            for f in $(find openova-src/platform openova-src/products -type f -name values.yaml -exec grep -lE "repository:[[:space:]]*[\"']?ghcr\.io/openova-io/openova/" {} + 2>/dev/null | sort -u); do
+              d="${f%/*}"; bp=""
+              while [ "${d}" != openova-src/platform ] && [ "${d}" != openova-src/products ] && [ "${d}" != "${d%/*}" ]; do
+                if [ -f "${d}/blueprint.yaml" ]; then
+                  bp="$(awk '/^metadata:/ { m = 1; next } m && /^  name:/ { print $2; exit } /^[^ #]/ { m = 0 }' "${d}/blueprint.yaml")"
+                  break
+                fi
+                d="${d%/*}"
+              done
+              if [ -n "${bp}" ] && grep -qxF -e "${bp}" <<<"${unlisted}" && ! grep -qxF -e "${bp}" <<<"${kit}"; then
+                echo "[warmup] skip the pins of ${f#openova-src/}: ${bp} is unlisted in the catalogue and no HelmRelease of the bootstrap kit installs it"
+                continue
               fi
-              d="${d%/*}"
+              if ! sh "${RUNNER_TEMP}/values-image-pins.sh" "$f" >>"${compfile}"; then
+                echo "::error title=warmup list::${f#openova-src/}: an image block of a first-party repository could not be read (named above); the other pins are pushed, then this step fails"
+                pins_failed=1
+              fi
             done
-            if [ -n "${bp}" ] && grep -qxF -e "${bp}" <<<"${unlisted}" && ! grep -qxF -e "${bp}" <<<"${kit}"; then
-              echo "[warmup] skip the pins of ${f#openova-src/}: ${bp} is unlisted in the catalogue and no HelmRelease of the bootstrap kit installs it"
-              continue
-            fi
-            if ! sh "${RUNNER_TEMP}/values-image-pins.sh" "$f" >>"${compfile}"; then
-              echo "::error title=warmup list::${f#openova-src/}: an image block of a first-party repository could not be read (named above); the other pins are pushed, then this step fails"
-              pins_failed=1
-            fi
-          done
-          components="$(cat "${compfile}"; rm -f "${compfile}")"
+            components="$(cat "${compfile}"; rm -f "${compfile}")"
+          fi
 
           # Union + dedup; strip any leading/trailing whitespace and blank lines
           # so every line is a clean `docker://`-able ref.
@@ -316,28 +376,35 @@ jobs:
           fi
           echo "[warmup] ${count} image(s) to push into ${HARBOR_HOST}/${HARBOR_PROJECT}:"
           printf '%s\n' "${images}"
+          # Outside the hosted project: nothing is pushed there, see below.
+          through="$(printf '%s\n' "${images}" | grep -vE '^(ghcr\.io/openova-io/openova/|$)' || true)"
+          images="$(printf '%s\n' "${images}" | grep -E '^ghcr\.io/openova-io/openova/' || true)"
 
           cpdir="/tmp/warmup-copies"; rm -rf "${cpdir}"; mkdir -p "${cpdir}"
-
-          # Step 03's copy functions (the step before cut them from the render).
-          . "${RUNNER_TEMP}/copy-functions.sh"
 
           # copy_one — ghcr.io/openova-io/openova/X:tag → HARBOR_HOST/openova-io/openova/X:tag
           # (drop the `ghcr.io/` prefix, keep the rest identical → lands under the
           # hosted `openova-io` project the registries.yaml rewrite targets) with
-          # step 03's offlinemirror_copy --multi-arch all: the tag keeps ghcr's
-          # digest, the list with every entry. OUTER per-image retry loop
+          # the pinned skopeo, --multi-arch all --preserve-digests: the tag keeps
+          # ghcr's digest, the list with every entry. OUTER per-image retry loop
           # (PREWARM_COPY_ATTEMPTS) wraps the inner --retry-times 5, with a global
           # --command-timeout so a stalled connection can't hang forever. Branch on
-          # the copy's REAL exit status.
+          # the copy's REAL exit status. A pin name:tag@digest is copied as
+          # name@digest to name@digest: skopeo refuses a tag and a digest in one
+          # reference, and a node pulls such a pin by its digest. One copy writes
+          # one reference, so the tag is not written; nothing pulls it by the tag.
           copy_one() {
-            up="$1"
-            lref="${HARBOR_HOST}/${up#ghcr.io/}"
+            up="$1"; src="${up}"; b="${up%%@*}"; t="${b##*/}"
+            case "${up}" in *@*) case "${t}" in *:*) src="${b%"${t}"}${t%%:*}@${up#*@}" ;; esac ;; esac
+            lref="${HARBOR_HOST}/${src#ghcr.io/}"
             slug=$(printf '%s' "${up}" | tr -c 'A-Za-z0-9._-' '_')
             attempt=1; rc=1; : >"${cpdir}/${slug}.log"
             while [ "${attempt}" -le "${PREWARM_COPY_ATTEMPTS}" ]; do
               echo "[warmup] copy ${up} attempt ${attempt}/${PREWARM_COPY_ATTEMPTS}" >>"${cpdir}/${slug}.log"
-              if offlinemirror_copy "${up}" "${GHCR_USER}:${GHCR_PAT}" "${lref}" --multi-arch all >>"${cpdir}/${slug}.log" 2>&1; then
+              if skopeo --command-timeout "${PREWARM_SKOPEO_TIMEOUT}" copy --insecure-policy --preserve-digests --multi-arch all --retry-times 5 \
+                  --src-creds="${GHCR_USER}:${GHCR_PAT}" --dest-creds="${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
+                  --dest-tls-verify="${PREWARM_DEST_TLS_VERIFY}" --src-tls-verify=true \
+                  "docker://${src}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
                 rc=0; break
               else
                 rc=$?
@@ -379,6 +446,22 @@ jobs:
           # of it `needs:` this one.
           if [ "${fail}" -gt 0 ]; then
             echo "::error title=#4049 warmup partial::${fail}/${count} image(s) failed to warm the bastion — a node cannot pull those (see logs above)."
+          fi
+          # The images a node takes from the pull-through project: read through
+          # it until the origin serves the config and every layer.
+          if [ -n "${through}" ]; then
+            printf '%s\n' "${through}" >"${RUNNER_TEMP}/through.txt"
+            export ORIGIN_USER="${HARBOR_USERNAME}" ORIGIN_TOKEN="${HARBOR_PASSWORD}" GHCR_TOKEN="${GHCR_PAT}"
+            if ! ( cd openova-src/tools/guards && go build -o "${RUNNER_TEMP}/image-path" ./cmd/image-path ); then
+              echo "::error title=warmup pull-through::tools/guards/cmd/image-path could not be built, so the images of the pull-through project were not read"
+              fail=$((fail+1))
+            else
+              "${RUNNER_TEMP}/image-path" origin-copy -origin "https://${HARBOR_HOST}" <"${RUNNER_TEMP}/through.txt" || true
+              if ! "${RUNNER_TEMP}/image-path" origin-has -origin "https://${HARBOR_HOST}" <"${RUNNER_TEMP}/through.txt"; then
+                echo "::error title=warmup pull-through::a first-party image of the pull-through project is not whole at the origin (named above): a node cannot pull it"
+                fail=$((fail+1))
+              fi
+            fi
           fi
           # The list of the fresh install could not be built: the images above
           # are pushed, the install's own are not, and that is a failure.

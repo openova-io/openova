@@ -1,14 +1,16 @@
 name: test-k3s-bootstrap-flags
 
-# SEC-125. Proves on a runner that k3s v1.34.13+k3s1 starts with the bootstrap
+# SEC-125. Proves on a runner that k3s v1.35.10+k3s1 starts with the bootstrap
 # flags the shared boot template is to carry: etcd encryption with the
-# secretbox provider, a server token, and a separate agent token.
+# secretbox provider, a server token, a separate agent token, and the Pod
+# Certificate feature gates with certificates.k8s.io/v1beta1 served (SOV-724).
 #
 # tests/e2e/k3s-bootstrap-flags.sh starts three servers and one agent as
-# containers and makes four assertions: (1) four nodes are Ready; (2) every
+# containers and makes five assertions: (1) four nodes are Ready; (2) every
 # server reports encryption enabled; (3) the value of a canary Secret is not
 # readable in the etcd files; (4) a fourth server that holds only the agent
-# token is refused.
+# token is refused; (5) certificates.k8s.io/v1beta1 serves clustertrustbundles
+# and podcertificaterequests, and every kubelet runs with the three gates.
 #
 # The containers talk to each other on a container network of the runner. No
 # port of a node is published and no Service is created.
@@ -34,7 +36,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Self-test (each of the four assertions can fail)
+      - name: Self-test (each of the five assertions can fail)
         run: bash tests/e2e/k3s-bootstrap-flags.sh --self-test
 
       # Four kubelets and three API servers share the file-watch limits of one

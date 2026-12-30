@@ -44,6 +44,15 @@
 # producer, the digest its pod ran and the commit under test; the report carries the record's
 # run id and one result per check of the record; and the record's result is PASS. The report,
 # the record, the Job, its pod and its log are uploaded as the artifact conformance-self.
+# Then the restart (FND-136): bash scripts/local-pack.sh restart runs the Go tool cmd/pack-restart
+# of the suite, which drains the worker of the primary
+# region, restarts its machine and passes only when, within a bound, the node is Ready, every
+# release is Ready again and every workload has as many pods as before that became Ready after
+# the restart; when the pod rules of
+# check FND-G04 (no container in CrashLoopBackOff or above 3 restarts) find no more bad pods
+# than before the restart; and when, once catalyst-api has been restarted, the checks that read
+# its caches (CMP-G01 to CMP-G04, taken from the manifest of the suite step) pass again within a
+# bound.
 # On a failure the evidence of every machine is uploaded as the artifact local-pack-evidence.
 # Nothing publishes a port and nothing uses a node port.
 #
@@ -63,16 +72,17 @@
 # except the charts of this change: on a pull request or a merge group the same list of changed
 # paths goes to up as --changed, and every kit release whose chart folder (platform/<name>/chart,
 # products/<name>/chart) or a file:// dependency of it holds a changed path takes its chart from
-# the tree of the commit under test instead (the GitRepository flux-system/openova, which
-# source-controller packages from that folder); up passes only when each of those is installed
+# the tree of the commit under test instead (Up packages that folder at the commit into the
+# registry of the run, and the kit artifact gives the release that chart); up passes only when each of those is installed
 # from the tree (Ready where the region's kit core needs it). The summary of the job names the
 # charts that came from the tree and the verdict of each in each region. A pull request or merge
 # group whose changed paths could not be listed stops at Up: which charts it changes is unknown.
 # A change of the tree path itself (scripts/local-pack.sh or this file) also lists
 # platform/kyverno-policies/chart/Chart.yaml, so its own run installs bp-kyverno-policies, a
 # release of the kit core, from the tree in both regions: a change of the path is proven by a run
-# of it. The HelmChart of a release is read by its full name helmcharts.source.toolkit.fluxcd.io:
-# on k3s the short name helmchart names the HelmChart kind of helm.cattle.io instead.
+# of it. Every install reads the kit of the tree from no Git source (SOV-510): Up builds it with the
+# release builder, signs it with a key of the run and serves it on the pack's network, and each
+# machine verifies it before Flux applies anything (scripts/local-pack.sh, kit_build).
 # The console's API, catalyst-api, runs the image the chart of the console release names, the
 # one main published, except when the change touches a path that image is built from (the
 # Containerfile products/catalyst/bootstrap/api/Containerfile and every source it copies, as
@@ -103,7 +113,9 @@ jobs:
   conformance-local:
     name: conformance-local
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 100 = about 44 minutes before the restart step + its 35 + 20 for collect, the upload of the
+    # evidence and down after a late failure of the restart (99).
+    timeout-minutes: 100
     env:
       # The suite image of the run in self. It is built here and never pushed.
       SELF_IMAGE: ghcr.io/openova-io/openova/conformance:local
@@ -112,7 +124,7 @@ jobs:
       # pull request, not its merge with main, so that the charts and the catalyst-api image read
       # from this tree are the commit Flux installs (scripts/local-pack.sh, tree_commit). On 2
       # December the image of the merge ran under the charts of an older head and crash-looped
-      # (pull requests 9459 and 9461). Decided (ruling 268): the pre-merge install tests the head of
+      # (pull requests 9459 and 9461). Decided (by the architect's decision): the pre-merge install tests the head of
       # a pull request, its image, kit and console chart from one commit, not its merge with main,
       # because the half-merged state it replaces tested no real state at all and the merge tools
       # bring a branch up to main before they merge whenever main moved in a path the change
@@ -206,6 +218,27 @@ jobs:
           go-version-file: tests/acceptance/sovereign/go.mod
           cache: false
 
+      # Between candidates main carries no chart version: a chart changed on main since the newest
+      # candidate (rc/<id>) is not yet published, so the pack takes it from the tree too, not only
+      # the charts of this change (release-cut since-candidate; no candidate yet adds nothing).
+      - name: The charts changed on main since the newest candidate (Up, --changed)
+        if: steps.decide.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          # The job checks out the head of a pull request: a head older than the command lists nothing more.
+          if [ ! -d tools/guards/cmd/release-cut ]; then
+            echo "::notice title=conformance-local::This head predates tools/guards/cmd/release-cut: the pack takes only the charts of this change from the tree. Bring the branch up to main for the charts changed since the newest candidate."
+          elif [ -f "$RUNNER_TEMP/changed-paths.txt" ]; then
+            (cd tools/guards && go run ./cmd/release-cut since-candidate -repo "$GITHUB_WORKSPACE" -base "$BASE_SHA" -depth 1) >> "$RUNNER_TEMP/changed-paths.txt"
+            # C4: between two cuts main's image pins name older images than main's code; the
+            # pins held on release/pending are written onto this tree, and their charts join
+            # the pack, so the change is never tested against images older than main's code.
+            (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+            "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE" >> "$RUNNER_TEMP/changed-paths.txt"
+          fi
+
       - name: Install PyYAML (the manifest export)
         if: steps.decide.outputs.run == 'true'
         run: python3 -m pip install --quiet pyyaml
@@ -216,9 +249,48 @@ jobs:
         if: steps.decide.outputs.run == 'true'
         run: |
           set -euo pipefail
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          # This job runs on the machine itself, beside workflows that start yq: the program is
+          # never written in place ("Text file busy"), only renamed into place, and only when
+          # the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version | grep -F v4.44.3
+
+      # SOV-510: Up builds, signs and serves the kit artifact of the tree (cosign, oras) and packages
+      # the charts of the tree into the registry of the run (helm).
+      - name: Install Helm (the charts of the tree)
+        if: steps.decide.outputs.run == 'true'
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Install cosign and oras (the kit artifact; pinned, each checked by its digest)
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/kit-tools"
+          mkdir -p "$d"
+          # Renamed into place, and only when the machine does not have this version: see yq above.
+          if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
+            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
+            sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
+          fi
+          if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
+            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            tar -xzf "$d/oras.tgz" -C "$d" oras
+            sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
+            sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras
+          fi
+          cosign version | grep -F v2.4.1
+          oras version | grep -F 1.2.2
 
       - name: Self-test of the script
         if: steps.decide.outputs.run == 'true'
@@ -638,6 +710,15 @@ jobs:
           path: ${{ runner.temp }}/conformance-self
           if-no-files-found: warn
 
+      # FND-136: after the runs in local and in self, whose verdicts it leaves as they are, the
+      # pack restarts the worker of the primary region and catalyst-api and judges what comes back
+      # (the Go tool tests/acceptance/sovereign/cmd/pack-restart, which scripts/local-pack.sh restart
+      # builds and runs). Its limits add up to 30 minutes.
+      - name: Restart a worker and catalyst-api; judge what comes back
+        if: steps.decide.outputs.run == 'true'
+        timeout-minutes: 35
+        run: bash scripts/local-pack.sh restart "$RUNNER_TEMP/gates.json"
+
       - name: Collect evidence
         if: failure() && steps.decide.outputs.run == 'true'
         run: bash scripts/local-pack.sh collect
@@ -659,7 +740,12 @@ jobs:
   # regions of the local pack that scripts/local-pack.sh brings up on that reduced kit, with their
   # variables and their node registry mirror pointing at the fixture parent; the job passes when
   # every HelmRelease of the reduced kit is Ready in both regions (tests/hermetic/handover/Makefile,
-  # handover.sh). It has no workflow, runner or mode of its own. It runs on a start by hand and on a
+  # handover.sh). Part 2 (SOV-212) adds to the parent its API, PowerDNS, a mail catcher and an S3
+  # store (each probed: it takes its credential and refuses another), then starts the flip by the
+  # console's start route and follows it to its end (make handover), then runs the lifecycle
+  # checks of the suite that list local (make assert); the job passes when both pass, and make
+  # assert runs after a failed make handover too, so the record of the checks is in every run's
+  # log. It has no workflow, runner or mode of its own. It runs on a start by hand and on a
   # merge group that changes a path of the scenario (the step decide names them; otherwise every
   # later step is skipped and it ends green under the same name), never on a pull request: its if is
   # false there, so a pull request still starts at most the 13 jobs of scripts/check-pr-jobs.py
@@ -669,7 +755,7 @@ jobs:
     name: handover-hermetic
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -693,7 +779,7 @@ jobs:
           fi
           printf '%s\n' "$changed" > "$RUNNER_TEMP/changed-paths.txt"
           # The paths of the scenario: its files, the pack, the kit, the release builder, the cutover.
-          paths='^(tests/hermetic/handover/|tools/guards/cmd/handover-kit/|scripts/local-pack\.sh$|infra/providers/(local|_shared)/|clusters/_template/|core/cmd/sovereign-ops/|core/controllers/pkg/(upstream|release)/|platform/self-sovereign-cutover/|products/catalyst/bootstrap/api/internal/handler/cutover|\.github/workflows/conformance-local\.yaml$)'
+          paths='^(tests/hermetic/handover/|tests/hermetic/lib/|tools/guards/cmd/handover-(kit|stub)/|tests/acceptance/sovereign/|scripts/local-pack\.sh$|infra/providers/(local|_shared)/|clusters/_template/|core/cmd/sovereign-ops/|core/controllers/pkg/(upstream|release)/|platform/self-sovereign-cutover/|products/catalyst/bootstrap/api/internal/handler/cutover|\.github/workflows/conformance-local\.yaml$)'
           if hit="$(grep -m 1 -E "$paths" "$RUNNER_TEMP/changed-paths.txt")"; then
             echo "The change touches $hit: the scenario runs."
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -740,16 +826,29 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/tools"
           mkdir -p "$d"
-          wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $d/yq" | sha256sum -c -
-          sudo install -m 0755 "$d/yq" /usr/local/bin/yq
+          # This job runs on the machine itself, beside workflows that start these programs: none
+          # is written in place ("Text file busy"), each is renamed into place, and only when
+          # the machine does not have its version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $d/yq" | sha256sum -c -
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version | grep -F v4.44.3
-          wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
-          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
-          wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
-          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
-          tar -xzf "$d/oras.tgz" -C "$d" oras
-          sudo install -m 0755 "$d/cosign" "$d/oras" /usr/local/bin/
+          if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
+            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
+            sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
+          fi
+          if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
+            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            tar -xzf "$d/oras.tgz" -C "$d" oras
+            sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
+            sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras
+          fi
           cosign version | grep -F v2.4.1
           oras version | grep -F 1.2.2
 
@@ -768,6 +867,7 @@ jobs:
         run: make -C tests/hermetic/handover self-test
 
       - name: Bootstrap (fixture parent, then two regions on the reduced kit)
+        id: bootstrap
         if: steps.decide.outputs.run == 'true'
         env:
           GHCR_USER: ${{ secrets.GHCR_PULL_USER || github.actor }}
@@ -783,6 +883,22 @@ jobs:
           fi
           make -C tests/hermetic/handover bootstrap
 
+      - name: Hand-over (the flip, started by its start route and followed to its end)
+        if: steps.decide.outputs.run == 'true'
+        run: make -C tests/hermetic/handover handover
+
+      # After a failed hand-over too: the checks say what the flip left.
+      - name: Assertions (the lifecycle checks of the suite that list local)
+        if: always() && steps.decide.outputs.run == 'true' && steps.bootstrap.outcome == 'success'
+        run: make -C tests/hermetic/handover assert
+
+      # The scenario's own record of the flip, whatever its outcome, before down: per region the
+      # status ConfigMap, the step ConfigMaps, the key names of the peer kubeconfig Secret, the Jobs,
+      # pods and events of the cutover's namespace, and catalyst-api's log from the start request.
+      - name: Evidence of the flip
+        if: always() && steps.decide.outputs.run == 'true' && steps.bootstrap.outcome == 'success'
+        run: make -C tests/hermetic/handover evidence
+
       - name: Collect evidence
         if: failure() && steps.decide.outputs.run == 'true'
         run: bash scripts/local-pack.sh collect
@@ -795,9 +911,11 @@ jobs:
           name: handover-hermetic-evidence
           path: |
             ${{ runner.temp }}/local-pack/evidence
+            ${{ runner.temp }}/handover/evidence
             ${{ runner.temp }}/handover/*.log
             ${{ runner.temp }}/handover/*.txt
             ${{ runner.temp }}/handover/release/release.yaml
+            ${{ runner.temp }}/handover/cutover-*.json
           if-no-files-found: warn
 
       - name: Down

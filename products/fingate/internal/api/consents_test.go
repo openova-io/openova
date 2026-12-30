@@ -8,15 +8,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/products/fingate/internal/token"
 )
 
 const consents = "/open-banking/v4.0/aisp/account-access-consents"
 
 func (f *fixture) tlsState() *tls.ConnectionState {
-	return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: clientCert}}}
+	return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: clientCert, URIs: []*url.URL{clientURI}}}}
 }
 
 type consentView struct {
@@ -103,7 +106,8 @@ func TestAnExpiredConsentReadsExpired(t *testing.T) {
 func TestAnotherClientCannotSeeTheConsent(t *testing.T) {
 	f := newFixture(t)
 	id := consentID(t, create(t, f, validConsent))
-	other := mint(t, *f.now, map[string]any{"client_id": "other.app"})
+	other := mint(t, *f.now, map[string]any{"client_id": "other.app.bank"})
+	f.uri, _ = url.Parse(token.PartnerURI("bank", "other", "app"))
 	for _, m := range []string{http.MethodGet, http.MethodDelete} {
 		w := f.call(t, m, consents+"/"+id, other, nil)
 		sameStatus(t, w, http.StatusBadRequest)

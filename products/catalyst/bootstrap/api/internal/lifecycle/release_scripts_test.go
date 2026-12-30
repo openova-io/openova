@@ -12,14 +12,26 @@ import (
 
 // These tests run the release scripts as the release Job runs them, against
 // Git repositories on disk that stand for the upstream repository and for a
-// Sovereign's Gitea, with the kit rewrite and the pin extractor taken from the
-// cutover chart in this checkout (not copies). They need git and sh.
+// Sovereign's Gitea, with the release scripts of this checkout (not copies).
+// They need git and sh.
+//
+// The release tests of this package (release_*_test.go but the route tests) run
+// in parallel, and so do the cases of a table that builds a fixture per case.
+// They share nothing: each test and each such case builds its repositories,
+// stubs and state under its own t.TempDir(), hands its processes their environment
+// through cmd.Env (never t.Setenv, which t.Parallel refuses), reads this
+// checkout's chart and scripts without writing them, opens no fixed port
+// and writes no package variable. One after another they were the whole of the
+// package's 290s under -race (4 December 2026): processes, not a clock, so
+// running them side by side is the repair. A test that needs t.Setenv or a
+// package variable does not call t.Parallel.
 
 const (
 	upstreamPrefix = "oci://ghcr.io/openova-io"
-	localPrefix    = "oci://registry.test.example/openova-io"
-	trustSecret    = "cutover-harbor-ca"
-	kitDir         = "clusters/_template/bootstrap-kit"
+	// kitURL is the url of a kit chart source: it names its registry through
+	// the variables cutover step 05 (upstream-flip) sets, so nothing rewrites it.
+	kitURL = "oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}"
+	kitDir = "clusters/_template/bootstrap-kit"
 )
 
 func repoRoot(t *testing.T) string {
@@ -34,48 +46,7 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-var (
-	helmComment = regexp.MustCompile(`(?s)\s*\{\{-\s*/\*.*?\*/\}\}`)
-	gitPush     = regexp.MustCompile(`(^|[ (!])(g|git)( +-{1,2}[^ ]+)* +push( |$)`)
-)
-
-// chartScript is the shell a key of a cutover chart ConfigMap renders to. The
-// blocks the release reuses hold only Helm comments, so removing them as Helm
-// does gives the rendered bytes; any other action fails the test.
-func chartScript(t *testing.T, file, key string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(t), "platform/self-sovereign-cutover/chart/templates", file)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(string(b), "\n")
-	start := -1
-	for i, l := range lines {
-		if l == "  "+key+": |" {
-			start = i + 1
-			break
-		}
-	}
-	if start < 0 {
-		t.Fatalf("%s has no key %s", file, key)
-	}
-	var body []string
-	for _, l := range lines[start:] {
-		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "    ") {
-			break
-		}
-		body = append(body, l)
-	}
-	text := helmComment.ReplaceAllString(strings.Join(body, "\n"), "")
-	if strings.Contains(text, "{{") {
-		t.Fatalf("%s %s holds a Helm action this test does not render", file, key)
-	}
-	out := make([]string, 0, len(body))
-	for _, l := range strings.Split(text, "\n") {
-		out = append(out, strings.TrimPrefix(l, "    "))
-	}
-	return strings.Join(out, "\n") + "\n"
-}
+var gitPush = regexp.MustCompile(`(^|[ (!])(g|git)( +-{1,2}[^ ]+)* +push( |$)`)
 
 type fixture struct {
 	t         *testing.T
@@ -154,8 +125,9 @@ const platformSlot = `  values:
 func rcID(sha string, n int) string { return fmt.Sprintf("20261116T0000%02dZ-%s", n, sha[:7]) }
 
 // newFixture: upstream main with commit installed (rc for it too); the
-// Sovereign's Gitea main = installed + the cutover pivot (cutover step 06's own
-// rewrite_kit_tree) + one commit of the sovereign-admin that sets imageRegistry.
+// Sovereign's Gitea main = installed + one commit of the sovereign-admin that
+// sets imageRegistry. No cutover step commits to this repository: the kit
+// follows the variables step 05 commits to the Sovereign's own repository.
 func newFixture(t *testing.T) *fixture {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatal("git is needed to run the release scripts")
@@ -168,8 +140,6 @@ func newFixture(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
-	f.write(f.scripts, "kit-rewrite.sh", chartScript(t, "06-helmrepository-patches-job.yaml", "kit-rewrite.sh"))
-	f.write(f.scripts, "extract-pins.sh", chartScript(t, "03b-bootstrap-kit-pins.yaml", "extract-pins.sh"))
 	for _, n := range []string{"release-region.sh", "release-run.sh"} {
 		b, err := releaseScripts.ReadFile("release/" + n)
 		if err != nil {
@@ -177,6 +147,15 @@ func newFixture(t *testing.T) *fixture {
 		}
 		f.write(f.scripts, n, string(b))
 	}
+	// The release's chart pins as `sovereign-ops closure-copy --list-charts`
+	// writes them: the release the region runs (RELEASE_FROM=running) has the
+	// fixture kit's bp-foo 1.0.0 and bp-old 0.9.0, every candidate its bp-foo
+	// 1.1.0 and bp-bar 2.0.0 (so the report names bp-old as removed).
+	f.write(f.scripts, "sovereign-ops", `out=; v=
+while [ $# -gt 0 ]; do case "$1" in --list-charts) out=$2; shift ;; --version) v=$2; shift ;; esac; shift; done
+[ -n "${out}" ] && [ -n "${v}" ] || { echo "list-charts: no file or no version" >&2; exit 1; }
+case "${v}" in running) printf 'bp-foo\t1.0.0\nbp-old\t0.9.0\n' ;; *) printf 'bp-bar\t2.0.0\nbp-foo\t1.1.0\n' ;; esac >"${out}"
+`)
 	for _, bare := range []string{f.upstream, f.repo} {
 		f.git(d, "init", "-q", "--bare", bare)
 		f.git(d, "--git-dir="+bare, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -184,8 +163,8 @@ func newFixture(t *testing.T) *fixture {
 	w := d + "/work"
 	f.git(d, "init", "-q", w)
 	f.git(w, "checkout", "-q", "-b", "main")
-	f.write(w, kitDir+"/10-bp-foo.yaml", slot("bp-foo", "1.0.0", upstreamPrefix))
-	f.write(w, kitDir+"/13-bp-catalyst-platform.yaml", slot("bp-catalyst-platform", "1.4.0", upstreamPrefix)+platformSlot)
+	f.write(w, kitDir+"/10-bp-foo.yaml", slot("bp-foo", "1.0.0", kitURL))
+	f.write(w, kitDir+"/13-bp-catalyst-platform.yaml", slot("bp-catalyst-platform", "1.4.0", kitURL)+platformSlot)
 	f.write(w, "platform/foo/chart/values.yaml", "image:\n  repository: ghcr.io/openova-io/foo\n  tag: \"1.0.0\"\n")
 	f.writeCutoverChart(w, installedCutover, step03Marker(installedCutover))
 	f.git(w, "add", "-A")
@@ -193,17 +172,10 @@ func newFixture(t *testing.T) *fixture {
 	f.installed = f.git(w, "rev-parse", "HEAD")
 	f.git(w, "push", "-q", f.upstream, "main", "HEAD:refs/heads/rc/"+rcID(f.installed, 0))
 
-	// The Sovereign: its Gitea main is the installed release, then cutover
-	// step 06's pivot, then a commit of its own.
+	// The Sovereign: its Gitea main is the installed release, then a commit
+	// of its own.
 	s := d + "/sovereign"
 	f.git(d, "clone", "-q", f.upstream, s)
-	cmd := exec.Command("sh", "-c", `. "$KIT"; edited=0; local_prefix="$LP"; trust_secret="$TS"; rewrite_kit_tree `+kitDir)
-	cmd.Dir = s
-	cmd.Env = append(os.Environ(), "KIT="+f.scripts+"/kit-rewrite.sh", "LP="+localPrefix, "TS="+trustSecret, "UPSTREAM_PREFIX="+upstreamPrefix)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("step 06 pivot: %v\n%s", err, out)
-	}
-	f.git(s, "commit", "-q", "-am", "cutover: pivot HelmRepository URLs to local Harbor")
 	sed(t, s+"/"+kitDir+"/13-bp-catalyst-platform.yaml", `      imageRegistry: ""`, `      imageRegistry: "registry.test.example"`)
 	f.git(s, "commit", "-q", "-am", "sovereign-admin: own registry for the platform images")
 	f.main = f.git(s, "rev-parse", "HEAD")
@@ -243,7 +215,7 @@ func (f *fixture) candidate(n int, change func(w string)) (string, string) {
 
 func (f *fixture) laterRelease(w string) {
 	sed(f.t, w+"/"+kitDir+"/10-bp-foo.yaml", "version: 1.0.0", "version: 1.1.0")
-	f.write(w, kitDir+"/20-bp-bar.yaml", slot("bp-bar", "2.0.0", upstreamPrefix))
+	f.write(w, kitDir+"/20-bp-bar.yaml", slot("bp-bar", "2.0.0", kitURL))
 	sed(f.t, w+"/platform/foo/chart/values.yaml", `tag: "1.0.0"`, `tag: "1.1.0"`)
 	sed(f.t, w+"/platform/foo/chart/values.yaml", "image:\n", "image:\n  # the repository: and tag: of a comment are no image line\n")
 }
@@ -270,7 +242,8 @@ func (f *fixture) region(shell []string, env ...string) (string, int) {
 	cmd.Env = append(os.Environ(), "HOME="+f.home, "GIT_CONFIG_NOSYSTEM=1", "REGION=primary",
 		"UPSTREAM_REPO_URL=file://"+f.upstream, "UPSTREAM_BRANCH=main", "UPSTREAM_PREFIX="+upstreamPrefix,
 		"GITEA_INTERNAL_URL="+f.gitea, "GITEA_ORG=openova", "GITEA_REPO=openova", "GITEA_USERNAME=gitea_admin",
-		"GITEA_PAT=not-a-real-token", "KIT_REWRITE="+f.scripts+"/kit-rewrite.sh", "PIN_EXTRACTOR="+f.scripts+"/extract-pins.sh")
+		"GITEA_PAT=not-a-real-token", "RELEASE_FROM=running",
+		"LIST_CHARTS=sh "+f.scripts+"/sovereign-ops closure-copy --release-path openova-io/release --from origin.test")
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Env = append(cmd.Env, "WORK="+f.t.TempDir())
 	out, err := cmd.CombinedOutput()
@@ -309,8 +282,10 @@ func shells() [][]string {
 }
 
 func TestReleaseStagesMergesAndPromotes(t *testing.T) {
+	t.Parallel()
 	for _, sh := range shells() {
 		t.Run(strings.Join(sh, "-"), func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, cand := f.candidate(1, f.laterRelease)
 
@@ -335,13 +310,14 @@ func TestReleaseStagesMergesAndPromotes(t *testing.T) {
 					t.Fatalf("%s is not in the staged commit %s", anc, staged)
 				}
 			}
+			// Nothing is rewritten: the staged kit is the candidate's, whose
+			// urls follow the variables of this Sovereign.
 			foo := f.show(staged, kitDir+"/10-bp-foo.yaml")
-			if !strings.Contains(foo, "version: 1.1.0") || !strings.Contains(foo, "url: "+localPrefix+"\n") || !strings.Contains(foo, "name: "+trustSecret) {
-				t.Fatalf("bp-foo lost the candidate's version or the Sovereign's pivot:\n%s", foo)
+			if !strings.Contains(foo, "version: 1.1.0") || !strings.Contains(foo, "url: "+kitURL+"\n") {
+				t.Fatalf("bp-foo lost the candidate's version or its url:\n%s", foo)
 			}
-			bar := f.show(staged, kitDir+"/20-bp-bar.yaml")
-			if !strings.Contains(bar, "url: "+localPrefix+"\n") || strings.Contains(bar, upstreamPrefix) || !strings.Contains(bar, "name: "+trustSecret) {
-				t.Fatalf("the candidate's new slot is not pivoted to this Sovereign's registry:\n%s", bar)
+			if bar := f.show(staged, kitDir+"/20-bp-bar.yaml"); bar != f.show(cand, kitDir+"/20-bp-bar.yaml") {
+				t.Fatalf("the stage changed the candidate's new slot:\n%s", bar)
 			}
 			if p := f.show(staged, kitDir+"/13-bp-catalyst-platform.yaml"); !strings.Contains(p, `imageRegistry: "registry.test.example"`) {
 				t.Fatalf("the sovereign-admin's own commit is gone:\n%s", p)
@@ -349,6 +325,7 @@ func TestReleaseStagesMergesAndPromotes(t *testing.T) {
 			for _, want := range []string{
 				"release-report region=primary chart bp-foo 1.0.0 -> 1.1.0",
 				"release-report region=primary chart bp-bar new 2.0.0",
+				"release-report region=primary chart bp-old removed 0.9.0",
 				`release-report region=primary image platform/foo/chart/values.yaml: tag: "1.1.0"`,
 				"release-report region=primary commit " + cand[:7] + " candidate 1",
 			} {
@@ -378,6 +355,7 @@ func TestReleaseStagesMergesAndPromotes(t *testing.T) {
 }
 
 func TestReleaseConflictMovesNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, func(w string) {
 		sed(t, w+"/"+kitDir+"/13-bp-catalyst-platform.yaml", `      imageRegistry: ""`, `      imageRegistry: "harbor.example"`)
@@ -396,6 +374,7 @@ func TestReleaseConflictMovesNothing(t *testing.T) {
 }
 
 func TestReleaseRefusesWhenMainMovedAfterStaging(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)
@@ -421,6 +400,7 @@ func TestReleaseRefusesWhenMainMovedAfterStaging(t *testing.T) {
 }
 
 func TestReleaseDryRunPushesNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id, "DRY_RUN=true")
@@ -428,7 +408,7 @@ func TestReleaseDryRunPushesNothing(t *testing.T) {
 	if code != 0 || r["phase"] != "dry-run" || r["candidate"] != cand || r["staged"] == "" {
 		t.Fatalf("dry run: exit %d, result %v\n%s", code, r, out)
 	}
-	if !strings.Contains(out, "chart bp-foo 1.0.0 -> 1.1.0") || !strings.Contains(out, "dry run: nothing was pushed") {
+	if !strings.Contains(out, "chart bp-foo 1.0.0 -> 1.1.0") || !strings.Contains(out, `image platform/foo/chart/values.yaml: tag: "1.1.0"`) || !strings.Contains(out, "dry run: nothing was pushed") {
 		t.Fatalf("the dry run does not report what would change:\n%s", out)
 	}
 	if f.remote("main") != f.main || f.remote("release/"+id) != "" || f.remote("rc/"+id) != "" {
@@ -437,11 +417,9 @@ func TestReleaseDryRunPushesNothing(t *testing.T) {
 }
 
 func TestReleaseRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
-	quoted, _ := f.candidate(2, func(w string) {
-		f.write(w, kitDir+"/30-bp-baz.yaml", strings.Replace(slot("bp-baz", "1.0.0", upstreamPrefix), "url: "+upstreamPrefix, `url: "`+upstreamPrefix+`"`, 1))
-	})
 	wrongSuffix := id[:len(id)-7] + "0000000"
 	f.git(f.dir, "--git-dir="+f.upstream, "update-ref", "refs/heads/rc/"+wrongSuffix, cand)
 	for _, c := range []struct {
@@ -452,7 +430,6 @@ func TestReleaseRefusals(t *testing.T) {
 		{"not an id", "latest", "is not a candidate id", 2, nil},
 		{"absent upstream", "20261116T235959Z-abcdef0", "does not exist at", 2, nil},
 		{"ref does not end the id", wrongSuffix, "which does not end the id", 2, nil},
-		{"an upstream url the pivot does not rewrite", quoted, "unpivoted " + kitDir + "/30-bp-baz.yaml", 2, nil},
 		{"no token", id, "no Gitea token", 1, []string{"GITEA_PAT="}},
 		{"promote without a recorded stage", id, "no staged commit is recorded", 2, []string{"PHASE=promote"}},
 	} {
@@ -474,11 +451,12 @@ func TestReleaseRefusals(t *testing.T) {
 // each region's Gitea has its own database); release-region.sh mints a token of
 // that database with it, works with it, revokes it at exit and never prints it.
 func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls.log")
-	stub := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in *\"-X POST\"*) printf '{\"id\":1,\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}';; esac\nexit 0\n"
+	stub := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in \"-K - \"*) sed 's/^/stdin: /' >> '" + calls + "';; esac\ncase \"$*\" in *\"-X POST\"*) printf '{\"id\":1,\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}';; esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(stub), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -491,10 +469,13 @@ func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *tes
 		t.Fatalf("a follower with the admin credential and no token: exit %d, result %v\n%s", code, r, out)
 	}
 	b, _ := os.ReadFile(filepath.Clean(calls))
-	mint := regexp.MustCompile(`(?m)^-fsS --max-time 40 -u gitea_admin:s3cret -X POST .*/api/v1/users/gitea_admin/tokens$`)
-	revoke := regexp.MustCompile(`(?m)^-fsS -o /dev/null --max-time 40 -u gitea_admin:s3cret -X DELETE .*/api/v1/users/gitea_admin/tokens/release-follower-[0-9]+$`)
+	mint := regexp.MustCompile(`(?m)^-K - -fsS --max-time 40 -X POST .*/api/v1/users/gitea_admin/tokens\nstdin: user = "gitea_admin:s3cret"$`)
+	revoke := regexp.MustCompile(`(?m)^-K - -fsS -o /dev/null --max-time 40 -X DELETE .*/api/v1/users/gitea_admin/tokens/release-follower-[0-9]+\nstdin: user = "gitea_admin:s3cret"$`)
 	if !mint.Match(b) || !revoke.Match(b) {
 		t.Fatalf("want the mint with the admin credential and its revoke at exit, curl was called with:\n%s", b)
+	}
+	if regexp.MustCompile(`(?m)^-.*s3cret`).Match(b) {
+		t.Fatalf("the admin password is an argument of curl:\n%s", b)
 	}
 	if strings.Contains(out, "0123456789abcdef") {
 		t.Fatalf("the minted token is printed:\n%s", out)
@@ -511,6 +492,7 @@ func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *tes
 }
 
 func TestReleaseOfTheInstalledCandidateIsUpToDate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id := rcID(f.installed, 0)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)
@@ -528,6 +510,7 @@ func TestReleaseOfTheInstalledCandidateIsUpToDate(t *testing.T) {
 // --force, and the only forced refspec is the staging branch release/<id>. The
 // rollback (SOV-521) is a push too: a plain one.
 func TestReleaseNeverForcesTheBranchFluxFollows(t *testing.T) {
+	t.Parallel()
 	for _, n := range []string{"release-region.sh", "release-run.sh"} {
 		b, err := releaseScripts.ReadFile("release/" + n)
 		if err != nil {
@@ -554,46 +537,6 @@ func TestReleaseNeverForcesTheBranchFluxFollows(t *testing.T) {
 	}
 }
 
-// The pivot report counts the files the pivot commit changes. rewrite_kit_tree
-// raises its edit counter for every trust re-injection, also one that changes
-// nothing: the first delivery to hw307 reported 66 and 67 "edits" for a pivot
-// of a few new files.
-func TestReleasePivotReportCountsTheFilesItChanges(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		change func(f *fixture) func(w string)
-		want   []string
-	}{
-		{"a candidate that only moves a pin", func(f *fixture) func(w string) {
-			return func(w string) { sed(f.t, w+"/"+kitDir+"/10-bp-foo.yaml", "version: 1.0.0", "version: 1.1.0") }
-		}, nil},
-		{"a candidate that adds a slot", func(f *fixture) func(w string) { return f.laterRelease }, []string{kitDir + "/20-bp-bar.yaml"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t)
-			id, _ := f.candidate(1, c.change(f))
-			out, code := f.region(shells()[0], "PHASE=stage", "CANDIDATE="+id)
-			r := resultOf(out)
-			if code != 0 || (r["phase"] != "staged" && r["phase"] != "up-to-date") {
-				t.Fatalf("stage: exit %d, result %v\n%s", code, r, out)
-			}
-			want := fmt.Sprintf("release-report region=primary pivot %d file(s) changed, registry %s", len(c.want), localPrefix)
-			if !strings.Contains(out, want) {
-				t.Fatalf("the report lacks %q:\n%s", want, out)
-			}
-			// The count is the pivot commit's: the files it changes, nothing else.
-			top := f.git(f.dir, "--git-dir="+f.repo, "log", "-1", "--format=%s", r["staged"])
-			var files []string
-			if strings.HasPrefix(top, "release: this Sovereign's pivot") {
-				files = strings.Fields(f.git(f.dir, "--git-dir="+f.repo, "diff", "--name-only", r["staged"]+"^", r["staged"]))
-			}
-			if strings.Join(files, " ") != strings.Join(c.want, " ") {
-				t.Fatalf("the pivot commit (%q) changes %v, want %v", top, files, c.want)
-			}
-		})
-	}
-}
-
 // promoted stages and promotes the candidate id in the primary region and
 // returns the promoted commit.
 func (f *fixture) promoted(sh []string, id string) string {
@@ -615,8 +558,10 @@ func (f *fixture) promoted(sh []string, id string) string {
 // commit stays in the history. A second rollback of the same promote pushes
 // nothing.
 func TestReleaseRollbackRestoresTheRecordedTree(t *testing.T) {
+	t.Parallel()
 	for _, sh := range shells() {
 		t.Run(strings.Join(sh, "-"), func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, f.laterRelease)
 			staged := f.promoted(sh, id)
@@ -652,6 +597,7 @@ func TestReleaseRollbackRestoresTheRecordedTree(t *testing.T) {
 // recorded, when this candidate never promoted the region, and when the
 // region's main moved after the promote.
 func TestReleaseRollbackRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)

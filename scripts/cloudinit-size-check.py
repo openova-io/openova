@@ -18,8 +18,8 @@ stops the render too.
 The worst-case values: the lengths every provider shares are below, the rest are in
 infra/providers/<p>/user_data_worst_case.py; each says what its length stands for and where that length comes from.
 The cloud's user-data limit stands only in the pack's profile.yaml (spec.bootstrap.userDataLimitBytes): this program
-reads it and calls worst_case(c, limit), and a worst-case file holds a surface lower only by a precondition of its
-module. Every token and key is a deterministic filler of the right length and alphabet (filler()), never a secret.
+reads it and calls worst_case(c, limit, n) with n = 2 regions, then n = the file's MOST_REGIONS (the most its module
+accepts), and a worst-case file holds a surface lower only by a precondition of its module. Every token and key is a deterministic filler of the right length and alphabet (filler()), never a secret.
 
 Usage: cloudinit-size-check.py <provider> [--dump DIR] | --write-fixtures | --check-profiles | --self-test
 --check-profiles compares each pack's profile.yaml limit with its worst-case file (check_profiles below; a render
@@ -52,8 +52,7 @@ def filler(name, n, alphabet):
     """n characters of alphabet, deterministic per name, never a real secret.
 
     The characters are drawn from SHA-256 of the name and a counter, so the
-    text is as hard to compress as a real random token: the packed (gz+b64)
-    entries that carry it grow as they would with a real one.
+    text looks like a real random token.
     """
     out, i = [], 0
     while len(out) < n:
@@ -115,10 +114,7 @@ TOKENS = {
     # Harbor robot secret: 32 characters.
     "harbor": 32,
     # PowerDNS API key: randAlphaNum 32 (platform/powerdns/chart api-credentials-secret.yaml).
-    "powerdns": 32,
-    # pool-domain-manager basic auth: no format in the code; 32 and 64 characters.
-    "pdm_user": 32,
-    "pdm_pass": 64,
+    "powerdns": 32, "model_key": 44,  # model_key: the child's model virtual key, ovk_ and 40 base32 characters (modelkeys.NewKey)
 }
 # handover_jwt_public_key: the RSA-2048 public JWK that handoverjwt.PublicJWK
 # marshals (kty, use, alg, n, e; n is 256 bytes, 342 base64url characters): 399 characters.
@@ -153,11 +149,11 @@ def variables_doc(fqdn, parent_fqdn, api_url):
              + "==\n-----END PUBLIC KEY-----\n").encode()).decode(),
         "RELEASE_CHANNEL": "candidate",
         "ORIGIN_PARENT_FQDN": parent_fqdn,
-        "ORIGIN_PARENT_API_URL": api_url,
-        "DNS_MODE": "upstream-managed",
+        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true", "ORIGIN_PARENT_NOTIFY_URL": "https://notification." + parent_fqdn,  # models.<parent FQDN>: kit slot 81
+        "DNS_MODE": "delegated",  # the only mode the packs accept (SOV-311)
         "MAIL_MODE": "local",
-        "K3S_VERSION": "v1.34.13+k3s1",
-        "CLOUD_CREDENTIAL_MODE": "supplied",
+        "K3S_VERSION": "v1.35.10+k3s1",
+        "CLOUD_CREDENTIAL_MODE": "supplied", "CLOUD_CREDENTIAL_SHARED": "false", "CLOUD_CREDENTIAL_FINGERPRINT": filler("cloud-key-fingerprint", 64, HEX), "RINGS_DISABLED_JSON": json.dumps(sorted(["observability", "security-scanning", "access", "ai", "commerce", "operations"]), separators=(",", ":")),  # every switchable ring off: the longest list rings.Encode writes
         "SOVEREIGN_TIME_ZONE": "America/Argentina/ComodRivadavia",  # the longest name of the IANA time zone database
     }
 
@@ -165,7 +161,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
 # Parent domains: the Sovereign's own FQDN as primary plus the three Organization
 # pool domains of the canon, so PARENT_DOMAINS_FILTER and TENANT_PARENT_DOMAIN render too.
 ORG_POOLS = ["omani.homes", "omani.rest", "omani.trade"]
-# Provider API CIDRs of the step-08 deny-egress allow-list: four /24s of the longest form.
+# Provider API CIDRs of the egress-block-test deny-egress allow-list: four /24s of the longest form.
 PROVIDER_API_CIDRS = [f"{ipv4('cidr' + str(i)).rsplit('.', 1)[0]}.0/24" for i in range(4)]
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + filler("ssh", 43, ALNUM) + " sovereign-admin"
 
@@ -439,8 +435,6 @@ def module_locals(src):
     return out
 
 
-
-
 def code_of(expr, chunks):
     return " ".join(expr[a:b] for a, b, code in chunks if code)
 
@@ -458,10 +452,10 @@ def rewrite(expr, chunks, resource_types):
     return "".join(out)
 
 
-def render(provider, dump=None):
+def render(provider, dump=None, n=2):
     pdir = os.path.join(REPO, "infra", "providers", provider)
     src = open(os.path.join(pdir, "main.tf")).read()
-    variables, res, standins, roots, surfaces = provider_module(provider).worst_case(sys.modules[__name__], profile_limit(provider))
+    variables, res, standins, roots, surfaces = provider_module(provider).worst_case(sys.modules[__name__], profile_limit(provider), n)
     res = dict(res, module={"seal": seal_hook(provider, res["random_password"]["k3s_server_token"])})  # module.seal of main.tf
     locals_ = module_locals(src)
     needed, todo = [], list(roots)
@@ -609,7 +603,7 @@ def main():
         sys.stderr.write(f"cloudinit-size-check: the worst-case variables in {os.path.relpath(path, REPO)} are not the "
                          "ones this program measures; run scripts/cloudinit-size-check.py --write-fixtures and commit the file\n")
         return 1
-    for label_, size, limit in render(args[0], dump):
+    for label_, size, limit in (row for n in sorted({2, provider_module(args[0]).MOST_REGIONS}) for row in render(args[0], dump, n)):
         print(f"{label_}\t{size}\t{limit}")
     return 0
 

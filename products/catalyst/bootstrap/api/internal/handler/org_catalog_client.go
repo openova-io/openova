@@ -232,9 +232,9 @@ func (c *orgCatalogClient) SetPublished(ctx context.Context, slug string, publis
 // On the Sovereign console (served at console.<sovereign>), /api/* proxies
 // through catalyst-api, which does NOT route /api/catalog/* to the catalog
 // service the way the Organization/marketplace gateway does — so a bare
-// GET /api/catalog/plans 404s on the console host. Routing the console's
+// GET /api/catalog/bundles 404s on the console host. Routing the console's
 // reads through catalyst-api (which CAN reach catalog.org-services.svc) closes that
-// gap so the console plans/addons/bundles/industries/apps tables render the
+// gap so the console bundles/industries/apps tables render the
 // same rows the marketplace storefront shows.
 //
 // The public list endpoints carry no auth (core/services/catalog/main.go
@@ -268,7 +268,7 @@ func (c *orgCatalogClient) PublicProxy(
 // is the same thin transport SetPublished uses, generalized.
 //
 // `subPath` is appended to "<baseURL>/catalog/admin" (e.g.
-// "/plans", "/plans/{id}"). `body` is the verbatim request body bytes
+// "/bundles", "/bundles/{id}"). `body` is the verbatim request body bytes
 // (nil for DELETE). The bearer is the canonical Organization bridge token minted
 // by the caller (mintOrgBridgeToken) — empty bearer ⇒ the upstream
 // JWTAuth returns 401 which we surface verbatim. Per

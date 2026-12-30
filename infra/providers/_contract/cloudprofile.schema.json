@@ -3,7 +3,7 @@
   "$id": "urn:openova:catalyst:cloudprofile:v1alpha1",
   "title": "CloudProfile",
   "description": "Contract C2: the cloud profile of a provider pack (infra/providers/<name>/profile.yaml), and the effective profile after an installation document is merged over it. A data file, never a served resource. A field is here only when a work package reads it.",
-  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of the composite kind> as {available, reason} (SVC); spec.identity.mode as minted or supplied (SOV-410); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
+  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of another composite kind> as {available, reason} (SVC); spec.machines.<another flag> (INF); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -21,7 +21,7 @@
     "spec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["displayName", "lifecycle", "contractVersion", "credentials", "regions", "compute", "storage", "objectStorage", "network", "seal", "bootstrap", "capabilities", "day2"],
+      "required": ["displayName", "lifecycle", "contractVersion", "credentials", "regions", "compute", "storage", "objectStorage", "network", "seal", "identity", "bootstrap", "capabilities", "day2"],
       "properties": {
         "extends": {"$ref": "#/$defs/name", "description": "Installation document only: the pack it extends. Reader: cloudprofile.Merge (CLD-080)."},
         "displayName": {"type": "string", "minLength": 1, "description": "Reader: providers route (CLD-121)."},
@@ -96,7 +96,7 @@
                   "name": {"type": "string", "minLength": 1},
                   "vcpu": {"type": "integer", "minimum": 1},
                   "memoryGiB": {"type": "number", "exclusiveMinimum": 0},
-                  "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker"]}},
+                  "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control-plane", "worker", "virtual-machine"]}, "description": "control-plane and worker: the nodes of the Sovereign's clusters. virtual-machine: a size a virtual machine of an Organization may take; the console's flavor picker offers only these and the install route refuses any other."},
                   "regions": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Region codes where the flavor can be ordered; absent or empty: every region."},
                   "price": {
                     "type": "object",
@@ -132,7 +132,8 @@
                 "controlPlane": {"$ref": "#/$defs/floor"},
                 "worker": {"$ref": "#/$defs/floor"}
               }
-            }
+            },
+            "nodeRegionLabels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Node labels this cloud sets with the node's region, read after the two standard topology labels when a node carries neither. Reader: the API's node listing (handler k8s.go, CLD-212)."}
           }
         },
         "storage": {
@@ -178,6 +179,25 @@
             "kind": {"enum": ["static-node-file", "cloud-key-service"], "description": "Equals the output kind of the seal hook seal/ of the pack. Reader: TestProviderPacks (CLD-092)."}
           }
         },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "description": "Required. How a Sovereign on this pack gets a cloud key of its own at the ownership pivot.",
+          "properties": {
+            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the Sovereign goes on with the key it was created with, and asks nobody for a second one. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."},
+            "ownKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["keyIdField", "keySecretField"],
+              "description": "Which fields of spec.credentials are the cloud key itself. A pack without a cloud key names two empty fields. Reader: TestOwnKeyFields (SOV-674).",
+              "properties": {
+                "keyIdField": {"type": "string", "description": "The credential field with the key's id; empty where the cloud's key has none."},
+                "keySecretField": {"type": "string", "description": "The credential field with the key's secret part."}
+              }
+            }
+          }
+        },
         "registry": {
           "type": "object",
           "additionalProperties": false,
@@ -192,7 +212,18 @@
           "additionalProperties": false,
           "required": ["userDataLimitBytes"],
           "properties": {
-            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."}
+            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."},
+      "controlPlaneNeedsNodeContent": {"type": "boolean", "description": "true: the pack's control plane boots only from the machine image of the parent's pinned node content (the image form of first boot); the parent's admission refuses a request with a control plane on this pack while CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION are not both set. Absent: false. Reader: products/catalyst/bootstrap/api/internal/provisioner/node_content_admission.go."}
+          }
+        },
+        "naming": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceNamePrefix", "tagKeyPrefix"],
+          "description": "Installation field. What the pack writes into the names, the tag keys and the node label keys it gives the cloud. Absent: the pack's own words. Reader: infra/providers/aws/main.tf and infra/providers/aws/day2/nodepool/main.tf.",
+          "properties": {
+            "resourceNamePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,7}$", "description": "First word of every resource name, and the directory below /var/lib a machine keeps its marks in."},
+            "tagKeyPrefix": {"type": "string", "maxLength": 19, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", "description": "Prefix of every tag key and node label key, before the slash: a DNS subdomain."}
           }
         },
         "capabilities": {
@@ -203,6 +234,42 @@
           "properties": {
             "multiRegion": {"type": "boolean", "description": "Reader: Normalize (CLD-103), wizard (CLD-122)."},
             "multiCloudRegion": {"type": "boolean", "description": "Reader: Normalize (CLD-103)."}
+          }
+        },
+        "services": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cloud's own services a cloud-native implementation of a capability uses, keyed by the plural of the capability's composite kind in lowercase. An absent key is a service the cloud does not offer.",
+          "properties": {
+            "objectbuckets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["available"],
+              "description": "The cloud's object storage service, used by bp-object-bucket-managed. Reader: capability.CloudServices (SVC-290).",
+              "properties": {
+                "available": {"type": "boolean"},
+                "reason": {"type": "string", "minLength": 1, "description": "Why the service is not offered, shown where the implementation is refused."}
+              }
+            },
+            "postgresinstances": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["available"],
+              "description": "The cloud's managed PostgreSQL service, used by bp-postgres-managed. Reader: capability.CloudServices (SVC-330).",
+              "properties": {
+                "available": {"type": "boolean"},
+                "reason": {"type": "string", "minLength": 1, "description": "Why the service is not offered, shown where the implementation is refused."}
+              }
+            }
+          }
+        },
+        "machines": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["snapshot"],
+          "description": "What the pack's machine units can do. Required when spec.day2.contracts lists virtualmachinesnapshot.",
+          "properties": {
+            "snapshot": {"type": "boolean", "description": "true: day2/virtualmachinesnapshot captures the disk of a machine and returns its snapshot ids. false: it returns none, so a PatchPolicy with preSnapshot Required refuses the run. Reader: TestSnapshotModules (INF-470)."}
           }
         },
         "day2": {

@@ -25,6 +25,9 @@ type recorder struct {
 	// written after it.
 	shutdownErr error
 	blockFor    time.Duration
+	// provisioningInFlight makes Wait report a provisioning run still
+	// running when the budget ends.
+	provisioningInFlight bool
 }
 
 func (r *recorder) Shutdown(ctx context.Context) error {
@@ -45,6 +48,18 @@ func (r *recorder) WaitOrphanReleases() { r.record("join") }
 // StopCutoverEngine (#6289) must run AFTER the HTTP drain (no new /start can
 // land once the listener is closed) and BEFORE the orphan join.
 func (r *recorder) StopCutoverEngine(ctx context.Context) { r.record("stop-engine") }
+
+// Wait (the provisioning runs' join) runs AFTER the HTTP drain (a request
+// starts a provisioning run) and BEFORE the orphan join, which must run even
+// when a provisioning run outlives the budget.
+func (r *recorder) Wait(ctx context.Context) bool {
+	if r.provisioningInFlight {
+		r.record("wait-provisioning:in-flight")
+		return false
+	}
+	r.record("wait-provisioning")
+	return true
+}
 
 func (r *recorder) record(s string) {
 	r.mu.Lock()
@@ -72,7 +87,7 @@ func TestDrainOnSignal_ShutsDownBeforeJoiningOrphanReleases(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, time.Second, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, time.Second, quietLogger())
 	}()
 
 	select {
@@ -82,7 +97,7 @@ func TestDrainOnSignal_ShutsDownBeforeJoiningOrphanReleases(t *testing.T) {
 	}
 
 	got := rec.snapshot()
-	want := []string{"shutdown", "stop-engine", "join"}
+	want := []string{"shutdown", "stop-engine", "wait-provisioning", "join"}
 	if len(got) != len(want) {
 		t.Fatalf("call sequence = %v, want %v", got, want)
 	}
@@ -98,14 +113,14 @@ func TestDrainOnSignal_ShutsDownBeforeJoiningOrphanReleases(t *testing.T) {
 // An overrunning drain leaves requests cut, which is survivable; a goroutine
 // killed mid-persistDeployment leaves a subdomain locked, which is not.
 func TestDrainOnSignal_JoinsEvenWhenDrainOverrunsBudget(t *testing.T) {
-	rec := &recorder{blockFor: time.Hour} // never finishes inside the budget
+	rec := &recorder{blockFor: time.Hour, provisioningInFlight: true} // never finishes inside the budget
 	sigCh := make(chan os.Signal, 1)
 	sigCh <- syscall.SIGTERM
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, 50*time.Millisecond, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, 50*time.Millisecond, quietLogger())
 	}()
 
 	select {
@@ -115,8 +130,8 @@ func TestDrainOnSignal_JoinsEvenWhenDrainOverrunsBudget(t *testing.T) {
 	}
 
 	got := rec.snapshot()
-	if len(got) != 3 || got[0] != "shutdown:ctx-expired" || got[1] != "stop-engine" || got[2] != "join" {
-		t.Fatalf("call sequence = %v, want [shutdown:ctx-expired stop-engine join] — the engine stop and the join must survive a blown drain budget", got)
+	if len(got) != 4 || got[0] != "shutdown:ctx-expired" || got[1] != "stop-engine" || got[2] != "wait-provisioning:in-flight" || got[3] != "join" {
+		t.Fatalf("call sequence = %v, want [shutdown:ctx-expired stop-engine wait-provisioning:in-flight join] — the engine stop and the joins must survive a blown drain budget", got)
 	}
 }
 
@@ -130,7 +145,7 @@ func TestDrainOnSignal_BlocksUntilSignalled(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		drainOnSignal(sigCh, rec, rec, time.Second, quietLogger())
+		drainOnSignal(sigCh, rec, rec, rec, time.Second, quietLogger())
 	}()
 
 	select {

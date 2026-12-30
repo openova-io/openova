@@ -55,6 +55,8 @@ permissions:
 jobs:
   build-openova-mcp:
     runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.vars.outputs.app_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -110,27 +112,29 @@ jobs:
         run: |
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
-          docker run -d --name mcp-smoke -p 18080:8080 \
+          docker run -d --name "mcp-smoke-${GITHUB_RUN_ID}" -p 127.0.0.1::8080 \
             -e OPENOVA_MCP_LISTEN=":8080" \
             -e OPENOVA_MCP_VERIFY=insecure \
             "$IMG"
+          # A free host port docker chose: two runs on one machine never share it.
+          port="$(docker port "mcp-smoke-${GITHUB_RUN_ID}" 8080/tcp | sed -n 1p)"; port="${port##*:}"
           for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:18080/healthz | grep -q ok; then
+            if curl -fsS "http://127.0.0.1:${port}/healthz" | grep ok >/dev/null; then
               echo "healthz OK"
               # readyz + an unauthenticated tools/list must return an EMPTY
               # surface (layer-1 RBAC), not an error.
-              curl -fsS http://127.0.0.1:18080/readyz | grep -q ok
-              curl -fsS -X POST http://127.0.0.1:18080/mcp \
+              curl -fsS "http://127.0.0.1:${port}/readyz" | grep ok >/dev/null
+              curl -fsS -X POST "http://127.0.0.1:${port}/mcp" \
                 -H 'Content-Type: application/json' \
                 -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-                | grep -q '"tools":\[\]'
-              docker rm -f mcp-smoke
+                | grep '"tools":\[\]' >/dev/null
+              docker rm -f "mcp-smoke-${GITHUB_RUN_ID}"
               echo "smoke gate PASSED"
               exit 0
             fi
             sleep 1
           done
-          echo "FAIL: /healthz never served"; docker logs mcp-smoke; docker rm -f mcp-smoke; exit 1
+          echo "FAIL: /healthz never served"; docker logs "mcp-smoke-${GITHUB_RUN_ID}"; docker rm -f "mcp-smoke-${GITHUB_RUN_ID}"; exit 1
 
       - name: Push image (only after smoke gate is green)
         id: push
@@ -170,3 +174,18 @@ jobs:
       - name: Publish the version tag (an existing one is never moved)
         if: github.event_name == 'push'
         run: bash scripts/ci/push-version-tag.sh "${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}" "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build-openova-mcp
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova-mcp:${{ needs.build-openova-mcp.outputs.app_version }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

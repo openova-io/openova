@@ -58,7 +58,7 @@ type Sighting struct {
 	MemoryMiB   int
 	Flavor      string
 	Tags        map[string]string
-	Parent      string // ExternalID of the host it runs on, or ""
+	Parent      string // what it runs on: the SourceProvider of a hypervisor source, or ""
 }
 
 // ScopeResult is the result of reading one scope of a source.
@@ -79,7 +79,7 @@ type Enumeration struct {
 	Sightings  []Sighting
 }
 
-// Source lists what one MachineSource can see. Implementations: nodes, declared, cloudaccount.
+// Source lists what one MachineSource can see. Implementations: nodes, declared, cloudaccount, hypervisor.
 type Source interface {
 	Type() string
 	// Enumerate never returns a partial list as complete. An error means nothing was read.

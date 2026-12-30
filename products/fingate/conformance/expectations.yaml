@@ -1,0 +1,52 @@
+# What PRD-040 recorded for the FAPI 1.0 Advanced (final) plan of the OpenID conformance suite,
+# release-v5.3.4, pushed authorisation requests, plain response mode. The workflow
+# fingate-conformance judges each run against it:
+#   - red: a module that did not finish (a failure listed under expectedFailures may end
+#     interrupted, as PRD-040 recorded), a failure not listed under expectedFailures, a warning
+#     from a condition not listed under allowedWarnings or whose log was not read, or another
+#     number of modules;
+#   - a note only: any other difference in the number passed, for review, warned or failed.
+#
+# p2 is the plain FAPI profile, p3 the Open Banking UK profile; pkjwt authenticates the clients
+# with private_key_jwt, mtls with tls_client_auth.
+plans:
+  p2-pkjwt:
+    modules: 65
+    passed: 59
+    review: 5
+    warning: 1
+    failed: 0
+    expectedFailures: []
+    allowedWarnings:
+      - EnsureIdTokenDoesNotContainNonRequestedClaims
+  p2-mtls:
+    modules: 49
+    passed: 43
+    review: 5
+    warning: 1
+    failed: 0
+    expectedFailures: []
+    allowedWarnings:
+      - EnsureIdTokenDoesNotContainNonRequestedClaims
+  p3-pkjwt:
+    modules: 67
+    passed: 59
+    review: 5
+    warning: 2
+    failed: 1
+    expectedFailures:
+      - fapi1-advanced-final-ensure-server-handles-non-matching-intent-id
+    allowedWarnings:
+      - EnsureIdTokenDoesNotContainNonRequestedClaims
+      - CheckJwksUriIsHostedOnOpenBankingDirectory
+  p3-mtls:
+    modules: 51
+    passed: 43
+    review: 5
+    warning: 2
+    failed: 1
+    expectedFailures:
+      - fapi1-advanced-final-ensure-server-handles-non-matching-intent-id
+    allowedWarnings:
+      - EnsureIdTokenDoesNotContainNonRequestedClaims
+      - CheckJwksUriIsHostedOnOpenBankingDirectory

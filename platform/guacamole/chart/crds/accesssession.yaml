@@ -1,0 +1,169 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: accesssessions.access.openova.io
+  labels:
+    app.kubernetes.io/name: bp-guacamole
+spec:
+  group: access.openova.io
+  scope: Namespaced
+  names:
+    kind: AccessSession
+    listKind: AccessSessionList
+    singular: accesssession
+    plural: accesssessions
+    shortNames: [asess]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: |
+            AccessSession is one person's session on a target, under a grant (ADR-0033), in the
+            target's namespace. Only the access controller writes it (access-kinds-writers); it
+            is never in Git. Its spec never changes.
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [targetRef, subject, notAfter, controls]
+              x-kubernetes-validations:
+                - {rule: self == oldSelf, message: spec is immutable}
+                - {rule: has(self.grantRef) != has(self.breakGlass), message: 'a session names a grant or a break-glass reason, never both and never neither'}
+              properties:
+                targetRef:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253, description: The AccessTarget in the same namespace.}
+                grantRef:
+                  type: object
+                  required: [name]
+                  description: The AccessGrant the session runs under. Absent only for break-glass.
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253}
+                subject:
+                  type: object
+                  required: [email]
+                  properties:
+                    email: {type: string, maxLength: 254, pattern: '^[a-z0-9._%+-]+@[a-z0-9.-]+$', description: 'The identity the gate presents, in lower case.'}
+                account: {type: string, minLength: 1, maxLength: 64, description: The account of the session. A target of kind pod offers none.}
+                notAfter: {type: string, format: date-time, description: The session ends at this instant at the latest.}
+                controls:
+                  type: object
+                  description: Copied from the target when the session is created; this copy is the evidence.
+                  required: [keystrokes, clipboardCopy, clipboardPaste]
+                  properties:
+                    keystrokes: {type: boolean}
+                    clipboardCopy: {type: boolean}
+                    clipboardPaste: {type: boolean}
+                # ACC-107: written by the broker, put in its events.
+                breakGlass: {type: object, required: [reason], properties: {reason: {type: string, minLength: 10, maxLength: 500}}, description: Set on a session opened without a grant by a member of the break-glass group.}
+                clientAddress: {type: string, default: "", maxLength: 45, description: 'The browser''s address, the first entry of X-Forwarded-For as the gate passes it.'}
+                # ACC-111: copied from the target by the broker; a session of an older broker has neither (365 days, sovereign-admins).
+                retentionDays: {type: integer, format: int32, minimum: 1, maximum: 3650, description: The days each object of the recording stays locked.}
+                reviewerGroups: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}, description: The groups that review the recording.}
+            status:
+              type: object
+              properties:
+                phase: {type: string, enum: [Pending, Starting, Active, Closing, Closed, Failed]}
+                targetPod:
+                  type: object
+                  required: [name, container]
+                  description: The pod of the target a session of kind pod enters and its container, chosen once, before any object of the session exists.
+                  properties:
+                    name: {type: string, maxLength: 253}
+                    container: {type: string, maxLength: 63}
+                podRef:
+                  type: object
+                  properties:
+                    namespace: {type: string}
+                    name: {type: string}
+                podIP: {type: string, maxLength: 45}
+                credentialID: {type: string, maxLength: 256, description: What was issued (for kind pod the client certificate's serial). Never a secret.}
+                tokenAccessor: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9.-]{1,128}$', description: 'Kind database (ACC-132) - the accessor of the OpenBao token of the session pod; the controller revokes it at close, and the session database user with it. Never a secret.'}
+                startedAt: {type: string, format: date-time}
+                endedAt: {type: string, format: date-time}
+                endReason:
+                  type: string
+                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant, pooler-ended, tool-ended, browser-ended, sign-in-failed]
+                connections: {type: integer, minimum: 0}
+                # ACC-111: where the recording is kept and how far it got; the manifest's digest once sealed.
+                recording:
+                  type: object
+                  required: [state]
+                  properties:
+                    state: {type: string, enum: [streaming, sealed, failed]}
+                    prefix: {type: string, maxLength: 160, description: 'The key prefix of the recording in the bucket, org/<slug>/ or platform/, then the date and the UID.'}
+                    streams:
+                      type: array
+                      description: Three streams at most for each connection of the session, by name.
+                      items:
+                        type: object
+                        required: [name, chunks, bytes, chain]
+                        properties:
+                          name: {type: string, maxLength: 32}
+                          chunks: {type: integer, format: int64, minimum: 0}
+                          bytes: {type: integer, format: int64, minimum: 0}
+                          chain: {type: string, maxLength: 64, description: 'The chain value of the last chunk stored, in hex.'}
+                    manifestSHA256: {type: string, maxLength: 64}
+                    sealedAt: {type: string, format: date-time}
+                    retainUntil: {type: string, format: date-time}
+                # ACC-202: absent until the first finding; the verdict is the highest severity among the findings.
+                review:
+                  type: object
+                  required: [state]
+                  properties:
+                    state: {type: string, enum: ['off', pending, reviewed]}
+                    verdict: {type: string, enum: [none, low, medium, high, critical]}
+                    summary: {type: string, maxLength: 2000}
+                    findings:
+                      type: array
+                      maxItems: 50
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [id]
+                      description: What the review rules (or a model) found in the session, one item for each rule and second.
+                      items:
+                        type: object
+                        required: [id, ruleId, severity, offsetSeconds, clock, evidence, source, action]
+                        properties:
+                          id: {type: string, maxLength: 84, pattern: '^[a-z0-9-]+-[0-9]+$', description: 'The rule''s id and the offset, joined by a hyphen.'}
+                          ruleId: {type: string, maxLength: 63, pattern: '^[a-z0-9-]+$'}
+                          severity: {type: string, enum: [low, medium, high, critical]}
+                          offsetSeconds: {type: integer, format: int64, minimum: 0, description: The seconds to the finding from the start its clock names.}
+                          clock: {type: string, enum: [session, recording], description: "What the offset counts from: session is status.startedAt (the review rules' findings); recording is the recording's first byte (a model's findings). Offsets on different clocks are never compared as they stand."}
+                          evidence: {type: string, enum: [keys, terminal], description: keys is what was typed; terminal is the text the session showed.}
+                          source: {type: string, enum: [rule, model]}
+                          excerpt: {type: string, maxLength: 200, description: 'The line that matched, redacted.'}
+                          action: {type: string, enum: [none, end-session, hold], description: What was done on the finding.}
+                          disposition:
+                            type: object
+                            required: [by, at, decision]
+                            properties:
+                              by: {type: string, minLength: 1, maxLength: 253}
+                              at: {type: string, format: date-time}
+                              decision: {type: string, enum: [confirmed, dismissed]}
+                              comment: {type: string, maxLength: 300}
+                conditions:
+                  type: array
+                  maxItems: 8
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  description: PodReady, CredentialIssued, RecordingHealthy and, for kind database, Revoked (ACC-132).
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type: {type: string, maxLength: 316}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      observedGeneration: {type: integer, format: int64, minimum: 0}
+                      lastTransitionTime: {type: string, format: date-time}
+                      reason: {type: string, maxLength: 1024}
+                      message: {type: string, maxLength: 32768}

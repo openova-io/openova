@@ -35,8 +35,7 @@
  *       come from OPENOVA_NAMESERVERS so a future runtime endpoint can
  *       replace the constant without touching this file
  *   #10 credential hygiene — registrarToken is in-memory only; the store's
- *       partialize() omits it from localStorage. Same posture as the SSH
- *       break-glass private key.
+ *       partialize() omits it from localStorage.
  */
 
 import { useState } from 'react'

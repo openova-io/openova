@@ -81,6 +81,17 @@ mock_provider "hcloud" {
       id = "1"
     }
   }
+  # CLD-183: the seal volume of every control-plane node and its attachment.
+  mock_resource "hcloud_volume" {
+    defaults = {
+      id = "1"
+    }
+  }
+  mock_resource "hcloud_volume_attachment" {
+    defaults = {
+      id = "1"
+    }
+  }
 }
 
 # The hashicorp/aws provider has Required attributes (region etc.) at
@@ -191,7 +202,6 @@ variables {
   catalyst_api_url      = "https://console.openova.io/sovereign"
   default_storage_class = "hcloud-volumes"
 
-  k3s_version    = "v1.31.4+k3s1"
   ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEYTESTKEYTESTKEYTESTKEYTESTKEY test@local"
 
   object_storage_region      = "nbg1"
@@ -201,8 +211,8 @@ variables {
 
   domain_mode = "byo"
 
-  # SOV-131: the variables document (contract C5); HANDOVER_AUTO is "false"
-  # so that variables_handover_auto_reaches_cloud_init sees where it goes.
+  # SOV-131: the variables document (contract C5); its REGISTRY_HOST and
+  # REGISTRY_PATH_RELEASE name the catalog of catalog_is_the_verified_kit_artifact.
   variables = {
     SOVEREIGN_MODE                     = "sovereign"
     SOVEREIGN_CONSUME                  = "origin"
@@ -220,7 +230,7 @@ variables {
     REGISTRY_PATH_RELEASE              = "openova-io/release"
     REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
     REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-    REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
     REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
     REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
     REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -238,7 +248,7 @@ variables {
     MAIL_RELAY_PORT                    = "587"
     MAIL_FROM                          = ""
     MAIL_RELAY_SECRET                  = ""
-    K3S_VERSION                        = "v1.34.13+k3s1"
+    K3S_VERSION                        = "v1.35.10+k3s1"
     K3S_UPGRADE_CONCURRENCY            = "1"
     CLOUD_CREDENTIAL_MODE              = "supplied"
     CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -834,20 +844,20 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     error_message = "Secondary sin-2 k3s node-label must carry openova.io/region=hz-sin-rtz-prod (digits stripped from cloud_region when the region has none preserves the bare label)."
   }
 
-  # ── QA_PRIMARY_REGION substitute on every cluster's bootstrap-kit
+  # ── SOVEREIGN_PRIMARY_REGION substitute on every cluster's bootstrap-kit
   # ── Kustomization must point at the Sovereign-wide primary region
   # ── label, not a hardcoded `hz-fsn-rtz-prod` fallback. The chart's
-  # ── default for qaFixtures.primaryRegion is `hz-fsn-rtz-prod`; the
-  # ── cloud-init substitute MUST override it with the actual primary's
-  # ── canonical label so qa-fixtures pin to the right region.
+  # ── default for qaFixtures.primaryRegion is `hz-fsn-rtz-prod`; slot 13
+  # ── reads this key (SOV-147: the copy QA_PRIMARY_REGION is gone) so
+  # ── qa-fixtures pin to the right region.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "QA_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
-    error_message = "Primary cloud-init bootstrap-kit substitute must thread QA_PRIMARY_REGION=hz-hel-rtz-prod (var.region=hel1 → hz-hel-rtz-prod) so the chart's qaFixtures.primaryRegion isn't left at the hardcoded `hz-fsn-rtz-prod` default."
+    condition     = strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
+    error_message = "Primary cloud-init bootstrap-kit substitute must thread SOVEREIGN_PRIMARY_REGION=hz-hel-rtz-prod (var.region=hel1 → hz-hel-rtz-prod) so the chart's qaFixtures.primaryRegion isn't left at the hardcoded `hz-fsn-rtz-prod` default."
   }
 
   assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "QA_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
-    error_message = "Secondary nbg1-1 cloud-init bootstrap-kit substitute must thread QA_PRIMARY_REGION=hz-hel-rtz-prod (the SOVEREIGN's primary, NOT this secondary's own region) — qaFixtures.primaryRegion is Sovereign-wide singular."
+    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
+    error_message = "Secondary nbg1-1 cloud-init bootstrap-kit substitute must thread SOVEREIGN_PRIMARY_REGION=hz-hel-rtz-prod (the SOVEREIGN's primary, NOT this secondary's own region) — qaFixtures.primaryRegion is Sovereign-wide singular."
   }
 
   # ── CLD-090: SOVEREIGN_REGIONS_JSON keeps the field names the Sovereign
@@ -911,6 +921,17 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   assert {
     condition     = !strcontains(local.control_plane_cloud_init, "openova.io/region=hz-fsn-rtz-prod")
     error_message = "Primary cloud-init must NOT carry the legacy hardcoded `openova.io/region=hz-fsn-rtz-prod` literal when var.region != fsn1 — broke t114-omani-works (primary=hel1) and every other non-fsn1 Sovereign."
+  }
+
+  # ── SOV-311: with the production authority (wildcard_cert_use_staging at
+  # ── its default "false") every region's kit reads the production issuer
+  # ── of its own zone (main.tf local.wildcard_cert_issuer).
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
+    ])
+    error_message = "SOV-311: with wildcard_cert_use_staging \"false\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-prod-own-zone."
   }
 }
 
@@ -995,8 +1016,15 @@ run "k3s_server_and_agent_tokens" {
 # the API server, controller manager, scheduler and kubelet, and with
 # certificates.k8s.io/v1beta1 served; every worker's kubelet gets the gates.
 # Below 1.35 a server with these gates does not start, so nothing is added.
+# SOV-724: the default of k3s_version is on the 1.35 line, so every run of
+# this file renders the gates unless it names an older release, as the first
+# run below does.
 run "pod_certificate_gates_absent_below_k3s_1_35" {
   command = plan
+
+  variables {
+    k3s_version = "v1.34.13+k3s1"
+  }
 
   assert {
     condition     = !strcontains(local.control_plane_cloud_init, "feature-gates")
@@ -1012,13 +1040,14 @@ run "pod_certificate_gates_absent_below_k3s_1_35" {
 run "pod_certificate_gates_from_k3s_1_35" {
   command = plan
 
-  variables {
-    k3s_version = "v1.35.10+k3s1"
+  assert {
+    condition     = var.k3s_version == "v1.35.10+k3s1"
+    error_message = "SOV-724: this run must render the module default of k3s_version, v1.35.10+k3s1."
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")
-    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args."
+    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
   assert {
@@ -1040,22 +1069,22 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
+        "harbor.openova.io"         = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test."
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", local.registry_mirror_yaml_hetzner))}\n") && strcontains(local.control_plane_cloud_init, " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
+    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    content: |\n      ${indent(6, chomp(local.registry_mirror_yaml_hetzner))}\n") && strcontains(local.control_plane_cloud_init, " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
     error_message = "SOV-132: the control plane must write the registry file and start k3s with --disable-default-registry-endpoint."
   }
 
@@ -1092,7 +1121,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1110,7 +1139,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       MAIL_RELAY_PORT                    = "587"
       MAIL_FROM                          = ""
       MAIL_RELAY_SECRET                  = ""
-      K3S_VERSION                        = "v1.34.13+k3s1"
+      K3S_VERSION                        = "v1.35.10+k3s1"
       K3S_UPGRADE_CONCURRENCY            = "1"
       CLOUD_CREDENTIAL_MODE              = "supplied"
       CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -1148,14 +1177,46 @@ run "node_registry_file_without_origin_when_consume_is_local" {
   }
 }
 
-# ── SOV-131: HANDOVER_AUTO reaches FIRE_CUTOVER_ON_HANDOVER; a document
-# without exactly the keys of contract C5 is refused at plan time.
-run "variables_handover_auto_reaches_cloud_init" {
+# ── SOV-510: the catalogue is the kit artifact. The OCIRepository catalog of
+# every control plane reads REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit
+# at the tag of RELEASE_VERSION (empty here: a tag no registry holds), verified with
+# cosign; the root Kustomization reads it; no Git source, no kit key
+# FIRE_CUTOVER_ON_HANDOVER. A document that holds the kit key CATALOG_URL
+# (a candidate, or the registry of the local pack's run) is read from there, over
+# plain HTTP only when its scheme is http. A document without exactly the keys of
+# contract C5 is refused at plan time.
+run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "FIRE_CUTOVER_ON_HANDOVER: \"false\"")
-    error_message = "SOV-131: variables[\"HANDOVER_AUTO\"] must reach the substitute FIRE_CUTOVER_ON_HANDOVER of the control-plane cloud-init."
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")])
+    error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
+  }
+}
+
+run "catalog_url_and_candidate" {
+  command = plan
+
+  variables {
+    variables = {
+      SOVEREIGN_MODE               = "sovereign", SOVEREIGN_CONSUME = "origin", HANDOVER_AUTO = "false", HANDOVER_HOLD_SECONDS = "600",
+      REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
+      ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
+      REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "20261120T060000Z-4be7a11", RELEASE_AUTO = "false",
+      RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
+      DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.35.10+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
+      SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
+      CATALOG_URL                  = "http://10.88.0.5:5000/openova-io/release/catalyst-kit",
+    }
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "\n  url: oci://10.88.0.5:5000/openova-io/release/catalyst-kit\n  insecure: true\n  ref:\n    tag: \"20261120T060000Z-4be7a11\"\n")
+    error_message = "SOV-510: a document with the kit key CATALOG_URL http://<host>/<path> must read the catalogue from oci://<host>/<path>, insecure, at the tag of RELEASE_VERSION."
   }
 }
 
@@ -1177,8 +1238,25 @@ run "variables_kit_key_reaches_variables_env" {
   command = plan
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(join("", [for k in sort(keys(var.variables)) : "${k}=${var.variables[k]}\n"]))}\n")
-    error_message = "SOV-761: the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3."
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
+  }
+}
+
+# ── CLD-202: a value that is the same on every Sovereign of the pack is read
+# from Git (clusters/_template/providers/hetzner/variables), never written at
+# first boot. No control-plane render (variables.env and the ConfigMap
+# sovereign-variables) carries one of the eight moved keys or the three dead
+# ones; the substitutes text is still there (CLOUD_STORAGE_DRIVER), so the
+# check reads a render that holds it.
+run "first_boot_has_no_pack_literals" {
+  command = plan
+
+  assert {
+    condition = alltrue([for c in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      strcontains(c, "CLOUD_STORAGE_DRIVER: \"csi.hetzner.cloud\"") && length(regexall("(?m)^\\s*(CILIUM_LB_IPAM_ENABLED|CILIUM_CLUSTERMESH_PROXY_ENABLED|POWERDNS_DNSDIST_HOSTPORT|CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTPS_PORT|CONSOLE_GATEWAY_HTTP_PORT|SOVEREIGN_GATEWAY_HTTPS_PORT|SOVEREIGN_GATEWAY_HTTP_PORT|HUAWEI_HR_SUSPEND|HCLOUD_HR_SUSPEND|HUAWEI_VPC_ROUTES_ENABLED)\\s*[:=]", c)) == 0
+    ])
+    error_message = "CLD-202: a control-plane render of the Hetzner pack writes a pack literal at first boot (a moved key belongs in clusters/_template/providers/hetzner/variables/provider-variables.yaml; a dead key belongs nowhere)."
   }
 }
 
@@ -1191,11 +1269,11 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.35.10+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       sovereign_cnpg_instances     = "3",
@@ -1214,11 +1292,11 @@ run "variables_refuses_a_value_with_a_control_character" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.35.10+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       SOVEREIGN_CNPG_INSTANCES     = "3\nSOVEREIGN_MODE=standalone",
@@ -1239,11 +1317,11 @@ run "variables_refuses_a_value_with_a_control_character" {
 # lengths too (64 characters; 15, the longest IPv4 form). The plan fails by
 # itself when a render is over its guard (32576 bytes for the primary, 32256
 # for a secondary region), and the asserts state the same bound. On main
-# before #7893 this render was about 34100 and 35300 bytes; with the Flux
-# bootstrap document and the Cilium values packed it fits. The fixed Secrets
-# and the provider-injected files travel packed (gz+b64); the last assert
-# shows that the packed cloud-credentials file is the provider's Secret body
-# without its comment lines, as the plain file was.
+# before #7893 this render was about 34100 and 35300 bytes; it fits plain
+# since SOV-153 (the worker user data, the repeated text and the default
+# keys left it), and no entry is packed. An assert below shows that the
+# cloud-credentials file is the provider's Secret body without its comment
+# lines, as cloud-init writes it.
 run "post_back_render_fits_the_size_guards_with_room" {
   command = plan
 
@@ -1267,6 +1345,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
     hcloud_token               = "VrHjdQ6Br6jtsy9QYD96qbwsu7wmCVEdQsgY5UBLaGtdBFGDd5p9kHgzUDzBc4lM"
     kubeconfig_bearer_token    = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
     marketplace_enabled        = "true"
+    model_upstream_key         = "NSQFA7VZN1BXNSF40LXK34QA6SEMX8ZK71ZP68VR5GER"
     object_storage_access_key  = "OcvPSam7irx2ENJJlW0xDRQriqh1pSCtk7nvd0MBE8FPej5NhuZ7Gpq3lYP1M6iU"
     object_storage_bucket_name = "catalyst-ae1r3b3eqk10j5wbg8ulhppktid7yj0g9-omani-works-63ccf96f"
     object_storage_region      = "fsn1"
@@ -1274,9 +1353,6 @@ run "post_back_render_fits_the_size_guards_with_room" {
     org_email                  = "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
     org_name                   = "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
     parent_domains_yaml        = "[{\"name\":\"ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works\",\"role\":\"primary\"},{\"name\":\"omani.homes\",\"role\":\"org-pool\"},{\"name\":\"omani.rest\",\"role\":\"org-pool\"},{\"name\":\"omani.trade\",\"role\":\"org-pool\"}]"
-    pdm_basic_auth_pass        = "fOxOud9JoeoSGJjfNZbUSGrONfhEzatlUijrH0u89WedgLRW8pfiDsNrOUvDba2U"
-    pdm_basic_auth_user        = "ZMsusu7pFBC5ulGjXvckKA4VmcIdqn6A"
-    powerdns_api_key           = "qG5I3mpjZOOQFPsRBhyYUUFybJWNzvTY"
     provider_api_cidrs = [
       "149.104.149.0/24",
       "141.131.193.0/24",
@@ -1308,16 +1384,18 @@ run "post_back_render_fits_the_size_guards_with_room" {
     sovereign_subdomain     = "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9"
     ssh_public_key          = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
-      "DNS_MODE"                           = "upstream-managed"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
+      "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
       "HANDOVER_AUTO"                      = "true"
       "HANDOVER_HOLD_SECONDS"              = "600"
       "K3S_UPGRADE_CONCURRENCY"            = "1"
-      "K3S_VERSION"                        = "v1.34.13+k3s1"
+      "K3S_VERSION"                        = "v1.35.10+k3s1"
       "KURED_END_TIME"                     = "05:00"
       "KURED_START_TIME"                   = "01:00"
       "KURED_TIME_ZONE"                    = ""
@@ -1329,6 +1407,9 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "MAIL_RELAY_SECRET"                  = ""
       "ORIGIN_PARENT_API_URL"              = "https://console.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/sovereign"
       "ORIGIN_PARENT_FQDN"                 = "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+      "ORIGIN_PARENT_MODEL_UPSTREAM"       = "true"
+      "ORIGIN_PARENT_MODEL_URL"            = "https://models.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PROXY_ENDPOINTS_JSON"        = "{}"
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
@@ -1338,7 +1419,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"
       "REGISTRY_PATH_PROVIDER_PACKS"       = "openova-io/provider-packs"
       "REGISTRY_PATH_RELEASE"              = "openova-io/release"
-      "REGISTRY_PATH_TOFU_PROVIDERS"       = "tofu-providers"
+      "REGISTRY_PATH_TOFU_PROVIDERS"       = "openova-io/tofu-providers"
       "REGISTRY_PATH_VULN_DB"              = "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db"
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -1349,6 +1430,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "RELEASE_PUBLIC_KEY_B64"             = "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KNVdqS2Z0dVR5eGRwUnZ3Z2xPVFc2N0VhTTF1ZGZXbE9kUHg4ZTk2WXREeFR5NnpRT2w2RVgwWXlGUmQydFJIZgpPTFQ2dDVwWm1CSDFDaXJGMmtldklJNUJMU2YwaG9nRm03aU0wNEFqQUhERXdmU2FCcHR0Q2gwaFl6WDA9PQotLS0tLUVORCBQVUJMSUMgS0VZLS0tLS0K"
       "RELEASE_SYNC_SCHEDULE"              = "0 3 * * *"
       "RELEASE_VERSION"                    = ""
+      "RINGS_DISABLED_JSON"                = "[\"access\",\"ai\",\"commerce\",\"observability\",\"operations\",\"security-scanning\"]"
       "SOVEREIGN_CONSUME"                  = "origin"
       "SOVEREIGN_MODE"                     = "sovereign"
       "SOVEREIGN_TIME_ZONE"                = "America/Argentina/ComodRivadavia"
@@ -1425,8 +1507,8 @@ run "post_back_render_fits_the_size_guards_with_room" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", chomp(replace(local.cloud_credentials_secret_yaml_hetzner_primary, "/(?m)^[ ]*#( |$).*\n/", ""))))}\n")
-    error_message = "CLD-185: the packed cloud-credentials file of the primary render must be the provider's Secret body without its comment lines."
+    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n${replace("      ${indent(6, chomp(local.cloud_credentials_secret_yaml_hetzner_primary))}\n", "/(?m)^[ ]*#( |$).*\n/", "")}")
+    error_message = "CLD-185, SOV-153: the cloud-credentials file of the primary render, written plain, must be the provider's Secret body without its comment lines."
   }
 
   assert {
@@ -1441,23 +1523,33 @@ run "post_back_render_fits_the_size_guards_with_room" {
         "      OBJECT_STORAGE_SECRET_KEY=${base64encode(var.object_storage_secret_key)}\n",
       ]))
       && !strcontains(local.secondary_region_cloud_init["nbg1-1"], "ghcr-pull-secret.yaml") && !strcontains(local.secondary_region_cloud_init["nbg1-1"], "object-storage-secret.yaml")
-      && strcontains(local.secondary_region_cloud_init["nbg1-1"], "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ")
+      && strcontains(local.secondary_region_cloud_init["nbg1-1"], "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n")
     )
-    error_message = "SEC-154: the secondary render must carry the values of ghcr-pull and object-storage in the seed file, no manifest of either, and the packed cloud-credentials file as on main."
+    error_message = "SEC-154, SOV-153: the secondary render must carry the values of ghcr-pull and object-storage in the seed file, no manifest of either, and the cloud-credentials file written plain."
   }
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_hetzner).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_hetzner).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.secondary_region_worker_cloud_init["nbg1-1"], "    content: |\n      ${local.registry_mirror_yaml_hetzner}\n")
     )
     error_message = "SOV-132: with no origin per name, every name must take the origin registry, the origin host must have its own entry, and only it the login; the secondary worker must write the file too."
+  }
+
+  # SOV-311: this run sets wildcard_cert_use_staging "true", so every region's
+  # kit reads the staging issuer of its own zone and no production issuer.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      strcontains(doc, "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-staging-own-zone\"\n") && !strcontains(doc, "letsencrypt-dns01-prod-own-zone")
+    ])
+    error_message = "SOV-311: with wildcard_cert_use_staging \"true\" the Flux bootstrap of every region must set WILDCARD_CERT_ISSUER to letsencrypt-dns01-staging-own-zone."
   }
 }
 
@@ -1479,8 +1571,8 @@ run "seal_hook_is_called_with_the_region_keys" {
   }
 
   assert {
-    condition     = module.seal.volume_device == ""
-    error_message = "SEC-150: this pack has no separate seal volume, so the hook's volume_device must be empty."
+    condition     = module.seal.volume_device == "/dev/sdb"
+    error_message = "CLD-183: every control-plane node of this pack carries a seal volume, so the hook's volume_device must be /dev/sdb, never empty."
   }
 }
 
@@ -1488,8 +1580,12 @@ run "seal_hook_is_called_with_the_region_keys" {
 # Contract C8, actions 1, 3 and 4: the primary and the secondary control
 # plane each stage the region's key file under /run and install it under
 # /var/lib/catalyst/seal before the k3s install, and write the seal profile.
-# This pack names no seal volume (volume_device ""), so no volume step
-# (exit 96) is rendered. The key is the override at the head of this file.
+# CLD-183: this pack names the seal volume /dev/sdb, so the volume step is
+# rendered before the key install: the provider prelude waits for the device,
+# a missing device stops the boot with exit 96, and the volume is formatted,
+# labelled catalyst-seal and mounted at /var/lib/catalyst/seal, so the key file
+# lands on the volume and not on the system disk. The key is the override at
+# the head of this file.
 run "seal_key_and_profile_in_each_control_plane" {
   command = plan
 
@@ -1521,9 +1617,15 @@ run "seal_key_and_profile_in_each_control_plane" {
       strcontains(ud, "\n  - path: /run/catalyst-seal-stage/openbao-seal-493ee6f33a535b93.key\n    permissions: '0400'\n    encoding: b64\n    content: dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=\n")
       && strcontains(ud, "\n    install -m 0400 -o 100 -g 1000 /run/catalyst-seal-stage/openbao-seal-493ee6f33a535b93.key /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key\n")
       && strcontains(ud, "\n        kind: static-node-file\n        stanza: |\n          seal \"static\" {\n            current_key_id = \"493ee6f33a535b93\"\n")
-      && !strcontains(ud, "exit 96")
     ]) && length(local.secondary_region_cloud_init) == 1
-    error_message = "SEC-152: the control-plane cloud-init of each region must stage the region's seal key under /run (0400, b64), install it at /var/lib/catalyst/seal/openbao-seal-<key id>.key, write the seal profile with the hook's kind and stanza, and render no volume step."
+    error_message = "SEC-152: the control-plane cloud-init of each region must stage the region's seal key under /run (0400, b64), install it at /var/lib/catalyst/seal/openbao-seal-<key id>.key and write the seal profile with the hook's kind and stanza."
+  }
+
+  assert {
+    condition = alltrue([for ud in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n.*\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
+    ])
+    error_message = "CLD-183: the control-plane cloud-init of each region must wait for the seal volume /dev/sdb, stop with exit 96 when it is missing, format it with the label catalyst-seal, mount it at /var/lib/catalyst/seal and only then install the key file there."
   }
 
   assert {
@@ -1574,19 +1676,36 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     condition     = length(local.secondary_region_cloud_init) == 1 && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "path: ./clusters/_template/providers/hetzner/root/secondary\n")
     error_message = "The follower region must boot with the role secondary and the root providers/hetzner/root/secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # ADR-0048: the registry of a multi-region Sovereign is region-local. The
+  # first region's Harbor is the only user of its region's shared engine, the
+  # second region's Harbor has a database, a Secret and a storage path of its
+  # own.
   assert {
-    condition = alltrue([for ud in [local.control_plane_flux_bootstrap, local.secondary_region_flux_bootstrap["nbg1-1"]] :
-      strcontains(ud, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
-      && strcontains(ud, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
-    ])
-    error_message = "With the defaults, both regions' Harbor must use the ClusterMesh write alias shared-pg-mesh-rw and no database of their own: otherwise the follower's Harbor holds no record of what step 03 copies."
+    condition = (
+      strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
+      && !strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_STORAGE_PATH")
+    )
+    error_message = "With the defaults, the first region's Harbor must use the shared engine, the root of its bucket and the installation's value of a registry per region."
+  }
+  assert {
+    condition = (
+      strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"harbor-pg-rw.harbor.svc.cluster.local\"")
+      && !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_SECRET: \"harbor-region-database-secret\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_STORAGE_PATH: \"regions/hz-nbg-rtz-prod\"")
+    )
+    error_message = "With the defaults, the second region's Harbor must have a database, a Secret and a storage path of its own: with the first region's database over another bucket it answers for images it does not hold."
   }
   assert {
     condition = (
       length(regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init)) == 3
       && regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init) == regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.secondary_region_cloud_init["nbg1-1"])
     )
-    error_message = "Both regions must seed the same object-storage endpoint, region and bucket: otherwise the follower's Harbor stores its blobs elsewhere."
+    error_message = "Both regions of one cloud must seed the same object-storage endpoint, region and bucket; the second region's registry keeps its blobs apart by its storage path (ADR-0048)."
   }
 }
 
@@ -1631,5 +1750,300 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "path: ./clusters/_template/providers/hetzner/root/secondary\n")
     error_message = "With enable_shared_pg false the follower's Harbor holds nothing step 03 copied, so the follower must still boot as a secondary region with the root providers/hetzner/root/secondary, which deletes infrastructure-providers."
+  }
+}
+
+# CLD-173: output day2_facts. Every per-region fact is a JSON object whose keys
+# are exactly the region codes; each region has its own network and subnet and
+# its own control plane at 10.0.1.2 of it; the firewall, the SSH key, the image
+# of the bootstrap nodes and the prefix of resource names are one each.
+run "day2_facts_two_regions" {
+  command = plan
+
+  # The mocks give every network, subnet and firewall the id "1"; these
+  # overrides tell the three apart.
+  override_resource {
+    target = hcloud_network_subnet.region
+    values = {
+      id = "1-10.0.1.0/24"
+    }
+  }
+  override_resource {
+    target = hcloud_firewall.main
+    values = {
+      id = "7"
+    }
+  }
+
+  variables {
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsondecode(output.day2_facts.network_ids_json) == { "nbg1" = "1", "hel1" = "1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "nbg1" = "1-10.0.1.0/24", "hel1" = "1-10.0.1.0/24" } && jsondecode(output.day2_facts.security_group_ids_json) == { "nbg1" = "7", "hel1" = "7" }
+    error_message = "CLD-173: the network, subnet and firewall facts must map each region code to that region's network, subnet and the firewall."
+  }
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
+  assert {
+    condition     = jsondecode(output.day2_facts.k3s_server_url) == { "nbg1" = "https://10.0.1.2:6443", "hel1" = "https://10.0.1.2:6443" }
+    error_message = "CLD-173: k3s_server_url must map each region code to the private address of its control plane, port 6443."
+  }
+  assert {
+    condition     = output.day2_facts.keypair_name == "catalyst-test-example-com" && output.day2_facts.image_ref == "ubuntu-24.04" && output.day2_facts.name_prefix == "catalyst-test-example-com"
+    error_message = "CLD-173: keypair_name, image_ref and name_prefix must be the SSH key, the image and the name prefix of the bootstrap nodes."
+  }
+}
+
+# ── CLD-183: one seal volume per control-plane node ──────────────────────
+# Contract C8, action 2. Every control-plane node carries one 10 GB volume of
+# its own in its own location, labelled with the Sovereign (a wipe sweeps it
+# by that label) and attached to that node with automount off (the template
+# formats and mounts it). A worker gets none. Three control planes in the
+# primary region (ha_enabled) and one in a secondary region give four
+# volumes; the mock gives every server the id "1", so the override gives the
+# secondary control plane the id "2" to tell the attachments apart.
+run "seal_volume_per_control_plane_node" {
+  command = plan
+
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    ha_enabled = true
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "cp2", "cp3", "hel1-1-cp1"]) && length(hcloud_server.control_plane) == 3 && length(hcloud_server.secondary_control_plane) == 1
+    error_message = "CLD-183: every control-plane node must get one seal volume (cp1, cp2 and cp3 in the primary region, hel1-1-cp1 in the secondary), and no other node."
+  }
+  assert {
+    condition     = alltrue([for k, v in hcloud_volume.seal : v.size == 10 && v.name == "catalyst-test-example-com-${k}-seal" && v.labels["catalyst.openova.io/sovereign"] == "test.example.com" && v.labels["catalyst.openova.io/role"] == "seal"])
+    error_message = "CLD-183: every seal volume must be 10 GB, be named after its node and carry the label catalyst.openova.io/sovereign of the Sovereign, the label a wipe sweeps volumes by."
+  }
+  assert {
+    condition     = hcloud_volume.seal["cp1"].location == hcloud_server.control_plane[0].location && hcloud_volume.seal["cp3"].location == hcloud_server.control_plane[2].location && hcloud_volume.seal["hel1-1-cp1"].location == hcloud_server.secondary_control_plane["hel1-1"].location && hcloud_volume.seal["hel1-1-cp1"].location == "hel1"
+    error_message = "CLD-183: a seal volume must be in the location of its node; a volume attaches only to a server of its own location."
+  }
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume_attachment.seal))) == jsonencode(["cp1", "cp2", "cp3", "hel1-1-cp1"]) && alltrue([for k, a in hcloud_volume_attachment.seal : a.automount == false && a.volume_id == 1 && a.server_id == (k == "hel1-1-cp1" ? 2 : 1)])
+    error_message = "CLD-183: every seal volume must be attached to its own control-plane node with automount off; the first-boot template formats and mounts it."
+  }
+}
+
+# An empty seal volume device is refused with a sentence; it would leave the
+# key on the system disk, because the template skips the volume step for "".
+# The hook is the text of contract C8, and with its outputs replaced it
+# makes no key, so its own key lookup cannot be read: the plan targets the
+# volumes, which read only the hook's volume_device.
+run "seal_volume_device_empty_is_refused" {
+  command = plan
+
+  plan_options {
+    target = [hcloud_volume.seal]
+  }
+
+  override_module {
+    target = module.seal
+    outputs = {
+      kind                 = "static-node-file"
+      stanza_by_region     = { primary = "seal \"static\" {\n  current_key_id = \"493ee6f33a535b93\"\n  current_key    = \"file:///openbao/seal/openbao-seal-493ee6f33a535b93.key\"\n}\n" }
+      node_files_by_region = { primary = [{ path = "/var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key", owner = "100:1000", permissions = "0400", content_b64 = "dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=" }] }
+      volume_device        = ""
+    }
+  }
+
+  expect_failures = [hcloud_volume.seal]
+}
+
+# An absent (null) seal volume device is refused with the same sentence.
+run "seal_volume_device_absent_is_refused" {
+  command = plan
+
+  plan_options {
+    target = [hcloud_volume.seal]
+  }
+
+  override_module {
+    target = module.seal
+    outputs = {
+      kind                 = "static-node-file"
+      stanza_by_region     = { primary = "seal \"static\" {\n  current_key_id = \"493ee6f33a535b93\"\n  current_key    = \"file:///openbao/seal/openbao-seal-493ee6f33a535b93.key\"\n}\n" }
+      node_files_by_region = { primary = [{ path = "/var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key", owner = "100:1000", permissions = "0400", content_b64 = "dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=" }] }
+      volume_device        = null
+    }
+  }
+
+  expect_failures = [hcloud_volume.seal]
+}
+
+# ── CLD-183: a Sovereign that already runs is not replaced ───────────────
+# The two runs below share one state. The first applies (with the mocks) the
+# control-plane servers of a two-region Sovereign and no volume, as a
+# Sovereign made before this change has them. The user data such a server
+# holds differs from the current render, which has the volume step. The test
+# cannot write the render of the code before this change: the seal hook is
+# the text of contract C8, and its key lookup fails when a test replaces its
+# outputs. So the stored user data differs from the current render by its
+# kubeconfig bearer token instead. The second run plans this module against
+# that state with the current render: each server keeps the user data it has
+# (the module ignores user_data after creation; on this cloud a changed
+# user_data replaces the server). user_data is the only argument of a server
+# whose value this change moves, so a server that keeps it has nothing to
+# change, and the plan only adds the volumes and their attachments to the
+# servers that run. The running node does not boot again and does not run
+# the volume step: its key stays on its system disk until it is moved by
+# hand (see main.tf); a node created after this change has the key on the
+# volume from its first boot.
+run "seal_volume_existing_sovereign_state" {
+  command = apply
+
+  plan_options {
+    target = [hcloud_server.control_plane, hcloud_server.secondary_control_plane]
+  }
+
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(hcloud_server.control_plane[0].user_data, "Bearer 0f1e2d3c4b5a6978") && strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer 0f1e2d3c4b5a6978") && hcloud_server.secondary_control_plane["hel1-1"].id == "2"
+    error_message = "CLD-183: the state of a running Sovereign must hold its control-plane servers with the user data they were made with."
+  }
+}
+
+run "seal_volume_existing_sovereign_plan" {
+  command = plan
+
+  # The mock gives computed values anew in a plan, so the override gives the
+  # secondary control plane the id "2" here too.
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_cloud_init, "[ -b /dev/sdb ] || exit 96") && strcontains(local.secondary_region_cloud_init["hel1-1"], "[ -b /dev/sdb ] || exit 96") && strcontains(local.control_plane_cloud_init, "Bearer a5936414e8f1193d") && strcontains(local.secondary_region_cloud_init["hel1-1"], "Bearer a5936414e8f1193d")
+    error_message = "CLD-183: the current control-plane render of each region must have the volume step."
+  }
+  assert {
+    condition     = strcontains(hcloud_server.control_plane[0].user_data, "Bearer 0f1e2d3c4b5a6978") && strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer 0f1e2d3c4b5a6978") && !strcontains(hcloud_server.control_plane[0].user_data, "Bearer a5936414e8f1193d") && !strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer a5936414e8f1193d")
+    error_message = "CLD-183: a running control-plane server must keep the user data it has; a changed user_data replaces the server on this cloud."
+  }
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "hel1-1-cp1"]) && hcloud_volume_attachment.seal["cp1"].server_id == 1 && hcloud_volume_attachment.seal["hel1-1-cp1"].server_id == 2
+    error_message = "CLD-183: the plan must add one seal volume per running control-plane server and attach it to that server."
+  }
+}
+
+# CLD-183: the volumes for the other shapes of control plane: one control
+# plane in one region (the shared variables) and one in each of three
+# regions. With the run seal_volume_per_control_plane_node (three in the
+# primary region, one in a secondary) every shape has one volume per node.
+run "seal_volume_one_region_one_control_plane" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1"]) && hcloud_volume.seal["cp1"].location == "nbg1" && hcloud_volume_attachment.seal["cp1"].server_id == 1
+    error_message = "CLD-183: one control plane in one region must get one seal volume, cp1, in its location and attached to it."
+  }
+}
+
+run "seal_volume_three_regions_one_control_plane_each" {
+  command = plan
+
+  variables {
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "fsn1", cloud_region = "fsn1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "fsn1-2-cp1", "hel1-1-cp1"]) && hcloud_volume.seal["fsn1-2-cp1"].location == "fsn1" && hcloud_volume.seal["hel1-1-cp1"].location == "hel1" && hcloud_volume.seal["cp1"].location == "nbg1"
+    error_message = "CLD-183: one control plane in each of three regions must get three seal volumes, each in the location of its node."
+  }
+}
+
+# CLD-183: the bytes of the volume step are paid for in this pack, and the
+# lines that pay change no behaviour. The kubeconfig PUT-back rewrites
+# 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step read from metadata
+# earlier in the same script and stopped the boot (exit 87) when empty, in
+# place of a second metadata read. The providerID patch calls kubectl with the
+# KUBECONFIG the template exports before it, not a flag of its own. The
+# private-network wait names the public NIC eth0 in its search, where it read
+# the same name into a variable before.
+run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
+  command = plan
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
+    error_message = "CLD-183: the primary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step reads from metadata and checks earlier in the script."
+  }
+  assert {
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
+    error_message = "CLD-183: the secondary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP in both kubeconfig files."
+  }
+  assert {
+    condition = alltrue([for ud in [local.control_plane_cloud_init, local.secondary_region_cloud_init["hel1-1"]] :
+      can(regex("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml\n.*\n  - 'HCLOUD_SERVER_ID=[^\n]* do kubectl get node \"\\$NODE_NAME\" >/dev/null 2>&1 && kubectl patch node \"\\$NODE_NAME\" [^\n]*'\n", ud))
+      && !strcontains(ud, "CP_PUBLIC_IPV4")
+    ])
+    error_message = "CLD-183: the providerID patch must call kubectl with the KUBECONFIG the template exports before it, in each region."
+  }
+  assert {
+    condition = alltrue([for ud in [local.control_plane_cloud_init, local.secondary_region_cloud_init["hel1-1"]] :
+      strcontains(ud, "\n      EXTRA=$(ip -br link | awk '$1 != \"lo\" && $1 != \"eth0\" && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')\n")
+    ])
+    error_message = "CLD-183: the private-network wait must look for the extra NIC among the links other than lo, eth0 (the public NIC) and the virtual ones, in each region."
   }
 }

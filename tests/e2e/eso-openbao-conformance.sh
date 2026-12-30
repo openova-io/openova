@@ -38,7 +38,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CTX="${ESO_CONFORMANCE_CONTEXT:-kind-eso-conformance}"
-ESO_API="external-secrets.io/v1beta1"
+ESO_API="external-secrets.io/v1"
 GEN_API="generators.external-secrets.io/v1alpha1"
 PUSH_API="external-secrets.io/v1alpha1"
 BAO_NS=openbao
@@ -213,6 +213,8 @@ path "$kv/data/$apps/*" { capabilities = ["read"] }
 path "$kv/metadata/$apps/*" { capabilities = ["read", "list"] }
 path "$kv/data/catalyst/tofu-phase0-archive" { capabilities = ["deny"] }
 path "$kv/metadata/catalyst/tofu-phase0-archive" { capabilities = ["deny"] }
+path "$kv/data/catalyst/tofu-phase0-archive/*" { capabilities = ["deny"] }
+path "$kv/metadata/catalyst/tofu-phase0-archive/*" { capabilities = ["deny"] }
 EOF
   ob_in policy write external-secrets-push - >/dev/null <<EOF
 path "$kv/data/catalyst/newapi/admin-token" { capabilities = ["create", "update", "read"] }

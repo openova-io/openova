@@ -76,7 +76,7 @@ name: bp-powerdns
 #   seeded once and carried forward from the live object (lookup) on
 #   every later render, so an upgrade never reverts the operator's
 #   Topology edit (hw307 2026-11-07, the #7061 cnpg-pair fix).
-version: 1.2.43
+version: 1.2.57
 description: |
   Catalyst-curated Blueprint wrapper for PowerDNS Authoritative.
   Carries Catalyst-specific values.yaml + templates (CNPG cluster, dnsdist
@@ -118,11 +118,13 @@ maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
-# Upstream chart pulled in as a Helm subchart so `helm dependency build`
-# bundles it into the OCI artifact. Pinned to pschichtel/powerdns 0.10.0
-# (verified publisher on Artifact Hub, tracks docker.io/powerdns/pdns-auth-50
-# at appVersion 5.0.3 — see values.yaml `catalystBlueprint.upstream` for
-# the rationale).
+# Upstream chart as a Helm subchart that `helm dependency build` bundles into
+# the OCI artifact: a copy of pschichtel/powerdns 0.10.0 (verified publisher
+# on Artifact Hub, tracks docker.io/powerdns/pdns-auth-50 at appVersion 5.0.3;
+# see values.yaml `catalystBlueprint.upstream` for the rationale) in
+# vendor/charts/powerdns, because no version of it can set the pod's priority class.
+# vendor/charts/powerdns/Chart.yaml names the source, its checksum and each change;
+# take a new upstream version by replacing the copy and making them again.
 #
 # The second dependency is a LIBRARY (SEC-235): platform/secrets-lib, the one
 # way a chart declares its secrets (templates/generated-secrets.yaml). It
@@ -130,8 +132,8 @@ maintainers:
 # (gitignored) and into the packaged artifact.
 dependencies:
   - name: powerdns
-    version: "0.10.0"
-    repository: "https://schich.tel/helm-charts"
+    version: "0.10.0+openova.1"
+    repository: "file://vendor/charts/powerdns"
   - name: secrets-lib
     version: "0.1.0"
     repository: "file://../../secrets-lib/chart"

@@ -35,6 +35,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -302,70 +307,33 @@ func (h *Handler) endpointSovereignFQDN() string {
 	return strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 }
 
-// ── App-by-UID lookup ───────────────────────────────────────────────
-
-// findApplicationByUID lists Applications across every namespace and
-// returns the one whose .metadata.uid matches. Returns ErrAppNotFound
-// when no match.
-func findApplicationByUID(ctx context.Context, c dynamic.Interface, uid string) (*unstructured.Unstructured, error) {
-	key := strings.TrimSpace(uid)
-	if key == "" {
-		return nil, errAppNotFound
+// launchNamespace is the namespace of the Organization a confined request
+// belongs to: by the console host, else by the session's registration. "" when
+// neither names one, which finds no application.
+func launchNamespace(h *Handler, r *http.Request) string {
+	if ns := h.orgNamespaceForRequest(r); ns != "" {
+		return ns
 	}
-	list, err := c.Resource(ApplicationGVR()).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	sc := orgAccess(h).ScopeOfSession(auth.ClaimsFromContext(r.Context()))
+	if name := cmp.Or(sc.Namespace, sc.Org); name != "" {
+		return orgNamespace(name)
 	}
-	// Primary match: metadata.uid (the canonical launch-url key for
-	// Org-scoped apps the FE learned from a GET-Application response).
-	for i := range list.Items {
-		if string(list.Items[i].GetUID()) == key {
-			return list.Items[i].DeepCopy(), nil
-		}
-	}
-	// #3374 — fallback match on metadata.name. The AppsPage grid INSTANCE
-	// card keys its launch on the Application CR's NAME (the instance
-	// identity it projects: sovereignAppItem.ID = app.GetName()), not the
-	// uid the AppDetail page carries. Without this fallback, a grid Open
-	// click on an Org-scoped instance (e.g. "qa-wp") missed the uid match,
-	// fell through to the HR-backed branch with an EMPTY org, and produced a
-	// wrong hostname → the operator landed on a login form (the exact
-	// silent-SSO bypass #3374 closes). Matching by name resolves the real CR
-	// so the correct org + blueprint flow through. uid (a 36-char UUID) and
-	// name (a DNS label) never collide, and uid is tried first, so this is a
-	// strict superset that only ever resolves MORE valid apps.
-	for i := range list.Items {
-		if list.Items[i].GetName() == key {
-			return list.Items[i].DeepCopy(), nil
-		}
-	}
-	return nil, errAppNotFound
+	return ""
 }
 
-var errAppNotFound = errors.New("application not found")
-
-// extractOrgFromApp lifts the Org slug from the Application labels.
-// Falls back to the namespace name when no label is set (legacy CRs).
-func extractOrgFromApp(app *unstructured.Unstructured) string {
-	if app == nil {
-		return ""
+// refuseConfinedLaunch answers a launch request of one Organization that has no
+// address: 404 in the same words for every reason but a failed read, 503.
+func refuseConfinedLaunch(h *Handler, w http.ResponseWriter, uid, org string, err error) {
+	if errors.Is(err, launchapp.ErrNotFound) || errors.Is(err, launchapp.ErrAmbiguous) {
+		h.log.Info("launch-url: no address inside the Organization", "org", org, "err", err)
+		writeAppNotFound(w, uid, launchapp.ErrNotFound)
+		return
 	}
-	if labels := app.GetLabels(); labels != nil {
-		if v := labels["catalyst.openova.io/organization"]; v != "" {
-			return v
-		}
-	}
-	return app.GetNamespace()
-}
-
-// extractBlueprintFromApp returns the blueprint name (without `bp-`
-// prefix) from the Application spec.
-func extractBlueprintFromApp(app *unstructured.Unstructured) string {
-	if app == nil {
-		return ""
-	}
-	v, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
-	return strings.TrimPrefix(v, "bp-")
+	h.log.Error("launch-url: the Organization's applications could not be read", "org", org, "err", err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":    "applications-unavailable",
+		"message": "the applications of this Organization could not be read; try again",
+	})
 }
 
 // ── HTTP handlers ───────────────────────────────────────────────────
@@ -381,12 +349,12 @@ func (h *Handler) HandleListAppEndpoints(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	app, err := findApplicationByUID(r.Context(), client, uid)
+	app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid)
 	if err != nil {
 		writeAppNotFound(w, uid, err)
 		return
 	}
-	bp := extractBlueprintFromApp(app)
+	bp := siblings.BlueprintOf(app)
 	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, bp)
 	if bpErr != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -415,7 +383,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	// #3150 — the `{id}` is normally an Application CR's metadata.uid.
 	// But every bootstrap-kit app (grafana, harbor, openbao, gitea,
 	// keycloak, guacamole, powerdns-admin, …) ships as a HelmRelease with
-	// NO companion Application CR — so findApplicationByUID misses and the
+	// NO companion Application CR — so launchapp.Find misses and the
 	// silent-SSO launch URL 404s, forcing the console's Open button to
 	// fall back to the plain externalURL where the app shows its own login
 	// form. To close that gap we resolve the blueprint two ways:
@@ -427,21 +395,29 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	//       Blueprint CR seeded by the chart). The hostname template for
 	//       these Sovereign-singleton apps does not reference an Org
 	//       slug, so an empty org is correct.
-	app, appErr := findApplicationByUID(r.Context(), client, uid)
+	//
+	// A request confined to one Organization has neither way: its id is looked
+	// up in that Organization's own namespace, and a miss is a 404.
 	var (
-		bp      string
-		org     string
-		appName string
+		target launchapp.Target
+		appErr error
 	)
-	if appErr == nil {
-		bp = extractBlueprintFromApp(app)
-		org = extractOrgFromApp(app)
-		appName = app.GetName()
+	scopedOrg, scoped := h.orgScopeForRequest(r)
+	if scoped {
+		target, appErr = launchapp.InOrganization(r.Context(), client, ApplicationGVR(), scopedOrg, launchNamespace(h, r), uid)
+		if appErr != nil {
+			refuseConfinedLaunch(h, w, uid, scopedOrg, appErr)
+			return
+		}
+	} else if app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid); err == nil {
+		target = launchapp.Target{Blueprint: siblings.BlueprintOf(app), Org: launchapp.OrgOf(app), Name: app.GetName()}
 	} else {
 		// HR-backed fallback: the id is the blueprint/release name.
-		bp = strings.TrimPrefix(strings.TrimSpace(uid), "bp-")
-		appName = bp
+		appErr = err
+		target.Blueprint = strings.TrimPrefix(strings.TrimSpace(uid), "bp-")
+		target.Name = target.Blueprint
 	}
+	bp, org, appName := target.Blueprint, target.Org, target.Name
 
 	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, bp)
 	if bpErr != nil {
@@ -476,11 +452,16 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	orgDomain, domainErr := h.resolveOrgDomain(r.Context(), client, org, scoped)
+	if scoped && domainErr != nil {
+		refuseConfinedLaunch(h, w, uid, scopedOrg, domainErr)
+		return
+	}
 	hostname, hostErr := resolveHostnameTemplate(ep.HostnameTemplate, hostnameVars{
 		SovereignFQDN: h.endpointSovereignFQDN(),
 		OrgSlug:       org,
 		AppName:       appName,
-		OrgDomain:     h.resolveOrgDomain(r.Context(), client, org),
+		OrgDomain:     orgDomain,
 	})
 	if hostErr != nil {
 		// #5389 fail LOUD. Pre-fix, an unsupported/typo'd token survived the
@@ -492,18 +473,19 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 			"app", appName, "org", org, "blueprint", bp, "endpoint", ep.Name,
 			"hostnameTemplate", ep.HostnameTemplate, "error", hostErr.Error())
 		writeJSON(w, http.StatusConflict, map[string]string{
-			"code": "hostname-unresolved",
+			"code": launchapp.UnresolvedCode(ep.HostnameTemplate, org),
 			"message": fmt.Sprintf("endpoint %q hostnameTemplate %q could not be resolved: %v",
 				ep.Name, ep.HostnameTemplate, hostErr),
 		})
 		return
 	}
-	tls := true
-	if ep.TLS != nil {
-		tls = *ep.TLS
+	if scoped && !launchapp.HostBelongsTo(hostname, orgDomain) {
+		writeAppNotFound(w, uid, launchapp.ErrNotFound)
+		return
 	}
+	tls := scoped || ep.TLS == nil || *ep.TLS
 	var urlStr string
-	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" {
+	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" && !scoped {
 		// #3226 — return the server-side shim URL (catalyst-api origin)
 		// instead of the app deep-link. window.open() follows the shim's
 		// 302 to Keycloak for zero-click parity. The {id} we echo is the
@@ -660,11 +642,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// Topology gating per locked decision #1+#7.
 	// G117.3d #2780: multi-region detection MUST consult
 	// Sovereign.spec.regions, not the SOVEREIGN_REGIONS env var.
-	multiRegion := h.detectMultiRegion(ctx)
-	chosen, derr := chooseTopology(bpDoc, body.Topology, multiRegion)
-	if derr != nil {
-		return nil, "", &refError{Status: http.StatusBadRequest, Code: "invalid-topology", Field: "topology", Message: derr.Error()}
-	}
+	choice := bpDoc.modeChoice(body.Topology, h.detectMultiRegion(ctx))
 
 	var reqRegions []string
 	if body.Placement != nil {
@@ -674,7 +652,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		Org:         body.Org,
 		Environment: body.Environment,
 		Blueprint:   body.Blueprint,
-		Mode:        chosen,
+		Choice:      &choice,
 		Regions:     reqRegions,
 	})
 	if rerr != nil {
@@ -690,7 +668,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		existing = append(existing, admission.ExistingApplication{
 			Name:       existingList[i].GetName(),
 			InstanceID: instanceID,
-			Blueprint:  extractBlueprintFromApp(&existingList[i]),
+			Blueprint:  siblings.BlueprintOf(&existingList[i]),
 		})
 	}
 
@@ -705,11 +683,20 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		admission.BlueprintMultiInstance{Enabled: mi.Enabled, MaxPerOrg: mi.MaxPerOrg},
 		existing,
 	)
-	if rejection := instances.MapDecision(decision); rejection != nil {
+	chartVersion := func(ctx context.Context, bp string) (string, error) {
+		doc, err := h.resolveBlueprintMeta(ctx, bp, "")
+		if doc == nil {
+			return "", err
+		}
+		return doc.Version, err
+	}
+	// A name in use goes on to binding.Add: the same request again answers as the first call, other content 409.
+	rejection := instances.MapDecision(decision)
+	if rejection != nil && rejection.Code != admission.CodeNameCollision {
 		return nil, "", &refError{Status: rejection.StatusCode, Code: string(rejection.Code), Message: rejection.Message}
 	}
 
-	seed, err := body.Build(chosen)
+	seed, err := body.Build(refs.Mode)
 	if err != nil {
 		return nil, "", &refError{Status: http.StatusBadRequest, Code: "invalid-body", Message: err.Error()}
 	}
@@ -743,31 +730,24 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if err := binding.Write(obj.Object, bindings); err != nil {
 		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
 	}
-	// The CRD requires an exact semver on blueprintRef.version: the
-	// Blueprint CR's own spec.version (validateInstallRefs), falling back
-	// to the catalog projection.
-	version := strings.TrimSpace(refs.BlueprintVersion)
-	if version == "" && bpDoc != nil {
-		version = strings.TrimSpace(bpDoc.Version)
+	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version) // the Blueprint CR's own spec.version (validateInstallRefs), else the catalog projection
+	// spec.dependsOn: the backing services above and the other products of the
+	// Organization that the Blueprint's card depends on.
+	if err := siblings.Declare(ctx, d, refs.Namespace, obj, bpDoc.Depends, backing, dependsOnEntries); err != nil {
+		return nil, "", err
 	}
-	if version != "" {
-		_ = unstructured.SetNestedField(obj.Object, version, "spec", "blueprintRef", "version")
-	}
-	if len(dependsOnEntries) > 0 {
-		_ = unstructured.SetNestedSlice(obj.Object, dependsOnEntries, "spec", "dependsOn")
-	}
-	// One commit of the consumer, its new backing Applications and the Context
-	// of each reused instance (CTL-162); ErrExists answers as AlreadyExists did.
-	o, err := intent.CreateApplications(ctx, d, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), intentAuthor(ctx), gitwrite.ViaAPI, edits...)
-	if conflict := (*gitwrite.ConflictError)(nil); (errors.As(err, &conflict) && conflict.Path == intent.ApplicationPath(obj.GetName())) || errors.Is(err, intent.ErrExists) {
-		return nil, "", &refError{Status: http.StatusConflict, Code: string(admission.CodeNameCollision),
-			Message: fmt.Sprintf("Application %q already exists in Org %s", body.Name, body.Org)}
+	// The passthrough hosts in the Organization's file first, then the dry check, the one commit of the consumer, its new backing Applications and the Context of each reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
+	o, err := passthrough.Install(ctx, h.orgIntent, refs.Org, bpDoc.Endpoints, intentAuthor(ctx), func() (intent.Outcome, error) {
+		return binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), edits, rejection != nil, chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
+	})
+	if r := (*binding.Refusal)(nil); errors.As(err, &r) {
+		return nil, "", &refError{Status: r.Status, Code: r.Code, Message: r.Message}
 	}
 	if err != nil {
 		return nil, "", err
 	}
 	*out = o
-	return intent.Object(d, o), chosen, nil
+	return intent.Object(d, o), refs.Mode, nil
 }
 
 // backingError is the structured error wireBackingServices maps to the
@@ -803,7 +783,8 @@ type backingError struct {
 // whose materialization never happens. An element that names a capability
 // of the consumer's requires is resolved first (package binding). Every
 // element is judged before the first write (binding.Plan): a refused
-// element, or two that reuse one instance, leaves nothing written.
+// element leaves nothing written. Elements that reuse one instance through
+// different aliases are one edit of it and one dependsOn.
 func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, refs resolvedRefs, requires []capability.Requirement, creates *[]*unstructured.Unstructured, edits *[]intent.ApplicationEdit) ([]interface{}, map[string]interface{}, *backingError) {
 	resolved, refusal := binding.Resolve(ctx, client, h.endpointDeps.CapabilityIndex, body.Blueprint, requires, body.Backing)
 	if refusal != nil {
@@ -816,7 +797,7 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 	// identity). The reflected-credential target namespace, the backing CR
 	// create, and the consumer's dependsOn pointer all use this so they
 	// agree with where the consumer + backing CRs actually live.
-	orgNS := refs.Namespace
+	orgNS := binding.OrganizationNamespace(refs.Namespace)
 	dependsOn, bindings, plan := make([]interface{}, 0, len(body.Backing)), map[string]interface{}{}, &binding.Plan{}
 	for i, sel := range body.Backing {
 		// ADR-0015 D4 — the backing Blueprint is named exactly.
@@ -832,11 +813,15 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			}
 		}
 
-		contextName := body.Name
 		entry := binding.ContextEntry(resolved[i], body.Blueprint, body.Name, orgNS, ctxSchema.Kind)
-		binding.Add(bindings, resolved[i], orgNS)
+		// The chart's rules, then the binding; a shared implementation's element answers binding.ModeShared,
+		// which no case below takes: no Application of its own, no dependsOn (the section is written after).
+		mode, r := binding.Attach(bindings, resolved[i], bpFull, orgNS, entry, sel.Mode, sel.Instance)
+		if r != nil {
+			return nil, nil, &backingError{status: r.Status, code: r.Code, message: r.Message}
+		}
 
-		switch sel.Mode {
+		switch mode {
 		case "", "create":
 			backingName := binding.ProviderName(resolved[i], body.Name, slug)
 			backing := instances.CreateInstanceRequest{
@@ -852,59 +837,27 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			if bpErr != nil {
 				return nil, nil, &backingError{status: http.StatusServiceUnavailable, code: "blueprint-unavailable", message: bpErr.Error()}
 			}
-			// The backing instance is placed like its consumer: the regions
-			// THIS install asked for decide multi- vs single-region. The
-			// Sovereign-wide probe only decides when no region was chosen —
-			// on hw307 it answered single-region for a two-region install,
-			// so the backing bp-postgres went in as singleton across BOTH
-			// regions, failed placement, and blocked the consumer that
-			// dependsOn it (Refs #7067).
-			multiRegion := len(refs.Regions) > 1
-			if len(refs.Regions) == 0 {
-				multiRegion = h.detectMultiRegion(ctx)
-			}
-			backingTopology := ""
-			if bpDoc != nil && bpDoc.Topology != nil {
-				if multiRegion {
-					backingTopology = bpDoc.Topology.Defaults.MultiRegion
-				} else {
-					backingTopology = bpDoc.Topology.Defaults.SingleRegion
-				}
-			}
-			backingRegions := refs.Regions
-			if backingTopology == "singleton" && len(backingRegions) > 1 {
-				// A singleton runs in exactly one region: the consumer's first.
-				backingRegions = backingRegions[:1]
+			// The backing instance is placed like its consumer (Refs #7067).
+			version, choice := "", bpDoc.modeChoice("", len(refs.Regions) > 1)
+			if choice.Follows = true; bpDoc != nil {
+				version = bpDoc.Version
 			}
 			backingRefs, rerr := validateInstallRefs(ctx, client, installRefs{
 				Org: body.Org, Environment: refs.Environment, Blueprint: bpFull,
-				Mode: backingTopology, Regions: backingRegions,
+				Choice: &choice, Regions: refs.Regions,
 			})
 			if rerr != nil {
 				return nil, nil, &backingError{status: rerr.Status, code: rerr.Code, message: "backing " + rerr.Message}
 			}
-			backingSeed, serr := backing.Build(backingTopology)
+			backingSeed, serr := backing.Build(backingRefs.Mode)
 			if serr != nil {
 				return nil, nil, &backingError{status: http.StatusBadRequest, code: "backing-invalid", message: serr.Error()}
 			}
 			backingSeed.Regions = backingRefs.Regions
 			backingObj := newApplicationCRFromSeed(backingSeed)
-			// Stamp the backing Blueprint's resolved version — the CRD
-			// requires an exact semver on blueprintRef.version (#3370,
-			// same admission contract as the consumer CR below).
-			if v := strings.TrimSpace(backingRefs.BlueprintVersion); v != "" {
-				_ = unstructured.SetNestedField(backingObj.Object, v, "spec", "blueprintRef", "version")
-			} else if bpDoc != nil {
-				if v := strings.TrimSpace(bpDoc.Version); v != "" {
-					_ = unstructured.SetNestedField(backingObj.Object, v, "spec", "blueprintRef", "version")
-				}
-			}
-			plan.Create(orgNS, body.Org, backingObj)
-			dependsOn = append(dependsOn, map[string]interface{}{
-				"name":      backingName,
-				"namespace": orgNS,
-				"context":   ctxSchema.Kind + "/" + contextName,
-			})
+			// The backing Blueprint's resolved version (#3370, the consumer's admission contract).
+			binding.StampVersion(backingObj, backingRefs.BlueprintVersion, version)
+			plan.Create(orgNS, body.Org, ctxSchema.Kind, backingObj)
 
 		case "reuse":
 			target, terr := h.findInstanceByName(ctx, client, bpFull, sel.Instance)
@@ -929,30 +882,27 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			}
 			// Append the Context entry to the instance's declared IaC; refused
 			// when the instance or an earlier element already holds it.
-			if r := plan.Reuse(i, target, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
+			if r := plan.Reuse(target, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
 				return nil, nil, &backingError{status: r.Status, code: r.Code, message: r.Message}
 			}
-			// The same entry goes on the instance's file as Git holds it, not on
-			// the live object, so an edit committed but not applied yet stays.
-			*edits = append(*edits, intent.ApplicationEdit{Name: target.GetName(), Mutate: func(f *unstructured.Unstructured) error {
-				if r := new(binding.Plan).Reuse(i, f, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
-					return &refError{Status: r.Status, Code: r.Code, Message: r.Message}
-				}
-				return nil
-			}})
-			dependsOn = append(dependsOn, map[string]interface{}{
-				"name":      target.GetName(),
-				"namespace": target.GetNamespace(),
-				"context":   ctxSchema.Kind + "/" + contextName,
-			})
 		}
 	}
 	// The whole list is judged (CTL-162): the created ones are committed with
-	// the consumer, which keeps an Application that already exists.
+	// the consumer, which keeps an Application that already exists. The entries
+	// of a reused one go on its file as Git holds it, not on the live object, so
+	// an edit committed but not applied yet stays.
 	for _, w := range plan.Writes() {
+		dependsOn = append(dependsOn, map[string]interface{}{"name": w.Obj.GetName(), "namespace": w.Namespace, "context": w.Kind + "/" + body.Name})
 		if w.Create {
 			*creates = append(*creates, w.Obj)
+			continue
 		}
+		*edits = append(*edits, intent.ApplicationEdit{Name: w.Obj.GetName(), Mutate: func(f *unstructured.Unstructured) error {
+			if r := w.AppendTo(f); r != nil {
+				return &refError{Status: r.Status, Code: r.Code, Message: r.Message}
+			}
+			return nil
+		}})
 	}
 	return dependsOn, bindings, nil
 }
@@ -976,7 +926,7 @@ func (h *Handler) findInstanceByName(ctx context.Context, client dynamic.Interfa
 			return item.DeepCopy(), nil
 		}
 	}
-	return nil, errAppNotFound
+	return nil, launchapp.ErrNotFound
 }
 
 // HandleListBlueprintInstances — GET /catalyst/v1/catalog/{blueprint}/instances
@@ -1043,11 +993,11 @@ func (h *Handler) HandleListBlueprintInstances(w http.ResponseWriter, r *http.Re
 	out := []applicationSummary{}
 	for i := range list.Items {
 		item := &list.Items[i]
-		blueprint := extractBlueprintFromApp(item)
+		blueprint := siblings.BlueprintOf(item)
 		if blueprint != bp {
 			continue
 		}
-		org := extractOrgFromApp(item)
+		org := launchapp.OrgOf(item)
 		// When the listing is already namespace-confined (listNS != "", the
 		// #4937 Org-scoped path) the org-label filter is skipped: the label
 		// may legitimately be the real `org-<uuid>` namespace rather than the
@@ -1069,7 +1019,7 @@ func (h *Handler) HandleListBlueprintInstances(w http.ResponseWriter, r *http.Re
 		})
 	}
 
-	// #3188 (hw129/hw130 round-1): bootstrap-kit installs of this
+	// #3188: bootstrap-kit installs of this
 	// blueprint ship as Flux HelmReleases. Since #3370 those carry a
 	// chart-self-registered Application CR (bp-postgres 0.1.6
 	// bootstrapOwned) — already projected above — but the CR only
@@ -1325,6 +1275,8 @@ type blueprintMeta struct {
 	ContextSchema *contextSchemaDecl `yaml:"contextSchema,omitempty" json:"contextSchema,omitempty"`
 	// Requires — spec.requires: the capabilities an Application needs.
 	Requires []capability.Requirement `yaml:"requires,omitempty" json:"requires,omitempty"`
+	// Depends — spec.depends: the Blueprints this one works with; read by siblings.Declare.
+	Depends siblings.Depends `yaml:"depends,omitempty" json:"depends,omitempty"`
 }
 
 type endpointDecl struct {
@@ -1476,9 +1428,10 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 	if bp == nil {
 		return out
 	}
-	org := extractOrgFromApp(app)
+	org := launchapp.OrgOf(app)
 	appName := app.GetName()
 	fqdn := h.endpointSovereignFQDN()
+	orgDomain, _ := h.resolveOrgDomain(ctx, client, org, false)
 	vars := hostnameVars{
 		SovereignFQDN: fqdn,
 		OrgSlug:       org,
@@ -1486,7 +1439,7 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 		// #5389 — the Organization's own domain. Resolved once per request,
 		// not per endpoint: every endpoint of one Application belongs to the
 		// same Org.
-		OrgDomain: h.resolveOrgDomain(ctx, client, org),
+		OrgDomain: orgDomain,
 	}
 	for _, ep := range bp.Endpoints {
 		tls := true
@@ -1723,75 +1676,19 @@ func buildSSOShimURL(fqdn, id string) string {
 	return fmt.Sprintf("https://api.%s/catalyst/v1/apps/%s/openbao-sso-init", fqdn, url.PathEscape(id))
 }
 
-// chooseTopology selects the active topology for a createInstance call.
-// `override` wins if non-empty AND in `supported`. Otherwise the
-// Blueprint's default (multi-region vs single-region) is used; the
-// caller passes `multiRegion=true` when the active Sovereign has >1
-// region per locked decision #7 (`len(Sovereign.spec.regions) > 1`).
-//
-// G117.3d #2780 (was: this function read SOVEREIGN_REGIONS env directly,
-// which the W1.B4 verifier flagged as fragile because env vars are a
-// bastion-only artefact and drift from the live Sovereign CR). The
-// per-call decision is now computed by Handler.detectMultiRegion and
-// passed in here so this helper stays pure + table-test-friendly.
-func chooseTopology(bp *blueprintMeta, override string, multiRegion bool) (string, error) {
-	// #3648 — the catalyst-ui posts the placement-editor dialect
-	// (single-region / active-active / active-hotstandby); Blueprint
-	// SupportedTopologies use the canonical vocabulary (singleton /
-	// active-active / active-hot-standby / active-passive). Canonicalise the
-	// operator override so either spelling resolves against Supported. Empty
-	// stays empty (the default-selection path below).
-	override = canonicalizeTopology(override)
-	if bp == nil || bp.Topology == nil || len(bp.Topology.Supported) == 0 {
-		// Permissive fallback — no topology declared → singleton.
-		if override != "" && override != "singleton" && override != "active-hot-standby" &&
-			override != "active-active" && override != "active-passive" {
-			return "", fmt.Errorf("topology %q not in supported {singleton}", override)
-		}
-		if override == "" {
-			return "singleton", nil
-		}
-		return override, nil
+// modeChoice is what validateInstallRefs chooses the placement mode from:
+// the requested one, or the Blueprint's topology declaration (#2780).
+func (bp *blueprintMeta) modeChoice(requested string, multiRegion bool) placementmode.Choice {
+	c := placementmode.Choice{Requested: requested, Multi: multiRegion}
+	if bp != nil && bp.Topology != nil {
+		c.Supported = bp.Topology.Supported
+		c.MultiRegion, c.SingleRegion = bp.Topology.Defaults.MultiRegion, bp.Topology.Defaults.SingleRegion
 	}
-	if override != "" {
-		for _, s := range bp.Topology.Supported {
-			if s == override {
-				return override, nil
-			}
-		}
-		return "", fmt.Errorf("topology %q not in supported %v", override, bp.Topology.Supported)
-	}
-	if multiRegion && bp.Topology.Defaults.MultiRegion != "" {
-		return bp.Topology.Defaults.MultiRegion, nil
-	}
-	if bp.Topology.Defaults.SingleRegion != "" {
-		return bp.Topology.Defaults.SingleRegion, nil
-	}
-	return bp.Topology.Supported[0], nil
+	return c
 }
 
-// canonicalizeTopology maps the catalyst-ui placement-editor dialect
-// (single-region / active-active / active-hotstandby) onto the canonical
-// Blueprint topology vocabulary (singleton / active-active /
-// active-hot-standby / active-passive) so a create or placement-change
-// posted with either spelling resolves against bp.Topology.Supported
-// (#3648). Empty input returns empty (preserves the default-selection
-// path); an unknown non-empty value is returned trimmed so the caller
-// still rejects it as unsupported with its original spelling.
-func canonicalizeTopology(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "active-hot-standby", "active-hotstandby", "active_hot_standby":
-		return "active-hot-standby"
-	case "active-passive", "active_passive":
-		return "active-passive"
-	case "active-active", "active_active":
-		return "active-active"
-	case "singleton", "single-region", "single_region":
-		return "singleton"
-	default:
-		return strings.TrimSpace(raw)
-	}
-}
+// canonicalizeTopology is placementmode.Canonical (#3648).
+func canonicalizeTopology(raw string) string { return placementmode.Canonical(raw) }
 
 // detectMultiRegion computes whether the active Sovereign is
 // multi-region. Per G117 locked decision #7 the canonical truth-source
@@ -1940,7 +1837,7 @@ func listAppsInOrg(ctx context.Context, c dynamic.Interface, org, blueprint stri
 	want := strings.TrimPrefix(blueprint, "bp-")
 	out := []unstructured.Unstructured{}
 	for i := range list.Items {
-		bp := extractBlueprintFromApp(&list.Items[i])
+		bp := siblings.BlueprintOf(&list.Items[i])
 		if bp == want {
 			out = append(out, list.Items[i])
 		}
@@ -2027,8 +1924,8 @@ func newApplicationCRFromSeed(seed instances.ApplicationSeed) *unstructured.Unst
 	// label). Neither derived spelling on this CR is a substitute: both
 	// metadata.namespace and spec.environmentRef are deliberately slugged
 	// because the CRD pattern forbids dots, and the chip prints what it
-	// reads — a slugged value would paint `hw293-omantel-biz` where the
-	// operator expects `hw293.omantel.biz`.
+	// reads — a slugged value would paint `acme-example-com` where the
+	// operator expects `acme.example.com`.
 	//
 	// Omitted when empty, matching producer 1: an empty ref claims an
 	// Org with no name, while an absent one honestly reads as
@@ -2046,7 +1943,7 @@ func newApplicationCRFromSeed(seed instances.ApplicationSeed) *unstructured.Unst
 	// reconciled (phase=Failed). Now seed.Values (when present) is used
 	// verbatim; otherwise we emit at least `{}` plus a configSchema-valid
 	// topology.mode for bp-postgres.
-	spec["parameters"] = defaultedParameters(seed.Blueprint, seed.Topology, seed.SovereignFQDN, seed.Namespace, seed.OrgConsoleHost, seed.Values)
+	spec["parameters"] = instances.NameServer(seed.Blueprint, seed.Name, defaultedParameters(seed.Blueprint, seed.Topology, seed.SovereignFQDN, seed.Namespace, seed.OrgConsoleHost, seed.Values))
 	_ = unstructured.SetNestedMap(obj.Object, spec, "spec")
 	return obj
 }

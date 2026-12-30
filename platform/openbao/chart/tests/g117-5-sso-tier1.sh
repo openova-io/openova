@@ -32,12 +32,12 @@ trap 'rm -rf "${tmpdir}"' EXIT
 # manifest-build). Assert BOTH sides of that contract: render WITH the
 # CRD advertised for the positive cases, and a guard render WITHOUT it
 # that must omit the ExternalSecret.
-"$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works --api-versions "external-secrets.io/v1beta1" 2>/dev/null > "${tmpdir}/default.yaml"
+"$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works --api-versions "external-secrets.io/v1" 2>/dev/null > "${tmpdir}/default.yaml"
 "$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works 2>/dev/null > "${tmpdir}/no-eso-crd.yaml"
 
 echo "[g117-5-sso-tier1] Case 0 (#2988): ExternalSecret omitted when ESO CRD absent"
 if grep -q "kind: ExternalSecret" "${tmpdir}/no-eso-crd.yaml"; then
-  echo "FAIL: ExternalSecret rendered without external-secrets.io/v1beta1 — #2988 guard regressed" >&2; exit 1
+  echo "FAIL: ExternalSecret rendered without external-secrets.io/v1 — #2988 guard regressed" >&2; exit 1
 fi
 echo "  PASS"
 
@@ -48,8 +48,8 @@ echo "  PASS"
 
 echo "[g117-5-sso-tier1] Case 2: sso-configure Deployment + RBAC renders"
 for k in 'ServiceAccount' 'Role' 'RoleBinding' 'ConfigMap' 'Deployment'; do
-  if ! grep -B1 "name: openbao-sso-configure" "${tmpdir}/default.yaml" | grep -q "kind: ${k}" \
-     && ! grep -B1 "name: ${k,,}" "${tmpdir}/default.yaml" | grep -q "name: openbao-sso-configure"; then
+  if ! grep -B1 "name: openbao-sso-configure" "${tmpdir}/default.yaml" | grep "kind: ${k}" >/dev/null \
+     && ! grep -B1 "name: ${k,,}" "${tmpdir}/default.yaml" | grep "name: openbao-sso-configure" >/dev/null; then
     # Fallback: just check the openbao-sso-configure name appears
     if ! grep -q "name: openbao-sso-configure" "${tmpdir}/default.yaml"; then
       echo "FAIL: openbao-sso-configure ${k} not rendered" >&2; exit 1

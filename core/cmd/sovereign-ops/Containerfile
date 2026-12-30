@@ -3,9 +3,10 @@
 # this file with the repository root as the build context.
 #
 # Besides the binary, the image carries the tools its subcommands run: git,
-# helm and cosign from the Alpine community packages, and tofu at the
-# version and checksums of products/catalyst/bootstrap/api/Containerfile
-# (change both files together).
+# helm and cosign from the Alpine community packages, tofu at the version
+# and checksums of products/catalyst/bootstrap/api/Containerfile (change both
+# files together), and provider-identity, which credential-install of
+# ownership-pivot runs in mode minted (SOV-420).
 
 FROM docker.io/library/golang:1.26-alpine AS build
 WORKDIR /src/core/cmd/sovereign-ops
@@ -16,6 +17,27 @@ COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/cmd/sovereign-ops/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sovereign-ops .
+
+# provider-identity is a command of the catalyst-api module, built here with
+# the builder and the Go version of products/catalyst/bootstrap/api/Containerfile.
+# The module requires core/controllers and core/services/shared through its
+# replace directives (../../../../core/...): the binary builds from
+# core/controllers/pkg alone, and the module graph reads the module file of
+# core/services/shared. Only the packages the binary builds from are copied;
+# the paths of .github/workflows/build-sovereign-ops.yaml name the same ones.
+FROM docker.io/library/golang:1.26-alpine AS identity
+COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
+COPY core/controllers/pkg/ /src/core/controllers/pkg/
+COPY core/services/shared/go.mod core/services/shared/go.sum /src/core/services/shared/
+WORKDIR /src/products/catalyst/bootstrap/api
+COPY products/catalyst/bootstrap/api/go.mod products/catalyst/bootstrap/api/go.sum ./
+COPY products/catalyst/bootstrap/api/cmd/provider-identity/ ./cmd/provider-identity/
+COPY products/catalyst/bootstrap/api/internal/cloudprofile/ ./internal/cloudprofile/
+COPY products/catalyst/bootstrap/api/internal/hetzner/ ./internal/hetzner/
+COPY products/catalyst/bootstrap/api/internal/powerdns/ ./internal/powerdns/
+COPY products/catalyst/bootstrap/api/internal/providers/ ./internal/providers/
+COPY products/catalyst/bootstrap/api/internal/provisioner/ ./internal/provisioner/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
 
 FROM docker.io/library/alpine:3.20 AS tofu
 ARG TARGETARCH=amd64
@@ -40,6 +62,7 @@ RUN apk add --no-cache ca-certificates git helm cosign \
     && git --version && helm version --short && cosign version
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
 COPY --from=build /out/sovereign-ops /usr/local/bin/sovereign-ops
+COPY --from=identity /out/provider-identity /usr/local/bin/provider-identity
 # UID 65534 is nobody; the numeric form satisfies runAsNonRoot.
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/sovereign-ops"]

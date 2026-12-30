@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
 )
 
 // Decimal is an exact numeric value carried as its Postgres text form and
@@ -67,14 +69,23 @@ const (
 	// It is never billed and only Allocation reads it.
 	SourceKindPlatform  = "openova-platform"
 	SourceKindNamespace = "k8s-namespace"
+	// SourceKindBSSInstance is a child billing instance whose usage reaches
+	// this one as signed daily statements; its project id is the child's
+	// instance id (federation.go).
+	SourceKindBSSInstance = "bss-instance"
 
 	LayerCloud    = "cloud"
 	LayerPlatform = "platform"
 )
 
-// LayerOfKind derives a source's layer from its kind — the same CASE the
-// generated column cost_sources.layer stores.
+// LayerOfKind is the layer a source of the kind belongs to, the value the
+// store writes into cost_sources.layer on insert: the Layer of the collector
+// registered for the kind, else this table, which the kinds had before the
+// registry: a cloud project and a file are cloud, every other kind platform.
 func LayerOfKind(kind string) string {
+	if c, ok := collector.Get(kind); ok {
+		return c.Layer()
+	}
 	switch kind {
 	case SourceKindHuaweiProject, SourceKindFile:
 		return LayerCloud
@@ -133,6 +144,19 @@ func IsPlatformLimitMeter(sku string) bool { return sku == SKUVCPULimit || sku =
 // SKUBandwidth is the EIP bandwidth meter (per Mbps-hour) a package's
 // bandwidth feature is an allowance on.
 const SKUBandwidth = "eip.bandwidth_mbps"
+
+// A virtual machine Application (bp-virtual-machine) is metered by the
+// platform collector as one compute hour per hour while the machine runs,
+// under the SKU of its flavor; its disks ride the storage meter SKUPVC. A
+// flavor is priced by a price item for its SKU, so the store holds no flavor
+// table.
+const (
+	SKUVMPrefix = "vm."
+	UnitVMHour  = "hour"
+)
+
+// VMSKU is the compute SKU of a virtual machine of the given flavor.
+func VMSKU(flavor string) string { return SKUVMPrefix + flavor }
 
 // IsPlatformMeter reports whether sku is one of PlatformMeterSKUs.
 func IsPlatformMeter(sku string) bool {
@@ -358,6 +382,10 @@ type CostSource struct {
 	// Organization is held at its package headline until this instant, the
 	// next period start (DESIGN.md §22.11); absent otherwise.
 	OverageStoppedUntil *time.Time `json:"overage_stopped_until,omitempty"`
+	// LinkMode is how a child instance's usage reaches a bss-instance
+	// source: LinkModePush (it posts signed statements) or LinkModeNone (no
+	// link secret was issued). Empty for every other kind.
+	LinkMode string `json:"link_mode,omitempty"`
 }
 
 // Credential is the API view of a stored AK/SK: the secret never leaves the
@@ -400,6 +428,19 @@ type UsageRecord struct {
 	Labels       json.RawMessage `json:"labels,omitempty"`
 	RawRef       string          `json:"raw_ref,omitempty"`
 	CollectedAt  time.Time       `json:"collected_at,omitempty"`
+	// ChargeClass is ChargeClassCharge or ChargeClassCorrection (empty is a
+	// charge). BillingPeriod is the start, RFC 3339 in UTC, of the billing
+	// period of the bill a correction or a late charge arrived in, and empty
+	// for every other line. Both are part of the line's key; neither changes
+	// the resource id.
+	ChargeClass   string `json:"charge_class,omitempty"`
+	BillingPeriod string `json:"billing_period,omitempty"`
+	// MeterClass is the neutral class of what the line measures (the
+	// MeterClass constants), named by the collector of its source. Empty
+	// leaves the class of a stored line as it is, and a new line without one
+	// gets the class of an engine SKU (PlatformMeterClass) or waits for the
+	// backfill.
+	MeterClass string `json:"meter_class,omitempty"`
 }
 
 // UsageRow is one aggregated usage line.
@@ -1001,6 +1042,19 @@ var ErrNotFound = errors.New("not found")
 
 // ErrConflict is returned on unique-constraint or state conflicts.
 var ErrConflict = errors.New("conflict")
+
+// ErrWalletOwnedByCommerce refuses an operation that would put credit on the
+// engine's account of an Organization, or hand it money back, while
+// WALLET_PROVIDER=commerce makes its wallet in billing its one store of
+// credit (postAccountCreditTx, refuseForTheWalletTx, RefundPayment). It
+// deliberately does not wrap ErrConflict: a caller that reads a conflict as
+// "already booked" (the import of a repeated reference) must never swallow
+// it.
+var ErrWalletOwnedByCommerce = errors.New("the wallet is owned by commerce")
+
+// WalletOwnedByCommerceMessage is the one sentence every refusal of
+// ErrWalletOwnedByCommerce carries: what to do instead.
+const WalletOwnedByCommerceMessage = "return or credit this in billing, on the Organization's wallet"
 
 // IsConflict reports whether err is (or wraps) ErrConflict.
 func IsConflict(err error) bool { return errors.Is(err, ErrConflict) }

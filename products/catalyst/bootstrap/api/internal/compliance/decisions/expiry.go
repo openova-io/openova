@@ -25,9 +25,12 @@ import (
 // hold, and the repository, not the cache, says which exceptions exist.
 
 // Expiry holds one timer, set to the nearest instant at which a waiver of
-// any cluster ends (Source.NextChange). When it fires, Fire is called for
-// each cluster in which a waiver ended since the last firing, and the timer
-// is set again. Nothing polls: Arm runs at start (StartExpiry), when the
+// any cluster ends or a remediation request falls due (Source.NextChange).
+// When it fires, Fire is called for each cluster in which a waiver ended or a
+// request fell due since the last firing, and the timer is set again. The
+// same timer serves both: a request's overdue state is derived on read
+// (RemediationState), and its change frame only tells the readers to read again.
+// Nothing polls: Arm runs at start (StartExpiry), when the
 // store already holds the decisions read from the cache's snapshot, and
 // after every event that can move the nearest instant (Observe: a decision
 // or a model of a cluster). Stop ends it: the watch that started it returned.

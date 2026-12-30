@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000001",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/1",
+      "reason": "The errors start when the pool of connections to db is at its limit of 10; the change raises the limit to 20."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000001",
+      "openedAt": "2026-12-02T01:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "checkout fails with 500 for one customer in five"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/checkout",
+        "kind": "error-rate",
+        "state": "open",
+        "title": "checkout answers 500 to 21 % of the requests"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/checkout",
+        "kind": "log-pattern",
+        "state": "open",
+        "title": "checkout logs: connection pool to db exhausted, 10 of 10 in use"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The errors start when the pool of connections to db is at its limit of 10; the change raises the limit to 20.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

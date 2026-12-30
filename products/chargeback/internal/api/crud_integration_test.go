@@ -668,7 +668,7 @@ func TestIntegrationCustomerPlanSlugPatch(t *testing.T) {
 	if got := op.must("GET", "/api/v1/customers/"+seed.acme.ID, 200); got["plan_slug"] != "m" {
 		t.Fatalf("GET plan_slug = %v", got["plan_slug"])
 	}
-	op.mustJSON("PATCH", "/api/v1/customers/"+seed.acme.ID, map[string]any{"plan_slug": "xxl"}, 400)
+	op.mustJSON("PATCH", "/api/v1/customers/"+seed.acme.ID, map[string]any{"plan_slug": "x l!"}, 400)
 	acme.mustJSON("PATCH", "/api/v1/customers/"+seed.acme.ID, map[string]any{"plan_slug": "l"}, 403)
 	if out := op.mustJSON("PATCH", "/api/v1/customers/"+seed.acme.ID, map[string]any{"plan_slug": ""}, 200); out["plan_slug"] != "" {
 		t.Fatalf("clearing plan_slug = %v", out["plan_slug"])

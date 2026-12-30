@@ -25,6 +25,14 @@
 #     A chart that renders nothing at its defaults on purpose carries
 #     ci/nodeport-render-values.yaml: it is rendered a second time with those
 #     values and with its CRDs, and that render is scanned too.
+#   Phases 1c and 2b — the Services no source and no render shows. With the
+#     Gateway listeners on host ports, Cilium's operator (since 1.20) creates
+#     the Service of each Gateway at run time with type NodePort, and no
+#     setting of Cilium takes the ports away. A render that switches that mode
+#     on must therefore carry the admission policy that rewrites the write, its
+#     binding, and the Node IPAM that gives the rewritten Service its address
+#     (2b), and the kit must switch the three parts together (1c).
+#     scripts/check-live-nodeports.sh looks at the Services themselves.
 #
 # Usage:  scripts/check-no-nodeports.sh
 # Exit:   0 = clean, 1 = a NodePort reappeared, 2 = usage/setup error.
@@ -208,6 +216,62 @@ else
   echo "OK — no nodePort-range port literal in infra HCL."
 fi
 
+# ─── Phase 1c — the kit switches the gateway's parts together ────────────
+#
+# gatewayAPI.hostNetwork makes the operator create NodePort Services. The chart
+# answers with a policy that needs Node IPAM, and Kubernetes 1.34 and 1.35
+# serve the policy's kind only after the Plan of slot 04a. So wherever a kit
+# file sets the host network, nodeIPAM carries the same value in that file, and
+# gatewayAdmission of slot 04a the value of slot 01.
+echo ""
+echo "== Phase 1c: the kit's host-network gateway has its policy's parts =="
+# block_enabled <key>: the value of `enabled` directly under each block <key>
+# of the YAML on stdin, one per line.
+block_enabled() {
+  awk -v key="$1" '
+    /^[[:space:]]*(#|$)/ { next }
+    { match($0, /^ */); indent = RLENGTH; line = substr($0, indent + 1); sub(/[[:space:]]+#.*$/, "", line) }
+    open && indent <= at { open = 0 }
+    open && !child { child = indent }
+    open && indent == child && line ~ /^enabled:/ { sub(/^enabled:[[:space:]]*/, "", line); gsub(/"/, "", line); print line }
+    line == key ":" { open = 1; at = indent; child = 0 }
+  '
+}
+# kit_gap <host network> <other part>: what is wrong, or nothing.
+kit_gap() {
+  if [ -n "$1" ] && [ "$1" != "false" ] && [ "$1" != "$2" ]; then
+    printf 'hostNetwork is %s and this is %s' "$1" "${2:-absent}"
+  fi
+}
+kit_fixture=$'gatewayAPI:\n  hostNetwork:\n    enabled: ${X:=false} # why\n    nodes:\n      enabled: no\nnodeIPAM:\n  enabled: "true"'
+if [ "$(block_enabled hostNetwork <<< "${kit_fixture}")" != '${X:=false}' ] \
+  || [ "$(block_enabled nodeIPAM <<< "${kit_fixture}")" != "true" ] \
+  || [ -z "$(kit_gap '${X:=false}' true)" ] || [ -z "$(kit_gap true '')" ] \
+  || [ -n "$(kit_gap true true)" ] || [ -n "$(kit_gap false '')" ]; then
+  echo "GUARD BROKEN (#4765): the kit check misreads its own fixture." >&2
+  exit 2
+fi
+KIT_SLOT_CILIUM="clusters/_template/bootstrap-kit/01-cilium.yaml"
+KIT_SLOT_ADMISSION="clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml"
+KIT_FILES=0
+while IFS= read -r kit_file; do
+  [ -n "${kit_file}" ] || continue
+  host_network="$(block_enabled hostNetwork < "${kit_file}")"
+  [ -n "${host_network}" ] || continue
+  KIT_FILES=$((KIT_FILES + 1))
+  gap="$(kit_gap "${host_network}" "$(block_enabled nodeIPAM < "${kit_file}")")"
+  [ -z "${gap}" ] || fail "${kit_file}: nodeIPAM.enabled does not follow the gateway's host network (${gap}): the Gateways would get no address without a node port."
+  if [ "${kit_file}" = "${KIT_SLOT_CILIUM}" ]; then
+    gap="$(kit_gap "${host_network}" "$(block_enabled gatewayAdmission < "${KIT_SLOT_ADMISSION}")")"
+    [ -z "${gap}" ] || fail "${KIT_SLOT_ADMISSION}: gatewayAdmission.enabled does not follow the gateway's host network (${gap}): an installed region would keep its gateway's node ports."
+  fi
+done <<< "$(grep -rlE '^[[:space:]]*hostNetwork:[[:space:]]*$' --include='*.yaml' clusters 2>/dev/null || true)"
+if [ "${KIT_FILES}" -eq 0 ]; then
+  echo "GUARD BROKEN (#4765): no kit file sets gatewayAPI.hostNetwork any more: this check looks at nothing." >&2
+  exit 2
+fi
+echo "Phase 1c read ${KIT_FILES} kit files that set the gateway's host network."
+
 # ─── Phase 2 — rendered-chart scan ───────────────────────────────────────
 #
 # Charts that cannot render offline used to be WARN-skipped silently and the
@@ -233,8 +297,6 @@ RENDER_SKIP_ALLOWLIST=(
   platform/hcloud-csi/chart
   platform/huawei-evs-csi/chart
   platform/k8s-ws-proxy/chart
-  platform/knative/chart
-  platform/librechat/chart
   platform/netbird/chart
   platform/oidc-gate/chart
   platform/plane-isolation/chart
@@ -330,6 +392,13 @@ else
   # suppress the fallback (air-gapped); charts then fail as before.
   HELM_TIMEOUT="${HELM_TIMEOUT:-30s}"
   DEP_TIMEOUT="${DEP_TIMEOUT:-120s}"
+  # Every chart render describes the cluster of a Sovereign (NET-310): its
+  # Kubernetes (k3s v1.35.10+k3s1, infra/providers/*/variables.tf; Helm 3.16
+  # assumes v1.31, below the kubeVersion of bp-gateway-api) and the seven kinds
+  # bp-cilium needs served at gateway.networking.k8s.io/v1.
+  # MutatingAdmissionPolicy: first boot has the API server serve it, and the
+  # Cilium chart renders its gateway policy only on a server that does.
+  HELM_CLUSTER=(--kube-version v1.35.10 --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy,admissionregistration.k8s.io/v1beta1/MutatingAdmissionPolicy")
   VENDORED_ON_DEMAND=0
   # A chart that renders nothing at its defaults ON PURPOSE (a kit slot or an
   # overlay switches it on) is not skipped. It carries RENDER_VALUES_FILE, the
@@ -339,12 +408,59 @@ else
   # render.
   RENDER_VALUES_FILE="ci/nodeport-render-values.yaml"
   render_switched_on() {
-    timeout "${HELM_TIMEOUT}" helm template "$(basename "$1")" "$1" \
+    timeout "${HELM_TIMEOUT}" helm template "$(basename "$1")" "$1" "${HELM_CLUSTER[@]}" \
       --include-crds -f "$1/${RENDER_VALUES_FILE}" 2>/dev/null || true
   }
   rendered_nodeports() {
     grep -nE '(^|[[:space:]])type:[[:space:]]*NodePort|(^|[[:space:]])nodePort:[[:space:]]*[1-9][0-9]*' || true
   }
+  # gateway_gaps: reads one render on stdin. When it puts the Gateway listeners
+  # on host ports, prints each part that is missing of what keeps the Services
+  # Cilium's operator then creates free of node ports (phase 2b).
+  gateway_gaps() {
+    awk '
+      function close_doc() {
+        if (kind == "MutatingAdmissionPolicy" && select && ops && lb && none && zero && class) policies[name] = 1
+        if (kind == "MutatingAdmissionPolicyBinding") bound[policy] = 1
+        kind = name = policy = ""; select = ops = lb = none = zero = class = 0
+      }
+      /^---/ { close_doc(); next }
+      /^kind:/ { kind = $2 }
+      /^  name:/ && name == "" { name = $2 }
+      /^  policyName:/ { policy = $2 }
+      /key: *io\.cilium\.gateway\/owning-gateway/ { select = 1 }
+      /operations:.*CREATE.*UPDATE/ { ops = 1 }
+      /^ *type: *"LoadBalancer",?$/ { lb = 1 }
+      /^ *allocateLoadBalancerNodePorts: *false,?$/ { none = 1 }
+      /^ *loadBalancerClass: *"io\.cilium\/node",?$/ { class = 1 }
+      /^ *nodePort: *0,?$/ { zero = 1 }
+      /^  gateway-api-hostnetwork-enabled: *"?true"?$/ { host = 1 }
+      /^  enable-node-ipam: *"?true"?$/ { ipam = 1 }
+      END {
+        close_doc()
+        if (host) {
+          for (n in policies) if (n in bound) held = 1
+          if (!held) print "no bound MutatingAdmissionPolicy that writes the Service of a Gateway as a LoadBalancer of class io.cilium/node without node ports"
+          if (!ipam) print "enable-node-ipam is not true: that Service would get no address"
+        }
+      }
+    '
+  }
+  gw_config=$'---\nkind: ConfigMap\ndata:\n  gateway-api-hostnetwork-enabled: "true"\n  enable-node-ipam: "true"'
+  gw_policy=$'---\nkind: MutatingAdmissionPolicy\nmetadata:\n  name: p\nspec:\n  x:\n    - key: io.cilium.gateway/owning-gateway\n    - operations: ["CREATE", "UPDATE"]\n      type: "LoadBalancer",\n      allocateLoadBalancerNodePorts: false,\n      loadBalancerClass: "io.cilium/node",\n      nodePort: 0'
+  gw_binding=$'---\nkind: MutatingAdmissionPolicyBinding\nmetadata:\n  name: p\nspec:\n  policyName: p'
+  gw_count() { printf '%s\n' "$@" | gateway_gaps | wc -l | tr -d ' '; }
+  gw_got="$(gw_count "${gw_config}" "${gw_policy}" "${gw_binding}")"        # whole: 0
+  gw_got+=" $(gw_count "${gw_config}")"                                     # no policy: 1
+  gw_got+=" $(gw_count "${gw_config}" "${gw_policy}")"                      # not bound: 1
+  gw_got+=" $(gw_count "${gw_config}" "${gw_policy/nodePort: 0/}" "${gw_binding}")"  # old ports kept: 1
+  gw_got+=" $(gw_count "${gw_config/  enable-node-ipam: \"true\"/}")"       # neither: 2
+  gw_got+=" $(gw_count "${gw_config/hostnetwork-enabled: \"true\"/hostnetwork-enabled: \"false\"}")"  # not on host ports: 0
+  if [ "${gw_got}" != "0 1 1 1 2 0" ]; then
+    echo "GUARD BROKEN (#4765): the host-network gateway self-test counted '${gw_got}', not '0 1 1 1 2 0'." >&2
+    exit 2
+  fi
+  echo "  self-test OK: a host-network gateway without its policy, binding, nodePort 0 or Node IPAM is caught"
   # Self-test of the switched-on render, with the scan the sweep uses. The
   # fixture renders nothing at its defaults; switched on, it renders a NodePort
   # Service from a template and one from crds/. Both must be caught: a lost -f
@@ -380,18 +496,18 @@ else
       echo "SKIP: ${chart} is a library chart (rendered via its consumers)."
       continue
     fi
-    rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+    rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
     # A vendored upstream chart beside a missing file:// library (SEC-221):
     # package the library offline and render again, before any fetch.
     if [ -z "${rendered}" ] && pack_missing_libs "${chart}"; then
-      rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+      rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
     fi
 
     # Missing-dependency recovery. Narrow on purpose: a chart that fails for
     # ANY other reason (a fail-loud values guard, a template bug) must still
     # reach the ratchet below rather than being masked by a network round-trip.
     if [ -z "${rendered}" ] && [ "${NO_NETWORK:-0}" != "1" ]; then
-      why="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>&1 || true)"
+      why="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>&1 || true)"
       if printf '%s' "${why}" | grep -q 'missing in charts/ directory'; then
         # Capture stderr rather than discarding it. Swallowing it once already
         # cost a CI round-trip: the runner reported only the downstream "missing
@@ -433,7 +549,7 @@ else
         # every attempt named in its output. No second loop around it.
         depout="$(HELM_DEP_TIMEOUT="${DEP_TIMEOUT}" "${HELM_DEP}" update "${chart}" 2>&1)" || deprc=$?
         if [ "${deprc}" -eq 0 ]; then
-          rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+          rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>/dev/null || true)"
           if [ -n "${rendered}" ]; then
             VENDORED_ON_DEMAND=$((VENDORED_ON_DEMAND + 1))
           else
@@ -446,10 +562,12 @@ else
       fi
     fi
 
+    gateway_missing="$(printf '%s\n' "${rendered}" | gateway_gaps)"
     if [ -f "${chart}/${RENDER_VALUES_FILE}" ]; then
       switched_on="$(render_switched_on "${chart}")"
       if [ -n "${switched_on}" ]; then
         rendered="${rendered}"$'\n'"${switched_on}"
+        gateway_missing+="$(printf '%s\n' "${switched_on}" | gateway_gaps)"
       fi
     fi
 
@@ -466,7 +584,7 @@ else
         # offending chart and exited, with the same rc=1 a complete run gives,
         # so the truncation was invisible: every remaining chart went unscanned
         # while the check looked like an ordinary failure.
-        timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>&1 | head -3 >&2 || true
+        timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" "${HELM_CLUSTER[@]}" 2>&1 | head -3 >&2 || true
       fi
       continue
     fi
@@ -497,6 +615,10 @@ else
       printf '%s\n' "${hits}" >&2
     else
       echo "OK — ${chart} renders zero NodePorts."
+    fi
+    if [ -n "${gateway_missing}" ]; then
+      fail "chart ${chart} serves its Gateways on host ports, and Cilium's operator would give their Services node ports (#4765):"
+      printf '%s\n' "${gateway_missing}" >&2
     fi
   done
 fi

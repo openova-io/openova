@@ -45,8 +45,8 @@ func addTierLabel(u *unstructured.Unstructured, tier string) {
 	u.SetLabels(l)
 }
 
-// ── T3 — developer-tier missing env-type=dev → scope auto-injected ──
-func TestTierAutoInject_DeveloperGetsEnvTypeDev(t *testing.T) {
+// ── T3 — developer-tier missing env-type=dev → scope bound, spec not written ──
+func TestTierAutoInject_DeveloperEnvTypeDevIsBoundNotWritten(t *testing.T) {
 	ua := newUA("dev-grant", 1, map[string]any{
 		"user":         map[string]any{"keycloakSubject": "dev-sub"},
 		"sovereignRef": "omantel",
@@ -63,23 +63,18 @@ func TestTierAutoInject_DeveloperGetsEnvTypeDev(t *testing.T) {
 	r, c := newReconciler(t, ua, cr)
 	runReconcile(t, r, "dev-grant")
 
-	// Re-read the CR — the patch should have appended the enforced scope.
+	// Re-read the CR — the spec is never written; the status says the
+	// enforced scope is bound.
 	got := &unstructured.Unstructured{}
 	got.SetGroupVersionKind(UserAccessGVK())
 	if err := c.Get(context.Background(), types.NamespacedName{Name: "dev-grant"}, got); err != nil {
 		t.Fatal(err)
 	}
-	scopesRaw, ok, _ := unstructured.NestedSlice(got.Object, "spec", "scopes")
-	if !ok || len(scopesRaw) != 1 {
-		t.Fatalf("expected 1 scope row after auto-inject, got %v (ok=%v)", scopesRaw, ok)
+	if scopesRaw, found, _ := unstructured.NestedSlice(got.Object, "spec", "scopes"); found {
+		t.Fatalf("the controller wrote spec.scopes: %v", scopesRaw)
 	}
-	row := scopesRaw[0].(map[string]any)
-	if row["key"] != "openova.io/env-type" || row["value"] != "dev" {
-		t.Fatalf("auto-inject wrote wrong scope: %+v", row)
-	}
-	// Condition should fire EnforcedScopeApplied=True / AutoInjected.
-	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonAutoInjected) {
-		t.Fatalf("expected EnforcedScopeApplied=True/AutoInjected, status=%v", got.Object["status"])
+	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonEnforcedBound) {
+		t.Fatalf("expected EnforcedScopeApplied=True/EnforcedBound, status=%v", got.Object["status"])
 	}
 }
 
@@ -175,7 +170,7 @@ func TestTierAutoInject_TierClusterRoleNotFound(t *testing.T) {
 // ── T3 — non-developer tier with custom enforced-scopes annotation ──
 // Validates the GENERIC annotation-driven path: the controller does
 // NOT hardcode the developer special case. A custom tier with its own
-// enforcedScopes auto-injects identically.
+// enforcedScopes is bound identically.
 func TestTierAutoInject_GenericAnnotationDrivenPath(t *testing.T) {
 	ua := newUA("custom-tier-grant", 1, map[string]any{
 		"user":         map[string]any{"keycloakSubject": "custom-sub"},
@@ -201,19 +196,23 @@ func TestTierAutoInject_GenericAnnotationDrivenPath(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Name: "custom-tier-grant"}, got); err != nil {
 		t.Fatal(err)
 	}
-	scopesRaw, _, _ := unstructured.NestedSlice(got.Object, "spec", "scopes")
-	if len(scopesRaw) != 2 {
-		t.Fatalf("expected 2 enforced scopes auto-injected, got %d (raw=%v)", len(scopesRaw), scopesRaw)
+	if scopesRaw, found, _ := unstructured.NestedSlice(got.Object, "spec", "scopes"); found {
+		t.Fatalf("the controller wrote spec.scopes: %v", scopesRaw)
 	}
-	// Both scopes should be present — order-insensitive.
-	got1 := scopesRaw[0].(map[string]any)["key"]
-	got2 := scopesRaw[1].(map[string]any)["key"]
-	gotKeys := []string{got1.(string), got2.(string)}
-	if !containsAll(gotKeys, []string{"openova.io/env-type", "openova.io/region"}) {
-		t.Fatalf("expected env-type + region scopes; got %v", gotKeys)
+	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonEnforcedBound) {
+		t.Fatalf("expected EnforcedScopeApplied=True/EnforcedBound, status=%v", got.Object["status"])
 	}
-	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonAutoInjected) {
-		t.Fatalf("expected EnforcedScopeApplied=True/AutoInjected, status=%v", got.Object["status"])
+	// Both enforced scopes of the custom tier are resolved and bound.
+	res, err := r.reconcileTierAutoInject(context.Background(), UserAccessSpec{Tier: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotKeys := make([]string, 0, len(res.CombinedScopes))
+	for _, s := range res.CombinedScopes {
+		gotKeys = append(gotKeys, s.Key)
+	}
+	if len(gotKeys) != 2 || !containsAll(gotKeys, []string{"openova.io/env-type", "openova.io/region"}) {
+		t.Fatalf("expected env-type + region scopes bound; got %v", gotKeys)
 	}
 }
 
@@ -411,8 +410,8 @@ func TestTierAutoInject_GitGrantSpecIsNeverWrittenStatusIs(t *testing.T) {
 	if scopes, found, _ := unstructured.NestedSlice(got.Object, "spec", "scopes"); len(specWrites) != 0 || found {
 		t.Fatalf("the controller wrote the spec of a grant from Git: %v, spec.scopes %v", specWrites, scopes)
 	}
-	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonEnforcedNotInFile) {
-		t.Fatalf("want the status EnforcedScopeApplied=True/%s, status=%v", reasonEnforcedNotInFile, got.Object["status"])
+	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonEnforcedBound) {
+		t.Fatalf("want the status EnforcedScopeApplied=True/%s, status=%v", reasonEnforcedBound, got.Object["status"])
 	}
 	var rbs rbacv1.RoleBindingList
 	var crbs rbacv1.ClusterRoleBindingList

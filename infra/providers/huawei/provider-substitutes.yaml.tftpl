@@ -9,40 +9,29 @@
 # and the cilium-provisioned gateway `type=LoadBalancer` Service
 # (#4682, hostNetwork OFF). The tofu HCS ELB L4-passthrough-maps
 # public 443→gateway-Service:443 + 80→…:80, so the Gateway
-# listeners serve the standard :443/:80. bastion mirror +
-# PDNS-host overrides also flow here.
-HCLOUD_HR_SUSPEND: "true"
-HUAWEI_HR_SUSPEND: "false"
-# #3971 — bp-hcloud-csi (slot 55a) stays ACTIVE on Huawei but with
-# the chart `enabled=false`, so it installs an EMPTY release that
-# reports Ready immediately (the dependsOn from the stateful root
-# slots is satisfied without the suspended-HR deadlock). The Hetzner
-# Cloud CSI obviously does NOT run on HCS; Huawei's durable default
-# StorageClass is the EVS CSI at slot 55b (below), which installs for
-# real on Huawei (EVS_CSI_ENABLED=true).
-HCLOUD_CSI_ENABLED: "false"
-# #3971 follow-up — bp-huawei-evs-csi (slot 55b) installs the
-# open-source huaweicloud-csi-driver EVS plugin + the evs-ssd default
-# StorageClass so Huawei PVCs land on durable EVS block volumes (not
-# the FORBIDDEN local-path). The driver derives every EVS service
-# endpoint as https://<svc>.<region>.<cloud>/; pass the HCS cloud
-# domain + the regional IAM auth-url so it never falls back to the
-# public *.myhuaweicloud.com endpoints (unreachable from kom4dc).
-HUAWEI_CLOUD_DOMAIN: "kom4dc.nationalcloud.om"
-HUAWEI_AUTH_URL: "https://iam.${region}.kom4dc.nationalcloud.om/v3"
-# EVS_CSI_ENABLED="true" — the HCS IAM auth fault is FIXED and
-# live-proven on hw174 (2026-06-21). The driver image is the
-# OpenOva-patched fork (platform/huawei-evs-csi/driver-src) with the
-# `idc` no-Keystone bypass: idc=true (the chart default) skips the
-# Keystone /v3/auth/catalog|tokens fetch HCS me-east-215 doesn't
-# publish (APIGW.0101) and signs every EVS/ECS call directly with
-# SDK-HMAC-SHA256 AK/SK signing. Proof: the patched controller ran
-# 6/6 / 0-restart, provisioned real EVS disks (`Got device path:
-# /dev/vdb`), and the 12 Pending stateful PVCs bound → vClusters
-# scheduled → spine resumed. local-path is FORBIDDEN, so a Huawei
-# prov MUST install the EVS CSI; only flip to "false" for a
-# deliberate no-storage smoke prov. #3971
-EVS_CSI_ENABLED: "true"
+# listeners serve the standard :443/:80. The bastion mirror
+# override also flows here.
+# CLD-202: the pack's fixed values (the LB-IPAM, clustermesh-proxy, dnsdist
+# hostPort and gateway hostNetwork switches and the four gateway ports) are
+# read from Git, clusters/_template/providers/huawei/variables; nothing here
+# may carry a value that is the same on every Sovereign of the pack.
+# CLD-162 — the installation values of the installation document, as
+# neutral keys: the API domain, the identity address, the cloud region, the
+# TLS posture and the installation's name. bp-huawei-evs-csi (slot 55b)
+# derives every EVS endpoint as https://<svc>.<region>.<cloud>/ from
+# CLOUD_API_DOMAIN and CLOUD_AUTH_URL, so it never falls back to the
+# public *.myhuaweicloud.com endpoints.
+CLOUD_API_DOMAIN: "${cloud_api_domain}"
+CLOUD_AUTH_URL: "${cloud_auth_url}"
+CLOUD_REGION: "${cloud_region}"
+CLOUD_API_INSECURE_TLS: "${cloud_api_insecure_tls}"
+CLOUD_INSTALLATION: "${cloud_installation}"
+# CLD-144: the neutral keys of the pack profile (profile.yaml
+# spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
+# as literals because the provisioner stages only the module's *.tf and
+# *.tftpl files; TestProviderPacks holds them equal to the profile.
+CLOUD_STORAGE_DRIVER: "evs.csi.huaweicloud.com"
+CLOUD_OBJECT_CHECKSUM_ALGORITHM: ""
 # #3971 (Refs #3992 #4012) — explicit durable StorageClass name for
 # the host-shared CNPG clusters (gitea-pg / harbor-pg / guacamole-pg,
 # slots 10/19/52). evs-ssd is the default class the slot-55b EVS CSI
@@ -53,8 +42,8 @@ EVS_CSI_ENABLED: "true"
 # stuck Pending<empty>, 2h before evs-ssd appeared, while every PVC
 # that named or post-dated the class Bound cleanly). A NAMED class
 # instead keeps the PVC Pending (recoverable) until evs-ssd exists,
-# then binds with zero re-creation — so the moment EVS_CSI_ENABLED
-# flips true (or the SC lands by any path) these three converge.
+# then binds with zero re-creation — so the moment the SC lands
+# these three converge.
 #
 # #4057 — the class is now the operator-chosen
 # `default_storage_class` tofu var (catalyst-api
@@ -80,7 +69,6 @@ SOVEREIGN_CNPG_STORAGE_CLASS: "${default_storage_class}"
 # the ELB members target those durable host ports, NOT a nodePort —
 # see infra/providers/huawei/main.tf elb_primary + variables.tf
 # gateway_member_port_*). Left UNSET on Hetzner (hcloud-ccm path).
-CILIUM_LB_IPAM_ENABLED: "true"
 CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
 # #4784 — clustermesh-proxy: the shared Sovereign EIP is the
 # CP-node IP (1:1 NAT) AND the CP node runs k3s' own etcd on host
@@ -89,42 +77,13 @@ CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
 # the bp-cilium clustermesh-proxy DaemonSet (hostNetwork socket on
 # a dedicated non-2379 port → TCP-passthrough to the
 # clustermesh-apiserver etcd) and point peers at it. The port MUST
-# match infra/providers/huawei clustermesh_proxy_port (SG rule) +
-# the catalyst-api CLUSTERMESH_APISERVER_DIAL_PORT env. Left UNSET
-# on Hetzner (hcloud-ccm LB IP has no k3s-etcd host collision).
-CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+# match infra/providers/huawei clustermesh_proxy_port (SG rule).
+# Left UNSET on Hetzner (hcloud-ccm LB IP has no k3s-etcd host
+# collision).
 CILIUM_CLUSTERMESH_PROXY_PORT: "${clustermesh_proxy_port}"
-# catalyst-api dials peers on this port instead of 2379 (#4784).
-# Consumed by the catalyst-api Deployment env (products/catalyst
-# chart) — see clustermesh.go clusterMeshDialPort().
-CLUSTERMESH_APISERVER_DIAL_PORT: "${clustermesh_proxy_port}"
-# NET-185 — the Sovereign's name servers answer on public port 53: dnsdist
-# becomes the DaemonSet with hostPort 53 (UDP and TCP) on every node, reached
-# through the control-plane EIP's 1:1 NAT and the region security group's
-# 53/UDP and 53/TCP rules (main.tf ingress_dns_udp / ingress_dns_tcp). The
-# LB-IPAM anycast VIP on the EIP never receives a packet here (1:1 NAT
-# delivers to the node's private address). hostPort, NEVER a nodePort.
-POWERDNS_DNSDIST_HOSTPORT: "true"
-# #4706 — lockstep w/ the cilium-values hostNetwork block above.
-CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
-# #4706 — console gateway binds 8443/8080 under hostNetwork (two
-# Gateways cannot both bind node:443); the console ELB keeps public
-# :443/:80 and forwards to node:8443/:8080. Lockstep: slot-13
-# consoleGateway ports + main.tf console member/monitor ports.
-CONSOLE_GATEWAY_HTTPS_PORT: "8443"
-CONSOLE_GATEWAY_HTTP_PORT: "8080"
-SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
-SOVEREIGN_GATEWAY_HTTP_PORT: "80"
-HARBOR_PROXY_MIRROR_ENDPOINT: "http://212.72.24.20:5000"
-PDNS_API_HOST: "${pdns_api_host}"
-# #4656/#4854 — per-node pod-CIDR VPC route reconciler (bp-cilium
-# CronJob). The #4807 whole-/16 peering routes only carry pod
-# traffic INTO the peer VPC; without a per-/24 `type=ecs` route in
-# the VPC's own table, delivery to the owning node rides
-# Huawei-fabric learning and black-holes PER-NODE (hw228 wab0925,
-# grafana 326× crashloop). node.spec.podCIDR is runtime data, so
-# an in-cluster reconciler — not tofu — owns these routes. Creds
-# resolve via the slot-01 valuesFrom against cloud-credentials
-# (huawei-ak/sk/project-id/region). Left UNSET on Hetzner (pod
-# routing rides the WireGuard node mesh; no VPC route table).
-HUAWEI_VPC_ROUTES_ENABLED: "true"
+# NET-185, NET-186 — dnsdist answers on public port 53 through hostPort 53.
+# With POWERDNS_DNSDIST_EDGE_ONLY "false" (var.dns_edge_only, the default)
+# it runs on every node, control plane and edge; with "true" on the edge
+# nodes only. main.tf appends POWERDNS_DNSDIST_EDGE_ONLY after this text,
+# from the module variable. hostPort, NEVER a nodePort.
+HARBOR_PROXY_MIRROR_ENDPOINT: "${registry_mirror_endpoint}"

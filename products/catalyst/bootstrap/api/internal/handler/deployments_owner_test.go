@@ -64,7 +64,7 @@ func TestCheckOwnership_LegacyRecord(t *testing.T) {
 	id := newDepWithOwner(h, "")
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+id, nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+id, nil)
 	r.Header.Set("X-User-Email", "anyone@example.com")
 	val, _ := h.deployments.Load(id)
 	if !h.checkOwnership(w, r, val.(*Deployment)) {

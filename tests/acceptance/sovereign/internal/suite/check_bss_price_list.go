@@ -15,10 +15,11 @@ import (
 )
 
 // Check BSS-G02, One price list. The storefront's anonymous requests: the
-// price book GET https://chargeback.<fqdn>/api/v1/public/packages, the plan
-// list GET https://marketplace.<fqdn>/api/catalog/plans?product=generic, and
+// price book GET https://chargeback.<fqdn>/api/v1/public/packages, and
 // POST https://marketplace.<fqdn>/api/billing/quote for a cart that holds only
-// the cheapest plan without a product: no package_sku.
+// the cheapest plan package of that document, with the body the storefront's
+// quote step sends (core/marketplace/src/lib/quote.ts quoteRequestFor): the
+// sku as package_sku and the sku without "plan." as plan_id.
 //
 // The price book is asked priceListSamples times, each over a new connection
 // and with the storefront's Origin, because the engine's host is served by the
@@ -32,10 +33,10 @@ import (
 // (#7909: a fresh installation passed this check while that was so). Any
 // other answer fails.
 //
-// The quote then passes with 409 "package-required", or with 200 and an
-// amount_baisa equal to the price_month of package plan.<slug>. The name of
-// the Sovereign is the value sovereignFQDN that step D0.1 of the discovery
-// recorded.
+// The quote then passes only with 200 and an amount_baisa equal to the
+// price_month of that package: what the storefront charges is what the price
+// book publishes. The name of the Sovereign is the value sovereignFQDN that
+// step D0.1 of the discovery recorded.
 const priceListID = "BSS-G02"
 
 // priceListTimeout is the time limit of one request.
@@ -68,7 +69,7 @@ func (c priceListCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		transport = t
 	}
 	client := &http.Client{Transport: transport, Timeout: priceListTimeout}
-	rec.Step(priceListID+".1", "the price book publishes packages on every connection, and a quote without a package is refused or priced from it", func(ev Evidence) error {
+	rec.Step(priceListID+".1", "the price book publishes packages on every connection, and the storefront's quote of its cheapest plan is priced from it", func(ev Evidence) error {
 		return priceListJudge(ctx, client, fqdn, ev)
 	})
 	return nil
@@ -151,8 +152,13 @@ func priceListDocument(ctx context.Context, client *http.Client, fqdn string, ev
 	return first, nil
 }
 
-// priceListJudge reads the price book on every connection, then makes the two
-// storefront requests and judges the answer of the quote.
+// priceListPlanPrefix starts the sku of every plan package; the rest of the
+// sku is the plan id the storefront sends (core/marketplace packages.ts
+// skuTail).
+const priceListPlanPrefix = "plan."
+
+// priceListJudge reads the price book on every connection, then asks the
+// storefront's quote for its cheapest plan package and judges the answer.
 func priceListJudge(ctx context.Context, client *http.Client, fqdn string, ev Evidence) error {
 	docURL := "https://chargeback." + fqdn + "/api/v1/public/packages"
 	doc, err := priceListDocument(ctx, client, fqdn, ev)
@@ -160,48 +166,32 @@ func priceListJudge(ctx context.Context, client *http.Client, fqdn string, ev Ev
 		return err
 	}
 
-	plansURL := "https://marketplace." + fqdn + "/api/catalog/plans?product=generic"
-	status, body, err := priceListCall(ctx, client, http.MethodGet, plansURL, nil)
-	if err != nil {
-		return err
-	}
-	var plans []struct {
-		ID          string `json:"id"`
-		Slug        string `json:"slug"`
-		ProductSlug string `json:"product_slug"`
-		PriceBaisa  int64  `json:"price_baisa"`
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &plans) != nil {
-		return fmt.Errorf("GET %s: HTTP %d; want 200 with a list of plans", plansURL, status)
-	}
-	pick := -1
-	for i, p := range plans {
-		if p.ProductSlug == "" && p.ID != "" && (pick < 0 || p.PriceBaisa < plans[pick].PriceBaisa) {
-			pick = i
+	// The plan step of the storefront sells the plan packages of the offer;
+	// the cheapest one (by sku when two cost the same) is the cart.
+	pick, want := -1, int64(0)
+	for i, p := range doc.Packages {
+		if !strings.HasPrefix(p.SKU, priceListPlanPrefix) || p.SKU == priceListPlanPrefix {
+			continue
+		}
+		n, err := priceListBaisa(p.PriceMonth)
+		if err != nil {
+			return fmt.Errorf("package %s in %s: %w", p.SKU, docURL, err)
+		}
+		if pick < 0 || n < want || (n == want && p.SKU < doc.Packages[pick].SKU) {
+			pick, want = i, n
 		}
 	}
 	if pick < 0 {
-		return fmt.Errorf("GET %s: the catalog lists no plan without a product", plansURL)
+		return fmt.Errorf("%s publishes no plan package (no sku starts with %q): the storefront has no plan to sell", docURL, priceListPlanPrefix)
 	}
-	plan := plans[pick]
-	sku := "plan." + strings.ToLower(plan.Slug)
-	ev["plan_id"], ev["package_sku"], ev["catalog_price_baisa"] = plan.ID, sku, plan.PriceBaisa
-
-	listed, want := false, int64(0)
-	for _, p := range doc.Packages {
-		if p.SKU == sku {
-			listed = true
-			ev["document_price_month"] = p.PriceMonth
-			if want, err = priceListBaisa(p.PriceMonth); err != nil {
-				return fmt.Errorf("package %s in %s: %w", sku, docURL, err)
-			}
-		}
-	}
+	sku := doc.Packages[pick].SKU
+	plan := strings.TrimPrefix(sku, priceListPlanPrefix)
+	ev["plan_id"], ev["package_sku"], ev["document_price_month"] = plan, sku, doc.Packages[pick].PriceMonth
 
 	quoteURL := "https://marketplace." + fqdn + "/api/billing/quote"
-	quote := map[string]any{"plan_id": plan.ID, "apps": []string{}, "addons": []string{},
+	quote := map[string]any{"plan_id": plan, "apps": []string{}, "addons": []string{}, "package_sku": sku,
 		"topology": "single-region", "overage_mode": "capped"}
-	status, body, err = priceListCall(ctx, client, http.MethodPost, quoteURL, quote)
+	status, body, err := priceListCall(ctx, client, http.MethodPost, quoteURL, quote)
 	if err != nil {
 		return err
 	}
@@ -215,16 +205,12 @@ func priceListJudge(ctx context.Context, client *http.Client, fqdn string, ev Ev
 	ev["quote_amount_baisa"], ev["quote_price_source"] = answer.AmountBaisa, answer.PriceSource
 
 	switch {
-	case status == http.StatusConflict && answer.Error == "package-required":
+	case status == http.StatusOK && answer.AmountBaisa == want:
 		return nil
-	case status == http.StatusOK && listed && answer.AmountBaisa == want:
-		return nil
-	case status == http.StatusOK && listed:
-		return fmt.Errorf("the quote of plan %s is %d baisa and the price book shows %s for %s", plan.ID, answer.AmountBaisa, ev["document_price_month"], sku)
 	case status == http.StatusOK:
-		return fmt.Errorf("the price book publishes packages and does not list %s, and the quote of plan %s answered 200 at %d baisa from another list", sku, plan.ID, answer.AmountBaisa)
+		return fmt.Errorf("the storefront's quote of %s is %d baisa and the price book shows %s for it", sku, answer.AmountBaisa, ev["document_price_month"])
 	default:
-		return fmt.Errorf("the price book publishes packages and the quote of plan %s answered HTTP %d %q; want 409 package-required or 200 at the price of %s", plan.ID, status, answer.Error, sku)
+		return fmt.Errorf("the storefront's quote of %s answered HTTP %d %q; want 200 at the price book's %s", sku, status, answer.Error, ev["document_price_month"])
 	}
 }
 

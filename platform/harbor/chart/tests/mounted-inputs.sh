@@ -3,20 +3,24 @@
 # bundle and the admin password as files that the Secrets Store CSI driver
 # mounts from OpenBao; none of them mounts a Secret.
 #
-# Case 1  one region: the sign-on configurer, the pull-robot and
-#         registry-projects Jobs and the proxy-cache check each run as their
-#         own account and mount volume harbor-admin from SecretProviderClass
+# Case 1  one region: the sign-on configurer, the pull-robot,
+#         registry-projects and release-sync-login Jobs and the proxy-cache
+#         check each run as their own account and mount volume harbor-admin
+#         from SecretProviderClass
 #         <account>-admin, which reads key password of
 #         mounted/data/harbor/sa/<account>/harbor-admin/e1 as the file
 #         HARBOR_ADMIN_PASSWORD; the configurer mounts client_id and
 #         client_secret of mounted/data/harbor/shared/sso-oidc/e1 (class
-#         harbor-sso); the birth Job copies Secret harbor-admin to the four
+#         harbor-sso); the birth Job copies Secret harbor-admin to the five
 #         paths, this region only; the only pod that mounts a Secret is that
 #         birth Job; no ExternalSecret but harbor-admin, no Role of the
-#         configurer.
+#         configurer. In Cases 1 to 3 the three one-shot readers (pull-robot,
+#         registry-projects, release-sync-login) never give up: no deadline,
+#         no end to the retries, and one Pod that is restarted; the password
+#         they mount can come hours late.
 # Case 2  primary of two regions: the copies reach this region only (the
 #         PushSecret carries the value to the peer).
-# Case 3  follower: the birth Job only copies the four paths, with no
+# Case 3  follower: the birth Job only copies the five paths, with no
 #         deadline; no seed Job; the readers' classes render as in Case 1.
 # Case 4  refused: generatedSecrets.harbor-admin.mountedCopies set in values.
 #
@@ -47,10 +51,11 @@ secret_volumes() {
   awk '/^kind: /{k = $2} /^metadata:/{m = 1} m && /^  name: /{n = $2; m = 0}
        /^ +secretName: (harbor-admin|harbor-sso-oidc-credentials)$/{print k " " n}' "$TMP/$1.yaml" | sort -u
 }
-PLAN='select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan'
-BIRTH='select(.kind == "Job" and (.metadata.name | test("^secrets-birth-")))'
-SEED='select(.kind == "Job" and (.metadata.name | test("^secrets-seed-")))'
-READERS="harbor-sso-configure harbor-pull-robot harbor-registry-projects harbor-proxy-cache-integrity"
+PLAN='select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .data.plan'
+BIRTH='select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))'
+SEED='select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$")))'
+ONE_SHOT="harbor-pull-robot harbor-registry-projects harbor-release-sync-login"
+READERS="harbor-sso-configure harbor-pull-robot harbor-registry-projects harbor-proxy-cache-integrity harbor-release-sync-login"
 copy_plan() {
   i=0
   for sa in $READERS; do
@@ -79,6 +84,14 @@ readers() {
     eq "$(q "$C | .parameters.objects" "$1")" \
       "$(printf -- '- objectName: HARBOR_ADMIN_PASSWORD\n  secretPath: mounted/data/harbor/sa/%s/harbor-admin/e1\n  secretKey: password' "$sa")" \
       "$1: objects of class $sa-admin"
+  done
+  for sa in $ONE_SHOT; do
+    J="select(.kind == \"Job\" and (.metadata.name | test(\"^$sa-[0-9a-f]{8}\$\"))) | .spec"
+    eq "$(count "$J" "$1")" 1 "$1: Jobs of $sa"
+    eq "$(q "$J | .activeDeadlineSeconds" "$1")" null "$1: deadline of the Job of $sa"
+    eq "$(q "$J | .template.spec.activeDeadlineSeconds" "$1")" null "$1: deadline of the Pod of $sa"
+    eq "$(q "$J | .backoffLimit" "$1")" 2147483647 "$1: retries of the Job of $sa"
+    eq "$(q "$J | .template.spec.restartPolicy" "$1")" OnFailure "$1: restart policy of the Job of $sa"
   done
   eq "$(q "$(spec harbor-sso-configure) | .volumes[] | select(.name == \"sso-creds\") | .csi.volumeAttributes.secretProviderClass" "$1")" \
     harbor-sso "$1: volume sso-creds of the configurer"

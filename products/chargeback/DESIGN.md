@@ -35,7 +35,7 @@ Legend: ✅ have · ◐ partial · ❌ missing. "Target" = this design.
 | Top-N with "Other" bucket | ✅ | ✅ | ✅ | ❌ | ✅ |
 | MTD / last month / MoM KPIs | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Per-resource cost, ranking, drill-in | ✅ (resource level) | ✅ | ✅ | ❌ | ✅ `resources` + detail |
-| Budgets with thresholds + alerts | ✅ | ✅ | ✅ | ❌ | ✅ CRUD + hourly evaluator + mail |
+| Budgets with thresholds + alerts | ✅ | ✅ | ✅ | ❌ | ✅ CRUD + evaluation on ledger write + mail |
 | Anomaly detection with root-cause drivers | ✅ | ✅ (alerts) | ✅ | ❌ | ✅ z-score on daily series, drivers by SKU/resource |
 | Rightsizing / idle / unattached recommendations | ✅ Compute Optimizer, Trusted Advisor | ✅ Recommender | ✅ Advisor | ❌ | ✅ stopped ECS · unattached EVS · unbound EIP · low CPU · unpriced SKUs · stale sources |
 | Credits / discounts shown separately from list price | ✅ | ✅ | ✅ | ◐ (statement only) | ✅ waterfall list → discount → net → tax |
@@ -275,10 +275,11 @@ currency: allocated cloud cost, rated revenue, margin, margin %. Chart of the sp
 **Plan revenue.** What an Organization actually pays is its catalog plan
 (S 2.490 · M 4.490 · L 7.990 · XL 13.990 OMR/month, Flexi 0 = pay per use —
 the engine's default offer, `internal/offer/default-offer.json` (§22.12), which
-`internal/store/planbook.go` reads; the catalog service seeds the same four in
-`core/services/catalog/handlers/seed.go` `seedPlanRows`, and
-`TestPlanBookItemsAreTheDefaultOffer` holds the two equal, because the engine
-imports nothing from Catalyst).
+`internal/store/planbook.go` reads; the default commerce offer catalyst-api
+serves before one is published, `core/controllers/pkg/offer/default-offer.json`,
+prices the same four packages, and `TestPlanBookItemsAreTheDefaultOffer` reads
+that file and holds the two equal, because the engine imports nothing from
+Catalyst).
 The plans are bundles whose per-resource split is not identifiable (M = 2×S,
 L = 4×S, XL = 8×S), so no per-vCPU rate is invented: the platform collector
 meters the plan itself as one `plan.<slug>` record per hour slice (unit
@@ -630,10 +631,16 @@ set is like that. `GET /resources/{source_id}/{resource_id}` adds `daily[]`,
 `GET|POST /budgets`, `GET|PUT|DELETE /budgets/{id}`, `GET /budgets/{id}/status?period=YYYY-MM`,
 `GET /customers/{id}/budgets`. Budget: `{id,name,customer_id|null,amount,currency,
 period:"monthly",thresholds:[50,80,100],notify_emails:[…],active}`. Status:
-`{actual,forecast,pct_actual,pct_forecast,status:ok|warning|exceeded,
-thresholds:[{pct,crossed,alerted_at}]}`. An hourly evaluator records a crossing
-once per threshold per period (`budget_alerts`), writes an audit entry and mails
-`notify_emails`.
+`{actual,forecast,pct_actual,pct_forecast,status:ok|warning|exceeded|unknown,
+status_reason,thresholds:[{pct,crossed,alerted_at}]}`. `unknown` is a total that
+leaves rows out (a usage SKU without a rate, a currency without an exchange
+rate) and that its known part does not already exceed; `status_reason` says
+which rows. The evaluator runs when the ledger is written: a customer is
+evaluated one minute after its first usage write (two writes in that minute
+give one evaluation), every customer at start and once a day. It records a
+crossing once per threshold per period (`budget_alerts`), writes an audit entry
+and mails `notify_emails`. The spend limits (§22.11) are evaluated in the same
+pass.
 
 A budget's `amount` is in the **reporting currency** (§3.10): `actual` is the
 explorer's converted month total, so the cap must be in the same unit. `currency`
@@ -1829,29 +1836,31 @@ action with its consequence spelled out.
   escalation, a prepaid balance at zero, an operator's `Suspend`, or the
   external billing system's command (§9.1) — is recorded here first and then
   executed at the platform, in that order, by `collections.Enforcer`
-  (`internal/collections/enforce.go`). The platform half runs through
-  `internal/platform`: chargeback POSTs the Sovereign's sovereign-admin API
-  at `PLATFORM_API_URL` — in-cluster,
-  `http://catalyst-api.catalyst-system.svc.cluster.local:8080` — on
-  `/api/v1/internal/organizations/{slug}/suspend` (with the reason) or
-  `/resume`, presenting the projected ServiceAccount token the chart mounts
-  at `/var/run/secrets/platform-api/token` (`platformApi.url` /
-  `platformApi.tokenAudience`; the file is re-read on every call because the
-  kubelet rotates it hourly). Those routes live outside the operator session
-  gate and authenticate exactly as the cutover trigger does: a TokenReview on
-  the bearer, then an allow-list that admits
-  `system:serviceaccount:chargeback:chargeback`. The API merge-patches
-  `spec.suspended` and `spec.suspendReason` onto the Organization CR and
-  records the ServiceAccount username in the
-  `orgs.openova.io/suspend-actor` annotation; the org-controller honours the
-  flag by parking the per-Org Flux Kustomizations and surfacing a `Suspended`
-  condition, so nothing new reconciles for that Organization until the flag
-  is cleared. The chain is chargeback → internal route → CR → org-controller
-  and nothing on the platform infers a suspension from a payment state; only
-  that stamp sets it. Without `PLATFORM_API_URL` the Enforcer is a `Nop`: the
-  customer still flips here and the audit entry says the platform was not
-  called. The platform's refusal, when there is one, is kept verbatim on the
-  suspension record and shown on the customer's Account tab.
+  (`internal/collections/enforce.go`). The platform half runs on events
+  (`internal/platform`, BSS-112): chargeback records the decision in
+  `entitlement_decisions` with a per-Organization sequence and publishes
+  `entitlement.decision.v1` on the bus. catalyst-api consumes it, commits
+  `spec.suspended` (or the overage stop) onto the Organization in the fleet
+  repository with the trailer `Decision-Id`, and stamps the Organization with
+  the annotation `catalyst.openova.io/decision-id`; the org-controller honours
+  the flag by parking the per-Org Flux Kustomizations and surfacing a
+  `Suspended` condition, so nothing new reconciles for that Organization until
+  the flag is cleared. chargeback calls no API of the Sovereign: the four
+  internal HTTP routes it used to POST are deleted. The org sync reads the
+  annotation back and marks applied (`applied_at`) only the decision whose
+  id the Organization carries. An earlier decision of the same Organization
+  that a later one of another id overtook (an owner's suspend or resume, or a
+  plan change) is never applied: it is marked superseded (`superseded_at`,
+  and `superseded_by` = the carried id) and owes no notice. A decision
+  neither applied nor superseded 15 minutes after it was recorded is told to
+  the operator once (`notified_at`, kept from the members' answer), and
+  `GET /api/v1/customers/{id}/suspensions` lists the decisions, newest first,
+  with `applied_at`, `superseded_at` and `superseded_by`.
+  `ENFORCEMENT_TRANSPORT` accepts `events` (the default)
+  or `none`; with `none` the Enforcer is a `Nop`: the customer still flips
+  here and the audit entry says the platform was not called. The platform's
+  refusal, when there is one, is kept verbatim on the suspension record and
+  shown on the customer's Account tab.
 - **Configure → Billing** edits the invoice and credit-note prefixes, the
   Sovereign's tax rate (as a percentage), registration number, legal name and
   address, and the collections schedule — reminder days as a comma list read
@@ -5748,7 +5757,7 @@ the two bodies). The storefront builds against exactly this:
                                         "included_from": "plan.xl"},
                              …, "plan.xl": {"state": "included"}}},
                   {"key": "bandwidth", "name": "Bandwidth", "group": "capacity", "kind": "quantity", "unit": "Mbps",
-                   "addon_sku": "eip.bandwidth_mbps", "teaser": false,
+                   "teaser": false,
                    "cells": {"plan.s": {"state": "included", "quantity": 50, "overage": "hard_cap"},
                              "plan.l": {"state": "included", "quantity": 250, "overage": "metered"}, …}},
                   {"key": "dr_topology", "name": "DR topology", "group": "resilience", "kind": "level",
@@ -5769,6 +5778,12 @@ only when set), `packages[].icon` (alt = the package's name), and
 `packages[].accent` / `packages[].badge`. `src` is a **path** relative to
 the origin that serves the document; a reader resolves it against the
 document's URL.
+
+A quantity feature names no `addon_sku` in the document: its SKU is the meter
+of the units above what a package includes, not an add-on, and the offer
+contract's `addon_sku` is an add-on (`^addon\.`). The price of such a unit is
+the meter's, in the package's `grow.overage_rates`; the feature row keeps the
+meter as its `addon_sku`, and the rating bills the excess at it.
 
 A level cell with a purchasable next level carries it:
 `{"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.backup_daily", "price_month": "1.500"}}`
@@ -6354,18 +6369,17 @@ above its package reaches the limit:
    no second replica or overlapping tick can repeat), with the instant, the
    accrued figure and the limit;
 2. it holds the Organization at its **package headline** (capped) until the
-   **next period start**: `POST /api/v1/internal/organizations/{slug}/
-   overage-stop {"until", "reason"}` on the sovereign-admin API — the same
-   ServiceAccount-authenticated door, allow-list and projected token as
-   suspension (§9.6, `platform.OverageClient`) — merge-patches
-   `spec.overageStoppedUntil` on the Organization CR, and the
+   **next period start**: an overage-stop decision with `until` and `reason`,
+   on the same event path as suspension (§9.6, `platform.OverageClient`) —
+   catalyst-api commits `spec.overageStoppedUntil` onto the Organization in
+   the fleet repository with the trailer `Decision-Id`, and the
    org-controller renders the ResourceQuota limits and the `app-storage`
    quota at the package headline while now is before it, annotated
    `openova.io/overage-stopped-until`, and requeues itself at that instant,
    so grow returns at the period start even if nothing else happens. This
    is how `spec.commerce` flows today turned around: the order reaches the
    CR through billing → the Organization-record service → provisioning; a BSS decision reaches it
-   through the one reverse door BSS already uses. A failed call is recorded
+   over the bus, as every other decision of BSS does. A failed call is recorded
    (`last_error`) and retried every tick;
 3. it tells the customer: `overage.spend_limit_reached` (§21, mandatory,
    e-mail to the customer's admin), an audit entry, and the Source document

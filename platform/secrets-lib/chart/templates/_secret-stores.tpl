@@ -15,7 +15,7 @@ of openova.generatedSecrets, never pushed by External Secrets (SEC-140 step 2,
 SEC-200).
 
 Settings, under .Values.openova.secrets (all optional):
-  openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
 */ -}}
 {{- define "openova.secretStores" -}}
 {{- $ctx := . -}}
@@ -23,7 +23,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if hasKey . "ctx" }}{{ $ctx = .ctx }}{{ $in = . }}{{ end -}}
 {{- $ns := include "openova.secretsNamespace" (dict "in" $in "ctx" $ctx) -}}
 {{- $s := ($ctx.Values.openova | default dict).secrets | default dict -}}
-{{- $addr := $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $addr := $s.openbaoAddress | default (include "openova.openbao.address" $ctx) }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -35,7 +35,7 @@ metadata:
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: openbao
@@ -46,6 +46,10 @@ spec:
   provider:
     vault:
       server: {{ $addr | quote }}
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
       path: secret
       version: v2
       auth:
@@ -54,4 +58,5 @@ spec:
           role: eso-ns
           serviceAccountRef:
             name: eso-reader
+{{- include "openova.openbao.listenerTrust" (dict "name" "openbao-listener-trust" "namespace" $ns) }}
 {{- end -}}

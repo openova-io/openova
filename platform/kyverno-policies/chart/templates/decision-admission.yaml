@@ -5,7 +5,11 @@
 # each stated by its message. Rule 1 keeps what was requested, so an approved
 # waiver cannot be stretched past maxDays. Rule 2 compares the approvals index
 # by index (a two-variable comprehension: Kubernetes 1.33 or later). Rule 3
-# compares the e-mail addresses after lowerAscii() on both sides.
+# compares the e-mail addresses after lowerAscii() on both sides. Rules 5
+# and 6 hold a remediation request (CMP-085): dueAt later than requestedAt,
+# and dueAt on a request only, never expiresAt or an approval on one. An
+# admission expression has no clock, so a dueAt already past at creation is
+# refused by catalyst-api against the server's clock, not here.
 #
 # catalyst-api checks the same rules before it commits (package
 # internal/compliance/decisions); this policy refuses an object that reaches
@@ -39,8 +43,10 @@ spec:
         object.spec.requestedAt == oldObject.spec.requestedAt &&
         has(object.spec.expiresAt) == has(oldObject.spec.expiresAt) &&
         (!has(object.spec.expiresAt) || object.spec.expiresAt == oldObject.spec.expiresAt) &&
+        has(object.spec.dueAt) == has(oldObject.spec.dueAt) &&
+        (!has(object.spec.dueAt) || object.spec.dueAt == oldObject.spec.dueAt) &&
         (!has(oldObject.spec.revoked) || (has(object.spec.revoked) && object.spec.revoked == oldObject.spec.revoked)))
-      message: "immutable: decision, organization, target, reason, requestedBy, requestedAt and expiresAt never change, nor does a revocation once present"
+      message: "immutable: decision, organization, target, reason, requestedBy, requestedAt, expiresAt and dueAt never change, nor does a revocation once present"
       reason: Invalid
     - expression: >-
         oldObject == null || (size(object.spec.approvals) >= size(oldObject.spec.approvals) &&
@@ -54,6 +60,17 @@ spec:
         object.spec.decision != 'waive' ||
         (has(object.spec.expiresAt) && timestamp(object.spec.expiresAt) > timestamp(object.spec.requestedAt))
       message: "expiry: a waiver needs expiresAt later than requestedAt"
+      reason: Invalid
+    - expression: >-
+        object.spec.decision != 'remediate' ||
+        (has(object.spec.dueAt) && timestamp(object.spec.dueAt) > timestamp(object.spec.requestedAt))
+      message: "due: a remediation request needs dueAt later than requestedAt"
+      reason: Invalid
+    - expression: >-
+        object.spec.decision == 'remediate' ?
+        (!has(object.spec.expiresAt) && size(object.spec.approvals) == 0) :
+        !has(object.spec.dueAt)
+      message: "remediation: a remediation request has no expiresAt and no approval, and only a remediation request has dueAt"
       reason: Invalid
 ---
 apiVersion: admissionregistration.k8s.io/v1

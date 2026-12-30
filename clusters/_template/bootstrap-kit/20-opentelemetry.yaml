@@ -34,7 +34,7 @@ metadata:
 spec:
   type: oci
   interval: 15m
-  url: oci://ghcr.io/openova-io
+  url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
   secretRef:
     name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
 ---
@@ -60,7 +60,7 @@ spec:
       # 1.2.2: Collector image via Sovereign-local Harbor proxy (#5017 —
       # kyverno harbor-proxy-pull denies the raw docker.io ref on pod
       # recreation).
-      version: 1.2.4
+      version: 1.2.6
       sourceRef:
         kind: HelmRepository
         name: bp-opentelemetry

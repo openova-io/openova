@@ -1,0 +1,86 @@
+# Capability contract: postgres (docs/adr/0020, S6 and S7; format
+# platform/_schemas/capability.schema.json). One Context is one database and one login role on a
+# PostgreSQL server. A consumer reads the keys as files under /bindings/<alias>/ (ADR-0020, S7);
+# there is no composed uri key. The implementation writes EVERY key of the list, a key without a value
+# as an empty string: the store's CSI provider fails the whole mount when a listed key is absent, so
+# only a key that always exists may be listed without knowing the implementation.
+# The probe postgres-v1 of core/cmd/capability-probe checks a binding against this contract.
+apiVersion: catalyst.openova.io/v1
+kind: Capability
+metadata:
+  name: postgres
+spec:
+  title: PostgreSQL database
+  defaultImplementation: bp-postgres
+  compositeKind: PostgresInstance
+  contracts:
+    - version: v1
+      status: current
+      keys:
+        - name: type
+          required: true
+          secret: false
+          description: Constant postgresql.
+        - name: provider
+          required: true
+          secret: false
+          description: Name of the implementation Blueprint, for example bp-postgres.
+        - name: host
+          required: true
+          secret: false
+          description: >-
+            Host name of the read-write endpoint, reachable from every region the consumer runs in.
+            For the in-cluster implementation a service name of the cluster (*.svc.cluster.local).
+        - name: port
+          required: true
+          secret: false
+          description: TCP port of the read-write endpoint, for example 5432.
+        - name: database
+          required: true
+          secret: false
+          description: Database name; the role below owns it.
+        - name: username
+          required: true
+          secret: false
+          description: Login role scoped to this database only.
+        - name: password
+          required: true
+          secret: true
+          description: Password of that role.
+        - name: sslmode
+          required: true
+          secret: false
+          description: >-
+            require, verify-ca or verify-full. The server always speaks TLS; verify-ca and
+            verify-full need a ca.crt that is not empty.
+        - name: ca.crt
+          required: true
+          secret: false
+          description: >-
+            PEM bundle of the server certificate's issuer. Always written; empty when there is none,
+            never empty when sslmode is verify-ca or verify-full.
+      contextFields: []
+      probe: postgres-v1
+  # bp-postgres places its instance in the release's namespace (instance.namespace empty): one instance in
+  # the consumer's own namespace, created by the install route as an Application. bp-postgres-managed fixes
+  # the namespace of a release with Contexts (namespace): one shared server per region, whose Organizations'
+  # Contexts the install route writes into the module's document; no slot installs it, so the route writes
+  # its HelmRelease once into the module (instanceInModule), from the chart repository chartRepository.
+  # contexts are the rules its chart applies to every Context of its section (templates/_helpers.tpl; the
+  # cases of platform/postgres-managed/chart/tests/contexts.json).
+  implementations:
+    - blueprint: bp-postgres
+      namespace: consumer
+    - blueprint: bp-postgres-managed
+      namespace: catalyst-infra
+      sharedInstance: bp-postgres-managed
+      module: postgres-managed
+      instanceInModule: true
+      chartRepository: bp-flux
+      contexts:
+        epoch: "e[1-9][0-9]{0,8}"
+        list: databases
+        namespaceValue: namespace
+        maxContexts: 64
+        maxReason: the most one PostgresInstance holds
+        oneBindingPerStem: true

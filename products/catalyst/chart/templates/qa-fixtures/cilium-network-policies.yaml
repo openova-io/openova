@@ -29,7 +29,6 @@
   registry-pivot, etc.). Without inclusion, the default-deny CCNP blocks them and
   bp-catalyst-platform's --wait never completes. Caught on prov #72 (omantel.biz):
   auto-trigger Job stuck 20m on "catalyst-api not ready HTTP 000000" (DNS+egress denied).
-  newapi — bp-newapi ships an Application namespace whose pods need DNS/apiserver.
 */ -}}
 {{- /*
   #4657 (2026-06-30): huawei-evs-csi + dragonfly + org-services were MISSING — on a
@@ -41,7 +40,7 @@
   platform infra that legitimately need apiserver/DNS egress. (hcloud-csi / other-provider
   CSI namespaces belong here too if a provider runs its CSI in a dedicated ns.)
 */ -}}
-{{- $excludedNamespaces := list "kube-system" "cilium" "flux-system" "catalyst-system" "catalyst" "newapi" "kyverno" "openbao" "keycloak" "gitea" "powerdns" "external-dns" "external-secrets-system" "cert-manager" "harbor" "grafana" "loki" "mimir" "tempo" "alloy" "opentelemetry" "trivy-system" "sigstore-system" "falco" "vpa" "cluster-autoscaler" "cnpg-system" "valkey" "nats-system" "velero" "guacamole" "coraza" "crossplane-system" "huawei-evs-csi" "dragonfly" "org-services" }}
+{{- $excludedNamespaces := list "kube-system" "cilium" "flux-system" "catalyst-system" "catalyst" "kyverno" "openbao" "keycloak" "gitea" "powerdns" "external-dns" "external-secrets-system" "cert-manager" "harbor" "grafana" "loki" "mimir" "tempo" "alloy" "opentelemetry" "trivy-system" "falco" "vpa" "cluster-autoscaler" "cnpg-system" "valkey" "nats-system" "velero" "guacamole" "coraza" "crossplane-system" "huawei-evs-csi" "dragonfly" "org-services" }}
 {{- $qaNs := .Values.qaFixtures.namespace | default "qa-omantel" }}
 {{- if .Values.qaFixtures.networkPolicies.enabled | default true }}
 ---
@@ -113,8 +112,11 @@ metadata:
 spec:
   description: "Allow world + cluster traffic to reach the Cilium Gateway listener; default-deny would otherwise drop all public requests at the gateway."
   endpointSelector:
-    matchLabels:
-      reserved.ingress: ""
+    # The form of Cilium's own example. The dotted label spelling matches
+    # no endpoint since Cilium 1.20.
+    matchExpressions:
+      - key: reserved:ingress
+        operator: Exists
   ingress:
     - fromEntities:
         - world
@@ -275,6 +277,8 @@ spec:
       toPorts:
         - ports:
             - port: "8200"
+              protocol: TCP
+            - port: "8202"
               protocol: TCP
 ---
 # 9/12 — qa-omantel: allow Gitea (Application-controller flux pulls)

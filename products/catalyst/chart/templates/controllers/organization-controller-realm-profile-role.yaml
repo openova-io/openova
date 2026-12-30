@@ -1,0 +1,56 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting organization-controller READ the
+realm profile ConfigMaps the Keycloak chart renders.
+
+An Organization whose product registration asks for a realm profile carries the
+annotation `orgs.openova.io/realm-profile: <name>`; the controller reads the
+ConfigMap `keycloak/realm-profile-<name>` (per_org_realm.go, loadRealmProfile)
+and applies its client profiles, client policies and browser flow to the
+Organization's realm on every reconcile. bp-keycloak renders
+`realm-profile-open-banking` when keycloak.fapi.enabled is true.
+
+WHY A ROLE AND NOT A CLUSTERROLE RULE
+-------------------------------------
+Cluster-wide configmaps were removed from organization-controller-clusterrole.yaml
+on purpose (#1095 CC3 audit). The controller reads the profile through its
+uncached reader (mgr.GetAPIReader()), one get by name, so it needs no list or
+watch: `get` on the named ConfigMaps in the namespace the Keycloak chart renders
+them into is the complete grant. The namespace is the Go constant
+realmProfileNamespace (`keycloak`, bootstrap-kit slot 09's targetNamespace,
+created host-side before this chart installs).
+
+A new realm profile is a new name in resourceNames, in the same change that
+renders its ConfigMap.
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-realm-profile
+  namespace: keycloak
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+rules:
+  # The realm profiles the Keycloak chart renders, by name. `get` only: the
+  # controller never lists, watches or writes them.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["realm-profile-open-banking"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-realm-profile
+  namespace: keycloak
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "organization" }}-realm-profile
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "organization" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

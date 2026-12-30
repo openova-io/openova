@@ -53,9 +53,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,6 +105,37 @@ var httpRouteListGVK = schema.GroupVersionKind{
 // consoleGatewayNamespace helpers (env-overridable, Inviolable
 // Principle #4).
 const tenantRouteDefaultBackendPort = int32(80)
+
+// The condition ConsoleRouteReady: True when this pass wrote the console route,
+// with the browser step of the sign-in bridge (/oidc/auth) in it, in every
+// region. catalyst-api reads it (package orgconsole) before it sends a browser
+// to that step on the Organization's host. A True that no longer holds is
+// withdrawn by the pass that finds it (withdrawServing), whatever status that
+// pass writes later. A controller of an earlier release does not know the
+// condition and may keep one it finds, so catalyst-api reads the routes too.
+const (
+	consoleRouteReadyType       = "ConsoleRouteReady"
+	consoleRouteReasonWritten   = "RouteWritten"
+	consoleRouteReasonNotServed = "NotServedInEveryRegion"
+)
+
+// consoleRouteConditions is ConsoleRouteReady for the outcome of
+// reconcileTenantRoute; none for an Organization without a pool host, for
+// which no route is written.
+func consoleRouteConditions(org *orgapi.Organization, routeErr error) []orgapi.Condition {
+	if strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) == "" {
+		return nil
+	}
+	cond := orgapi.Condition{
+		Type: consoleRouteReadyType, Status: "True", Reason: consoleRouteReasonWritten,
+		Message:            "the console route is written in every region",
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	}
+	if routeErr != nil {
+		cond.Status, cond.Reason, cond.Message = "False", consoleRouteReasonNotServed, routeErr.Error()
+	}
+	return []orgapi.Condition{cond}
+}
 
 // reconcileTenantRoute creates or updates the per-Organization
 // HTTPRoute when `spec.tenantPublic.parentDomain` is set. Returns
@@ -173,7 +207,11 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 	}
 	// catalyst-api rules: health probes, BOTH handover endpoints (the
 	// mothership→Sovereign /auth/handover AND the marketplace→console
-	// /auth/org-handover #4182), and the /api/ + /catalyst/ surfaces the
+	// /auth/org-handover #4182), the browser step of the sign-in bridge
+	// (/oidc/auth: the member's session cookie belongs to this host alone, so
+	// only here can the bridge read it; Exact, as on the Sovereign's console:
+	// the bridge's other endpoints are for the sign-in server), and the
+	// /api/ + /catalyst/ surfaces the
 	// SPA's whoami + every authed fetch hit. The catch-all `/` →
 	// catalyst-ui rule is LAST so the more-specific prefixes win.
 	desiredSpec := map[string]any{
@@ -196,8 +234,18 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 				"matches": []any{
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/handover"}},
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/org-handover"}},
+					map[string]any{"path": map[string]any{"type": "Exact", "value": "/oidc/auth"}},
 				},
 				"backendRefs": apiBackendRefs,
+			},
+			// CTL-205: the gateway forwards nothing under
+			// /api/v1/internal/organizations (no backendRefs; the longest prefix
+			// wins over /api/). Only workloads inside the cluster call it, on
+			// catalyst-api's Service.
+			map[string]any{
+				"matches": []any{
+					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api/v1/internal/organizations"}},
+				},
 			},
 			map[string]any{
 				"matches": []any{
@@ -229,14 +277,50 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 	desired.SetLabels(labels)
 	desired.Object["spec"] = desiredSpec
 
+	// CTL-204 — the route goes into EVERY region the Sovereign serves, as the
+	// listener pair does (#5246): the console ELB pool forwards to every
+	// region's nodes, and catalyst-api's five-minute loop, which wrote the
+	// route into the other regions until CTL-204, is deleted. Once the route is
+	// written in a region, the route catalyst-api named for the same host
+	// (catalyst-ui-<subdomain>-<parent-dashed>) is deleted there: one route per
+	// host, written by one writer; the host is served throughout, by the old
+	// route until the new one exists.
+	legacy := legacyConsoleRouteName(subdomain, parentDomain)
+	res := r.consoleRegionTargets(ctx)
+	changed := false
+	var errs []string
+	for _, tgt := range res.Targets {
+		wrote, err := writeTenantRoute(ctx, tgt.Client, &desired)
+		changed = changed || wrote
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("region %q: %s", tgt.Region, err))
+			continue
+		}
+		gone, err := deleteRouteNamed(ctx, tgt.Client, ns, legacy)
+		changed = changed || gone
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("region %q: %s", tgt.Region, err))
+		}
+	}
+	errs = append(errs, res.unreachedErrors()...)
+	if len(errs) > 0 {
+		return changed, fmt.Errorf("console HTTPRoute %s/%s: %s", ns, name, strings.Join(errs, "; "))
+	}
+	return changed, nil
+}
+
+// writeTenantRoute creates the route, or copies the desired spec and labels
+// onto the live one (preserving resourceVersion + any operator-added
+// annotations), in the cluster of one region.
+func writeTenantRoute(ctx context.Context, c client.Client, desired *unstructured.Unstructured) (bool, error) {
+	ns, name := desired.GetNamespace(), desired.GetName()
 	current := unstructured.Unstructured{}
 	current.SetGroupVersionKind(httpRouteGVK)
-	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &current)
-	if err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &current); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return false, fmt.Errorf("get HTTPRoute %s/%s: %w", ns, name, err)
 		}
-		if err := r.Create(ctx, &desired); err != nil {
+		if err := c.Create(ctx, desired.DeepCopy()); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				// Race: another reconcile created it between Get
 				// and Create. Re-Get + Update on next pass.
@@ -246,15 +330,55 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 		}
 		return true, nil
 	}
-
-	// Update: copy desired spec + labels onto current (preserves
-	// resourceVersion + any operator-added annotations).
-	current.Object["spec"] = desiredSpec
-	current.SetLabels(labels)
-	if err := r.Update(ctx, &current); err != nil {
+	current.Object["spec"] = desired.Object["spec"]
+	current.SetLabels(desired.GetLabels())
+	if err := c.Update(ctx, &current); err != nil {
 		return false, fmt.Errorf("update HTTPRoute %s/%s: %w", ns, name, err)
 	}
 	return true, nil
+}
+
+// legacyConsoleRouteName is the name catalyst-api gave the console route of a
+// host until CTL-204: catalyst-ui-<subdomain>-<parent-dashed>, the org zone
+// dashed, where this controller dashes the console host.
+func legacyConsoleRouteName(subdomain, parentDomain string) string {
+	return "catalyst-ui-" + strings.ToLower(strings.TrimSpace(subdomain)) + "-" + dnsDashed(strings.ToLower(parentDomain))
+}
+
+// deleteRouteNamed deletes one HTTPRoute; absent is success.
+func deleteRouteNamed(ctx context.Context, c client.Client, ns, name string) (bool, error) {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(httpRouteGVK)
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+	if err := c.Delete(ctx, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("delete HTTPRoute %s/%s: %w", ns, name, err)
+	}
+	return true, nil
+}
+
+// teardownConsoleRoutes deletes, in every region, both routes of the console
+// host of the names: this controller's and catalyst-api's former one. The TLS
+// step calls it for the Organization's former host.
+func (r *Reconciler) teardownConsoleRoutes(ctx context.Context, org *orgapi.Organization, names orgConsoleTLSNames) error {
+	ns := r.consoleRouteNamespace()
+	res := r.consoleRegionTargets(ctx)
+	var errs []string
+	for _, tgt := range res.Targets {
+		for _, name := range []string{"catalyst-ui-" + dnsDashed("console."+names.Slug+"."+names.ParentDomain), legacyConsoleRouteName(names.Slug, names.ParentDomain)} {
+			if _, err := deleteRouteNamed(ctx, tgt.Client, ns, name); err != nil {
+				errs = append(errs, fmt.Sprintf("region %q: %s", tgt.Region, err))
+			}
+		}
+	}
+	errs = append(errs, res.unreachedErrors()...)
+	if len(errs) > 0 {
+		return fmt.Errorf("routes of the former host of %s: %s", org.Name, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // tenantRouteNameNS computes the deterministic (namespace, name) of the
@@ -284,64 +408,87 @@ func (r *Reconciler) tenantRouteNameNS(org *orgapi.Organization) (ns, name strin
 // reaps it — it leaks unless explicitly removed (#4459). Returns (changed,
 // err); changed=true iff a route was actually deleted. No-op when the Org
 // had no pool parentDomain. Absent-as-success → idempotent on a re-run.
+//
+// CTL-204 — in EVERY region the route was written into, and both names of the
+// console host: this controller's and the one catalyst-api gave it before
+// CTL-204 (also for an internal Organization, whose route only catalyst-api
+// wrote).
 func (r *Reconciler) teardownTenantRoute(ctx context.Context, org *orgapi.Organization) (bool, error) {
 	ns, name, ok := r.tenantRouteNameNS(org)
-	if !ok {
+	names, hasHost := orgConsoleTLSNamesForOrg(org)
+	if !ok && !hasHost {
 		return false, nil
 	}
-	changed := false
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(httpRouteGVK)
-	obj.SetNamespace(ns)
-	obj.SetName(name)
-	if err := r.Delete(ctx, obj); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("delete HTTPRoute %s/%s: %w", ns, name, err)
-		}
-	} else {
-		changed = true
+	var routeNames []string
+	if ok {
+		routeNames = append(routeNames, name)
 	}
+	if hasHost {
+		routeNames = append(routeNames, legacyConsoleRouteName(names.Slug, names.ParentDomain))
+	}
+	ns = r.consoleRouteNamespace()
+	res := r.consoleRegionTargets(ctx)
+	changed := false
+	var errs []string
+	for _, tgt := range res.Targets {
+		for _, n := range routeNames {
+			gone, err := deleteRouteNamed(ctx, tgt.Client, ns, n)
+			changed = changed || gone
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q: %s", tgt.Region, err))
+			}
+		}
+		reaped, err := r.reapLabelledRoutes(ctx, tgt.Client, org, ns, routeNames)
+		changed = changed || reaped
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("region %q: %s", tgt.Region, err))
+		}
+	}
+	errs = append(errs, res.unreachedErrors()...)
+	if len(errs) > 0 {
+		return changed, fmt.Errorf("remove console HTTPRoute of %s: %s", org.Name, strings.Join(errs, "; "))
+	}
+	return changed, nil
+}
 
-	// #5848 (UAT row R17) — ALSO reap by Org label, not only by the one name
-	// this controller derives.
-	//
-	// The name above is computed from the Org's own hostname, so it finds
-	// exactly the route THIS controller created. Since #5647 made console-route
-	// creation multi-region, a second producer (catalyst-api's emitter) also
-	// writes per-Org routes, and a route it named differently is invisible to a
-	// name-targeted delete — it survives in this very cluster. The R17 walk saw
-	// precisely that: the Org CR, namespace, HelmReleases and Certificates all
-	// reaped cleanly while an HTTPRoute stayed behind, still carrying the
-	// deleted Org's hostname and still DNS-backed.
-	//
-	// The label is the durable identity: every producer stamps
-	// `openova.io/organization: <slug>` (see the create path above), whereas the
-	// NAME is a derivation each producer is free to choose. Reaping on the
-	// selector is therefore both broader and more stable than adding a second
-	// hard-coded name — a third producer would be covered automatically.
-	//
-	// Scope is deliberately narrow: this namespace, this Org's slug. It cannot
-	// touch another Org's routes, and an empty slug short-circuits rather than
-	// selecting `openova.io/organization=""` (which would match nothing useful
-	// and is a shape worth refusing outright).
+// reapLabelledRoutes deletes, in one region, every route labelled with the
+// Organization that is not one of the names already deleted.
+//
+// #5848 (UAT row R17) — ALSO reap by Org label, not only by the names this
+// controller derives. A route another producer named differently is invisible
+// to a name-targeted delete. The R17 walk saw precisely that: the Org CR,
+// namespace, HelmReleases and Certificates all reaped cleanly while an
+// HTTPRoute stayed behind, still carrying the deleted Org's hostname and still
+// DNS-backed.
+//
+// The label is the durable identity: this controller stamps
+// `openova.io/organization: <slug>` (see the create path above), whereas the
+// NAME is a derivation each producer is free to choose.
+//
+// Scope is deliberately narrow: this namespace, this Org's slug. It cannot
+// touch another Org's routes, and an empty slug short-circuits rather than
+// selecting `openova.io/organization=""` (which would match nothing useful
+// and is a shape worth refusing outright).
+func (r *Reconciler) reapLabelledRoutes(ctx context.Context, c client.Client, org *orgapi.Organization, ns string, done []string) (bool, error) {
 	slug := strings.TrimSpace(org.Spec.Slug)
 	if slug == "" {
-		return changed, nil
+		return false, nil
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(httpRouteListGVK)
-	if err := r.List(ctx, list,
+	if err := c.List(ctx, list,
 		client.InNamespace(ns),
 		client.MatchingLabels{"openova.io/organization": slug},
 	); err != nil {
-		return changed, fmt.Errorf("list HTTPRoutes for org %q in %s: %w", slug, ns, err)
+		return false, fmt.Errorf("list HTTPRoutes for org %q in %s: %w", slug, ns, err)
 	}
+	changed := false
 	for i := range list.Items {
 		item := &list.Items[i]
-		if item.GetName() == name {
+		if slices.Contains(done, item.GetName()) {
 			continue // already handled above
 		}
-		if err := r.Delete(ctx, item); err != nil {
+		if err := c.Delete(ctx, item); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}

@@ -1,5 +1,8 @@
 // Package signinmail says where the catalyst-api submits a sign-in code:
 // host, port, sender address and the credential of the submission account.
+// The reading itself is core/controllers/pkg/mailsettings, the one reader the
+// cutover's independence proof dials with as well; this package gives it the
+// catalyst-api's stores.
 //
 // On a Sovereign the setup Job of its own mail server (bootstrap-kit slot
 // 95, chart platform/stalwart-sovereign) writes these settings into the
@@ -16,12 +19,18 @@
 // A Sovereign whose variables document (ConfigMap
 // flux-system/sovereign-variables, contract C5) says MAIL_MODE relay runs no
 // mail server of its own. Its codes go to MAIL_RELAY_HOST:MAIL_RELAY_PORT as
-// MAIL_FROM, with the keys smtp-user and smtp-pass of the Secret
-// catalyst-system/<MAIL_RELAY_SECRET>: a credential the relay issued for
-// this Sovereign alone. In relay mode neither the Secret of the local mail
-// server nor the environment is read; a relay Secret that is absent or
+// MAIL_FROM, with the credential the relay issued for this Sovereign alone:
+// the keys smtp-user and smtp-pass of the Secret
+// catalyst-system/sovereign-mail-relay (RelaySecretName), the one relay
+// Secret the chart mounts, as files under RelayDir (SEC-224). They are read
+// from those files on every send, never through the Kubernetes API and never
+// from the environment. In relay mode neither the Secret of the local mail
+// server nor the environment is read; a relay credential that is absent or
 // incomplete gives the relay's address with no credential, so the relay
-// refuses the code and no other server ever receives it.
+// refuses the code and no other server ever receives it. A document whose
+// MAIL_RELAY_SECRET names another Secret is refused with a message: the
+// catalyst-api does not start (CheckRelay), and no code is sent (Settings
+// Refused), since that Secret is never mounted.
 package signinmail
 
 import (
@@ -34,29 +43,31 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/openova-io/openova/core/controllers/pkg/mailsettings"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
+
+// RelayDir is where the chart mounts the relay Secret's keys smtp-user and
+// smtp-pass. Tests may change it.
+var RelayDir = mailsettings.RelayMount
+
+// RelaySecretName is the one relay Secret the chart mounts under RelayDir
+// (volume mail-relay of the catalyst-api Deployment).
+const RelaySecretName = mailsettings.RelayObject
 
 const (
 	// Namespace and ObjectName name the Secret the mail server's setup Job
 	// writes, and which the catalyst chart reads with Helm lookup.
-	Namespace  = "catalyst-system"
-	ObjectName = "sovereign-smtp-credentials"
+	Namespace  = mailsettings.Namespace
+	ObjectName = mailsettings.ObjectName
 
 	readBudget = 5 * time.Second
-
-	defaultHost = "stalwart-web.stalwart.svc.cluster.local"
-	defaultPort = "587"
-	defaultFrom = "noreply@openova.io"
 )
 
-// Settings is where and as whom a sign-in code is submitted.
-type Settings struct {
-	Host, Port, From, User, Pass string
-}
-
-// Addr is host:port for net/smtp.
-func (s Settings) Addr() string { return s.Host + ":" + s.Port }
+// Settings is where and as whom a sign-in code is submitted. Refused, when
+// set, says why no code may be sent at all.
+type Settings = mailsettings.Settings
 
 // ClientFor builds the client that reads the Secret. A test replaces it; an
 // error or a nil client means no in-cluster identity, and Resolve answers
@@ -79,14 +90,15 @@ func FromEnv() Settings {
 		User: os.Getenv("CATALYST_SMTP_USER"),
 		Pass: os.Getenv("CATALYST_SMTP_PASS"),
 	}
+	d := mailsettings.Defaults()
 	if s.Host == "" {
-		s.Host = defaultHost
+		s.Host = d.Host
 	}
 	if s.Port == "" {
-		s.Port = defaultPort
+		s.Port = d.Port
 	}
 	if s.From == "" {
-		s.From = defaultFrom
+		s.From = d.From
 	}
 	return s
 }
@@ -95,7 +107,9 @@ func FromEnv() Settings {
 // and a password, and the settings of the environment otherwise: when the
 // Secret is absent, unreadable or incomplete, or when the process has no
 // in-cluster identity. It never mixes the two credentials. When the variables
-// document says MAIL_MODE relay, the relay answers instead (relayMode).
+// document says MAIL_MODE relay, the relay answers instead. When it says
+// parent, Refused is mailsettings.ErrParent: the code goes to the parent's
+// notification service, never to a mail server.
 func Resolve(ctx context.Context) Settings {
 	env := FromEnv()
 	cli, err := ClientFor()
@@ -104,63 +118,96 @@ func Resolve(ctx context.Context) Settings {
 	}
 	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
-	if relay, ok := relayMode(ctx, cli); ok {
-		return relay
-	}
-	sec, err := cli.CoreV1().Secrets(Namespace).Get(ctx, ObjectName, metav1.GetOptions{})
-	if err != nil || sec == nil {
-		return env
-	}
-	return fromSecret(sec.Data, env)
+	return mailsettings.Read(ctx, source(cli), env).Settings
 }
 
-// relayMode reads the variables document. ok is false when the document
-// cannot be read or its MAIL_MODE is not relay; the local path answers then.
-// In relay mode host, port and sender are the document's, and the credential
-// is the relay Secret's when it holds both keys, otherwise none.
-func relayMode(ctx context.Context, cli kubernetes.Interface) (Settings, bool) {
-	cm, err := cli.CoreV1().ConfigMaps(upstream.Namespace).Get(ctx, upstream.Name, metav1.GetOptions{})
-	if err != nil || cm == nil {
-		return Settings{}, false
-	}
-	v := func(k string) string { return strings.TrimSpace(cm.Data[k]) }
-	if v("MAIL_MODE") != "relay" {
-		return Settings{}, false
-	}
-	s := Settings{Host: v("MAIL_RELAY_HOST"), Port: v("MAIL_RELAY_PORT"), From: v("MAIL_FROM")}
-	if s.Port == "" {
-		s.Port = defaultPort
-	}
-	name := v("MAIL_RELAY_SECRET")
-	if name == "" {
-		return s, true
-	}
-	sec, err := cli.CoreV1().Secrets(Namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil || sec == nil {
-		return s, true
-	}
-	user := strings.TrimSpace(string(sec.Data["smtp-user"]))
-	pass := strings.TrimSpace(string(sec.Data["smtp-pass"]))
-	if user != "" && pass != "" {
-		s.User, s.Pass = user, pass
-	}
-	return s, true
+// onOwnMailServer says whether the mailbox of address is on this Sovereign's
+// own mail server: its domain is exactly ownMailDomain, in any letter case.
+func onOwnMailServer(ctx context.Context, address string) bool {
+	own := ownMailDomain(ctx)
+	return own != "" && strings.EqualFold(domainOf(address), own)
 }
 
-// fromSecret reads the keys smtp-host, smtp-port, smtp-from, smtp-user and
-// smtp-pass. The Secret wins only as a whole: without its host, user and
-// password the environment answers.
-func fromSecret(data map[string][]byte, env Settings) Settings {
-	v := func(k string) string { return strings.TrimSpace(string(data[k])) }
-	s := Settings{Host: v("smtp-host"), Port: v("smtp-port"), From: v("smtp-from"), User: v("smtp-user"), Pass: v("smtp-pass")}
-	if s.Host == "" || s.User == "" || s.Pass == "" {
-		return env
+// ownMailDomain is the domain this Sovereign's own mail server sends from: that
+// of smtp-from in the Secret the server's setup Job writes. It is "" when no
+// such server answers for this Sovereign: the variables document says relay,
+// none or parent, or the Secret is absent, incomplete or names no sender. The
+// environment is not asked, since its default sender is not this Sovereign's.
+func ownMailDomain(ctx context.Context) string {
+	cli, err := ClientFor()
+	if err != nil || cli == nil {
+		return ""
 	}
-	if s.Port == "" {
-		s.Port = defaultPort
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
+	defer cancel()
+	src := source(cli)
+	src.RelayKey = nil
+	// The reader takes the mode none for local; here none has no own server.
+	none, variables := false, src.Variables
+	src.Variables = func(ctx context.Context) (map[string]string, error) {
+		doc, err := variables(ctx)
+		none = strings.TrimSpace(doc["MAIL_MODE"]) == "none"
+		return doc, err
 	}
-	if s.From == "" {
-		s.From = env.From
+	r := mailsettings.Read(ctx, src, Settings{})
+	if none || r.Relay || r.Parent || r.Refused != nil || r.Incomplete != nil {
+		return ""
 	}
-	return s
+	return domainOf(r.From)
+}
+
+// domainOf returns what follows the last @ of address, "" without one.
+func domainOf(address string) string {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return ""
+	}
+	return strings.TrimSpace(address[at+1:])
+}
+
+// CheckRelay is the start check of the catalyst-api: it returns the refusal
+// of a variables document in relay mode whose MAIL_RELAY_SECRET names a
+// Secret other than RelaySecretName, and nil otherwise, also when there is no
+// in-cluster identity or the document cannot be read. MAIL_MODE parent and an
+// unknown mode do not stop the start: they are refused where a mail is sent.
+func CheckRelay(ctx context.Context) error {
+	cli, err := ClientFor()
+	if err != nil || cli == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
+	defer cancel()
+	src := source(cli)
+	src.Local, src.RelayKey = nil, nil
+	r := mailsettings.Read(ctx, src, Settings{})
+	if !r.Relay {
+		return nil
+	}
+	return r.Refused
+}
+
+// source gives the reader the catalyst-api's stores: the variables document
+// and the local server's Secret through the Kubernetes API, the relay's keys
+// from the files under RelayDir only.
+func source(cli kubernetes.Interface) mailsettings.Source {
+	return mailsettings.Source{
+		Variables: func(ctx context.Context) (map[string]string, error) {
+			cm, err := cli.CoreV1().ConfigMaps(upstream.Namespace).Get(ctx, upstream.Name, metav1.GetOptions{})
+			if err != nil || cm == nil {
+				return nil, err
+			}
+			return cm.Data, nil
+		},
+		Local: func(ctx context.Context) (map[string][]byte, error) {
+			sec, err := cli.CoreV1().Secrets(Namespace).Get(ctx, ObjectName, metav1.GetOptions{})
+			if err != nil || sec == nil {
+				return nil, err
+			}
+			return sec.Data, nil
+		},
+		RelayKey: func(_ context.Context, key string) (string, error) {
+			return secretfile.ReadFrom(RelayDir, key)
+		},
+		RelayAt: RelayDir,
+	}
 }

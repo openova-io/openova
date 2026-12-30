@@ -9,7 +9,8 @@
 #   2. grafana.ini reads the client secret from the mounted file.
 #   3. The grafana container mounts the CSI volume of SecretProviderClass
 #      grafana-sso read-only at /var/run/secrets/openova, and its envFrom is
-#      exactly ConfigMap grafana-sso-settings.
+#      exactly ConfigMap grafana-sso-settings and the optional ConfigMap
+#      grafana-database-settings of the static database login (SEC-292).
 #   4. SecretProviderClass grafana-sso: provider openbao, role workload,
 #      audience openbao, one object client-secret from key client_secret of
 #      mounted/data/<namespace>/shared/sso-oidc/e1, no secretObjects.
@@ -37,7 +38,7 @@ render() {  # $1 = output file, the rest: helm flags
   "$helm" template grafana "${chart_dir}" -n grafana "$@" >"${out}" 2>"${tmp}/err" \
     || { echo "helm template failed:"; cat "${tmp}/err"; exit 1; }
 }
-render "${tmp}/fqdn.yaml" --set sso.sovereignFqdn=t01.omani.works --api-versions external-secrets.io/v1beta1
+render "${tmp}/fqdn.yaml" --set sso.sovereignFqdn=t01.omani.works --api-versions external-secrets.io/v1
 render "${tmp}/nohint.yaml" --set sso.sovereignFqdn=t01.omani.works --set sso.idpHint=
 render "${tmp}/default.yaml"
 render "${tmp}/off.yaml" --set sso.enabled=false
@@ -64,14 +65,14 @@ check "3 the grafana container mounts volume openova-secrets read-only at /var/r
 check "3 volume openova-secrets is the CSI volume of SecretProviderClass grafana-sso" \
   "$(q "${dep}"' | .volumes[] | select(.name == "openova-secrets") | .csi.driver + " " + (.csi.readOnly | tostring) + " " + .csi.volumeAttributes.secretProviderClass' "${f}")" \
   "secrets-store.csi.k8s.io true grafana-sso"
-check "3 the grafana container takes its environment from ConfigMap grafana-sso-settings only" \
+check "3 the grafana container takes its environment from ConfigMap grafana-sso-settings and the optional grafana-database-settings only" \
   "$(q "${dep}"' | .containers[] | select(.name == "grafana") | .envFrom | to_json(0)' "${f}")" \
-  '[{"configMapRef":{"name":"grafana-sso-settings","optional":false}}]'
+  '[{"configMapRef":{"name":"grafana-sso-settings","optional":false}},{"configMapRef":{"name":"grafana-database-settings","optional":true}}]'
 
 check "4 one SecretProviderClass grafana-sso in namespace grafana" "$(q "${spc}"' | length' "${f}")" 1
 check "4 its provider, role, audience and address" \
   "$(q "${spc}"' | .[0].spec | .provider + " " + .parameters.roleName + " " + .parameters.audience + " " + .parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 check "4 its one object is client_secret of mounted/data/grafana/shared/sso-oidc/e1" \
   "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | to_json(0)' "${f}")" \
   '[{"objectName":"client-secret","secretPath":"mounted/data/grafana/shared/sso-oidc/e1","secretKey":"client_secret"}]'

@@ -1,7 +1,7 @@
 // Package openova is the OpenOva adapter of the chargeback application
 // (ADR-0014 D2, case 1 of D3): built into the same binary, active only on
 // the `sovereign` profile with in-cluster Kubernetes access. It contributes
-// three things the standalone engine works without:
+// four things the standalone engine works without:
 //
 //   - Organization → Customer sync (orgsync.go): list+watch Organization CRs
 //     and upsert one app-internal Customer per Organization, including its
@@ -12,6 +12,10 @@
 //   - The billing hook (billinghook.go): the D6 seam — an issued statement
 //     for a real-billing Organization becomes a credit debit via
 //     POST /billing/metering/record.
+//   - The committed offer (offerseed.go): the commerce-offer ConfigMap the
+//     platform commits after a publication, read at start so an engine
+//     without packages adopts it, and watched so the store marks the
+//     version the cluster holds and reports a publication left open.
 //
 // The `operator-central` profile never runs any of this (ADR-0014 D10):
 // the engine's collectors, ledger, rating and statements have no Catalyst

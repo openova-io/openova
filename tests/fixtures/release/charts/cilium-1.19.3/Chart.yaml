@@ -1,0 +1,9 @@
+# A stand-in for the chart cilium 1.19.3 of https://helm.cilium.io, the dependency of
+# platform/cilium/chart, so that the go test of the release builder downloads nothing
+# (core/cmd/sovereign-ops/internal/releasebuild, TestTheReleaseListsTheMeshAPIServer). It holds
+# only the mesh API server: its switch clustermesh.useAPIServer and its image, with the values
+# of the upstream chart (values.yaml lines 3710-3714 of cilium-1.19.3.tgz) and the form of its
+# helper cilium.image (repository:tag@digest).
+apiVersion: v2
+name: cilium
+version: 1.19.3

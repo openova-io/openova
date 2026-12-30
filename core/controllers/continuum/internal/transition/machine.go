@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 // step is one (phase, member) cell of a transition.
@@ -90,6 +91,105 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 	return d > p.RegionLoss, d
 }
 
+// outdated says why rec is a record of an earlier state of the group, or "".
+// It is one when the lease was put back to an older state, or when the
+// Application was deleted during a move and installed again under its name.
+//
+// The first step of a move names the new primary in the old primary's file,
+// and finished steps are not looked at again. A file that names its own region
+// after that step would be a second primary once the move promotes, so the
+// record is not followed: Plan starts from the files instead, with a new
+// demotion token, or is Blocked when they disagree.
+func outdated(g Group, rec *Record, v View) string {
+	if rec == nil || !rec.InFlight() && !rec.LossMode {
+		return "" // a finished planned move decides nothing
+	}
+	trafficOff := map[string]bool{}
+	for _, a := range rec.Activity {
+		trafficOff[a.ID] = a.State == StateSucceeded
+	}
+	for _, m := range g.Members {
+		if !trafficOff[step{PhaseTrafficOff, m}.id()] {
+			continue
+		}
+		for _, r := range m.Regions {
+			f := v.Files[m.Key()][r]
+			if r == rec.To || !f.Exists {
+				continue
+			}
+			if p := f.Fields.Primary; p == r || r == rec.From && p != rec.To {
+				return fmt.Sprintf("it had moved %s off %s, but the file of %s names %q as the primary", m.App, rec.From, r, p)
+			}
+		}
+	}
+	return ""
+}
+
+// overtaken reports whether the group is already where rec, a planned move in
+// flight, would take it, but not by that move: every file names the new
+// primary and its databases run as primary there, without the token of rec. A
+// person named the running primary to end a Blocked group, for example. The
+// move writes its token into the new primary's file before that database can
+// promote, so a move that is under way is never overtaken. To follow rec would
+// write its token over the one in the file and wait for a promotion with it
+// that never comes.
+func overtaken(g Group, rec *Record, committed string, v View) bool {
+	if !rec.InFlight() || rec.LossMode || rec.From == rec.To || committed != rec.To {
+		return false
+	}
+	other := false
+	for _, m := range g.Members {
+		if !m.Stateful {
+			continue
+		}
+		db := v.Regions[rec.To].Members[m.Key()].DB
+		if !db.Primary || db.RunningPrimary != True {
+			return false
+		}
+		tok := rec.Tokens[m.Key()]
+		other = other || tok == "" || tok != v.Files[m.Key()][rec.To].Fields.PromotionToken
+	}
+	return other
+}
+
+// secondPrimary names a database outside region to that runs as a primary, or
+// does not show that it runs none. Empty when every other region answers and
+// none runs one.
+func secondPrimary(g Group, to string, v View) string {
+	for _, m := range g.Members {
+		if !m.Stateful {
+			continue
+		}
+		for _, r := range m.Regions {
+			ms := v.Regions[r].Members[m.Key()]
+			switch {
+			case r == to || ms.DB.RunningPrimary == False:
+			case ms.DB.RunningPrimary == True:
+				return fmt.Sprintf("the one of %s in %s runs as a primary too", m.App, r)
+			default:
+				return fmt.Sprintf("the one of %s in %s does not show whether it runs as a primary", m.App, r)
+			}
+		}
+	}
+	return ""
+}
+
+// closeSteps ends the steps a closed move did not do. The state is succeeded,
+// as for every step with nothing to do; the message says why.
+func (r *Record) closeSteps(now time.Time) {
+	for i := range r.Activity {
+		a := &r.Activity[i]
+		if a.State == StateSucceeded {
+			continue
+		}
+		if a.StartedAt == "" {
+			a.StartedAt = ts(now)
+		}
+		a.State, a.FinishedAt = StateSucceeded, ts(now)
+		a.Message = fmt.Sprintf("not done by this move, and not needed: %s runs the primary already", r.To)
+	}
+}
+
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
@@ -141,22 +241,45 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		return res
 	}
 
-	// 3. Which transition (if any) applies.
+	// 3. Which transition (if any) applies. A record that the files have left
+	// behind is none: the files say where the writer is.
+	unexplained := "no transition record explains it"
+	if rec != nil {
+		unexplained = fmt.Sprintf("the last recorded move (%s) is finished and does not explain it", rec.ID)
+	}
+	if why := outdated(g, rec, v); why != "" {
+		unexplained = fmt.Sprintf("the recorded move (%s) is of an earlier state: %s", rec.ID, why)
+		rec = nil
+	}
 	desiredLost, _ := lost(v, desired, p)
-	inFlight := rec != nil && rec.Outcome != OutcomeConverged
+	inFlight := rec.InFlight()
 	switch {
-	case rec != nil && rec.LossMode && desiredLost:
+	case rec != nil && rec.LossMode && desiredLost && rec.To != desired:
 		// A region-loss move away from the declared primary stands while
 		// that region is still lost; when it returns, the declared
-		// placement is converged onto again (a planned move back).
+		// placement is converged onto again (a planned move back). A move
+		// TO the declared primary says nothing about the loss of that one.
+	case committed == desired && overtaken(g, rec, committed, v):
+		if second := secondPrimary(g, desired, v); second != "" {
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("two databases may run as the primary: every region file names %s, and its database runs as the primary, but %s. Nothing is committed, and the recorded move (%s) stays open. Read the database in every region before anything is changed in Git", desired, second, rec.ID)
+			return res
+		}
+		rec = paused(rec, v, p).clone()
+		rec.Interruption = nil
+		res.Outcome, res.Record = OutcomeConverged, rec
+		res.Message = fmt.Sprintf("every region file names %s, and its database runs as the primary, but not by the recorded move (%s): that move is closed", desired, rec.ID)
+		rec.closeSteps(v.Now)
+		rec.settle(res.Outcome, res.Message, v.Now)
+		return res
 	case inFlight && rec.To == desired:
 		// Continue the recorded transition.
 	case committed == desired:
 		// Steady state — unless the primary's region is lost.
 		if l, d := lost(v, desired, p); l {
-			if !p.AutoPromoteOnRegionLoss {
+			if !p.mayMoveOnLoss(desired) {
 				res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false — nothing committed (restore the region, or change Primary in placement)", desired, d.Round(time.Second))
+				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — nothing committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
 				return res
 			}
 			survivor := ""
@@ -178,7 +301,15 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		}
 	default:
 		from := committed
-		if from == "" && rec != nil {
+		if from == "" && !inFlight {
+			// A finished move left every file on one primary, so it does not
+			// say where the writer is now: a move it knows nothing of is
+			// under way. Taking its From would promote without a token.
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("region files disagree on the primary, and %s. Nothing is committed. Find the region whose database is the running primary and name it in every region file in Git; the move then starts from there", unexplained)
+			return res
+		}
+		if from == "" {
 			// A previous transition was re-targeted mid-way: its data-primary
 			// commit decides where the writer is now.
 			from = rec.From
@@ -188,11 +319,6 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 					break
 				}
 			}
-		}
-		if from == "" {
-			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-			res.Message = "region files disagree on the primary and no transition record explains it — fix the files in Git"
-			return res
 		}
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every
@@ -424,7 +550,7 @@ func (e evaluator) eval(s step) evalResult {
 		ms, rv := e.obs(m, from)
 		if !rv.Reachable {
 			if l, dur := lost(e.v, from, e.p); l {
-				if e.p.AutoPromoteOnRegionLoss {
+				if e.p.mayMoveOnLoss(from) {
 					if d.Restoring {
 						// Never promote elsewhere while the lost region's
 						// file names itself primary: it would come back a
@@ -434,7 +560,7 @@ func (e evaluator) eval(s step) evalResult {
 						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost while its demotion was issued again; its file names the new primary again before the promotion")
 					}
 					e.rec.LossMode = true
-					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss)", from, dur.Round(time.Second))}
+					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss, or the writer promoted away from it)", from, dur.Round(time.Second))}
 				}
 				return evalResult{msg: fmt.Sprintf("region %s unreachable for %s; autoPromoteOnRegionLoss=false — waiting for the region", from, dur.Round(time.Second)), interruption: note}
 			}
@@ -560,6 +686,12 @@ func (e evaluator) eval(s step) evalResult {
 			return evalResult{msg: fmt.Sprintf("waiting: Application Serving=False in %s", to)}
 		case True:
 			return evalResult{done: true, msg: "serving in " + to}
+		}
+		// Unknown because nothing is declared or observable does not hold the
+		// move. Unknown because the gateway took no connection does: traffic
+		// would go to a region that cannot take it. PhaseTimeout bounds it.
+		if ms.ServingReason == serving.ReasonGatewayUnreachable {
+			return evalResult{msg: fmt.Sprintf("waiting: no connection to the gateway in %s (Serving=Unknown, %s)", to, ms.ServingReason)}
 		}
 		return evalResult{done: true, msg: fmt.Sprintf("HelmRelease Ready in %s (Serving not observable from %s's region)", to, to)}
 	}

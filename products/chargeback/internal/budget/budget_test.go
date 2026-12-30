@@ -167,7 +167,7 @@ func TestStatusWireShape(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"id", "name", "customer_id", "customer_name", "amount", "currency", "period", "actual", "forecast", "pct_actual", "pct_forecast", "status", "thresholds"} {
+	for _, k := range []string{"id", "name", "customer_id", "customer_name", "amount", "currency", "period", "actual", "forecast", "pct_actual", "pct_forecast", "status", "status_reason", "thresholds"} {
 		if _, ok := m[k]; !ok {
 			t.Fatalf("status JSON lacks %q: %s", k, b)
 		}
@@ -225,8 +225,13 @@ type fakeStore struct {
 	mu      sync.Mutex
 	budgets []store.Budget
 	actual  map[string]store.Decimal // budget id → month total
-	alerts  map[alertKey]time.Time
-	audits  []string
+	// unpriced and unconverted are what the fake explorer leaves out of a
+	// customer's total.
+	unpriced    map[string][]store.UnpricedSKU
+	unconverted map[string][]store.UnconvertedCurrency
+	explored    []string
+	alerts      map[alertKey]time.Time
+	audits      []string
 }
 
 func (f *fakeStore) Explore(_ context.Context, _ store.Scope, q store.CostQuery) (store.ExploreResult, error) {
@@ -237,7 +242,8 @@ func (f *fakeStore) Explore(_ context.Context, _ store.Scope, q store.CostQuery)
 	if total == "" {
 		total = "0"
 	}
-	return store.ExploreResult{Granularity: "day", Total: store.CostTotal{Current: total}}, nil
+	f.explored = append(f.explored, q.CustomerID)
+	return store.ExploreResult{Granularity: "day", Total: store.CostTotal{Current: total}, Unpriced: f.unpriced[q.CustomerID], Unconverted: f.unconverted[q.CustomerID]}, nil
 }
 
 func (f *fakeStore) ListBudgetAlerts(_ context.Context, id string) ([]store.BudgetAlert, error) {
@@ -356,17 +362,91 @@ func TestEvaluatorRecordsEachCrossingOnce(t *testing.T) {
 	}
 }
 
-// Run honours the initial delay and stops with the context.
-func TestEvaluatorRunStopsWithContext(t *testing.T) {
-	fs := &fakeStore{alerts: map[alertKey]time.Time{}, actual: map[string]store.Decimal{}}
-	ev := &Evaluator{Store: fs, Mail: &fakeMail{}, InitialDelay: 5 * time.Millisecond, Interval: 5 * time.Millisecond}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	done := make(chan struct{})
-	go func() { ev.Run(ctx); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return after the context ended")
+// RunFor evaluates the budgets of the written customers and every global
+// budget, and no other customer's; the customer "" is the global budgets
+// alone; no customer is no evaluation.
+func TestEvaluatorRunForTheseCustomersAndTheGlobalBudgets(t *testing.T) {
+	acme, sohar := "c-acme", "c-sohar"
+	fs := &fakeStore{
+		budgets: []store.Budget{
+			{ID: "b-acme", Name: "Acme cap", CustomerID: &acme, Amount: "100", Currency: "OMR", Thresholds: []int{50}, Active: true},
+			{ID: "b-sohar", Name: "Sohar cap", CustomerID: &sohar, Amount: "100", Currency: "OMR", Thresholds: []int{50}, Active: true},
+			{ID: "b-all", Name: "Sovereign cap", Amount: "1000", Currency: "OMR", Thresholds: []int{50}, Active: true},
+		},
+		actual: map[string]store.Decimal{acme: "60", sohar: "60", "": "600"},
+		alerts: map[alertKey]time.Time{},
+	}
+	now := time.Date(2026, 9, 8, 10, 0, 0, 0, time.UTC)
+	ev := &Evaluator{Store: fs, Mail: &fakeMail{}, Now: func() time.Time { return now }}
+
+	rep, err := ev.RunFor(context.Background(), nil)
+	if err != nil || rep.Budgets != 0 || len(fs.explored) != 0 {
+		t.Fatalf("no customer must evaluate nothing: rep=%+v explored=%v err=%v", rep, fs.explored, err)
+	}
+	rep, err = ev.RunFor(context.Background(), []string{acme})
+	if err != nil || rep.Budgets != 2 || rep.Crossings != 2 {
+		t.Fatalf("RunFor(acme) = %+v, %v", rep, err)
+	}
+	if _, ok := fs.alerts[alertKey{"b-sohar", "2026-09", 50}]; ok {
+		t.Fatalf("RunFor(acme) evaluated Sohar's budget: %v", fs.alerts)
+	}
+	if strings.Join(fs.explored, ",") != acme+"," {
+		t.Fatalf("explored %q, want Acme's and the global budget", fs.explored)
+	}
+	fs.explored = nil
+	rep, err = ev.RunFor(context.Background(), []string{""})
+	if err != nil || rep.Budgets != 1 || strings.Join(fs.explored, ",") != "" || len(fs.explored) != 1 {
+		t.Fatalf("RunFor(\"\") = %+v explored=%q, want the global budget alone", rep, fs.explored)
+	}
+}
+
+// A total that leaves rows out is a lower bound: below the cap it is not
+// known — never "ok" — and the evaluator reports it with its reason; above
+// the cap it is exceeded, and the crossings it proves are recorded.
+func TestStatusUnknownWhenTheTotalLeavesRowsOut(t *testing.T) {
+	acme, sohar := "c-acme", "c-sohar"
+	fs := &fakeStore{
+		budgets: []store.Budget{
+			{ID: "b-acme", Name: "Acme cap", CustomerID: &acme, Amount: "100", Currency: "OMR", Thresholds: []int{50, 100}, Active: true},
+			{ID: "b-sohar", Name: "Sohar cap", CustomerID: &sohar, Amount: "100", Currency: "OMR", Thresholds: []int{50, 100}, Active: true},
+		},
+		actual: map[string]store.Decimal{acme: "10", sohar: "130"},
+		alerts: map[alertKey]time.Time{},
+		unpriced: map[string][]store.UnpricedSKU{
+			acme:  {{SKU: "gpu.a100.hour", Unit: "hour", Quantity: "40", Resources: 1}},
+			sohar: {{SKU: "gpu.a100.hour", Unit: "hour", Quantity: "40", Resources: 1}},
+		},
+		unconverted: map[string][]store.UnconvertedCurrency{acme: {{Currency: "EUR", Records: 3, Cost: "12"}}},
+	}
+	now := time.Date(2026, 9, 8, 10, 0, 0, 0, time.UTC)
+
+	st, err := StatusFor(context.Background(), fs, store.OperatorScope, fs.budgets[0], now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != StatusUnknown || st.Reason != "no rate for gpu.a100.hour; no exchange rate for EUR" {
+		t.Fatalf("Acme at 10 of 100 with rows left out = %q (%q), want unknown with its reason", st.Status, st.Reason)
+	}
+	st, err = StatusFor(context.Background(), fs, store.OperatorScope, fs.budgets[1], now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != StatusExceeded || st.Reason != "no rate for gpu.a100.hour" {
+		t.Fatalf("Sohar at 130 of 100 with rows left out = %q (%q), want exceeded on the lower bound", st.Status, st.Reason)
+	}
+
+	ev := &Evaluator{Store: fs, Mail: &fakeMail{}, Now: func() time.Time { return now }}
+	rep, err := ev.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Unknown) != 1 || rep.Unknown[0].BudgetID != "b-acme" || *rep.Unknown[0].CustomerID != acme || !strings.Contains(rep.Unknown[0].Reason, "no rate for gpu.a100.hour") {
+		t.Fatalf("unknown = %+v, want Acme's budget with its reason", rep.Unknown)
+	}
+	if rep.Crossings != 2 || len(fs.alerts) != 2 {
+		t.Fatalf("the crossings Sohar's lower bound proves must be recorded: rep=%+v alerts=%v", rep, fs.alerts)
+	}
+	if _, ok := fs.alerts[alertKey{"b-acme", "2026-09", 50}]; ok {
+		t.Fatalf("Acme's unknown standing recorded a crossing: %v", fs.alerts)
 	}
 }

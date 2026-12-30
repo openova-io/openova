@@ -1,3 +1,6 @@
+// Package orgnames is the registrar step of the Organization pool domains of
+// a parent (SOV-330). The names themselves are written by the
+// organization-controller alone (CTL-202).
 package orgnames
 
 import (

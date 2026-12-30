@@ -1,0 +1,66 @@
+---
+# Test of playbooks/harden.yml: runs the remediation against a container with an SSH
+# server with one rule disabled by a tailoring file, then evaluates the whole
+# profile again with playbooks/hardening.yml, and asserts that a rule that failed
+# passes after the run and that the disabled rule was left alone (it is not in the
+# remediation results and it still fails), then that nothing is left on the target.
+# Run without an inventory, from the content folder, with the data stream of the
+# target's release, a tailoring file that unselects one rule the target fails and
+# the id of the tailored profile in that file:
+#   ansible-playbook tests/harden.yml -e data_stream=/path/to/ssg-debian13-ds.xml \
+#     -e profile_id=<profile> -e content_release=<release> \
+#     -e disabled_tailoring=/path/to/tailoring.xml -e disabled_profile_id=<tailored profile> \
+#     -e disabled_rule=<rule id>
+# A RHEL-family target is given with -e target_image=<image>@sha256:<digest>.
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-harden
+
+- name: Run the remediation with the rule disabled
+  ansible.builtin.import_playbook: ../playbooks/harden.yml
+  vars:
+    tailoring_file: "{{ disabled_tailoring }}"
+    tailored_profile_id: "{{ disabled_profile_id }}"
+
+- name: Evaluate the whole profile after the remediation
+  ansible.builtin.import_playbook: ../playbooks/hardening.yml
+
+- name: Check the evidence
+  hosts: localhost
+  gather_facts: false
+  vars:
+    evidence: "{{ hostvars['target'].evidence_dir }}"
+  tasks:
+    - name: Read the remediation results and the evaluation after it
+      ansible.builtin.set_fact:
+        remediated: "{{ lookup('file', evidence + '/harden.results.json') | from_json }}"
+        after: "{{ lookup('file', evidence + '/hardening.results.json') | from_json }}"
+
+    - name: Read the result file and the marker
+      ansible.builtin.stat:
+        path: "{{ evidence }}/{{ item }}"
+      loop: [harden.arf.xml, harden.completed]
+      register: evidence_files
+
+    - name: Find the rules the remediation fixed
+      ansible.builtin.set_fact:
+        fixed_rules: "{{ remediated.rules | selectattr('result', 'equalto', 'fixed') | map(attribute='id') | list }}"
+        passing_after: "{{ after.rules | selectattr('result', 'equalto', 'pass') | map(attribute='id') | list }}"
+        disabled_after: "{{ after.rules | selectattr('id', 'equalto', disabled_rule) | map(attribute='result') | list }}"
+
+    - name: Verify a failing rule passes and the disabled rule was left alone
+      ansible.builtin.assert:
+        that:
+          - remediated.schema == 'openova.io/machine-hardening-results/v1'
+          - remediated.profileId == profile_id
+          - evidence_files.results | map(attribute='stat.exists') | min
+          - fixed_rules | length > 0
+          - fixed_rules | difference(passing_after) | length == 0
+          - disabled_rule not in (remediated.rules | map(attribute='id') | list)
+          - disabled_after == ['fail']
+
+- name: Check the target
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-harden

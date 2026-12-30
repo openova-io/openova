@@ -1,0 +1,28 @@
+{{- include "kagent.validate" . }}
+{{- /*
+One ModelConfig per model alias, named as the alias: the model gateway's
+OpenAI-compatible endpoint with the alias as the model. The ModelConfig names no
+key: with tokenPassthrough the runtime sends the caller's own token, and the
+gateway decides by it whether the Organization may use the alias. An alias the
+gateway does not serve fails there, not here.
+*/ -}}
+{{- if not .Values.cluster }}
+{{- range $alias := .Values.aliases }}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: {{ $alias }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-controller" "ctx" $) | nindent 4 }}
+spec:
+  provider: OpenAI
+  model: {{ $alias }}
+  openAI:
+    baseUrl: {{ $.Values.modelGateway.url | quote }}
+    apiFormat: chatCompletions
+  stream: true
+  tokenPassthrough: true
+{{- end }}
+{{- end }}

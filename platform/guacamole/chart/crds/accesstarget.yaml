@@ -29,7 +29,9 @@ spec:
           description: |
             AccessTarget says what a person may reach in a session, and under which rules
             (ADR-0033). It is desired state: Flux applies it from Git, and the access
-            controller writes only its status. Its grants live in the same namespace.
+            controller writes only its status and, for kind ssh or rdp, the finalizer that holds
+            it until its OpenBao SSH role or account library is removed. Its grants live in the
+            same namespace.
           required: [spec]
           properties:
             apiVersion: {type: string}
@@ -41,14 +43,43 @@ spec:
               x-kubernetes-validations:
                 - rule: "(self.kind == 'pod') == has(self.pod)"
                   message: spec.pod is required when spec.kind is pod, and forbidden otherwise
+                - rule: "(self.kind == 'ssh') == has(self.ssh)"
+                  message: spec.ssh is required when spec.kind is ssh, and forbidden otherwise
+                # ACC-132
+                - rule: "(self.kind == 'database') == has(self.database)"
+                  message: spec.database is required when spec.kind is database, and forbidden otherwise
+                # A session's database user dies with the session's login to OpenBao, which lives one hour; the
+                # default maxDuration (1h) is too long, so a target of kind database names its own. The API server
+                # fills the defaults (policy {}, maxDuration 1h) before it checks a rule, so both fields are present.
+                - rule: "self.kind != 'database' || duration(self.policy.maxDuration) <= duration('55m')"
+                  message: spec.policy.maxDuration must be at most 55m when spec.kind is database
+                # ACC-222: a target of kind rdp names its machine and the accounts its sessions borrow.
+                - rule: "(self.kind == 'rdp') == has(self.rdp)"
+                  message: spec.rdp is required when spec.kind is rdp, and forbidden otherwise
+                # A session's account is checked out for 55 minutes under a login to OpenBao of 55 minutes, and
+                # checked in when that login is revoked; a longer session would outlive its account.
+                - rule: "self.kind != 'rdp' || duration(self.policy.maxDuration) <= duration('55m')"
+                  message: spec.policy.maxDuration must be at most 55m when spec.kind is rdp
+                # ACC-211: a target of kind web names its page and the hosts its browser may reach.
+                - rule: "(self.kind == 'web') == has(self.web)"
+                  message: spec.web is required when spec.kind is web, and forbidden otherwise
+                # ACC-202: a review that acts on what is typed needs the key strokes; the defaults
+                # (review mode advisory, recording keystrokes false) are filled before this rule runs.
+                - rule: "self.policy.review.mode != 'enforce' || self.policy.recording.keystrokes"
+                  message: spec.policy.review.mode enforce needs spec.policy.recording.keystrokes true
               properties:
                 kind:
                   type: string
-                  enum: [pod]
-                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API.
+                  enum: [pod, ssh, database, rdp, web]
+                  description: How the target is reached. pod is a set of pods entered through the Kubernetes API; ssh is a machine entered over SSH with a certificate of five minutes for each session; database is a database entered with its command-line client, as a user made for the session alone; rdp is a Windows machine entered over RDP as a directory account checked out for the session alone; web is a web application opened in a browser that runs in the session's pod, keeps no profile and is shown over VNC.
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
+                region:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                  description: The region of the Sovereign whose cluster runs what the target reaches. Only that region's controller opens a session of the target, and a person who opens one in another region is sent to that region's broker. Empty, every region serves it.
                 pod:
                   type: object
                   required: [selector]
@@ -59,6 +90,226 @@ spec:
                       maxProperties: 8
                       additionalProperties: {type: string, maxLength: 63}
                       description: Labels of the pods that may be entered, among the pods of the target's own namespace and no other.
+                # ACC-131: the controller writes the OpenBao SSH role acc.<namespace>.<name> from it.
+                ssh:
+                  type: object
+                  required: [principals]
+                  description: |
+                    A machine that trusts the OpenBao SSH engine's certificate authority for user
+                    certificates. A session's certificate names one of the principals, lives five
+                    minutes, carries the session's UID as its key identifier and allows no forwarding.
+                    The machine is named by exactly one of host and machineRef; a node of the cluster
+                    (node true) by its host, an IPv4 address.
+                  # ACC-245: a machine the platform built is named by its Machine, whose address the controller reads.
+                  # ACC-240: a node of the cluster trusts the authority through the node-ssh-trust Plan.
+                  x-kubernetes-validations:
+                    - rule: "has(self.host) != has(self.machineRef)"
+                      message: spec.ssh names its machine by exactly one of host and machineRef
+                    - rule: "!has(self.node) || !self.node || (has(self.host) && self.host.matches('^[0-9]{1,3}([.][0-9]{1,3}){3}$'))"
+                      message: spec.ssh of a node of the cluster names the node by its host, an IPv4 address
+                    # The accounts a platform machine's image or system already has (kinds.ReservedLogins, access_logins of the modules).
+                    - rule: "(!has(self.machineRef) && !(has(self.node) && self.node)) || self.principals.all(p, !(p in ['root', 'catalyst-ops', 'ubuntu', 'debian', 'admin', 'ec2-user', 'centos', 'rocky', 'almalinux', 'fedora', 'cloud-user', 'opc', 'core', 'default', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp', 'proxy', 'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-resolve', 'messagebus', 'sshd', 'syslog', '_apt', 'tss', 'uuidd', 'tcpdump', 'landscape', 'pollinate', 'lxd', 'usbmux']))"
+                      message: spec.ssh.principals of a target with machineRef or of a node name no account the machine's image or system already has
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                      description: The machine, an IPv4 address or a DNS name.
+                    machineRef:
+                      type: object
+                      required: [name]
+                      description: A Machine (machines.openova.io) of the target's own namespace. The controller reads its status.primaryAddress into status.machine and writes nothing to it; a session connects to that address.
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                          description: The Machine's name.
+                    node:
+                      type: boolean
+                      description: The machine is a node of the cluster, whose trust of the authority the platform sets. Such a target is in the access controller's namespace alone, its certificate names acc.<that namespace>.<account>, and its session reaches port 22 of the cluster's hosts.
+                    port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 22, description: The machine's SSH port.}
+                    principals:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      items: {type: string, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]{0,31}$'}
+                      description: The accounts on the machine a grant may name; a session signs in as one of them. For a target with machineRef or of a node its certificate names acc.<the target's namespace>.<account>, the principal the Machine's or node's login holds.
+                    hostKey:
+                      type: string
+                      maxLength: 8192
+                      pattern: '^[^\r\n]*$'
+                      description: The machine's key as one known_hosts line; absent, the session accepts the key the machine presents.
+                # ACC-132: the session's sidecar reads db/creds/<namespace>.access-session.<database>.<mode>.
+                database:
+                  type: object
+                  required: [cluster, database, modes]
+                  description: |
+                    A PostgreSQL database of a CloudNativePG cluster of the target's own namespace, whose
+                    OpenBao binder issues the service account access-session one dynamic user for each
+                    mode. A session runs its tool, psql or the graphical desktop client, as that user
+                    through a sidecar that holds it; the client never sees the password.
+                  properties:
+                    engine: {type: string, enum: [postgresql], default: postgresql, description: The database engine.}
+                    cluster:
+                      type: string
+                      minLength: 1
+                      maxLength: 50
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                      description: The CloudNativePG cluster; a session connects to its service <cluster>-rw.
+                    database:
+                      type: string
+                      minLength: 1
+                      maxLength: 50
+                      pattern: '^[a-z_][a-z0-9_]*$'
+                      description: The database, as the binder names it.
+                    modes:
+                      type: array
+                      minItems: 1
+                      maxItems: 2
+                      x-kubernetes-list-type: set
+                      items: {type: string, enum: [ro, rw]}
+                      description: The modes a grant may name as its account; ro reads, rw also writes.
+                    # ACC-213: desktop runs an open-source web client of PostgreSQL in a browser on the
+                    # pod's loopback, shown over VNC, preconfigured for the sidecar with no password.
+                    tools:
+                      type: array
+                      maxItems: 1
+                      items: {type: string, enum: [psql, desktop]}
+                      default: [psql]
+                      description: The session's tool; psql is a terminal, desktop the graphical client.
+                # ACC-222: the controller writes the OpenBao LDAP library set acc.<namespace>.<name> from it.
+                rdp:
+                  type: object
+                  required: [host, domain, library]
+                  description: |
+                    A Windows machine joined to the directory the OpenBao LDAP engine manages. A
+                    session's pod checks one free account of the library out for itself alone, and
+                    the account is checked in, its password changed, when the session's login to
+                    OpenBao is revoked. A grant names no account. An account belongs to the library
+                    of one target alone.
+                  properties:
+                    host:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                      description: The machine, an IPv4 address or a DNS name.
+                    port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 3389, description: The machine's RDP port.}
+                    domain:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?(\.[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?)*$'
+                      description: The directory domain the session signs in to, as a NetBIOS or a DNS name.
+                    library:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      # A directory compares account names regardless of case, so svc-a and SVC-A are one account.
+                      x-kubernetes-validations:
+                        - rule: "self.all(a, self.filter(b, b.lowerAscii() == a.lowerAscii()).size() == 1)"
+                          message: spec.rdp.library names each account once, regardless of case
+                      items: {type: string, maxLength: 20, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$'}
+                      description: The directory accounts (sAMAccountName) a session may be given; as many sessions run at once as the library holds accounts.
+                # ACC-211: the controller writes a session's egress from it on 443: toFQDNs of the public hosts, and the
+                # pods of the target's namespace when a host is a Service of it.
+                web:
+                  type: object
+                  required: [url, allowedHosts]
+                  description: |
+                    A web application a session opens in a browser that runs in the session's pod
+                    and is shown and recorded over VNC. The browser keeps no profile, and the pod
+                    reaches the allowed hosts over HTTPS (443) and no other host. A grant names no
+                    account.
+                  # A page off the allowed hosts would open on a host the pod cannot reach. The host is what follows
+                  # https:// up to the first /, ? or # (the pattern of url), read from the string itself: a parse
+                  # refuses some addresses the pattern takes (https://a.example#x), which would pass a parsed rule.
+                  x-kubernetes-validations:
+                    - rule: "self.allowedHosts.exists(h, self.url == 'https://' + h || self.url.startsWith('https://' + h + '/') || self.url.startsWith('https://' + h + '?') || self.url.startsWith('https://' + h + '#'))"
+                      message: spec.web.url is on a host of spec.web.allowedHosts
+                  properties:
+                    url:
+                      type: string
+                      maxLength: 2048
+                      # https, a host of the form of allowedHosts, no account, no port, then printable ASCII without a
+                      # backslash, which a browser reads as a slash and a URL parser does not, each % opening an escape
+                      # of two hex digits.
+                      pattern: '^https://([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?([/?#]([!-$&-\[\]-~]|%[0-9A-Fa-f]{2})*)?$'
+                      description: The page the session opens, an https address on one of the allowed hosts, on port 443.
+                    allowedHosts:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: set
+                      # A page chosen by an Organization never reaches the platform. A host is a public DNS name: two
+                      # labels or more of at most 63 characters, the last opening on a letter (no address literal in any
+                      # written form, no name of one label such as localhost), nothing under localhost, no pod's name,
+                      # nothing of the cluster's domain; or a Service written <service>.<namespace>.svc[.cluster.local].
+                      # The namespace is the target's own: the controller checks it (kinds.HostRule), and so does the
+                      # admission policy access-kinds-writers, since a definition cannot read the object's namespace.
+                      items:
+                        type: string
+                        maxLength: 253
+                        pattern: '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+                        x-kubernetes-validations:
+                          - rule: "!self.endsWith('.localhost')"
+                            message: a host is never localhost or a name under it
+                          - rule: "!self.endsWith('.pod') && !self.contains('.pod.')"
+                            message: a host is never the name of a pod
+                          - rule: "!(self.endsWith('.svc') || self == 'cluster.local' || self.endsWith('.cluster.local')) || self.matches('^[a-z]([-a-z0-9]{0,61}[a-z0-9])?\\\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\\\.svc(\\\\.cluster\\\\.local)?$')"
+                            message: a host of the cluster's domain is a Service, written <service>.<namespace>.svc or <service>.<namespace>.svc.cluster.local
+                      description: The lower-case DNS names the session's browser may reach, each on port 443 alone; a link to any other host does not open.
+                    # ACC-212: the session's agent fills the page's sign-in form before the user attaches. The
+                    # browser never holds the account: the agent reads it from the pod's mount and passes the two
+                    # values to the page over the browser launcher's socket, as data. A selector is a CSS selector
+                    # of at most 512 characters with no control character (the controller's kinds.FillText holds
+                    # the same bound). The path's namespace is the target's
+                    # own: the controller checks it, since a definition cannot read the object's namespace.
+                    signIn:
+                      type: object
+                      required: [usernameSelector, passwordSelector, submitSelector, credentialPath]
+                      description: |
+                        The page's sign-in form, which the session fills with an account read from OpenBao before
+                        the user attaches. The session is ready once the form was sent and successSelector appears,
+                        or, with no successSelector, once the password field is gone.
+                      properties:
+                        usernameSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the account field.
+                        passwordSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the password field.
+                        submitSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of the element that sends the form.
+                        successSelector:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                          pattern: '^[^\x00-\x1f\x7f-\x9f]+$'
+                          description: The CSS selector of an element the signed-in page shows; optional.
+                        credentialPath:
+                          type: string
+                          maxLength: 512
+                          pattern: '^mounted/data/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/(shared|sa/access-session)/[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
+                          description: |
+                            The OpenBao path of the account, mounted/data/<namespace>/shared/... or
+                            mounted/data/<namespace>/sa/access-session/..., holding the keys username and password.
                 policy:
                   type: object
                   default: {}
@@ -69,25 +320,58 @@ spec:
                       properties:
                         required: {type: boolean, default: true, description: Whether a grant needs approvals before it is Active.}
                         count: {type: integer, minimum: 1, maximum: 3, default: 1, description: The number of approvals a grant needs.}
+                        # ACC-121: the approval route of the Catalyst API reads it.
+                        approvers: {type: object, default: {}, properties: {minTier: {type: string, enum: [operator, admin, owner], default: admin, description: 'The lowest tier that may approve, reject, suspend or resume a grant on the target.'}}}
+                    # ACC-121: the request route of the Catalyst API reads it.
+                    requesters: {type: object, default: {}, properties: {minTier: {type: string, enum: [developer, operator, admin, owner], default: admin, description: The lowest tier that may request a grant on the target.}}}
                     maxDuration:
                       type: string
                       default: 1h
                       pattern: '^([0-9]+(h|m|s))+$'
                       maxLength: 16
-                      description: The longest window of a grant, a duration from 5m to 12h.
+                      description: The longest window of a grant, a duration from 5m to 12h; at most 55m for kind database or rdp.
                       x-kubernetes-validations:
                         - rule: duration(self) >= duration('5m') && duration(self) <= duration('12h')
                           message: spec.policy.maxDuration must be from 5m to 12h
+                    # ACC-107: the broker copies these three into every session of the target.
+                    recording:
+                      type: object
+                      default: {}
+                      properties:
+                        keystrokes: {type: boolean, default: false, description: Whether key strokes are recorded; a break-glass session always records them.}
+                        # ACC-111: every object of a session's recording is locked in compliance mode for these days.
+                        retentionDays: {type: integer, format: int32, minimum: 1, maximum: 3650, default: 365, description: The days each object of a recording stays locked; none can be deleted before.}
+                        reviewerGroups: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 128}, description: 'The groups that review the recordings of the target, written into each signed manifest; none named means sovereign-admins.'}
+                    controls: {type: object, default: {}, properties: {clipboardCopy: {type: boolean, default: false, description: Whether text may be copied out of a session.}, clipboardPaste: {type: boolean, default: true, description: Whether text may be pasted into a session.}}}
+                    breakGlass: {type: object, default: {}, properties: {allowed: {type: boolean, default: true, description: Whether a member of the break-glass group may open a session without a grant.}}}
+                    # ACC-202: the broker matches a session's commands against the review rules.
+                    review:
+                      type: object
+                      default: {}
+                      properties:
+                        mode:
+                          type: string
+                          enum: ['off', advisory, enforce]
+                          default: advisory
+                          description: How a session on the target is reviewed. off reviews nothing; advisory writes findings into the session and takes no action; enforce also takes the action a rule names, and needs the key strokes recorded.
             status:
               type: object
               properties:
                 observedGeneration: {type: integer, format: int64}
+                openbaoRole: {type: string, maxLength: 512, description: 'The OpenBao SSH role that signs the certificates of a target of kind ssh, or the LDAP library set that checks the accounts of a target of kind rdp out, once written.'}
+                machine:
+                  type: object
+                  required: [name, address]
+                  description: The Machine a target of kind ssh names in spec.ssh.machineRef and the address read from its status, once read; a session connects to this address.
+                  properties:
+                    name: {type: string, maxLength: 253}
+                    address: {type: string, maxLength: 253}
                 conditions:
                   type: array
                   maxItems: 8
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [type]
-                  description: Ready and ServiceAccountReady.
+                  description: Ready, ServiceAccountReady, for kind ssh or rdp CredentialRoleReady, and for a target of kind ssh with spec.ssh.machineRef MachineResolved.
                   items:
                     type: object
                     required: [type, status, lastTransitionTime, reason, message]

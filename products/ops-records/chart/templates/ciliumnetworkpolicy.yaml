@@ -1,0 +1,109 @@
+{{- /*
+The fence of the program's pod (the Cluster's instances are not selected:
+OpenBao's server pods and the operator reach them as before).
+
+Ingress:
+  console (8081)  from catalyst-api's pods (catalystApi.namespace and
+                  podLabels) only: the console routes trust the identity
+                  headers catalyst-api sets, so no other pod may reach them.
+                  The local cluster only: the Service is not global and the
+                  slot is primary-only.
+  http (8080)     the tool endpoint POST /mcp (agent tokens only) from the
+                  pods of the operations Organization's namespace
+                  (policy.operationsOrganization), where its agents run, and
+                  from each entry of mcpCallers ({namespace, podLabels}).
+Egress:
+  cluster DNS; the Cluster's instances on 5432; catalyst-api on its port
+  (agent tokens and their key set); the agent runtime of the operations
+  Organization, kagent's controller pods in the namespace and on the port of
+  policy.agentRuntime.urlTemplate (ops-records.agentRuntime), as the
+  catalyst-api rule reads catalystApi.url.
+The CSI driver reads the database user from OpenBao on the node, not from
+this pod, so the pod has no egress to OpenBao. The kubelet's probes come from
+the node and are not judged by these rules.
+Always rendered: networkPolicy.enabled=false and a cluster that does not serve
+Cilium's API are refused (ops-records.validate).
+*/ -}}
+{{- $api := .Values.catalystApi }}
+{{- $rt := include "ops-records.agentRuntime" . | fromJson }}
+{{- $apiPort := "8080" }}
+{{- $u := urlParse $api.url }}
+{{- $hostPort := splitList ":" $u.host }}
+{{- if gt (len $hostPort) 1 }}{{ $apiPort = last $hostPort }}{{ else if eq $u.scheme "https" }}{{ $apiPort = "443" }}{{ else }}{{ $apiPort = "80" }}{{ end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "ops-records.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ops-records.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- range $key, $value := (include "ops-records.selectorLabels" . | fromYaml) }}
+      k8s:{{ $key }}: {{ $value | toString | quote }}
+      {{- end }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $api.namespace | quote }}
+            {{- range $key, $value := $api.podLabels }}
+            k8s:{{ $key }}: {{ $value | toString | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.service.consolePort | toString | quote }}
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Values.policy.operationsOrganization | quote }}
+        {{- range .Values.networkPolicy.mcpCallers }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .namespace | quote }}
+            {{- range $key, $value := .podLabels }}
+            k8s:{{ $key }}: {{ $value | toString | quote }}
+            {{- end }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.service.port | toString | quote }}
+              protocol: TCP
+  egress:
+    # Cluster DNS: every address the program dials is a Service name.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            k8s:cnpg.io/cluster: {{ include "ops-records.cnpgClusterName" . | quote }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $api.namespace | quote }}
+            {{- range $key, $value := $api.podLabels }}
+            k8s:{{ $key }}: {{ $value | toString | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $apiPort | quote }}
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $rt.namespace | quote }}
+            k8s:app.kubernetes.io/name: kagent
+            k8s:app.kubernetes.io/component: controller
+      toPorts:
+        - ports:
+            - port: {{ $rt.port | quote }}
+              protocol: TCP

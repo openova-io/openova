@@ -17,10 +17,11 @@
 #       calls, and a status ConfigMap that asks for v2; the single-region render
 #       carries none of it;
 #   (b) step 03 mounts that ConfigMap and the primary's pivot.sh, and runs the
-#       follower leg last, right after its run guard, failing with it;
+#       follower leg last, after the closure copy and the secondary-region leg, failing with it;
 #   (c) EXECUTION of the rendered follower-registry-pivot.sh against a model of
 #       two follower regions (a stub kubectl whose DaemonSet acks v2 on each node
-#       once its objects are applied): both regions get the render's DaemonSet
+#       once its objects are applied, local-only on a node named *-local, SOV-250):
+#       both regions get the render's DaemonSet
 #       and pivot.sh byte for byte, every Ready node acks, a re-run is idempotent;
 #       a node that never acks, an API server that refuses and a NotReady node are
 #       each named; no follower kubeconfig is a no-op;
@@ -87,18 +88,18 @@ else:
     scm = find(objs, "ConfigMap", st)
     if not scm or (scm.get("data") or {}).get("registriesYamlActive") != "v2": bad.append("the status ConfigMap %s does not ask for v2" % st)
     rbs = [d for d in objs if d.get("kind") == "RoleBinding"]
-    for key in ("STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE", "HARBOR_CA_SRC_NAMESPACE", "DF_NAMESPACE"):
+    for key in ("STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE", "VARIABLES_CONFIGMAP_NAMESPACE"):
         ns = fe.get(key)
         if not ns: continue
         if not any(r["metadata"]["namespace"] == ns and any(s["name"] == sa for s in r["subjects"]) for r in rbs):
             bad.append("no RoleBinding of %s in namespace %s (%s), which pivot.sh calls" % (sa, ns, key))
-    cr = [d for d in objs if d.get("kind") == "ClusterRole"]
+    cr = [d for d in objs if d.get("kind") in ("ClusterRole", "Role")]
     have = {(g, r, v) for c in cr for rule in c["rules"] for g in rule["apiGroups"] for r in rule["resources"] for v in rule["verbs"]}
-    for need in [("", "configmaps", "get"), ("", "configmaps", "patch"), ("", "services", "get"), ("", "secrets", "get"), ("", "secrets", "create"),
-                 ("", "secrets", "patch"), ("", "secrets", "delete"), ("apps", "daemonsets", "patch"), ("apps", "statefulsets", "patch")]:
+    # SOV-250: pivot.sh reads and patches ConfigMaps and reads a Service; it patches no Dragonfly object.
+    for need in [("", "configmaps", "get"), ("", "configmaps", "patch"), ("", "services", "get")]:
         if need not in have: bad.append("the follower role lacks %s" % (need,))
     for r in rbs:
-        if r["roleRef"]["name"] not in [c["metadata"]["name"] for c in cr]: bad.append("RoleBinding %s names a role objects.yaml lacks" % r["metadata"]["name"])
+        if not any(c["kind"] == r["roleRef"]["kind"] and c["metadata"]["name"] == r["roleRef"]["name"] for c in cr): bad.append("RoleBinding %s names a role objects.yaml lacks" % r["metadata"]["name"])
     open(t + "/status-name", "w").write(st)
 for n in ("cutover-follower-registry-pivot",):
     if find(one, "ConfigMap", n): bad.append("the single-region render carries " + n)
@@ -116,11 +117,17 @@ else
 fi
 [ -s "${TMP}/follower.sh" ] || { echo "cannot go on without the rendered follower script"; exit 1; }
 
-echo "[step7938-pivot] (b) step 03 mounts the follower objects and pivot.sh, and runs the follower leg last, after its run guard"
+echo "[step7938-pivot] (b) step 03 mounts the follower objects and pivot.sh, and runs the follower leg last, after the closure copy and the secondary-region leg"
 tail2=$(grep -v '^[[:space:]]*$' "${TMP}/s03.sh" | tail -n 2)
-[ "$(printf '%s\n' "${tail2}" | sed -n 1p)" = 'prewarm_run_guard /tmp/prewarm-run-guard "${run_images_file}" || exit 1' ] \
+[ "$(printf '%s\n' "${tail2}" | sed -n 1p)" = 'fi' ] \
   && [ "$(printf '%s\n' "${tail2}" | sed -n 2p)" = 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' ] \
-  && pass "the run guard, then the follower leg, each failing the step" || fail "step 03 does not end with the guard and the follower leg: $(printf '%s' "${tail2}" | tr '\n' '|')"
+  && pass "the secondary-region leg closes, then the follower leg runs, failing the step" || fail "step 03 does not end with the secondary-region leg and the follower leg: $(printf '%s' "${tail2}" | tr '\n' '|')"
+cc_at=$(grep -n '^/ops/sovereign-ops closure-copy "\$@" ||' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
+sec_at=$(grep -n 'Harbor-prewarm Job \${jobname} did not succeed within' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
+fl_at=$(grep -n -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
+[ -n "${cc_at}" ] && [ -n "${sec_at}" ] && [ -n "${fl_at}" ] && [ "${cc_at}" -lt "${sec_at}" ] && [ "${sec_at}" -lt "${fl_at}" ] \
+  && pass "the closure copy (line ${cc_at}), then the secondary regions' verdict (line ${sec_at}), then the follower leg (line ${fl_at})" \
+  || fail "step 03 does not run closure-copy, then the secondary verdict, then the follower leg (lines: '${cc_at}' '${sec_at}' '${fl_at}')"
 python3 - "${TMP}/s03-pod.yaml" <<'PY' >"${TMP}/b.out" 2>&1
 import sys, yaml
 p = yaml.safe_load(open(sys.argv[1]))
@@ -151,7 +158,7 @@ runs = all(os.path.exists(os.path.join(d, f)) for f in ("DaemonSet.registry-pivo
 if runs and data.get("registriesYamlActive") == "v2":
     noack = open(os.path.join(d, "no-ack")).read().split() if os.path.exists(os.path.join(d, "no-ack")) else []
     for n in json.load(open(os.path.join(d, "nodes.json")))["items"]:
-        if n["metadata"]["name"] not in noack: data["node.%s.registriesYaml" % n["metadata"]["name"]] = "v2"
+        if n["metadata"]["name"] not in noack: data["node.%s.registriesYaml" % n["metadata"]["name"]] = "local-only" if n["metadata"]["name"].endswith("-local") else "v2"
 print(json.dumps({"data": data}))
 PY
 cat >"${BIN}/kubectl" <<'SH'
@@ -201,18 +208,18 @@ out = subprocess.run([sys.executable, t + "/status.py", d, st], stdout=subproces
 acks = json.loads(out.stdout or "{}").get("data", {}) if out.returncode == 0 else {}
 for n in json.load(open(os.path.join(d, "nodes.json")))["items"]:
     ready = any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])
-    if ready and acks.get("node.%s.registriesYaml" % n["metadata"]["name"]) != "v2": sys.exit(3)
+    if ready and acks.get("node.%s.registriesYaml" % n["metadata"]["name"]) not in ("v2", "local-only"): sys.exit(3)
 PY
 }
 every_region_pivoted() { local r bad=""; for r in "$@"; do pivoted "${r}" || bad="${bad} ${r}"; done; [ -z "${bad}" ] || { echo "not pivoted:${bad}"; return 1; }; }
 
 echo "[step7938-pivot] (c) the rendered follower leg pivots every node of every follower region"
-region region-b b-w1 b-w2 b-cp1
-region region-c c-w1 c-w2
+region region-b b-w1 b-w2-local b-cp1
+region region-c c-w1-local c-w2-local
 leg two
 [ "$(cat "${TMP}/two.rc")" = 0 ] && pass "the leg ends 0 over two follower regions" || fail "the leg failed: $(tail -3 "${TMP}/two.out" | tr '\n' ' ')"
-every_region_pivoted region-b region-c >"${TMP}/v.out" && pass "regions b and c run the render's DaemonSet with the primary's pivot.sh byte for byte, and all 5 nodes ack v2" || fail "$(cat "${TMP}/v.out")"
-grep -q 'region region-b: every Ready node acks v2 (3 node(s))' "${TMP}/two.out" && grep -q 'region region-c: every Ready node acks v2 (2 node(s))' "${TMP}/two.out" \
+every_region_pivoted region-b region-c >"${TMP}/v.out" && pass "regions b and c run the render's DaemonSet with the primary's pivot.sh byte for byte, and all 5 nodes ack (region b: 2 v2, 1 local-only; region c: 2 local-only)" || fail "$(cat "${TMP}/v.out")"
+grep -q 'region region-b: every Ready node acks v2 or local-only (3 node(s))' "${TMP}/two.out" && grep -q 'region region-c: every Ready node acks v2 or local-only (2 node(s))' "${TMP}/two.out" \
   && pass "the Job log says so per region, with its node count" || fail "the Job log does not count the acked nodes per region: $(grep region "${TMP}/two.out" | tr '\n' ' ')"
 leg again
 [ "$(cat "${TMP}/again.rc")" = 0 ] && every_region_pivoted region-b region-c >/dev/null && pass "a second run (the next delivery) is idempotent" || fail "the re-run failed: $(tail -2 "${TMP}/again.out")"
@@ -247,8 +254,9 @@ if every_region_pivoted region-b region-c >"${TMP}/v2.out"; then
 else
   grep -qx 'not pivoted: region-c' "${TMP}/v2.out" && pass "the verdict names region c, and only region c, unpivoted" || fail "the verdict: $(cat "${TMP}/v2.out")"
 fi
-# tail_of <script>: what step 03 runs after its run guard, the leg's path pointed at this test's copy.
-tail_of() { awk 'f {print} /^prewarm_run_guard \/tmp\/prewarm-run-guard / {f=1}' "$1" | sed "s#/follower-registry-pivot/#${TMP}/fdir/#g"; }
+# tail_of <script>: what step 03 runs after its last top-level block (the secondary-region leg),
+# the leg's path pointed at this test's copy.
+tail_of() { awk '{l[NR] = $0} /^fi$/ {last = NR} END {if (last) for (i = last + 1; i <= NR; i++) print l[i]}' "$1" | sed "s#/follower-registry-pivot/#${TMP}/fdir/#g"; }
 run_tail() { # run_tail <name> <script>: the tail of a rendered step 03, executed
   tail_of "$2" >"${TMP}/$1.tail.sh"
   ( export PATH="${BIN}:${PATH}" STUB_STATE="${ST}" STUB_TMP="${TMP}" RELEASE_NAMESPACE="${NS}" SECONDARY_KUBECONFIGS="${KC}" \
@@ -258,7 +266,7 @@ run_tail() { # run_tail <name> <script>: the tail of a rendered step 03, execute
 }
 rm -rf "${ST}" && mkdir -p "${ST}" && rm -f "${KC}"/*.yaml; region region-b b-w1; region region-c c-w1
 run_tail after "${TMP}/s03.sh"
-every_region_pivoted region-b region-c >/dev/null && pass "the tail of the rendered step 03 (after its run guard) pivots both followers" || fail "the rendered step 03's tail does not pivot the followers: $(tail -2 "${TMP}/after.out" | tr '\n' ' ')"
+every_region_pivoted region-b region-c >/dev/null && pass "the tail of the rendered step 03 (after its secondary-region leg) pivots both followers" || fail "the rendered step 03's tail does not pivot the followers: $(tail -2 "${TMP}/after.out" | tr '\n' ' ')"
 rm -rf "${ST}" && mkdir -p "${ST}"; region region-b b-w1; region region-c c-w1
 grep -v -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" >"${TMP}/s03-before.sh"
 run_tail before "${TMP}/s03-before.sh"

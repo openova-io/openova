@@ -72,7 +72,7 @@ type Kind struct {
 	// #5352 — registering an informer for a GVR the apiserver does
 	// NOT serve makes the client-go reflector hot-loop
 	// "Failed to watch … → retry" forever, leaking memory until
-	// catalyst-api OOMKills (62 restarts / 2.5d on hw288). The
+	// catalyst-api OOMKills (62 restarts / 2.5d on one Sovereign). The
 	// factory therefore gates Optional kinds behind a BOUNDED
 	// discovery probe in AddCluster: it registers the informer only
 	// when the apiserver actually serves the GVR, and skips it
@@ -136,6 +136,62 @@ const (
 	KindMachineSource = "machinesource"
 	KindMachineRun    = "machinerun"
 )
+
+// The registry names of the patch kinds of the machine operations Blueprint
+// the run routes read (INF-455): the patch policy a requested run names and
+// the maintenance window that policy refers to.
+const (
+	KindPatchPolicy       = "patchpolicy"
+	KindMaintenanceWindow = "maintenancewindow"
+	// KindTestScope is the scope of the test runs (INF-515), whose test runs
+	// the kill route stops.
+	KindTestScope = "testscope"
+)
+
+// The registry names of the scan kinds of the machine operations Blueprint
+// the intent routes write (INF-490): the screens list them, and a change
+// written through the routes is awaited on them.
+const (
+	KindScanPolicy        = "scanpolicy"
+	KindHardeningBaseline = "hardeningbaseline"
+)
+
+// KindVirtualMachine is the registry name of the VirtualMachine claim of
+// bp-virtual-machine (INF-240). The Virtual machines page of the console
+// reads it from the cache (INF-260).
+const KindVirtualMachine = "virtualmachine"
+
+// KindWebApplicationFirewall is the registry name of the
+// WebApplicationFirewall of bp-crossplane-claims (ADR-0038, NET-257). The
+// firewall routes (internal/handler/gatewayfirewall) and the Firewalls page of
+// the console read it from the cache (NET-259).
+const KindWebApplicationFirewall = "webapplicationfirewall"
+
+// The registry names of the access kinds of bp-guacamole: the access routes
+// (internal/accessintent, ACC-121) read targets and grants from the cache, the
+// Sessions page of the console (ACC-122) reads sessions through /k8s/accesssession,
+// and the Clusters view of the posture hub (CMP-155) counts all three per region.
+const (
+	KindAccessTarget  = "accesstarget"
+	KindAccessGrant   = "accessgrant"
+	KindAccessSession = "accesssession"
+)
+
+// The registry names of the migration kinds of bp-vm-migration: the Sources,
+// Plans (MIG-152) and Migrations (MIG-153) pages of the console list them
+// through /k8s/<kind>.
+const (
+	KindSourceProvider = "sourceprovider"
+	KindNetworkMap     = "networkmap"
+	KindStorageMap     = "storagemap"
+	KindMigrationPlan  = "migrationplan"
+	KindMigration      = "migration"
+)
+
+// KindCustomResourceDefinition is the registry name of the definitions of the
+// custom kinds: a reader tells by it whether a region serves an optional kind
+// the cache does not hold.
+const KindCustomResourceDefinition = "customresourcedefinition"
 
 // The fields of one entry of report.vulnerabilities that
 // TrimVulnerabilityReport keeps, and of one entry of report.secrets that
@@ -224,7 +280,7 @@ var DefaultKinds = []Kind{
 	// "the storage.k8s.io/StorageClass GVR is not yet in the
 	// catalyst-api k8scache registry", while every Sovereign serves 2
 	// of them (evs-ssd default + seaweedfs-storage, both regions of
-	// hw292, verified live 2026-08-06). The GVR is core Kubernetes and
+	// one Sovereign, verified live 2026-08-06). The GVR is core Kubernetes and
 	// served on every cluster, so this is NOT Optional — no discovery
 	// probe needed. Read verbs for storage.k8s.io/storageclasses are
 	// ALREADY on the catalyst-api-cutover-driver ClusterRole
@@ -257,22 +313,6 @@ var DefaultKinds = []Kind{
 	// apiserver directly via EventsV1().Events(ns).List(FieldSelector,
 	// Limit). EventsPanel's empty-state bug (G89 #2636) is fixed in
 	// the events handler + UI, not by registering this kind here.
-
-	// Crossplane managed resources — provider-hcloud's K8s projection
-	// of cloud-side objects (ADR-0001 §5: cloud + K8s data are
-	// pre-married before reaching Catalyst).
-	//
-	// Optional: true (#5352) — the hcloud.crossplane.io provider is
-	// installed ONLY on the Hetzner mothership. On a Huawei-hosted
-	// Sovereign (hw288) these GVRs are not served, and an
-	// unconditionally-registered informer's reflector hot-loops
-	// "Failed to watch → retry" forever, leaking memory until
-	// catalyst-api OOMKills. The AddCluster discovery gate skips them
-	// where the provider is absent (see factory.go).
-	{Name: "server.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "servers"}, Namespaced: false, Optional: true},
-	{Name: "loadbalancer.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "loadbalancers"}, Namespaced: false, Optional: true},
-	{Name: "network.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "networks"}, Namespaced: false, Optional: true},
-	{Name: "volume.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "volumes"}, Namespaced: false, Optional: true},
 
 	// vCluster.io tenants.
 	{Name: "vcluster", GVR: schema.GroupVersionResource{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}, Namespaced: true},
@@ -387,6 +427,58 @@ var DefaultKinds = []Kind{
 	{Name: KindMachine, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machines"}, Namespaced: true, Optional: true},
 	{Name: KindMachineSource, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machinesources"}, Namespaced: true, Optional: true},
 	{Name: KindMachineRun, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineruns"}, Namespaced: true, Optional: true},
+	// INF-455 — PatchPolicy and MaintenanceWindow of bp-machine-operations.
+	// The run routes read the policy a requested run names and its window
+	// from the cache. Optional for the same reason as the kinds above; not
+	// sensitive: selectors, rings, approvers and time spans. Every kind of
+	// the group needs its rule in the chart's clusterrole-cutover-driver.yaml:
+	// TestMachineKindsGrantedToTheCatalystAPI fails a kind added without it.
+	{Name: KindPatchPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "patchpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindMaintenanceWindow, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "maintenancewindows"}, Namespaced: true, Optional: true},
+	// INF-490 — ScanPolicy and HardeningBaseline of bp-machine-operations,
+	// written by the intent routes and listed by the policy screens.
+	// Optional for the same reason; not sensitive: selectors, schedules and
+	// the names of profiles of a published benchmark.
+	{Name: KindScanPolicy, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "scanpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindHardeningBaseline, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "hardeningbaselines"}, Namespaced: true, Optional: true},
+	// INF-515 — the TestScope of bp-machine-operations. The kill route patches
+	// one annotation of it on the cluster; the cache serves it to the console.
+	// Optional as above; not sensitive: selectors, ports, approvers and the
+	// kill state.
+	{Name: KindTestScope, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "testscopes"}, Namespaced: true, Optional: true},
+	// The VirtualMachine claim of bp-virtual-machine (INF-240). Optional: a
+	// cluster without the Blueprint has no definition of the kind.
+	{Name: KindVirtualMachine, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "virtualmachines"}, Namespaced: true, Optional: true},
+	// NET-259 — the WebApplicationFirewall in front of one Gateway (ADR-0038).
+	// Optional: a cluster whose claims chart predates NET-257 has no
+	// definition of the kind. Not sensitive: a mode, a level, a rule set and
+	// the proof's state.
+	{Name: KindWebApplicationFirewall, GVR: schema.GroupVersionResource{Group: "compose.openova.io", Version: "v1alpha1", Resource: "webapplicationfirewalls"}, Namespaced: true, Optional: true},
+	// ACC-121 — AccessTarget and AccessGrant of bp-guacamole. Optional: a
+	// cluster without the Blueprint serves neither (CMP-016). Not sensitive:
+	// names, a person's e-mail, a reason and a window.
+	{Name: KindAccessTarget, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesstargets"}, Namespaced: true, Optional: true},
+	{Name: KindAccessGrant, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accessgrants"}, Namespaced: true, Optional: true},
+	// ACC-122 — AccessSession of bp-guacamole, read by the Sessions page of the
+	// console through the generic resource route. Optional for the same reason.
+	// Not sensitive: a person's e-mail, the browser's address
+	// (spec.clientAddress), a pod name and its address (status.podIP), the
+	// times and the end reason; no secret material.
+	{Name: KindAccessSession, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesssessions"}, Namespaced: true, Optional: true},
+	// MIG-152 — the sources, maps and plans of bp-vm-migration, read by the
+	// Sources and Plans pages of the console; the writes go through the intent
+	// routes of the migration area, never through the cache. Optional: a
+	// cluster without the Blueprint serves none of them. Not sensitive: a
+	// source names its login and its epoch, never the login itself.
+	{Name: KindSourceProvider, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "sourceproviders"}, Namespaced: true, Optional: true},
+	{Name: KindNetworkMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "networkmaps"}, Namespaced: true, Optional: true},
+	{Name: KindStorageMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "storagemaps"}, Namespaced: true, Optional: true},
+	{Name: KindMigrationPlan, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrationplans"}, Namespaced: true, Optional: true},
+	// MIG-153 — the migrations, read by the Migrations page and its page of
+	// one migration; the cutover, accept, rollback and cancel go through the
+	// intent routes of the migration area. Not sensitive: phases, counts,
+	// times, the reason of a rollback and who accepted.
+	{Name: KindMigration, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrations"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//
@@ -402,8 +494,7 @@ var DefaultKinds = []Kind{
 	// Architecturally-correct fix: do NOT register `event` as a cached
 	// kind at all. Consumers that need event data already issue direct
 	// apiserver `EventsV1().Events(ns).List(FieldSelector + Limit)` calls
-	// (see handler/compliance_runtime.go listFalcoK8sEvents and
-	// handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
+	// (see handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
 	// the same pattern — no cache, no informer, no boundedFactory.
 	//
 	// The regression test TestFactory_NoEventInformerRegistered in
@@ -464,6 +555,12 @@ var DefaultKinds = []Kind{
 	// with a spurious 400; align the registry with the CRD scope so every
 	// path resolves the cluster-scoped Blueprint correctly.
 	{Name: "blueprint", GVR: schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1", Resource: "blueprints"}, Namespaced: false},
+	// catalyst.openova.io/v1alpha1 Sovereign — the one object sovereign-self
+	// of a Sovereign (SVC-300): the capability registry reads its catalogue
+	// choices, spec.catalog.capabilities, and PUT /api/v1/catalog/policy waits
+	// here for the commit it made to be applied. Optional: a cluster that does
+	// not serve the definition must not hot-loop the reflector (#5352).
+	{Name: "sovereign", GVR: schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1alpha1", Resource: "sovereigns"}, Namespaced: false, Optional: true},
 	// orgs.openova.io/v1 Organization — top-level tenancy CRD
 	// surfaced on the /organizations page. CRD ships v1 only. Refs #1946.
 	{Name: "organization", GVR: schema.GroupVersionResource{Group: "orgs.openova.io", Version: "v1", Resource: "organizations"}, Namespaced: false},
@@ -475,12 +572,16 @@ var DefaultKinds = []Kind{
 
 	// dr.openova.io/v1 Continuum — DR orchestration CR per
 	// EPIC-6 #1101 (Multi-cluster + Continuum DR). CRD shipped by
-	// products/catalyst/chart/crds/continuum.yaml; not registered in
-	// the kinds.go list before Wave 5.68 (#1094 acceptance #2 gap)
-	// so the k9s-on-web Cloud/list/continuum URL silently fell back
-	// to kind=pods. With this entry the operator can view + drill
-	// into Continuum CRs from console.<sov-fqdn>/cloud.
-	{Name: "continuum", GVR: schema.GroupVersionResource{Group: "dr.openova.io", Version: "v1", Resource: "continuums"}, Namespaced: true},
+	// bp-continuum (products/continuum/chart/crds/continuum.yaml), not
+	// by the catalyst chart, so a Sovereign without bp-continuum does
+	// not serve it: Optional (CMP-113), and a List of it there answers
+	// "not registered", which the continuity check and the Resilience
+	// tab name unread, never an empty list. Not registered in the
+	// kinds.go list before Wave 5.68 (#1094 acceptance #2 gap) so the
+	// k9s-on-web Cloud/list/continuum URL silently fell back to
+	// kind=pods. With this entry the operator can view + drill into
+	// Continuum CRs from console.<sov-fqdn>/cloud.
+	{Name: "continuum", GVR: schema.GroupVersionResource{Group: "dr.openova.io", Version: "v1", Resource: "continuums"}, Namespaced: true, Optional: true},
 
 	// dr.openova.io/v1 CNPGPair — paired CNPG Cluster orchestration
 	// (primary in regionA, replica in regionB) for #1094 acceptance #2
@@ -520,7 +621,7 @@ var DefaultKinds = []Kind{
 	// verbs only — the Sovereign Console renders CRD inventory; CRD
 	// install/uninstall happens through Flux + the blueprint catalog,
 	// not direct apiextensions writes.
-	{Name: "customresourcedefinition", GVR: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, Namespaced: false},
+	{Name: KindCustomResourceDefinition, GVR: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, Namespaced: false},
 
 	// QA-loop iter-11 Fix #48 — Networking GVRs surfaced through the
 	// generic /k8s/{kind} endpoint AND the new networking aggregator
@@ -550,7 +651,7 @@ var DefaultKinds = []Kind{
 	// endpointslice-based ClusterMesh mode being enabled). Where the
 	// version is absent an unconditionally-registered informer's
 	// reflector hot-loops "Failed to watch → retry", leaking memory
-	// (a #5352 contributor on hw288). The AddCluster discovery gate
+	// (a #5352 contributor on one Sovereign). The AddCluster discovery gate
 	// registers it only where the GVR is actually served.
 	{Name: "ciliumendpointslice", GVR: schema.GroupVersionResource{Group: "cilium.io", Version: "v2alpha1", Resource: "ciliumendpointslices"}, Namespaced: false, Optional: true},
 	// k8s.io NetworkPolicy (networking.k8s.io/v1) — vanilla NPs
@@ -605,20 +706,26 @@ var DefaultKinds = []Kind{
 	// External-Secrets ExternalSecret — references a remote secret store
 	// key; the CR itself inlines no secret value (ExternalSecretGVR).
 	//
-	// #3987: pinned to v1beta1, NOT v1. The ESO release shipped in the
-	// platform bundle serves ONLY v1alpha1 + v1beta1 (v1beta1 is the
-	// served+storage version); it does NOT serve v1. A static-GVR informer
-	// has no version fallback (unlike helmwatch's declarative reconciler,
-	// which retries ExternalSecretGVR→ExternalSecretGVRBeta), so pinning v1
-	// made the informer LIST/WATCH a non-served version and silently return
-	// zero — `/cloud?view=list&kind=externalsecrets` rendered "No
-	// externalsecret objects" on hw173 despite 13 live (under v1beta1),
-	// while the GRAPH showed them via the helmwatch fallback path. v1beta1
-	// is the version every current platform ESO serves, so the cache reads
-	// the real objects. (If a future ESO release drops v1beta1 in favour of
-	// v1, the kinds ConfigMap override — CATALYST_K8SCACHE_KINDS_CONFIGMAP —
-	// re-pins it with no code change, per the LoadRegistry merge path.)
-	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1beta1", Resource: "externalsecrets"}, Namespaced: true},
+	// Pinned to v1, the storage version of the ESO release the platform
+	// bundle pins (0.16.2, which still serves v1beta1 too; the next release
+	// drops v1beta1). A static-GVR informer has no version fallback (unlike
+	// helmwatch's declarative reconciler, which retries
+	// ExternalSecretGVR→ExternalSecretGVRBeta): #3987 showed that an informer
+	// on a version the cluster does not serve silently lists zero — the
+	// cloud list rendered "No externalsecret objects" on one Sovereign while v0.10.7
+	// served only v1beta1, and #5352 showed that an informer on an unserved
+	// version hot-loops its watch retries until the pod is OOM-killed. So the
+	// kind is Optional: on a cluster still on 0.10.x (v1beta1 only) AddCluster
+	// skips the informer and nothing retries; the CustomResourceDefinition
+	// event of the roll to 0.16.2, which serves v1, starts it
+	// (startOptionalOnDefinition).
+	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true, Optional: true},
+	// External-Secrets PushSecret — writes a generated value to the secret
+	// store; the CR names a generator or a Secret and inlines no value. The
+	// secrets signals of the Clusters view read its age (CMP-154). v1alpha1 is
+	// the version the secrets library writes. Optional for the same reason as
+	// externalsecret: a cluster without the definition starts no informer.
+	{Name: "pushsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1alpha1", Resource: "pushsecrets"}, Namespaced: true, Optional: true},
 	// CloudNativePG Cluster (CNPGClusterGVR). The registry Name is
 	// `cnpgcluster` (NOT `cluster`) deliberately: the cloud-side join
 	// already owns a "Cluster" concept, and the GVR's plural `clusters`
@@ -666,16 +773,16 @@ type Registry struct {
 // not derivable from the GVR.Resource (the simple "trim trailing s"
 // rule the plural index handles).
 var kindShortAliases = map[string]string{
-	"ns":     "namespace",
-	"no":     "node",
-	"po":     "pod",
-	"svc":    "service",
-	"cm":     "configmap",
-	"sec":    "secret", // not a real kubectl alias but unambiguous
-	"pvc":    "persistentvolumeclaim",
-	"pvcs":   "persistentvolumeclaim", // pluralised short form (matrix usage)
-	"pv":     "persistentvolume",
-	"pvs":    "persistentvolume",
+	"ns":   "namespace",
+	"no":   "node",
+	"po":   "pod",
+	"svc":  "service",
+	"cm":   "configmap",
+	"sec":  "secret", // not a real kubectl alias but unambiguous
+	"pvc":  "persistentvolumeclaim",
+	"pvcs": "persistentvolumeclaim", // pluralised short form (matrix usage)
+	"pv":   "persistentvolume",
+	"pvs":  "persistentvolume",
 	// #5611 — kubectl's own short form for StorageClass.
 	"sc":     "storageclass",
 	"scs":    "storageclass",
@@ -693,8 +800,8 @@ var kindShortAliases = map[string]string{
 	// plural-alias index handles "customresourcedefinitions" naturally
 	// (trim-trailing-s rule); these short forms are not derivable so
 	// they live here.
-	"crd":    "customresourcedefinition",
-	"crds":   "customresourcedefinition",
+	"crd":  "customresourcedefinition",
+	"crds": "customresourcedefinition",
 	// Issue #3978 (Refs #3970) — CNPG Cluster is registered under Name
 	// `cnpgcluster` (not `cluster`) to avoid colliding with the cloud-side
 	// Cluster concept. The GVR plural is `clusters`, so the natural

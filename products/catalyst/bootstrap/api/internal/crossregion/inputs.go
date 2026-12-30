@@ -13,10 +13,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regiontrust"
 )
 
 // Follower-region inputs (#7902 defects 3, 4, 5).
@@ -31,7 +33,11 @@ import (
 // or are suspended in a follower. The parent's ClusterMesh orchestrator is
 // the one actor that reaches every region, so it copies them, primary to
 // every follower, at the START of each pass: before the mesh is wired and
-// before the database-pair switch, beside the database Secrets.
+// before the database-pair switch. The orchestrator copies no database
+// Secret of a consumer: each region's External Secrets operator writes
+// those from the region's own secret store, which the primary's store
+// pushes to (bp-postgres generatedSecrets, pushToPeers). It copies only the
+// database pairs' replication Secrets, at that switch.
 //
 // Why at the start. The Keycloak admin copy used to sit in the last stage
 // of the database-pair switch, behind two waits (the pair's and the shared
@@ -49,6 +55,10 @@ type CopiedSecret struct {
 	// Secret Namespace/Name holds. The copy then carries that data only: no
 	// label and no annotation of the source (they describe the source).
 	From *CopiedSecret
+	// Key, when set beside From, is the one key of the source that the copy
+	// holds. While the source has no value for it nothing is copied, so a
+	// good copy is never replaced by an empty one.
+	Key string
 }
 
 // source is the primary's Secret that cs is copied from.
@@ -63,17 +73,23 @@ func (cs CopiedSecret) source() CopiedSecret {
 // templates/admin-secret.yaml, keys username and password).
 var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
+// giteaToken is the token of the primary's Git server that the primary's
+// platform chart mints
+// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml). No
+// copy may take this name in a follower: the chart keeps any token it finds
+// there and mints only when there is none, so a follower that becomes the
+// writer would keep a token its own Git server refuses.
+var giteaToken = CopiedSecret{Namespace: "catalyst-system", Name: "catalyst-gitea-token"}
+
 // CopiedSecrets lists them. Each entry says why the follower cannot make
 // the value itself.
+//
+// The Keycloak master admin password is not here: bp-keycloak generates it
+// once in the primary's secret store and pushes it to every peer's store
+// (generatedSecrets.keycloak-admin, pushToPeers), and each reader of a region
+// reads it from its own store as a file (SEC-224). A copy by this sync would
+// be a second writer of that value.
 var CopiedSecrets = []CopiedSecret{
-	// Defect 3. Both regions' Keycloak use the primary's database, whose
-	// master admin the primary seeded. The follower's own minted
-	// `keycloak-admin` answers `invalid_user_credentials`; its config-cli
-	// hook then fails with HTTP 401 until bp-keycloak has used up its
-	// retries, and seven releases depend on it. The second Secret is the
-	// derived master-realm credential the SSO bridge logs in with.
-	{Namespace: "keycloak", Name: "keycloak-admin"},
-	{Namespace: "keycloak", Name: "catalyst-kc-master-admin-credentials"},
 	// CTL-801 (decision record 0027 R2). Each region's Git server has its own
 	// database, and each is installed with this one admin credential, so it
 	// is valid against every region's database: the writer's controllers
@@ -105,6 +121,17 @@ var CopiedSecrets = []CopiedSecret{
 	// secret and the webhook path (a digest of the token) of the primary's
 	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
+	// The token Continuum reads and writes the WRITER region's Git server
+	// with (products/continuum/chart, continuum.git.writerTokenSecretName,
+	// mounted where the writer is another region). Continuum
+	// runs in every region; the token is a row of the writer's database, and
+	// the platform chart that mints it runs in no follower. Without the copy
+	// a follower's Continuum can read neither a region file nor a lease: it
+	// takes no part in a move of the Primary, and the writer region waits
+	// for it until the bound of the reboot gate. A name of its own, so that
+	// the region's own token (giteaToken) is never written here, and the key
+	// `token` alone: the source also holds the Git server's admin password.
+	{Namespace: giteaToken.Namespace, Name: "continuum-writer-gitea-token", From: &giteaToken, Key: "token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own
@@ -128,10 +155,10 @@ var CopiedSecrets = []CopiedSecret{
 
 // Follower is one follower region as the orchestrator reaches it.
 type Follower struct {
-	// Key is the region key ("me-east-215-b-1").
+	// Key is the region key: the cloud region and its number, joined by "-".
 	Key    string
 	Client kubernetes.Interface
-	// Dynamic builds the region's dynamic client; called once per pass.
+	// Dynamic builds the region's dynamic client.
 	Dynamic func() (dynamic.Interface, error)
 }
 
@@ -152,8 +179,9 @@ func deliveryKey(deploymentID, region, secret string) string {
 }
 
 // Note records a change of the region's inputs by a pass that started at
-// `at`. secret is "<namespace>/<name>", or "" for inputs this package does
-// not copy itself (the database Secrets). Only ever moves forward.
+// `at`. secret is "<namespace>/<name>": of a Secret this package copies, or
+// of a replication Secret the handler copies at the database-pair switch.
+// Only ever moves forward.
 func (d *Deliveries) Note(deploymentID, region, secret string, at time.Time) {
 	if d == nil || at.IsZero() {
 		return
@@ -185,9 +213,11 @@ func (d *Deliveries) At(deploymentID, region, secret string) time.Time {
 type InputSync struct {
 	DeploymentID string
 	// Primary is the primary region's client: the source of every copy.
-	Primary   kubernetes.Interface
-	Followers []Follower
-	Copy      Copier
+	Primary kubernetes.Interface
+	// PrimaryDynamic builds the primary region's dynamic client.
+	PrimaryDynamic func() (dynamic.Interface, error)
+	Followers      []Follower
+	Copy           Copier
 	// Deliveries is shared across passes (a field of the handler).
 	Deliveries *Deliveries
 	// CallTimeout bounds each API call.
@@ -212,7 +242,19 @@ func (s InputSync) emit(level, message string) {
 	}
 }
 
-// Run copies CopiedSecrets to every follower, then looks at each follower:
+// exchangeTrust has the primary sign what a follower's certificate authority
+// waits for, first of all: the mesh, and with it every later input, needs it.
+func (s InputSync) exchangeTrust(ctx context.Context) {
+	x := regiontrust.Exchange{DeploymentID: s.DeploymentID, Primary: regiontrust.Region{Key: "primary", Client: s.Primary, Dynamic: s.PrimaryDynamic},
+		CallTimeout: s.CallTimeout, Log: s.Log, Emit: s.Emit}
+	for _, f := range s.Followers {
+		x.Followers = append(x.Followers, regiontrust.Region{Key: f.Key, Client: f.Client, Dynamic: f.Dynamic})
+	}
+	x.Run(ctx)
+}
+
+// Run exchanges the regions' trust (exchangeTrust), copies CopiedSecrets to
+// every follower, then looks at each follower:
 // failed Jobs that read a Secret whose bytes arrived after the Job began
 // are run again, and stalled releases get a fresh attempt (HealReleases).
 //
@@ -224,6 +266,7 @@ func (s InputSync) Run(ctx context.Context) {
 		return
 	}
 	startedAt := s.now()
+	s.exchangeTrust(ctx)
 
 	for _, cs := range CopiedSecrets {
 		from := cs.source()
@@ -236,11 +279,20 @@ func (s InputSync) Run(ctx context.Context) {
 			continue
 		}
 		if cs.From != nil {
+			data := src.Data
+			if cs.Key != "" {
+				if len(src.Data[cs.Key]) == 0 {
+					s.Log.Info("crossregion: follower input: the source Secret has no value for the copied key yet — skipping (best-effort, re-run converges)",
+						"id", s.DeploymentID, "namespace", from.Namespace, "secret", from.Name, "key", cs.Key)
+					continue
+				}
+				data = map[string][]byte{cs.Key: src.Data[cs.Key]}
+			}
 			src = &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: cs.Name, Namespace: cs.Namespace,
 					Labels: map[string]string{"catalyst.openova.io/copied-from": from.Namespace + "." + from.Name}},
 				Type: corev1.SecretTypeOpaque,
-				Data: src.Data,
+				Data: data,
 			}
 		}
 		changed := make([]string, 0, len(s.Followers))
@@ -425,13 +477,39 @@ func jobReadsSecret(job *batchv1.Job, name string) bool {
 //     and a release whose attempt began before a delivery and failed after
 //     it (a hook pod that still held the old value).
 //
-//  2. A release whose restart request helm-controller received while a
+//  2. A release that is stalled on an attempt that began before a Secret of
+//     its target namespace arrived from the region's External Secrets
+//     operator. The consumers' database Secrets reach a follower that way
+//     (bp-postgres generatedSecrets, pushToPeers), without this process, so
+//     no delivery of rule 1 records them: a follower's bp-harbor (5
+//     retries) that used them up before its database Secret existed was
+//     never restarted.
+//
+//     The arrival is the lastTransitionTime of the ExternalSecret's
+//     Ready=True condition. The operator keeps that time while the
+//     condition holds, so it moves on the first sync and on a recovery
+//     after a failure, not on each refresh; and it is stored in the
+//     follower's API server, so it survives a restart of this process. Its
+//     status.refreshTime moves on every refresh (hourly) and would restart
+//     a stalled release every hour; the Secret's managedFields would need
+//     the Secret, bytes included, read into this process. Only an
+//     ExternalSecret that owns its Secret (creationPolicy Owner, the
+//     default) counts, and its Secret arrives in its own namespace and in
+//     each namespace its template mirrors it into by name
+//     (reflection-auto-enabled, reflection-auto-namespaces): bp-postgres
+//     writes harbor-database-secret in the database's namespace and the
+//     reflector mirrors it into harbor. Once per arrival, by the guard of
+//     rule 1.
+//
+//  3. A release whose restart request helm-controller received while a
 //     dependency was not ready. helm-controller consumes such a request
 //     without acting (helmwatch.RetryRequestDropped). It is sent again as
 //     soon as the dependency is ready.
 //
-// Best-effort and read-mostly: one List per follower per pass, a write only
-// for a release in one of the two states.
+// Best-effort and read-mostly: one List of HelmReleases per follower per
+// pass, plus one List of ExternalSecrets when a release is stalled and rule
+// 1 does not restart it; a write only for a release in one of the three
+// states.
 func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.Interface) {
 	listCtx, cancelList := context.WithTimeout(ctx, s.CallTimeout)
 	list, err := dyn.Resource(helmwatch.HelmReleaseGVR).Namespace(helmwatch.FluxNamespace).List(listCtx, metav1.ListOptions{})
@@ -442,6 +520,15 @@ func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.
 		return
 	}
 	deliveredAt := s.Deliveries.At(s.DeploymentID, region, "")
+	var arrivals map[string]time.Time
+	listedArrivals := false
+	arrivalIn := func(namespace string) time.Time {
+		if !listedArrivals {
+			listedArrivals = true
+			arrivals = s.secretArrivals(ctx, region, dyn)
+		}
+		return arrivals[namespace]
+	}
 
 	restarted := make([]string, 0, 2)
 	for i := range list.Items {
@@ -453,6 +540,8 @@ func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.
 		switch {
 		case !deliveredAt.IsZero() && helmwatch.IsStalledHelmRelease(hr) && attemptPredates(hr, deliveredAt) && !restartedSince(hr, deliveredAt):
 			why = "its attempt began before the region's inputs were delivered"
+		case helmwatch.IsStalledHelmRelease(hr) && arrivedAfterAttempt(hr, arrivalIn(targetNamespace(hr))):
+			why = "its attempt began before a Secret of its namespace arrived from the External Secrets operator"
 		case helmwatch.RetryRequestDropped(hr) && !helmwatch.WaitingOnDependency(hr) && !helmwatch.AttemptInProgress(hr):
 			why = "the earlier restart request arrived while a dependency was not ready and was dropped"
 		default:
@@ -529,4 +618,90 @@ func restartedSince(hr *unstructured.Unstructured, at time.Time) bool {
 		return false
 	}
 	return !ts.Before(at)
+}
+
+// The reflector's annotations on a Secret it mirrors into other namespaces
+// (bp-postgres templates/role-secrets.yaml writes both).
+const (
+	reflectionAutoEnabled    = "reflector.v1.k8s.emberstack.com/reflection-auto-enabled"
+	reflectionAutoNamespaces = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
+)
+
+// secretArrivals maps each namespace of the region to the latest arrival of
+// a Secret an ExternalSecret owns there (rule 2 of HealReleases). v1 is
+// listed first and v1beta1 on its failure, as helmwatch's declarative
+// reconcilers do. When neither can be listed the result is nil: on unknown
+// no release is restarted for an arrival.
+func (s InputSync) secretArrivals(ctx context.Context, region string, dyn dynamic.Interface) map[string]time.Time {
+	var list *unstructured.UnstructuredList
+	var err error
+	for _, gvr := range []schema.GroupVersionResource{helmwatch.ExternalSecretGVR, helmwatch.ExternalSecretGVRBeta} {
+		listCtx, cancel := context.WithTimeout(ctx, s.CallTimeout)
+		list, err = dyn.Resource(gvr).Namespace(metav1.NamespaceAll).List(listCtx, metav1.ListOptions{})
+		cancel()
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		s.Log.Warn("crossregion: follower release heal: list ExternalSecrets failed — no release is restarted for a Secret arrival this pass (best-effort)",
+			"id", s.DeploymentID, "region", region, "err", err)
+		return nil
+	}
+	arrivals := map[string]time.Time{}
+	for i := range list.Items {
+		es := &list.Items[i]
+		if policy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "creationPolicy"); policy != "" && policy != "Owner" {
+			continue
+		}
+		at := readySince(es) // zero when not Ready: never after an entry
+		namespaces := []string{es.GetNamespace()}
+		annotations, _, _ := unstructured.NestedStringMap(es.Object, "spec", "target", "template", "metadata", "annotations")
+		if annotations[reflectionAutoEnabled] == "true" {
+			for _, ns := range strings.Split(annotations[reflectionAutoNamespaces], ",") {
+				namespaces = append(namespaces, strings.TrimSpace(ns))
+			}
+		}
+		for _, ns := range namespaces {
+			if at.After(arrivals[ns]) {
+				arrivals[ns] = at
+			}
+		}
+	}
+	return arrivals
+}
+
+// readySince is the time the ExternalSecret's Ready condition last became
+// True, or the zero time when it is not Ready or the time is unreadable.
+func readySince(es *unstructured.Unstructured) time.Time {
+	conds, _, _ := unstructured.NestedSlice(es.Object, "status", "conditions")
+	for _, raw := range conds {
+		c, _ := raw.(map[string]any)
+		if typ, _ := c["type"].(string); typ != "Ready" {
+			continue
+		}
+		if status, _ := c["status"].(string); status != "True" {
+			return time.Time{}
+		}
+		lt, _ := c["lastTransitionTime"].(string)
+		ts, _ := time.Parse(time.RFC3339, lt) // the zero time when unreadable
+		return ts
+	}
+	return time.Time{}
+}
+
+// targetNamespace is the namespace a release installs into: its
+// spec.targetNamespace, else its own.
+func targetNamespace(hr *unstructured.Unstructured) string {
+	if ns, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace"); ns != "" {
+		return ns
+	}
+	return hr.GetNamespace()
+}
+
+// arrivedAfterAttempt reports whether the stalled attempt began before the
+// arrival `at` and no restart was requested since it (once per arrival).
+// No attempt began before a zero `at` (nothing arrived).
+func arrivedAfterAttempt(hr *unstructured.Unstructured, at time.Time) bool {
+	return attemptPredates(hr, at) && !restartedSince(hr, at)
 }

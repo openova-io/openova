@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,11 +61,13 @@ type Tenant struct {
 	// (core/marketplace/src/lib/cart.ts): catalog add-on ids, or BSS add-on
 	// SKUs such as "addon.backup" when the Sovereign's BSS published the
 	// package document (#6971). Billing's settlement launch merges the priced
-	// `addon.*` SKUs into it (SetCommerce). The `tenant.created` emitter
+	// `addon.*` SKUs into it (LaunchTenant). The `tenant.created` emitter
 	// filters it through events.BSSAddonSKUs so the Organization CR carries
 	// BSS SKUs only.
-	AddOns    []string `bson:"addons" json:"addons"`
-	Subdomain string   `bson:"subdomain" json:"subdomain"`
+	AddOns []string `bson:"addons" json:"addons"`
+	// Subdomain is the Slug under its other name, for the readers that know
+	// the address by it. Nothing sets it but the creation and UnmarshalBSON.
+	Subdomain string `bson:"subdomain" json:"subdomain"`
 
 	// Commerce provenance — #6971 item 8. What was bought and where the
 	// price came from, so the Organization CR minted from `tenant.created`
@@ -71,8 +75,9 @@ type Tenant struct {
 	// Organization's platform Source to its package + add-on lines.
 	//
 	// PackageSKU is the BSS package ("plan.m") the storefront sends beside
-	// `plan_id` on POST /tenant/orgs; PlanID stays the catalog plan id the
-	// provisioning consumer resolves to spec.planSlug. PriceSource ("catalog"
+	// `plan_id` on POST /tenant/orgs; PlanID is the slug of that package (the
+	// sku without "plan."), which the provisioning consumer sends as
+	// spec.planSlug. PriceSource ("catalog"
 	// | "bss:<price_book>@<prices_as_of>") and OrderID (billing `orders.id`)
 	// arrive from billing's settlement launch body (#4956 deferred path) and
 	// WIN over whatever the create request carried — the order is the source.
@@ -105,11 +110,45 @@ type Tenant struct {
 	// console host is mis-derived to console.<slug>.omantel.biz (unreachable)
 	// so every org-create lands on a dead host. Empty on legacy records
 	// (callers fall back to the Sovereign FQDN, preserving back-compat).
-	ParentDomain  string    `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
-	CustomDomains []string  `bson:"custom_domains" json:"custom_domains"`
-	Status        string    `bson:"status" json:"status"` // active, suspended, provisioning, deleted
-	CreatedAt     time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt     time.Time `bson:"updated_at" json:"updated_at"`
+	ParentDomain  string   `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
+	CustomDomains []string `bson:"custom_domains" json:"custom_domains"`
+	// Topology is the topology of the paid order ("single-region" or
+	// "active-hot-standby"), written by LaunchTenant.
+	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
+	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
+	// FailureReason says why an Organization could not be made. Set with the
+	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
+	// launch.
+	FailureReason string `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
+	// LaunchRun is the mark of the launch this record is in: absent for the
+	// first one, the time of the press in milliseconds for a launch again. The
+	// events of a launch carry it, so the end of an earlier launch does not
+	// judge a later one.
+	LaunchRun string `bson:"launch_run,omitempty" json:"-"`
+	// AnnounceBy: the launch is written and its announcement is not out yet;
+	// after this moment another caller announces it (launch_announcement.go).
+	AnnounceBy *time.Time `bson:"announce_by,omitempty" json:"-"`
+	// LaunchGivenUp: the workflow that waited for the launch of this order has
+	// ended, so its launch needs a new one (GiveUpLaunch). It says nothing about
+	// a payment: only billing knows whether the order is paid. The mark ends
+	// when a launch is announced, and with every other end of the order.
+	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
+	// Version counts the changes of this record (organization_change.go).
+	Version   int64     `bson:"version,omitempty" json:"-"`
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
+}
+
+// UnmarshalBSON reads a stored record. An Organization's address is set once, at
+// its creation: a record that holds another subdomain than its slug is read with
+// its slug, and its next change stores it so.
+func (t *Tenant) UnmarshalBSON(data []byte) error {
+	type stored Tenant
+	if err := bson.Unmarshal(data, (*stored)(t)); err != nil {
+		return err
+	}
+	t.Subdomain = t.Slug
+	return nil
 }
 
 // Member represents a user's membership in a tenant.
@@ -124,7 +163,9 @@ type Member struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db *mongo.Database
+	db    *mongo.Database
+	locks organizationLocks
+	seen  seenClaims
 }
 
 // New creates a Store backed by the given database.
@@ -144,9 +185,77 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	if t.ID == "" {
 		t.ID = uuid.New().String()
 	}
+	o, err := s.LockOrganization(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.CreateTenant(ctx, t)
+}
+
+// CreateTenant is Store.CreateTenant under the held lock.
+func (o *LockedOrganization) CreateTenant(ctx context.Context, t *Tenant) error {
+	if err := o.holds(t.ID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	t.CreatedAt = now
 	t.UpdatedAt = now
+	t.fillEmptyLists()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	_, err := o.store.tenants().InsertOne(ctx, t)
+	if err != nil {
+		return fmt.Errorf("store: create tenant: %w", err)
+	}
+	return nil
+}
+
+// ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
+// has the status `unpaid` and the same owner. It returns false when the record
+// is no longer in that state: the settlement of the order won.
+func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	o, err := s.LockOrganization(ctx, t.ID)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.ReplaceUnpaidTenant(ctx, t, unpaid)
+}
+
+// ReplaceUnpaidTenant is Store.ReplaceUnpaidTenant under the held lock.
+func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	if err := o.holds(t.ID); err != nil {
+		return false, err
+	}
+	t.UpdatedAt = time.Now().UTC()
+	t.fillEmptyLists()
+	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
+		t.Version = c.version
+		// The workflow of the first launch stays gone, whatever is ordered now.
+		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
+		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
+		if err != nil {
+			return false, err
+		}
+		return res.MatchedCount > 0, nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: replace unpaid tenant %s: %w", t.ID, err)
+	}
+	return done, nil
+}
+
+func unpaidFilter(t *Tenant, unpaid string) bson.D {
+	return bson.D{
+		{Key: "_id", Value: t.ID},
+		{Key: "owner_id", Value: t.OwnerID},
+		{Key: "status", Value: unpaid},
+	}
+}
+
+// fillEmptyLists stores an absent list as an empty one, never as null.
+func (t *Tenant) fillEmptyLists() {
 	if t.Apps == nil {
 		t.Apps = []string{}
 	}
@@ -156,11 +265,6 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	if t.CustomDomains == nil {
 		t.CustomDomains = []string{}
 	}
-	_, err := s.tenants().InsertOne(ctx, t)
-	if err != nil {
-		return fmt.Errorf("store: create tenant: %w", err)
-	}
-	return nil
 }
 
 // GetTenant returns a single tenant by ID.
@@ -189,56 +293,26 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, erro
 	return &t, nil
 }
 
-// UpdateTenantStatus updates only the status field for a tenant.
-// Used by the provision event consumer to reflect lifecycle state.
-func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error {
-	update := bson.D{{Key: "$set", Value: bson.D{
-		{Key: "status", Value: status},
-		{Key: "updated_at", Value: time.Now().UTC()},
-	}}}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
-	if err != nil {
-		return fmt.Errorf("store: update tenant status %s: %w", id, err)
-	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
-	}
-	return nil
-}
-
-// TryTransitionTenantStatus atomically flips a tenant's status from `from` to
-// `to`, but ONLY if it currently equals `from`. It returns true iff the row was
-// matched-and-updated (i.e. this caller won the transition), false if the
-// tenant's status was not `from` (already transitioned by a concurrent caller,
-// or never in that state). This is the idempotency + race guard for the #4956
-// deferred launch: the settlement trigger flips `pending_payment → provisioning`
-// exactly once even if billing dispatches order.placed more than once (credit +
-// Stripe-retry), so the Org CR / cart-install fire a single time.
-func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to string) (bool, error) {
-	update := bson.D{{Key: "$set", Value: bson.D{
-		{Key: "status", Value: to},
-		{Key: "updated_at", Value: time.Now().UTC()},
-	}}}
-	res, err := s.tenants().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}}, update)
-	if err != nil {
-		return false, fmt.Errorf("store: transition tenant status %s (%s→%s): %w", id, from, to, err)
-	}
-	return res.ModifiedCount > 0, nil
-}
-
 // Commerce is the purchase billing hands this service at settlement
-// (#6971 item 8): the fields SetCommerce writes onto a Tenant record. Empty scalars
-// are left untouched (never cleared); Addons are ADDED to the cart list, never
-// removed, so a re-delivered settlement is a no-op.
+// (#6971 item 8): the fields LaunchTenant writes onto a Tenant record.
+//
+// With a Cart it is the WHOLE paid order: the cart replaces the record's, and
+// a field the order does not have is removed from the record. An unpaid order
+// can be taken up again with another cart while the first one is being paid,
+// so what the record holds at that moment is no statement of what was paid.
+// Without a Cart (a billing service of an earlier release) empty scalars leave
+// the record's value alone and Addons are added to its list.
 type Commerce struct {
+	Cart *Cart
+	// PlanID is the slug of the paid plan; an empty one is never written.
+	PlanID      string
 	PackageSKU  string
 	PriceSource string
 	OrderID     string
 	Addons      []string
 	// OverageMode / GrowCeiling / SpendLimitMonth are $set when non-empty.
-	// ClearGrow $unsets grow_ceiling and spend_limit_month: the order says
-	// capped, so a create-time grow ceiling or spend limit no longer holds.
+	// ClearGrow $unsets the grow_ceiling and spend_limit_month the order does
+	// not carry: a create-time grow ceiling or spend limit no longer holds.
 	OverageMode     string
 	GrowCeiling     *events.GrowCeiling
 	SpendLimitMonth string
@@ -247,52 +321,53 @@ type Commerce struct {
 	PrepaidAmount string
 }
 
-// IsZero reports whether the Commerce carries nothing to write.
-func (c Commerce) IsZero() bool {
-	return c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
-		c.OverageMode == "" && c.GrowCeiling.IsZero() && c.SpendLimitMonth == "" && !c.ClearGrow &&
-		c.PrepaidAmount == ""
+// Cart is what the paid order bought beside its plan. Apps nil leaves the
+// record's list alone; an empty list empties it.
+type Cart struct {
+	Apps     []string
+	AddOns   []string
+	Topology string
 }
 
-// commerceUpdate is the targeted update SetCommerce sends. Pure, so the
-// update shape is unit-tested without a database.
-func commerceUpdate(c Commerce, now time.Time) bson.D {
-	setFields := bson.D{{Key: "updated_at", Value: now}}
-	if c.PackageSKU != "" {
-		setFields = append(setFields, bson.E{Key: "package_sku", Value: c.PackageSKU})
-	}
-	if c.PriceSource != "" {
-		setFields = append(setFields, bson.E{Key: "price_source", Value: c.PriceSource})
-	}
-	if c.OrderID != "" {
-		setFields = append(setFields, bson.E{Key: "order_id", Value: c.OrderID})
-	}
-	if c.OverageMode != "" {
-		setFields = append(setFields, bson.E{Key: "overage_mode", Value: c.OverageMode})
-	}
-	if !c.GrowCeiling.IsZero() {
-		setFields = append(setFields, bson.E{Key: "grow_ceiling", Value: *c.GrowCeiling})
-	}
-	if c.SpendLimitMonth != "" {
-		setFields = append(setFields, bson.E{Key: "spend_limit_month", Value: c.SpendLimitMonth})
-	}
-	if c.PrepaidAmount != "" {
-		setFields = append(setFields, bson.E{Key: "prepaid_amount", Value: c.PrepaidAmount})
-	}
-	update := bson.D{{Key: "$set", Value: setFields}}
-	if c.ClearGrow {
-		unset := bson.D{}
-		if c.GrowCeiling.IsZero() {
-			unset = append(unset, bson.E{Key: "grow_ceiling", Value: ""})
-		}
-		if c.SpendLimitMonth == "" {
-			unset = append(unset, bson.E{Key: "spend_limit_month", Value: ""})
-		}
-		if len(unset) > 0 {
-			update = append(update, bson.E{Key: "$unset", Value: unset})
+// topologyStandby is the one topology that keeps a standby in a second region.
+const topologyStandby = "active-hot-standby"
+
+// launchUpdate is the update of a launch: the new status together with the
+// purchase, in one call. Every value comes from the order, none from an earlier read of the
+// record. Pure, so its shape is unit-tested without a database.
+func launchUpdate(c Commerce, to string, now time.Time) bson.D {
+	set := bson.D{{Key: "status", Value: to}, {Key: "updated_at", Value: now}}
+	unset := bson.D{{Key: "failure_reason", Value: ""}}
+	field := func(key string, value any, present, drop bool) {
+		switch {
+		case present:
+			set = append(set, bson.E{Key: key, Value: value})
+		case drop:
+			unset = append(unset, bson.E{Key: key, Value: ""})
 		}
 	}
-	if len(c.Addons) > 0 {
+	whole := c.Cart != nil
+	field("plan_id", c.PlanID, c.PlanID != "", false)
+	field("package_sku", c.PackageSKU, c.PackageSKU != "", whole)
+	field("price_source", c.PriceSource, c.PriceSource != "", whole)
+	field("order_id", c.OrderID, c.OrderID != "", whole)
+	field("overage_mode", c.OverageMode, c.OverageMode != "", whole)
+	hasCeiling := c.GrowCeiling != nil && !c.GrowCeiling.IsZero()
+	field("grow_ceiling", c.GrowCeiling, hasCeiling, whole || c.ClearGrow)
+	field("spend_limit_month", c.SpendLimitMonth, c.SpendLimitMonth != "", whole || c.ClearGrow)
+	field("prepaid_amount", c.PrepaidAmount, c.PrepaidAmount != "", whole)
+	if whole {
+		field("apps", c.Cart.Apps, c.Cart.Apps != nil, false)
+		field("addons", append([]string{}, c.Cart.AddOns...), true, false)
+		field("topology", c.Cart.Topology, c.Cart.Topology != "", true)
+		if c.Cart.Topology != topologyStandby {
+			// The storefront keeps the choice of a standby in this app config
+			// too; the order that was paid has none.
+			unset = append(unset, bson.E{Key: "app_configs.postgres.active_hot_standby", Value: ""})
+		}
+	}
+	update := bson.D{{Key: "$set", Value: set}, {Key: "$unset", Value: unset}}
+	if !whole && len(c.Addons) > 0 {
 		update = append(update, bson.E{Key: "$addToSet", Value: bson.D{
 			{Key: "addons", Value: bson.D{{Key: "$each", Value: c.Addons}}},
 		}})
@@ -300,34 +375,152 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 	return update
 }
 
-// SetCommerce stamps the purchase onto a Tenant record in ONE targeted update:
-// `$set` for each non-empty scalar (package_sku / price_source / order_id /
-// overage_mode / grow_ceiling / spend_limit_month / prepaid_amount), `$unset` of the grow
-// fields when the order is capped (ClearGrow), and `$addToSet $each` for the
-// add-on SKUs. Targeted rather than the
-// whole-document UpdateTenant so a concurrent day-2 AtomicAppendApps on the
-// same record is not overwritten (the lost-update class dod-chaos scenario7
-// found). Idempotent: $addToSet ignores SKUs already present and re-setting
-// the same scalar is a no-op, so billing's redelivered settlement (credit +
-// Stripe-retry, #4956) leaves the record unchanged. A zero Commerce returns
-// nil without a round-trip.
-func (s *Store) SetCommerce(ctx context.Context, id string, c Commerce) error {
-	if id == "" || c.IsZero() {
-		return nil
-	}
-	update := commerceUpdate(c, time.Now().UTC())
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+// LaunchTenant moves a tenant from the status `from` to `to` and stamps the
+// purchase and the mark of this launch onto it in one conditional call, and
+// returns the record as it is after it. nil: the tenant does not have the
+// status `from` (or does not exist, or was launched again meanwhile) and
+// nothing was written. A settlement repeated after this call therefore
+// launches nothing (#4956), and status and contents are written together.
+//
+// Of two calls in the same moment one gets the record and the other nil, also
+// from two processes (organization_change.go).
+//
+// The record says from this write on that the launch is to be announced
+// (launch_announcement.go). An error does not say that nothing was written:
+// whoever gets one asks again. The launch of an order that provisioning gave up
+// earlier gets a mark also when `run` is "" (GiveUpLaunch): the caller takes the
+// mark from the record.
+func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
+	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
-		return fmt.Errorf("store: set commerce %s: %w", id, err)
+		return nil, err
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: set commerce: organization %s not found", id)
+	defer o.Release()
+	return o.LaunchTenant(ctx, id, from, to, run, c)
+}
+
+// LaunchTenant is Store.LaunchTenant under the held lock.
+func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
+	if err := o.holds(id); err != nil {
+		return nil, err
 	}
-	return nil
+	t, err := o.updateAndRead(ctx, launchFilter(id, from, run), func(cur *Tenant) bson.D {
+		now, mark := time.Now().UTC(), run
+		if mark == "" && cur.LaunchGivenUp {
+			mark = NewLaunchRun(now)
+		}
+		return withField(withLaunchRun(launchUpdate(c, to, now), mark), "$set", "announce_by", now.Add(AnnounceLimit))
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
+	}
+	return t, nil
+}
+
+// NewLaunchRun is the mark of a launch that starts now.
+func NewLaunchRun(now time.Time) string { return strconv.FormatInt(now.UnixMilli(), 10) }
+
+// EndLaunch ends the launch `run` of a tenant that has the status `from`: the
+// tenant gets the status `to` and the reason it did not succeed ("" when it
+// did). false: the tenant has another status (it runs, has failed already or
+// was deleted) or is in another launch, and keeps what it says. The same call
+// a second time therefore changes nothing.
+func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.EndLaunch(ctx, id, from, run, to, reason)
+}
+
+// EndLaunch is Store.EndLaunch under the held lock.
+func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
+	if err := o.holds(id); err != nil {
+		return false, err
+	}
+	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(cur *Tenant) bson.D {
+		update := withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
+		if reason == "" || cur.AnnounceBy == nil {
+			// The launch came to its end. One that is taken back before its
+			// announcement still needs its new workflow.
+			update = withField(update, "$unset", "launch_given_up", "")
+		}
+		return update
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
+	}
+	return ended, nil
+}
+
+// launchFilter: a launch again must be newer than the one the record is in, so
+// of two administrators who press one after the other the second is refused.
+func launchFilter(id, from, run string) bson.D {
+	filter := statusFilter(id, from)
+	if run != "" {
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}}},
+			bson.D{{Key: "launch_run", Value: bson.D{{Key: "$lt", Value: run}}}},
+		}})
+	}
+	return filter
+}
+
+// withLaunchRun adds the mark to the update of a launch; the first launch has
+// none.
+func withLaunchRun(update bson.D, run string) bson.D {
+	if run == "" {
+		return withField(update, "$unset", "launch_run", "")
+	}
+	return withField(update, "$set", "launch_run", run)
+}
+
+func endLaunchFilter(id, status, run string) bson.D {
+	return append(statusFilter(id, status), runCondition(run))
+}
+
+// runCondition: the record is in the launch `run`; "" is the first one.
+func runCondition(run string) bson.E {
+	if run == "" {
+		return bson.E{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}}
+	}
+	return bson.E{Key: "launch_run", Value: run}
+}
+
+func statusFilter(id, status string) bson.D {
+	return bson.D{{Key: "_id", Value: id}, {Key: "status", Value: status}}
+}
+
+func endLaunchUpdate(to, reason string, now time.Time) bson.D {
+	if reason == "" {
+		return bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: to}, {Key: "updated_at", Value: now}}},
+			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}},
+		}
+	}
+	return bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: to},
+		{Key: "failure_reason", Value: reason},
+		{Key: "updated_at", Value: now},
+	}}}
 }
 
 // SetAppState sets AppStates[appID] = state on the given tenant.
 func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.SetAppState(ctx, tenantID, appID, state)
+}
+
+// SetAppState is Store.SetAppState under the held lock.
+func (o *LockedOrganization) SetAppState(ctx context.Context, tenantID, appID, state string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -335,8 +528,7 @@ func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) 
 		{Key: "app_states." + appID, Value: state},
 		{Key: "updated_at", Value: time.Now().UTC()},
 	}}}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: set app state %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
@@ -344,6 +536,19 @@ func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) 
 
 // ClearAppState removes AppStates[appID] from the given tenant.
 func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.ClearAppState(ctx, tenantID, appID)
+}
+
+// ClearAppState is Store.ClearAppState under the held lock.
+func (o *LockedOrganization) ClearAppState(ctx context.Context, tenantID, appID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -351,8 +556,7 @@ func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: clear app state %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
@@ -360,6 +564,19 @@ func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error
 
 // RemoveAppFromTenant pulls appID from the apps array and clears its AppStates entry.
 func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveAppFromTenant(ctx, tenantID, appID)
+}
+
+// RemoveAppFromTenant is Store.RemoveAppFromTenant under the held lock.
+func (o *LockedOrganization) RemoveAppFromTenant(ctx context.Context, tenantID, appID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -368,37 +585,89 @@ func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string)
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: remove app %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
 }
 
-// UpdateTenant updates a tenant by _id, setting updated_at.
-func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
-	t.UpdatedAt = time.Now().UTC()
-	update := bson.D{{Key: "$set", Value: t}}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+// ErrTenantNotFound says that there is no record of the Organization.
+var ErrTenantNotFound = errors.New("store: tenant not found")
+
+// UpdateTenant changes the record of an Organization with edit and returns it
+// as it was written.
+//
+// edit gets the record as it is at the moment of the write, never an older
+// copy: a caller that read the record before cannot undo what others wrote
+// meanwhile. It decides on that record, and refuses with an error, which comes
+// back as it is; nothing is written then. When another process is first, edit
+// runs again on the record that process left, so it changes nothing but its
+// argument.
+func (s *Store) UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error) {
+	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
-		return fmt.Errorf("store: update tenant %s: %w", id, err)
+		return nil, err
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
-	}
-	return nil
+	defer o.Release()
+	return o.UpdateTenant(ctx, id, edit)
 }
 
-// AtomicAppendApps atomically adds newAppIDs to tenant.apps via $addToSet and
-// merges app_states entries via $set on dotted keys. Fixes the lost-update
-// race where 3 concurrent InstallApp calls on the same tenant all read the
-// same tenant.apps, append their own id, and overwrite each other — net
-// result: only one or two of the three apps end up recorded. Found by
-// dod-chaos scenario7 (concurrent-day2). Issue discovered 2026-04-20.
-//
-// $addToSet is idempotent so the 'already installed' fast-path in the
-// handler remains correct even if two concurrent callers race past it.
+// UpdateTenant is Store.UpdateTenant under the held lock.
+func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error) {
+	if err := o.holds(id); err != nil {
+		return nil, err
+	}
+	var written *Tenant
+	var refused error
+	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+		t := c.current
+		if refused = edit(t); refused != nil {
+			return true, nil
+		}
+		t.UpdatedAt, t.Version = time.Now().UTC(), c.version
+		update := bson.D{{Key: "$set", Value: t}}
+		if t.Status == "deleted" { // waits for no launch any more
+			t.LaunchGivenUp = false
+			update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "launch_given_up", Value: ""}}})
+		}
+		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
+		if err != nil || res.MatchedCount == 0 {
+			return false, err
+		}
+		written = t
+		return true, nil
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("store: update tenant %s: %w", id, err)
+	case refused != nil:
+		return nil, refused
+	case written == nil:
+		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
+	}
+	return written, nil
+}
+
+// AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states
+// entries. It writes only what it adds, so that a caller with an older copy of
+// the record cannot take another app away; that two of these changes do not
+// overwrite each other is the work of the lock and of the claim, not of the
+// operators (see organization_lock.go and organization_change.go). An id that
+// is already there is not added twice.
 func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AtomicAppendApps(ctx, id, newAppIDs, appStates)
+}
+
+// AtomicAppendApps is Store.AtomicAppendApps under the held lock.
+func (o *LockedOrganization) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
 	setFields := bson.D{{Key: "updated_at", Value: time.Now().UTC()}}
 	for k, v := range appStates {
 		setFields = append(setFields, bson.E{Key: "app_states." + k, Value: v})
@@ -409,12 +678,12 @@ func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []str
 		}},
 		{Key: "$set", Value: setFields},
 	}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	found, err := o.updateRecord(ctx, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic append apps %s: %w", id, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
+	if !found {
+		return fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return nil
 }
@@ -423,6 +692,19 @@ func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []str
 // tenant.apps (idempotent — noop if already removed) and $set writes the
 // target app's app_states entry. Mirrors AtomicAppendApps for day-2 uninstall.
 func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string) error {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AtomicRemoveApp(ctx, id, appID, appState)
+}
+
+// AtomicRemoveApp is Store.AtomicRemoveApp under the held lock.
+func (o *LockedOrganization) AtomicRemoveApp(ctx context.Context, id, appID, appState string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
 	update := bson.D{
 		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
 		{Key: "$set", Value: bson.D{
@@ -430,12 +712,12 @@ func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string)
 			{Key: "app_states." + appID, Value: appState},
 		}},
 	}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	found, err := o.updateRecord(ctx, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic remove app %s/%s: %w", id, appID, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
+	if !found {
+		return fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return nil
 }
@@ -497,21 +779,34 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 //     the consumer commits the offset. DeleteMany on an empty set is a
 //     no-op, which is the entire cascade — idempotent by construction.
 func (s *Store) DeleteTenant(ctx context.Context, id string) error {
-	if _, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
-		return fmt.Errorf("store: delete members for tenant %s: %w", id, err)
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
 	}
+	defer o.Release()
+	return o.DeleteTenant(ctx, id)
+}
 
-	res, err := s.tenants().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+// DeleteTenant is Store.DeleteTenant under the held lock.
+func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
+	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
+		return err
+	}
+	// Idempotent: a redelivered provision.tenant_removed event finds no record
+	// and no members any more. That is success, so that the consumer commits
+	// the offset instead of queuing the event for ever.
+	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+		res, err := o.store.tenants().DeleteOne(ctx, c.filter)
+		if err != nil {
+			return false, err
+		}
+		return res.DeletedCount > 0, nil
+	})
 	if err != nil {
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
-	}
-	if res.DeletedCount == 0 {
-		// Idempotent: a redelivered provision.tenant_removed event after a
-		// successful cascade is a no-op, not an error. Members were already
-		// purged above (second DeleteMany is also a no-op). Returning nil
-		// lets the consumer commit the offset rather than re-queuing
-		// forever.
-		return nil
 	}
 	return nil
 }
@@ -579,13 +874,28 @@ func (s *Store) SearchTenants(ctx context.Context, query string) ([]Tenant, erro
 
 // AddMember inserts a new member. If ID is empty, a UUID is generated.
 func (s *Store) AddMember(ctx context.Context, m *Member) error {
+	o, err := s.LockOrganization(ctx, m.TenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AddMember(ctx, m)
+}
+
+// AddMember is Store.AddMember under the held lock.
+func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
+	if err := o.holds(m.TenantID); err != nil {
+		return err
+	}
 	if m.ID == "" {
 		m.ID = uuid.New().String()
 	}
 	if m.JoinedAt.IsZero() {
 		m.JoinedAt = time.Now().UTC()
 	}
-	_, err := s.members().InsertOne(ctx, m)
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	_, err := o.store.members().InsertOne(ctx, m)
 	if err != nil {
 		return fmt.Errorf("store: add member: %w", err)
 	}
@@ -610,11 +920,26 @@ func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, err
 
 // RemoveMember removes a member by tenant ID and user ID.
 func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveMember(ctx, tenantID, userID)
+}
+
+// RemoveMember is Store.RemoveMember under the held lock.
+func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	filter := bson.D{
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	res, err := s.members().DeleteOne(ctx, filter)
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	res, err := o.store.members().DeleteOne(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("store: remove member %s from %s: %w", userID, tenantID, err)
 	}
@@ -631,10 +956,25 @@ func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error
 //
 // Idempotent: an already-empty match set returns (0, nil).
 func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer o.Release()
+	return o.DeleteMembersByTenant(ctx, tenantID)
+}
+
+// DeleteMembersByTenant is Store.DeleteMembersByTenant under the held lock.
+func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+	if err := o.holds(tenantID); err != nil {
+		return 0, err
+	}
 	if tenantID == "" {
 		return 0, nil
 	}
-	res, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
 		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
 	}

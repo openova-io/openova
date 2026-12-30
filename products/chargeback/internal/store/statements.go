@@ -138,6 +138,9 @@ type StatementDraft struct {
 // WriteDraftStatement upserts a draft for (customer, period) and replaces its
 // lines. An issued statement for the period is left untouched (ErrConflict).
 func (s *Store) WriteDraftStatement(ctx context.Context, d StatementDraft) (Statement, error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, err
@@ -162,6 +165,10 @@ func (s *Store) WriteDraftStatement(ctx context.Context, d StatementDraft) (Stat
 		// Anything past draft is a document the customer has: an issued
 		// invoice, one that was sent, paid or voided. Re-rating the period
 		// must never rewrite it.
+		// the hold (BSS-122): ReRate
+		if err := walletHoldTx(ctx, tx, existingID); err != nil {
+			return Statement{}, err
+		}
 		return Statement{}, fmt.Errorf("%w: statement for this period is already %s", ErrConflict, status)
 	default:
 		if _, err := tx.ExecContext(ctx, `UPDATE statements SET period_end = $2, currency = $3, subtotal = $4, tax_rate = $5, tax = $6, total = $7, discount_total = $8::numeric, discount_detail = $9, discount_rule = $10,
@@ -306,11 +313,17 @@ func (s *Store) GetStatement(ctx context.Context, scope Scope, id string) (State
 
 // statementLines reads a statement's rated lines, in the order the invoice
 // prints them: the end customer (on a partner statement), then the SKU, then
-// the source.
+// the source, then the period the line pays for, earliest first (a
+// package's month above the next month billed in advance; a line that names
+// no period pays for the statement's own and comes first), and last the
+// order the rating run wrote the lines in. That is a total order: two lines
+// of one package on one Source tie on everything before the period, and SQL
+// returns tied rows in no fixed order.
 func (s *Store) statementLines(ctx context.Context, id string) ([]RatedLine, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT l.id, l.statement_id, l.customer_id, l.source_id, l.sku, l.quantity::text, l.unit, l.unit_price::text, l.amount::text, l.resource_count,
 			l.end_customer_id, COALESCE(ec.name, ''), l.list_unit_price::text, l.list_amount::text, l.buy_amount::text, l.net_amount::text, l.tax_category, l.tax_rule_id, l.description, l.service_period_start, l.service_period_end
-		FROM rated_lines l LEFT JOIN customers ec ON ec.id = l.end_customer_id WHERE l.statement_id = $1 ORDER BY ec.name, l.sku, l.source_id`, id)
+		FROM rated_lines l LEFT JOIN customers ec ON ec.id = l.end_customer_id WHERE l.statement_id = $1
+		ORDER BY ec.name, l.sku, l.source_id, l.service_period_start NULLS FIRST, l.id`, id)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -401,20 +414,23 @@ func (s *Store) IssueStatementOnceBy(ctx context.Context, id, actor string) (st 
 }
 
 func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st Statement, transitioned bool, err error) {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return Statement{}, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Statement{}, false, err
 	}
 	defer tx.Rollback()
-	var status, poRef, customerID, currency, rate, total, paymentModel, kind string
+	var status, poRef, customerID, currency, rate, total, paymentModel, kind, custKind string
 	var terms sql.NullInt64
 	var custPO string
 	var custTerms int
 	var autoApply bool
 	err = tx.QueryRowContext(ctx, `SELECT st.status, st.po_reference, st.payment_terms_days, c.po_reference, c.payment_terms_days,
-		st.customer_id, st.currency, st.tax_rate::text, st.total::text, COALESCE(c.payment_model, ''), c.auto_apply_credit, st.statement_kind
+		st.customer_id, st.currency, st.tax_rate::text, st.total::text, COALESCE(c.payment_model, ''), c.auto_apply_credit, st.statement_kind, c.kind
 		FROM statements st JOIN customers c ON c.id = st.customer_id WHERE st.id = $1 FOR UPDATE OF st`, id).
-		Scan(&status, &poRef, &terms, &custPO, &custTerms, &customerID, &currency, &rate, &total, &paymentModel, &autoApply, &kind)
+		Scan(&status, &poRef, &terms, &custPO, &custTerms, &customerID, &currency, &rate, &total, &paymentModel, &autoApply, &kind, &custKind)
 	if err != nil {
 		return Statement{}, false, mapErr(err)
 	}
@@ -457,7 +473,7 @@ func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st St
 			return Statement{}, false, err
 		}
 		snapJSON, _ := json.Marshal(snap)
-		now := time.Now().UTC()
+		now := s.now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE statements SET status = 'issued', issued_at = COALESCE(issued_at, $5),
 			invoice_number = $2, po_reference = $3, payment_terms_days = $4,
 			due_at = COALESCE(issued_at, $5) + make_interval(days => $4), tax_snapshot = $6
@@ -481,8 +497,13 @@ func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st St
 			// who asked for it gets the same (DESIGN.md §9.5). Otherwise the
 			// invoice is left due on terms and credit is applied when the
 			// customer chooses.
-			if paymentModel == PaymentModelPrepaid || autoApply {
-				if _, err := applyCreditTx(ctx, tx, customerID, id, actor, now); err != nil {
+			// An Organization whose wallet commerce owns keeps no credit here
+			// (postAccountCreditTx): its statement is settled from that wallet
+			// by the settle path, never from engine credit, so earlier credit
+			// is not consumed silently at issue.
+			walletInBilling := s.walletInBilling(custKind)
+			if (paymentModel == PaymentModelPrepaid || autoApply) && !walletInBilling {
+				if _, err := s.applyCreditTx(ctx, tx, customerID, id, actor, now); err != nil {
 					return Statement{}, false, err
 				}
 			}
@@ -543,6 +564,9 @@ func discountDetailJSON(v any) any {
 // issued statement is refused with ErrConflict: it is the bill the customer
 // received, and the next run for the period must still see it as issued.
 func (s *Store) DeleteDraftStatement(ctx context.Context, id string) error {
+	if err := s.RefuseWhileWaiting(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

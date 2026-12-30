@@ -62,22 +62,12 @@ var phase1Phases = map[string]bool{
 	"bp-catalyst-platform": true,
 }
 
-// rewatchPhases — #6795 / #6799. A Phase-1 TIMEOUT (record
-// status=failed, phase1Outcome=timeout) on a Sovereign that later
-// converged on its own (both clusters alive, HelmReleases Ready,
-// console 200) has no honest retry path: the Phase-0 retry re-runs
-// `tofu apply`, which is NOT idempotent on kom4dc once the prov-time
-// NAT-EIP rotation left region B's SNAT rule + EIP outside tofu state
-// (plan "2 to add" → VPC.20xx, record stays failed forever), and the
-// Phase-1 advisory branch above only prints an event. `phase1-watch`
-// re-runs ONLY the helmwatch observer — no tofu, no cloud writes — and
-// on OutcomeReady takes the SAME terminal path as a first-launch watch
-// (markPhase1Done → status=ready → fireHandover). Kept out of
-// phase1Phases so the Flux-owned advisory branch stays as it is.
-//
-// Measured live 2026-09-02 on hw307 (dep 9a1f230f320d7ff9): region A
-// 64/66 HelmReleases Ready, console 200, record failed/timeout, and
-// the only offered retry would have re-applied tofu.
+// rewatchPhases — #6795 / #6799. A Phase-1 timeout on a Sovereign that
+// converged later has no honest other retry: Phase 0 re-runs `tofu apply`,
+// which is not idempotent once the NAT-EIP rotation left region B's SNAT rule
+// and EIP outside the tofu state, and Phase 1 only prints an event.
+// `phase1-watch` re-runs only the helmwatch observer, without a cloud write,
+// and on OutcomeReady takes the terminal path of a first watch.
 var rewatchPhases = map[string]bool{
 	"phase1-watch": true,
 }
@@ -88,8 +78,11 @@ var rewatchPhases = map[string]bool{
 //
 //	200 — retry accepted, streamURL points to the (refreshed) SSE channel
 //	400 — unknown phase id
-//	404 — unknown deployment id
+//	403 — a Phase-0 retry whose request lacks a credential that only a
+//	      sovereign-admin may have filled from the parent's own
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
+//	409 — a wipe was asked for it; only the wipe can be run again
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
 //	      the body's `error` names which
@@ -103,8 +96,12 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) {
+		return
+	}
 
 	dep.mu.Lock()
+	request := dep.Request
 	stillRunning := dep.Status == "provisioning" || dep.Status == "tofu-applying"
 	dep.mu.Unlock()
 	if stillRunning {
@@ -116,6 +113,11 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case phase0Phases[phase]:
+		// The provisioner fills an empty credential of the stored request from
+		// the parent's own, exactly as the create does.
+		if !admitParentCredentials(h, w, r, &request) {
+			return
+		}
 		RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
 		h.retryPhase0(w, dep, phase)
 	case phase1Phases[phase]:
@@ -130,6 +132,20 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseWipeAsked: what a wipe began to destroy is not built up again, and a
+// record with the mark never reaches its hand-over (docs/adr/0047).
+func refuseWipeAsked(w http.ResponseWriter, dep *Deployment) bool {
+	dep.mu.Lock()
+	asked := dep.wipeAskedAt != nil
+	dep.mu.Unlock()
+	if asked {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "a wipe was asked for this deployment, so it cannot be retried — run the wipe again to its end",
+		})
+	}
+	return asked
+}
+
 // retryPhase0 re-drives the OpenTofu workflow against the deployment's
 // existing workdir. The retry runs the FULL phase 0 sequence (init →
 // plan → apply → output → flux-bootstrap) because OpenTofu's plan/apply
@@ -137,6 +153,16 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 // only this step." Idempotency means failed-on-apply with a transient
 // error (e.g. Hetzner rate-limit) becomes a successful apply on retry.
 func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase string) {
+	// CLD-162: the tofu commands of the retry use the installation the record
+	// stores; a record from before stores none, and the one resolved is stored.
+	installation, err := provisioner.RecordInstallation(context.Background(), provisioner.ResolveProvider(&dep.Request), dep.Request.Installation)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
+		return
+	}
+	dep.mu.Lock()
+	dep.Request.Installation = installation
+	dep.mu.Unlock()
 	// Re-open the events channel + done signal — the originals were closed
 	// when runProvisioning returned. The wizard's SSE client reconnects
 	// to /logs which reads from this fresh channel and replays the buffer
@@ -149,6 +175,9 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	dep.Status = "provisioning"
 	dep.Error = ""
 	dep.FinishedAt = time.Time{}
+	if dep.Result != nil {
+		dep.Result.Phase1Outcome = "" // the old watch says nothing about this run
+	}
 	dep.mu.Unlock()
 
 	// Persist the retry-init state — a Pod restart between this point
@@ -157,7 +186,7 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	// would silently no-op from the user's view.
 	h.persistDeployment(dep)
 
-	go h.runProvisioningRetry(dep, phase)
+	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"id":        dep.ID,
@@ -280,6 +309,7 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 	dep.done = make(chan struct{})
 	dep.mu.Unlock()
 	RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
+	takeUpDelegation(h, dep) // one that stopped after the last watch ended
 
 	// Record the banner into the durable buffer (this also persists the
 	// phase1-watching flip, so a Pod restart mid-watch rehydrates as
@@ -395,37 +425,12 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 		return
 	}
 
-	// #5381 — a retry MUST run the SAME post-apply chain as
-	// runProvisioning. Before this, retryPhase0 set Status="ready"
-	// straight off a successful Provision() and never called
-	// commitPDMWithRetry / upsertSovereignParentZoneRecordsFromResult /
-	// runPhase1Watch. Those live only in runProvisioning, so the
-	// operator's "Retry phase" button could stamp a deployment READY
-	// with **no DNS records committed and no Phase-1 watch** — a green
-	// wizard pill over a Sovereign whose console FQDN does not resolve
-	// (observed on hw289: console./api./hw289.omani.works all NXDOMAIN
-	// while the record claimed a terminal status). Marking ready without
-	// the DNS commit is the same fabricated-verdict class as the #5381
-	// region-truncation bug this ticket fixed; both make the control
-	// plane lie about a Sovereign's real state.
-	//
-	// Order mirrors runProvisioning exactly: PDM commit (pool-allocated
-	// FQDNs) → parent-zone A records (BYO parent shapes, best-effort) → the
-	// zone's delegation (SOV-310) → Phase-1 HelmRelease watch, which flips
-	// Status to ready; runPhase1Watch owns that transition, not this code, so a
-	// retry can no longer out-run its own convergence proof.
-	dep.mu.Lock()
-	dep.Result = result
-	dep.mu.Unlock()
-
-	h.commitPDMWithRetry(dep, result)
-	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
-	startDelegation(h, dep, result)
-
-	h.log.Info("retry provision complete — running post-apply chain (PDM commit + phase-1 watch)",
+	// #5381: a retry runs the same chain as a first apply (status, DNS,
+	// delegation, phase-1 watch). Without it a retried deployment read ready
+	// with no DNS record and no watch behind it.
+	h.log.Info("retry provision complete: running the post-apply chain",
 		"id", dep.ID, "phase", retriedPhase)
-
-	h.runPhase1Watch(dep)
+	applyComplete(h, dep, result)
 
 	dep.mu.Lock()
 	dep.FinishedAt = time.Now()

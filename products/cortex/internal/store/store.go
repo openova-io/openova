@@ -1,5 +1,6 @@
-// Package store is the database of cortex: migrations 0001 and 0002, the two database roles,
-// the trimmed search and the job table. Store is the port the processes use; Postgres implements it.
+// Package store is the database of cortex: migrations 0001 to 0003, the two database roles,
+// the trimmed search, the job table and the sync runs of the connectors that fetch. Store is the
+// port the processes use; Postgres implements it.
 //
 // Every read of a chunk or a document is trimmed by row-level security to the caller's
 // principals. A chunk row carries its readers, the principals that may read its document,
@@ -44,6 +45,7 @@ type SourceDefinition struct {
 	Managers  []string // principals that manage the source and read all of its documents
 	Connector string   // upload, git or web
 	Chunk     ChunkSettings
+	Config    []byte // the connector block of a fetching connector, as JSON; nil for upload
 }
 
 // ChunkSettings are the chunk sizes of a source, in tokens: 128 to 2048 per chunk, an
@@ -71,13 +73,14 @@ type DocumentAccess struct {
 // Job is one row of the job table. Item is what the query process staged for the job, as JSON.
 type Job struct {
 	ID         string
-	Kind       string // index or delete; sync arrives with the connectors
+	Kind       string // sync, index or delete
 	SourceID   string
 	DocumentID string
 	State      string // queued, running, done, failed or dead
 	Attempts   int
 	Item       []byte
 	UpdatedAt  time.Time
+	NotBefore  time.Time // Enqueue only: the job is not due before; zero is now
 }
 
 // NewDocument is the record of a document that the index process writes before it indexes it.
@@ -112,6 +115,13 @@ type Document struct {
 	UpdatedAt time.Time
 }
 
+// Passage is one chunk of a document as a reader reads it.
+type Passage struct {
+	Ordinal int
+	Page    int // 0 when the document has no pages
+	Text    string
+}
+
 // Store is the port of the cortex database, the one place a second vector implementation
 // would enter.
 type Store interface {
@@ -125,6 +135,9 @@ type Store interface {
 	Sources(ctx context.Context, principals []string) ([]SourceStatus, error)
 	// Documents returns, sorted by id, the documents of ids that any of the principals may read.
 	Documents(ctx context.Context, principals []string, ids []string) ([]Document, error)
+	// Passages returns, in order, the chunks of the document that any of the principals may
+	// read; an id that is not a uuid is ErrNotFound.
+	Passages(ctx context.Context, principals []string, documentID string) ([]Passage, error)
 	// ReplaceChunks writes a document's chunks and, when readers is not nil, its access rows, in one transaction.
 	ReplaceChunks(ctx context.Context, documentID string, chunks []Chunk, readers []string) error
 	// ApplyDefinitions makes source and source_acl equal to the definitions; removed sources are deleted.
@@ -137,6 +150,9 @@ type Store interface {
 	Enqueue(ctx context.Context, job Job) (string, error)
 	// Job returns the job id.
 	Job(ctx context.Context, id string) (Job, error)
+	// StartSync opens a sync run of the source id and queues its sync job, in one transaction,
+	// and returns the job's id. It returns ErrSyncRunning when a run of the source is open.
+	StartSync(ctx context.Context, sourceID string) (string, error)
 	// MayWatch reports whether a principal may see the jobs of a document: it reads the
 	// document or manages the source. Without a document it asks whether it reads the source.
 	MayWatch(ctx context.Context, principals []string, sourceID, documentID string) (bool, error)
@@ -161,6 +177,7 @@ var (
 	ErrNotFound     = errors.New("store: not found")
 	ErrExtension    = errors.New("store: the vector extension is missing or older than 0.8.0")
 	ErrDimensions   = errors.New("store: the embedding length differs from the database")
+	ErrSyncRunning  = errors.New("store: a sync of the source is open")
 )
 
 // MaxLimit is the largest number of hits one search returns.

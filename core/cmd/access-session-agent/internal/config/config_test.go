@@ -67,7 +67,7 @@ func TestParseRefuses(t *testing.T) {
 		{"not an object", []byte(`[1]`), "not a JSON object"},
 		{"schema", edit(t, func(m map[string]any) { m["schema"] = "openova.io/access-session-config/v2" }), "schema is"},
 		{"uid", edit(t, func(m map[string]any) { m["sessionUID"] = "5B0F6F0E-6F1E-4C58-9D0C-0D6B1F1F3A11" }), "not a lower-case UUID"},
-		{"kind", edit(t, func(m map[string]any) { m["kind"] = "web" }), `kind "web" is not one of`},
+		{"kind", edit(t, func(m map[string]any) { m["kind"] = "desktop" }), `kind "desktop" is not one of`},
 		{"subject", edit(t, func(m map[string]any) { m["subject"] = "jane roe" }), "not an e-mail address"},
 		{"protocol", edit(t, func(m map[string]any) { m["protocol"] = "http" }), `protocol "http"`},
 		{"agent parameter", edit(t, func(m map[string]any) { m["params"].(map[string]any)["recording-path"] = "/tmp" }), `names "recording-path"`},
@@ -90,6 +90,102 @@ func TestParseRefuses(t *testing.T) {
 				t.Fatalf("got %v, want an error with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestParseRDP: a session of kind rdp (ACC-222) speaks protocol rdp and takes
+// its user name and password from the files its pod mounts.
+func TestParseRDP(t *testing.T) {
+	c, err := Parse(edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "rdp", "rdp", false
+		m["params"] = map[string]any{"hostname": "192.0.2.20", "port": "3389", "domain": "ACME", "security": "nla"}
+		m["paramFiles"] = map[string]any{"username": "rdp-username", "password": "rdp-password"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "rdp" || c.Protocol != "rdp" || c.Params["domain"] != "ACME" || c.ParamFiles["password"] != "rdp-password" {
+		t.Fatalf("parsed %+v", c)
+	}
+}
+
+// TestParseWeb: a session of kind web (ACC-211) speaks protocol vnc to the
+// display of its own browser on the loopback, with no parameter file.
+func TestParseWeb(t *testing.T) {
+	c, err := Parse(edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "web", "vnc", false
+		m["params"] = map[string]any{"hostname": "127.0.0.1", "port": "5900"}
+		m["paramFiles"] = map[string]any{}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "web" || c.Protocol != "vnc" || c.Params["port"] != "5900" || len(c.ParamFiles) != 0 {
+		t.Fatalf("parsed %+v", c)
+	}
+}
+
+// webFill returns a configuration of kind web whose fill fn edits.
+func webFill(t *testing.T, fn func(f map[string]any)) []byte {
+	return edit(t, func(m map[string]any) {
+		m["kind"], m["protocol"], m["terminal"] = "web", "vnc", false
+		m["params"] = map[string]any{"hostname": "127.0.0.1", "port": "5900"}
+		m["paramFiles"] = map[string]any{}
+		f := map[string]any{"usernameSelector": `input[name="u"]`, "passwordSelector": "#pass", "submitSelector": "form button",
+			"successSelector": "", "usernameFile": "web-username", "passwordFile": "web-password", "socket": "/run/browser/fill/fill.sock"}
+		fn(f)
+		m["fill"] = f
+	})
+}
+
+// TestParseFill: the sign-in of a session of kind web (ACC-212) names its
+// selectors, two plain files and a clean socket path; anything else is
+// refused, and only kind web may have one.
+func TestParseFill(t *testing.T) {
+	c, err := Parse(webFill(t, func(map[string]any) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Fill == nil || c.Fill.UsernameSelector != `input[name="u"]` || c.Fill.PasswordFile != "web-password" || c.Fill.Socket != "/run/browser/fill/fill.sock" {
+		t.Fatalf("parsed %+v", c.Fill)
+	}
+	if c, err := Parse(webFill(t, func(f map[string]any) { f["submitSelector"] = `button[onclick="alert('x')"]</script>` })); err != nil || c.Fill.SubmitSelector == "" {
+		t.Fatalf("quotes and script in a selector: %v", err)
+	}
+	cases := []struct {
+		name string
+		in   []byte
+		want string
+	}{
+		{"null", edit(t, func(m map[string]any) { m["fill"] = nil }), "fill is not an object"},
+		{"not an object", edit(t, func(m map[string]any) { m["fill"] = "x" }), "fill is not an object"},
+		{"missing", webFill(t, func(f map[string]any) { delete(f, "successSelector") }), "missing field fill.successSelector"},
+		{"unknown", webFill(t, func(f map[string]any) { f["password"] = "x" }), "unknown field fill.password"},
+		{"null selector", webFill(t, func(f map[string]any) { f["submitSelector"] = nil }), "field fill.submitSelector is null"},
+		{"kind", edit(t, func(m map[string]any) {
+			var w map[string]any
+			_ = json.Unmarshal(webFill(t, func(map[string]any) {}), &w)
+			m["fill"] = w["fill"]
+		}), `fill is set for a session of kind "database"`},
+		{"empty", webFill(t, func(f map[string]any) { f["usernameSelector"] = "" }), "fill.usernameSelector is empty"},
+		{"long", webFill(t, func(f map[string]any) { f["passwordSelector"] = strings.Repeat("é", MaxText+1) }), "fill.passwordSelector is longer than 512"},
+		{"control", webFill(t, func(f map[string]any) { f["submitSelector"] = "a\nb" }), "fill.submitSelector holds a control"},
+		{"control in success", webFill(t, func(f map[string]any) { f["successSelector"] = "a\u0085" }), "fill.successSelector holds a control"},
+		{"file path", webFill(t, func(f map[string]any) { f["passwordFile"] = "../token" }), "not two plain file names"},
+		{"same file", webFill(t, func(f map[string]any) { f["passwordFile"] = "web-username" }), "not two plain file names"},
+		{"relative socket", webFill(t, func(f map[string]any) { f["socket"] = "fill/fill.sock" }), "fill.socket"},
+		{"unclean socket", webFill(t, func(f map[string]any) { f["socket"] = "/run/browser/../fill.sock" }), "fill.socket"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.in)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+	if c, err := Parse([]byte(example)); err != nil || c.Fill != nil {
+		t.Fatalf("a configuration without fill: %v %+v", err, c)
 	}
 }
 

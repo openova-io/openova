@@ -29,8 +29,9 @@ metadata:
     # A Pod that started before the copy existed does not run
     # without it: the program exits while a follower is named and the
     # credential is empty (gitea.MustNewWithFollowers), so it restarts until
-    # the Secret is there.
-    secret.reloader.stakater.com/reload: "catalyst-gitea-token"
+    # the Secret is there. CATALYST_KC_SA_CLIENT_SECRET below is read at start
+    # too, from Secret catalyst-api-server (SEC-224).
+    secret.reloader.stakater.com/reload: "catalyst-gitea-token,catalyst-api-server"
 spec:
   replicas: {{ .Values.controllers.organization.replicas | default 1 }}
   selector:
@@ -78,25 +79,36 @@ spec:
             - "--metrics-bind-address=:8080"
             - "--health-probe-bind-address=:8081"
             - "--org-fence-allow-namespaces=kube-system,keycloak"
+            # AIP-204: who owns the agent-space finalizer. Off, this controller
+            # drops it after its own teardown of a deleted Organization; on, the
+            # agent-space Deployment does, and the wait is condition Deleting,
+            # reason WaitingForAgentSpace. The same test as the one that renders
+            # organization-agent-space-deployment.yaml.
+            - "--agent-space-enabled={{ if .Values.controllers.organization.agentSpace.enabled }}true{{ else }}false{{ end }}"
           env:
             - name: LEADER_ELECT_NS
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            # POD_NAMESPACE — the controller's own namespace, used as the default
-            # for the LIVE pool-PowerDNS Secret read (#4290/#4179 self-heal in
-            # tenant_dns.go resolvePoolPowerDNSAPIKey). The bridged
-            # `pool-powerdns-api-credentials` Secret is reflected into THIS
-            # namespace (catalyst-system) by the #4218 PULL-stub, so reading it
-            # here lets the per-Org pool A-record write self-heal the moment
-            # reflection lands — even though the CATALYST_POOL_POWERDNS_API_KEY
-            # secretKeyRef below was bound empty at Pod start (pre-reflection).
+            # POD_NAMESPACE — the controller's own namespace (ControllerNamespace).
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
             - name: CATALYST_HOST_CLUSTER
               value: {{ .Values.global.sovereignFQDN | default "catalyst-zero" | quote }}
+            # SEC-330: the store of the robot tokens dials OpenBao at the
+            # listener stage's address and trusts only the listener CA, ca.crt
+            # of the ConfigMap openbao-listener-ca bp-openbao reflects here.
+            - name: OPENBAO_ADDR
+              value: {{ include "openova.openbao.address" . | quote }}
+            # The stage that address derives from: the controller hands it to
+            # every Organization's releases (global.openbaoListenerStage) and
+            # opens the stage's ports in the Organization's egress.
+            - name: OPENBAO_LISTENER_STAGE
+              value: {{ include "openova.openbao.listenerStage" . | quote }}
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
             # CLOUD_PROVIDER — the provider pack of this Sovereign (contract C2),
             # the provider of the Environment the controller ensures per
             # Organization. Empty: the Environment carries no provider.
@@ -114,16 +126,16 @@ spec:
                   name: catalyst-runtime-config
                   key: keycloak-realm
                   optional: true
+            # The catalyst-api-server client: its name is a plain value; its
+            # secret is the reader copy the secret store writes for this
+            # namespace (bp-keycloak generatedSecrets.catalyst-api-server,
+            # rendered by catalyst-api-pin-broker.yaml, SEC-224).
             - name: CATALYST_KC_SA_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-organization-controller-keycloak
-                  key: client-id
-                  optional: true
+              value: "catalyst-api-server"
             - name: CATALYST_KC_SA_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: catalyst-organization-controller-keycloak
+                  name: catalyst-api-server
                   key: client-secret
                   optional: true
             - name: CATALYST_GITEA_URL
@@ -211,54 +223,33 @@ spec:
             # with a realm is the precondition for the Enter-org walk.
             - name: CATALYST_PER_ORG_REALM_ENABLED
               value: {{ .Values.controllers.organization.perOrgRealmEnabled | default false | quote }}
-            # #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the Sovereign-local
-            # Harbor host the per-Org vCluster images (the loft-sh/kubernetes
+            # #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the registry
+            # host the per-Org vCluster images (the loft-sh/kubernetes
             # k8s-distro initContainer + the loft-sh/vcluster-oss syncer) pull
             # through. The harbor-proxy-pull Kyverno ClusterPolicy (Enforce)
             # DENIES any vcluster image still on ghcr.io, so the per-Org
             # vCluster StatefulSet never installs and the customer's app never
             # runs. gitops.Render re-tags both to `<registry>/proxy-ghcr/
             # loft-sh/...` (matches the */proxy-*/* glob), lockstep with
-            # bp-dmz/mgmt/rtz-vcluster. Default harbor.openova.io for bootstrap;
-            # cutover Step-04 (ADR-0002) flips a per-Sovereign overlay to
-            # harbor.<sovereign-fqdn> post-handover.
+            # bp-dmz/mgmt/rtz-vcluster. This is the origin's host and stays it:
+            # after the cutover the controller takes the Sovereign's own from
+            # flux-system/sovereign-variables (SOVEREIGN_CONSUME local,
+            # LOCAL_REGISTRY_HOST) and renders every Organization again.
             - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
               value: {{ .Values.controllers.organization.vclusterImageRegistry | default "harbor.openova.io" | quote }}
-            # The exact vcluster chart version of every per-Org vCluster
-            # HelmRelease the controller renders. It equals the cutover
-            # chart's helmRepositories.vclusterLoftPivot.chartVersion, the
-            # version the cutover mirrors into the Sovereign-local Harbor.
+            # The exact version of the bp-vcluster chart of every per-Org vCluster
+            # HelmRelease the controller renders. It equals the version of
+            # platform/vcluster, the one the release's bill lists and the
+            # closure copy brings into the Sovereign's own registry.
             - name: CATALYST_VCLUSTER_CHART_VERSION
               value: {{ .Values.controllers.organization.vclusterChartVersion | quote }}
-            # ── #4236 (the #4179 final layer) — per-Org pool-DNS A-record write ──
-            # The org-controller writes `console.<slug>.<parentDomain>` + the
-            # per-Org wildcard to the CENTRAL PowerDNS so a fresh MARKETPLACE-funnel
-            # signup's console host RESOLVES. #4222 wired this pool writer only into
-            # the catalyst-api BSS pipeline — a door the marketplace funnel (tenant-
-            # service → provisioning-service → Organization CR) never runs. The
-            # org-controller reconciles EVERY Organization CR regardless of door, so
-            # writing the record here is the single source of truth for both.
-            #
-            # CATALYST_POOL_POWERDNS_API_URL — the CENTRAL pdns.openova.io endpoint
-            # (authoritative for the shared omani.* pool zones; the Sovereign-local
-            # powerdns has no pool zone → PATCH 404). Literal default, per-Sovereign
-            # override via the HelmRelease overlay env patch (mirrors api-deployment).
-            - name: CATALYST_POOL_POWERDNS_API_URL
-              value: {{ .Values.controllers.organization.poolPowerdnsURL | default "https://pdns.openova.io" | quote }}
-            # CATALYST_POOL_POWERDNS_API_KEY — the CENTRAL pool key, mirrored into
-            # catalyst-system as `pool-powerdns-api-credentials` by the #4218
-            # reflector PULL-stub (templates/pool-powerdns-credentials-host-bridge.yaml).
-            # The org-controller runs in catalyst-system (Release.Namespace) so it
-            # reads the SAME bridged secret — no new bridge. optional=true so the Pod
-            # schedules pre-reflection; an empty key degrades the pool-DNS write to a
-            # logged no-op (tenant_dns.go) until reflector lands it — self-healing,
-            # never a wedge.
-            - name: CATALYST_POOL_POWERDNS_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.controllers.organization.poolPowerdnsSecretName | default "pool-powerdns-api-credentials" | quote }}
-                  key: api-key
-                  optional: true
+            # The exact bp-keycloak version of each Organization's own Keycloak
+            # HelmRelease (CTL-208): the kit's pin, from one value; the
+            # controller refuses to render the realm without it.
+            {{- with .Values.controllers.organization.keycloakChartVersion }}
+            - name: CATALYST_ORG_BP_KEYCLOAK_VER
+              value: {{ . | quote }}
+            {{- end }}
             # CATALYST_TENANT_CONSOLE_LB_IPV4 — the dedicated console-ELB EIP (#4053)
             # the per-Org console host resolves to (e.g. 212.72.24.33). Sourced from
             # the sovereign-fqdn ConfigMap `consoleLBIP` key (rendered from
@@ -294,7 +285,7 @@ spec:
                   key: configuredRegions
                   optional: true
             # CATALYST_OTECH_INGRESS_IPV4 — the primary/shared LB IP, used as the
-            # pool-DNS target FALLBACK when no dedicated console LB exists (single-LB
+            # Organization-name target FALLBACK when no dedicated console LB exists (single-LB
             # / pre-#4053 Sovereign) so the record still resolves. Same sovereign-fqdn
             # ConfigMap `lbIP` key catalyst-api's tenant DNS provisioner reads.
             - name: CATALYST_OTECH_INGRESS_IPV4
@@ -325,6 +316,11 @@ spec:
             - name: CATALYST_CONSOLE_TLS_CLUSTER_ISSUER
               value: {{ required "global.wildcardCertIssuer (the issuer of the own zone) is required when global.orgDNS is local" .Values.global.wildcardCertIssuer | quote }}
             {{- end }}
+            # AIP-204: no CATALYST_AGENT_SPACE_API_URL and no agent-platform
+            # certificate here. The agent-space Deployment
+            # (organization-agent-space-deployment.yaml) writes each
+            # Organization's space, so this Pod starts and reconciles whether
+            # kit slot 86 is installed, healthy or neither.
             {{- range $k, $v := .Values.controllers.organization.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
@@ -362,6 +358,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             {{- if $orgDNSLocal }}
             - name: org-dns
               mountPath: /var/run/secrets/org-dns
@@ -375,6 +374,11 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        # SEC-330: the listener CA (optional: the Pod starts before the copy lands).
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- if $orgDNSLocal }}
         # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
         - name: org-dns

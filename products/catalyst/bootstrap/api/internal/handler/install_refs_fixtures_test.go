@@ -38,10 +38,15 @@ func init() {
 	})
 }
 
-// setRefTestRegistry points the region registry at rgn-a (primary) + rgn-b.
+// setRefTestRegistry points the region registry at rgn-a (primary) + rgn-b. It leaves the registry it finds set
+// to them: a test whose cases run in parallel sets it once before them, where t.Setenv in a case would panic.
 func setRefTestRegistry(t *testing.T) {
 	t.Helper()
-	t.Setenv("SOVEREIGN_REGIONS_JSON", `[{"cloudRegion":"`+refTestRegionA+`"},{"cloudRegion":"`+refTestRegionB+`"}]`)
+	registry := `[{"cloudRegion":"` + refTestRegionA + `"},{"cloudRegion":"` + refTestRegionB + `"}]`
+	if os.Getenv("SOVEREIGN_REGIONS_JSON") == registry {
+		return
+	}
+	t.Setenv("SOVEREIGN_REGIONS_JSON", registry)
 }
 
 func refTestOrganization(name string) *unstructured.Unstructured {

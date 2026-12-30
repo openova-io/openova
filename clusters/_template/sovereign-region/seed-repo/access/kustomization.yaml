@@ -1,0 +1,6 @@
+# FND-142: what the seed Job of the region repository reads with. Applied by
+# the Kustomization seed-repo-gate (../../base/seed-repo-gate.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac.yaml

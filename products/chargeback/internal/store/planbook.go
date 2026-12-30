@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"github.com/openova-io/openova/products/chargeback/internal/offer"
@@ -35,40 +36,24 @@ const (
 	PlanFlexi = "flexi"
 )
 
-// catalogPlan is one catalog plan as the Sovereign sells it: its slug and
-// display name. Its PRICE is not here. The four sized plans are priced by the
-// engine's default offer (internal/offer/default-offer.json, DESIGN.md
-// §22.12), the one plan price list the engine has, and PlanBookItems reads
-// them from it. The catalog service seeds the same four figures
-// (core/services/catalog/handlers/seed.go seedPlanRows: 2490 / 4490 / 7990 /
-// 13990 baisa); the chargeback module keeps the D5 invariant of importing
-// nothing from Catalyst, so TestPlanBookItemsAreTheDefaultOffer holds the
-// file to those figures instead. The org-controller's planQuotaTable
-// (core/controllers/organization/internal/gitops/manifests.go) sizes the
-// same rows: S = 1 vCPU / 2 GB, M = 2/4, L = 4/8, XL = 8/16.
-type catalogPlan struct {
-	Slug string
-	Name string
-}
+// The engine holds no list of plans. A plan is a package of the plans book:
+// its slug is the part of a package sku after "plan." (the offer contract's
+// package sku pattern), its price is the book's plan.<slug> item and its shape
+// is the package's settings. The default offer (internal/offer,
+// default-offer.json) is what a fresh engine writes, or the committed offer
+// it imports (offerpub.Import); after that the sovereign-admin's packages are
+// the only list.
 
-var catalogPlans = []catalogPlan{
-	{Slug: "s", Name: "S"},
-	{Slug: "m", Name: "M"},
-	{Slug: "l", Name: "L"},
-	{Slug: "xl", Name: "XL"},
-	{Slug: PlanFlexi, Name: "Flexi"},
-}
+// planSlugPattern is the slug part of the offer contract's package sku
+// (^plan\.[a-z0-9][a-z0-9-]{0,30}$).
+var planSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
-// ValidPlanSlug reports whether slug names a catalog plan (s, m, l, xl,
-// flexi). The empty string is "no plan", which is valid on a customer but
-// is not a plan.
+// ValidPlanSlug reports whether slug can name a plan: flexi, or a slug a
+// package sku of the offer contract can carry. Whether a package of that slug
+// is sold is the plans book's question, never this list's. The empty string
+// is "no plan", which is valid on a customer but is not a plan.
 func ValidPlanSlug(slug string) bool {
-	for _, p := range catalogPlans {
-		if p.Slug == slug {
-			return true
-		}
-	}
-	return false
+	return planSlugPattern.MatchString(slug)
 }
 
 // NormalizePlanSlug lower-cases and trims a plan slug.
@@ -76,13 +61,15 @@ func NormalizePlanSlug(slug string) string {
 	return strings.ToLower(strings.TrimSpace(slug))
 }
 
-// PlanName is the catalog display name of a plan (S, M, L, XL, Flexi); an
-// unknown slug is shown upper-cased rather than hidden.
+// PlanName is the display name of a plan: Flexi, the name the default offer
+// gives the package of that slug, or the slug upper-cased for a package the
+// sovereign-admin made (package settings carry no name).
 func PlanName(slug string) string {
-	for _, p := range catalogPlans {
-		if p.Slug == slug {
-			return p.Name
-		}
+	if slug == PlanFlexi {
+		return "Flexi"
+	}
+	if p, ok := offer.MustDefault().PackageOf(PlanSKU(slug)); ok && p.Name != "" {
+		return p.Name
 	}
 	return strings.ToUpper(slug)
 }
@@ -160,7 +147,10 @@ func PlanMonthly(slug string) *big.Rat {
 // book every Organization's openova-org source is assigned to — creating and
 // pricing it when absent. created reports whether this call made it. An
 // existing book is returned untouched — never re-priced, never re-created —
-// so an operator's edits survive every restart and resync.
+// so an operator's edits survive every restart and resync. While the engine
+// waits for the committed offer an absent book is not created (the import
+// writes it, with the committed prices) and an existing one is only read:
+// the engine rates nothing while it waits (RefuseWhileWaiting).
 func (s *Store) EnsurePlanBook(ctx context.Context) (pb PriceBook, created bool, err error) {
 	return s.ensureManagedPlatformBook(ctx, PlanBookName, PlanBookDescription, PlanBookDivisor, PlanBookItems())
 }

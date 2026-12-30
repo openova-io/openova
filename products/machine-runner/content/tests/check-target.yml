@@ -1,0 +1,45 @@
+---
+# Ends a playbook test: asserts the playbook left no file on the target, then removes
+# the container and the folder of the test. Imported last by the tests next to this
+# file.
+- name: Check the target and remove it
+  hosts: localhost
+  gather_facts: false
+  vars:
+    container_engine: podman
+  tasks:
+    - name: Look for what a run could leave on the target
+      ansible.builtin.command:
+        argv:
+          - "{{ container_engine }}"
+          - exec
+          - "{{ test_name }}"
+          - find
+          - /home
+          - /tmp
+          - /root
+          - -name
+          - "machine-runner.*"
+          - -o
+          - -name
+          - "ansible-tmp-*"
+          - -o
+          - -name
+          - "ansible.*"
+      register: left
+      changed_when: false
+
+    - name: Remove the container
+      ansible.builtin.command:
+        argv: ["{{ container_engine }}", rm, --force, "{{ test_name }}"]
+      changed_when: true
+
+    - name: Remove the folder of the test
+      ansible.builtin.file:
+        path: "{{ hostvars['target'].test_dir }}"
+        state: absent
+
+    - name: Verify the run left no file on the target
+      ansible.builtin.assert:
+        that: left.stdout_lines | length == 0
+        fail_msg: "left on the target: {{ left.stdout_lines | join(', ') }}"

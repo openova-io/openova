@@ -245,3 +245,61 @@ describe('UserAccessEditPage — validation', () => {
     expect(res).toBeNull()
   })
 })
+
+describe("UserAccessEditPage on a console's own route", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function renderConsoleEntry(whoami: unknown, self: unknown) {
+    const asked: string[] = []
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input)
+        asked.push(url)
+        if (url.includes('/v1/whoami')) return answer(whoami)
+        if (url.includes('/v1/sovereign/self')) return self ? answer(self) : answer({}, 404)
+        if (url.includes('/v1/org/users')) return answer({ owners: [], items: [] })
+        if (url.includes('/admin/user-access')) return answer({ items: [] })
+        return answer({}, 404)
+      }),
+    )
+    const rootRoute = createRootRoute({ component: () => <Outlet /> })
+    const entryRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/users/$name',
+      component: () => <UserAccessEditPage />,
+    })
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([entryRoute]),
+      history: createMemoryHistory({ initialEntries: ['/users/alice'] }),
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+    return () => asked.filter((u) => u.includes('/admin/user-access'))
+  }
+
+  it('asks with the id of its own Sovereign, once it is known', async () => {
+    const lists = renderConsoleEntry({ orgScoped: false }, { deploymentId: 'd-1' })
+    expect((await screen.findByTestId('user-access-form-error')).textContent).toMatch(/not found/)
+    expect(lists()).toHaveLength(1)
+    expect(lists()[0]).toContain('/deployments/d-1/admin/user-access')
+  })
+
+  it('without an id: one sentence and no request', async () => {
+    const lists = renderConsoleEntry({ orgScoped: false }, null)
+    expect((await screen.findByTestId('user-access-form-error')).textContent).toMatch(/does not know its Sovereign/)
+    expect(lists()).toEqual([])
+  })
+
+  it("an Organization's session sees its own people, never the installation's form", async () => {
+    const lists = renderConsoleEntry({ orgScoped: true, org: 'acme' }, { deploymentId: 'd-1' })
+    expect(await screen.findByTestId('org-users-page')).toBeTruthy()
+    expect(screen.queryByTestId('user-access-edit-page')).toBeNull()
+    expect(lists()).toEqual([])
+  })
+})

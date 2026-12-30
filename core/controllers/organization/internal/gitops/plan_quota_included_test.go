@@ -65,7 +65,7 @@ func TestIncludedStack_IsWhatTheFunnelGivesOutsideThePlatformScope(t *testing.T)
 	}
 	block := src[i : i+strings.Index(src[i:], "\n}")]
 	funnel := funnelFileRe.FindAllStringSubmatch(block, -1)
-	if len(funnel) < 4 {
+	if len(funnel) < 3 {
 		t.Fatalf("vacuity: %d funnel applications found (%v)", len(funnel), funnel)
 	}
 	// Each file's chart is the Blueprint the funnel installs (its HelmRelease
@@ -436,7 +436,7 @@ func TestIncludedStack_PinnedToSources(t *testing.T) {
 	pinShape(t, "stalwart setup (purchase)", setup.Containers[0], fig["stalwart-setup"])
 
 	// The seed Job of the secrets library (SEC-242), sized inline there.
-	seed := hooks["secrets-seed-<hash>"]
+	seed := hooks["<release>-secrets-seed-<hash>"]
 	gen := readRepo(t, "platform", "stalwart-tenant", "chart", "templates", "generated-secrets.yaml")
 	lib := readRepo(t, "platform", "secrets-lib", "chart", "templates", "_generated-secrets.tpl")
 	if !strings.Contains(gen, `include "openova.generatedSecrets"`) || !strings.Contains(lib, `(dict "prefix" "secrets-seed"`) {

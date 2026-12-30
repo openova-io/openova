@@ -56,11 +56,14 @@ import {
 
 // #4110 — the ONLY nav items an Org-scoped customer console may show. The
 // customer sees their OWN estate (apps + catalog browse + their users) and
-// their OWN settings; every sovereign-admin surface (Dashboard
+// the posture of their OWN Organization (Compliance:
+// the hub reads the routes of the Organization, whose scope the API forces
+// from the session, CMP-141); every sovereign-admin surface (Dashboard
 // fleet/treemap, the whole-cluster Cloud view, provisioning Jobs, the
-// Sovereign Compliance dashboards, the cross-org Organizations directory)
-// is hidden. Settings is handled separately (rendered after FLAT_NAV) and
-// is allowed for an Org session — it shows only the Org's own settings.
+// cross-org Organizations directory) is hidden. Settings is rendered after
+// FLAT_NAV and is hidden too: every section of /settings belongs to the whole
+// Sovereign (API tokens, parent domains, the cutover) and the API refuses its
+// calls to an Org session.
 // (#6723: the static `sandbox` row that used to sit here is now the
 // Blueprint-sourced Agenity entry, which still renders on an Org-scoped
 // console — see the source-based scope rule on visibleEntries below. Only
@@ -68,6 +71,7 @@ import {
 const ORG_SCOPED_NAV_IDS: ReadonlySet<FlatNavItem['id']> = new Set([
   'apps',
   'catalog',
+  'compliance',
   'users',
 ])
 
@@ -126,12 +130,10 @@ function deriveActiveSection(pathname: string, hash = ''): ActiveSection {
   // (/catalog/$blueprintName → CatalogDetail).
   if (/^\/catalog(\/|$)/.test(pathname)) return 'catalog'
   if (/^\/jobs(\/|$)/.test(pathname)) return 'jobs'
-  // /posture(/*) (the hub the entry opens, CMP-052) and the older
-  // /sre/compliance + /sec/compliance + /compliance/* pages all highlight
-  // the Compliance nav entry.
+  // /posture(/*), the hub the entry opens (CMP-052), highlights the
+  // Compliance nav entry. The older compliance pages are gone (CMP-053):
+  // their addresses redirect to /posture before a page renders.
   if (/^\/posture(\/|$)/.test(pathname)) return 'compliance'
-  if (/^\/(sre|sec)\/compliance(\/|$)/.test(pathname)) return 'compliance'
-  if (/^\/compliance(\/|$)/.test(pathname)) return 'compliance'
   if (/^\/users(\/|$)/.test(pathname)) return 'users'
   // /organizations(/*) → 'organizations' so the Organizations nav item
   // highlights for the directory, the internal door, and every moved
@@ -422,8 +424,8 @@ export function SovereignSidebar({ sovereignFQDN }: SovereignSidebarProps) {
           <DynamicNavLink key={`bp-${entry.id}`} entry={entry} pathname={pathname} />
         ))}
 
-        {/* Settings at the bottom of the nav list */}
-        {(() => {
+        {/* Settings at the bottom of the nav list, never for an Org session */}
+        {!orgScoped && (() => {
           const isActive = activeSection === SETTINGS_ITEM.id
           const cls = isActive
             ? 'bg-[var(--color-accent)]/10 text-[var(--color-accent)]'

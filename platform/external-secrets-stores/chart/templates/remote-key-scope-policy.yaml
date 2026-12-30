@@ -1,15 +1,25 @@
 {{- /*
 remote-key-scope-policy.yaml — which OpenBao key an ExternalSecret or a
-PushSecret may name (SEC-080).
+PushSecret may name (SEC-080), and which namespace may name the cluster-wide
+store values.clusterSecretStore.name (SEC-207).
 
-Every namespace may use the cluster-wide stores vault-region1 and
-vault-<peer>. So this rule limits the remote KEY, not the store. A key is
-admitted when it starts with
+The first validation limits the remote KEY. A key is admitted when it starts
+with
   - <appsPrefix>/<namespace>/   the namespace's own prefix on the mount secret/
   - <namespace>/                the namespace's own prefix on the mount mounted/
   - a prefix that values.legacyKeyMap lists for the namespace.
 A dataFrom entry with neither extract nor find is a generator and names no
 key. A find without a path searches the whole store and is refused.
+
+The second validation limits the STORE. A reference to the ClusterSecretStore
+values.clusterSecretStore.name (secretStoreRef, secretStoreRefs, or the
+storeRef of a data or dataFrom sourceRef) is admitted only from a namespace
+listed in values.legacyKeyMap or values.ownPrefixNamespaces. A
+ClusterSecretStore reference by label selector or without a name could reach
+that store too, so it is refused there as well. The store's spec.conditions
+(clustersecretstore-vault-region1.yaml) serve the same namespaces, through the
+helper externalSecretsStores.storeNamespaces below. The peer stores
+vault-<peer> are not fenced.
 
 The policy has no parameter. Helm writes values.legacyKeyMap into the
 variable legacyMap as a CEL map literal, keys in sorted order. An earlier
@@ -20,7 +30,8 @@ changes with a chart upgrade, like the rule itself.
 
 Namespaces with the label openova.io/organization are not judged. They are
 created at run time, and their keys carry the Organization's name, which no
-static list can hold.
+static list can hold. The store serves them by a namespace selector on that
+label.
 
 failurePolicy Fail: when the rule cannot be evaluated, the request is
 refused, never let through.
@@ -28,17 +39,50 @@ refused, never let through.
 The checks of values.legacyKeyMap below fail the render. A key is a
 namespace name. A value is a list that is not empty. A prefix ends with a
 slash and holds no comma. So no key or prefix holds a quote, and the JSON
-form of the map is a valid CEL map literal.
+form of the map is a valid CEL map literal. An entry of
+values.ownPrefixNamespaces is a namespace name, listed once and not a key of
+values.legacyKeyMap, or the render fails.
 
 Tests: tests/remote-key-scope-render.sh checks the render.
 core/cmd/cert-manager-dynadot-webhook/remotekeyscope/ evaluates the rendered
 policy with the Kubernetes admission CEL evaluator.
 */ -}}
+{{- /* The namespaces the store values.clusterSecretStore.name serves: the keys
+of values.legacyKeyMap and the entries of values.ownPrefixNamespaces, as a
+sorted JSON list. */ -}}
+{{- define "externalSecretsStores.storeNamespaces" -}}
+{{- $map := .Values.legacyKeyMap | default dict }}
+{{- $own := .Values.ownPrefixNamespaces | default list }}
+{{- if not (kindIs "slice" $own) }}
+{{- fail "ownPrefixNamespaces: the value must be a list of namespace names" }}
+{{- end }}
+{{- $all := list }}
+{{- if kindIs "map" $map }}
+{{- $all = keys $map }}
+{{- end }}
+{{- range $own }}
+{{- if not (kindIs "string" .) }}
+{{- fail (printf "ownPrefixNamespaces: %v is not a string" .) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .) }}
+{{- fail (printf "ownPrefixNamespaces: %q is not a namespace name" .) }}
+{{- end }}
+{{- if has . $all }}
+{{- fail (printf "ownPrefixNamespaces: %q is listed twice or is a key of legacyKeyMap" .) }}
+{{- end }}
+{{- $all = append $all . }}
+{{- end }}
+{{- toJson (sortAlpha $all) }}
+{{- end }}
 {{- $rks := .Values.remoteKeyScope | default dict }}
 {{- $name := $rks.name | default "external-secret-remote-key-scope" }}
 {{- $apps := $rks.appsPrefix | default "openova/apps" | trimSuffix "/" }}
 {{- if not (regexMatch "^[a-z0-9][-a-z0-9._/]*[a-z0-9]$" $apps) }}
 {{- fail (printf "remoteKeyScope.appsPrefix: %q is not a path" $apps) }}
+{{- end }}
+{{- $store := (.Values.clusterSecretStore | default dict).name | default "vault-region1" }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $store) }}
+{{- fail (printf "clusterSecretStore.name: %q is not a store name" $store) }}
 {{- end }}
 {{- $map := .Values.legacyKeyMap | default dict }}
 {{- if not (kindIs "map" $map) }}
@@ -94,9 +138,19 @@ spec:
         has(d.remoteRef) ? d.remoteRef.key : (has(d.match) && has(d.match.remoteRef) ? d.match.remoteRef.remoteKey : '')) : [])
         + (has(object.spec.dataFrom) ? object.spec.dataFrom.map(f,
         has(f.extract) ? f.extract.key : (has(f.find) ? (has(f.find.path) && f.find.path != '' ? f.find.path : '*') : '')) : [])
+    - name: storeNamespaces
+      expression: {{ include "externalSecretsStores.storeNamespaces" . | squote }}
+    - name: refs
+      expression: >-
+        (has(object.spec.secretStoreRef) ? [object.spec.secretStoreRef] : [])
+        + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : [])
+        + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : [])
+        + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : [])
   validations:
     - expression: "variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || k.startsWith(variables.ownB) || variables.legacy.exists(p, p != '' && k.startsWith(p)))"
       message: "remote key must start with {{ $apps }}/<namespace>/, with <namespace>/, or with a prefix listed for this namespace in values.legacyKeyMap"
+    - expression: "variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != '{{ $store }}'))"
+      message: "only a namespace listed in values.legacyKeyMap or values.ownPrefixNamespaces may use the ClusterSecretStore {{ $store }}"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -11,8 +11,8 @@
 //	stat /tmp/kustomization-…/clusters/<fqdn>/bootstrap-kit:
 //	  no such file or directory
 //
-// Canonical fix: GitRepository selects `!/clusters/_template`,
-// Kustomization paths point at `clusters/_template/{bootstrap-kit,
+// Canonical fix: the catalogue holds `clusters/_template` (since SOV-510
+// the kit artifact, the OCIRepository catalog), Kustomization paths point at `clusters/_template/{bootstrap-kit,
 // infrastructure}`, and Flux's `postBuild.substitute.SOVEREIGN_FQDN`
 // interpolates the Sovereign's FQDN into the template manifests at
 // apply time.
@@ -26,9 +26,12 @@ package provisioner
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // modulePath resolves the canonical OpenTofu module directory from the
@@ -53,7 +56,7 @@ func modulePath(t *testing.T) string {
 
 // readCloudInit reads the canonical cloud-agnostic cloud-init control-plane
 // template from infra/providers/_shared/cloudinit-control-plane.tftpl (#3145),
-// followed by the five child Kustomizations of its root Kustomization, the
+// followed by the six child Kustomizations of its root Kustomization, the
 // files of clusters/_template/root/base-primary (SOV-154): together they are
 // the Flux documents of first boot that the guards of this package read.
 func readCloudInit(t *testing.T) string {
@@ -62,7 +65,8 @@ func readCloudInit(t *testing.T) string {
 	out := ""
 	for _, p := range []string{filepath.Join(modulePath(t), "cloudinit-control-plane.tftpl"), filepath.Join(dir, "bootstrap-kit.yaml"),
 		filepath.Join(dir, "sovereign-tls.yaml"), filepath.Join(dir, "bootstrap-kit-crs.yaml"),
-		filepath.Join(dir, "sovereign-region-bootstrap.yaml"), filepath.Join(dir, "infrastructure-providers.yaml")} {
+		filepath.Join(dir, "sovereign-region-bootstrap.yaml"), filepath.Join(dir, "infrastructure-providers.yaml"),
+		filepath.Join(dir, "provider-pack.yaml")} {
 		raw, err := os.ReadFile(filepath.Clean(p))
 		if err != nil {
 			t.Fatalf("read %s: %v", p, err)
@@ -74,7 +78,7 @@ func readCloudInit(t *testing.T) string {
 
 // TestRootKustomization_OneRootChildrenFromFolder (SOV-154): the template
 // applies one Flux Kustomization, sovereign-root, with no wait and no timeout,
-// so it never holds its children behind their health; the five children are
+// so it never holds its children behind their health; the six children are
 // the files that readCloudInit appends.
 func TestRootKustomization_OneRootChildrenFromFolder(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(modulePath(t), "cloudinit-control-plane.tftpl"))
@@ -82,15 +86,15 @@ func TestRootKustomization_OneRootChildrenFromFolder(t *testing.T) {
 		t.Fatalf("read the template: %v", err)
 	}
 	tpl := string(raw)
-	if strings.Count(tpl, "\n      kind: Kustomization\n      metadata:\n        name: sovereign-root\n") != 1 || strings.Count(tpl, "kind: Kustomization\n") != 1 {
+	if strings.Count(tpl, "\n      kind: Kustomization\n      metadata: {name: sovereign-root,namespace: flux-system}\n") != 1 || strings.Count(tpl, "kind: Kustomization\n") != 1 {
 		t.Errorf("SOV-154: the cloud-init template must define exactly one Flux Kustomization, sovereign-root")
 	}
 	root, _, _ := strings.Cut(tpl[strings.Index(tpl+"name: sovereign-root", "name: sovereign-root"):], "\n      ---\n")
 	if regexp.MustCompile(`(?m)^ +(wait|timeout|dependsOn):`).MatchString(root) {
 		t.Errorf("SOV-154: the root Kustomization carries no wait, timeout or dependsOn")
 	}
-	if n := strings.Count(readCloudInit(t), "kind: Kustomization\n"); n != 6 {
-		t.Errorf("SOV-154: the template and the files of its root must define 6 Flux Kustomizations, not %d", n)
+	if n := strings.Count(readCloudInit(t), "kind: Kustomization\n"); n != 7 {
+		t.Errorf("SOV-154: the template and the files of its root must define 7 Flux Kustomizations, not %d", n)
 	}
 }
 
@@ -126,16 +130,25 @@ func TestStageModule_StagesSharedSibling(t *testing.T) {
 	}
 }
 
-// TestCloudInit_GitRepositoryIgnoreSelectsTemplate proves the
-// GitRepository's `spec.ignore` selects the shared `clusters/_template`
-// tree, NOT a per-FQDN directory. Issue #218's failure mode was the
-// `!/clusters/${sovereign_fqdn}` selector which referenced a
-// directory that no provisioning step ever creates.
-func TestCloudInit_GitRepositoryIgnoreSelectsTemplate(t *testing.T) {
+// TestCloudInit_CatalogIsTheVerifiedKitArtifact proves the catalogue the
+// root Kustomization reads is the kit artifact (SOV-510): the OCIRepository
+// catalog, verified with cosign and the Secret release-signing-key, and no
+// Git source of the catalogue in the template or a root child; and that no
+// per-FQDN selector (issue #218's `!/clusters/${sovereign_fqdn}`, a
+// directory no provisioning step creates) comes back.
+func TestCloudInit_CatalogIsTheVerifiedKitArtifact(t *testing.T) {
 	tpl := readCloudInit(t)
 
-	if !strings.Contains(tpl, "!/clusters/_template") {
-		t.Errorf("GitRepository.spec.ignore must include `!/clusters/_template` to select the shared template tree")
+	for _, want := range []string{"kind: OCIRepository\n      metadata:\n        name: catalog\n", "verify: {provider: cosign,secretRef: {name: release-signing-key}}\n",
+		"sourceRef: {kind: OCIRepository,name: catalog}\n", "create secret generic release-signing-key --from-literal=cosign.pub="} {
+		if !strings.Contains(tpl, want) {
+			t.Errorf("the template must hold %q: the catalogue is the verified kit artifact", want)
+		}
+	}
+	for _, gone := range []string{"kind: GitRepository\n      metadata:\n        name: openova", "kind: GitRepository\n    name: openova", "kind: GitRepository\n          name: openova"} {
+		if strings.Contains(tpl, gone) {
+			t.Errorf("the template or a root child still reads the Git source of the catalogue: %q", gone)
+		}
 	}
 	// The per-FQDN selector that issue #218 identified as the root
 	// cause must NOT reappear in operative YAML. A regression here
@@ -346,5 +359,62 @@ func TestCloudInit_ReflectorNamespacesCommaQuantifierIsAFinding(t *testing.T) {
 	}
 	if got := reflectorNamespacesFindings(strings.Replace(list, "org-[a-z0-9]{2,30}", "org-[a-z0-9]*", 1)); len(got) != 0 {
 		t.Errorf("the same list without the quantifier: findings %q, want none", got)
+	}
+}
+
+// TestProviderPack_PinnedByValue (CLD-144): the child Kustomization that
+// applies the overlay of the provider pack, read as YAML and compared field by
+// field. No wait (a waiting Kustomization on either side of the kit would
+// deadlock), prune, the source and the substitutes of every child, the one
+// dependency of the kit, the component that marks an overlay, and the path
+// that fails closed when the kit key is empty. A field added or changed fails.
+func TestProviderPack_PinnedByValue(t *testing.T) {
+	file := filepath.Join(modulePath(t), "..", "..", "..", "clusters", "_template", "root", "base-primary", "provider-pack.yaml")
+	raw, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	want := map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+		"kind":       "Kustomization",
+		"metadata":   map[string]any{"name": "provider-pack", "namespace": "flux-system"},
+		"spec": map[string]any{
+			"interval":      "5m",
+			"retryInterval": "1m",
+			"path":          "${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}",
+			"components":    []any{"./overlay-check"},
+			"prune":         true,
+			"sourceRef":     map[string]any{"kind": "OCIRepository", "name": "catalog"},
+			"dependsOn":     []any{map[string]any{"name": "bootstrap-secrets"}},
+			"wait":          false,
+			"postBuild": map[string]any{"substituteFrom": []any{
+				map[string]any{"kind": "ConfigMap", "name": "sovereign-variables"},
+				map[string]any{"kind": "ConfigMap", "name": "sovereign-release", "optional": true},
+			}},
+		},
+	}
+	for _, key := range []string{"apiVersion", "kind", "metadata"} {
+		if !reflect.DeepEqual(doc[key], want[key]) {
+			t.Errorf("%s: %s = %v, want %v", file, key, doc[key], want[key])
+		}
+	}
+	spec, _ := doc["spec"].(map[string]any)
+	wantSpec := want["spec"].(map[string]any)
+	for key, w := range wantSpec {
+		if !reflect.DeepEqual(spec[key], w) {
+			t.Errorf("%s: spec.%s = %#v, want %#v", file, key, spec[key], w)
+		}
+	}
+	for key := range spec {
+		if _, pinned := wantSpec[key]; !pinned {
+			t.Errorf("%s: spec.%s is not pinned by this test", file, key)
+		}
+	}
+	if len(doc) != len(want) {
+		t.Errorf("%s: %d top-level fields, want %d", file, len(doc), len(want))
 	}
 }

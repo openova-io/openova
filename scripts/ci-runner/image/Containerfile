@@ -40,7 +40,7 @@ RUN set -eu; t="$(mktemp -d)"; \
     echo "${KIND_SHA256}  $t/kind" | sha256sum -c -; install -m 0755 "$t/kind" /usr/local/bin/kind; \
     rm -rf "$t"; \
     apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-yaml shellcheck \
-      netcat-openbsd rsync bc xxd postgresql-client sqlite3 skopeo lsof iproute2 dnsutils parallel \
+      netcat-openbsd rsync bc xxd postgresql-client postgresql sqlite3 skopeo lsof iproute2 dnsutils parallel \
       gettext-base socat iputils-ping psmisc tree; \
     rm -rf /var/lib/apt/lists/*
 # gh: the GitHub CLI behind a wrapper that, in the runner's push mode only, records

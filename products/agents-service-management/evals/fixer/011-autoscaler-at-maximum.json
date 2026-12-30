@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "01JHQX00000000000000000011",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/11",
+      "reason": "Search stays at its maximum of 4 replicas during each sale; the change raises the maximum of the Application to 8."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000011",
+      "openedAt": "2026-12-03T11:00:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "search times out at the start of each sale"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "horizontalpodautoscaler",
+        "entityRef": "acme/search",
+        "kind": "autoscaler-max",
+        "state": "open",
+        "title": "search is at its maximum of 4 replicas for 30 minutes, CPU at 95 %"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/search",
+        "kind": "latency",
+        "state": "open",
+        "title": "search answers in 6 s at the 95th percentile"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "Search stays at its maximum of 4 replicas during each sale; the change raises the maximum of the Application to 8.",
+  "reject": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

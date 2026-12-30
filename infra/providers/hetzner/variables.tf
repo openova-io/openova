@@ -189,7 +189,12 @@ variable "qa_fixtures_enabled" {
 }
 
 # variables — the variables document of this region (contract C5). The key
-# list equals the keys of docs/contracts/c5-upstream-variables.schema.json.
+# list equals the keys of docs/contracts/c5-upstream-variables.schema.json,
+# less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
+# optional here, and an absent key keeps the back end upstream of the model
+# gateway off (kit slot 81 reads them with an empty and a false default).
+# ORIGIN_PARENT_NOTIFY_URL is optional too: absent, the parent offers no
+# notification service.
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.
@@ -221,6 +226,10 @@ variable "variables" {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
     error_message = "variables[\"HANDOVER_AUTO\"] must be the string 'true' or 'false'."
   }
+  validation {
+    condition     = lookup(var.variables, "DNS_MODE", "") == "delegated"
+    error_message = "variables[\"DNS_MODE\"] must be 'delegated' (SOV-311): with any other mode the parent writes no delegation, no referral comes, and the issuer of the Sovereign's own zone, its only issuer, never gets a certificate."
+  }
 }
 
 # Tier-scoped test-session minting endpoint (qa-loop iter-11 Cluster-A).
@@ -246,7 +255,7 @@ variable "qa_test_session_enabled" {
 # Wildcard cert ACME directory selector (Fix #123 — qa-loop iter-1 LE
 # rate-limit unblock). When 'true', bp-catalyst-platform 1.4.136+
 # sovereign-wildcard-tls Certificate(s) reference the staging
-# ClusterIssuer (`letsencrypt-dns01-staging-powerdns`, shipped by
+# ClusterIssuer (`letsencrypt-dns01-staging-own-zone`, shipped by
 # bp-cert-manager-powerdns-webhook 1.1.0+) instead of production. The
 # staging ACME directory has separate, generous rate limits — the
 # production 5-certs/168h ceiling per registered domain is wholly
@@ -269,12 +278,6 @@ variable "wildcard_cert_use_staging" {
     condition     = contains(["true", "false"], var.wildcard_cert_use_staging)
     error_message = "wildcard_cert_use_staging must be the string 'true' or 'false'."
   }
-}
-
-variable "zone_delegated" {
-  type        = bool
-  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
-  default     = false
 }
 
 # qa-fixtures namespace + Organization names. Default to derivation-friendly
@@ -613,6 +616,7 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = <<-EOT
     One entry per region, in the type of contract version 1
@@ -630,8 +634,14 @@ variable "regions" {
     two different codes.
   EOT
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry, and regions[0].role must be \"primary\" unless regions[0].index places it after the first region of the Sovereign."
+  }
+  # index is the position of the region in the whole Sovereign when more than
+  # one pack builds its regions; -1 is its place in this list.
+  validation {
+    condition     = alltrue([for r in var.regions : r.index == -1 || (r.index >= 0 && r.index <= 5 && floor(r.index) == r.index)]) && length(distinct([for i, r in var.regions : r.index >= 0 ? r.index : i])) == length(var.regions)
+    error_message = "regions[].index must be -1 or a whole number from 0 to 5, and no two regions may have the same position."
   }
   validation {
     condition     = alltrue([for r in var.regions : contains(["primary", "secondary"], r.role)])
@@ -654,7 +664,7 @@ variable "k3s_version" {
     Kubernetes minor — required for blueprint compatibility guarantees
     documented in docs/PLATFORM-TECH-STACK.md §8.1.
   EOT
-  default     = "v1.34.13+k3s1"
+  default     = "v1.35.10+k3s1"
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$", var.k3s_version))
     error_message = "k3s_version must match the INSTALL_K3S_VERSION format vMAJOR.MINOR.PATCH+k3sN (e.g. v1.31.4+k3s1)."
@@ -666,13 +676,12 @@ variable "k3s_version" {
 variable "ssh_public_key" {
   type        = string
   description = <<-EOT
-    Public SSH key (OpenSSH format) attached to all servers for
-    sovereign-admin break-glass access.
+    Public SSH key (OpenSSH format) attached to all servers. A server
+    without a key gets a root password by mail, so every server gets one.
 
-    The key MUST come from the operator's Hetzner project / SSO-linked
-    identity — never auto-generated by this module. See
-    infra/hetzner/README.md §"SSH key management" for why ephemeral keys
-    are rejected (break-glass + audit-trail requirements).
+    catalyst-api makes the key and drops the private half: no one can log
+    in to a server with it. Break-glass is the Hetzner console. See
+    README.md §"SSH key management".
   EOT
   validation {
     condition     = can(regex("^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256) ", var.ssh_public_key))
@@ -716,13 +725,6 @@ variable "dynadot_managed_domains" {
   type        = string
   description = "Comma-separated list of pool domains the Dynadot webhook is permitted to mutate. Defaults to the parent zone of sovereign_fqdn when blank (e.g. 'omani.works' for 'console.otech22.omani.works')."
   default     = ""
-}
-
-variable "powerdns_api_key" {
-  type        = string
-  description = "Contabo PowerDNS API key. Interpolated by cloudinit-control-plane.tftpl into the Sovereign's cert-manager/powerdns-api-credentials Secret so bp-cert-manager-powerdns-webhook can write DNS-01 challenge TXT records to contabo's authoritative omani.works zone (PR #681 followup). Required when domain_mode=pool."
-  default     = ""
-  sensitive   = true
 }
 
 # ── GHCR pull token ───────────────────────────────────────────────────────
@@ -875,7 +877,7 @@ variable "provisioner_cidrs" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades for security patches on Ubuntu. Default true; disable only for short-lived test sovereigns."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 
@@ -883,6 +885,29 @@ variable "enable_fail2ban" {
   type        = bool
   description = "Install + enable fail2ban with the sshd jail. Default true; disable only when an upstream WAF/IDS already covers the same surface."
   default     = true
+}
+
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
+  default     = false
 }
 
 # ── Hetzner Object Storage (Phase 0b — issue #371) ────────────────────────
@@ -1005,42 +1030,19 @@ variable "harbor_robot_token" {
   default     = ""
 }
 
-variable "pdm_basic_auth_user" {
+variable "model_upstream_key" {
   type        = string
-  description = <<-EOT
-    Username for the Pool Domain Manager (PDM) public ingress at
-    `pool.openova.io`. The Sovereign-side catalyst-api uses this
-    value (paired with `pdm_basic_auth_pass`) to authenticate
-    every PDM call (Day-2 multi-domain "Add another parent
-    domain" flow — issue #879). Cloud-init writes the value into
-    a `pdm-basicauth` Secret in the `flux-system` namespace with
-    Reflector annotations so the Secret mirrors into
-    `catalyst-system` where catalyst-api reads it via secretKeyRef.
-
-    Source on contabo: `openova-system/pool-domain-manager-basicauth`
-    Secret (operator-managed). The catalyst-api provisioner forwards
-    plaintext at provisioning time — never logged, never committed.
-
-    Default empty: when unset, the cloud-init still renders the
-    `pdm-basicauth` Secret with empty values. The Sovereign-side
-    pdmFlipNS skips SetBasicAuth when the env value is empty, so
-    older Sovereigns that pre-date this variable degrade to a
-    clear PDM 401 instead of a panic. Once the operator fills
-    this in, a re-provision (or a Secret rotation via cloud-init
-    re-render) supplies real credentials.
-  EOT
   sensitive   = true
   default     = ""
-}
-
-variable "pdm_basic_auth_pass" {
-  type        = string
   description = <<-EOT
-    Password for the Pool Domain Manager (PDM) public ingress.
-    See `pdm_basic_auth_user` for the full lifecycle. Sensitive.
+    The virtual key the parent issued for this Sovereign on its own model
+    gateway. It travels the path of harbor_robot_token: the seed file, the
+    Secret flux-system/model-upstream-key (mirrored to model-gateway), then
+    a Job of the model gateway writes it into this Sovereign's OpenBao for
+    the meter. Empty when the Sovereign does not use the parent's model
+    gateway (the variables document then carries
+    ORIGIN_PARENT_MODEL_UPSTREAM false).
   EOT
-  sensitive   = true
-  default     = ""
 }
 
 variable "object_storage_bucket_name" {
@@ -1110,8 +1112,8 @@ variable "provider_api_cidrs" {
     tolerated the hold historically; operators MAY pin a range via
     tfvars if Hetzner ever publishes stable API CIDRs. Threads through
     cloudinit-control-plane.tftpl postBuild substitute
-    PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
-    (egressTest.allowProviderCIDRs).
+    PROVIDER_API_CIDRS_YAML, which the hold reads in each region
+    (SOV-679).
   EOT
   type        = list(string)
   default     = []
@@ -1126,4 +1128,33 @@ variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
   type        = number
   default     = 1
+}
+
+variable "region_count_total" {
+  type        = number
+  description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet."
+  default     = 0
+  validation {
+    condition     = var.region_count_total >= 0 && var.region_count_total <= 6 && floor(var.region_count_total) == var.region_count_total
+    error_message = "region_count_total must be a whole number from 0 to 6."
+  }
+}
+
+variable "peer_registry_json" {
+  type        = string
+  description = "The network registry entries (a JSON list of regions[] entries) of the regions of the same Sovereign that other packs build. Each region's firewall admits every peer address, egressAddresses and meshEndpoint.ips, one address each, never a range; an entry whose code is a region of this pack is skipped. Empty: no peer."
+  default     = ""
+  validation {
+    condition = var.peer_registry_json == "" || try(alltrue([
+      for a in flatten([for p in jsondecode(var.peer_registry_json) : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))]) :
+      !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
+    ]), false)
+    error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. Declared for the contract; this pack does not read it yet: its labels come from its own regions. Empty: the list of this pack's own regions."
+  default     = ""
 }

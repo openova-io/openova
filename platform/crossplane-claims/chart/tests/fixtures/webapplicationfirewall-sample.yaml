@@ -1,0 +1,24 @@
+# Sample WebApplicationFirewall (NET-257). It fronts the shared Gateway
+# cilium-gateway in kube-system with the Core Rule Set in block mode at
+# paranoia level 2 and keeps one host in detect mode. Case 6 of composition-validate.sh matches its kind against
+# the rendered XRD, and Case 7 dry-runs it where Crossplane is installed.
+apiVersion: compose.openova.io/v1alpha1
+kind: WebApplicationFirewall
+metadata:
+  name: gateway-firewall
+  namespace: kube-system
+spec:
+  gatewayRef:
+    name: cilium-gateway
+  mode: block
+  level: 2
+  ruleSet:
+    version: 4.14.0
+  failureMode: closed
+  requestBodyLimitKb: 128
+  hostOverrides:
+    - host: gitea.t99.omani.works
+      mode: detect
+  # No exclusion here: admission holds an exclusion to at most 180 days
+  # ahead, so a fixed date in a fixture goes stale.
+  exclusions: []

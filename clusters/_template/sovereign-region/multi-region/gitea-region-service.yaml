@@ -5,11 +5,11 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: gitea-${SOVEREIGN_REGION_ID}
+  name: gitea-${SOVEREIGN_REGION_CANONICAL_LABEL}
   namespace: gitea
   labels:
     catalyst.openova.io/component: gitea-region-service
-    openova.io/region: ${SOVEREIGN_REGION_ID}
+    openova.io/region: ${SOVEREIGN_REGION_CANONICAL_LABEL}
   annotations:
     service.cilium.io/global: "true"
     service.cilium.io/shared: "true"

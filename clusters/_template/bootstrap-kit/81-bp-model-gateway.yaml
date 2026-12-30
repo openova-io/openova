@@ -3,7 +3,17 @@
 # docs/contracts/model-contract.md). The gateway verifies the caller's agent
 # token, maps the alias to its back end, sets the identity headers and sends
 # the request through the meter model-meter, which publishes one usage event
-# per answered request. ClusterIP only, never a route, never a node port.
+# per answered request. ClusterIP, never a node port; the route that publishes
+# the gateway to this Sovereign's children (publish, AIP-321) is off here.
+#
+# A Sovereign that holds no model sign-in of its own reaches its parent's
+# gateway (AIP-321): the variables document carries the parent's endpoint,
+# ORIGIN_PARENT_MODEL_URL, and ORIGIN_PARENT_MODEL_UPSTREAM true where the
+# parent issued this Sovereign a virtual key at provisioning, which switches the
+# back end upstream on with that endpoint. The key reaches OpenBao by the Job
+# model-meter-upstream-key from the bootstrap Secret model-upstream-key; while
+# upstream is on, the aliases of the back end simulation are served by the
+# parent under their own names. Both keys default to off.
 #
 # This release is the gateway part of the chart (crdsAndController false). The
 # agentgateway CRDs and controller come from the same chart in slot 81a, on
@@ -23,15 +33,16 @@
 # back end), bp-model-gateway-controller (slot 81a: the CRDs, the
 # controller and the Namespace) and bp-secrets-store-csi (slot 15b: the
 # driver that mounts the parent's key from OpenBao into the meter when the
-# back end upstream is on; this slot leaves it off and sets no value of it),
-# each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
-# catalyst-api serves the signer key set: that release is suspended in every
-# other region (SECONDARY_HR_SUSPEND), so this one would never be Ready there
-# and the global Service model-gateway would never be made (the trap
-# 13d-bp-openova-mcp.yaml records). The install does not need catalyst-api: the
-# controller fetches the key set at run time and keeps it 5 minutes. The render
-# test (R11) fails on a dependency, direct or through another release, that the
-# kit suspends in some region or does not hold. The chart comes through the
+# back end upstream is on), each pinned to flux-system. Every one of them is
+# Ready in every region. And bp-catalyst-platform (slot 13), which brings the
+# definition the meter lists. That release is suspended in every other region
+# (SECONDARY_HR_SUSPEND) and never Ready there, so a plain dependency would keep
+# this one from ever starting there and the global Service model-gateway would
+# never be made (the trap 13d-bp-openova-mcp.yaml records). Its readyExpr takes
+# the suspended release as passed, where no meter runs, and asks for Ready of
+# the current generation where it is not suspended. The render test (R11) fails
+# on any other dependency, direct or through another release, that the kit
+# suspends in some region or does not hold. The chart comes through the
 # HelmRepository bp-flux of slot 03 (the same OCI registry).
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -58,23 +69,48 @@ spec:
       namespace: flux-system
     - name: bp-secrets-store-csi
       namespace: flux-system
+    - name: bp-catalyst-platform
+      namespace: flux-system
+      # helm-controller judges a readyExpr in place of its own Ready check, so
+      # the expression states that check itself.
+      readyExpr: >-
+        (has(dep.spec.suspend) && dep.spec.suspend) ||
+        (has(dep.status.observedGeneration) &&
+        dep.status.observedGeneration == dep.metadata.generation &&
+        has(dep.status.conditions) &&
+        dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'))
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.13
+      version: 0.1.21
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # The meter lists organizations.orgs.openova.io, a definition only
+  # bp-catalyst-platform (slot 13) brings, so this release starts after it
+  # (above). The install waits for its own workload only and is retried without
+  # end. tests/e2e/bootstrap-kit/later_definition_wait_test.go holds it.
   install:
-    timeout: 10m
+    timeout: 15m
     remediation:
-      retries: 5
+      retries: -1
   upgrade:
-    timeout: 10m
+    timeout: 15m
     remediation:
       retries: 3
+  # The function test: the meter is ready and the gateway judges a request.
+  # Its bound is the install timeout, stated once as
+  # values.functionTest.timeoutSeconds (docs/RUNBOOKS.md section 4.5).
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 15m
   values:
+    functionTest:
+      timeoutSeconds: 900
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     crdsAndController: false
     secondary: ${SECONDARY_HR_SUSPEND:=false}
     auth:
@@ -91,6 +127,27 @@ spec:
       stub:
         url: http://model-stub.model-gateway.svc.cluster.local:8081
         enabled: true
+      # The parent Sovereign's gateway (AIP-321), on for a child the parent
+      # issued a virtual key for; off and empty everywhere else.
+      upstream:
+        url: "${ORIGIN_PARENT_MODEL_URL:=}"
+        enabled: ${ORIGIN_PARENT_MODEL_UPSTREAM:=false}
+      # The task back ends of slot 42 (PRD-208): the one Infinity server of bp-bge,
+      # Service bge-bp-bge of namespace model-serving in this region, serves both
+      # routes. Each is on where MODEL_PLANE_EMBEDDINGS is true, the key that
+      # switches slot 42; an alias of a back end that is off is not rendered.
+      embedding:
+        url: http://bge-bp-bge.model-serving.svc.cluster.local:7997
+        enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+      rerank:
+        url: http://bge-bp-bge.model-serving.svc.cluster.local:7997
+        enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+      # The task back end of slot 85 (PRD-306): the speaches server of bp-speech,
+      # Service speech-bp-speech of namespace model-serving in this region. On
+      # where MODEL_PLANE_TRANSCRIPTION is true, the key that switches slot 85.
+      transcription:
+        url: http://speech-bp-speech.model-serving.svc.cluster.local:8000
+        enabled: ${MODEL_PLANE_TRANSCRIPTION:=false}
     aliases:
       - name: agent-default
         backend: simulation
@@ -107,8 +164,55 @@ spec:
         upstreamModel: echo
         firstByteTimeoutSeconds: 10
         requestTimeoutSeconds: 30
+      # The servedName of the two models of slot 42.
+      # Infinity answers in one body: 13 texts a second and 1.2 seconds for 8
+      # reranked chunks were measured on CPU (spike PRD-080).
+      - name: embed-default
+        backend: embedding
+        upstreamModel: granite-embedding-107m-multilingual
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 120
+      - name: rerank-default
+        backend: rerank
+        upstreamModel: mmarco-mminilmv2-l12-h384-v1
+        firstByteTimeoutSeconds: 60
+        requestTimeoutSeconds: 60
+      # The servedName of slot 85. The server answers in one body; at the slowest
+      # speed measured on CPU a segment of 30 seconds takes about 37 seconds,
+      # after a first load of up to 14 (platform/speech/README.md).
+      - name: transcribe-default
+        backend: transcription
+        upstreamModel: whisper-large-v3-turbo
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 120
+      # One model each by its name, for a caller that compares them (back end simulation only).
+      - name: opus
+        backend: simulation
+        upstreamModel: sim-opus
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: fable
+        backend: simulation
+        upstreamModel: sim-fable
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: sonnet
+        backend: simulation
+        upstreamModel: sim-sonnet
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: haiku
+        backend: simulation
+        upstreamModel: sim-haiku
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 600
     meter:
       replicas: 2
       spoolSize: 1Gi
       natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
       eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}
+    # The route that publishes this gateway to this Sovereign's children: off;
+    # a commit to this slot switches it on.
+    publish:
+      enabled: false
+      hostname: models.${SOVEREIGN_FQDN}

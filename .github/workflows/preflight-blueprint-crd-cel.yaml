@@ -12,7 +12,8 @@ name: Preflight — Blueprint CRD CEL admission (real apiserver)
 #
 # This preflight closes that hole. It:
 #   1. Applies products/catalyst/chart/crds/blueprint.yaml to a real
-#      kind apiserver — proving the CRD (incl. every CEL rule) compiles.
+#      kind apiserver — proving the CRD (incl. every CEL rule) compiles —
+#      and proves that v1 is the only version served and stored.
 #   2. Applies the blueprint-sample-valid.yaml fixture — every document
 #      MUST be accepted.
 #   3. Applies each document of blueprint-sample-invalid.yaml in
@@ -44,6 +45,7 @@ on:
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - '.github/workflows/preflight-blueprint-crd-cel.yaml'
       - 'scripts/helm-dep.sh'
+      - 'products/catalyst/chart/**'
 
 permissions:
   contents: read
@@ -60,7 +62,9 @@ jobs:
       - name: Set up kind
         uses: helm/kind-action@v1
         with:
-          cluster_name: blueprint-crd-cel
+          cluster_name: blueprint-crd-cel-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.25.0
           node_image: kindest/node:v1.30.6
 
@@ -73,6 +77,46 @@ jobs:
           kubectl apply -f products/catalyst/chart/crds/blueprint.yaml
           kubectl wait --for=condition=Established --timeout=60s \
             crd/blueprints.catalyst.openova.io
+
+      - name: The apiserver serves and stores v1 only
+        # Read back from the apiserver, not from the file: this is the list
+        # every client of the kind discovers.
+        run: |
+          served="$(kubectl get crd blueprints.catalyst.openova.io \
+            -o jsonpath='{range .spec.versions[?(@.served==true)]}{.name}{" "}{end}')"
+          stored="$(kubectl get crd blueprints.catalyst.openova.io \
+            -o jsonpath='{.status.storedVersions[*]}')"
+          echo "served: ${served% }; stored: ${stored}"
+          if [ "${served% }" != "v1" ] || [ "${stored}" != "v1" ]; then
+            echo "::error::Blueprint must be served and stored as v1 only (served: ${served% }; stored: ${stored})"
+            exit 1
+          fi
+
+      - name: An object of the old version MUST be refused
+        # The same object is offered twice. As v1 it is accepted, so the
+        # refusal as v1alpha1 can only come from the version. A refusal for
+        # another reason fails the step too.
+        run: |
+          set -u
+          offer() {
+            printf '%s\n' "apiVersion: catalyst.openova.io/$1" \
+              'kind: Blueprint' 'metadata: {name: bp-version-probe}' \
+              'spec: {version: 1.0.0, card: {title: Version probe}}' |
+              kubectl apply --dry-run=server -f - 2>&1
+          }
+          if ! out="$(offer v1)"; then
+            echo "::error::the probe object must be accepted as v1: ${out}"
+            exit 1
+          fi
+          if out="$(offer v1alpha1)"; then
+            echo "::error::the apiserver accepted a Blueprint of v1alpha1: ${out}"
+            exit 1
+          fi
+          if ! grep -qF 'no matches for kind "Blueprint" in version "catalyst.openova.io/v1alpha1"' <<<"$out"; then
+            echo "::error::v1alpha1 was refused for another reason: ${out}"
+            exit 1
+          fi
+          echo "PASS: v1alpha1 is refused, the same object is accepted as v1"
 
       - name: Valid fixture — every document MUST be accepted
         run: |

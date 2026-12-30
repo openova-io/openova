@@ -45,7 +45,7 @@ fi
 
 # A2. The hook carries the DESIRED reclaimPolicy from values (Delete by default).
 if awk '/name: t-reclaim-reconcile$/{f=1} f' "${TMP}/render.yaml" \
-     | grep -A1 'name: DESIRED_RECLAIM' | grep -q 'value: "Delete"'; then
+     | grep -A1 'name: DESIRED_RECLAIM' | grep 'value: "Delete"' >/dev/null; then
   ok "reconcile hook desired reclaimPolicy = Delete (tracks values)"
 else
   bad "reconcile hook DESIRED_RECLAIM is not Delete"
@@ -72,7 +72,7 @@ helm template t "${CHART_DIR}" --set enabled=true \
   --set 'catalystStorageClasses[0].name=evs-ssd' \
   --set 'catalystStorageClasses[0].reclaimPolicy=Retain' \
   2>/dev/null | awk '/name: t-reclaim-reconcile$/{f=1} f' \
-  | grep -A1 'name: DESIRED_RECLAIM' | grep -q 'value: "Retain"' \
+  | grep -A1 'name: DESIRED_RECLAIM' | grep 'value: "Retain"' >/dev/null \
   && ok "DESIRED_RECLAIM follows an overridden values reclaimPolicy" \
   || bad "DESIRED_RECLAIM did not follow the overridden reclaimPolicy"
 

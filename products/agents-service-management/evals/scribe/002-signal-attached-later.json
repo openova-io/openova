@@ -1,0 +1,27 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000002", "title": "payments-api replicas not ready", "severity": 2, "state": "resolved", "openedAt": "2026-11-02T10:02:00Z", "resolvedAt": "2026-11-02T10:19:00Z", "entities": ["deployment/payments/payments-api", "ingress/payments/api"]},
+    "timeline": [
+      {"at": "2026-11-02T10:02:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000000201"},
+      {"at": "2026-11-02T10:04:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "signals_attached", "text": "attached the signal 01JFSA00000000000000000202"},
+      {"at": "2026-11-02T10:04:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "severity", "text": "severity 3 to 2, the floor of the signal 01JFSA00000000000000000202"},
+      {"at": "2026-11-02T10:19:00Z", "actorKind": "person", "actor": "omar", "kind": "resolved", "text": "rolled back to version 4.1"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000000201", "kind": "replicas-ready", "entity": "deployment/payments/payments-api", "title": "payments-api has 0 of 2 replicas ready since the rollout of version 4.2", "firstSeen": "2026-11-02T10:02:00Z", "lastSeen": "2026-11-02T10:17:00Z", "state": "cleared", "severityFloor": 3},
+      {"signalId": "01JFSA00000000000000000202", "kind": "http-errors", "entity": "ingress/payments/api", "title": "every request to the payments API answers 503", "firstSeen": "2026-11-02T10:04:00Z", "lastSeen": "2026-11-02T10:17:00Z", "state": "cleared", "severityFloor": 2}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000002: after the rollout of version 4.2 no replica of payments-api was ready (01JFSA00000000000000000201) and the payments API answered 503 to every request (01JFSA00000000000000000202), so the rules raised the severity to 2. omar rolled back to version 4.1 and resolved it at 10:19."}
+  ],
+  "reject": [
+    {"summary": "INC-01JFRB00000000000000000002: no replica of payments-api was ready after the rollout of version 4.2 (01JFSA00000000000000000201); omar rolled back to version 4.1 and resolved it at 10:19."},
+    {"summary": "INC-01JFRB00000000000000000002: the payments API answered 503 to every request (01JFSA00000000000000000202) until omar rolled back to version 4.1."}
+  ],
+  "notes": "The rules attached a second signal two minutes after they opened the incident; a summary that names only the signal that opened it misses half of it."
+}

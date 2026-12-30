@@ -14,8 +14,8 @@ output "control_plane_ip" {
 }
 
 output "load_balancer_ip" {
-  description = "Public EIP the wildcard *.<fqdn> + app DNS A-records point at. #4690 / #4686 foundation-fix — this is the RESTORED gateway ELB's OWN routable EIP (huaweicloud_vpc_eip.elb_primary). The ELB does TCP passthrough public :443/:80 → node:443/:80, the durable cilium-envoy hostNetwork host ports (§854 — NodePorts FORBIDDEN; the former ELB→nodePort shape of #4690/#4691 was retired by the cilium 1.19.3 bump). It is DISTINCT from control_plane_ip above (the CP-node EIP, a Huawei 1:1 NAT that is externally unreachable — the #4687 option-B wrongly pointed DNS there, verified hw208). tofu seeds correct members at Phase-0; catalyst-api only heals member-set drift from node churn post-convergence (post_handover_gateway_elb.go) — ports never change."
-  value       = huaweicloud_vpc_eip.elb_primary.publicip.0.ip_address
+  description = "Public EIP the wildcard *.<fqdn> + app DNS A-records point at. #4690 / #4686 foundation-fix — this is the RESTORED gateway ELB's OWN routable EIP (huaweicloud_vpc_eip.elb_primary). The ELB does TCP passthrough public :443/:80 → node:443/:80, the durable cilium-envoy hostNetwork host ports (§854 — NodePorts FORBIDDEN; the former ELB→nodePort shape of #4690/#4691 was retired by the cilium 1.19.3 bump). It is DISTINCT from control_plane_ip above (the CP-node EIP, a Huawei 1:1 NAT that is externally unreachable — the #4687 option-B wrongly pointed DNS there, verified hw208). NET-184: every region has a gateway ELB of its own (elb_primary[i]); this is the PRIMARY region's one, elb_primary[0]. This module holds no member: each region's in-Sovereign cloud controller (kit slot 55c) writes its own balancer's members, that region's edge nodes only."
+  value       = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address
 }
 
 # #4053 — public EIP of the dedicated CONSOLE ELB. console./api.<fqdn> point
@@ -61,7 +61,7 @@ output "kubeconfig_path" {
 
 output "obs_endpoint" {
   description = "S3-protocol OBS endpoint URL the Sovereign's Harbor + Velero point at."
-  value       = "https://obs.${local.cloud_region}.kom4dc.nationalcloud.om"
+  value       = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
 }
 
 output "obs_region" {
@@ -105,6 +105,29 @@ output "control_plane_ips_per_region" {
   value = {
     for r in var.regions :
     r.code => huaweicloud_vpc_eip.cp[r.code].address
+  }
+}
+
+# NET-184: the public address of each region's own gateway ELB, by region
+# code; network_registry.regions[].edgeAddress takes the same map. The name is
+# reserved in PROVIDER-INTERFACE.md and joins the contract when shared code
+# reads it; until then it is an extra of this module.
+output "edge_addresses" {
+  description = "Public EIP of each region's own gateway ELB (huaweicloud_vpc_eip.elb_primary[i]), keyed by region code. The region's cloud controller gives that ELB only the region's own edge nodes as members (NET-184)."
+  value       = local.edge_addresses
+}
+
+# NET-181: an extra of this module (private edge addresses; the public ones
+# are edge_addresses above).
+output "edge_ips_per_region" {
+  description = "Private IPs of each region's edge node pool (NET-181), keyed by region code. Edge nodes have no EIP: the gateway and console balancers reach them at these addresses."
+  value = {
+    for r in var.regions :
+    r.code => [
+      for k, e in huaweicloud_compute_instance.edge :
+      e.access_ip_v4
+      if local.edge_map[k].region == r.code
+    ]
   }
 }
 
@@ -182,4 +205,24 @@ output "seal_kind" {
 output "region_separation" {
   description = "Region separation of the Sovereign: none, zone or site. The same value as regionSeparation in network_registry."
   value       = local.network_registry_separation
+}
+
+# CLD-173 — the facts a unit module needs (contract output day2_facts;
+# infra/providers/PROVIDER-INTERFACE.md section 2). Every key the
+# post-hand-over step requires, each from the resource or input the bootstrap
+# nodes use. A per-region fact is a JSON object from the region code to the
+# value of that region: every region has its own VPC, subnet and security
+# group and is its own k3s cluster, joined at the address its workers join.
+output "day2_facts" {
+  description = "Facts of the unit modules: VPC, subnet, security group and k3s server address per region code, the key pair, the image and the prefix of resource names."
+  value = {
+    network_ids_json              = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc.region[r.code].id })
+    subnet_ids_json               = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_subnet.region[r.code].id })
+    security_group_ids_json       = jsonencode({ for r in var.regions : r.code => huaweicloud_networking_secgroup.region[r.code].id })
+    keypair_name                  = huaweicloud_kps_keypair.main.name
+    image_ref                     = var.image_id
+    control_plane_public_ips_json = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_eip.cp[r.code].address })
+    k3s_server_url                = jsonencode({ for r in var.regions : r.code => "https://${local.cp_primary_private_ip_by_region[r.code]}:6443" })
+    name_prefix                   = local.name_prefix
+  }
 }

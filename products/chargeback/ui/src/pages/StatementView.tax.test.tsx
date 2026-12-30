@@ -71,7 +71,8 @@ vi.mock('../lib/useQuery', () => ({
   },
 }))
 
-const operatorMe = { email: 'ops@nc.example', role: 'operator' }
+// The e-invoice panel is the console entry of the einvoice module (BSS-150).
+const operatorMe: { email: string; role: string; modules: string[] } = { email: 'ops@nc.example', role: 'operator', modules: ['einvoice'] }
 vi.mock('../auth/session', () => ({
   useSession: () => ({ me: operatorMe, loading: false, refresh: async () => null, logout: async () => {} }),
 }))
@@ -182,5 +183,16 @@ describe('the e-invoice (§17)', () => {
   it('says nothing at all where no profile is configured', () => {
     statement = base
     expect(render()).not.toContain('E-invoice')
+  })
+
+  it('shows no panel while the einvoice module is off, and shows it again when it is on', () => {
+    statement = { ...base, einvoice: archived }
+    operatorMe.modules = ['capacity']
+    try {
+      expect(render()).not.toContain('E-invoice')
+    } finally {
+      operatorMe.modules = ['einvoice']
+    }
+    expect(render()).toContain('E-invoice')
   })
 })

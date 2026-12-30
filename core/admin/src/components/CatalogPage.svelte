@@ -2,21 +2,17 @@
   import AdminShell from './AdminShell.svelte';
   import AppPicker from './AppPicker.svelte';
   import {
-    getApps, getPlans, getIndustries, getAddons,
+    getApps, getIndustries,
     createApp, updateApp, deleteApp,
-    createPlan, updatePlan, deletePlan,
     createIndustry, updateIndustry, deleteIndustry,
-    createAddon, updateAddon, deleteAddon,
-    type User, type App, type Plan, type Industry, type AddOn,
+    type User, type App, type Industry,
   } from '../lib/api';
 
-  type Tab = 'apps' | 'plans' | 'industries' | 'addons';
+  type Tab = 'apps' | 'industries';
   let activeTab = $state<Tab>('apps');
 
   let apps = $state<App[]>([]);
-  let plans = $state<Plan[]>([]);
   let industries = $state<Industry[]>([]);
-  let addons = $state<AddOn[]>([]);
   let loading = $state(true);
   let error = $state('');
 
@@ -30,18 +26,13 @@
   let appForm = $state({ name: '', slug: '', tagline: '', description: '', category: '', icon: '', color: '#3b82f6', free: true, dependencies: [] as string[], system: false });
   // Editing slug kept separately so AppPicker can exclude self-reference when editing.
   let editingSlug = $state('');
-  // Plan form
-  let planForm = $state({ name: '', slug: '', description: '', cpu: '', memory: '', storage: '', price_omr: 0, popular: false, sort_order: 0, features: [] as string[], stripe_price_id: '' });
-  let newFeature = $state('');
   // Industry form
   let indForm = $state({ name: '', slug: '', emoji: '', description: '', selected_apps: [] as string[] });
-  // Addon form
-  let addonForm = $state({ name: '', slug: '', description: '', price_omr: 0, included: false, category: '' });
 
   $effect(() => {
-    Promise.all([getApps(), getPlans(), getIndustries(), getAddons()])
-      .then(([a, p, i, ad]) => {
-        apps = a; plans = p; industries = i; addons = ad;
+    Promise.all([getApps(), getIndustries()])
+      .then(([a, i]) => {
+        apps = a; industries = i;
         loading = false;
       })
       .catch(e => { error = e.message; loading = false; });
@@ -79,53 +70,6 @@
     try { await deleteApp(app.id); apps = apps.filter(a => a.id !== app.id); } catch (e: any) { error = e.message; }
   }
 
-  // --- Plans ---
-  function openCreatePlan() {
-    editingId = null;
-    planForm = { name: '', slug: '', description: '', cpu: '', memory: '', storage: '', price_omr: 0, popular: false, sort_order: 0, features: [], stripe_price_id: '' };
-    newFeature = '';
-    formType = 'plans'; showForm = true;
-  }
-  function openEditPlan(plan: Plan) {
-    editingId = plan.id;
-    planForm = {
-      name: plan.name, slug: plan.slug, description: plan.description,
-      cpu: plan.resources.cpu, memory: plan.resources.memory, storage: plan.resources.storage,
-      price_omr: plan.monthly_price, popular: plan.popular, sort_order: plan.sort_order,
-      features: [...(plan.features || [])], stripe_price_id: plan.stripe_price_id || '',
-    };
-    newFeature = '';
-    formType = 'plans'; showForm = true;
-  }
-  function addFeature() {
-    const f = newFeature.trim();
-    if (f && !planForm.features.includes(f)) {
-      planForm.features = [...planForm.features, f];
-      newFeature = '';
-    }
-  }
-  function removeFeature(idx: number) {
-    planForm.features = planForm.features.filter((_, i) => i !== idx);
-  }
-  async function savePlan() {
-    saving = true;
-    try {
-      if (editingId) {
-        await updatePlan(editingId, planForm);
-      } else {
-        await createPlan(planForm);
-      }
-      const fresh = await getPlans();
-      plans = fresh;
-      showForm = false;
-    } catch (e: any) { error = e.message; }
-    saving = false;
-  }
-  async function handleDeletePlan(plan: Plan) {
-    if (!confirm(`Delete plan "${plan.name}"?`)) return;
-    try { await deletePlan(plan.id); plans = plans.filter(p => p.id !== plan.id); } catch (e: any) { error = e.message; }
-  }
-
   // --- Industries ---
   function openCreateIndustry() {
     editingId = null;
@@ -157,49 +101,17 @@
     try { await deleteIndustry(ind.id); industries = industries.filter(i => i.id !== ind.id); } catch (e: any) { error = e.message; }
   }
 
-  // --- Addons ---
-  function openCreateAddon() {
-    editingId = null;
-    addonForm = { name: '', slug: '', description: '', price_omr: 0, included: false, category: '' };
-    formType = 'addons'; showForm = true;
-  }
-  function openEditAddon(addon: AddOn) {
-    editingId = addon.id;
-    addonForm = { name: addon.name, slug: addon.slug, description: addon.description, price_omr: addon.monthly_price, included: addon.included, category: addon.category };
-    formType = 'addons'; showForm = true;
-  }
-  async function saveAddon() {
-    saving = true;
-    try {
-      if (editingId) {
-        await updateAddon(editingId, addonForm);
-      } else {
-        await createAddon(addonForm);
-      }
-      const fresh = await getAddons();
-      addons = fresh;
-      showForm = false;
-    } catch (e: any) { error = e.message; }
-    saving = false;
-  }
-  async function handleDeleteAddon(addon: AddOn) {
-    if (!confirm(`Delete add-on "${addon.name}"?`)) return;
-    try { await deleteAddon(addon.id); addons = addons.filter(a => a.id !== addon.id); } catch (e: any) { error = e.message; }
-  }
-
+  // Plans and add-ons are the packages of the offer document; the package
+  // editor of the engine's console edits them, this page no longer does.
   const tabs: { id: Tab; label: string }[] = [
     { id: 'apps', label: 'Apps' },
-    { id: 'plans', label: 'Plans' },
     { id: 'industries', label: 'Industries' },
-    { id: 'addons', label: 'Add-ons' },
   ];
 
   function closeForm() { showForm = false; }
   function handleFormSave() {
     if (formType === 'apps') saveApp();
-    else if (formType === 'plans') savePlan();
-    else if (formType === 'industries') saveIndustry();
-    else if (formType === 'addons') saveAddon();
+    else saveIndustry();
   }
 
   // Helper: find app name by slug
@@ -214,18 +126,16 @@
   <div class="flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-bold text-[var(--color-text-strong)]">Catalog Management</h1>
-      <p class="mt-1 text-sm text-[var(--color-text-dim)]">Manage apps, plans, industries, and add-ons</p>
+      <p class="mt-1 text-sm text-[var(--color-text-dim)]">Manage apps and industries</p>
     </div>
     <button
       onclick={() => {
         if (activeTab === 'apps') openCreateApp();
-        else if (activeTab === 'plans') openCreatePlan();
-        else if (activeTab === 'industries') openCreateIndustry();
-        else if (activeTab === 'addons') openCreateAddon();
+        else openCreateIndustry();
       }}
       class="rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--color-accent-hover)]"
     >
-      + Add {activeTab === 'apps' ? 'App' : activeTab === 'plans' ? 'Plan' : activeTab === 'industries' ? 'Industry' : 'Add-on'}
+      + Add {activeTab === 'apps' ? 'App' : 'Industry'}
     </button>
   </div>
 
@@ -296,40 +206,6 @@
         {/each}
       </div>
 
-    <!-- Plans Tab -->
-    {:else if activeTab === 'plans'}
-      <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {#each plans as plan}
-          <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-            <div class="flex items-start justify-between">
-              <div>
-                <p class="text-lg font-bold text-[var(--color-text-strong)]">{plan.name} {plan.popular ? '(Popular)' : ''}</p>
-                <p class="mt-1 text-2xl font-bold text-[var(--color-accent)]">{plan.monthly_price} <span class="text-sm font-normal text-[var(--color-text-dim)]">OMR/mo</span></p>
-              </div>
-              <div class="flex gap-1">
-                <button onclick={() => openEditPlan(plan)} class="rounded p-1 text-[var(--color-text-dim)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]" title="Edit">
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
-                </button>
-                <button onclick={() => handleDeletePlan(plan)} class="rounded p-1 text-[var(--color-text-dim)] hover:bg-[var(--color-danger)]/10 hover:text-[var(--color-danger)]" title="Delete">
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>
-                </button>
-              </div>
-            </div>
-            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{plan.description}</p>
-            <div class="mt-3 space-y-1 text-xs text-[var(--color-text-dim)]">
-              <p>CPU: {plan.resources.cpu} | Memory: {plan.resources.memory} | Storage: {plan.resources.storage}</p>
-            </div>
-            {#if plan.features?.length}
-              <div class="mt-2 flex flex-wrap gap-1">
-                {#each plan.features as feat}
-                  <span class="rounded-full bg-[var(--color-accent)]/10 px-2 py-0.5 text-[10px] text-[var(--color-accent)]">{feat}</span>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      </div>
-
     <!-- Industries Tab -->
     {:else if activeTab === 'industries'}
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -360,34 +236,6 @@
           </div>
         {/each}
       </div>
-
-    <!-- Add-ons Tab -->
-    {:else if activeTab === 'addons'}
-      <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {#each addons as addon}
-          <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
-            <div class="flex items-start justify-between">
-              <div>
-                <p class="font-medium text-[var(--color-text-strong)]">{addon.name}</p>
-                <p class="mt-1 text-xs text-[var(--color-text-dim)]">{addon.description}</p>
-              </div>
-              <div class="flex items-center gap-2">
-                {#if addon.included}
-                  <span class="rounded-full bg-[var(--color-success)]/10 px-2 py-0.5 text-xs font-medium text-[var(--color-success)]">Included</span>
-                {:else}
-                  <span class="text-sm font-medium text-[var(--color-accent)]">{addon.monthly_price} OMR/mo</span>
-                {/if}
-                <button onclick={() => openEditAddon(addon)} class="rounded p-1 text-[var(--color-text-dim)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]" title="Edit">
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
-                </button>
-                <button onclick={() => handleDeleteAddon(addon)} class="rounded p-1 text-[var(--color-text-dim)] hover:bg-[var(--color-danger)]/10 hover:text-[var(--color-danger)]" title="Delete">
-                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>
-                </button>
-              </div>
-            </div>
-          </div>
-        {/each}
-      </div>
     {/if}
   {/if}
 
@@ -396,7 +244,7 @@
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div class="w-full max-w-lg rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-2)] p-6 max-h-[85vh] overflow-y-auto">
         <h3 class="text-lg font-semibold text-[var(--color-text-strong)]">
-          {editingId ? 'Edit' : 'Create'} {formType === 'apps' ? 'App' : formType === 'plans' ? 'Plan' : formType === 'industries' ? 'Industry' : 'Add-on'}
+          {editingId ? 'Edit' : 'Create'} {formType === 'apps' ? 'App' : 'Industry'}
         </h3>
         <form onsubmit={(e) => { e.preventDefault(); handleFormSave(); }} class="mt-4 space-y-3">
 
@@ -453,77 +301,6 @@
               <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Apps required for this one to run. They are provisioned automatically alongside.</p>
             </div>
 
-          {:else if formType === 'plans'}
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Name</label>
-                <input bind:value={planForm.name} required class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Slug</label>
-                <input bind:value={planForm.slug} required class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-            </div>
-            <div>
-              <label class="text-xs font-medium text-[var(--color-text-dim)]">Description</label>
-              <input bind:value={planForm.description} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-            </div>
-            <div class="grid grid-cols-3 gap-3">
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">CPU</label>
-                <input bind:value={planForm.cpu} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" placeholder="2 vCPU" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Memory</label>
-                <input bind:value={planForm.memory} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" placeholder="4 GB" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Storage</label>
-                <input bind:value={planForm.storage} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" placeholder="25 GB" />
-              </div>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Price (OMR)</label>
-                <input bind:value={planForm.price_omr} type="number" class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Sort order</label>
-                <input bind:value={planForm.sort_order} type="number" class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-            </div>
-            <div>
-              <label class="text-xs font-medium text-[var(--color-text-dim)]">Stripe Price ID</label>
-              <input bind:value={planForm.stripe_price_id} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm font-mono text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" placeholder="price_1A2B3C..." />
-            </div>
-            <label class="flex items-center gap-2 text-sm text-[var(--color-text)]">
-              <input bind:checked={planForm.popular} type="checkbox" class="rounded" /> Popular
-            </label>
-
-            <!-- Features list -->
-            <div>
-              <label class="text-xs font-medium text-[var(--color-text-dim)]">Features</label>
-              <div class="mt-1 flex gap-2">
-                <input
-                  bind:value={newFeature}
-                  placeholder="Add a feature..."
-                  onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFeature(); } }}
-                  class="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]"
-                />
-                <button type="button" onclick={addFeature} class="rounded-lg bg-[var(--color-accent)]/20 px-3 py-2 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)]/30">Add</button>
-              </div>
-              {#if planForm.features.length > 0}
-                <div class="mt-2 flex flex-wrap gap-1.5">
-                  {#each planForm.features as feat, idx}
-                    <span class="flex items-center gap-1 rounded-full bg-[var(--color-accent)]/10 px-2.5 py-1 text-xs text-[var(--color-accent)]">
-                      {feat}
-                      <button type="button" onclick={() => removeFeature(idx)} class="ml-0.5 text-[var(--color-accent)] hover:text-[var(--color-danger)]">&times;</button>
-                    </span>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-
           {:else if formType === 'industries'}
             <div class="grid grid-cols-2 gap-3">
               <div>
@@ -559,35 +336,6 @@
               </div>
               <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Apps auto-selected when a user picks this industry in the wizard.</p>
             </div>
-
-          {:else if formType === 'addons'}
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Name</label>
-                <input bind:value={addonForm.name} required class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Slug</label>
-                <input bind:value={addonForm.slug} required class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-            </div>
-            <div>
-              <label class="text-xs font-medium text-[var(--color-text-dim)]">Description</label>
-              <input bind:value={addonForm.description} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Price (OMR)</label>
-                <input bind:value={addonForm.price_omr} type="number" class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-              <div>
-                <label class="text-xs font-medium text-[var(--color-text-dim)]">Category</label>
-                <input bind:value={addonForm.category} class="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]" />
-              </div>
-            </div>
-            <label class="flex items-center gap-2 text-sm text-[var(--color-text)]">
-              <input bind:checked={addonForm.included} type="checkbox" class="rounded" /> Included (free)
-            </label>
           {/if}
 
           <div class="flex justify-end gap-2 pt-2">

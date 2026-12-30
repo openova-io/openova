@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Measure is one quantity of a usage event (section 4).
@@ -45,13 +46,16 @@ type Entry struct {
 	Status       string `json:"status"`
 	Published    bool   `json:"published"`
 	Event        struct {
+		ID      string `json:"id"`     // the CloudEvents id, which the billing engine books once
+		Source  string `json:"source"` // model-gateway/<sovereign-fqdn>/<region-id>
 		Subject string `json:"subject"`
 		Data    struct {
 			Organization string `json:"organization"`
 			Resource     struct {
 				ID string `json:"id"`
 			} `json:"resource"`
-			Measures []Measure `json:"measures"`
+			OccurredAt time.Time `json:"occurredAt"`
+			Measures   []Measure `json:"measures"`
 		} `json:"data"`
 	} `json:"event"`
 }

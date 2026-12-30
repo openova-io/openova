@@ -37,6 +37,13 @@
 #
 # Namespace catalyst-infra, declared here, holds the MachineSource, the
 # ScanPolicy and the HardeningBaseline.
+#
+# valuesFrom: the optional ConfigMap provider-values-bp-machine-operations,
+# which the overlay of the Sovereign's provider pack applies
+# (clusters/_template/providers/<pack>/values/): what the pack's adapter can do
+# (provider.inventory) and the provider and region of the source cloud-account.
+# A pack without it leaves the chart's defaults, so no source cloud-account is
+# rendered there. The values below win over it.
 ---
 apiVersion: v1
 kind: Namespace
@@ -68,7 +75,7 @@ spec:
   chart:
     spec:
       chart: bp-machine-operations
-      version: 0.1.5
+      version: 0.1.16
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -88,11 +95,18 @@ spec:
     enable: true
     ignoreFailures: true
     timeout: 10m
+  valuesFrom:
+    - kind: ConfigMap
+      name: provider-values-bp-machine-operations
+      valuesKey: values.yaml
+      optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a
+    image: ghcr.io/openova-io/openova/catalyst-api:3fa92a2
     runner:
-      image: ghcr.io/openova-io/openova/machine-runner:03d25cc@sha256:424bbd191d547a558f27ac3ff8d9e7f2d81d4b0c550d7e3506b869bc68c7625e
+      image: ghcr.io/openova-io/openova/machine-runner:3bb3914@sha256:ea9e3e52d953874f044d7dd1fce6189d5499a981921a3ae5a52d081d5f26bb11
     evidence:
       endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
       region: us-east-1

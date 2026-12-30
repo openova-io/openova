@@ -45,11 +45,23 @@ func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, 
 	}
 }
 
+// gatewayV1 is served before bp-cilium installs (bp-gateway-api installs it first), and the
+// Cilium 1.20 chart refuses to render without these seven kinds (templates/gateway-api-kinds-required.yaml).
+const gatewayV1 = "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway," +
+	"gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute," +
+	"gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy"
+
+// kubeVersion is the Kubernetes of a Sovereign (infra/node-content/manifest.yaml).
+// Without it helm assumes the version it was built with, and v1.31 of Helm 3.16
+// is below the kubeVersion of bp-gateway-api. The renders of the kit in
+// scripts/check-freshprov-image-registry.sh and tools/guards state the same one.
+const kubeVersion = "v1.35.10"
+
 // helmTemplate renders a chart folder with helm template, with the values
-// file when it is not empty.
+// file when it is not empty, on a cluster of kubeVersion that serves gatewayV1.
 func helmTemplate(bin string) func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
 	return func(ctx context.Context, dir, release, namespace, values string) ([]byte, error) {
-		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds"}
+		args := []string{"template", release, dir, "--namespace", namespace, "--include-crds", "--kube-version", kubeVersion, "--api-versions", gatewayV1}
 		if values != "" {
 			args = append(args, "--values", values)
 		}

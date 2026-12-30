@@ -56,7 +56,7 @@ func env(name, org, placement string, regions ...string) *unstructured.Unstructu
 
 func routes(c lister, sovereign bool, reg []regions.Region) *Routes {
 	return &Routes{
-		cache:       func() lister { return c },
+		cache:       func(string) lister { return c },
 		registry:    func() []regions.Region { return reg },
 		onSovereign: func() bool { return sovereign },
 	}

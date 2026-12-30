@@ -23,17 +23,16 @@
 //
 // Outputs:
 //
-//	- SSE: real-time score change pushes (the same Factory.Subscribe
-//	  fanout the architecture-graph uses)
-//	- NATS JetStream KV `policy-rollup` — replayable history
-//	  (declared via slice H4 in bp-nats-jetstream)
+//	- SSE: change frames naming the scopes whose rows changed (the
+//	  stream of package compliance); no score frame
 //	- Prometheus /metrics — catalyst_compliance_* gauges + counters
 //	  (slice S2)
 //
+// The history of the posture is the daily snapshot package compliance
+// commits to Git (snapshot.go); nothing else keeps it.
+//
 // Per ADR-0001:
 //
-//	§3 (5 stores)     — score history lives in NATS JetStream KV;
-//	                    no Postgres / FerretDB shadow store.
 //	§5 (event-driven) — every score recompute is triggered by a
 //	                    Factory.Subscribe event. No polling against
 //	                    the apiserver.
@@ -50,6 +49,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -61,7 +61,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
@@ -83,8 +82,7 @@ import (
 //   - the per-policy drill-down (slice U4) via /violations.
 type Score struct {
 	// Scope — one of: resource | application | environment |
-	// organization | sovereign. Bookkeeping field that doubles as
-	// the NATS KV key prefix.
+	// organization | sovereign.
 	Scope string `json:"scope"`
 
 	// ID — canonical name within the scope (resource ref, app
@@ -170,13 +168,16 @@ type PolicyView struct {
 	Rules       []string `json:"rules,omitempty"`    // ClusterPolicy spec.rules[].name
 	Title       string   `json:"title,omitempty"`    // human label from policies.kyverno.io/title
 	Category    string   `json:"category,omitempty"` // policies.kyverno.io/category
+
+	// The mode in every region and the requested one (route R6, CMP-072).
+	compliance.ModeView
 }
 
 // policyMeta carries per-policy metadata read by policyMetaFrom from a
 // policy object of the engine, in the informer store or in an event
 // (policyMetaOf); consumed by policiesFor when building the PolicyView
-// slice. Description / Severity / Rules / Title / Category match the
-// matrix-asserted PolicyDrilldownPage fields.
+// slice: the Description, Severity, Rules, Title and Category of each
+// row of the /policies route.
 type policyMeta struct {
 	severity    string
 	rules       []string
@@ -321,8 +322,10 @@ type ComplianceConfig struct {
 	// SSEEventBuffer — per-subscriber channel buffer. Default 256.
 	SSEEventBuffer int
 
-	// NATSPublishTimeout — bound on a single KV.Put call. Default 2s.
-	NATSPublishTimeout time.Duration
+	// RuntimeNATSURL — the NATS of this region, whose stream rule R reads (CMP-101; CATALYST_NATS_URL); empty: R13 answers
+	// known: false, the runtime measure is not known. UsageURL — the metrics store of this region, which memory-efficiency
+	// reads (CMP-170; CATALYST_MIMIR_URL); empty: every workload is left out.
+	RuntimeNATSURL, UsageURL string
 }
 
 func (c *ComplianceConfig) defaults() {
@@ -358,29 +361,12 @@ func (c *ComplianceConfig) defaults() {
 	if c.SSEEventBuffer <= 0 {
 		c.SSEEventBuffer = 256
 	}
-	if c.NATSPublishTimeout <= 0 {
-		c.NATSPublishTimeout = 2 * time.Second
-	}
-}
-
-// ── Interfaces — nil-tolerant integrations ───────────────────────────────
-
-// PolicyRollupPublisher writes one scope:id → JSON entry to the NATS
-// JetStream `policy-rollup` KV bucket. Nil-tolerant — when nil the
-// aggregator skips publication and only the SSE + Prometheus paths
-// emit. Production main.go wires a real NATS KV client when
-// CATALYST_NATS_URL is set; tests inject a recorder.
-type PolicyRollupPublisher interface {
-	// Put writes value at key with optional TTL. Returns nil on
-	// success; the aggregator logs and continues on error so a
-	// transient NATS outage never wedges the in-process hot path.
-	Put(ctx context.Context, key string, value []byte) error
 }
 
 // ── Compliance handler — instance attached to *Handler via setter ────────
 
 // ComplianceHandler aggregates score state, serves the REST + SSE
-// endpoints, and pushes rollups to NATS KV. Wired into the *Handler
+// endpoints, and records the score gauges. Wired into the *Handler
 // via SetComplianceHandler.
 //
 // One ComplianceHandler per catalyst-api process. Internally it owns
@@ -393,9 +379,6 @@ type ComplianceHandler struct {
 	// k8sCache — the SSE fanout the watch loop reads, and the store the
 	// resolver (for an object no event showed) and policyMetaOf read.
 	k8sCache *k8scache.Factory
-
-	// publisher — NATS KV writer; nil disables publication.
-	publisher PolicyRollupPublisher
 
 	// resolver — the controller owner and the labels of every workload
 	// object, from the workload events and the cache. model — the
@@ -418,9 +401,14 @@ type ComplianceHandler struct {
 	policyObjects map[[3]string]policyMeta
 
 	// stream — the frames of /compliance/stream (compliance.Stream): the
-	// score frames below and the change frames of every touched scope.
+	// change frames of every touched scope.
 	stream *compliance.Stream
-	sent   compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
+	// runtime — the runtime detections of rule R, read from NATS (CMP-101).
+	runtime *adapters.Runtime
+	sent    compliance.Sent // the last score published of each scope and id: publishScore writes only a changed one
+	// scored is called in the watch loop with each score publishScore
+	// writes; nil in catalyst-api, the observation of the tests.
+	scored func(clusterID string, s Score)
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -431,14 +419,6 @@ type ComplianceHandler struct {
 	// Start can't race the Subscribe call. nil-tolerant; tests that
 	// don't construct via NewComplianceHandler skip the wait.
 	ready chan struct{}
-}
-
-// complianceEvent is the data of a score frame of /compliance/stream.
-type complianceEvent struct {
-	Type    string `json:"type"`           // "score" | "scorecard"
-	Cluster string `json:"cluster"`
-	Score   Score  `json:"score"`
-	At      time.Time `json:"at"`
 }
 
 // slogish is the minimal logger surface the aggregator needs. The
@@ -458,7 +438,6 @@ func NewComplianceHandler(
 	cfg ComplianceConfig,
 	log slogish,
 	k8sCache *k8scache.Factory,
-	publisher PolicyRollupPublisher,
 ) *ComplianceHandler {
 	cfg.defaults()
 	var lister compliance.Lister
@@ -466,13 +445,12 @@ func NewComplianceHandler(
 		lister = k8sCache
 	}
 	resolver := compliance.NewCacheResolver(lister)
-	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports)
+	model := decisions.NewSource(lister).Into(compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}, adapters.PodSecurity{}).ReadModelsFrom(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports) // the decisions also measure a remediation request on route R5 (CMP-085)
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
-	return &ComplianceHandler{
+	c := &ComplianceHandler{
 		cfg:              cfg,
 		log:              log,
 		k8sCache:         k8sCache,
-		publisher:        publisher,
 		resolver:         resolver,
 		model:            model,
 		policyMetaByName: map[string]map[string]policyMeta{},
@@ -481,6 +459,54 @@ func NewComplianceHandler(
 		stop:             make(chan struct{}),
 		ready:            make(chan struct{}),
 	}
+	// Rule R (CMP-101): every runtime detection is attributed to the cluster every compliance route of the Sovereign reads,
+	// and every change of its answer sends a frame of kind runtime; its timer reads openDays from the cluster's model. It and
+	// the usage read of memory-efficiency (CMP-170; a read that landed sends a frame of kind usage) wait for the owner cache.
+	c.runtime = adapters.NewRuntime(func() string { return chrootClusterID(k8sCache, "") }, resolver, c.publishRuntime)
+	c.runtime.Rules = func(cluster string) *compliance.RuntimeRules {
+		if m := model.Model(cluster); m != nil {
+			return m.Runtime
+		}
+		return nil
+	}
+	c.runtime.Synced = func() bool { return runtimeCacheSynced(k8sCache) }
+	publishUsage := func(cl string) {
+		c.publishChanges(context.Background(), cl, compliance.KindUsage, c.model.Current(cl), nil)
+	}
+	model.RuntimeFrom(c.runtime).UsageFrom(compliance.NewUsage(adapters.MimirAt(cfg.UsageURL), lister, resolver, c.runtime.Cluster, c.runtime.Synced, publishUsage))
+	return c
+}
+
+// runtimeSyncKinds are the kinds of the API's own cluster whose informers must
+// have listed before rule R resolves a runtime detection: the Pod, each owner
+// kind the walk to its top owner passes, and the namespace.
+var runtimeSyncKinds = []string{"pod", "replicaset", "deployment", "statefulset", "daemonset", "job", "cronjob", "namespace"}
+
+// runtimeCacheSynced reports whether the informers of runtimeSyncKinds of the
+// API's own cluster have synced; never without a cluster of its own.
+func runtimeCacheSynced(f *k8scache.Factory) bool {
+	own := chrootClusterID(f, "")
+	synced := f.Synced()[own]
+	for _, k := range runtimeSyncKinds {
+		if !synced[k] {
+			return false
+		}
+	}
+	return own != ""
+}
+
+// publishRuntime publishes a change of rule R (CMP-101) as publishChanges
+// does, with the kind runtime: the scores and the change frame of the
+// subjects it names, of every subject of the cluster when it changed them
+// all or of its namespaces when it changed an unattributed finding, and a
+// change frame of the Sovereign, whose route R13 lists every finding.
+func (c *ComplianceHandler) publishRuntime(ch adapters.RuntimeChange) {
+	subjects := ch.Subjects
+	if ch.All || len(ch.Namespaces) > 0 { // a change of all names no namespace
+		subjects = append(c.model.Current(ch.Cluster, ch.Namespaces...), subjects...)
+	}
+	c.publishChanges(context.Background(), ch.Cluster, compliance.KindRuntime, subjects, nil)
+	c.stream.Changed(ch.Cluster, compliance.KindRuntime, []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}})
 }
 
 // WaitReady blocks until runWatch has subscribed to the Factory, OR
@@ -508,6 +534,11 @@ func (c *ComplianceHandler) Start(ctx context.Context) {
 		return
 	}
 	go c.runWatch(ctx)
+	// Rule R reads the stream of the API's own cluster, which only a Sovereign has
+	// (chrootClusterID): elsewhere its answer stays not known, and nothing waits.
+	if c.cfg.RuntimeNATSURL != "" && strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
+		go c.runtime.Run(ctx, c.cfg.RuntimeNATSURL, c.log.Warn)
+	}
 }
 
 // Stop signals the watch goroutine to exit. Idempotent.
@@ -523,14 +554,13 @@ func (c *ComplianceHandler) Stop() {
 // is the only score-recompute trigger — there is NO time.Tick poll.
 func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	kinds := map[string]struct{}{}
-	for _, k := range c.cfg.SubscribeKinds {
+	for _, k := range slices.Concat(c.cfg.SubscribeKinds, c.cfg.WorkloadEnrichKinds) {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
-	for _, k := range c.cfg.WorkloadEnrichKinds {
-		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
-	}
-	ch, unsub := c.k8sCache.Subscribe(compliance.AggregatorSubscriber, kinds)
+	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101); an Organization namespace is judged on its pod security level (CMP-068)
+	ch, unsub := c.k8sCache.SubscribeLatest(compliance.AggregatorSubscriber, kinds) // no subject is dropped: the read model learns of each from its events alone
 	defer unsub()
+	compliance.SweepNamespaces(c.k8sCache, c.model, adapters.PodSecurity{}, adapters.CheckNamespacePodSecurityEnforced, c.resolver.Now, func(cl, kind string, cur, gone []compliance.Subject) { c.publishChanges(ctx, cl, kind, cur, gone) }) // the namespaces no event will show (CMP-068)
 
 	// Signal readiness — tests block on WaitReady so a Publish
 	// injected immediately after Start can't race the Subscribe.
@@ -551,14 +581,17 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 			}
 			c.onEvent(ctx, ev)
 			expiry.Observe(ev.Kind) // a waiver or a model can move the nearest end of a waiver (CMP-081)
+			if ev.Kind == k8scache.KindComplianceModel {
+				c.runtime.Arm() // openDays of the model sets the deadlines of rule R (CMP-101)
+			}
 		}
 	}
 }
 
-// onEvent processes one SSE event. A report or ComplianceModel event goes to the
-// read model and every subject it touched is published; a workload event updates
-// the resolver and the facts of its subject; an event of a policy kind of the
-// engine (enginePolicyKinds) updates the policy metadata of its cluster.
+// onEvent processes one SSE event. A report, namespace or ComplianceModel event goes to
+// the read model and every subject it touched is published; a workload event updates the
+// resolver and the facts of its subject; an event of a policy kind of the engine
+// (enginePolicyKinds) updates the policy metadata of its cluster.
 //
 // #5352 — a DELETED report removes its findings, and a subject left with none
 // loses its gauge series: before, every churning Pod or Job left a series
@@ -566,6 +599,9 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 	if ev.Object == nil {
 		return
+	}
+	if ev.Kind == "namespace" && ev.Type == k8scache.EventDeleted { // before the switch: the read model's case also takes namespaces (adapters.PodSecurity, CMP-068)
+		c.runtime.ForgetNamespace(ev.Cluster, ev.Object.GetName()) // rule R closes the findings of a namespace that no longer exists (CMP-101)
 	}
 	sovereign := []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}}
 	switch {
@@ -699,14 +735,14 @@ func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID, kind 
 	}
 	for _, s := range current {
 		if v, ok := c.model.Subject(s.Key); ok {
-			c.publishScore(ctx, clusterID, resourceScore(v))
+			c.publishScore(clusterID, resourceScore(v))
 		}
 	}
 	if len(current)+len(gone) == 0 {
 		return
 	}
 	for _, s := range c.rollups(clusterID) {
-		c.publishScore(ctx, clusterID, s)
+		c.publishScore(clusterID, s)
 	}
 	var scopes []compliance.ScopeRef
 	for _, s := range append(current, gone...) {
@@ -727,16 +763,6 @@ func (s *Score) setHeadline(v *int) {
 	s.Score = v
 }
 
-// postureNumbers returns the weighted numerator and denominator of the
-// axes of a posture.
-func postureNumbers(p compliance.Posture) (num, den int) {
-	for _, a := range p.Axes {
-		num += a.Num
-		den += a.Den
-	}
-	return num, den
-}
-
 // resourceScore maps the view of one subject to the Score of scope resource.
 func resourceScore(v compliance.SubjectView) Score {
 	id := subjectID(v.Subject.Key)
@@ -751,7 +777,7 @@ func resourceScore(v compliance.SubjectView) Score {
 		Violations:      v.Posture.Counts.Fail,
 		UpdatedAt:       time.Now().UTC(),
 	}
-	s.Numerator, s.Denominator = postureNumbers(v.Posture)
+	s.Numerator, s.Denominator = v.Posture.Numbers()
 	s.setHeadline(v.Posture.Overall)
 	for _, r := range v.Results {
 		s.PolicyResults[r.Check] = string(r.Result)
@@ -767,7 +793,7 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 	var out []Score
 	for _, r := range c.model.Rollups(clusterID) {
 		s := Score{Scope: r.Scope, ID: r.ID, UpdatedAt: now}
-		s.Numerator, s.Denominator = postureNumbers(r.Posture)
+		s.Numerator, s.Denominator = r.Numbers()
 		s.setHeadline(r.Overall)
 		switch r.Scope {
 		case compliance.ScopeApplication:
@@ -782,40 +808,17 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 	return out
 }
 
-// publishScore writes a Score unlike the last of its scope and id (c.sent) to NATS KV
-// (if wired; a failed put is logged and put again: c.sent.Put), the SSE subscribers and the gauges.
-func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, s Score) {
+// publishScore writes a Score unlike the last of its scope and id (c.sent) to the
+// gauges. The stream sends no score frame: its change frames name the scopes whose
+// rows changed.
+func (c *ComplianceHandler) publishScore(clusterID string, s Score) {
 	if s.Scope == "" || s.ID == "" || !c.sent.Changed(clusterID, s.Scope+"/"+s.ID, s) {
 		return
 	}
-	// NATS KV.
-	if c.publisher != nil {
-		// G86 #2633 (2026-05-31): NATS JetStream KV bucket keys may NOT
-		// contain `:` per the docs (allowed: alphanumeric, `.`, `_`,
-		// `-`, `=`, `/`). Previously every score-publish failed with
-		// `nats: invalid key` and the compliance scorecard read path
-		// got ZERO data → SREDashboardPage rendered empty regardless
-		// of Kyverno PolicyReport activity. Replace `:` with `.`
-		// (NATS-native separator). Read path uses fanout SSE +
-		// REST scorecard rebuild from PolicyReports, so no consumer-
-		// side change needed for the historical KV data — it was
-		// never readable anyway.
-		key := s.Scope + "." + s.ID
-		body, err := json.Marshal(s)
-		if err == nil {
-			put := func(ctx context.Context) error { return c.publisher.Put(ctx, key, body) }
-			if err := c.sent.Put(ctx, c.cfg.NATSPublishTimeout, clusterID, s.Scope+"/"+s.ID, put); err != nil {
-				c.log.Warn("compliance: nats kv put failed", "scope", s.Scope, "id", s.ID, "err", err)
-			}
-		}
-	}
-	// SSE: a score frame, filtered by the stream's ?scope= on its scope.
-	ev := complianceEvent{Type: "score", Cluster: clusterID, Score: s, At: s.UpdatedAt}
-	if err := c.stream.Publish(clusterID, ev.Type, s.Scope, ev); err != nil {
-		c.log.Warn("compliance: score frame not encoded", "scope", s.Scope, "id", s.ID, "err", err)
-	}
-	// Prometheus.
 	complianceObserve(s, clusterID)
+	if c.scored != nil {
+		c.scored(clusterID, s)
+	}
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -1009,10 +1012,25 @@ func (h *Handler) HandleCompliancePolicies(w http.ResponseWriter, r *http.Reques
 	if views == nil {
 		views = []PolicyView{}
 	}
+	if h.policyModes != nil { // each row's mode view (CMP-072)
+		names := make([]string, 0, len(views))
+		for _, v := range views {
+			names = append(names, v.Name)
+		}
+		byName := h.policyModes(r, names)
+		for i := range views {
+			views[i].ModeView = byName[views[i].Name]
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": views,
 		"count": len(views),
 	})
+}
+
+// SetPolicyModes sets what route R6 adds to each row: compliance.Modes.View.
+func (h *Handler) SetPolicyModes(f func(*http.Request, []string) map[string]compliance.ModeView) {
+	h.policyModes = f
 }
 
 // policiesFor returns one PolicyView per known policy of the cluster: every
@@ -1226,7 +1244,7 @@ func (c *ComplianceHandler) resourceComplianceFor(clusterID, kind, ns, name stri
 	resp.Found = true
 	resp.Score = v.Posture.Overall
 	resp.Total = v.Posture.Overall
-	resp.Numerator, resp.Denominator = postureNumbers(v.Posture)
+	resp.Numerator, resp.Denominator = v.Posture.Numbers()
 	resp.Violations = v.Posture.Counts.Fail
 	resp.Application = v.Subject.Application
 	resp.Environment = v.Subject.Environment
@@ -1300,25 +1318,39 @@ func (c *ComplianceHandler) SovereignAlertCount(clusterID string) int {
 // CompliancePosture is what the posture routes and the stream of package
 // compliance read (CMP-045, registered by compliance.Register): the cluster
 // the request's Sovereign id resolves to, as for the routes above, and the
-// aggregator's read model, stream, policy modes and snapshot. It reads
+// aggregator's read model, stream and policy modes. It reads
 // h.compliance on every request, so the routes may be built before main
-// wires the aggregator; until then they answer 503.
+// wires the aggregator; until then they answer 503. Sovereign is the same
+// with no request: the cluster the empty Sovereign id resolves to, which the
+// daily posture snapshot reads (CMP-131).
 func (h *Handler) CompliancePosture() compliance.Deps {
-	return compliance.Deps{Target: func(r *http.Request) (compliance.Target, bool) {
+	target := func(cluster string) (compliance.Target, bool) {
 		c := h.compliance
 		if c == nil {
 			return compliance.Target{}, false
 		}
-		cluster := h.resolveChrootClusterID(chi.URLParam(r, "id"))
-		return compliance.Target{
+		t := compliance.Target{
 			Cluster:   cluster,
 			Model:     c.model,
 			Stream:    c.stream,
 			Modes:     func() map[string]string { return c.policyModes(cluster) },
-			Snapshot:  func() any { return c.snapshot(cluster) },
+			ModesIn:   c.policyModes,
 			Heartbeat: c.cfg.SSEHeartbeatInterval,
-		}, true
-	}}
+		}
+		if c.k8sCache != nil {
+			// Route R13 lists the deployment's other clusters as not delivered (CMP-101):
+			// never another deployment's clusters held by the mothership's cache (#3987).
+			t.Clusters = func() []string { return h.deploymentScopedClusterIDs(cluster) }
+		}
+		return t, true
+	}
+	return compliance.Deps{
+		Target: func(r *http.Request) (compliance.Target, bool) {
+			return target(h.resolveChrootClusterID(chi.URLParam(r, "id")))
+		},
+		Sovereign: func() (compliance.Target, bool) { return target(h.resolveChrootClusterID("")) },
+		Org:       h.orgScopeForRequest,
+	}
 }
 
 // policyModes returns the mode, enforce or audit, of each policy object of
@@ -1329,23 +1361,6 @@ func (c *ComplianceHandler) policyModes(clusterID string) map[string]string {
 		out[name] = meta.mode
 	}
 	return out
-}
-
-// snapshot is the data of the first frame of a new stream: the Sovereign
-// rollup of the cluster, or a Sovereign score with no value when no report
-// judged anything yet, so a quiet cluster answers at once.
-func (c *ComplianceHandler) snapshot(clusterID string) complianceEvent {
-	var s Score
-	for _, r := range c.rollups(clusterID) {
-		if r.Scope == compliance.ScopeSovereign {
-			s = r
-			break
-		}
-	}
-	if s.Scope == "" {
-		s = Score{Scope: compliance.ScopeSovereign, ID: clusterID, UpdatedAt: time.Now().UTC()}
-	}
-	return complianceEvent{Type: "snapshot", Cluster: clusterID, Score: s, At: time.Now().UTC()}
 }
 
 // ── Wiring on *Handler ──────────────────────────────────────────────────
@@ -1379,38 +1394,7 @@ var (
 		Name:      "violations_total",
 		Help:      "Total per-policy fail observations per (policy, environment, sovereign).",
 	}, []string{"policy", "environment", "sovereign"})
-
-	// catalyst_compliance_policy_mode — 1 for the active mode, 0
-	// for the inactive one. Lets PromQL `topk(1, by_policy)` pick
-	// the current setting cheaply.
-	metricCompliancePolicyMode = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "catalyst",
-		Subsystem: "compliance",
-		Name:      "policy_mode",
-		Help:      "1 for the active mode, 0 for inactive, per (policy, environment, sovereign, mode).",
-	}, []string{"policy", "environment", "sovereign", "mode"})
-
-	// catalyst_compliance_nats_publish_failures_total — counts every
-	// NATS JetStream KV publish failure from the rollup publisher
-	// (internal/natspub/compliance_rollup_publisher.go). Wave 5.44
-	// (#2251) — audit finding #5: before this, publish failures
-	// were warn-logged only, so operators had no /metrics signal
-	// beyond log scraping. Bumped via IncrementComplianceNATSPublishFailure.
-	metricComplianceNATSPublishFailures = promauto.NewCounter(prometheus.CounterOpts{
-		Namespace: "catalyst",
-		Subsystem: "compliance",
-		Name:      "nats_publish_failures_total",
-		Help:      "Total NATS JetStream KV publish failures from the compliance rollup publisher.",
-	})
 )
-
-// IncrementComplianceNATSPublishFailure bumps the publish-failure
-// counter. Exported so natspub.ComplianceRollupPublisher can wire it
-// via the onPublishFailure callback without importing the prometheus
-// registry. Wave 5.44 (#2251).
-func IncrementComplianceNATSPublishFailure() {
-	metricComplianceNATSPublishFailures.Inc()
-}
 
 // complianceObserve records the score gauge + per-policy violation
 // counter increments for one Score publish.
@@ -1425,29 +1409,4 @@ func complianceObserve(s Score, sovereignID string) {
 			}
 		}
 	}
-}
-
-// ObservePolicyMode lets the resolver-wiring layer record mode
-// gauges off the EnvironmentPolicy.spec.compliance.modes map. Called
-// by the resolver implementation in main.go on every successful
-// Resolve(). Exposed so tests can verify the mode-gauge contract.
-func ObservePolicyMode(policy, environment, sovereignID, activeMode string) {
-	for _, m := range []string{"permissive", "enforcing"} {
-		v := 0.0
-		if m == activeMode {
-			v = 1
-		}
-		metricCompliancePolicyMode.WithLabelValues(policy, environment, sovereignID, m).Set(v)
-	}
-}
-
-// ── EnvironmentPolicy GVR — read by policy_mode.go ───────────────────────
-
-// EnvironmentPolicyGVR is the GroupVersionResource for the
-// `EnvironmentPolicy.catalyst.openova.io/v1` CRD shipped by
-// products/catalyst/chart/crds/environmentpolicy.yaml.
-var EnvironmentPolicyGVR = schema.GroupVersionResource{
-	Group:    "catalyst.openova.io",
-	Version:  "v1",
-	Resource: "environmentpolicies",
 }

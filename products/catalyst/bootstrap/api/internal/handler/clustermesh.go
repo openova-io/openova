@@ -1,110 +1,43 @@
-// Package handler — Cilium ClusterMesh auto-establishment after Phase-1.
+// Package handler — the ClusterMesh step after Phase-1.
 //
-// Why this exists:
+// What this does:
 //
-//   docs/SOVEREIGN-MULTI-REGION-DOD.md gates D9-D12 require Cilium
-//   ClusterMesh to be live and peered across every region of a freshly
-//   provisioned Sovereign. The upstream operator runbook at
-//   platform/cilium/chart/values-clustermesh.yaml documents the manual
-//   steps:
+//   Cilium connects the regions of a multi-region Sovereign itself, from
+//   the values the bootstrap kit renders. This step only READS the mesh
+//   (meshstatus.Observe): in every region it reads the Cilium
+//   configuration, the peer Secret `cilium-clustermesh` and the
+//   clustermesh-apiserver Deployment, and it writes nothing into
+//   kube-system. A region whose agents do not report every peer ready
+//   loses ReadyAt (meshagents.Demote) and the reconcile loop reads again.
 //
-//     cilium clustermesh enable  --context <each peer>
-//     cilium clustermesh connect --context <A> --destination-context <B>
-//
-//   Those CLI calls are a zero-touch violation per the founder ruling
-//   2026-05-15: every visible feature MUST converge without operator
-//   intervention. The catalyst-api Pod doesn't ship the `cilium` CLI
-//   anyway, so a shell-out wouldn't even work — we have to talk to each
-//   region's API server directly via the K8s Go client and write the
-//   per-peer trust material into the same Secrets the upstream chart
-//   reads on reload.
-//
-// What this writes (per the upstream Cilium chart's contract):
-//
-//   In every region's kube-system namespace, we ensure a Secret named
-//   `cilium-clustermesh` exists with one entry per peer. The entry key
-//   is the peer's `cluster.name` and the value is an etcd client config
-//   blob shaped like the upstream chart expects:
-//
-//     endpoints:
-//       - https://<peer-LB-IP>:2379
-//     trusted-ca-file: /var/lib/cilium/clustermesh/<peer-name>-ca.crt
-//     cert-file:       /var/lib/cilium/clustermesh/<peer-name>.crt
-//     key-file:        /var/lib/cilium/clustermesh/<peer-name>.key
-//
-//   The chart auto-mounts the Secret's keys into
-//   /var/lib/cilium/clustermesh on each Cilium DaemonSet Pod, so the
-//   peer's CA / cert / key files appear at exactly those paths. We add
-//   per-peer CA + cert + key entries with suffixes (`-ca.crt`, `.crt`,
-//   `.key`) keyed by peer name. The chart's reload-watch on the
-//   `cilium-clustermesh` Secret picks up new entries automatically, and
-//   we follow up with a rollout-restart on both `cilium-operator` and
-//   `cilium` to guarantee pickup even on chart versions that don't have
-//   inotify watch.
+//   Around the read, the same pass copies the follower inputs from the
+//   primary region to the followers, and flips the cnpg-pair gate once
+//   every region is fully meshed. The shared-pg consumer connection
+//   Secrets are not copied: the primary's bp-postgres pushes each role
+//   password from OpenBao into the peer regions (SEC-238).
 //
 // Architecture invariants this respects:
 //
-//   A2 — Inter-region link = Cilium WireGuard over PUBLIC IPs ALWAYS.
-//        We read the LoadBalancer IP of each region's
-//        clustermesh-apiserver Service. The Service type must be
-//        LoadBalancer (per the chart overlay).
-//   A3 — clustermesh-apiserver Service = LoadBalancer always. The DIAL
-//        PORT however depends on what implements the LB (#3241 hw128):
-//        a real cloud LB (Hetzner hcloud-ccm) listens on 2379 itself,
-//        but Cilium nodeIPAM (kom4dc/Huawei — no CCM) "implements" the
-//        Service by stamping a NODE-owned EIP as the ingress IP. That
-//        EIP is DNAT'd to the node's private IP, so cilium's BPF VIP
-//        frontend (keyed on the public EIP) never matches inbound
-//        packets and EIP:2379 is connection-refused from outside; the
-//        only externally-reachable path is the Service NodePort.
-//        resolveClusterMeshEndpoint therefore dials NodePort exactly
-//        when the ingress IP equals a node ExternalIP, and 2379
-//        otherwise. Verified live on hw128: 212.72.24.52:2379 refused,
-//        :31744 (NodePort) open.
 //   A6 — Provider-agnostic. We pull region kubeconfigs from disk and
-//        talk to whatever API server they describe. No Hetzner-specific
+//        talk to whatever API server they describe. No provider-specific
 //        API calls.
-//
-// Idempotency:
-//
-//   Every write is a Get-then-Update with apierrors.IsAlreadyExists /
-//   IsNotFound handling. Re-running on a partially-meshed Sovereign
-//   converges to fully meshed. The function never deletes peer entries
-//   (a removed region would need an explicit wipe — out of scope).
 //
 // Failure modes:
 //
-//   - region kubeconfig missing → log warning + record peer as
+//   - region kubeconfig missing → log warning + record every peer as
 //     Connected=false in the status, function returns nil (caller logs
-//     + continues, post-handover finalisation can re-run).
-//   - LoadBalancer IP absent for up to 5 min → status Peer.Error set,
-//     Connected=false, no error returned.
-//   - cilium-ca Secret missing → status Peer.Error set, Connected=false.
-//   - rollout-restart fails → log warning, status records but does not
-//     fail the function (the chart's watch may still pick up the new
-//     bytes on the next reload tick).
+//     + continues, the reconcile loop re-runs).
+//   - peer not in the Secret or its clustermesh-apiserver not ready →
+//     status Peer.Error set, Connected=false, no error returned.
 
 package handler
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -112,87 +45,52 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshagents"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshidentity"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sitetunnel"
 )
 
 // ClusterMeshStatus and PeerStatus are the per-region summary of the mesh
-// step, defined in package meshstatus so that both modes return them.
+// step, defined in package meshstatus, which reads them.
 type (
 	ClusterMeshStatus = meshstatus.ClusterMeshStatus
 	PeerStatus        = meshstatus.PeerStatus
 )
 
-// clusterMeshObserve: CATALYST_CLUSTERMESH_MODE is "observe", so the mesh step only reads the
-// mesh (meshstatus.Observe) and writes nothing. Set at start-up; an invalid value stops the process.
-var clusterMeshObserve atomic.Bool
-
-func init() { clusterMeshObserve.Store(meshstatus.MustModeFromEnv() == meshstatus.ModeObserve) }
-
 // clusterMeshAgents reads the agents of every region that has its peer configuration. Tests replace it.
 var clusterMeshAgents = meshagents.Demote
 
-// regionSlot is a per-region intermediate the orchestrator carries
-// through the three steps (LB IP discovery, CA snapshot, peer write).
+// regionSlot is a per-region intermediate the orchestrator carries from
+// the kubeconfig resolution to the mesh read.
 type regionSlot struct {
-	key            string               // e.g. "fsn1-1", "hel1-2", "" for primary
+	key            string               // the secondary region's key, "" for primary
 	kubeconfigPath string               // on-disk path to the region's kubeconfig YAML
 	clusterName    string               // Cilium cluster.name for this region
 	clusterID      int                  // Cilium cluster.id (1..255)
 	clientset      kubernetes.Interface // typed client built from kubeconfig
-	lbIP           string               // public LB IP of clustermesh-apiserver Service
-	apiPort        int                  // port peers DIAL on lbIP — clusterMeshDialPort(), the clustermesh-proxy host port. Never a NodePort (#4765).
-	caCert         []byte               // cilium-ca tls.crt bytes
-	caKey          []byte               // cilium-ca tls.key bytes
-	err            error                // non-nil if LB lookup / CA snapshot failed
+	err            error                // non-nil if the kubeconfig or client build failed
 }
 
-// clusterMeshConstants — module-level tunables. Per
-// docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), these are
-// overridable via env vars, but the defaults are sized for the
-// canonical Hetzner-LB-on-public-IP path (A2/A3).
+// clusterMeshConstants — module-level names and tunables.
 const (
-	clusterMeshSecretName       = "cilium-clustermesh"
-	clusterMeshCASecretName     = "cilium-ca"
-	clusterMeshApiserverService = "clustermesh-apiserver"
-	clusterMeshNamespace        = "kube-system"
-	// clusterMeshAPIServerPort — the etcd port of the clustermesh-apiserver
-	// (2379). A peer never dials it: on the CP node's address it is answered
-	// by k3s' own embedded etcd (#4784). Tests use it as the stale port.
-	clusterMeshAPIServerPort = 2379
-	// clusterMeshProxyDialPort — the bp-cilium clustermesh-proxy DaemonSet
-	// hostPort (#4784). On a no-CCM cloud (Huawei/kom4dc) there is no real
-	// LoadBalancer: the clustermesh-apiserver Service's ingress IP is the
-	// CP-node's public EIP (1:1 NAT to the CP private IP), and that host's
-	// :2379 is answered by k3s' OWN embedded etcd — so peers MUST dial the
-	// dedicated proxy host-socket instead. This value MUST match infra
-	// `clustermesh_proxy_port` + bp-cilium `clustermeshProxy.hostPort`
-	// (both 12379). NOT a NodePort — the proxy binds a hostNetwork socket.
-	clusterMeshProxyDialPort    = 12379
-	clusterMeshDialPortEnvVar   = "CLUSTERMESH_APISERVER_DIAL_PORT"
-	clusterMeshLBLookupTimeout  = 5 * time.Minute
-	clusterMeshLBLookupInterval = 10 * time.Second
-	clusterMeshCallTimeout      = 30 * time.Second
-	clusterMeshPhase            = "clustermesh-progress"
-	clusterMeshPeerCertValidity = 365 * 24 * time.Hour
+	clusterMeshCallTimeout = 30 * time.Second
+	clusterMeshPhase       = "clustermesh-progress"
 )
 
-// Level-triggered ClusterMesh reconcile defaults (#3241). hw126
-// (c986326a77d391d4) proved the one-shot fan-out loses the race
-// against LB-IPAM: the primary's clustermesh-apiserver LB IP landed
-// seconds AFTER the single 3-second fan-out gave up, and nothing ever
-// re-ran the establish (next trigger = handover), so a healthy cluster
-// stayed partially meshed forever — and the #3236 cnpg-pair flip
-// correctly refused forever with it. The runAutoEstablishClusterMesh
+// Level-triggered ClusterMesh reconcile defaults (#3241). A test Sovereign
+// (c986326a77d391d4) proved a one-shot pass loses the race against the
+// regions coming up: nothing ever re-ran the pass (next trigger =
+// handover), so a healthy cluster stayed partially meshed forever — and
+// the #3236 cnpg-pair flip correctly refused forever with it. The runAutoEstablishClusterMesh
 // wrapper therefore loops until fully meshed: exponential backoff from
 // the initial value, capped at the max, bounded by the total budget.
 // The Handler fields clusterMeshRetry* override these for tests; zero
@@ -201,10 +99,8 @@ const (
 	clusterMeshRetryInitialBackoffDefault = 1 * time.Minute
 	clusterMeshRetryMaxBackoffDefault     = 5 * time.Minute
 	clusterMeshRetryBudgetDefault         = 6 * time.Hour
-	// Per-attempt bound: the orchestrator's per-region LB lookup is
-	// the longest internal wait (5 min). Three regions x 5 min worst
-	// case is ~15 min; pad to 20 min for the per-peer cert mint +
-	// Patch stack.
+	// Per-attempt bound on one pass: the early Secret syncs, the mesh
+	// read and the cnpg-pair flip.
 	clusterMeshAttemptTimeoutDefault = 20 * time.Minute
 
 	// Steady-state heal cadence (#3583). After the retry loop first
@@ -212,7 +108,7 @@ const (
 	// runAutoEstablishClusterMesh does NOT exit — it keeps re-running the
 	// idempotent establish at this low frequency for as long as the
 	// deployment stays status=ready, so a replica-auth Secret that gets
-	// collaterally deleted from the replica's namespace (hw144: convergence
+	// collaterally deleted from the replica's namespace (live: convergence
 	// churn's gitea/harbor uninstall-remediation loops wiped the freshly
 	// copied shared-pg `<name>-replication`/`-ca` Secrets out of shared-data,
 	// and nothing re-copied because the loop had already exited) is re-copied
@@ -231,22 +127,6 @@ const (
 	// zero falls back to the defaults below.
 	clusterMeshStartupRetryIntervalDefault = 5 * time.Second
 	clusterMeshStartupRetryBudgetDefault   = 3 * time.Minute
-
-	// #5317 — bounded inner verify-and-re-write budget for
-	// syncSharedPGConsumerHubSecrets. Each write of a consumer-hub Secret
-	// onto a replica region is READ BACK to confirm it actually landed;
-	// copySecretAcrossClusters reports success the instant the replica
-	// apiserver accepts the Create/Update, yet region-b's bp-postgres flux
-	// Kustomization can GC the not-yet-flux-owned Secret straight back out of
-	// shared-data during its early reconcile window (hw283: 'synced 13'
-	// logged while region-b held ZERO consumer secrets → keycloak-0 stuck
-	// Init:0/1 for 78min). If the read-back shows the Secret absent/divergent
-	// the sync re-asserts it up to Attempts times, pacing by Backoff, before
-	// deferring the rest to the next level-triggered pass (steady-state heal
-	// / convergence backoff). The Handler fields consumerHubSyncVerify*
-	// override these for tests; zero falls back to the defaults below.
-	consumerHubSyncVerifyAttemptsDefault = 4
-	consumerHubSyncVerifyBackoffDefault  = 3 * time.Second
 )
 
 // ClusterMesh-gated cnpg-pair enable (#3236) — names of the Flux
@@ -269,7 +149,6 @@ const (
 	// `cnpgPair.side` off it; the two-stage flip (#3241 first-flip
 	// deadlock) keys the patch ordering off it.
 	clusterMeshRegionRoleSubstituteKey = "SOVEREIGN_REGION_ROLE"
-	fluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
 	// fluxReconcileForceAtAnnotation (#5261) — paired with requestedAt (same
 	// token value), this is what makes helm-controller retry a HelmRelease whose
 	// install/upgrade remediation retries are EXHAUSTED (Stalled=True). A bare
@@ -286,8 +165,8 @@ const (
 	// clusterMeshPeerClusterMeshNamesSubstituteKey (#4846, Refs #4656 #4275)
 	// carries the Cilium ClusterMesh cluster.name(s) of the OTHER region(s)
 	// for the region whose bootstrap-kit Kustomization it is stamped onto,
-	// as a YAML flow-sequence string (e.g. `[hw228-me-east-b]` on region-A;
-	// `[hw228-mesh]` on region-B). bp-postgres (16a/16c/16d) + bp-cnpg-pair
+	// as a YAML flow-sequence string (e.g. `[<name>-me-east-b]` on region-A;
+	// `[<name>-mesh]` on region-B). bp-postgres (16a/16c/16d) + bp-cnpg-pair
 	// (16b) consume it as `crossRegionPeerClusters:
 	// ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}` to render the cross-region DR
 	// CiliumNetworkPolicy that admits the ClusterMesh remote replica by
@@ -295,7 +174,7 @@ const (
 	// ipBlock: a k8s-NetworkPolicy ipBlock matches only a CIDR identity
 	// (assigned solely to NON-endpoint IPs), so a ClusterMesh remote pod — a
 	// KNOWN endpoint with its own pod identity — is `match none` → deny
-	// (proven with cilium-dbg on hw228). It is stamped alongside the
+	// (proven with cilium-dbg on a test Sovereign). It is stamped alongside the
 	// SOVEREIGN_ENABLE_CNPG_PAIR flip below (the crossRegion netpol half only
 	// renders once that gate is on), so the CNP appears exactly when the
 	// cross-region datapath activates; single-region provs never reach this
@@ -333,13 +212,11 @@ const (
 	// `redis.type: internal` gave each region its OWN redis StatefulSet. A
 	// session minted by whichever region handled /c/oidc/callback was invisible
 	// to the other, so `/api/v2.0/users/current` 401'd on every request that
-	// landed on the other region (measured live on hw290 dep 31106b6aa4a7e8e7:
+	// landed on the other region (measured live on dep 31106b6aa4a7e8e7:
 	// region-A 200 + region-B 401 in the SAME second of one page-load).
 	//
-	// Harbor's OTHER two stateful stores are ALREADY anchored in the active
-	// region — Postgres via clusterMeshHarborPGHostSubstituteKey above, blobs via
-	// a single Object Storage bucket — so this brings Redis in line rather than
-	// adding a new cross-region dependency. bp-harbor ≥1.2.45 publishes
+	// Harbor's Postgres (clusterMeshHarborPGHostSubstituteKey above) is anchored
+	// in the active region too. bp-harbor ≥1.2.45 publishes
 	// `harbor-redis-mesh` as a Cilium ClusterMesh global Service on BOTH regions
 	// (gated on SOVEREIGN_ENABLE_CNPG_PAIR, flipped by patchOne above); flipping
 	// the SECONDARY's upstream `redis.type` to `external` is what removes its
@@ -462,461 +339,12 @@ var sharedPGReplicaAuthSecrets = func() []string {
 	return out
 }()
 
-// sharedPGConsumerHubSecrets — the per-consumer HUB CONNECTION Secret names
-// (bp-postgres role-secrets.yaml `reflect.secretName`, namespace shared-data)
-// that the cross-region CONSUMER apps read for their DB host + password
-// (#3629). Unlike the replica-auth TLS Secrets above, these carry CONSUMER
-// credentials, and they DIVERGE across regions: bp-postgres mints a fresh
-// random password per region during each region's pre-crossRegion-flip
-// SINGLETON phase (role-secrets.yaml is primary/singleton-side only) and
-// freezes it via `helm.sh/resource-policy: keep`. After the flip, region-B's
-// `<instance>-replica` follower streams region-A's catalog via pg_basebackup —
-// so the AUTHORITATIVE role password is region-A's — but region-B's consumer
-// namespaces still carry region-B's STALE, DIVERGENT hub Secret (its OWN random
-// password + the region-LOCAL `<instance>-rw` host that NXDOMAINs on the replica
-// cluster). Measured live on hw147 region-B: grafana + powerdns-admin
-// CrashLoopBackOff (`lookup shared-pg-b-rw…: no such host`), and even the host
-// aside the region-B password (`RXq1…`/`CmXM…`) did not match the region-A
-// catalog password (`E5WJ…`/`OB0h…`). The emberstack reflector copies a Secret
-// only WITHIN a cluster (never across the ClusterMesh), so the only fix is to
-// copy region-A's authoritative hub Secrets (correct password + the
-// topology-aware `<instance>-mesh-rw` host bp-postgres 0.2.2 renders on the
-// active-hot-standby primary) primary → replica into shared-data; region-B's
-// reflector then re-pushes the corrected Secret into each consumer namespace,
-// overwriting the divergent copy. Same names the slots 16a/16c/16d declare.
-//
-// Sourced from the slot `reflect.secretName` values — keep in lockstep with
-// clusters/_template/bootstrap-kit/16{a,c,d}-bp-postgres-shared*.yaml.
-//
-// vc-mgmt mangled copies (#4158, Refs #3878): the four consumers that run
-// INSIDE vc-mgmt (keycloak/gitea/harbor on shared-pg, grafana on shared-pg-b)
-// declare `reflect.mangledTarget`, so role-secrets.yaml Pass 4 ALSO renders a
-// SECOND hub Secret named with the vCluster syncer-mangled object name
-// `<secretName>-x-<vclusterNamespace>-x-mgmt-vcluster` (annotated
-// `reflection-auto-namespaces: mgmt`). That mangled object is the EXACT host
-// Secret the in-vc-mgmt pod mounts in single-namespace mode — the failure
-// string `MountVolume.SetUp … secret "<…>-x-<ns>-x-mgmt-vcluster" not found`.
-// Like the plain copies these are PRIMARY-side only (the whole template is
-// `renderReplicaHalf`-gated) and the reflector never crosses the ClusterMesh,
-// so on a fresh active-hot-standby prov region-B's mgmt-vCluster keycloak (and
-// gitea/harbor/grafana) wedge at FailedMount for the mangled object that
-// nothing in region-B materialises — measured live on dep 4635277cae4ffed9
-// region-B `me-east-215-b` (keycloak-0 Init:0/2 x291 over 9h, cascading
-// bp-oidc-gate / bp-sso-bridge / bp-powerdns-admin / bp-newapi-host-seams into
-// `dependency 'mgmt/bp-keycloak' is not ready`). Copying the mangled copies
-// primary → replica (they carry the same `-mesh-rw` host so the readiness gate
-// passes, and the `reflection-auto-namespaces: mgmt` annotation so the
-// replica's own reflector re-pushes them into region-B's `mgmt` namespace)
-// closes the gap identically to the plain consumer copies. Mangled-name
-// pattern from role-secrets.yaml Pass 4 (`-x-mgmt-vcluster` is the default
-// vcluster); only the 4 vc-mgmt-homed bindings declare mangledTarget — the
-// shared-pg-c bindings (org/newapi/openova-flow) keep their `<ns>/*` fromHost
-// wildcard (#3876) and need NO mangled copy. CLD-168: a Secret an ExternalSecret
-// owns, on the primary or a replica, is not copied there (crossregion).
-var sharedPGConsumerHubSecrets = []string{
-	// instance A (shared-pg, slot 16a)
-	"harbor-database-secret",
-	"gitea-database-secret",
-	"keycloak-database-secret",
-	// instance B (shared-pg-b, slot 16c)
-	"grafana-database-env",
-	"pdns-database-secret",
-	"pda-shared-database-secret",
-	// instance C (shared-pg-c, slot 16d)
-	"org-database-secret",
-	"newapi-database-secret",
-	"openova-flow-database-secret",
-	// vc-mgmt mangled copies (#4158) — the host object the in-vc-mgmt pod
-	// mounts; rendered primary-side only by role-secrets.yaml Pass 4
-	// (reflect.mangledTarget), so they must cross the mesh too.
-	"harbor-database-secret-x-harbor-x-mgmt-vcluster",
-	"gitea-database-secret-x-gitea-x-mgmt-vcluster",
-	"keycloak-database-secret-x-keycloak-x-mgmt-vcluster",
-	"grafana-database-env-x-grafana-x-mgmt-vcluster",
-}
-
-// sharedPGConsumerWorkload identifies the long-running host-cluster workload a
-// consumer hub-secret feeds, so #4878's post-copy rollout-restart can target it.
-type sharedPGConsumerWorkload struct {
-	kind      string // "statefulset" | "deployment"
-	name      string
-	namespace string
-}
-
-// sharedPGConsumerRestartTargets maps the SUBSET of sharedPGConsumerHubSecrets
-// whose consumer is a LONG-RUNNING host-cluster workload that reads its DB
-// password ONCE at boot (into a JVM/connection pool) and does NOT crash-restart
-// when that password later rotates — so it must be explicitly rolled to pick up
-// the corrected credential (#4878).
-//
-// THE BUG: on a 2-region prov, region-B's keycloak/gitea/harbor boot during the
-// pre-ClusterMesh-flip SINGLETON phase against a region-LOCAL, randomly-minted
-// shared-pg password. Once region-A's hubs are authoritative (`-mesh-rw` —
-// since #5230 already in the pre-mesh phase; before #5230 only after the
-// full-mesh flip), syncSharedPGConsumerHubSecrets overwrites
-// region-B's divergent hub Secret with region-A's AUTHORITATIVE password (and
-// the DB role replicates onto the follower), but the already-running pod stays
-// pinned to the stale password it cached at boot → endless
-// `FATAL: password authentication failed`. The mounted Secret + the DB are both
-// correct; only the process is stale. A rollout-restart is the fix.
-//
-// Confirmed against the charts + bootstrap-kit slots:
-//   - keycloak-database-secret → StatefulSet keycloak/keycloak
-//     (bitnami keycloak subchart, HelmRelease releaseName=keycloak,
-//     targetNamespace=keycloak — slot 09-keycloak.yaml)
-//   - gitea-database-secret    → Deployment gitea/gitea
-//     (gitea subchart renders a Deployment — platform/gitea Chart.yaml L18 +
-//     strategy.type=Recreate; releaseName=gitea, ns=gitea — slot 10-gitea.yaml)
-//   - harbor-database-secret   → Deployment harbor/harbor-core
-//     (goharbor subchart core Deployment; releaseName=harbor, ns=harbor —
-//     slot 19-harbor.yaml)
-//
-// DELIBERATELY NOT mapped: the other consumers (grafana / powerdns-admin / pdns
-// / org / newapi / openova-flow) CrashLoopBackOff on the stale region-LOCAL host
-// before the flip, so they already restart-and-re-read on their own once the
-// corrected Secret lands; and the `-x-…-x-mgmt-vcluster` mangled copies are
-// vestigial after the #4325 de-vcluster (keycloak/gitea/harbor now run directly
-// on the region control plane, not inside vc-mgmt). Restarting an unmapped name
-// is a silent no-op (the map lookup misses), so the set is conservative by
-// construction — no restart-thrash risk beyond the three verified workloads.
-var sharedPGConsumerRestartTargets = map[string]sharedPGConsumerWorkload{
-	"keycloak-database-secret": {kind: "statefulset", name: "keycloak", namespace: "keycloak"},
-	"gitea-database-secret":    {kind: "deployment", name: "gitea", namespace: "gitea"},
-	"harbor-database-secret":   {kind: "deployment", name: "harbor-core", namespace: "harbor"},
-}
-
-// sharedPGConsumerCredHashAnnotation records, on a restarted consumer's POD
-// TEMPLATE, a short fingerprint of the shared-pg credential the rollout-restart
-// last rolled it onto (#4878 residual). It is the IDEMPOTENCY key: the restart
-// reconcile re-fires only when the authoritative credential's fingerprint
-// differs from the one already stamped here, so a steady-state / already-healed
-// pass never restarts (the #3241/#3583 no-thrash contract) while a genuine
-// rotation re-fires exactly once — and, crucially, the restart no longer fires
-// on the mere hub-secret CHANGE before the credential is consistent.
-const sharedPGConsumerCredHashAnnotation = "catalyst.openova.io/sharedpg-cred-hash"
-
-// sharedPGConsumerCredentialFingerprint returns a stable, short hex fingerprint
-// of a shared-pg hub Secret's EFFECTIVE data (Data overlaid with StringData —
-// the same bytes the consumer reads). Used as the #4878 idempotency key so the
-// consumer rollout-restart fires exactly once per distinct credential value.
-func sharedPGConsumerCredentialFingerprint(s *corev1.Secret) string {
-	if s == nil {
-		return ""
-	}
-	data := effectiveSecretData(s)
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	sum := sha256.New()
-	for _, k := range keys {
-		sum.Write([]byte(k))
-		sum.Write([]byte{0})
-		sum.Write(data[k])
-		sum.Write([]byte{0})
-	}
-	return hex.EncodeToString(sum.Sum(nil))[:16]
-}
-
-// sharedPGMeshRWHostMarker — the substring a hub Secret's `host` key carries
-// ONLY once bp-postgres has rendered the active-hot-standby topology-aware write
-// alias (`<instance>-mesh-rw`). The consumer-hub sync uses this as a readiness
-// gate: it propagates region-A's hub Secret to the replicas ONLY after region-A
-// has reconciled crossRegion=true (so its `host`/`uri` point at `-mesh-rw`), to
-// avoid ever pushing the region-LOCAL `-rw` host (which would NXDOMAIN on the
-// replica) during the brief window before region-A's own slot-16{a,c,d} upgrade
-// lands. Single-region / pre-flip hubs carry `-rw` and are correctly skipped.
-const sharedPGMeshRWHostMarker = "-mesh-rw."
-
-// sharedPGLocalRWHostLabelSuffix / sharedPGMeshRWServiceSuffix / ciliumGlobalServiceAnnotation
-// — the pieces of the #6072 host REWRITE that replaced the string-proxy
-// readiness gate above.
-//
-// WHY THE STRING PROXY WAS NOT A READINESS SIGNAL (hw293, dep a0077ba47e3720e5,
-// measured 2026-08-11):
-//
-// The gate's premise is "a `host` without `-mesh-rw` means region-A has not
-// rendered the mesh alias yet, so the alias cannot resolve on the replica."
-// That premise is FALSE, and the two halves are wired to different signals:
-//
-//   - The mesh alias SERVICE renders on `bp-postgres.meshAliasesActive` —
-//     clusterMesh.enabled AND both `topology.primary.region` and
-//     `topology.replica.region` non-empty. #4460 DELIBERATELY decoupled it from
-//     `activeHotStandby` precisely so the alias exists BEFORE the flip.
-//   - The hub Secret's `host` renders on `bp-postgres.activeHotStandby` —
-//     `topology.crossRegion`, which the bootstrap-kit slots wire to
-//     `${SOVEREIGN_ENABLE_CNPG_PAIR}`, patched ONLY by enableCNPGPairAfterFullMesh.
-//
-// role-secrets.yaml never received #4460's decoupling. So the `host` string
-// turns `-mesh-rw` at the cnpg-pair flip — the very flip #5230 hoisted this
-// sync OUT of. The hoist is therefore INERT: the sync runs early and defers
-// 100% of its Secrets until the flip happens anyway, and if the flip never
-// happens the deferral is PERMANENT. Measured on hw293: all three region-A
-// CNPG clusters healthy at 1 instance, all nine hub Secrets carrying
-// `shared-pg{,-b,-c}-rw.shared-data.svc.cluster.local`, region-B holding 0 of
-// 13 hub Secrets while holding all 12 CNPG-operator-minted ones — and
-// `keycloak-0` in region-B stuck `Init:0/1` on
-// `MountVolume.SetUp failed … secret "keycloak-database-secret" not found`,
-// 232 occurrences over 7h38m. All six `-mesh-rw` Services existed in BOTH
-// regions the whole time.
-//
-// WHAT THE GATE ACTUALLY WANTS is a real property, and it is worth keeping:
-// never hand the replica a write host that does not route there. The
-// region-local `<instance>-rw` Service is exactly that hazard — on hw293
-// region-B's `shared-pg-rw` exists with ZERO endpoints, so a pushed `-rw` host
-// resolves to a black hole. But that question is answerable directly, on the
-// replica, from positive evidence: does the replica publish the mesh-global
-// `<instance>-mesh-rw` alias? On hw293 it does — a zero-backend stub annotated
-// `service.cilium.io/global: "true"`, which Cilium merges with region-A's
-// backed alias so writes cross the mesh to the primary (region-A's carries the
-// only endpoint, 10.42.5.35).
-//
-// So a `-rw` source is no longer DEFERRED — it is REWRITTEN onto the alias the
-// replica provably publishes, and only then propagated. The credential itself
-// (which after #5224/#5228 the replica can never mint for itself) is copied
-// byte-for-byte from region-A; only the host is rewritten, and only to a name
-// the replica already resolves.
-const (
-	// sharedPGLocalRWHostLabelSuffix — the first DNS label of the region-LOCAL
-	// write host role-secrets.yaml renders pre-flip (`<instance>-rw`).
-	sharedPGLocalRWHostLabelSuffix = "-rw"
-	// sharedPGMeshRWServiceSuffix — the ClusterMesh-global write alias
-	// bp-postgres publishes (`<instance>-mesh-rw`, see
-	// `bp-postgres.writeServiceName`).
-	sharedPGMeshRWServiceSuffix = "-mesh-rw"
-	// (The ClusterMesh-global marker itself is ciliumGlobalServiceAnnotation,
-	// already declared in org_app_surface_mesh.go — its presence WITH value
-	// "true" on the replica's alias is the positive evidence that a rewritten
-	// host routes cross-mesh rather than into a region-local black hole.)
-)
-
-// meshRWHostRewrite maps a region-LOCAL shared-pg write host
-// (`<instance>-rw.<ns>.svc.cluster.local`) onto its ClusterMesh-global alias
-// (`<instance>-mesh-rw.<ns>.svc.cluster.local`), returning the rewritten host,
-// the bare alias Service name, and whether the input was in the local-rw shape
-// at all.
-//
-// ok=false for anything that is not that exact shape — an empty host, a host
-// with no domain part, a host whose first label does not end in `-rw`, or a
-// host that is ALREADY a `-mesh-rw` alias (guarded so a caller that skips the
-// marker check can never produce `<instance>-mesh-mesh-rw`). Callers DEFER on
-// ok=false, which keeps every non-shared-pg / unrecognised host on the
-// pre-#6072 behaviour.
-func meshRWHostRewrite(host string) (meshHost string, aliasName string, ok bool) {
-	label, domain, found := strings.Cut(host, ".")
-	if !found || domain == "" {
-		return "", "", false
-	}
-	instance, cut := strings.CutSuffix(label, sharedPGLocalRWHostLabelSuffix)
-	if !cut || instance == "" {
-		return "", "", false
-	}
-	// Already a mesh alias (`<instance>-mesh-rw`) — not a local-rw host, and
-	// rewriting it again would fabricate `<instance>-mesh-mesh-rw`.
-	if strings.HasSuffix(instance, "-mesh") {
-		return "", "", false
-	}
-	alias := instance + sharedPGMeshRWServiceSuffix
-	return alias + "." + domain, alias, true
-}
-
-// rewriteHubSecretHost returns a DEEP COPY of src with every value that embeds
-// oldHost re-pointed at newHost. It rewrites by VALUE, not by key name, so it
-// covers the whole connection contract role-secrets.yaml assembles — `host`,
-// the `uri` that embeds it, and any `reflect.hostKeys` / `hostPortKeys`
-// (`<host>:5432`) a binding declares — without this function needing to know
-// their names. Credential-bearing values (password, username, dbname) never
-// contain the host, so they are copied through untouched and region-A stays
-// the single source of truth for them.
-func rewriteHubSecretHost(src *corev1.Secret, oldHost, newHost string) *corev1.Secret {
-	out := src.DeepCopy()
-	oldB, newB := []byte(oldHost), []byte(newHost)
-	for k, v := range out.Data {
-		if bytes.Contains(v, oldB) {
-			out.Data[k] = bytes.ReplaceAll(v, oldB, newB)
-		}
-	}
-	for k, v := range out.StringData {
-		if strings.Contains(v, oldHost) {
-			out.StringData[k] = strings.ReplaceAll(v, oldHost, newHost)
-		}
-	}
-	return out
-}
-
-// replicaPublishesMeshAlias reports whether the replica cluster publishes
-// `alias` in `namespace` as a ClusterMesh-GLOBAL Service — the positive
-// evidence that a host rewritten onto that alias will resolve and route to the
-// current primary from this replica.
-//
-// A missing Service reads as (false, nil): not ready, defer and let the
-// level-triggered re-run re-check. A Service that exists WITHOUT
-// `service.cilium.io/global: "true"` also reads false — it would be a
-// region-local name, i.e. exactly the black hole the readiness gate exists to
-// prevent. Only a genuine API error is returned as an error.
-// ciliumGlobalServiceAnnotation is the Cilium ClusterMesh global-service
-// marker (moved here when org_app_surface_mesh.go was deleted, ADR-0015 D1).
-const ciliumGlobalServiceAnnotation = "service.cilium.io/global"
-
-func (h *Handler) replicaPublishesMeshAlias(ctx context.Context, cs kubernetes.Interface, namespace, alias string) (bool, error) {
-	getCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	svc, err := cs.CoreV1().Services(namespace).Get(getCtx, alias, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	return svc.Annotations[ciliumGlobalServiceAnnotation] == "true", nil
-}
-
-// keycloakAdminSecretNamespace / keycloakAdminSecretName / keycloakAdminSecretNames
-// — the HOST-cluster namespace + Secret names of the keycloak master-realm admin
-// credentials synced primary → replica (#4158, refreshed for #4915).
-//
-// WHY THIS NEEDS A CROSS-REGION COPY (proven live on dep 4635277cae4ffed9
-// region-B `me-east-215-b`, 2026-06-23; re-confirmed hw233 dep aef1a818344814b4,
-// 2026-07-09):
-//
-// The bp-keycloak chart's #4344 defense materialises a STABLE per-region
-// `keycloak-admin` Secret (`admin-password`, resource-policy: keep) and wires the
-// bitnami subchart at it — but that value is generated INDEPENDENTLY per region
-// (region-A `mMPW…`, region-B `aevF…`), because each cluster's chart runs its own
-// `randAlphaNum` at install with no prior Secret to adopt.
-//
-// Both regions' keycloak SERVERS share ONE keycloak DB: the distributed CNPG
-// `shared-pg-mesh-rw` (region-A primary + region-B streaming replica), and
-// KC_CACHE_STACK=jdbc-ping makes the two keycloak Pods one cross-region Infinispan
-// cluster. Region-A (primary) boots first and seeds the shared DB's master-realm
-// `admin` password hash from ITS Secret. Region-B boots later against the
-// NON-empty shared DB, so KC_BOOTSTRAP_ADMIN is ignored (the admin row exists) —
-// the only password that authenticates against the shared keycloak is region-A's:
-//
-//	region-A pw → keycloak server: login OK
-//	region-B pw → keycloak server: "invalid_user_credentials" (HTTP 401)
-//
-// So region-B's `keycloak-config-cli` post-install hook (and every kcadm /
-// sso-bridge consumer) reads region-B's LOCAL, divergent `admin-password` → HTTP
-// 401 → the sovereign-realm import never runs → the bp-keycloak HR's hook times
-// out → the whole SSO tier (bp-grafana / bp-gitea / bp-guacamole / bp-newapi /
-// bp-oidc-gate / bp-powerdns-admin / bp-sso-bridge) stays `Ready=False` with
-// `dependency 'flux-system/bp-keycloak' is not ready` and region-B apps never
-// install.
-//
-// The #4325 de-vcluster moved keycloak OUT of the `mgmt` vCluster INTO the host
-// `keycloak` namespace, so the credentials now live at their PLAIN host names
-// (`keycloak/keycloak-admin`, `keycloak/catalyst-kc-master-admin-credentials`) —
-// NOT the retired syncer-mangled `mgmt/keycloak-x-keycloak-x-mgmt-vcluster`. The
-// emberstack reflector copies only WITHIN a cluster, never across the ClusterMesh,
-// so nothing materialises region-A's value on region-B on its own. catalyst-api
-// is the only actor that spans both regions, so it copies region-A's authoritative
-// admin Secret(s) primary → every replica: the replica's config-cli + sso-bridge
-// then authenticate against the SAME shared keycloak DB region-A seeded. No DB
-// surgery + no keycloak restart is needed on a fresh prov — once the replica's
-// Secret carries region-A's value, its config-cli retry succeeds against the value
-// already in the shared DB. Idempotent + best-effort: on the steady-state pass the
-// bytes already match and copySecretAcrossClusters skips the write.
-//
-// UNLIKE the consumer-hub sync this is NOT gated on the `-mesh-rw` host marker:
-// the admin Secret carries no DB host, only the password, and region-A's value
-// is authoritative the moment region-A's keycloak has minted it — there is no
-// "pushing it would NXDOMAIN" window to wait out.
-const (
-	keycloakAdminSecretName      = "keycloak-admin"
-	keycloakAdminSecretNamespace = "keycloak"
-)
-
-// keycloakAdminSecretNames — every host-namespace keycloak admin Secret synced
-// region-A → replica by crossregion.InputSync. `keycloak-admin` (#4344 stable
-// admin-password) is what config-cli + KC_BOOTSTRAP_ADMIN read; the derived
-// `catalyst-kc-master-admin-credentials` (#2914) is the master-realm token
-// credential bp-sso-bridge uses to create per-Org realms — both MUST equal
-// region-A's value since both regions share ONE keycloak DB (#4915).
-var keycloakAdminSecretNames = []string{
-	keycloakAdminSecretName,
-	"catalyst-kc-master-admin-credentials",
-}
-
-// ssoOIDCMangledHostSecrets — the vCluster-syncer-mangled HOST-namespace names
-// of the per-app SSO/OIDC credential Secrets the in-vc-mgmt apps mount, that must
-// be copied primary → replica (#4158, the SSO layer above the #4159 DB-secret +
-// #4162 keycloak-admin fixes). namespace = ssoOIDCMangledHostSecretsNamespace
-// (`mgmt`), the host namespace the mgmt vCluster runs in.
-//
-// WHY THIS NEEDS A CROSS-REGION COPY (proven live on dep 4635277cae4ffed9
-// region-B `me-east-215-b`, 2026-06-24):
-//
-// Unlike the DB-secret (#4159, sourced from bp-postgres role-secrets) and the
-// keycloak admin Secret (#4162, a plain Helm-minted Secret), the per-app SSO
-// credential Secret is produced by an ESO `ExternalSecret` that resolves from the
-// `vault-region1` ClusterSecretStore — region-A's in-vc-mgmt OpenBao reached over
-// the ClusterMesh. ESO runs HOST-side and authenticates to OpenBao with a
-// ServiceAccount JWT via OpenBao's `kubernetes/` auth mount, which (in the
-// cross-cluster vc-mgmt topology, bp-openbao crossClusterTokenReview) TokenReviews
-// ONLY against the PRIMARY region's host apiserver (10.96.0.1). region-B's ESO
-// presents a token signed by REGION-B's host apiserver, which region-A's host
-// apiserver cannot validate → OpenBao `kubernetes/login` returns 403 permission
-// denied → the `vault-region1` store is `InvalidProviderConfig` on region-B →
-// every per-app SSO `ExternalSecret` (grafana/harbor/openbao/powerdns-admin) sits
-// `SecretSyncedError`, so the in-vc Secret never materialises and the vCluster
-// syncer never surfaces the mangled HOST object the kubelet mounts.
-//
-// Measured live region-B: `grafana-…-x-grafana-x-mgmt-vcluster`
-// CreateContainerConfigError — `secret "grafana-sso-oidc-credentials-x-grafana-x-
-// mgmt-vcluster" not found` (the grafana Pod env-references it `Optional: false`).
-// region-A resolves all of these fine (its ESO TokenReviews against ITS OWN host
-// apiserver natively), and the syncer surfaces the mangled host object in region-A
-// `mgmt`.
-//
-// catalyst-api is the only actor that spans both regions, so — exactly as
-// crossregion.InputSync does for the admin Secret — it copies region-A's
-// RESOLVED mangled host Secret primary → every replica directly into the HOST
-// `mgmt` namespace. The in-vc-mgmt app (single-namespace sync mode) mounts that
-// host object DIRECTLY by its mangled name (verified: the #4159
-// `grafana-database-env-x-grafana-x-mgmt-vcluster` reflector copy, NOT a
-// syncer-created object, is mounted the same way and survives in region-B), so no
-// in-vc source or live ESO is required on the replica. Region-A is the SOURCE,
-// never a destination (slots[0] is skipped), so this never regresses the primary.
-//
-// Best-effort + level-trigger: a missing source (region-A's ESO hasn't resolved
-// yet) or a per-replica copy failure is logged + skipped; the #3241/#3583 re-run
-// converges it. Idempotent — copySecretAcrossClusters skips the write when the
-// destination bytes already match. NOT gated on `-mesh-rw` (these carry OIDC
-// client creds + URLs, no DB host). Single-region (len(slots)<2) is a no-op.
-//
-// Scope = only the vc-mgmt-homed SSO consumers whose Pod env-mounts the mangled
-// host Secret `Optional: false` and whose source is the OpenBao-backed ESO that
-// 403s on the replica. bp-guacamole is intentionally ABSENT: its OIDC client
-// Secret is chart-minted in-vc (`lookup`-or-generate, no OpenBao/ESO dependency),
-// so region-B materialises it locally + guacamole runs without any cross-region
-// copy (verified live region-B: guacamole-server Running, no ExternalSecret).
-var ssoOIDCMangledHostSecrets = []string{
-	"grafana-sso-oidc-credentials-x-grafana-x-mgmt-vcluster",
-	"harbor-sso-oidc-credentials-x-harbor-x-mgmt-vcluster",
-	"openbao-sso-oidc-credentials-x-openbao-x-mgmt-vcluster",
-}
-
-const ssoOIDCMangledHostSecretsNamespace = "mgmt"
-
 // fluxKustomizationGVR — kustomize.toolkit.fluxcd.io/v1 Kustomizations,
 // addressed via the dynamic client (no Flux Go types vendored here).
 var fluxKustomizationGVR = schema.GroupVersionResource{
 	Group:    "kustomize.toolkit.fluxcd.io",
 	Version:  "v1",
 	Resource: "kustomizations",
-}
-
-// clusterMeshDeploymentLabels — the upstream Cilium chart's
-// DaemonSet/Deployment names. Used by rollout-restart hints.
-var clusterMeshRolloutTargets = []struct {
-	kind string
-	name string
-}{
-	{"daemonset", "cilium"},
-	{"deployment", "cilium-operator"},
-	{"deployment", clusterMeshApiserverService},
 }
 
 // clusterMeshTestClientFactory — test-only hook. When set,
@@ -927,15 +355,8 @@ var clusterMeshRolloutTargets = []struct {
 // Returning (nil, false) means "no override for this path, fall
 // through to production". Returning (client, true) injects the fake.
 //
-// #4811 part-b: stored behind an atomic.Pointer rather than a bare
-// package var. The establish reconcile loop (runAutoEstablishClusterMesh)
-// READS this hook from a background goroutine that a prior test may leak
-// past its own boundary (e.g. the bounded-retry self-heal test); the NEXT
-// test's install/restore WRITES it. Under `go test -race` that unsynchronized
-// read/write on a plain var is a reported data race that crashes the whole
-// package binary (seen only in CI, where scheduling differs). The atomic
-// load/store makes the seam race-free without any production lock on the hot
-// path (production leaves the pointer nil → a single atomic load returning nil).
+// #4811 part-b: an atomic.Pointer, not a bare package var: the establish loop
+// of an earlier test may still read it while the next test writes it.
 type clusterMeshClientFactory func(kubeconfigPath string) (kubernetes.Interface, bool)
 
 var clusterMeshTestClientFactoryPtr atomic.Pointer[clusterMeshClientFactory]
@@ -978,37 +399,12 @@ func setClusterMeshTestDynamicClientFactory(fn clusterMeshDynamicClientFactory) 
 	clusterMeshTestDynamicClientFactoryPtr.Store(&fn)
 }
 
-// clusterMeshTestOverrideLBTimeout / clusterMeshTestOverrideLBInterval
-// — test-only override knobs for the LB-discovery poll loop. Zero
-// falls back to the production constants. Tests set these to
-// sub-second values so the LB-absent path runs in milliseconds.
+// AutoEstablishClusterMesh reads how far every region is meshed with its
+// peers (it writes nothing into kube-system). Called from deployments.go
+// AFTER phase1-watching reports all HRs Ready across all regions.
 //
-// #4811 part-b: stored as atomic.Int64 nanoseconds for the same reason
-// the factory hooks above are atomic — waitForClusterMeshLB READS them
-// from the long-lived steady-state heal goroutine, which some tests leave
-// running past their own boundary (status never leaves "ready"), while a
-// LATER test WRITES them. A plain time.Duration var makes that a `-race`
-// data race that crashes the package test binary in CI. Production never
-// sets them (both stay 0 → the load returns 0 → production constants win).
-var (
-	clusterMeshTestOverrideLBTimeoutNanos  atomic.Int64
-	clusterMeshTestOverrideLBIntervalNanos atomic.Int64
-)
-
-func clusterMeshTestOverrideLBTimeout() time.Duration {
-	return time.Duration(clusterMeshTestOverrideLBTimeoutNanos.Load())
-}
-
-func clusterMeshTestOverrideLBInterval() time.Duration {
-	return time.Duration(clusterMeshTestOverrideLBIntervalNanos.Load())
-}
-
-// AutoEstablishClusterMesh wires every region's clustermesh-apiserver
-// into a fully-connected peer mesh. Called from deployments.go AFTER
-// phase1-watching reports all HRs Ready across all regions.
-//
-// Idempotent — re-running on a partially-meshed Sovereign converges to
-// fully meshed. Caller writes to dep.Events for progress; this function
+// Idempotent — re-running reads the mesh again; the Secret copies around
+// the read converge. Caller writes to dep.Events for progress; this function
 // returns the final mesh-status summary (per-region peer count +
 // readiness).
 //
@@ -1022,9 +418,8 @@ func clusterMeshTestOverrideLBInterval() time.Duration {
 //
 // This public wrapper preserves the (statuses, error) contract every
 // call site + test relies on. The reconcile loop calls the internal
-// autoEstablishClusterMesh directly so it can also observe whether the
-// #3236 cnpg-pair flip landed (the missing convergence signal that left
-// hw126 partially flipped — see runAutoEstablishClusterMesh).
+// autoEstablishClusterMesh directly, to observe also whether the #3236
+// cnpg-pair flip landed (see runAutoEstablishClusterMesh).
 func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, error) {
 	statuses, _, err := h.autoEstablishClusterMesh(ctx, dep)
 	return statuses, err
@@ -1037,34 +432,26 @@ func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 // the mesh fully established AND the slot-16b flip fully landed. It is
 // false when the mesh is fully meshed but the flip refused/failed (e.g.
 // the primary postgres hasn't minted its replica-auth Secrets yet — the
-// exact hw126 state), so the reconcile loop keeps retrying instead of
+// exact partially-flipped state), so the reconcile loop keeps retrying instead of
 // declaring victory on mesh-only readiness.
 func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, bool, error) {
 	if dep == nil {
 		return nil, false, fmt.Errorf("autoEstablishClusterMesh: dep is nil")
 	}
 
-	// Resolve the primary kubeconfig path via the CONVENTIONAL fallback
-	// (#3241): dep.Result.KubeconfigPath carries json `omitempty` and is
-	// lost when a mothership roll / catalyst-api restart persists a
-	// rehydrated record before PutKubeconfig stamped it — the exact hw128
-	// failure where the primary mesh slot got an empty path → "kubeconfig
-	// path empty" → the secondary never peered → fullyMeshed=0 →
-	// SOVEREIGN_ENABLE_CNPG_PAIR stayed OFF. resolvePrimaryKubeconfigPath
-	// recovers the path from the PVC at `<kubeconfigsDir>/<id>.yaml` (guarded
-	// by os.Stat) WITHOUT mutating dep.Result — State() leaks the *Result
-	// pointer to lock-free JSON marshals, so a stamp from this goroutine
-	// would race them; the resolved value is threaded into buildRegionSlots
-	// explicitly instead. Called OUTSIDE the lock below — it takes dep.mu
-	// itself (sync.Mutex is not reentrant). The returned bool is intentionally
-	// ignored here: a genuinely-lost file leaves primaryKubeconfigPath ""
-	// and buildRegionSlots' own primary fallback + the existing
-	// kubeconfig-path-empty error slot handle it (the startup-reconcile gate
-	// shouldStartupClusterMeshReconcile already warn-and-skips that case).
+	// Resolve the primary kubeconfig path via the conventional fallback
+	// `<kubeconfigsDir>/<id>.yaml` (#3241): dep.Result.KubeconfigPath is lost
+	// when a restart persists a rehydrated record before PutKubeconfig stamped
+	// it. The value goes to buildRegionSlots and never into dep.Result, whose
+	// other readers a stamp would race. Called outside the lock below, it takes
+	// dep.mu itself. The bool is ignored: a lost file leaves the path empty and
+	// buildRegionSlots reports it.
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
-	regions := append([]provisioner.RegionSpec(nil), dep.Request.Regions...)
+	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
+	tunnelEntries, tunnelGap := sitetunnel.EntriesOf(published), dep.Result.SiteTunnelGap(dep.Request)
+	record := lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -1081,33 +468,25 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return nil, true, nil
 	}
 
-	slots := h.buildRegionSlots(dep, regions, primaryKubeconfigPath, secondaryPaths)
+	slots := h.buildRegionSlots(dep, regions, published, primaryKubeconfigPath, secondaryPaths)
 	if len(slots) < 2 {
 		h.log.Warn("clustermesh: fewer than 2 reachable regions, skipping",
 			"id", dep.ID,
 			"reachableRegions", len(slots),
 		)
-		// Multi-region request but <2 reachable regions — the mesh cannot
-		// be established, so this is NOT a converged state; the loop's
-		// len(statuses)>=2 guard also rejects it, but report false so the
-		// flip-convergence signal is never misread as success.
+		// <2 reachable regions is NOT converged: report false so the flip-convergence signal is never misread as success.
 		return nil, false, nil
 	}
 
 	h.emitClusterMeshProgress(dep, "info",
 		fmt.Sprintf("ClusterMesh auto-establish: starting fan-out across %d regions", len(slots)))
+	if tunnelGap != "" {
+		h.log.Warn("clustermesh: no site tunnel between the provider groups", "id", dep.ID, "reason", tunnelGap)
+		h.emitClusterMeshProgress(dep, "warn", "Site tunnel: not wired between the provider groups: "+tunnelGap)
+	}
 
-	// Surface slots that failed during buildRegionSlots (kubeconfig
-	// path empty / unreadable / client-build failure) BEFORE the
-	// fan-out. These slots enter Steps 1-3 with err pre-set and every
-	// step `continue`s past them before its first emit — on hw126
-	// (#3241) region-A failed exactly here and produced ZERO events
-	// (no "LB ready", no failure) while region-B reported "wired 0/1
-	// peers"; the operator had no way to tell the region's failure-
-	// source from the stream. G91 lesson: a call whose failure has
-	// domain meaning must never vanish into a server-side log only —
-	// every per-region failure emits a clustermesh-progress warn event
-	// carrying the region key + error string.
+	// Slots that failed in buildRegionSlots are surfaced BEFORE the fan-out as a warn event with region key and
+	// error (#3241: on a test Sovereign region-A failed here with ZERO events; G91: a failure never stays in a server log only).
 	for i := range slots {
 		s := &slots[i]
 		if s.err == nil {
@@ -1120,322 +499,65 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			"err", s.err,
 		)
 		h.emitClusterMeshProgress(dep, "warn",
-			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", s.key, s.clusterName, s.err))
+			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", meshstatus.RegionName(s.key), s.clusterName, s.err))
 	}
 
-	// ── #5230: EARLY shared-pg consumer-hub Secret sync (pre-mesh) ──────
-	// Hoisted OUT of enableCNPGPairAfterFullMesh (where it sat behind the
-	// countFullyMeshedRegions full-mesh gate): the #3629 consumer hub
-	// Secrets (harbor-database-secret + siblings) are plain data copies
-	// whose only real prerequisites are (a) region-A's authoritative hub
-	// Secrets carrying the topology-aware `-mesh-rw` host and (b) the
-	// replica region's apiserver being reachable — the mesh itself is NOT
-	// required (the `-mesh-rw` host resolves on the replica from first
-	// render via the replica-side stub Service). Keeping the sync behind
-	// the flip left region-B's harbor-core in CreateContainerConfigError
-	// (`secret "harbor-database-secret" not found`) for the whole
-	// mesh-establishment window — ≈22m37s on hw274, recurring on every
-	// fresh 2-region prov. Firing it here, BEFORE the up-to-5-min-per-
-	// region LB polling below, lands the hubs as early as the reconcile
-	// tick allows. Level-triggered + BEST-EFFORT like every #3629-family
-	// sync: it skips quietly when a source hub is absent (shared-pg
-	// disabled / consumer unconfigured / not yet minted), DEFERS any hub
-	// whose host is not yet `-mesh-rw`, and tolerates a nil replica
-	// clientset — so calling it on every pass (including passes where the
-	// mesh cannot establish) is safe and the re-run converges whatever
-	// this pass skipped. The flip-coupled replica-auth syncs
-	// (syncCNPGPairReplicaAuthSecrets / syncSharedPGReplicaAuthSecrets)
-	// deliberately stay inside enableCNPGPairAfterFullMesh — the replica
-	// Cluster CRs they feed exist only post-flip.
-	h.syncSharedPGConsumerHubSecrets(ctx, dep, slots)
-
-	// #7902: the other follower inputs travel in the same early phase, and what
+	// #7902: the follower inputs travel early, before the mesh read, and what
 	// failed in a follower before they arrived gets a fresh attempt (crossregion.InputSync).
 	inputs := crossregion.InputSync{DeploymentID: dep.ID, Primary: slots[0].clientset, Copy: func(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, ns string) (bool, error) {
 		return h.copySecretAcrossClusters(ctx, src, dst, ns) // no guard: the follower inputs are copied as before
 	},
 		Deliveries: &h.followerDeliveries, CallTimeout: clusterMeshCallTimeout, Log: h.log,
-		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
+		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }, PrimaryDynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(slots[0].kubeconfigPath) }}
 	for i := 1; i < len(slots); i++ {
 		s := &slots[i]
 		inputs.Followers = append(inputs.Followers, crossregion.Follower{Key: s.key, Client: s.clientset,
 			Dynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) }})
 	}
 	inputs.Run(ctx)
-
-	statuses := make([]ClusterMeshStatus, 0, len(slots))
-	if clusterMeshObserve.Load() {
-		observed := make([]meshstatus.Region, len(slots))
-		for i, s := range slots {
-			observed[i] = meshstatus.Region{Key: s.key, Client: s.clientset, Err: s.err}
+	if !h.chrootServesDeployment(dep) { // the parent holds the provider states (lifecycle.DeliverRegistryOnce)
+		var reached lifecycle.RegionClusters
+		for _, s := range slots {
+			reached = reached.With(dep.ID, s.key, s.err, func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) })
 		}
-		statuses = meshstatus.Observe(ctx, observed, time.Now().UTC())
-		goto meshRead
+		lifecycle.DeliverRegistryOnce(ctx, h.log, provisioner.New().WorkDir, record, reached)
 	}
 
-	// Step 1: per-region LB IP discovery (poll up to 5 min each).
-	for i := range slots {
-		s := &slots[i]
+	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
+	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, CallTimeout: clusterMeshCallTimeout,
+		Write: func(ctx context.Context, c sitetunnel.Cluster, dyn dynamic.Interface, names []string, values map[string]string) (bool, error) {
+			return wiringOf(h, dep).Write(ctx, c.Core, dyn, names, values)
+		},
+		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
+	for _, s := range slots {
+		tunnel.Clusters = append(tunnel.Clusters, sitetunnel.Cluster{Key: s.key, Name: s.clusterName, Kubeconfig: s.kubeconfigPath, Core: s.clientset, Err: s.err})
+	}
+	if err := tunnel.Run(ctx); err != nil {
+		return nil, false, err
+	}
+
+	// The mesh step then only reads the mesh (meshstatus.Observe); Cilium connects the regions itself.
+	observed := make([]meshstatus.Region, len(slots))
+	for i, s := range slots {
+		observed[i] = meshstatus.Region{Key: s.key, Client: s.clientset, Err: s.err}
+	}
+	statuses := meshstatus.Observe(ctx, observed, time.Now().UTC())
+	for i, s := range slots {
 		if s.err != nil {
-			continue
-		}
-		lbIP, apiPort, err := h.waitForClusterMeshLB(ctx, s.clientset)
-		if err != nil {
-			s.err = fmt.Errorf("lb-discovery: %w", err)
-			h.log.Warn("clustermesh: LB lookup failed for region",
-				"id", dep.ID,
-				"region", s.key,
-				"cluster", s.clusterName,
-				"err", err,
-			)
 			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q LB lookup failed (%v) — peer will be marked disconnected", s.key, err))
+				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", meshstatus.RegionName(s.key), s.err, len(slots)-1))
 			continue
 		}
-		s.lbIP = lbIP
-		s.apiPort = apiPort
-		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q apiserver LB ready at %s (dial port %d)", s.key, lbIP, apiPort))
-	}
-
-	// Step 2: per-region cilium-ca snapshot. Without this we can't
-	// mint per-peer client certs nor populate the trusted-ca-file
-	// entries that other regions need to verify this region.
-	for i := range slots {
-		s := &slots[i]
-		if s.err != nil {
-			continue
-		}
-		cert, key, err := h.snapshotCiliumCA(ctx, s.clientset)
-		if err != nil {
-			s.err = fmt.Errorf("ca-snapshot: %w", err)
-			h.log.Warn("clustermesh: cilium-ca read failed for region",
-				"id", dep.ID,
-				"region", s.key,
-				"cluster", s.clusterName,
-				"err", err,
-			)
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q cilium-ca read failed (%v) — peer will be marked disconnected", s.key, err))
-			continue
-		}
-		s.caCert = cert
-		s.caKey = key
-	}
-
-	// Step 3: for every ordered pair (A, B), write into A the trust
-	// bundle that lets A's clustermesh-apiserver contact B. Builds a
-	// cilium-clustermesh Secret entry per peer.
-	for i := range slots {
-		a := &slots[i]
-		st := ClusterMeshStatus{
-			RegionKey:      a.key,
-			ClusterName:    a.clusterName,
-			ClusterID:      a.clusterID,
-			LoadBalancerIP: a.lbIP,
-			Peers:          make([]PeerStatus, 0, len(slots)-1),
-		}
-		if a.err != nil {
-			// Region is unreachable — every peer slot fails through.
-			for j := range slots {
-				if i == j {
-					continue
-				}
-				b := &slots[j]
-				st.Peers = append(st.Peers, PeerStatus{
-					Name:           b.clusterName,
-					LoadBalancerIP: b.lbIP,
-					Connected:      false,
-					Error:          fmt.Sprintf("local region unreachable: %v", a.err),
-				})
-			}
-			statuses = append(statuses, st)
-			// Terminal per-region event for the failed slot — the
-			// healthy regions get "wired N/M peers" below; without
-			// this emit a failed region ends the attempt with no
-			// terminal line at all (the hw126/#3241 silence shape).
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); wired 0/%d peers", a.key, a.err, len(slots)-1))
-			continue
-		}
-
-		// Build the per-peer Secret payload for this region (A). Each
-		// peer entry contains B's CA + a freshly minted A-as-client cert
-		// signed by A's CA. (The cert SAN is the cluster name; the
-		// upstream chart's mTLS only verifies cluster identity via SAN.)
-		peerEntries := make(map[string][]byte)
-		for j := range slots {
-			if i == j {
-				continue
-			}
-			b := &slots[j]
-			peer := PeerStatus{
-				Name:           b.clusterName,
-				LoadBalancerIP: b.lbIP,
-			}
-			if b.err != nil {
-				peer.Error = fmt.Sprintf("peer region unreachable: %v", b.err)
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if b.lbIP == "" {
-				peer.Error = "peer LB IP absent"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if len(b.caCert) == 0 {
-				peer.Error = "peer cilium-ca CA cert missing"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			if strings.TrimSpace(b.clusterName) == "" {
-				// Empty cluster name would become an empty Secret data
-				// key and Kubernetes rejects empty keys ("Invalid value:
-				// '': a valid config key must consist of alphanumeric
-				// characters, '-', '_' or '.'"). Skip this peer pair
-				// loudly rather than silently producing a Secret-Create
-				// error that kills the whole region's write. Caught on
-				// t125 (2026-05-16) — fixed in same PR by deriving
-				// clusterName from SovereignFQDN when the operator body
-				// omits ClusterMeshName.
-				peer.Error = "peer cluster name empty (operator ClusterMeshName unset AND auto-derive failed — check FQDN)"
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			// Mint A's client cert signed by B's CA (so B's
-			// clustermesh-apiserver, which trusts B's cilium-ca as its
-			// mTLS root, accepts the handshake when A connects).
-			//
-			// Caught on t126 (84c0848406dd6fdd, 2026-05-16): the prior
-			// code signed with `a.caCert/a.caKey`, putting A's CA at the
-			// signing root. B's apiserver (running B's cilium-ca trust
-			// pool) rejected the handshake with "unexpected eof while
-			// reading" because A's CA was not in B's trust root. Result:
-			// Snapshot B's existing `clustermesh-apiserver-remote-cert`
-			// Secret and use THOSE bytes as the client cert A presents
-			// when connecting to B's etcd. The upstream Cilium chart
-			// generates this Secret on every cluster where
-			// clustermesh.useAPIServer=true; the cert's CN is `remote`
-			// — exactly the etcd RBAC user that has read access on the
-			// cilium/* prefix (etcd auth was set up by the chart's
-			// post-install Job).
-			//
-			// Minting a fresh cert (the prior approach across PRs #1525,
-			// #1528, #1530) produced a valid TLS handshake but etcd
-			// returned `permission denied` because the cert's CN was
-			// the LOCAL cluster name, not `remote`. Caught on t129
-			// (6cddff7ef4432bdc, 2026-05-16): cilium-dbg status showed
-			// `etcd: 1/1 connected` (TLS OK) but
-			// `remote configuration: expected=true, retrieved=false`
-			// (etcd RBAC blocking the kvstore List call).
-			//
-			// This matches the canonical `cilium clustermesh connect`
-			// CLI behavior — it copies the peer's existing remote-cert
-			// rather than minting a new one.
-			clientCert, clientKey, err := h.snapshotRemoteCert(ctx, b.clientset)
-			if err != nil {
-				peer.Error = fmt.Sprintf("peer remote-cert snapshot failed: %v", err)
-				st.Peers = append(st.Peers, peer)
-				continue
-			}
-			// Secret keys the upstream chart mounts at
-			// /var/lib/cilium/clustermesh/<filename>.
-			peerEntries[b.clusterName] = buildPeerConfigBlob(b.clusterName, b.apiPort)
-			peerEntries[b.clusterName+"-ca.crt"] = b.caCert
-			peerEntries[b.clusterName+".crt"] = clientCert
-			peerEntries[b.clusterName+".key"] = clientKey
-			peer.Connected = true
-			st.Peers = append(st.Peers, peer)
-		}
-
-		// No peer entry was built: log every peer's reason, or the run shows only
-		// `fullyMeshed=0` (t124, 2026-05-16).
-		if len(peerEntries) == 0 {
-			reasons := make([]string, 0, len(st.Peers))
-			for _, p := range st.Peers {
-				reasons = append(reasons, fmt.Sprintf("%s=%q", p.Name, p.Error))
-			}
-			h.log.Warn("clustermesh: zero peer entries built for region",
-				"id", dep.ID,
-				"region", a.key,
-				"cluster", a.clusterName,
-				"reasons", strings.Join(reasons, ", "),
-			)
-		}
-
-		// An idempotent re-run writes byte-identical Secret data, so no restart.
-		secretChanged, err := h.applyClusterMeshSecret(ctx, a.clientset, peerEntries)
-		if err != nil {
-			h.log.Warn("clustermesh: Secret apply failed",
-				"id", dep.ID,
-				"region", a.key,
-				"cluster", a.clusterName,
-				"err", err,
-			)
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q Secret write failed (%v) — chart's reload-watch will not see peer config", a.key, err))
-			for k := range st.Peers {
-				if st.Peers[k].Error == "" {
-					st.Peers[k].Connected = false
-					st.Peers[k].Error = fmt.Sprintf("secret apply failed: %v", err)
-				}
-			}
-			statuses = append(statuses, st)
-			continue
-		}
-
-		// hostAliases on the cilium DaemonSet map `<peer>.mesh.cilium.io` (a name
-		// the peer's server certificate covers) to the address the agents dial:
-		// meshstatus.DialAddress, the peer control plane's INTERNAL address where
-		// the peer answers the dial port on its nodes, else the peer LB IP.
-		peers := make([]hostAliasPeer, 0, len(slots)-1)
-		for j := range slots {
-			if i == j {
-				continue
-			}
-			b := &slots[j]
-			if b.err == nil && b.lbIP != "" && b.clusterName != "" {
-				peers = append(peers, hostAliasPeer{PeerName: b.clusterName, LBIP: meshstatus.DialAddress(ctx, b.clientset, b.lbIP)})
-			}
-		}
-		aliasesChanged, aliasErr := h.patchCiliumHostAliases(ctx, a.clientset, peers)
-		if aliasErr != nil {
-			h.log.Warn("clustermesh: hostAliases patch failed (continuing)",
-				"id", dep.ID,
-				"region", a.key,
-				"err", aliasErr,
-			)
-		}
-
-		// Restart cilium, cilium-operator and clustermesh-apiserver of this region so
-		// they read the new peer entries and hostAliases, but ONLY when something
-		// changed (#3241 layer 4): a restart on every pass of the level-triggered
-		// loop never left the agents time to connect. Errors are logged, not fatal.
-		if secretChanged || aliasesChanged {
-			h.rolloutRestartClusterMeshTargets(ctx, dep, a)
-		} else {
-			h.log.Info("clustermesh: peer config unchanged — skipping rollout-restart (idempotent re-run)",
-				"id", dep.ID,
-				"region", a.key,
-			)
-		}
-
-		readyCount := 0
-		for _, p := range st.Peers {
+		connected := 0
+		for _, p := range statuses[i].Peers {
 			if p.Connected {
-				readyCount++
+				connected++
 			}
 		}
-		if readyCount == len(slots)-1 {
-			st.ReadyAt = time.Now().UTC()
-		}
-		statuses = append(statuses, st)
-
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q wired %d/%d peers", a.key, readyCount, len(slots)-1))
+			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", meshstatus.RegionName(s.key), connected, len(slots)-1))
 	}
 
-meshRead:
 	// A region is fully meshed when its agents report every peer ready, not when its
 	// peer configuration was written: the others lose ReadyAt here and the loop retries.
 	for _, why := range clusterMeshAgents(ctx, statuses, func(key string) (string, kubernetes.Interface) {
@@ -1470,7 +592,7 @@ meshRead:
 	)
 
 	// ── ClusterMesh-gated cnpg-pair enable (#3236) ──────────────────
-	// 🛑 ANTI-PATTERN GUARD (hw124/#3196): slot 16b (bp-cnpg-pair)
+	// 🛑 ANTI-PATTERN GUARD (#3196): slot 16b (bp-cnpg-pair)
 	// gates on its OWN substitute SOVEREIGN_ENABLE_CNPG_PAIR precisely
 	// because flipping on raw 2-region-ness (SOVEREIGN_ENABLE_HOT_
 	// STANDBY) rendered a replica that could never stream its
@@ -1478,12 +600,12 @@ meshRead:
 	// therefore fires ONLY on the FULL-success path — every region's
 	// ReadyAt stamped, i.e. every peer pair Connected — never on
 	// partial success, never at bootstrap. Idempotent: re-running
-	// patches the same key to the same value and merely re-requests a
-	// reconcile.
+	// finds the same key at the same value, writes nothing and requests
+	// no reconcile.
 	// cnpgPairConverged is true only when the mesh is fully established
 	// AND the slot-16b flip lands on every region. When the mesh is meshed
 	// but the flip refuses (e.g. the primary postgres hasn't minted its
-	// replica-auth Secrets yet — the hw126 22:38 state), this stays false
+	// replica-auth Secrets yet — the live 22:38 state), this stays false
 	// so the reconcile loop keeps retrying instead of stopping on
 	// mesh-only readiness.
 	cnpgPairConverged := false
@@ -1504,15 +626,17 @@ meshRead:
 // substitute value for the region at slots[idx] — a YAML flow-sequence string
 // listing EVERY OTHER region's Cilium cluster.name (the identity the
 // cross-region DR CiliumNetworkPolicy matches via io.cilium.k8s.policy.cluster,
-// #4846). Each slot's clusterName was already derived (buildRegionSlots) via
+// #4846). Each slot's clusterName was already set by buildRegionSlots: for a
+// deployment of more than one provider, the clusterName the region's pack
+// published in the merged network registry; for one provider, derived via
 // provisioner.DeriveClusterMeshName (primary = `<label>-mesh`) /
-// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`), so this reuses
-// the SAME strings cilium-config carries on each cluster — the identity the
-// remote pods actually present.
+// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`) as the single
+// pack derives it. So this reuses the SAME strings cilium-config carries on
+// each cluster — the identity the remote pods actually present.
 //
 // Returns "[]" when there is no peer (single-region, or every other slot's
 // clusterName is empty), so the chart renders NO CiliumNetworkPolicy. Emitted
-// as a flow sequence (e.g. "[hw228-me-east-b]") so the slot's
+// as a flow sequence (e.g. "[<name>-me-east-b]") so the slot's
 // `crossRegionPeerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}` substitutes
 // to a valid YAML list.
 func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
@@ -1567,7 +691,7 @@ func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
 // primary postgres must initdb before CNPG can mint the Secrets the
 // replica streams with. The pre-#3241 shape (sync gates ALL patches)
 // deadlocked the first flip on a fresh env: the Secrets could never
-// appear while the gate stayed OFF everywhere (hw128 live). A refusal
+// appear while the gate stayed OFF everywhere (seen live). A refusal
 // at either stage logs loudly and returns NOT-converged; the
 // level-triggered reconcile / post-handover finalisation re-runs and
 // converges.
@@ -1585,7 +709,7 @@ func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
 //
 // Returns true ONLY when the flip fully landed (every region's
 // bootstrap-kit Kustomization patched ON). Any refusal/failure returns
-// false so the #3241 level-trigger keeps retrying: on hw126 the mesh was
+// false so the #3241 level-trigger keeps retrying: on a test Sovereign the mesh was
 // fully established at 22:38 but the replica-auth Secrets had not been
 // minted yet, so this function correctly refused — yet the reconcile
 // loop treated "mesh meshed" as converged and STOPPED, leaving the flip
@@ -1603,9 +727,10 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// Build a dynamic client + read the bootstrap-kit Kustomization in
 	// EVERY region and verify the region-substitute precondition before
 	// patching anything. Any gap refuses the whole flip — a half-
-	// flipped split-side pair is the hw126 broken topology.
+	// flipped split-side pair is the broken topology seen live.
 	type flipTarget struct {
 		regionKey   string
+		core        kubernetes.Interface
 		dyn         dynamic.Interface
 		primarySide bool
 		// sharedPGEnabled — the region's SOVEREIGN_ENABLE_SHARED_PG
@@ -1696,6 +821,7 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 		sharedPGEnabled := strings.EqualFold(strings.TrimSpace(substitute[clusterMeshSharedPGSubstituteKey]), "true")
 		targets = append(targets, flipTarget{
 			regionKey:            regionLabel,
+			core:                 s.clientset,
 			dyn:                  dyn,
 			primarySide:          role == "primary",
 			sharedPGEnabled:      sharedPGEnabled,
@@ -1709,9 +835,9 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// primary postgres initdb's, and the primary postgres only renders
 	// once its region's gate flips ON. Gating ALL patches on the Secret
 	// sync (the pre-#3241 shape) therefore DEADLOCKED the FIRST flip on
-	// a fresh env: hw128 sat with the level-trigger refusing forever
+	// a fresh env: one test Sovereign sat with the level-trigger refusing forever
 	// ("source Secret unavailable on primary — refusing flip") while
-	// cnpg stayed empty in both regions. hw126 never hit this because
+	// cnpg stayed empty in both regions. Another never hit this because
 	// its gate was already ON before the sync landed (#3254).
 	//
 	// Stage 1 flips every PRIMARY-side region unconditionally. Stage 2
@@ -1721,47 +847,18 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// find. A Stage-2 refusal returns false so the level-trigger
 	// re-runs: the primary initdb proceeds meanwhile, the Secrets
 	// appear, the idempotent re-run syncs + flips the replicas.
-	// JSON merge patch (RFC 7386) merges nested objects key-by-key, so
-	// sibling substitute keys + existing annotations are preserved —
-	// only the gate key and the reconcile-request stamp change.
-	stamp := time.Now().UTC().Format(time.RFC3339Nano)
-	// Per-region patch: SOVEREIGN_ENABLE_CNPG_PAIR is identical for every
+	// Per-region values: SOVEREIGN_ENABLE_CNPG_PAIR is identical for every
 	// region, but SOVEREIGN_PEER_CLUSTERMESH_NAMES (#4846) differs — each
-	// region's substitute must carry the OTHER region(s)' Cilium cluster.name,
-	// so the cross-region DR CiliumNetworkPolicy admits the correct remote
-	// peer by identity. Both keys land in ONE merge patch so the CNP appears
-	// atomically with the crossRegion netpol half it gates. The JSON merge
-	// patch (RFC 7386) merges nested objects key-by-key, so sibling substitute
-	// keys + existing annotations are preserved.
+	// region must carry the OTHER region(s)' Cilium cluster.name, so the
+	// cross-region DR CiliumNetworkPolicy admits the correct remote peer by
+	// identity. Both keys land in ONE write so the CNP appears atomically with
+	// the crossRegion netpol half it gates; the other wiring values stay.
 	patchOne := func(t flipTarget) bool {
-		substitute := map[string]any{
-			clusterMeshCNPGPairSubstituteKey: "true",
-		}
+		values := map[string]string{clusterMeshCNPGPairSubstituteKey: "true"}
 		if t.peerClusterMeshNames != "" {
-			substitute[clusterMeshPeerClusterMeshNamesSubstituteKey] = t.peerClusterMeshNames
+			values[clusterMeshPeerClusterMeshNamesSubstituteKey] = t.peerClusterMeshNames
 		}
-		patch := map[string]any{
-			"metadata": map[string]any{
-				"annotations": map[string]any{
-					fluxReconcileRequestedAtAnnotation: stamp,
-				},
-			},
-			"spec": map[string]any{
-				"postBuild": map[string]any{
-					"substitute": substitute,
-				},
-			},
-		}
-		patchBytes, err := json.Marshal(patch)
-		if err != nil {
-			h.log.Warn("clustermesh: cnpg-pair gate: marshal merge patch failed",
-				"id", dep.ID, "region", t.regionKey, "err", err)
-			return false
-		}
-		patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		_, patchErr := t.dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
-			Patch(patchCtx, bootstrapKitKustomizationName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-		cancelPatch()
+		_, patchErr := wiringOf(h, dep).Write(ctx, t.core, t.dyn, []string{bootstrapKitKustomizationName}, values)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: cnpg-pair gate: Patch bootstrap-kit Kustomization failed",
 				"id", dep.ID, "region", t.regionKey, "err", patchErr)
@@ -1834,31 +931,9 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 				patched++
 			}
 		}
-		// #3629 → #5230: the consumer-hub Secret sync
-		// (syncSharedPGConsumerHubSecrets) is NO LONGER invoked here — it is
-		// hoisted into the early per-slot phase of autoEstablishClusterMesh
-		// (which precedes EVERY invocation of this function in the same
-		// reconcile pass), so the hubs land on the replica as soon as
-		// region-A's authoritative `-mesh-rw` Secrets + the replica clientset
-		// exist instead of waiting out the full-mesh flip (the ~22-min
-		// region-B harbor CreateContainerConfigError window on every fresh
-		// 2-region prov, hw274).
 		if sharedPGOn {
 			// The Keycloak admin copy (#4158/#4915) runs in the early phase of
 			// every pass since #7902 (crossregion.InputSync), not behind this stage.
-			// #4158 (best-effort, never blocks): the SSO layer above the #4159
-			// DB-secret + #4162 admin-secret fixes — region-B's per-app SSO
-			// `ExternalSecret`s (grafana/harbor/openbao/…) 403 against region-A's
-			// in-vc-mgmt OpenBao (cross-cluster TokenReview trusts only region-A's
-			// host apiserver), so their mangled host `mgmt` Secret never
-			// materialises and the in-vc-mgmt apps wedge at
-			// CreateContainerConfigError (`secret "<app>-sso-oidc-credentials-x-…"
-			// not found`). Copy region-A's RESOLVED mangled SSO Secrets primary →
-			// replica so the replica apps mount the credential directly. NOT gated
-			// on `-mesh-rw` (no DB host); a too-early pass (region-A ESO not yet
-			// resolved) is a harmless skip and the level-trigger re-run converges
-			// it. NEVER gates the flip.
-			h.syncSSOOIDCMangledSecrets(ctx, dep, slots)
 			// #4436 (best-effort, never blocks): keycloak/gitea/harbor run on
 			// EVERY region's control plane and dial the shared-pg WRITE host as a
 			// scalar (bitnami externalDatabase.host / a plain env value). The
@@ -1880,14 +955,13 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 		return false
 	}
 
-	h.log.Info("clustermesh: SOVEREIGN_ENABLE_CNPG_PAIR=true merged onto bootstrap-kit Kustomizations + Flux reconcile requested (split-side: every region renders its own half of the pair)",
+	h.log.Info("clustermesh: SOVEREIGN_ENABLE_CNPG_PAIR=true settled for bootstrap-kit, except where the log says held by Git (split-side: every region renders its own half of the pair)",
 		"id", dep.ID,
 		"regionsPatched", patched,
 		"regionsTotal", len(targets),
-		"requestedAt", stamp,
 	)
 	h.emitClusterMeshProgress(dep, "info",
-		fmt.Sprintf("ClusterMesh confirmed across all regions — enabled bp-cnpg-pair (slot 16b) via SOVEREIGN_ENABLE_CNPG_PAIR=true on %d/%d region Kustomizations and requested Flux reconcile", patched, len(targets)))
+		fmt.Sprintf("ClusterMesh confirmed across all regions — bp-cnpg-pair (slot 16b, SOVEREIGN_ENABLE_CNPG_PAIR=true) settled for %d/%d regions; a region whose own Git holds its wiring takes the value from there", patched, len(targets)))
 
 	// Fully landed ONLY when EVERY region's Kustomization patched ON. A
 	// partial patch (some regions failed mid-loop) is a half-flipped
@@ -1956,7 +1030,10 @@ func (h *Handler) syncCNPGPairReplicaAuthSecrets(ctx context.Context, dep *Deplo
 	}
 
 	// Copy every source Secret onto every replica region. Any failure
-	// refuses the whole flip (no partial state).
+	// refuses the whole flip (no partial state). A copy that creates or
+	// changes a Secret in a replica records the delivery, so the follower
+	// heal restarts a release of that region that stalled waiting for it.
+	startedAt := time.Now().UTC()
 	for i := 1; i < len(slots); i++ {
 		replica := &slots[i]
 		regionLabel := replica.key
@@ -1971,7 +1048,11 @@ func (h *Handler) syncCNPGPairReplicaAuthSecrets(ctx context.Context, dep *Deplo
 			return false
 		}
 		for _, src := range sources {
-			if _, err := h.copySecretAcrossClusters(ctx, src, replica.clientset, cnpgPairNamespace); err != nil {
+			changed, err := h.copySecretAcrossClusters(ctx, src, replica.clientset, cnpgPairNamespace)
+			if changed {
+				h.followerDeliveries.Note(dep.ID, replica.key, cnpgPairNamespace+"/"+src.Name, startedAt)
+			}
+			if err != nil {
 				h.log.Warn("clustermesh: cnpg-pair replica-auth sync: copy to replica failed — refusing flip",
 					"id", dep.ID, "region", regionLabel, "namespace", cnpgPairNamespace, "secret", src.Name, "err", err)
 				h.emitClusterMeshProgress(dep, "warn",
@@ -2043,7 +1124,9 @@ func (h *Handler) syncSharedPGReplicaAuthSecrets(ctx context.Context, dep *Deplo
 	}
 
 	// Copy every source Secret onto every replica region. Any failure refuses
-	// the whole flip (no partial state).
+	// the whole flip (no partial state). A copy that creates or changes a
+	// Secret in a replica records the delivery, as above.
+	startedAt := time.Now().UTC()
 	for i := 1; i < len(slots); i++ {
 		replica := &slots[i]
 		regionLabel := replica.key
@@ -2058,7 +1141,11 @@ func (h *Handler) syncSharedPGReplicaAuthSecrets(ctx context.Context, dep *Deplo
 			return false
 		}
 		for _, src := range sources {
-			if _, err := h.copySecretAcrossClusters(ctx, src, replica.clientset, sharedPGNamespace); err != nil {
+			changed, err := h.copySecretAcrossClusters(ctx, src, replica.clientset, sharedPGNamespace)
+			if changed {
+				h.followerDeliveries.Note(dep.ID, replica.key, sharedPGNamespace+"/"+src.Name, startedAt)
+			}
+			if err != nil {
 				h.log.Warn("clustermesh: shared-pg replica-auth sync: copy to replica failed — refusing flip",
 					"id", dep.ID, "region", regionLabel, "namespace", sharedPGNamespace, "secret", src.Name, "err", err)
 				h.emitClusterMeshProgress(dep, "warn",
@@ -2075,381 +1162,6 @@ func (h *Handler) syncSharedPGReplicaAuthSecrets(ctx context.Context, dep *Deplo
 		fmt.Sprintf("ClusterMesh: synced shared-pg replica-auth Secrets (%s) primary → %d replica region(s) for WAL-stream auth",
 			strings.Join(sharedPGReplicaAuthSecrets, ", "), len(slots)-1))
 	return true
-}
-
-// syncSharedPGConsumerHubSecrets copies the primary cluster's per-consumer HUB
-// CONNECTION Secrets (sharedPGConsumerHubSecrets, namespace shared-data) onto
-// every replica region's cluster so the cross-region consumer apps (grafana,
-// powerdns-admin, …) read the AUTHORITATIVE region-A password + the
-// topology-aware `<instance>-mesh-rw` write host instead of the divergent,
-// region-LOCAL hub Secret each region minted during its own singleton phase
-// (#3629 — see the sharedPGConsumerHubSecrets doc for the full divergence
-// analysis + the hw147 region-B evidence). Once copied into the replica's
-// shared-data, the replica's own emberstack reflector re-pushes the corrected
-// Secret into each consumer namespace (the source carries the reflection-auto
-// annotations), overwriting the stale copy.
-//
-// BEST-EFFORT — UNLIKE the replica-auth sync this NEVER blocks/refuses the
-// cnpg-pair flip: the hub Secrets are not needed for the WAL stream, only for
-// the consumers, so a missing/not-yet-`-mesh-rw` source or a per-replica copy
-// failure is logged and SKIPPED, and the #3241/#3583 level-trigger re-run
-// converges it on a later pass. It returns nothing (the caller ignores the
-// outcome) precisely so it can never wedge convergence.
-//
-// CALL SITE (#5230): invoked from the EARLY per-slot phase of
-// autoEstablishClusterMesh — BEFORE LB discovery, on every level-trigger pass
-// — NOT from enableCNPGPairAfterFullMesh. The hubs need neither the mesh nor
-// the flip (plain data copies; the `-mesh-rw` host resolves on the replica
-// from first render via the stub Service), and gating them on the full-mesh
-// flip cost region-B's harbor-core a ≈22-min CreateContainerConfigError
-// window on every fresh 2-region prov (hw274). The internal skips above make
-// arbitrarily-early invocation safe: a pass before region-A minted its hubs
-// (or on a shared-pg-disabled Sovereign, where they never exist) skips every
-// name quietly.
-//
-// READINESS GATE: a hub Secret is propagated ONLY once its `host` key carries
-// the `-mesh-rw` marker — i.e. region-A has reconciled crossRegion=true and its
-// bp-postgres slot upgrade has rendered the topology-aware host. Before that the
-// source still carries the region-LOCAL `<instance>-rw` (which NXDOMAINs on the
-// replica), so pushing it would make things WORSE; skipping waits for the next
-// pass. Single-region (len(slots)<2) is a no-op.
-//
-// #5317 VERIFY-AND-RETRY: copySecretAcrossClusters reports success the
-// instant the replica apiserver ACCEPTS the write, but on a fresh 2-region
-// prov the replica's bp-postgres flux Kustomization (owns shared-data with
-// prune=true) can garbage-collect the not-yet-flux-owned Secret straight back
-// out of the namespace during its early reconcile window. On hw283 that made
-// this sync log `synced 13` off the optimistic accept while region-b's
-// shared-data held ZERO consumer secrets, so keycloak-0 sat Init:0/1 for 78min
-// on `secret "keycloak-database-secret" not found` and the whole replica
-// SSO/app tier wedged (the prov FAILED). Every write is therefore READ BACK
-// (copyAndVerifyConsumerHubSecret) — a Secret is counted in the HONEST `synced`
-// total, and its stalled HRs force-reconciled, ONLY once a fresh Get confirms
-// the bytes present on the replica; an unverified write is logged and left for
-// the next level-triggered pass to re-assert. The count this emits can never
-// overstate delivery.
-//
-// #5261 COMPLETION STEP: a replica pass that actually DELIVERED hub bytes AND
-// verified them present (copyAndVerifyConsumerHubSecret delivered=true — the
-// moment the missing input arrives AND lands) closes its own loop by
-// force-reconciling that replica's flux-system HelmReleases which wedged
-// BEFORE the delivery (forceReconcileStalledReplicaHelmReleases). Steady-state
-// passes (no byte change) and unverified writes never kick, so the #3241/#3583
-// no-thrash contract holds and keycloak is never kicked against a Secret that
-// is not actually there.
-func (h *Handler) syncSharedPGConsumerHubSecrets(ctx context.Context, dep *Deployment, slots []regionSlot) {
-	if len(slots) < 2 {
-		return // single-region — no replica to sync to
-	}
-	primary := &slots[0]
-	if primary.clientset == nil {
-		h.log.Warn("clustermesh: shared-pg consumer-hub sync: primary clientset nil — skipping (best-effort, re-run converges)",
-			"id", dep.ID)
-		return
-	}
-
-	// #5261 — captured BEFORE any copy lands: only HR failures whose
-	// lastTransitionTime predates this instant can have been caused by the
-	// hub Secrets missing, so only those are force-reconcile candidates.
-	syncStartedAt := time.Now().UTC()
-	// deliveredToReplica[i] — slot index i actually received changed hub
-	// bytes on THIS pass (the delivery moment, not a steady-state re-check).
-	deliveredToReplica := make(map[int]bool, len(slots)-1)
-
-	synced := make([]string, 0, len(sharedPGConsumerHubSecrets))
-	for _, name := range sharedPGConsumerHubSecrets {
-		getCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		src, err := primary.clientset.CoreV1().Secrets(sharedPGNamespace).Get(getCtx, name, metav1.GetOptions{})
-		cancel()
-		if err != nil {
-			// A consumer that isn't wired on this Sovereign (its slot binding
-			// is absent) simply has no hub Secret — skip quietly. Best-effort.
-			h.log.Info("clustermesh: shared-pg consumer-hub sync: source hub Secret not present on primary — skipping (consumer may be unconfigured; best-effort)",
-				"id", dep.ID, "namespace", sharedPGNamespace, "secret", name)
-			continue
-		}
-		if crossregion.OwnedByExternalSecret(src) { // CLD-168: its operator writes it in every region
-			h.log.Info("clustermesh: shared-pg consumer-hub sync: source hub Secret is owned by an ExternalSecret — not copied (CLD-168, one writer per Secret)", "id", dep.ID, "secret", name)
-			continue
-		}
-		// READINESS GATE (#6072 — was a `-mesh-rw` substring test on this
-		// host; see sharedPGLocalRWHostLabelSuffix for why that test could
-		// never answer "yes" pre-flip and deferred hw293 PERMANENTLY).
-		//
-		// The property worth guarding is unchanged: never hand the replica a
-		// write host that does not route there. It is now answered against the
-		// REPLICA's own Service inventory rather than a substring of the
-		// source:
-		//
-		//   - host already carries `-mesh-rw` → propagate as-is. Byte-identical
-		//     to the pre-#6072 path, so the post-flip behaviour never changes.
-		//   - host is the region-local `<instance>-rw` form → propagate ONLY to
-		//     replicas that publish a mesh-global `<instance>-mesh-rw`, with the
-		//     host rewritten onto that alias (per-replica, below).
-		//   - anything else → DEFER, exactly as before.
-		srcHost := string(src.Data["host"])
-		srcHostIsMeshRW := strings.Contains(srcHost, sharedPGMeshRWHostMarker)
-		meshHost, meshAlias, rewritable := "", "", false
-		if !srcHostIsMeshRW {
-			meshHost, meshAlias, rewritable = meshRWHostRewrite(srcHost)
-			if !rewritable {
-				h.log.Info("clustermesh: shared-pg consumer-hub sync: source host is neither the `-mesh-rw` alias nor the region-local `<instance>-rw` form — deferring (unrecognised write host; best-effort, re-run converges)",
-					"id", dep.ID, "secret", name, "host", srcHost)
-				continue
-			}
-		}
-		// #5317 — a Secret name goes into `synced` (the HONEST count) ONLY
-		// when a read-back confirms it present+matching on EVERY replica
-		// region this pass. A write the apiserver accepted but that did not
-		// survive (region-b flux GC'd it) is NOT counted, so the emitted
-		// "synced N" can never overstate delivery.
-		verifiedOnAllReplicas := true
-		for i := 1; i < len(slots); i++ {
-			replica := &slots[i]
-			if replica.clientset == nil {
-				verifiedOnAllReplicas = false
-				continue
-			}
-			// #6072 — the per-replica half of the readiness gate. A source
-			// still on the region-local `<instance>-rw` host is delivered ONLY
-			// where the replica itself publishes the mesh-global
-			// `<instance>-mesh-rw` alias, with the host rewritten onto it. No
-			// alias (or a non-global same-named Service) → this replica is NOT
-			// ready, so defer it and leave the Secret uncounted; the
-			// level-triggered re-run re-checks. `effSrc` is what gets copied,
-			// read-back-verified AND handed to the #4878 restart reconcile, so
-			// all three see identical bytes.
-			effSrc := src
-			if !srcHostIsMeshRW {
-				publishes, aliasErr := h.replicaPublishesMeshAlias(ctx, replica.clientset, sharedPGNamespace, meshAlias)
-				if aliasErr != nil {
-					h.log.Warn("clustermesh: shared-pg consumer-hub sync: mesh-alias lookup on replica failed — deferring this Secret/region (best-effort, re-run converges)",
-						"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "alias", meshAlias, "err", aliasErr)
-					verifiedOnAllReplicas = false
-					continue
-				}
-				if !publishes {
-					h.log.Info("clustermesh: shared-pg consumer-hub sync: replica does not publish the ClusterMesh-global write alias yet — deferring (a region-local `-rw` host would not route from the replica; best-effort, re-run converges)",
-						"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "alias", meshAlias, "host", srcHost)
-					verifiedOnAllReplicas = false
-					continue
-				}
-				effSrc = rewriteHubSecretHost(src, srcHost, meshHost)
-				h.log.Info("clustermesh: shared-pg consumer-hub sync: rewrote the region-local write host onto the replica's ClusterMesh-global alias before delivery (#6072 — region-A's crossRegion flip has not landed, but the alias resolves on the replica today)",
-					"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "fromHost", srcHost, "toHost", meshHost)
-			}
-			delivered, verified, owned, err := h.copyAndVerifyConsumerHubSecret(ctx, effSrc, replica.clientset, sharedPGNamespace)
-			if err != nil {
-				h.log.Warn("clustermesh: shared-pg consumer-hub sync: copy to replica failed — skipping this Secret/region (best-effort, re-run converges)",
-					"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "err", err)
-				verifiedOnAllReplicas = false
-				continue
-			}
-			if owned { // CLD-168: the replica's operator writes it — not written, counted or restarted here
-				h.log.Info("clustermesh: shared-pg consumer-hub sync: replica hub Secret is owned by an ExternalSecret — left to it (CLD-168, one writer per Secret)", "id", dep.ID, "region", replica.key, "secret", name)
-				verifiedOnAllReplicas = false
-				continue
-			}
-			if !verified {
-				// #5317 — the write did NOT land (or did not survive) on the
-				// replica: the read-back found the Secret absent/divergent after
-				// the write. Do NOT count it as synced and do NOT kick this
-				// replica's stalled HRs against a Secret that is not there (the
-				// exact failure #5263's force-reconcile could not cover); the
-				// next level-triggered pass re-asserts it.
-				h.log.Warn("clustermesh: shared-pg consumer-hub sync: write did NOT land on replica (read-back absent/divergent) — NOT counting as synced, will retry on the next level-triggered pass (#5317, best-effort)",
-					"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name)
-				verifiedOnAllReplicas = false
-				continue
-			}
-			if delivered {
-				// #5261 — this pass DELIVERED hub bytes to this replica (create
-				// or heal) AND the read-back verified them present, so its
-				// pre-delivery stalled HRs get kicked below.
-				deliveredToReplica[i] = true
-				h.followerDeliveries.Note(dep.ID, replica.key, "", syncStartedAt) // #7902: crossregion.InputSync restarts by it
-			}
-			// #4878 (+ residual, live hw232): after we OVERWRITE the replica's
-			// divergent shared-data hub Secret with region-A's authoritative one,
-			// the LONG-RUNNING consumer pod (keycloak/gitea/harbor) is still pinned
-			// to the STALE password it cached in-process at boot and never re-reads
-			// the remounted Secret on its own → repeated
-			// `FATAL: password authentication failed`. It must be rolled to pick up
-			// the corrected credential. BUT firing the restart the instant the hub
-			// Secret changes is PREMATURE: the emberstack reflector has not yet
-			// re-pushed region-A's bytes from shared-data into the consumer's OWN
-			// namespace, so the fresh pod re-reads the stale mounted Secret and
-			// crashloops until kubelet retries happen to catch the propagated value
-			// (hw232: keycloak-0 crashlooped 5× 06:43:50→06:47:23Z). Instead we
-			// reconcile the restart against CREDENTIAL CONSISTENCY every
-			// level-trigger pass — restart ONLY once the consumer-namespace Secret
-			// already carries region-A's bytes, and only ONCE per credential value
-			// (idempotent; a steady-state pass never restarts, honouring the
-			// #3241/#3583 no-thrash contract). `changed` no longer gates it; the
-			// level-trigger re-run drives it to consistency.
-			if target, ok := sharedPGConsumerRestartTargets[name]; ok {
-				// #6072 — effSrc, not src: the consistency gate inside compares
-				// the consumer-namespace copy against these bytes, and what the
-				// reflector re-pushes there is what we DELIVERED (host rewritten
-				// onto the mesh alias). Passing the un-rewritten src would make
-				// that comparison never match and silently disable the restart.
-				h.reconcileSharedPGConsumerRestart(ctx, dep, replica, name, target, effSrc)
-			}
-		}
-		if verifiedOnAllReplicas {
-			synced = append(synced, name)
-		}
-	}
-
-	if len(synced) > 0 {
-		// #5317 — `synced` carries ONLY Secrets a read-back confirmed present
-		// on every replica this pass, so this count is honest by construction.
-		h.log.Info("clustermesh: shared-pg consumer-hub Secrets synced + verified primary → replica region(s) (#3629 cross-region consumer DB host/password; #5317 read-back confirmed present)",
-			"id", dep.ID, "namespace", sharedPGNamespace, "secrets", synced, "replicaRegions", len(slots)-1)
-		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: synced %d shared-pg consumer-hub Secret(s) (%s) primary → %d replica region(s) — read-back verified present on the replica (#3629, #5317)",
-				len(synced), strings.Join(synced, ", "), len(slots)-1))
-	}
-
-	// #5261 — the cascade closes its own loop: every replica that received
-	// changed hub bytes THIS pass AND had them read-back-verified present
-	// (#5317) gets its pre-delivery stalled flux-system HelmReleases
-	// force-reconciled. Best-effort: a kick failure never fails the sync
-	// (matching the #4878 consumer-restart idiom above).
-	for i := 1; i < len(slots); i++ {
-		if !deliveredToReplica[i] {
-			continue
-		}
-		h.forceReconcileStalledReplicaHelmReleases(ctx, dep, &slots[i], syncStartedAt)
-	}
-}
-
-// forceReconcileStalledReplicaHelmReleases (#5261) — the mesh cascade's
-// close-the-loop step for the hw277 wedge: on a 2-region Sovereign the
-// replica-region SSO-tier HelmReleases (bp-keycloak + its 7 dependents) fire
-// at boot, ~107min BEFORE the post-Phase-1 cascade delivers the consumer-hub
-// Secrets (keycloak-database-secret et al., fire 13:26Z → secret 15:13Z on
-// hw277) — so bp-keycloak exhausts its install remediation retries
-// (Stalled=True `Failed to install after 2 attempt(s)`) while its DB Secret
-// simply does not exist yet. Flux NEVER retries a Stalled HelmRelease on its
-// own, so even after the workload self-heals (the pod picks up the delivered
-// Secret) the release object stays Failed and every `dependsOn` dependent
-// sits at 'dependency not ready' indefinitely.
-//
-// Called ONLY from syncSharedPGConsumerHubSecrets, and only for a replica
-// that received CHANGED hub bytes on this pass (the delivery moment). It
-// lists the replica's flux-system HelmReleases and force-reconciles —
-// stamping BOTH reconcile.fluxcd.io/requestedAt AND …/forceAt with the same
-// token; the forceAt half is what makes helm-controller retry an EXHAUSTED
-// install — every HR that is wedged (Ready=False and/or Stalled=True) with a
-// lastTransitionTime PREDATING the sync. The predates-the-sync guard is the
-// anti-thrash contract: a failure stamped AFTER the hub Secrets landed is a
-// genuine defect (not a missing-input strand) and must keep surfacing, not
-// be masked by an endless force-retry treadmill. Kicked HRs transition
-// (Reconciling) immediately, so they can never match a later delivery pass
-// either — each strand is kicked at most once per delivery.
-//
-// BEST-EFFORT like the #4878 consumer rollout-restart step: a missing
-// kubeconfig, client-build failure, List failure, or per-HR Patch failure is
-// logged (with the #5261 ref) and skipped — NEVER fatal to the orchestrator;
-// the same 'kick after the missing input arrives' idiom as the #5254 heal
-// paths (rescuableConsoleDowngrade / runConvergedLateRescue).
-func (h *Handler) forceReconcileStalledReplicaHelmReleases(ctx context.Context, dep *Deployment, slot *regionSlot, syncedAt time.Time) {
-	if slot == nil {
-		return
-	}
-	regionLabel := slot.key
-	if regionLabel == "" {
-		regionLabel = "replica"
-	}
-	if slot.kubeconfigPath == "" {
-		h.log.Warn("clustermesh: #5261 stalled-HR force-reconcile: region kubeconfig path empty — skipping (best-effort)",
-			"id", dep.ID, "region", regionLabel)
-		return
-	}
-	dyn, err := h.clusterMeshDynamicClient(slot.kubeconfigPath)
-	if err != nil {
-		h.log.Warn("clustermesh: #5261 stalled-HR force-reconcile: dynamic client build failed — skipping (best-effort)",
-			"id", dep.ID, "region", regionLabel, "err", err)
-		return
-	}
-	listCtx, cancelList := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	list, err := dyn.Resource(helmReleaseGVR).Namespace(fluxSystemNamespace).List(listCtx, metav1.ListOptions{})
-	cancelList()
-	if err != nil {
-		h.log.Warn("clustermesh: #5261 stalled-HR force-reconcile: list flux-system HelmReleases failed — skipping (best-effort)",
-			"id", dep.ID, "region", regionLabel, "err", err)
-		return
-	}
-
-	kicked := make([]string, 0, 4)
-	for i := range list.Items {
-		hr := &list.Items[i]
-		wedged, failedAt := helmReleaseWedgedSince(hr)
-		if !wedged {
-			continue // healthy / progressing — never touched
-		}
-		if failedAt.IsZero() || !failedAt.Before(syncedAt) {
-			// The failure does not (provably) predate the hub-secret delivery —
-			// a post-delivery failure is a genuine defect, not a missing-input
-			// strand. Leave it to surface on its own merits (#5261 anti-thrash).
-			h.log.Info("clustermesh: #5261 stalled-HR force-reconcile: HelmRelease failure does not predate the hub-secret delivery — leaving untouched",
-				"id", dep.ID, "region", regionLabel, "helmrelease", hr.GetName(),
-				"failedAt", failedAt.UTC().Format(time.RFC3339), "hubSecretsDeliveredAt", syncedAt.Format(time.RFC3339))
-			continue
-		}
-		token := time.Now().UTC().Format(time.RFC3339Nano)
-		patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:%q}}}`,
-			fluxReconcileRequestedAtAnnotation, token, fluxReconcileForceAtAnnotation, token))
-		patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		_, patchErr := dyn.Resource(helmReleaseGVR).Namespace(fluxSystemNamespace).
-			Patch(patchCtx, hr.GetName(), types.MergePatchType, patch, metav1.PatchOptions{})
-		cancelPatch()
-		if patchErr != nil {
-			h.log.Warn("clustermesh: #5261 stalled-HR force-reconcile: annotation patch failed — continuing (best-effort; kick never fails the orchestrator)",
-				"id", dep.ID, "region", regionLabel, "helmrelease", hr.GetName(), "err", patchErr)
-			continue
-		}
-		h.log.Info("clustermesh: #5261 force-reconciled stalled HelmRelease — its install retries exhausted BEFORE the mesh cascade delivered the hub Secrets, and Flux never retries a Stalled release on its own",
-			"id", dep.ID, "region", regionLabel, "helmrelease", hr.GetName(),
-			"failedAt", failedAt.UTC().Format(time.RFC3339), "hubSecretsDeliveredAt", syncedAt.Format(time.RFC3339))
-		kicked = append(kicked, hr.GetName())
-	}
-	if len(kicked) > 0 {
-		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: force-reconciled %d stalled HelmRelease(s) (%s) in region %q whose install retries exhausted before the hub-secret delivery (#5261 — requestedAt+forceAt makes helm-controller retry the exhausted install)",
-				len(kicked), strings.Join(kicked, ", "), regionLabel))
-	}
-}
-
-// helmReleaseWedgedSince reports whether a HelmRelease is wedged —
-// Ready=False and/or Stalled=True — and the LATEST lastTransitionTime among
-// its wedged conditions (zero when none parse). Using the latest matching
-// transition means an HR is only treated as pre-delivery-stranded (#5261)
-// when EVERY piece of its failure evidence predates the hub-secret sync; any
-// post-delivery transition disqualifies it. Pure helper, no I/O.
-func helmReleaseWedgedSince(hr *unstructured.Unstructured) (bool, time.Time) {
-	conds, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
-	wedged := false
-	var latest time.Time
-	for _, c := range conds {
-		cm, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		typ, _ := cm["type"].(string)
-		status, _ := cm["status"].(string)
-		if !((typ == "Ready" && status == "False") || (typ == "Stalled" && status == "True")) {
-			continue
-		}
-		wedged = true
-		if lt, _ := cm["lastTransitionTime"].(string); lt != "" {
-			if ts, err := time.Parse(time.RFC3339, lt); err == nil && ts.After(latest) {
-				latest = ts
-			}
-		}
-	}
-	return wedged, latest
 }
 
 // patchSecondaryCrossRegionHosts re-stamps the cross-region shared-pg WRITE
@@ -2475,7 +1187,7 @@ func helmReleaseWedgedSince(hr *unstructured.Unstructured) (bool, time.Time) {
 // belt-and-suspenders idempotent no-op on fresh provs (the merge patch only
 // fires when a key is missing or still carries the region-local host).
 //
-// BEST-EFFORT — like syncSharedPGConsumerHubSecrets / crossregion.InputSync
+// BEST-EFFORT — like crossregion.InputSync
 // this NEVER blocks/refuses the cnpg-pair flip: a Get/Patch failure or a region
 // whose substitute map already carries `-mesh-rw` is logged/skipped, and the
 // #3241/#3583 level-trigger re-run converges it on a later pass. It returns
@@ -2495,7 +1207,7 @@ func helmReleaseWedgedSince(hr *unstructured.Unstructured) (bool, time.Time) {
 // Upstream's `redis.type: internal` default gave EACH region its own redis
 // while ONE shared wildcard VIP fans registry.<fqdn> at both regions' envoys,
 // so a session minted in one region 401'd in the other on a per-request basis
-// (hw290, dep 31106b6aa4a7e8e7: region-A users/current 200 + region-B 401 in
+// (dep 31106b6aa4a7e8e7: region-A users/current 200 + region-B 401 in
 // the same second of one page-load). bp-harbor ≥1.2.45 publishes
 // `harbor-redis-mesh` as a Cilium ClusterMesh global Service on BOTH regions;
 // this gate flips the SECONDARY's upstream redis to `external` pointing at it,
@@ -2547,166 +1259,57 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel, "err", err)
 			continue
 		}
-		sub := map[string]any{}
+		sub := map[string]string{}
 
 		// ── Harbor cross-region session/queue/cache store (#5406) ──────────
 		// UNGATED by shared-pg: harbor owns its redis in BOTH the own-cluster
 		// and the shared-pg topology, and the split-session defect is the same
-		// either way. Only keys that are missing or still carry the region-local
-		// value are patched, so this is a true no-op once healed.
-		if strings.TrimSpace(substitute[clusterMeshHarborRedisTypeSubstituteKey]) != clusterMeshHarborRedisExternalType {
-			sub[clusterMeshHarborRedisTypeSubstituteKey] = clusterMeshHarborRedisExternalType
-		}
-		if strings.TrimSpace(substitute[clusterMeshHarborRedisAddrSubstituteKey]) != clusterMeshHarborRedisMeshAddr {
-			sub[clusterMeshHarborRedisAddrSubstituteKey] = clusterMeshHarborRedisMeshAddr
-		}
+		// either way. The writer gets every wanted value, also one in force: it
+		// compares the cluster and Git and writes only what differs (SOV-628).
+		sub[clusterMeshHarborRedisTypeSubstituteKey] = clusterMeshHarborRedisExternalType
+		sub[clusterMeshHarborRedisAddrSubstituteKey] = clusterMeshHarborRedisMeshAddr
 
 		// Scope guard: the PG-host keys apply to shared-pg Sovereigns ONLY. An
 		// own-cluster install dials per-app hosts (gitea-pg-rw.gitea, …) that
 		// resolve locally — never touch those. The harbor-redis keys above are
 		// deliberately outside this guard.
 		if strings.EqualFold(strings.TrimSpace(substitute[clusterMeshSharedPGSubstituteKey]), "true") {
-			// Build the merge patch ONLY for keys that are missing or still carry a
-			// region-local (non-`-mesh-rw`) host — so the patch is a true no-op once
-			// the map already carries the mesh host (fresh prov / already-healed).
-			hostKeys := []string{
-				clusterMeshKeycloakPGHostSubstituteKey,
-				clusterMeshGiteaPGHostSubstituteKey,
-				clusterMeshHarborPGHostSubstituteKey,
-			}
-			for _, k := range hostKeys {
-				if strings.TrimSpace(substitute[k]) != clusterMeshSharedPGMeshRWHost {
-					sub[k] = clusterMeshSharedPGMeshRWHost
-				}
+			for _, k := range []string{clusterMeshKeycloakPGHostSubstituteKey, clusterMeshGiteaPGHostSubstituteKey, clusterMeshHarborPGHostSubstituteKey} {
+				sub[k] = clusterMeshSharedPGMeshRWHost
 			}
 		} else {
 			h.log.Info("clustermesh: secondary cross-region patch: shared-pg not enabled on this region — PG hosts left alone (own-cluster hosts resolve locally); harbor-redis keys still evaluated",
 				"id", dep.ID, "region", regionLabel)
 		}
 
+		// ADR-0048: a region with a registry of its own keeps its Harbor stores.
+		crossregion.KeepOwnRegistry(substitute, sub)
 		if len(sub) == 0 {
-			h.log.Info("clustermesh: secondary cross-region patch: substitute map already carries every cross-region value — no-op",
-				"id", dep.ID, "region", regionLabel)
 			continue
 		}
-		stamp := time.Now().UTC().Format(time.RFC3339Nano)
-		patch := map[string]any{
-			"metadata": map[string]any{
-				"annotations": map[string]any{
-					fluxReconcileRequestedAtAnnotation: stamp,
-				},
-			},
-			"spec": map[string]any{
-				"postBuild": map[string]any{
-					"substitute": sub,
-				},
-			},
-		}
-		patchBytes, err := json.Marshal(patch)
-		if err != nil {
-			h.log.Warn("clustermesh: secondary PG-host patch: marshal merge patch failed — skipping (best-effort)",
-				"id", dep.ID, "region", regionLabel, "err", err)
-			continue
-		}
-		patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		_, patchErr := dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
-			Patch(patchCtx, bootstrapKitKustomizationName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-		cancelPatch()
+		changed, patchErr := wiringOf(h, dep).Write(ctx, s.clientset, dyn, []string{bootstrapKitKustomizationName}, sub)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: secondary PG-host patch: Patch bootstrap-kit Kustomization failed — skipping (best-effort, re-run converges)",
 				"id", dep.ID, "region", regionLabel, "err", patchErr)
+			continue
+		}
+		if !changed {
+			h.log.Info("clustermesh: secondary cross-region patch: every cross-region value is in place, or held by Git — no-op",
+				"id", dep.ID, "region", regionLabel)
 			continue
 		}
 		keys := make([]string, 0, len(sub))
 		for k := range sub {
 			keys = append(keys, k)
 		}
-		h.log.Info("clustermesh: secondary cross-region patch: stamped shared-pg-mesh-rw WRITE host (keycloak/gitea/harbor DB, #4436) and/or the harbor-redis-mesh session store (#5406) onto the secondary region's bootstrap-kit Kustomization",
-			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr, "requestedAt", stamp)
+		h.log.Info("clustermesh: secondary cross-region patch: stamped the cross-region WRITE hosts named in keys (shared-pg-mesh-rw, #4436; harbor-redis-mesh, #5406) onto the secondary region's bootstrap-kit Kustomization",
+			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr)
 		patchedRegions = append(patchedRegions, regionLabel)
 	}
 	if len(patchedRegions) > 0 {
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: flipped keycloak/gitea/harbor cross-region DB write host to %s and harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
+			fmt.Sprintf("ClusterMesh: flipped the cross-region DB write hosts to %s and, where the regions share one registry, harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
 				clusterMeshSharedPGMeshRWHost, clusterMeshHarborRedisMeshAddr, len(patchedRegions), strings.Join(patchedRegions, ", ")))
-	}
-}
-
-// syncSSOOIDCMangledSecrets copies the primary region's RESOLVED per-app SSO/OIDC
-// credential Secrets (ssoOIDCMangledHostSecrets, vCluster-syncer-mangled host
-// names, namespace `mgmt`) onto every replica region so the in-vc-mgmt apps
-// (grafana, harbor, openbao, …) that mount them by their mangled host name find
-// the credential on the replica — where the per-app `ExternalSecret` cannot
-// resolve them (region-B's ESO 403s against region-A's in-vc-mgmt OpenBao
-// cross-cluster TokenReview). See ssoOIDCMangledHostSecrets for the full
-// divergence analysis + the live region-B grafana CreateContainerConfigError
-// evidence (#4158, the SSO layer above #4159's DB-secret + #4162's admin-secret).
-//
-// BEST-EFFORT — like crossregion.InputSync / syncSharedPGConsumerHubSecrets this
-// NEVER blocks/refuses the cnpg-pair flip: the SSO Secrets are not part of the
-// WAL-stream auth, so a missing source (region-A's ESO hasn't resolved it yet,
-// or that consumer isn't wired on this Sovereign) or a per-replica copy failure
-// is logged + SKIPPED, and the #3241/#3583 level-trigger re-run converges it on a
-// later pass. It returns nothing (the caller ignores the outcome) precisely so it
-// can never wedge convergence.
-//
-// NOT gated on the `-mesh-rw` host marker: these Secrets carry OIDC client creds +
-// URLs, no DB host, so region-A's value is authoritative the moment region-A's ESO
-// has resolved it — there is no "pushing it would NXDOMAIN" window to wait out.
-//
-// The destination is the HOST `mgmt` namespace where the in-vc-mgmt Pod (single-
-// namespace sync mode) mounts the mangled object directly by name. region-A is the
-// SOURCE, never a destination (slots[0] is skipped), so this can never regress the
-// working primary. Single-region (len(slots)<2) is a no-op.
-func (h *Handler) syncSSOOIDCMangledSecrets(ctx context.Context, dep *Deployment, slots []regionSlot) {
-	if len(slots) < 2 {
-		return // single-region — no replica to sync to
-	}
-	primary := &slots[0]
-	if primary.clientset == nil {
-		h.log.Warn("clustermesh: SSO-OIDC mangled-secret sync: primary clientset nil — skipping (best-effort, re-run converges)",
-			"id", dep.ID)
-		return
-	}
-
-	synced := make([]string, 0, len(ssoOIDCMangledHostSecrets))
-	for _, name := range ssoOIDCMangledHostSecrets {
-		getCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		src, err := primary.clientset.CoreV1().Secrets(ssoOIDCMangledHostSecretsNamespace).Get(getCtx, name, metav1.GetOptions{})
-		cancel()
-		if err != nil {
-			// region-A's ESO hasn't resolved this app's SSO Secret yet (or the
-			// consumer isn't wired on this Sovereign) — skip quietly. Best-effort;
-			// the level-trigger re-run converges once the source materialises.
-			h.log.Info("clustermesh: SSO-OIDC mangled-secret sync: source Secret not present on primary — skipping (ESO may still be resolving / consumer unconfigured; best-effort, re-run converges)",
-				"id", dep.ID, "namespace", ssoOIDCMangledHostSecretsNamespace, "secret", name)
-			continue
-		}
-		copied := true
-		for i := 1; i < len(slots); i++ {
-			replica := &slots[i]
-			if replica.clientset == nil {
-				copied = false
-				continue
-			}
-			if _, err := h.copySecretAcrossClusters(ctx, src, replica.clientset, ssoOIDCMangledHostSecretsNamespace); err != nil {
-				h.log.Warn("clustermesh: SSO-OIDC mangled-secret sync: copy to replica failed — skipping this Secret/region (best-effort, re-run converges)",
-					"id", dep.ID, "region", replica.key, "namespace", ssoOIDCMangledHostSecretsNamespace, "secret", name, "err", err)
-				copied = false
-				continue
-			}
-		}
-		if copied {
-			synced = append(synced, name)
-		}
-	}
-
-	if len(synced) > 0 {
-		h.log.Info("clustermesh: SSO-OIDC mangled Secrets synced primary → replica region(s) (#4158 — kill the region-B grafana/harbor/openbao CreateContainerConfigError; the replica's ESO 403s against region-A OpenBao)",
-			"id", dep.ID, "namespace", ssoOIDCMangledHostSecretsNamespace, "secrets", synced, "replicaRegions", len(slots)-1)
-		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: synced %d per-app SSO-OIDC Secret(s) (%s) primary → %d replica region(s) — the replica's in-vc-mgmt apps (grafana, …) mount the resolved credential the region-B ESO cannot fetch (#4158)",
-				len(synced), strings.Join(synced, ", "), len(slots)-1))
 	}
 }
 
@@ -2727,11 +1330,11 @@ func (h *Handler) syncSSOOIDCMangledSecrets(ctx context.Context, dep *Deployment
 // Returns changed=true ONLY when the destination bytes were actually
 // written — a Create (the copy didn't exist) or an Update (the copy
 // drifted). A steady-state match returns changed=false so a caller can
-// gate a downstream side-effect (e.g. #4878's consumer rollout-restart)
-// STRICTLY on a real change and never thrash on the level-trigger re-run.
-// CLD-168: an existing destination a leave guard reports true for is not
-// written (crossregion.ApplyGuardedCopy); the error is then
-// crossregion.ErrOwnedByExternalSecret.
+// gate a downstream side-effect (e.g. crossregion.InputSync's per-region
+// change report) STRICTLY on a real change and never thrash on the level-trigger re-run.
+// An existing destination a leave guard reports true for (CLD-168), or a database
+// Cluster owns with other content (SOV-649), is not written; the error is then
+// crossregion.ErrOwnedByExternalSecret or ErrOwnedByDatabaseCluster (ApplyGuardedCopy).
 func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string, leave ...func(*corev1.Secret) bool) (bool, error) {
 	if src == nil {
 		return false, fmt.Errorf("source Secret is nil")
@@ -2760,8 +1363,8 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	// resourceVersions for no reason and add needless apiserver load.
 	// Update in place, orphaned: an owned copy is written too (#7922, crossregion.ApplyCopy).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil
@@ -2771,14 +1374,6 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	}
 	return changed, nil
 }
-
-// secretContentMatches is crossregion.ContentMatches: Type and effective data (#3583).
-func secretContentMatches(existing, desired *corev1.Secret) bool {
-	return crossregion.ContentMatches(existing, desired)
-}
-
-// effectiveSecretData is crossregion.EffectiveData: Data overlaid with StringData.
-func effectiveSecretData(s *corev1.Secret) map[string][]byte { return crossregion.EffectiveData(s) }
 
 // updateCopiedSecret is the create-raced-update fallback for
 // copySecretAcrossClusters: re-Get to pick up the live resourceVersion,
@@ -2794,8 +1389,8 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	// #3583: the racing creator may have already written the desired bytes —
 	// skip the redundant Update if so, unless it left the copy owned (#7922).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil
@@ -2806,109 +1401,13 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	return changed, nil
 }
 
-// copyAndVerifyConsumerHubSecret (#5317) writes src onto the replica's
-// shared-data namespace and then READS THE SECRET BACK to confirm the bytes
-// actually landed — the anti-optimism guard that closes the hw283 no-op.
-//
-// copySecretAcrossClusters reports success the instant the replica apiserver
-// ACCEPTS the Create/Update, but on a fresh 2-region prov the replica's
-// bp-postgres flux Kustomization (which owns shared-data with prune=true) can
-// garbage-collect the not-yet-flux-owned consumer-hub Secret straight back out
-// of the namespace during its early reconcile window. The old sync logged
-// `synced 13` off that optimistic accept while region-b's shared-data held
-// ZERO consumer secrets, so keycloak-0 sat Init:0/1 for 78min on
-// `secret "keycloak-database-secret" not found` and the whole replica SSO/app
-// tier wedged. Reading the Secret back — and RE-ASSERTING it up to
-// consumerHubSyncVerifyAttempts times when the read-back shows it absent or
-// divergent — makes the sync self-healing against that GC flap within a single
-// pass; anything still unverified after the bounded budget defers to the next
-// level-triggered pass (steady-state heal / convergence backoff), which keeps
-// re-running until the read-back finally confirms the Secret present.
-//
-// Returns:
-//   - delivered: this call actually WROTE changed bytes AND the read-back
-//     confirms them present (the #5261 force-reconcile "the missing input just
-//     arrived AND landed" signal — a steady-state pass that found the Secret
-//     already present returns delivered=false so it never re-kicks).
-//   - verified: the Secret is confirmed present+matching on the replica right
-//     now (present-from-the-start OR just-delivered). Only a verified Secret is
-//     counted in the honest `synced` total.
-//   - owned (CLD-168): the replica's Secret is owned by an ExternalSecret, so it
-//     is left to that region's operator: no write over it, nothing to verify.
-//   - err: a hard client error on the final attempt (best-effort — the caller
-//     logs it and skips the Secret/region; the level-triggered re-run converges
-//     it). A persistently-absent Secret (write accepted, read-back NotFound)
-//     returns (wrote, false, false, nil): not an error, just unverified.
-func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (delivered, verified, owned bool, err error) {
-	attempts := h.consumerHubSyncVerifyAttempts
-	if attempts <= 0 {
-		attempts = consumerHubSyncVerifyAttemptsDefault
+// wiringOf writes the values between two regions (crossregion.WriteWiring). Only a Sovereign's own API commits them once Flux owns them.
+func wiringOf(h *Handler, dep *Deployment) crossregion.Wiring {
+	w := crossregion.Wiring{CallTimeout: clusterMeshCallTimeout, Log: h.log}
+	if h.chrootServesDeployment(dep) {
+		w.Git = h.WiringGit
 	}
-	backoff := h.consumerHubSyncVerifyBackoff
-	if backoff <= 0 {
-		backoff = consumerHubSyncVerifyBackoffDefault
-	}
-
-	wrote := false
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		changed, copyErr := h.copySecretAcrossClusters(ctx, src, dst, namespace, crossregion.OwnedByExternalSecret)
-		if copyErr == crossregion.ErrOwnedByExternalSecret {
-			return wrote, false, true, nil
-		} else if copyErr != nil {
-			lastErr = copyErr
-		} else {
-			if changed {
-				wrote = true
-			}
-			// Read the Secret back from the replica to confirm the write
-			// actually landed (or was already present+matching). A copy the
-			// apiserver accepted but GC'd straight back out reads NotFound
-			// here → not verified → re-assert on the next inner attempt.
-			present, verifyErr := h.consumerHubSecretPresentAndMatches(ctx, src, dst, namespace)
-			if verifyErr != nil {
-				lastErr = verifyErr
-			} else if present {
-				return wrote, true, false, nil
-			} else {
-				// A landed-then-verified-present pass clears lastErr; an
-				// unverified pass is NOT an error, so don't leave a stale one.
-				lastErr = nil
-			}
-		}
-		if attempt < attempts {
-			if sleepErr := sleepCtx(ctx, backoff); sleepErr != nil {
-				return wrote, false, false, sleepErr
-			}
-		}
-	}
-	return wrote, false, false, lastErr
-}
-
-// consumerHubSecretPresentAndMatches (#5317) reports whether the replica now
-// holds the consumer-hub Secret with region-A's authoritative bytes. Used by
-// copyAndVerifyConsumerHubSecret as the read-back verify: it Gets the Secret
-// fresh from the replica and compares Type + effective data against the source,
-// reusing the exact secretContentMatches semantics copySecretAcrossClusters
-// writes with (so a divergent leftover the writer would have overwritten does
-// NOT read as present). A NotFound reads as (false, nil) — absent, keep
-// retrying — never an error.
-func (h *Handler) consumerHubSecretPresentAndMatches(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
-	desired := &corev1.Secret{
-		Type:       src.Type,
-		Data:       src.Data,
-		StringData: src.StringData,
-	}
-	getCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	got, err := dst.CoreV1().Secrets(namespace).Get(getCtx, src.Name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read-back Secret %s/%s on replica: %w", namespace, src.Name, err)
-	}
-	return secretContentMatches(got, desired), nil
+	return w
 }
 
 // clusterMeshDynamicClient builds a dynamic.Interface for the cluster
@@ -2932,11 +1431,18 @@ func (h *Handler) clusterMeshDynamicClient(kubeconfigPath string) (dynamic.Inter
 // `<kubeconfigsDir>/<id>-<region>.yaml`. The first non-empty region in
 // dep.Request.Regions is treated as the primary.
 //
+// published is the merged network registry the provider groups' packs
+// published (Result.RegistryEntries: nil for a deployment of one provider).
+// Each region's clusterName and clusterID are meshidentity.OfRegion's: the
+// published ones for a pair, derived as the single pack derives them
+// otherwise; a region it gives no name to is an already-failed slot.
+//
 // Regions whose kubeconfig is missing on disk are returned as
 // already-failed slots so the per-peer status surfaces the gap.
 func (h *Handler) buildRegionSlots(
 	dep *Deployment,
 	regions []provisioner.RegionSpec,
+	published []provisioner.RegistryEntry,
 	primaryKubeconfigPath string,
 	secondaryPaths map[string]string,
 ) []regionSlot {
@@ -2963,31 +1469,11 @@ func (h *Handler) buildRegionSlots(
 		return ""
 	}
 
-	// Cilium cluster IDs are deterministic: primary gets the derived id,
-	// each secondary gets primary+1, primary+2, … (matching infra
-	// /hetzner/main.tf's allocation). When dep.Request.ClusterMeshID is
-	// unset (operator submitted the canonical multi-region body without
-	// pinning IDs), derive via the same hash main.tf uses so the
-	// orchestrator + tofu + cilium-config agree byte-identically.
-	// Caught on t125 (2026-05-16): primaryID stayed 0 → every peer's
-	// clusterName fell back to dep.Request.ClusterMeshName which was
-	// also empty → empty-string key in cilium-clustermesh Secret →
-	// "Invalid value" Create rejection.
-	primaryID := provisioner.DeriveClusterMeshID(dep.Request)
-
-	// Derive primary mesh name once for consistent secondary suffixing.
-	// Same trio of fallbacks as the per-region loop below, but lifted
-	// out so secondaries don't re-derive on every iteration.
-	primaryMeshName := strings.TrimSpace(dep.Request.ClusterMeshName)
-	if primaryMeshName == "" {
-		primaryMeshName = provisioner.DeriveClusterMeshName(dep.Request)
-	}
-
 	// pickPrimaryPath mirrors pickPath's filesystem fallback for the
 	// PRIMARY slot. dep.Result.KubeconfigPath (the passed-in
 	// primaryKubeconfigPath) is empty when catalyst-api restarted /
 	// deploy-bot rolled and dep.Result wasn't re-hydrated — the exact
-	// hw128 (#3241) failure: the primary mesh slot (cluster=primaryMeshName)
+	// The live (#3241) failure: the primary mesh slot (the primary's cluster)
 	// got an empty path → "kubeconfig path empty" → the secondary never
 	// peered with the primary → fullyMeshed=0 → SOVEREIGN_ENABLE_CNPG_PAIR
 	// stayed OFF (blocks north-star row 1 region-kill). The secondaries
@@ -3013,46 +1499,27 @@ func (h *Handler) buildRegionSlots(
 	}
 
 	for idx, rs := range regions {
-		key := regionKeyFromSpec(rs, idx)
-		isPrimary := idx == 0
+		key := lifecycle.RegionKey(rs, idx)
 		kc := ""
-		if isPrimary {
+		if idx == 0 {
 			kc = pickPrimaryPath()
 		} else {
 			kc = pickPath(key, rs.CloudRegion)
 		}
 
-		clusterName := strings.TrimSpace(rs.ClusterMeshName)
-		if clusterName == "" {
-			if isPrimary {
-				clusterName = primaryMeshName
-			} else {
-				// Match tofu's `secondary_region_cluster_mesh_name`
-				// local exactly: `<sovereign-stem>-<region-stem-no-digits>`
-				// (e.g. `t129-nbg`). Tofu sets the SECONDARY's
-				// cilium-config cluster.name to this value via
-				// CLUSTER_MESH_NAME envsubst; the orchestrator MUST
-				// use the same string as the peer-name key in
-				// `cilium-clustermesh` so the agent's
-				// `cilium/cluster-config/v1/<peer-name>` etcd query
-				// hits an existing key. Caught on t129 (2026-05-16):
-				// orchestrator used `<primary>-<region-key>` (e.g.
-				// `t129-mesh-nbg1-1`) but actual cluster.name was
-				// `t129-nbg` → agent got
-				// `failed to retrieve cluster configuration: not found`.
-				clusterName = provisioner.DeriveSecondaryClusterMeshName(dep.Request, rs)
-			}
-		}
-
+		// The region's cluster name and id: published by its pack for a
+		// deployment of more than one provider, derived otherwise.
+		clusterName, clusterID, identityErr := meshidentity.OfRegion(dep.Request, published, rs, idx)
 		slot := regionSlot{
 			key:            key,
 			kubeconfigPath: kc,
 			clusterName:    clusterName,
+			clusterID:      clusterID,
 		}
-		if isPrimary {
-			slot.clusterID = primaryID
-		} else if primaryID != 0 {
-			slot.clusterID = primaryID + idx
+		if identityErr != nil {
+			slot.err = identityErr
+			out = append(out, slot)
+			continue
 		}
 
 		if kc == "" {
@@ -3089,642 +1556,6 @@ func (h *Handler) buildRegionSlots(
 	return out
 }
 
-// regionKeyFromSpec returns the per-region key string used to disambiguate
-// kubeconfig filenames + secondaryWatchers / secondaryKubeconfigPaths
-// map keys. The primary region (idx 0) returns "" so its kubeconfig
-// path stays `<dir>/<id>.yaml`.
-func regionKeyFromSpec(rs provisioner.RegionSpec, idx int) string {
-	if idx == 0 {
-		return ""
-	}
-	// Convention used by tofu's `secondary_regions = { for i, r in
-	// var.regions : "${r.cloudRegion}-${i}" => r if i > 0 }` AND by
-	// PutKubeconfig (?region=<k>) AND by spawnSecondaryRegionWatchers
-	// (scan of `<id>-<rest>.yaml`): the suffix is the ORIGINAL spec
-	// index `i`, NOT `i+1`. With 3 regions (idx 0=primary, idx 1, idx 2)
-	// the secondary keys are `<region>-1` and `<region>-2` respectively.
-	// The prior `idx+1` here returned `<region>-2`/`<region>-3` and
-	// missed the kubeconfigs cloud-init had stored under `-1`/`-2`,
-	// silently producing empty peer entries and `fullyMeshed=0` —
-	// caught on t124 (2026-05-16).
-	return fmt.Sprintf("%s-%d", rs.CloudRegion, idx)
-}
-
-// clusterMeshDialPort returns the port a peer dials for the
-// clustermesh-apiserver endpoint: the clustermesh-proxy host port
-// (clusterMeshProxyDialPort, 12379) on every cloud; no provider name selects
-// it. CLUSTERMESH_APISERVER_DIAL_PORT, when it holds a valid port, overrides
-// it for this API process. Never a NodePort (#4765).
-func clusterMeshDialPort() int {
-	if v := strings.TrimSpace(os.Getenv(clusterMeshDialPortEnvVar)); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 65535 {
-			return p
-		}
-	}
-	return clusterMeshProxyDialPort
-}
-
-// waitForClusterMeshLB polls Service kube-system/clustermesh-apiserver
-// up to clusterMeshLBLookupTimeout for a LoadBalancer ingress IP, then
-// returns that IP paired with clusterMeshDialPort(). Per #4765 (founder
-// 2026-07-03) NodePort is ABSOLUTELY FORBIDDEN, so there is no
-// node-owned-EIP NodePort branch. The Service
-// type MUST be LoadBalancer; a typed-mismatch is a hard failure rather
-// than retried. A missing ingress after the timeout is likewise a hard
-// failure — the slot never silently falls back to a NodePort.
-func (h *Handler) waitForClusterMeshLB(ctx context.Context, client kubernetes.Interface) (string, int, error) {
-	timeout := clusterMeshLBLookupTimeout
-	if v := clusterMeshTestOverrideLBTimeout(); v > 0 {
-		timeout = v
-	}
-	interval := clusterMeshLBLookupInterval
-	if v := clusterMeshTestOverrideLBInterval(); v > 0 {
-		interval = v
-	}
-	deadline := time.Now().Add(timeout)
-	for {
-		callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		svc, err := client.CoreV1().Services(clusterMeshNamespace).Get(callCtx, clusterMeshApiserverService, metav1.GetOptions{})
-		cancel()
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				if time.Now().After(deadline) {
-					return "", 0, fmt.Errorf("Service %s/%s not found after %s",
-						clusterMeshNamespace, clusterMeshApiserverService, timeout)
-				}
-				if err := sleepCtx(ctx, interval); err != nil {
-					return "", 0, err
-				}
-				continue
-			}
-			return "", 0, fmt.Errorf("Get Service %s/%s: %w",
-				clusterMeshNamespace, clusterMeshApiserverService, err)
-		}
-		// Hard-fail if someone has retyped the Service: invariant A3.
-		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
-			return "", 0, fmt.Errorf("Service %s/%s type %q violates invariant A3 (must be LoadBalancer)",
-				clusterMeshNamespace, clusterMeshApiserverService, svc.Spec.Type)
-		}
-		for _, ing := range svc.Status.LoadBalancer.Ingress {
-			ip := ing.IP
-			if ip == "" {
-				ip = ing.Hostname
-			}
-			if ip == "" {
-				continue
-			}
-			// #4765 (founder 2026-07-03, "FUCK THE NODEPORTS!!!") — peers
-			// dial the clustermesh endpoint on clusterMeshDialPort(); a
-			// NodePort is ABSOLUTELY FORBIDDEN and there is no node-owned-EIP
-			// NodePort fallback (if the endpoint is unreachable the etcd
-			// connect step surfaces it with full peer context).
-			//
-			// #4784 CORRECTION (proven live on hw225): the pre-#4784 belief
-			// that ":2379 is served by Cilium's LB frontend on the ingress
-			// IP, reached over the WG node path on the no-CCM Huawei
-			// 1:1-NAT'd EIP" is FALSE. The ingress IP IS the CP node's public
-			// EIP, the EIP is a 1:1 NAT to the CP node's PRIVATE IP, and the
-			// CP node runs k3s' OWN embedded etcd on the host :2379 — so the
-			// post-NAT packet (dst=<CP-private>:2379) is answered by k3s etcd
-			// (host socket, dst-IP-agnostic), never by Cilium's LB-VIP
-			// datapath (which is keyed on the public EIP and never sees the
-			// post-NAT packet). openssl from region-B: <EIP>:2379 →
-			// CN=etcd-server (k3s CA, Verify 19); the SAME certs against a
-			// host-socket on a NON-2379 port → CN=clustermesh-apiserver.
-			// cilium.io (Cilium CA, Verify 0). The durable fix therefore
-			// serves the clustermesh etcd on a dedicated non-2379 host socket
-			// (clustermesh-proxy DaemonSet) and points peers at it via
-			// clusterMeshDialPort() — still NO NodePort.
-			return ip, clusterMeshDialPort(), nil
-		}
-		if time.Now().After(deadline) {
-			return "", 0, fmt.Errorf("Service %s/%s has no LoadBalancer ingress after %s",
-				clusterMeshNamespace, clusterMeshApiserverService, timeout)
-		}
-		if err := sleepCtx(ctx, interval); err != nil {
-			return "", 0, err
-		}
-	}
-}
-
-// snapshotRemoteCert reads kube-system/clustermesh-apiserver-remote-cert
-// and returns the tls.crt + tls.key bytes. The upstream Cilium chart
-// generates this Secret on every cluster where useAPIServer=true; the
-// cert's CN is `remote` and matches an etcd RBAC user that has read
-// access on the cilium/* prefix. Use these bytes verbatim as the
-// client cert a REMOTE cluster presents when connecting in — matches
-// the canonical `cilium clustermesh connect` CLI behavior.
-//
-// Caught on t129 (6cddff7ef4432bdc, 2026-05-16): minting a fresh
-// cert (CN=local-cluster-name) failed etcd RBAC even though TLS
-// handshake succeeded. Snapshotting the existing remote-cert puts
-// the right CN on the wire.
-func (h *Handler) snapshotRemoteCert(ctx context.Context, client kubernetes.Interface) (cert, key []byte, err error) {
-	const name = "clustermesh-apiserver-remote-cert"
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, name, err)
-	}
-	cert = firstNonEmptyBytes(secret.Data["tls.crt"], secret.Data["ca.crt"])
-	key = firstNonEmptyBytes(secret.Data["tls.key"], secret.Data["ca.key"])
-	if len(cert) == 0 || len(key) == 0 {
-		return nil, nil, fmt.Errorf("Secret %s/%s missing tls.crt/tls.key (have keys: %v)",
-			clusterMeshNamespace, name, secretKeys(secret))
-	}
-	return cert, key, nil
-}
-
-// snapshotCiliumCA reads kube-system/cilium-ca and returns the CA cert
-// + key bytes. The upstream Cilium chart auto-generates this Secret on
-// every cluster where clustermesh.useAPIServer is true.
-func (h *Handler) snapshotCiliumCA(ctx context.Context, client kubernetes.Interface) (cert, key []byte, err error) {
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	secret, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshCASecretName, metav1.GetOptions{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshCASecretName, err)
-	}
-	// Cilium chart uses ca.crt / ca.key by default; some older builds
-	// used tls.crt / tls.key. Accept either, prefer ca.*.
-	cert = firstNonEmptyBytes(secret.Data["ca.crt"], secret.Data["tls.crt"])
-	key = firstNonEmptyBytes(secret.Data["ca.key"], secret.Data["tls.key"])
-	if len(cert) == 0 || len(key) == 0 {
-		return nil, nil, fmt.Errorf("Secret %s/%s missing CA cert/key bytes (have keys: %v)",
-			clusterMeshNamespace, clusterMeshCASecretName, secretKeys(secret))
-	}
-	return cert, key, nil
-}
-
-// mintPeerClientCert issues a short-lived client certificate signed by
-// the local Cilium CA. The SAN is the local cluster name; that's what
-// the upstream chart's clustermesh-apiserver verifies on the mTLS
-// handshake.
-//
-// The cert is intentionally not stored in a K8s Secret on the local
-// cluster — it's transmitted as the value of one peer entry in B's
-// cilium-clustermesh Secret. (B verifies it against A's CA, which we
-// also write into the same entry under `<peer>-ca.crt`.)
-func (h *Handler) mintPeerClientCert(caCertPEM, caKeyPEM []byte, clusterName string) (certPEM, keyPEM []byte, err error) {
-	caBlock, _ := pem.Decode(caCertPEM)
-	if caBlock == nil {
-		return nil, nil, fmt.Errorf("decode CA cert PEM: empty")
-	}
-	caCert, err := x509.ParseCertificate(caBlock.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse CA cert: %w", err)
-	}
-	keyBlock, _ := pem.Decode(caKeyPEM)
-	if keyBlock == nil {
-		return nil, nil, fmt.Errorf("decode CA key PEM: empty")
-	}
-	caKey, err := parsePrivateKey(keyBlock.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse CA key: %w", err)
-	}
-	clientKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate client key: %w", err)
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate serial: %w", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: clusterName},
-		DNSNames:     []string{clusterName, clusterMeshApiserverService},
-		NotBefore:    time.Now().Add(-5 * time.Minute),
-		NotAfter:     time.Now().Add(clusterMeshPeerCertValidity),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &clientKey.PublicKey, caKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create certificate: %w", err)
-	}
-	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	keyBytes := x509.MarshalPKCS1PrivateKey(clientKey)
-	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyBytes})
-	return certPEM, keyPEM, nil
-}
-
-// parsePrivateKey accepts both PKCS1 and PKCS8-encoded RSA keys, which
-// is the union of what cert-manager and openssl emit.
-func parsePrivateKey(der []byte) (any, error) {
-	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParseECPrivateKey(der); err == nil {
-		return k, nil
-	}
-	return nil, fmt.Errorf("unsupported private key encoding")
-}
-
-// buildPeerConfigBlob returns the YAML clustermesh peer config the
-// upstream chart's apiserver consumes. Filename paths inside the blob
-// point at the well-known mount path /var/lib/cilium/clustermesh —
-// those filenames must match the Secret entry keys we write (peer ->
-// `<peer>-ca.crt`, `<peer>.crt`, `<peer>.key`).
-//
-// The endpoint uses the canonical Cilium `<peer>.mesh.cilium.io`
-// hostname, NOT the LB IP directly. That hostname matches the
-// `*.mesh.cilium.io` SAN in the clustermesh-apiserver server cert
-// the upstream Cilium chart generates by default. Cilium agents
-// resolve this hostname via a hostAliases entry on the cilium
-// DaemonSet pod spec that maps `<peer>.mesh.cilium.io` -> LB IP
-// (written by patchCiliumHostAliasesForPeer below). Caught on
-// t128 (9680edbdce8fefe8, 2026-05-16): the prior code put the
-// LB IP in the endpoint URL; TLS handshake failed because the
-// server cert had no IP SAN matching the public LB IP.
-//
-// peerDialPort is the port resolved by resolveClusterMeshDialPort —
-// 2379 behind a real cloud LB, the Service NodePort when the peer's
-// ingress IP is node-owned (nodeIPAM, #3241).
-func buildPeerConfigBlob(peerClusterName string, peerDialPort int) []byte {
-	endpoint := fmt.Sprintf("https://%s:%d", peerMeshHostname(peerClusterName), peerDialPort)
-	blob := strings.Join([]string{
-		"endpoints:",
-		"- " + endpoint,
-		fmt.Sprintf("trusted-ca-file: /var/lib/cilium/clustermesh/%s-ca.crt", peerClusterName),
-		fmt.Sprintf("cert-file:       /var/lib/cilium/clustermesh/%s.crt", peerClusterName),
-		fmt.Sprintf("key-file:        /var/lib/cilium/clustermesh/%s.key", peerClusterName),
-		"",
-	}, "\n")
-	return []byte(blob)
-}
-
-// peerMeshHostname returns the canonical Cilium clustermesh hostname
-// for a peer — `<cluster-name>.mesh.cilium.io`. Used by both the
-// peer config blob (etcd endpoint URL) and the hostAliases patch on
-// the local cilium DaemonSet pod spec, so the agent's TLS client
-// connects to a hostname the apiserver-server-cert covers via its
-// `*.mesh.cilium.io` SAN.
-func peerMeshHostname(peerClusterName string) string {
-	return peerClusterName + ".mesh.cilium.io"
-}
-
-// applyClusterMeshSecret writes/merges peer entries into the local
-// cluster's kube-system/cilium-clustermesh Secret. Existing entries
-// for OTHER peer names are preserved; entries for the peer names in
-// `entries` are overwritten with the freshly minted bytes (idempotent
-// re-runs converge byte-identically because mintPeerClientCert is the
-// only non-deterministic step and the new bytes always supersede).
-// The returned bool reports whether the Secret actually CHANGED (created
-// or content updated) — the caller keys the rollout-restart on it
-// (#3241 layer 4): the level-triggered reconcile re-runs this every
-// ~2 min, and an unconditional restart per pass turned the loop into a
-// mesh-component crash-cycle (clustermesh-apiserver Deployment hit
-// generation 35 on hw128) that never left the agents a stable window to
-// finish the remote-config sync.
-//
-// #4811 part-b INVARIANT (relied on by the establish path + pinned by
-// TestAutoEstablishClusterMesh_RewritesStaleDialPortOnReEstablish): the
-// per-peer ENDPOINT config-blob key (`<peer>` → buildPeerConfigBlob output)
-// is a MANAGED key, so it is ALWAYS overwritten — never merged-and-kept —
-// with the freshly-built blob. That blob carries the current
-// clusterMeshDialPort(), so an env whose peer endpoint was written in a
-// pre-12379 window (stale `:2379`) is authoritatively corrected to
-// `:12379` on the next establish pass rather than preserved. A future
-// refactor that turns this into skip-if-key-exists semantics would
-// silently reintroduce the stuck-`:2379` / ClusterMesh 0/1 symptom proven
-// live on hw228 — keep managed keys authoritative.
-func (h *Handler) applyClusterMeshSecret(ctx context.Context, client kubernetes.Interface, entries map[string][]byte) (bool, error) {
-	if len(entries) == 0 {
-		return false, nil
-	}
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	existing, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, err)
-	}
-	if apierrors.IsNotFound(err) {
-		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      clusterMeshSecretName,
-				Namespace: clusterMeshNamespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/name":       "cilium-clustermesh",
-					"app.kubernetes.io/managed-by": "catalyst-api",
-					"catalyst.openova.io/seed":     "clustermesh-peers",
-				},
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: entries,
-		}
-		if _, createErr := client.CoreV1().Secrets(clusterMeshNamespace).Create(callCtx, s, metav1.CreateOptions{}); createErr != nil {
-			if apierrors.IsAlreadyExists(createErr) {
-				// Race window — fall through to Update. Treat as changed:
-				// the racer's content is unknown.
-				return true, h.updateClusterMeshSecret(ctx, client, entries)
-			}
-			return false, fmt.Errorf("Create Secret %s/%s: %w",
-				clusterMeshNamespace, clusterMeshSecretName, createErr)
-		}
-		return true, nil
-	}
-	// Merge: keep entries we don't manage, overwrite ones we do.
-	merged := make(map[string][]byte, len(existing.Data)+len(entries))
-	for k, v := range existing.Data {
-		merged[k] = v
-	}
-	for k, v := range entries {
-		merged[k] = v
-	}
-	// Byte-identical content → no write, no restart (idempotent re-run).
-	if len(merged) == len(existing.Data) {
-		identical := true
-		for k, v := range merged {
-			if ev, ok := existing.Data[k]; !ok || !bytes.Equal(ev, v) {
-				identical = false
-				break
-			}
-		}
-		if identical {
-			return false, nil
-		}
-	}
-	patch := []byte(fmt.Sprintf(`{"data":%s}`, encodeSecretDataJSON(merged)))
-	if _, patchErr := client.CoreV1().Secrets(clusterMeshNamespace).Patch(callCtx, clusterMeshSecretName, types.MergePatchType, patch, metav1.PatchOptions{}); patchErr != nil {
-		return false, fmt.Errorf("Patch Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, patchErr)
-	}
-	return true, nil
-}
-
-// updateClusterMeshSecret is the race-window fallback when Create
-// raced an external writer.
-func (h *Handler) updateClusterMeshSecret(ctx context.Context, client kubernetes.Interface, entries map[string][]byte) error {
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	existing, err := client.CoreV1().Secrets(clusterMeshNamespace).Get(callCtx, clusterMeshSecretName, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("Get Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, err)
-	}
-	merged := make(map[string][]byte, len(existing.Data)+len(entries))
-	for k, v := range existing.Data {
-		merged[k] = v
-	}
-	for k, v := range entries {
-		merged[k] = v
-	}
-	existing.Data = merged
-	if _, updErr := client.CoreV1().Secrets(clusterMeshNamespace).Update(callCtx, existing, metav1.UpdateOptions{}); updErr != nil {
-		return fmt.Errorf("Update Secret %s/%s: %w",
-			clusterMeshNamespace, clusterMeshSecretName, updErr)
-	}
-	return nil
-}
-
-// patchCiliumHostAliases adds one hostAliases entry per peer to the
-// cilium DaemonSet's pod spec, mapping `<peer>.mesh.cilium.io` to
-// the peer's clustermesh-apiserver LoadBalancer IP. Without this
-// the agent can resolve the hostname but the TLS handshake fails
-// because the LB IP is not in the apiserver-server-cert's SANs.
-//
-// The hostAliases list is a strategic-merge replace of the entire
-// list on each call — idempotent re-runs converge to the same set.
-// Caught on t128 (9680edbdce8fefe8, 2026-05-16): clustermesh agents
-// stayed `0/2 remote clusters ready` despite full peer entries
-// because TLS hostname verification failed at handshake time.
-// The returned bool reports whether the DaemonSet pod template actually
-// changed — same restart-thrash rationale as applyClusterMeshSecret.
-func (h *Handler) patchCiliumHostAliases(ctx context.Context, client kubernetes.Interface, peers []hostAliasPeer) (bool, error) {
-	if len(peers) == 0 {
-		return false, nil
-	}
-	aliases := make([]map[string]any, 0, len(peers))
-	desired := make([]corev1.HostAlias, 0, len(peers))
-	for _, p := range peers {
-		if p.LBIP == "" || p.PeerName == "" {
-			continue
-		}
-		aliases = append(aliases, map[string]any{
-			"ip":        p.LBIP,
-			"hostnames": []string{peerMeshHostname(p.PeerName)},
-		})
-		desired = append(desired, corev1.HostAlias{IP: p.LBIP, Hostnames: []string{peerMeshHostname(p.PeerName)}})
-	}
-	if len(aliases) == 0 {
-		return false, nil
-	}
-	// No-op guard: identical hostAliases already on the pod template →
-	// skip the patch (a strategic-merge write with identical content
-	// still bumps nothing, but skipping keeps intent explicit + cheap).
-	getCtx, cancelGet := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	ds, getErr := client.AppsV1().DaemonSets(clusterMeshNamespace).Get(getCtx, "cilium", metav1.GetOptions{})
-	cancelGet()
-	if getErr == nil && reflect.DeepEqual(ds.Spec.Template.Spec.HostAliases, desired) {
-		return false, nil
-	}
-	patch := map[string]any{
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"hostAliases": aliases,
-				},
-			},
-		},
-	}
-	patchBytes, err := json.Marshal(patch)
-	if err != nil {
-		return false, fmt.Errorf("marshal hostAliases patch: %w", err)
-	}
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-	if _, err := client.AppsV1().DaemonSets(clusterMeshNamespace).Patch(callCtx, "cilium", types.StrategicMergePatchType, patchBytes, metav1.PatchOptions{}); err != nil {
-		return false, fmt.Errorf("patch cilium DaemonSet hostAliases: %w", err)
-	}
-	return true, nil
-}
-
-// hostAliasPeer is a minimal projection used by patchCiliumHostAliases.
-type hostAliasPeer struct {
-	PeerName string
-	LBIP     string
-}
-
-// rolloutRestartClusterMeshTargets bumps a restartedAt annotation on
-// cilium, cilium-operator, and clustermesh-apiserver so they pick up
-// the new Secret entries deterministically. Failures here are logged
-// but never abort the orchestrator — the chart's reload watch can
-// still pick up the new bytes on its next tick.
-func (h *Handler) rolloutRestartClusterMeshTargets(ctx context.Context, dep *Deployment, slot *regionSlot) {
-	stamp := time.Now().UTC().Format(time.RFC3339)
-	patch := []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"catalyst.openova.io/restartedAt":%q}}}}}`, stamp))
-	for _, t := range clusterMeshRolloutTargets {
-		callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		var err error
-		switch t.kind {
-		case "daemonset":
-			_, err = slot.clientset.AppsV1().DaemonSets(clusterMeshNamespace).Patch(callCtx, t.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-		case "deployment":
-			_, err = slot.clientset.AppsV1().Deployments(clusterMeshNamespace).Patch(callCtx, t.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-		}
-		cancel()
-		if err != nil && !apierrors.IsNotFound(err) {
-			h.log.Warn("clustermesh: rollout-restart failed (continuing)",
-				"id", dep.ID,
-				"region", slot.key,
-				"kind", t.kind,
-				"name", t.name,
-				"err", err,
-			)
-		}
-	}
-}
-
-// reconcileSharedPGConsumerRestart is the #4878-residual credential-consistency
-// gate in front of rolloutRestartConsumerWorkload. The original #4878 fix rolled
-// the consumer the instant syncSharedPGConsumerHubSecrets OVERWROTE the replica's
-// divergent shared-data hub Secret (gated on copySecretAcrossClusters'
-// changed==true). Live hw232 proved that is PREMATURE: at that moment the
-// emberstack reflector has not yet re-pushed region-A's authoritative password
-// from shared-data into the consumer's OWN namespace, so the recreated pod
-// mounts the STALE bytes and crashloops on `FATAL: password authentication
-// failed` until kubelet-driven restarts happen to catch the propagated value
-// (keycloak-0 crashlooped 5× 06:43:50→06:47:23Z; powerdns/powerdns-admin in the
-// same window).
-//
-// Instead this reconciles the restart against CONSISTENCY on every ~2-min
-// level-trigger pass:
-//
-//  1. CONSISTENCY GATE — read the consumer-namespace copy of the hub Secret on
-//     the replica. If it is absent, or its effective bytes do NOT yet match
-//     region-A's authoritative hub Secret (`src`), the reflector has not
-//     propagated the corrected credential — DEFER (no restart; the re-run
-//     re-checks). Because region-A mints the hub Secret AND the PG role password
-//     from the same source, and keycloak/gitea/harbor dial the `-mesh-rw` alias
-//     that routes writes to region-A's primary, `consumer-ns == src`
-//     transitively means the mounted password matches the LIVE PG role password
-//     on the primary — so no in-process DB probe is needed to prove (c).
-//  2. IDEMPOTENCY / RESTART — hand the authoritative credential's fingerprint to
-//     rolloutRestartConsumerWorkload, which restarts ONLY when the workload's pod
-//     template was not already rolled onto this exact fingerprint. So a
-//     steady-state / already-healed pass never restarts (the #3241/#3583
-//     no-thrash contract) while a genuine future rotation re-fires exactly once.
-//
-// Net effect: the restart fires ONCE, AFTER the mounted credential is consistent
-// — the single clean restart the #4878 goal wanted — and the level-trigger
-// re-run keeps re-checking until that consistency is reached, so nothing depends
-// on the reflector winning a race with the first restart.
-func (h *Handler) reconcileSharedPGConsumerRestart(ctx context.Context, dep *Deployment, slot *regionSlot, hubSecretName string, w sharedPGConsumerWorkload, src *corev1.Secret) {
-	if slot == nil || slot.clientset == nil || src == nil {
-		return
-	}
-	// 1. CONSISTENCY GATE — the reflector must have re-pushed region-A's bytes
-	// into the consumer's own namespace before a restart can help.
-	getCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	consumerSecret, err := slot.clientset.CoreV1().Secrets(w.namespace).Get(getCtx, hubSecretName, metav1.GetOptions{})
-	cancel()
-	if err != nil {
-		h.log.Info("clustermesh: #4878 consumer restart deferred — consumer-namespace DB Secret not present yet (reflector has not re-pushed region-A's credential; level-trigger re-run re-checks)",
-			"id", dep.ID, "region", slot.key, "namespace", w.namespace, "secret", hubSecretName, "err", err)
-		return
-	}
-	if !secretContentMatches(consumerSecret, src) {
-		h.log.Info("clustermesh: #4878 consumer restart deferred — consumer-namespace DB Secret has not caught up to region-A's authoritative credential (reflector propagation lag; re-run re-checks — this is what prevents the premature-restart crashloop)",
-			"id", dep.ID, "region", slot.key, "namespace", w.namespace, "secret", hubSecretName)
-		return
-	}
-	// 2. Credential is consistent — hand the fingerprint to the idempotent
-	// restart (it no-ops when the workload was already rolled onto this value).
-	h.rolloutRestartConsumerWorkload(ctx, dep, slot, w, sharedPGConsumerCredentialFingerprint(src))
-}
-
-// rolloutRestartConsumerWorkload bumps the same
-// `catalyst.openova.io/restartedAt` annotation idiom
-// rolloutRestartClusterMeshTargets uses, but on a SINGLE consumer workload in a
-// SPECIFIC replica region, so its Pod re-reads the (now corrected) shared-pg DB
-// Secret it cached at boot (#4878). Idempotent per CREDENTIAL: it first reads the
-// workload's current pod-template `sharedPGConsumerCredHashAnnotation`; if it
-// already equals credFingerprint the workload was ALREADY rolled onto this exact
-// password → no-op (so a steady-state or re-checked pass never thrashes, honouring
-// #3241/#3583). Only a differing fingerprint patches the pod template (stamping
-// both restartedAt and the fingerprint), which rolls the workload exactly once
-// per distinct credential value. Best-effort: a NotFound (the workload isn't
-// wired on this Sovereign) or any Get/Patch error is logged and swallowed, never
-// fatal — the level-triggered reconcile re-runs.
-func (h *Handler) rolloutRestartConsumerWorkload(ctx context.Context, dep *Deployment, slot *regionSlot, w sharedPGConsumerWorkload, credFingerprint string) {
-	if slot == nil || slot.clientset == nil {
-		return
-	}
-	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancel()
-
-	// Idempotency gate: read the current pod-template credential fingerprint so a
-	// pass that already rolled onto this credential does not restart again.
-	var currentFingerprint string
-	var getErr error
-	switch w.kind {
-	case "statefulset":
-		sts, e := slot.clientset.AppsV1().StatefulSets(w.namespace).Get(callCtx, w.name, metav1.GetOptions{})
-		if e == nil {
-			currentFingerprint = sts.Spec.Template.Annotations[sharedPGConsumerCredHashAnnotation]
-		}
-		getErr = e
-	case "deployment":
-		dp, e := slot.clientset.AppsV1().Deployments(w.namespace).Get(callCtx, w.name, metav1.GetOptions{})
-		if e == nil {
-			currentFingerprint = dp.Spec.Template.Annotations[sharedPGConsumerCredHashAnnotation]
-		}
-		getErr = e
-	default:
-		h.log.Warn("clustermesh: #4878 consumer rollout-restart: unknown workload kind — skipping",
-			"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace)
-		return
-	}
-	if getErr != nil {
-		if apierrors.IsNotFound(getErr) {
-			h.log.Info("clustermesh: #4878 consumer rollout-restart: workload not present on replica — skipping (consumer may be unconfigured on this Sovereign; best-effort)",
-				"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace)
-			return
-		}
-		h.log.Warn("clustermesh: #4878 consumer rollout-restart: get workload failed (continuing; re-run converges)",
-			"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace, "err", getErr)
-		return
-	}
-	if credFingerprint != "" && currentFingerprint == credFingerprint {
-		// Already rolled onto this exact credential — no-op (no thrash).
-		return
-	}
-
-	stamp := time.Now().UTC().Format(time.RFC3339)
-	patch := []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"catalyst.openova.io/restartedAt":%q,%q:%q}}}}}`,
-		stamp, sharedPGConsumerCredHashAnnotation, credFingerprint))
-	var err error
-	switch w.kind {
-	case "statefulset":
-		_, err = slot.clientset.AppsV1().StatefulSets(w.namespace).Patch(callCtx, w.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-	case "deployment":
-		_, err = slot.clientset.AppsV1().Deployments(w.namespace).Patch(callCtx, w.name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-	}
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			h.log.Info("clustermesh: #4878 consumer rollout-restart: workload not present on replica — skipping (consumer may be unconfigured on this Sovereign; best-effort)",
-				"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace)
-			return
-		}
-		h.log.Warn("clustermesh: #4878 consumer rollout-restart failed (continuing; re-run converges)",
-			"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace, "err", err)
-		return
-	}
-	h.log.Info("clustermesh: #4878 rolled consumer workload so it re-reads region-A's authoritative shared-pg password once the corrected credential propagated into the consumer namespace",
-		"id", dep.ID, "region", slot.key, "kind", w.kind, "name", w.name, "namespace", w.namespace, "credFingerprint", credFingerprint)
-	h.emitClusterMeshProgress(dep, "info",
-		fmt.Sprintf("ClusterMesh: rolled %s/%s in region %q so it re-reads region-A's authoritative shared-pg password once the credential was consistent in-namespace (#4878 — single clean restart, clears the stale-password FATAL)",
-			w.namespace, w.name, slot.key))
-}
-
 // countFullyMeshedRegions returns how many regions in the status
 // summary reached the fully-meshed state (every peer Connected —
 // AutoEstablishClusterMesh stamps ReadyAt exactly then). The
@@ -3750,10 +1581,10 @@ func countFullyMeshedRegions(statuses []ClusterMeshStatus) int {
 //
 // Returns the resolved, stat-readable path and true. READ-ONLY with respect
 // to dep.Result by design: it must NOT stamp the resolved path back onto
-// dep.Result.KubeconfigPath. Deployment.State() hands the *Result
-// pointer to writeJSON, which marshals it OUTSIDE dep.mu — a write
-// here from the mesh-reconcile goroutine (markPhase1Done →
-// runAutoEstablishClusterMesh) races that marshal (caught by -race in
+// dep.Result.KubeconfigPath. A write here from the mesh-reconcile
+// goroutine (markPhase1Done → runAutoEstablishClusterMesh) races every
+// reader of the Result; it raced the JSON of State() when State() handed
+// out the live *Result (caught by -race in
 // TestGetDeploymentEvents_ReturnsComponentEventsInBuffer). Callers that
 // need the path persisted (shouldResumePhase1's startup-only resume)
 // stamp it themselves under dep.mu; the mesh path threads the returned
@@ -3811,7 +1642,7 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // deployment needs the level-triggered ClusterMesh reconcile loop
 // kicked at catalyst-api startup (#3241): status=ready AND >1 region
 // AND the primary kubeconfig file still readable on the PVC. This is
-// what heals an hw126-shaped Sovereign zero-touch on the next
+// what heals a partially-meshed Sovereign zero-touch on the next
 // mothership roll — Phase 1 terminated long ago, so nothing else ever
 // re-fires the establish, and a partially-meshed cluster would
 // otherwise stay partial until handover.
@@ -3820,7 +1651,7 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // (resolvePrimaryKubeconfigPath): a record restored from the PVC loses
 // the `omitempty` Result.KubeconfigPath FIELD, but the kubeconfig FILE
 // survives at `<kubeconfigsDir>/<id>.yaml` — without this fallback an
-// hw126-shaped Sovereign would warn "primary kubeconfig path empty" and
+// partially-meshed Sovereign would warn "primary kubeconfig path empty" and
 // skip the mesh reconcile forever. The guard stays warn-and-skip, not
 // fail: a record whose file was genuinely lost across the restart (PVC
 // unmount / wipe race) returns false rather than spinning the whole
@@ -3856,15 +1687,15 @@ func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
 // is exactly the bug that left region-b ClusterMesh 0/1 across every OOM
 // restart.
 //
-// ready, OR failed-by-TIMEOUT (#3285/hw130): a timeout record's cluster keeps
+// ready, OR failed-by-TIMEOUT (#3285): a timeout record's cluster keeps
 // converging under Flux — abandoning its mesh forever contradicted the
 // never-wipe-a-timeout doctrine.
 //
 // #6040 also accepts failed+OutcomeFailed on a MULTI-REGION record — the
-// component-census signature (hw293, dep a0077ba47e3720e5). OutcomeFailed means
+// component-census signature (dep a0077ba47e3720e5). OutcomeFailed means
 // Phase 1 RAN and WATCHED components to a terminal census, which is only
 // possible when both regions' apiservers answered throughout; it is a statement
-// about HelmReleases, not about reachability. On hw293 exactly ONE of 67
+// about HelmReleases, not about reachability. On that dep exactly ONE of 67
 // components failed — self-sovereign-cutover, DORMANT by design, failed solely
 // because its Helm release Secret exceeded the 1 MiB object ceiling (#6004) —
 // and that single row excluded the deployment from every mesh path, so
@@ -3886,12 +1717,12 @@ func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
 // never reached Phase 1 at all (a tofu-stage failure has no clusters to mesh).
 //
 // #5253 also accepts failed+OutcomeReady — the pre-#5253 console-downgrade
-// signature (hw276): the PRIMARY fully converged (OutcomeReady is granted only
+// signature (seen live): the PRIMARY fully converged (OutcomeReady is granted only
 // when every primary HelmRelease installed — the primary-converged proof) but
 // the #4706 console-reachability gate latched the record "failed", which
 // structurally excluded it from every mesh path, leaving the cross-region
-// topology permanently inert (no mesh → no CNPG-pair flip → hub secrets never
-// sync). Under the current markPhase1Done a console-degraded record stays
+// topology permanently inert (no mesh → no CNPG-pair flip → the replication
+// Secrets are never copied). Under the current markPhase1Done a console-degraded record stays
 // "ready" (surface-not-gate), so this arm matches only records PERSISTED by
 // older builds — a catalyst-api restart now re-establishes their mesh instead
 // of abandoning it. The establish loop is idempotent, so an already-meshed
@@ -3930,7 +1761,7 @@ func (h *Handler) clusterMeshReconcileStatusGate(dep *Deployment) bool {
 //
 // Both previously tested `status != "ready"`, so a record admitted by the
 // widened entry gate would still have abandoned the mesh after a single
-// attempt — converging zero times on the hw293 shape.
+// attempt — converging zero times on the census shape.
 //
 // What those checks EXIST for is the wipe: once a deployment is wiping/wiped
 // the kubeconfigs are gone or going, and hurling establish attempts at a
@@ -3948,25 +1779,52 @@ func clusterMeshLoopMayContinue(status string) bool {
 	}
 }
 
+// The names of the parent's standing loops in h.loops (SOV-340).
+const (
+	loopClusterMesh             = "clustermesh"
+	loopClusterMeshStartupRetry = "clustermesh-startup-retry"
+)
+
+// standingLoops returns the names of the loops this process runs now for
+// deployment id, sorted; empty when none runs. It is the one list a reader
+// asks (SOV-340).
+func (h *Handler) standingLoops(id string) []string {
+	return h.loops.Standing(id)
+}
+
+// parentLoopPass says what loop does at its next pass for dep (SOV-340). On
+// the Sovereign itself (chrootServesDeployment) the loops are its own and run
+// on. On the parent it reads THAT Sovereign's hand-over state: handed over
+// ends the loop, not handed over runs the pass, not known dials nothing and
+// reads again at the next pass (lifecycle.NextPass logs the end or the skip).
+func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
+	if h.chrootServesDeployment(dep) {
+		return lifecycle.PassRun
+	}
+	dep.mu.Lock()
+	state := lifecycle.ReadHandover(dep.Result)
+	dep.mu.Unlock()
+	return lifecycle.NextPass(h.log, dep.ID, loop, state)
+}
+
 // retryStartupClusterMeshReconcile is the #4811 bounded self-heal for the
 // TRANSIENT "primary kubeconfig unresolved at restore" race. restoreFromStore
 // runs inside New(), sometimes milliseconds BEFORE the k8scache "loaded cluster
 // from kubeconfigs dir" step writes the primary kubeconfig file to the PVC — so
 // shouldStartupClusterMeshReconcile's resolvePrimaryKubeconfigPath os.Stat
 // misses the file and the gate returns false. The old code dropped the mesh
-// reconcile on the floor (a one-shot else-if), so the establish loop — which
-// carries the steady-state heal that REGENERATES a stale cilium-clustermesh
-// endpoint (the live #4811 symptom: the mesh endpoint stuck at the :2379 KINE
-// port instead of the :12379 proxy dial port → ClusterMesh 0/1 forever) — never
-// started, and every OOM restart re-lost the same race.
+// reconcile on the floor (a one-shot else-if), so the mesh loop — which
+// carries the steady-state Secret copies and the mesh read — never started,
+// and every OOM restart re-lost the same race.
 //
 // This goroutine re-evaluates shouldStartupClusterMeshReconcile(dep) on
 // clusterMeshStartupRetryInterval and launches runAutoEstablishClusterMesh the
 // FIRST time it passes, then returns (the establish loop owns convergence +
-// steady-state from there; its own clusterMeshLoopActive guard makes any
-// double-start a no-op). It stops when the deployment leaves the
-// ready/rescuable-timeout status gate (a wipe landed mid-wait — the kubeconfigs
-// are gone).
+// steady-state from there; h.loops makes any double-start a no-op). On the
+// parent it ends at the Sovereign's hand-over and launches nothing while that
+// state is not known (SOV-340, parentLoopPass). It stops when the deployment
+// leaves the ready/rescuable-timeout status gate (a wipe landed mid-wait — the
+// kubeconfigs are gone).
 //
 // #5131 — the retry is LEVEL-triggered: it no longer gives up after a fixed
 // budget with "next trigger is a catalyst-api restart". A ready multi-region
@@ -3977,6 +1835,11 @@ func clusterMeshLoopMayContinue(status string) bool {
 // only terminal edges are "resolved → launch establish" and "no longer a mesh
 // candidate → stop"; the budget field is repurposed as a heartbeat-log cadence.
 func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
+	wake, started := h.loops.Start(dep.ID, loopClusterMeshStartupRetry)
+	if !started {
+		return
+	}
+	defer h.loops.Stop(dep.ID, loopClusterMeshStartupRetry)
 	defer func() {
 		if r := recover(); r != nil {
 			h.log.Error("clustermesh: startup reconcile retry panic recovered",
@@ -4006,7 +1869,7 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 		heartbeat = clusterMeshStartupRetryBudgetDefault
 	}
 
-	// A background context: sleepCtx here only paces the loop by `interval`.
+	// A background context: lifecycle.Wait here only paces the loop by `interval`.
 	// The stop condition is the candidate gate below, never a deadline — that
 	// is what makes the retry level-triggered rather than restart-gated.
 	ctx := context.Background()
@@ -4028,6 +1891,13 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			return
 		}
+		switch h.parentLoopPass(dep, loopClusterMeshStartupRetry) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			_ = lifecycle.Wait(ctx, interval, wake)
+			continue
+		}
 		if h.shouldStartupClusterMeshReconcile(dep) {
 			h.log.Info("clustermesh: startup reconcile primary kubeconfig resolved — launching establish loop",
 				"id", dep.ID,
@@ -4043,7 +1913,7 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			lastHeartbeat = time.Now()
 		}
-		_ = sleepCtx(ctx, interval)
+		_ = lifecycle.Wait(ctx, interval, wake)
 	}
 }
 
@@ -4061,56 +1931,6 @@ func (h *Handler) emitClusterMeshProgress(dep *Deployment, level, msg string) {
 }
 
 // ── small helpers ───────────────────────────────────────────────────
-
-func firstNonEmptyBytes(a, b []byte) []byte {
-	if len(a) > 0 {
-		return a
-	}
-	return b
-}
-
-func secretKeys(s *corev1.Secret) []string {
-	if s == nil {
-		return nil
-	}
-	out := make([]string, 0, len(s.Data))
-	for k := range s.Data {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// encodeSecretDataJSON marshals a map[string][]byte as the JSON shape
-// the K8s API expects for Secret.data (base64-encoded values keyed by
-// the entry name). Keeps the order stable so idempotent re-runs
-// produce byte-identical patches.
-func encodeSecretDataJSON(data map[string][]byte) string {
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var sb strings.Builder
-	sb.WriteString("{")
-	for i, k := range keys {
-		if i > 0 {
-			sb.WriteString(",")
-		}
-		sb.WriteString(`"`)
-		sb.WriteString(k)
-		sb.WriteString(`":"`)
-		sb.WriteString(base64Encode(data[k]))
-		sb.WriteString(`"`)
-	}
-	sb.WriteString("}")
-	return sb.String()
-}
-
-// base64Encode is std-lib base64.
-func base64Encode(b []byte) string {
-	return base64.StdEncoding.EncodeToString(b)
-}
 
 // sleepCtx is context.Sleep — interruptible sleep. Returns ctx.Err()
 // if the context is cancelled before the duration elapses.

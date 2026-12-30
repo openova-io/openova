@@ -12,7 +12,7 @@ spec:
   # `claimName`, `claimGroups`). setupJob defaults to enabled so a
   # fresh tenant has working OIDC at t=0.
   # 0.1.5 (#4148) — the per-Org Stalwart never converged on a fresh prov.
-  # Three chart bugs, all live-validated on the omantel.biz demo Org (kom4dc):
+  # Three chart bugs, all live-validated on a demo Organization:
   # (a) image v0.16.3 CrashLooped on this chart's v0.15-era TOML (v0.16.x
   # parser rewrite) → pinned v0.15.5 to match bp-stalwart-sovereign; (b) no
   # explicit --config arg → inherited the image's wrong default config path
@@ -55,7 +55,7 @@ spec:
   # Per #817 Chart.yaml version MUST equal blueprint.yaml spec.version.
   # 0.1.14 (#5615): §854 — allocateLoadBalancerNodePorts:false + nodePort: 0
   # on the SMTP/IMAP LoadBalancer Services so the Kyverno guard admits them.
-  # 0.1.15 (2026-08-06, live hw292 funnel Org uatco): the StatefulSet's
+  # 0.1.15 (2026-08-06, seen on a live Organization): the StatefulSet's
   # volumeClaimTemplates[].metadata.labels rendered via the FULL labels
   # helper, which embeds the chart version (helm.sh/chart) + appVersion
   # (app.kubernetes.io/version). volumeClaimTemplates is IMMUTABLE
@@ -66,7 +66,7 @@ spec:
   # splan_bundle_sizing.md's "cannot be upgraded in place" finding. Switched
   # the PVC template to a new stableLabels helper carrying only
   # version-independent labels. Refs #5615 #960.
-  version: 0.1.22
+  version: 0.1.32
   card:
     title: Stalwart (per-Organization)
     summary: "Dedicated per-Org (per-vcluster) Stalwart mail server. Implements locked decision [Q3] of EPIC #795 — every Organization on a Sovereign gets its OWN Stalwart instance in its Organization namespace, with its OWN domain, OWN MTA reputation, and OWN queue. NOT a shared otech- level multi-domain Stalwart.\nWebmail UI at `https://mail.<org-domain>`; SMTP/IMAP via LoadBalancer. SSO authenticated against the Organization-vcluster Keycloak realm (NOT otech-level Keycloak). Per-user mailbox provisioning is event-driven (ADR-0003 §3). "
@@ -78,6 +78,31 @@ spec:
   visibility: listed
   class: application
   lifecycle: experimental
+  # The row the storefront sells for this Blueprint (tools/guards/cmd/storefront-list writes
+  # core/services/catalog/handlers/storefront.generated.json from it). One key per line, its value in JSON.
+  storefront:
+    product: "stalwart-mail"
+    name: "Stalwart Mail"
+    tagline: "All-in-one mail server with IMAP, JMAP, SMTP, CalDAV, and CardDAV"
+    description: "Modern, high-performance mail server written in Rust. Supports every protocol you need: IMAP, JMAP, SMTP, CalDAV, CardDAV, and WebDAV. Built-in spam filter and web admin."
+    category: "email"
+    tags: ["email", "smtp", "imap", "calendar", "contacts"]
+    icon: "✉"
+    iconBg: "#4F46E5"
+    minimumSize: "m"
+    recommendedSize: "m"
+    website: "https://stalw.art"
+    license: "AGPL-3.0"
+    featured: true
+    popular: true
+    free: true
+    features: ["All protocols: IMAP, JMAP, SMTP, CalDAV, CardDAV, WebDAV", "Built-in spam filter (sieve scripting)", "Web-based admin panel", "Single Rust binary, low resource usage", "Full-text search", "DKIM, SPF, DMARC support"]
+    relatedApps: ["wordpress", "rocket-chat", "listmonk"]
+    ramMB: 400
+    cpuMilli: 250
+    diskGB: 10
+    helmChart: "stalwart"
+    helmRepo: ""
   owner:
     team: platform
     contact: catalyst@openova.io
@@ -92,34 +117,15 @@ spec:
     metrics: prometheus
     logs: stdout
   # ── G117.1 (Wave-1/B3) — topology + endpoints + sso + multiInstance ──
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-    - active-passive
     - singleton
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-passive:
-        replication:
-          backend: cnpg-pair
-          mode: sync
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 60
-          rpoSeconds: 0
-        placement:
-          # #4375 (#4325 de-vcluster fallout): the `rtz` plane vCluster was
-          # removed; per-Org apps land host-native in their OWN Org namespace
-          # (#4297 keystone). Host placement = empty tier; keep the A/B
-          # region designators (clusters/roles) for the multi-region split.
-          tier: ''
-          clusters:
-          - A
-          - B
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

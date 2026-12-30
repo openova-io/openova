@@ -26,7 +26,8 @@ CHECKED_FILES=(
   core/controllers/application/internal/render/topology.go
   core/controllers/organization/cmd/main.go
   core/controllers/organization/internal/controller/per_org_flux.go
-  products/catalyst/bootstrap/api/internal/handler/org_console_tls_reconcile.go
+  core/controllers/organization/internal/controller/tenant_route.go
+  core/controllers/organization/internal/controller/tenant_tls.go
 )
 
 # Extended regexes, one per forbidden spelling class.

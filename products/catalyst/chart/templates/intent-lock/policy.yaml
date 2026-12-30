@@ -2,7 +2,15 @@
 The intent lock: one ValidatingAdmissionPolicy over the kinds whose desired
 state Git owns. A CREATE, UPDATE or DELETE of a listed kind passes when it
 comes from a Flux writer, is a delete by the garbage or namespace collector,
-leaves spec unchanged, or is break-glass. No rule names /status, so status
+leaves spec unchanged, is break-glass, or is an update by Crossplane that
+sets or changes spec.crossplane and nothing else of spec: every other key
+keeps its value, no key is added and none is removed, spec.crossplane
+included. spec.crossplane of a composite resource holds the Composition
+Crossplane chose and the resources it composed. Crossplane runs as the
+service account crossplane of the release crossplane in crossplane-system
+(bp-crossplane). A composite resource always has spec; an update by
+Crossplane of an object without one is an evaluation error, which refuses at
+deny. No rule names /status, so status
 writes are not matched. The policy never acts by itself: the binding of each
 stage carries the action (bindings.yaml). The render fails when
 intentLock.stages and intentLock.resources name different stages, or when an
@@ -75,8 +83,14 @@ spec:
         has(variables.target.metadata.annotations) &&
         'catalyst.openova.io/break-glass-reason' in variables.target.metadata.annotations &&
         variables.target.metadata.annotations['catalyst.openova.io/break-glass-reason'].size() >= 10
+    - name: isCrossplane
+      expression: >-
+        variables.user == 'system:serviceaccount:crossplane-system:crossplane' &&
+        request.operation == 'UPDATE' &&
+        object.spec.all(k, k == 'crossplane' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k in object.spec)
   validations:
-    - expression: "variables.isWriter || variables.isCollector || variables.specUnchanged || variables.isBreakGlass"
+    - expression: "variables.isWriter || variables.isCollector || variables.specUnchanged || variables.isBreakGlass || variables.isCrossplane"
       messageExpression: >-
         'desired state of ' + request.kind.kind + ' is owned by Git; commit the change through the Catalyst API (user ' + variables.user + ')'
       reason: Forbidden

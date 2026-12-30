@@ -1,5 +1,6 @@
-# k8s-ws-proxy — Catalyst-built Go binary that bridges HMAC-signed
-# WebSocket exec sessions onto the local kube-apiserver. Per
+# k8s-ws-proxy — Catalyst-built Go binary that bridges WebSocket exec
+# sessions, authenticated by an access certificate over TLS, onto the
+# local kube-apiserver. Per
 # docs/INVIOLABLE-PRINCIPLES.md the image is statically compiled, runs
 # as a non-root numeric UID, and ships nothing beyond the binary +
 # CA bundle.
@@ -42,6 +43,6 @@ COPY --from=build /k8s-ws-proxy /k8s-ws-proxy
 # account. Numeric form satisfies runAsNonRoot=true / runAsUser=65534.
 USER 65534:65534
 
-EXPOSE 8080
+EXPOSE 8443
 
 ENTRYPOINT ["/k8s-ws-proxy"]

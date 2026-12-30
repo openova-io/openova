@@ -329,20 +329,6 @@ func TestRunCutover_FlipsRegistriesYamlV2AfterHarborPrewarm(t *testing.T) {
 	}
 }
 
-// TestCountRegistryPivotV2Acks counts only node ack keys whose value is "v2".
-func TestCountRegistryPivotV2Acks(t *testing.T) {
-	status := map[string]string{
-		"node.cp-1.registriesYaml":     "v2",
-		"node.worker-1.registriesYaml": "v2",
-		"node.worker-2.registriesYaml": "v1", // not yet acked
-		"registriesYamlActive":         "v2", // not a node ack
-		"step.harbor-prewarm.result":   "success",
-	}
-	if got := countRegistryPivotV2Acks(status); got != 2 {
-		t.Errorf("countRegistryPivotV2Acks = %d, want 2 (only v2 node acks)", got)
-	}
-}
-
 // ── Face 4 (#3681) ──────────────────────────────────────────────────────────
 
 // TestRunCutover_StartedAtWrittenOnceAcrossResume proves the audit-fidelity

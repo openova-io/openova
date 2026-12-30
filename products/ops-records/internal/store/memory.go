@@ -27,10 +27,12 @@ type memData struct {
 	events     []IncidentEvent // in the order appended
 	problems   map[string]Problem
 	judgements map[string]Judgement
-	feedback   []Feedback  // in the order added
-	outbox     []OutboxRow // in the order enqueued
+	feedback   []Feedback   // in the order added
+	links      []ChangeLink // in the order added
+	outbox     []OutboxRow  // in the order enqueued
 	nextEvent  int64
 	nextFeed   int64
+	nextLink   int64
 }
 
 // NewMemory returns an empty in-memory store.
@@ -53,9 +55,11 @@ func (d *memData) clone() *memData {
 		problems:   make(map[string]Problem, len(d.problems)),
 		judgements: make(map[string]Judgement, len(d.judgements)),
 		feedback:   make([]Feedback, len(d.feedback)),
+		links:      make([]ChangeLink, len(d.links)),
 		outbox:     make([]OutboxRow, len(d.outbox)),
 		nextEvent:  d.nextEvent,
 		nextFeed:   d.nextFeed,
+		nextLink:   d.nextLink,
 	}
 	// Rows are stored in normal form, and a transaction replaces a row instead of changing
 	// it, so a shallow copy of each row is safe. MarkPublished changes a row in place, but
@@ -74,6 +78,7 @@ func (d *memData) clone() *memData {
 	}
 	copy(c.events, d.events)
 	copy(c.feedback, d.feedback)
+	copy(c.links, d.links)
 	copy(c.outbox, d.outbox)
 	return c
 }
@@ -305,6 +310,18 @@ func (t *memTx) ListFeedback(ctx context.Context, org, incidentID string) ([]Fee
 	return t.d.listFeedback(org, incidentID)
 }
 
+func (m *Memory) ListChangeLinks(ctx context.Context, org, incidentID string) (out []ChangeLink, err error) {
+	err = m.read(ctx, func(d *memData) error { out, err = d.listChangeLinks(org, incidentID); return err })
+	return out, err
+}
+
+func (t *memTx) ListChangeLinks(ctx context.Context, org, incidentID string) ([]ChangeLink, error) {
+	if err := t.check(ctx); err != nil {
+		return nil, err
+	}
+	return t.d.listChangeLinks(org, incidentID)
+}
+
 func (t *memTx) InsertSignal(ctx context.Context, s Signal) error {
 	if err := t.check(ctx); err != nil {
 		return err
@@ -459,6 +476,27 @@ func (t *memTx) AddFeedback(ctx context.Context, f Feedback) (int64, error) {
 	f.ID = t.d.nextFeed
 	t.d.feedback = append(t.d.feedback, normFeedback(f))
 	return f.ID, nil
+}
+
+func (t *memTx) AddChangeLink(ctx context.Context, c ChangeLink) (int64, error) {
+	if err := t.check(ctx); err != nil {
+		return 0, err
+	}
+	if err := ValidateChangeLink(c); err != nil {
+		return 0, err
+	}
+	if err := t.d.incidentRef(c.Organization, c.IncidentID); err != nil {
+		return 0, err
+	}
+	for _, l := range t.d.links {
+		if l.ChangeID == c.ChangeID {
+			return 0, ErrConflict
+		}
+	}
+	t.d.nextLink++
+	c.ID = t.d.nextLink
+	t.d.links = append(t.d.links, normChangeLink(c))
+	return c.ID, nil
 }
 
 func (t *memTx) Enqueue(ctx context.Context, o OutboxRow) error {
@@ -635,6 +673,19 @@ func (d *memData) listFeedback(org, incidentID string) ([]Feedback, error) {
 	for _, f := range d.feedback {
 		if f.IncidentID == incidentID {
 			out = append(out, normFeedback(f))
+		}
+	}
+	return out, nil
+}
+
+func (d *memData) listChangeLinks(org, incidentID string) ([]ChangeLink, error) {
+	if _, err := d.getIncident(org, incidentID); err != nil {
+		return nil, err
+	}
+	var out []ChangeLink
+	for _, c := range d.links {
+		if c.IncidentID == incidentID {
+			out = append(out, normChangeLink(c))
 		}
 	}
 	return out, nil

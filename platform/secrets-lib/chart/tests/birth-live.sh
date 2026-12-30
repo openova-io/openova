@@ -21,8 +21,11 @@
 #       overwriting, listing and creating below another namespace;
 #   L4  a peer that lost the value: the run rewrites it there, fails with exit
 #       3 and names region B;
-#   L5  an unreachable peer: exit 1, names region B, and nothing is written in
-#       A either;
+#   L5  a peer that is not there yet: while nothing listens at B's address, and
+#       then while B's store does not know this region (a login mount without
+#       this role), the run logs on every try the region and its answer and
+#       writes nothing in A or B; once B accepts the login the same run writes
+#       one value in both (version 1), exit 0;
 #   L6  a namespace that peerTrust.birthNamespaces does not list (other): no
 #       identity token for the peers, exit 1, nothing is written in A;
 #   L7  a named key and a placeholder (SEC-201), after every run above: the
@@ -85,6 +88,16 @@
 #       once the role binds the rendered names, writes acme/shared/late/e1 in
 #       A and B (version 1, one value); a 403 for another reason fails the run
 #       at once (exit 1), nothing written.
+#   L15 a follower region (primary false, values pushed): while the mounted
+#       Secret of a received value holds epoch 1 and the plan wants epoch 2,
+#       the Job writes nothing and logs only that it waits, once a second;
+#       once the Secret holds epoch 2 it writes the readers' e2 paths from the
+#       e2 value (a reader's path that holds a value is kept); a second run
+#       writes nothing; a reader of a local value that holds a value while the
+#       value's path is absent: exit 1, nothing written.
+#   L16 the birth Job of that follower: its mountedCopies copy of a received
+#       value waits the same way (epoch 1 held, nothing written) and, at
+#       epoch 2, is written from the e2 value; a second run writes nothing.
 #
 # The stand-ins: the Job and the reconciler log in through a `jwt` mount
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
@@ -137,7 +150,8 @@ for _ in $(seq 40); do
 done
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 AURL="http://127.0.0.1:$PA"; BURL="http://127.0.0.1:$PB"
-host() { printf 'http://openbao-%s.openbao.svc.cluster.local:8200' "$1"; }
+# A peer is named by its TLS listener: a fresh install renders stage tls.
+host() { printf 'https://openbao-%s.openbao.svc.cluster.local:8202' "$1"; }
 
 # ── bp-openbao's desired state for each region ────────────────────────────
 (cd "$OB" && { ls charts/*.tgz >/dev/null 2>&1 || helm dependency build >/dev/null; }) || die "helm dependency build of bp-openbao failed"
@@ -181,13 +195,13 @@ helm template fx "$FX" --namespace acme > "$TMP/fx.yaml"
 block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ || /^[^ ]/) { exit } on { sub(/^    /, ""); print }' "${2:-$TMP/fx.yaml}"; }
 block birth.sh > "$TMP/birth.sh"
 block plan | grep . > "$TMP/plan"
-envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | head -n 1; }
+envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | sed -n 1p; }
 [ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
 # jobsa <render>: the account of the render's birth or seed Job, which
 # secrets-lib names per release, <release>-secrets-birth; the Job's token names it.
-jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | head -n 1; }
+jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | sed -n 1p; }
 JOBSA="$(jobsa "$TMP/fx.yaml")"
 [ "$JOBSA" = fx-secrets-birth ] || die "the rendered Job of release fx runs as '$JOBSA', not fx-secrets-birth"
 # The same chart, still released in acme, with the namespace input org-services (L9).
@@ -260,6 +274,69 @@ for rel in blog-a blog-b; do
   block plan "$TMP/fx13-$rel.yaml" | grep . > "$TMP/plan13-$rel"
   block birth.sh "$TMP/fx13-$rel.yaml" | cmp -s - "$TMP/birth.sh" || die "the birth script of release $rel is not the one of fx"
 done
+# The same chart in a follower region, its values pushed by the primary (L15).
+FX15="$TMP/fx15"; cp -R "$FX" "$FX15"
+cat > "$FX15/templates/all.yaml" <<'EOF'
+{{- $in := dict "ctx" . "secrets" .Values.generatedSecrets "peers" .Values.peers "primary" .Values.primary "self" .Values.self }}
+{{- if hasKey .Values "pushToPeers" }}{{ $_ := set $in "pushToPeers" .Values.pushToPeers }}{{ end }}
+{{- include "openova.generatedSecrets" $in }}
+EOF
+cat > "$FX15/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: false
+pushToPeers: true
+openova: {secrets: {birthReaders: [{namespace: acme, readers: [external-dns/pdns-api, powerdns-admin/pdns-api-credentials, catalyst/acme-local]}]}}
+generatedSecrets:
+  a15:
+    delivery: synced
+    registerId: r-a15
+    epoch: 2
+    seedFrom: {name: a15-old, key: k}
+    readers:
+      - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
+  b15:
+    delivery: synced
+    registerId: r-b15
+    epoch: 2
+    sharedAcrossRegions: false
+    seedFrom: {name: never-made, key: token}
+    readers:
+      - {namespace: catalyst, name: acme-local, keys: [token], chart: bp-catalyst-platform}
+  c15:
+    delivery: synced
+    registerId: r-c15
+    epoch: 2
+    seedFrom: {name: c15-old, key: k}
+    readers:
+      - {namespace: powerdns-admin, name: pdns-api-credentials, keys: [api-key, url], chart: bp-powerdns-admin}
+EOF
+helm template fx "$FX15" --namespace acme > "$TMP/fx15.yaml" 2> "$TMP/fx15.err" || die "the follower chart does not render: $(cat "$TMP/fx15.err")"
+block birth.sh "$TMP/fx15.yaml" > "$TMP/birth15.sh"
+block plan "$TMP/fx15.yaml" | grep . > "$TMP/plan15all"
+# The same follower with a mountedCopies copy of its received value (L16): the
+# render's birth Job (ConfigMap and Job <release>-secrets-birth-*), not its seed Job, in fx16b.
+FX16="$TMP/fx16"; cp -R "$FX15" "$FX16"
+cat > "$FX16/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: false
+pushToPeers: true
+openova: {secrets: {birthReaders: [{namespace: acme, readers: [external-dns/pdns-api]}]}}
+generatedSecrets:
+  a16:
+    delivery: synced
+    registerId: r-a16
+    epoch: 2
+    seedFrom: {name: a16-old, key: k}
+    mountedCopies: [{serviceAccount: app}]
+    readers:
+      - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
+EOF
+helm template fx "$FX16" --namespace acme > "$TMP/fx16.yaml" 2> "$TMP/fx16.err" || die "the follower chart with a mounted copy does not render: $(cat "$TMP/fx16.err")"
+awk '/^---/ { if (k) printf "%s", b; b = ""; k = 0 } { b = b $0 "\n" } /^  name: [a-z0-9-]+-secrets-birth-[0-9a-f]+$/ { k = 1 } END { if (k) printf "%s", b }' "$TMP/fx16.yaml" > "$TMP/fx16b.yaml"
+block birth.sh "$TMP/fx16b.yaml" > "$TMP/birth16.sh"
+block plan "$TMP/fx16b.yaml" | grep . > "$TMP/plan16all"
 
 # ── the login stand-in ────────────────────────────────────────────────────
 openssl genrsa -out "$TMP/jwt.key" 2048 2>/dev/null
@@ -290,10 +367,13 @@ setup() {  # $1 address $2 desired dir: what the self-initialisation leaves behi
 reconcile() {  # $1 address $2 desired dir
   mint openbao openbao-config > "$TMP/sa-config.jwt"
   BAO_ADDR="$1" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 MAX_TICKS=1 \
-    CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
+    BAO_CACERT="$TMP/listener-ca.crt" CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
     timeout 120 sh "$OB/files/openbao-config-reconcile.sh" >> "$TMP/reconcile.log" 2>&1 || true
 }
 mkdir -p "$TMP/home-a" "$TMP/home-b"
+# The dev servers listen plain on loopback, so the CA file the reconciler
+# requires is never read; the TLS path is the chart render's (pki-render).
+: > "$TMP/listener-ca.crt"
 HOME="$TMP/home-a" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
 HOME="$TMP/home-b" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
 for u in "$AURL" "$BURL"; do
@@ -317,7 +397,7 @@ run() {
   mkdir -p "$TMP/work"; mint "$1" "$(jobsa "$fxy")" > "$TMP/job.jwt"
   BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
     SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
-    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
+    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" BAO_CACERT="$TMP/listener-ca.crt" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
   return "$rc"
 }
 rd() { curl -s "${RT[@]}" "$1/v1/mounted/data/$2" | jq -r '.data.data.password // empty'; }
@@ -376,10 +456,40 @@ else fail "L4 rc=$rc: $(tr '\n' ' ' < "$TMP/run4.log")"; fi
 
 # ── L5 / L6 ───────────────────────────────────────────────────────────────
 printf 'acme/shared/fresh/e1 32 0 - all\n' > "$TMP/plan5"
-rc=0; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://127.0.0.1:$((PB + 5))" || rc=$?
-if [ "$rc" = 1 ] && grep -q "FATAL: region $B: " "$TMP/run5.log" && [ "$(ver "$AURL" acme/shared/fresh/e1)" = 0 ]; then
-  pass "L5 an unreachable peer: exit 1, region $B named, nothing written in A"
-else fail "L5 rc=$rc: $(tr '\n' ' ' < "$TMP/run5.log")"; fi
+# The curl in front of the birth script sends B's requests to the address in
+# file peer5: first a port where nothing listens, then B itself.
+l5=""; P5=acme/shared/fresh/e1
+REAL_CURL="$(command -v curl)"; export REAL_CURL
+mkdir -p "$TMP/late-peer"
+cat > "$TMP/late-peer/curl" <<'EOF'
+#!/bin/bash
+to="$(cat "$PEER5")"; a=()
+for x in "$@"; do a+=("${x/#http:\/\/peer.invalid/$to}"); done
+exec "$REAL_CURL" "${a[@]}"
+EOF
+chmod +x "$TMP/late-peer/curl"
+export PEER5="$TMP/peer5"
+# waits5 <text>: the run logs <text> three times and lives, and nothing is written.
+waits5() {
+  local n=0
+  for _ in $(seq 120); do n="$(grep -cF "$1" "$TMP/run5.log" 2>/dev/null || true)"; [ "${n:-0}" -ge 3 ] && break; sleep 0.5; done
+  kill -0 "$p5" 2>/dev/null && [ "${n:-0}" -ge 3 ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 00 ]
+}
+ROLE5="$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme"
+curl -sf "${RT[@]}" "$ROLE5" | jq -c .data > "$TMP/role5.json"
+curl -sf "${RT[@]}" -X DELETE "$ROLE5" || l5="$l5 role-kept"
+echo "http://127.0.0.1:$((PB + 5))" > "$PEER5"
+( export PATH="$TMP/late-peer:$PATH" LOGIN_WAIT_SECONDS=1; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://peer.invalid" ) & p5=$!; PIDS+=("$p5")
+waits5 "its store does not answer at http://peer.invalid" || l5="$l5 no-wait-unreachable"
+echo "$BURL" > "$PEER5.new"; mv "$PEER5.new" "$PEER5"
+waits5 "its store at http://peer.invalid answers HTTP 400 (" || l5="$l5 no-wait-refused"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d @"$TMP/role5.json" "$ROLE5" || l5="$l5 role-not-back"
+rc=0; wait "$p5" || rc=$?
+v5="$(rd "$AURL" $P5)"
+[ "$rc" = 0 ] && [ "${#v5}" = 32 ] && [ "$(rd "$BURL" $P5)" = "$v5" ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 11 ] || l5="$l5 after(rc=$rc)"
+grep -q "waiting for region $B, try 3: .*Nothing is written" "$TMP/run5.log" || l5="$l5 text"
+[ -z "$l5" ] && pass "L5 a peer that is not there yet: the run names region $B and its answer on every try, writes nothing, and once the peer accepts the login writes one value in A and B" \
+  || fail "L5$l5: $(tr '\n' ' ' < "$TMP/run5.log")"
 printf 'other/shared/fresh/e1 32 0 - all\n' > "$TMP/plan6"
 rc=0; PLAN="$TMP/plan6" run other "$TMP/run6.log" || rc=$?
 if [ "$rc" = 1 ] && grep -q "no identity token of role openbao-peer-birth-other for peer $B" "$TMP/run6.log" && [ "$(ver "$AURL" other/shared/fresh/e1)" = 0 ]; then
@@ -409,7 +519,8 @@ else fail "L8 rc=$rc $(docof "$AURL" $MC) v$(ver "$AURL" $MC): $(tr '\n' ' ' < "
 NS9=org-services/sa/auth/auth-signing/e1
 l9=""
 [ "$(cat "$TMP/plan9")" = "$NS9 32 0 - self" ] || l9="$l9 plan($(tr '\n' ';' < "$TMP/plan9"))"
-[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 3 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
+# Four objects: the three of the birth Job and its listener trust Certificate (SEC-330).
+[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 4 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
 rc=0; PLAN="$TMP/plan9" run acme "$TMP/run9a.log" || rc=$?
 [ "$rc" = 1 ] && grep -q "no create right on mounted/data/$NS9" "$TMP/run9a.log" && [ "$(ver "$AURL" $NS9)" = 0 ] \
   || l9="$l9 acme-job(rc=$rc v$(ver "$AURL" $NS9): $(tr '\n' ' ' < "$TMP/run9a.log"))"
@@ -515,8 +626,8 @@ D11=openova/apps/acme/db-owner/e1; F11=openova/apps/acme/api-key/e1; K11=openova
 for l in "$D11 32 0 seed:app-db/password all" "$F11 43 0 seed:never-made/api-key self" "$K11 32 0 seed:changed/password self"; do
   grep -qxF "$l" "$TMP/plan11" || die "the rendered seed plan lacks the line '$l': $(tr '\n' ';' < "$TMP/plan11")"
 done
-[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
-  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not secrets-seed-<hash> on mount secret with peer $B and three lines"
+[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
+  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not <release>-secrets-seed-<hash> on mount secret with peer $B and three lines"
 names11="$(sed -n 's/^    resourceNames: //p' "$TMP/fx11.yaml" | jq -r '.[]' | tr '\n' ' ')"
 [ "$names11" = "app-db changed never-made " ] || die "the rendered Role of L11 names: $names11"
 pol=""; for n in $names11; do [ "$n" = changed ] || pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done
@@ -729,6 +840,107 @@ v14="$(rd "$AURL" $P14)"
   && grep -q 'login as secrets-birth on auth/login-jwt: the store does not bind this ServiceAccount yet (service account name not authorized)' "$TMP/run14.log" \
   || l14="$l14 after(rc=$rc A=${#v14}: $(tr '\n' ' ' < "$TMP/run14.log"))"
 [ -z "$l14" ] && pass "L14 a store whose role secrets-birth binds only secrets-birth: the Job of fx-secrets-birth is refused (403, service account name not authorized), logs in again every second with nothing written, and once the role binds *-secrets-birth writes $P14 in A and B (version 1, 32 characters, one value); a 403 for another reason fails the run at once (exit 1), nothing written" || fail "L14:$l14"
+
+# ── L15 ───────────────────────────────────────────────────────────────────
+# A follower region (primary false, its values pushed by the primary): the Job
+# of fx15 writes reader copies only, from the mounted Secret of each received
+# value, and only once that Secret holds the epoch its path names. The mounted
+# Secrets are the files of vol15, as the Job's volumes copy-0 (a15) and copy-1
+# (c15) mount them: the value under password, the epoch beside it. The values
+# at A15 and C15 in A stand in for the primary's push.
+A15=openova/apps/acme/a15/e2; B15=openova/apps/acme/b15/e2; C15=openova/apps/acme/c15/e2
+XA15=openova/apps/external-dns/pdns-api/e2; XB15=openova/apps/catalyst/acme-local/e2; XC15=openova/apps/powerdns-admin/pdns-api-credentials/e2
+l15=""
+[ "$(cat "$TMP/plan15all")" = "$(printf '%s\n' "$A15 0 0 received:/etc/secrets-birth/copy-0/password self" "$XA15 0 0 reader:bp-external-dns:api-key self" \
+  "$B15 32 0 seed:never-made/token self" "$XB15 0 0 reader:bp-catalyst-platform:token self" \
+  "$C15 0 0 received:/etc/secrets-birth/copy-1/password self" "$XC15 0 0 reader:bp-powerdns-admin:api-key,url self")" ] \
+  || die "the rendered plan of L15: $(tr '\n' ';' < "$TMP/plan15all")"
+[ "$(envof BAO_ROLE "$TMP/fx15.yaml")" = secrets-birth-readers-acme ] || die "the follower Job of L15 logs in as $(envof BAO_ROLE "$TMP/fx15.yaml")"
+[ "$(grep -c '^    force-sync: "2"$' "$TMP/fx15.yaml")" = 2 ] && [ "$(grep -c '^        "epoch": "2"$' "$TMP/fx15.yaml")" = 2 ] \
+  || die "the ExternalSecrets of a15 and c15 do not follow epoch 2 (the force-sync annotation and the epoch key)"
+names15="$(sed -n 's/^    resourceNames: //p' "$TMP/fx15.yaml" | jq -r '.[]' | tr '\n' ' ')"
+[ "$names15" = "never-made " ] || die "the rendered Role of L15 names: $names15"
+pol=" path \"$KS/never-made\" { capabilities = [\"read\"] }"
+jq -n --arg p "$pol" '{policy: $p}' | curl -sf "${RT[@]}" -X PUT -o /dev/null -d @- "$AURL/v1/sys/policies/acl/kube-standin" || die "the stand-in policy of L15 was refused"
+kube_token
+sed "s|/etc/secrets-birth/|$TMP/vol15/|" "$TMP/plan15all" > "$TMP/plan15"
+# vol15 <volume> <value> <epoch>: the mounted Secret turns, its value first.
+vol15() { mkdir -p "$TMP/vol15/$1"; printf '%s' "$2" > "$TMP/vol15/$1/password"; printf '%s' "$3" > "$TMP/vol15/$1/epoch"; }
+OA15="$(openssl rand -hex 16)"; OC15="$(openssl rand -hex 16)"; VA15="$(openssl rand -hex 16)"; VC15="$(openssl rand -hex 16)"
+vol15 copy-0 "$OA15" 1; vol15 copy-1 "$OC15" 1
+for p in "$A15=$VA15" "$C15=$VC15" "${A15%/e2}/e3=$VA15" "${C15%/e2}/e3=$VC15"; do
+  curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"data\":{\"password\":\"${p#*=}\"}}" "$AURL/v1/secret/data/${p%%=*}" || die "writing ${p%%=*} in A failed"
+done
+# none15 <when>: nothing written in A or B; the reader's path another wrote is kept at version 1.
+none15() {
+  [ "$(sver "$AURL" $B15)$(sver "$AURL" $XB15)$(sver "$AURL" $XC15)$(sver "$AURL" $XA15)" = 0001 ] \
+    && [ "$(sver "$BURL" $B15)$(sver "$BURL" $XB15)$(sver "$BURL" $XC15)" = 000 ] || l15="$l15 written-$1"
+}
+run15() { ( export EPOCH_WAIT_SECONDS=1; FXY="$TMP/fx15.yaml" BIRTH="$TMP/birth15.sh" PLAN="$2" run acme "$1" ); }
+NA15="secrets-birth: $A15: its Secret holds epoch 1, this run writes epoch 2: not yet, again in 1 s"
+NC15="secrets-birth: $C15: its Secret holds epoch 1, this run writes epoch 2: not yet, again in 1 s"
+run15 "$TMP/run15.log" "$TMP/plan15" & p15=$!; PIDS+=("$p15")
+for _ in $(seq 60); do w15="$(grep -cxF "$NA15" "$TMP/run15.log" 2>/dev/null || true)"; [ "${w15:-0}" -ge 3 ] && break; sleep 0.5; done
+kill -0 "$p15" 2>/dev/null && [ "${w15:-0}" -ge 3 ] && ! grep -qvxF "$NA15" "$TMP/run15.log" || l15="$l15 no-wait-a15(waits=${w15:-0}: $(tr '\n' ' ' < "$TMP/run15.log"))"
+none15 while-a15-holds-epoch-1
+vol15 copy-0 "$VA15" 2
+for _ in $(seq 60); do w15="$(grep -cxF "$NC15" "$TMP/run15.log" 2>/dev/null || true)"; [ "${w15:-0}" -ge 2 ] && break; sleep 0.5; done
+kill -0 "$p15" 2>/dev/null && [ "${w15:-0}" -ge 2 ] && ! grep -qvxF -e "$NA15" -e "$NC15" "$TMP/run15.log" || l15="$l15 no-wait-c15(waits=${w15:-0}: $(tr '\n' ' ' < "$TMP/run15.log"))"
+none15 while-c15-holds-epoch-1
+vol15 copy-1 "$VC15" 2
+rc=0; wait "$p15" || rc=$?
+vb15="$(srd "$AURL" $B15)"
+[ "$rc" = 0 ] && [ "$(srd "$AURL" $XC15)" = "$VC15" ] && [ "$(sver "$AURL" $XC15)" = 1 ] || l15="$l15 from-the-e2-value(rc=$rc: $(tr '\n' ' ' < "$TMP/run15.log"))"
+[ "$(srd "$AURL" $XA15)" = another-writer ] && [ "$(sver "$AURL" $XA15)" = 1 ] || l15="$l15 not-kept"
+[ "${#vb15}" = 32 ] && [ "$(srd "$AURL" $XB15)" = "$vb15" ] && [ "$(sver "$BURL" $B15)$(sver "$BURL" $XB15)$(sver "$BURL" $XC15)" = 000 ] || l15="$l15 local(${#vb15})"
+for l in "$XC15: written in $A for bp-powerdns-admin (keys api-key,url) from the value received" "$XA15: present in $A" \
+         "$XB15: written in $A for bp-catalyst-platform (keys token)"; do
+  grep -qxF "secrets-birth: $l" "$TMP/run15.log" || l15="$l15 log[$l]"
+done
+! grep -qF -e "$VA15" -e "$VC15" -e "$OA15" -e "$OC15" -e "${vb15:-no-value}" "$TMP/run15.log" || l15="$l15 value-in-log"
+rc=0; run15 "$TMP/run15b.log" "$TMP/plan15" || rc=$?
+[ "$rc" = 0 ] && ! grep -q -e ': written in ' -e 'not yet' "$TMP/run15b.log" && [ "$(sver "$AURL" $XC15)$(sver "$AURL" $XB15)$(sver "$AURL" $B15)$(sver "$AURL" $XA15)" = 1111 ] \
+  || l15="$l15 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run15b.log"))"
+# A reader of the local value b15 holds a value at e3 while b15's path is absent: exit 1, nothing written.
+sed 's|/e2 |/e3 |' "$TMP/plan15" > "$TMP/plan15e3"
+vol15 copy-0 "$VA15" 3; vol15 copy-1 "$VC15" 3
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"data":{"password":"another-writer"}}' "$AURL/v1/secret/data/${XB15%/e2}/e3" || die "writing ${XB15%/e2}/e3 first failed"
+rc=0; run15 "$TMP/run15c.log" "$TMP/plan15e3" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: secret/data/${XB15%/e2}/e3 is present while ${B15%/e2}/e3 is absent in $A: raise the epoch" "$TMP/run15c.log" \
+  && [ "$(sver "$AURL" "${B15%/e2}/e3")$(sver "$AURL" "${XA15%/e2}/e3")$(sver "$AURL" "${XC15%/e2}/e3")" = 000 ] && ! grep -q ': written in ' "$TMP/run15c.log" \
+  || l15="$l15 squatted-local(rc=$rc: $(tr '\n' ' ' < "$TMP/run15c.log"))"
+[ -z "$l15" ] && pass "L15 a follower region: while the mounted Secret of $A15 holds epoch 1 the Job logs epoch 1 against 2 once a second and writes nothing, and so for $C15; once each holds epoch 2 it writes $XC15 from c15's e2 value (not the e1 value the Secret held, not a15's), keeps $XA15 that another wrote, and writes a new value of 32 to $B15 and $XB15 (not as received), in A only; a second run writes nothing; at e3 a reader of b15 that holds a value while b15's path is absent: exit 1, nothing written" || fail "L15:$l15"
+
+# ── L16 ───────────────────────────────────────────────────────────────────
+# The birth Job of the same follower copies the received value to its
+# mountedCopies path (source epoch:<file>) only once the mounted Secret holds
+# the epoch the path names. The mounted Secret is the files of vol16, as the
+# Job's volume copy-0 mounts it: the value under password, the epoch beside it.
+M16=acme/sa/app/a16/e2
+l16=""
+[ "$(cat "$TMP/plan16all")" = "$M16 0 0 epoch:/etc/secrets-birth/copy-0/password self" ] || die "the rendered birth plan of L16: $(tr '\n' ';' < "$TMP/plan16all")"
+[ "$(envof MOUNT "$TMP/fx16b.yaml")" = mounted ] && [ "$(envof BAO_ROLE "$TMP/fx16b.yaml")" = secrets-birth ] \
+  || die "the birth Job of L16 writes in $(envof MOUNT "$TMP/fx16b.yaml") as $(envof BAO_ROLE "$TMP/fx16b.yaml")"
+sed "s|/etc/secrets-birth/|$TMP/vol16/|" "$TMP/plan16all" > "$TMP/plan16"
+# vol16 <value> <epoch>: the mounted Secret turns, its value first.
+vol16() { mkdir -p "$TMP/vol16/copy-0"; printf '%s' "$1" > "$TMP/vol16/copy-0/password"; printf '%s' "$2" > "$TMP/vol16/copy-0/epoch"; }
+O16="$(openssl rand -hex 16)"; V16="$(openssl rand -hex 16)"
+vol16 "$O16" 1
+run16() { ( export EPOCH_WAIT_SECONDS=1; FXY="$TMP/fx16b.yaml" BIRTH="$TMP/birth16.sh" PLAN="$TMP/plan16" run acme "$1" ); }
+N16="secrets-birth: $M16: its Secret holds epoch 1, this run writes epoch 2: not yet, again in 1 s"
+run16 "$TMP/run16.log" & p16=$!; PIDS+=("$p16")
+for _ in $(seq 60); do w16="$(grep -cxF "$N16" "$TMP/run16.log" 2>/dev/null || true)"; [ "${w16:-0}" -ge 3 ] && break; sleep 0.5; done
+kill -0 "$p16" 2>/dev/null && [ "${w16:-0}" -ge 3 ] && ! grep -qvxF "$N16" "$TMP/run16.log" && [ "$(ver "$AURL" $M16)$(ver "$BURL" $M16)" = 00 ] \
+  || l16="$l16 no-wait(waits=${w16:-0}: $(tr '\n' ' ' < "$TMP/run16.log"))"
+vol16 "$V16" 2
+rc=0; wait "$p16" || rc=$?
+[ "$rc" = 0 ] && [ "$(rd "$AURL" $M16)" = "$V16" ] && [ "$(ver "$AURL" $M16)$(ver "$BURL" $M16)" = 10 ] && grep -qxF "secrets-birth: $M16: written in $A" "$TMP/run16.log" \
+  || l16="$l16 from-the-e2-value(rc=$rc: $(tr '\n' ' ' < "$TMP/run16.log"))"
+! grep -qF -e "$O16" -e "$V16" "$TMP/run16.log" || l16="$l16 value-in-log"
+rc=0; run16 "$TMP/run16b.log" || rc=$?
+[ "$rc" = 0 ] && grep -qxF "secrets-birth: $M16: present in $A" "$TMP/run16b.log" && ! grep -q -e ': written in ' -e 'not yet' "$TMP/run16b.log" && [ "$(ver "$AURL" $M16)" = 1 ] \
+  || l16="$l16 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run16b.log"))"
+[ -z "$l16" ] && pass "L16 a follower region's birth Job: while the mounted Secret of a16 holds epoch 1 it logs epoch 1 against 2 once a second and writes nothing to the mounted copy $M16; once it holds epoch 2 it writes $M16 in $A only from the e2 value (not the e1 value the Secret held); a second run writes nothing" || fail "L16:$l16"
 
 if [ "$FAIL" -ne 0 ]; then tail -30 "$TMP/reconcile.log"; echo "FAIL: secrets-lib birth Job against two OpenBao servers"; exit 1; fi
 echo "PASS: secrets-lib birth Job — a shared tier B value in every region, a second run changes nothing"

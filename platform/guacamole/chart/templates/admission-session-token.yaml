@@ -1,0 +1,71 @@
+{{- /*
+The admission policy of the session account's token (ACC-131), failing closed.
+
+The service account access-session exists in every namespace that holds a
+session pod, and the OpenBao auth role access-session admits a token of that
+account from any namespace (platform/openbao/chart/templates/_config.tpl): a
+token of it opens the store's access-session policy. Its one legitimate
+holder is the session pod's mount: the kubelet asks for the token on the
+pod's behalf, as the node, bound to the pod (the mount driver's
+tokenRequests), and the pod's containers mount no token
+(templates/admission-session-pods.yaml).
+
+So a TokenRequest for the account access-session (CREATE of the subresource
+serviceaccounts/token, in every namespace) is admitted only when the
+requester is a node (the user system:node:<name> in the group system:nodes)
+and the token is bound to a Pod (spec.boundObjectRef.kind Pod). Everyone else
+is refused: a namespace admin, who may otherwise create tokens of every
+account of the namespace, and the access controller, which never needs that
+token. A TokenRequest for any other account passes every rule.
+
+No parameter object (paramKind). Rendered in every region with access.enabled
+and access.session.admissionPolicy, as access-session-pods. Rollback: if the
+session mounts are refused, delete the binding access-session-token first,
+then revert. core/cmd/cert-manager-dynadot-webhook/accesssessionpods
+evaluates this render with the API server's admission evaluator, and the gate
+check ACC-G05 proves it on a Sovereign's API server.
+*/ -}}
+{{- if and .Values.access.enabled .Values.access.session.admissionPolicy }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: access-session-token
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["serviceaccounts/token"]
+  variables:
+    - name: forSession
+      expression: "request.name == 'access-session'"
+    - name: byNode
+      expression: >-
+        request.userInfo.username.startsWith('system:node:') &&
+        has(request.userInfo.groups) && 'system:nodes' in request.userInfo.groups
+    - name: boundToPod
+      expression: >-
+        has(object.spec.boundObjectRef) && has(object.spec.boundObjectRef.kind) &&
+        object.spec.boundObjectRef.kind == 'Pod'
+  validations:
+    - expression: "!variables.forSession || variables.byNode"
+      message: "only a node obtains a token of the service account access-session, for a session pod's mount"
+      reason: Forbidden
+    - expression: "!variables.forSession || variables.boundToPod"
+      message: "a token of the service account access-session is bound to a pod"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: access-session-token
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+spec:
+  policyName: access-session-token
+  validationActions: ["Deny"]
+{{- end }}

@@ -29,6 +29,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -48,7 +49,7 @@ func callWipeDeployment(h *Handler, id, query, bodyJSON string) *httptest.Respon
 	if query != "" {
 		url += "?" + query
 	}
-	req := httptest.NewRequest(http.MethodPost, url, bytes.NewBufferString(bodyJSON))
+	req := adminRequest(http.MethodPost, url, bytes.NewBufferString(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	return w
@@ -423,7 +424,7 @@ func TestWipeBody_CredentialsMapReachesTheCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := deploymentCredentials(cp, "hetzner", body.Credentials, provisioner.Request{}, "")
+	got := providergroup.Credentials(cp, "hetzner", body.Credentials, provisioner.Request{}, "")
 	want := map[string]string{
 		"hcloud_token":              "fake-hetzner-token-1234567890",
 		"object_storage_access_key": "FAKEACCESSKEY1234567",
@@ -556,7 +557,7 @@ func callWipeDeploymentConfirm(h *Handler, id, confirm, bodyJSON string) *httpte
 	r := chi.NewRouter()
 	r.Post("/api/v1/deployments/{id}/wipe", h.WipeDeployment)
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/wipe", bytes.NewBufferString(bodyJSON))
+	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+id+"/wipe", bytes.NewBufferString(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	if confirm != "" {
 		req.Header.Set("X-Confirm-Sovereign-FQDN", confirm)

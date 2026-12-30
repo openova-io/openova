@@ -1,12 +1,14 @@
 package api
 
 import (
-	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/openova-io/openova/products/chargeback/internal/access"
-	"github.com/openova-io/openova/products/chargeback/internal/collector/huawei"
+	"github.com/openova-io/openova/products/chargeback/internal/collector"
+	"github.com/openova-io/openova/products/chargeback/internal/sourcekind"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
@@ -18,9 +20,10 @@ import (
 // #6859 had scoped the source. This is the operator's explicit, audited way
 // to take those hours off the bill.
 //
-// The excluded set is recomputed from the source's inventory with the same
-// ScopeMatcher the collector uses, so the purge can never disagree with what
-// the collector keeps. Operator-only; the customer never rewrites its ledger.
+// The excluded set is recomputed from the source's inventory by the source
+// kind's own collector (its PurgeSource), with the scope rule that collector
+// applies while collecting, so the purge can never disagree with what the
+// collector keeps. Operator-only; the customer never rewrites its ledger.
 func (h *Handler) purgeExcluded(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireSovereign(w, r, access.CustomersManage); !ok {
 		return
@@ -30,9 +33,10 @@ func (h *Handler) purgeExcluded(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	matcher := huawei.ScopeMatcher{Token: src.ScopeToken}
-	if !matcher.Enabled() {
-		writeErr(w, http.StatusBadRequest, "the source has no scope token; nothing is excluded")
+	c, _ := collector.Get(src.Kind)
+	purger, ok := c.(collector.Purger)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "a source of kind "+src.Kind+" has no scope to purge")
 		return
 	}
 	items, err := h.Store.ListInventory(r.Context(), src.ID)
@@ -40,21 +44,17 @@ func (h *Handler) purgeExcluded(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	resources := make([]huawei.Resource, 0, len(items))
-	for _, it := range items {
-		attrs := map[string]any{}
-		if len(it.Attrs) > 0 {
-			_ = json.Unmarshal(it.Attrs, &attrs)
+	req := &sourcekind.Purge{ScopeToken: src.ScopeToken, Inventory: items}
+	if err := purger.PurgeSource(sourcekind.WithPurge(r.Context(), req), collectorSource(src)); err != nil {
+		if errors.Is(err, sourcekind.ErrNoScope) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
 		}
-		resources = append(resources, huawei.Resource{ID: it.ResourceID, Kind: it.Kind, Name: it.Name, Attrs: attrs})
+		slog.Error("purge excluded", "source", src.ID, "error", err)
+		writeErr(w, http.StatusInternalServerError, "the excluded resources could not be computed: "+err.Error())
+		return
 	}
-	_, excluded := matcher.Partition(resources)
-	ids := make([]string, 0, len(excluded))
-	kinds := map[string]bool{}
-	for _, x := range excluded {
-		ids = append(ids, x.ID)
-		kinds[x.Kind] = true
-	}
+	ids := req.Excluded
 	deleted, err := h.Store.DeleteUsageForResources(r.Context(), src.ID, ids)
 	if err != nil {
 		storeErr(w, err)
@@ -64,9 +64,9 @@ func (h *Handler) purgeExcluded(w http.ResponseWriter, r *http.Request) {
 	// deleted in the inventory so the resources page and the recommendations
 	// stop listing them (the collector keeps them marked on every pass).
 	now := h.Now()
-	for _, x := range excluded {
+	for _, id := range ids {
 		at := now
-		if err := h.Store.SetInventoryBounds(r.Context(), src.ID, x.ID, nil, &at); err != nil {
+		if err := h.Store.SetInventoryBounds(r.Context(), src.ID, id, nil, &at); err != nil {
 			storeErr(w, err)
 			return
 		}

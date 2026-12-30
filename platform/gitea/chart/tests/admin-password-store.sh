@@ -21,7 +21,9 @@
 #       key password into ClusterSecretStore vault-hw-b at the same path,
 #       IfNotExists; the seed Job still reaches this region only, so no Job
 #       logs in at a peer.
-#   A4  a secondary: the same ExternalSecret, no seed Job, no PushSecret.
+#   A4  a secondary: the same ExternalSecret, no line of the admin credential
+#       in the birth Job (whose plan holds the reader copy of
+#       provider-pack-reader, provider-pack-reader.sh), no PushSecret.
 #   A5  refused renders: selfRegion none of two region ids; selfRegion empty
 #       with region ids; giteaAdmin.secretName that no generatedSecrets key
 #       names.
@@ -54,6 +56,8 @@ q() { yq -N "$1" "$2"; }
 count() { yq -N "$1" "$2" | grep -c . || true; }
 es='select(.kind == "ExternalSecret" and .metadata.name == "gitea-admin-secret")'
 seedcm='select(.kind == "ConfigMap" and .metadata.labels["app.kubernetes.io/name"] == "secrets-birth") | .data.plan'
+# The plan's lines of the admin credential: the plan holds one of each value.
+admin_plan() { q "$seedcm" "$1" | grep -F "$path " || true; }
 path=openova/apps/gitea/gitea-admin-secret/e1
 
 echo "[admin-password-store] A1 one region"
@@ -64,7 +68,7 @@ want "A1 remote key" "$path password" "$(q "$es | .spec.data[0].remoteRef.key + 
 want "A1 target" "gitea-admin-secret Owner" "$(q "$es | .spec.target.name + \" \" + .spec.target.creationPolicy" "$tmp/one.yaml")"
 want "A1 username" gitea_admin "$(q "$es | .spec.target.template.data.username" "$tmp/one.yaml")"
 want "A1 password" '{{ .password }}' "$(q "$es | .spec.target.template.data.password" "$tmp/one.yaml")"
-want "A1 seed plan" "$path 32 0 seed:gitea-admin-secret/password self" "$(q "$seedcm" "$tmp/one.yaml")"
+want "A1 seed plan" "$path 32 0 seed:gitea-admin-secret/password self" "$(admin_plan "$tmp/one.yaml")"
 want "A1 no PushSecret" 0 "$(count 'select(.kind == "PushSecret") | .metadata.name' "$tmp/one.yaml")"
 want "A1 no Secret gitea-database-secret" 0 "$(count 'select(.kind == "Secret" and .metadata.name == "gitea-database-secret") | .metadata.name' "$tmp/one.yaml")"
 want "A1 no sync Job" 0 "$(count 'select(.metadata.name == "gitea-database-secret-sync") | .kind' "$tmp/one.yaml")"
@@ -81,11 +85,11 @@ want "A3 PushSecret store" ClusterSecretStore/vault-hw-b "$(q "$ps | .spec.secre
 want "A3 PushSecret source" gitea-admin-secret "$(q "$ps | .spec.selector.secret.name" "$tmp/primary.yaml")"
 want "A3 PushSecret data" "password $path password" "$(q "$ps | .spec.data[0].match.secretKey + \" \" + .spec.data[0].match.remoteRef.remoteKey + \" \" + .spec.data[0].match.remoteRef.property" "$tmp/primary.yaml")"
 want "A3 PushSecret policy" "IfNotExists None" "$(q "$ps | .spec.updatePolicy + \" \" + .spec.deletionPolicy" "$tmp/primary.yaml")"
-want "A3 seed plan reaches this region only" "$path 32 0 seed:gitea-admin-secret/password self" "$(q "$seedcm" "$tmp/primary.yaml")"
+want "A3 seed plan reaches this region only" "$path 32 0 seed:gitea-admin-secret/password self" "$(admin_plan "$tmp/primary.yaml")"
 
 echo "[admin-password-store] A4 a secondary"
 want "A4 remote key" "$path password" "$(q "$es | .spec.data[0].remoteRef.key + \" \" + .spec.data[0].remoteRef.property" "$tmp/secondary.yaml")"
-want "A4 no seed Job" 0 "$(count 'select(.kind == "Job" and .metadata.labels["app.kubernetes.io/name"] == "secrets-birth") | .metadata.name' "$tmp/secondary.yaml")"
+want "A4 no line of the admin credential" "" "$(admin_plan "$tmp/secondary.yaml")"
 want "A4 no PushSecret" 0 "$(count 'select(.kind == "PushSecret") | .metadata.name' "$tmp/secondary.yaml")"
 
 echo "[admin-password-store] A5 refused renders"

@@ -19,7 +19,7 @@ import (
 // skipped test (.github/workflows/test-ungated-trees.yaml, job ops-records).
 const testDSNVariable = "OPS_RECORDS_TEST_DSN"
 
-// opsTables are the seven tables of migration 0001.
+// opsTables are the seven tables of migration 0001; migration 0002 adds change_links.
 var opsTables = []string{"signals", "incidents", "incident_events", "problems", "judgements", "feedback", "outbox"}
 
 func testDSN(t *testing.T) string {
@@ -60,7 +60,7 @@ func TestPostgresContract(t *testing.T) {
 		if _, err := p.MigrateUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.pool.Exec(ctx, `TRUNCATE ops.outbox, ops.feedback, ops.judgements, ops.incident_events,
+		if _, err := p.pool.Exec(ctx, `TRUNCATE ops.outbox, ops.change_links, ops.feedback, ops.judgements, ops.incident_events,
 			ops.signals, ops.incidents, ops.problems RESTART IDENTITY`); err != nil {
 			t.Fatal(err)
 		}
@@ -116,10 +116,10 @@ func TestPostgresMigrations(t *testing.T) {
 
 	applied, err := p.MigrateUp(ctx)
 	ok(t, "up", err)
-	sameInts(t, "applied", applied, 1)
-	wantVersion(t, p, 1)
+	sameInts(t, "applied", applied, 1, 2)
+	wantVersion(t, p, 2)
 	n, links := tablesPresent(t, p)
-	if n != len(opsTables) || links {
+	if n != len(opsTables) || !links {
 		t.Fatalf("after up: %d of %d tables, change_links present %v", n, len(opsTables), links)
 	}
 	applied, err = p.MigrateUp(ctx)
@@ -130,7 +130,15 @@ func TestPostgresMigrations(t *testing.T) {
 	prb := newProblem("acme", 0, "disk full", "")
 	write(t, p, func(tx Tx) error { return tx.InsertProblem(ctx, prb) })
 
+	// Down one step removes change_links only.
 	reverted, err := p.MigrateDown(ctx, 1)
+	ok(t, "down to 1", err)
+	sameInts(t, "reverted to 1", reverted, 2)
+	wantVersion(t, p, 1)
+	if n, links := tablesPresent(t, p); n != len(opsTables) || links {
+		t.Fatalf("after down to 1: %d of %d tables, change_links present %v", n, len(opsTables), links)
+	}
+	reverted, err = p.MigrateDown(ctx, 1)
 	ok(t, "down", err)
 	sameInts(t, "reverted", reverted, 1)
 	wantVersion(t, p, 0)
@@ -143,9 +151,9 @@ func TestPostgresMigrations(t *testing.T) {
 
 	applied, err = p.MigrateUp(ctx)
 	ok(t, "up after down", err)
-	sameInts(t, "applied after down", applied, 1)
-	wantVersion(t, p, 1)
-	if n, _ := tablesPresent(t, p); n != len(opsTables) {
+	sameInts(t, "applied after down", applied, 1, 2)
+	wantVersion(t, p, 2)
+	if n, links := tablesPresent(t, p); n != len(opsTables) || !links {
 		t.Fatalf("after up again: %d of %d tables", n, len(opsTables))
 	}
 	_, err = p.GetProblem(ctx, "acme", prb.ID)
@@ -254,8 +262,13 @@ func TestPostgresCredentials(t *testing.T) {
 func TestMigrationFiles(t *testing.T) {
 	migs, err := Migrations()
 	ok(t, "migrations", err)
-	if len(migs) != 1 || migs[0].Version != 1 || migs[0].Name != "ops_records" {
+	if len(migs) != 2 || migs[0].Version != 1 || migs[0].Name != "ops_records" ||
+		migs[1].Version != 2 || migs[1].Name != "change_links" {
 		t.Fatalf("migrations: %+v", migs)
+	}
+	if !strings.Contains(migs[1].Up, "CREATE TABLE ops.change_links (") ||
+		strings.TrimSpace(migs[1].Down) != "-- Reverts migration 0002: removes the table change_links.\nDROP TABLE ops.change_links;" {
+		t.Fatalf("migration 2: up %q down %q", migs[1].Up, migs[1].Down)
 	}
 	for _, name := range opsTables {
 		if !strings.Contains(migs[0].Up, "CREATE TABLE ops."+name+" (") {

@@ -26,7 +26,12 @@ name: cloud-init-size
 # short reference values passed a render that the Huawei ECS API then refused
 # on a real two-region installation (32,931 bytes against 32,768). The limits:
 # huawei 32768 (the API); hetzner 32576 primary / 32256 secondary / 30720
-# worker (the module's preconditions, under the API's 32768).
+# worker (the module's preconditions, under the API's 32768); aws 16384
+# worker (the EC2 user-data limit). The aws control plane is not admitted:
+# its render is larger than 16384 bytes, the module's input
+# regions refuses a control-plane plan (a non-empty control_plane_size), and the Go guard (worst-case -provider aws) renders and
+# judges the aws worker surfaces and the control plane's image form (the
+# first-boot steps in the machine image, node_content_version set) (CLD-201).
 #
 # Per CLAUDE.md "every workflow MUST be event-driven, NEVER scheduled": this is
 # pull-request-on-touch + push-on-merge; ad-hoc reruns go through
@@ -41,6 +46,8 @@ on:
       - 'products/catalyst/bootstrap/**'
       - 'scripts/cloudinit-size-check.sh'
       - 'scripts/cloudinit-size-check.py'
+      - 'tools/guards/cmd/first-boot-size/**'
+      - 'tools/guards/internal/decisionrecord/**'
       - '.github/workflows/cloud-init-size.yaml'
   pull_request:
     paths:
@@ -48,6 +55,7 @@ on:
       - 'products/catalyst/bootstrap/**'
       - 'scripts/cloudinit-size-check.sh'
       - 'scripts/cloudinit-size-check.py'
+      - 'tools/guards/**'
       - '.github/workflows/cloud-init-size.yaml'
   workflow_dispatch:
 
@@ -77,11 +85,20 @@ jobs:
           # lockstep with those two module workflows.
           tofu_version: 1.11.6
 
+      # SOV-153: the size script hands every render to the Go guard
+      # tools/guards/cmd/first-boot-size (ceilings that only fall, plain entries).
+      - name: Install Go (the first-boot-size guard)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+
       - name: Pin runner deps (python3)
         run: |
           set -eu
           echo "python3: $(python3 --version)"
           echo "tofu:    $(tofu version | head -1)"
+          echo "go:      $(go version)"
 
       - name: Render + assert cloud-init user_data byte size (every provider pack)
         run: |
@@ -117,8 +134,8 @@ jobs:
       # parent of the merge commit), both measured by their own size script. A
       # record, not a gate on growth: a surface that grows prints a warning, and
       # a story whose acceptance asks for smaller start-up data is judged on
-      # these lines. It fails when a tree cannot be measured or the two trees
-      # do not render the same surfaces.
+      # these lines. It fails only when a tree cannot be measured; a surface
+      # the two trees do not share is listed as new or gone.
       - name: Compare every surface with the base of the pull request
         if: github.event_name == 'pull_request'
         run: |
@@ -129,29 +146,40 @@ jobs:
             rc=0
             ( cd "$d" && NO_COLOR=1 bash scripts/cloudinit-size-check.sh both ) > "$RUNNER_TEMP/$t.log" 2>&1 || rc=$?
             if [ "$rc" -gt 1 ]; then cat "$RUNNER_TEMP/$t.log"; echo "::error title=cloud-init-size::the $t tree cannot be measured (exit $rc)"; exit 1; fi
-            sed -n -E 's/^ +(PASS|WARN|FAIL) (.+) \(worst case\): ([0-9]+) bytes, limit ([0-9]+).*$/\2|\3|\4/p' "$RUNNER_TEMP/$t.log" | LC_ALL=C sort > "$RUNNER_TEMP/$t.txt"
+            # join compares the surface (field 1) only: sort on that field, never
+            # on the whole line ("region, 6 regions" sorts before "region|").
+            sed -n -E 's/^ +(PASS|WARN|FAIL) (.+) \(worst case\): ([0-9]+) bytes, limit ([0-9]+).*$/\2|\3|\4/p' "$RUNNER_TEMP/$t.log" | LC_ALL=C sort -t'|' -k1,1 > "$RUNNER_TEMP/$t.txt"
+            if [ ! -s "$RUNNER_TEMP/$t.txt" ]; then cat "$RUNNER_TEMP/$t.log"; echo "::error title=cloud-init-size::the $t tree printed no surface"; exit 1; fi
           done
-          if [ ! -s "$RUNNER_TEMP/base.txt" ] || [ "$(cut -d'|' -f1 "$RUNNER_TEMP/base.txt")" != "$(cut -d'|' -f1 "$RUNNER_TEMP/head.txt")" ]; then
-            cat "$RUNNER_TEMP/base.log" "$RUNNER_TEMP/head.log"
-            echo "::error title=cloud-init-size::the base and the head do not render the same surfaces"
-            exit 1
-          fi
+          # A surface on one side only is listed, never an error: the head adds
+          # one (new) or no longer renders one (gone).
           printf '%-50s %7s %7s %7s\n' surface base head change
           LC_ALL=C join -t'|' "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/head.txt" | while IFS='|' read -r s b _ h _; do
             printf '%-50s %7d %7d %+7d\n' "$s" "$b" "$h" "$((h - b))"
             if [ "$h" -gt "$b" ]; then echo "::warning title=cloud-init-size::$s grows by $((h - b)) bytes against the base ($b to $h)"; fi
+          done
+          LC_ALL=C join -t'|' -v2 "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/head.txt" | while IFS='|' read -r s h _; do
+            printf '%-50s %7s %7d %7s\n' "$s" new "$h" ''
+          done
+          LC_ALL=C join -t'|' -v1 "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/head.txt" | while IFS='|' read -r s b _; do
+            printf '%-50s %7d %7s %7s\n' "$s" "$b" gone ''
           done
 
       - name: Self-test the gate (pad the template oversized, prove it FAILS, then restore)
         if: always()
         run: |
           set -eu
-          TPL=infra/providers/_shared/cloudinit-control-plane.tftpl
-          cp "$TPL" "${TPL}.orig"
-          # Inject ~20 KB of OPERATIVE (non-comment) padding so the comment-strip
-          # cannot remove it — the rendered surface must blow past its limit.
-          # (python3 -c, NOT a heredoc, to avoid YAML/heredoc-indentation traps.)
-          python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); i=s.find(chr(10)); pad=(chr(10)+"  CLOUDINIT_SIZE_SELFTEST_PADDING_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"+chr(10))*280; open(p,"w").write(s[:i+1]+pad+s[i+1:])' "$TPL"
+          # The shared control plane and every pack's worker template: a pack
+          # whose control plane is not admitted (aws, CLD-201) is judged on its
+          # worker surfaces only, so its worker template is padded too.
+          TPLS="infra/providers/_shared/cloudinit-control-plane.tftpl $(ls infra/providers/*/cloudinit-worker.tftpl)"
+          for TPL in $TPLS; do
+            cp "$TPL" "${TPL}.orig"
+            # Inject ~20 KB of OPERATIVE (non-comment) padding so the comment-strip
+            # cannot remove it — the rendered surface must blow past its limit.
+            # (python3 -c, NOT a heredoc, to avoid YAML/heredoc-indentation traps.)
+            python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); i=s.find(chr(10)); pad=(chr(10)+"  CLOUDINIT_SIZE_SELFTEST_PADDING_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"+chr(10))*280; open(p,"w").write(s[:i+1]+pad+s[i+1:])' "$TPL"
+          done
           # Every pack with a fixture must fail by itself.
           missed=""
           caught=0
@@ -166,7 +194,7 @@ jobs:
             set -e
             if [ "$rc" -eq 0 ]; then missed="${missed} ${pack}"; else caught=$((caught + 1)); fi
           done
-          mv "${TPL}.orig" "$TPL"
+          for TPL in $TPLS; do mv "${TPL}.orig" "$TPL"; done
           echo "--- self-test output (oversized padding injected) ---"
           cat /tmp/selftest.log
           if [ -n "$missed" ] || [ "$caught" -eq 0 ]; then
@@ -186,6 +214,10 @@ jobs:
             echo 'applied the same comment-strip the provider applies to `user_data`,'
             echo 'and asserted each surface is within the limit a real installation'
             echo 'meets (huawei 32768; hetzner 32576 primary, 32256 secondary, 30720'
-            echo 'worker). A surface over its limit fails this required check; a'
+            echo 'worker; aws 16384 worker). The aws shell-form control plane is not'
+            echo 'admitted: its render is larger than 16384 bytes and the module refuses'
+            echo 'a control-plane plan, so the aws workers and the image form of the'
+            echo 'control plane (node_content_version set) are judged.'
+            echo 'A surface over its limit fails this required check; a'
             echo 'surface within 1024 B of it emits a low-margin warning.'
           } >> "$GITHUB_STEP_SUMMARY" 2>&1 || true

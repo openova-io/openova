@@ -26,3 +26,7 @@ bp-seaweedfs
 # Left out because a container node has no boot of its own: kured (slot 04b, INF-050)
 # reboots nodes, and the machines of the pack are containers.
 bp-kured
+#
+# Left out because a container node has no k3s binary of its own to replace: the
+# system-upgrade-controller (slot 04a, SOV-720) upgrades k3s on the machines.
+bp-system-upgrade-controller

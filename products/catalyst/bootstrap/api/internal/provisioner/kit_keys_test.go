@@ -125,6 +125,30 @@ func TestKitKeysReachTheModuleInput(t *testing.T) {
 	}
 }
 
+// The mark of the cloud key says "alone" only together with the fingerprint of
+// the key it speaks of; everything else reads as shared (SOV-674).
+func TestTheMarkTravelsWithItsKey(t *testing.T) {
+	alone, shared, print := false, true, strings.Repeat("0a", 32)
+	for _, tc := range []struct {
+		name      string
+		mark      *bool
+		keys      map[string]string
+		want, key string
+	}{
+		{"alone", &alone, map[string]string{"huawei": print, "aws": "other"}, "false", print},
+		{"alone without its key", &alone, map[string]string{"aws": print}, "true", ""},
+		{"shared", &shared, map[string]string{"huawei": print}, "true", ""},
+		{"no mark", nil, map[string]string{"huawei": print}, "true", ""},
+	} {
+		req := cpsRequest()
+		req.Provider, req.CloudCredentialShared, req.CloudCredentialFingerprint = "huawei", tc.mark, tc.keys
+		doc, err := childVariables(req, "https://console.parent.example/sovereign")
+		if err != nil || doc["CLOUD_CREDENTIAL_SHARED"] != tc.want || doc["CLOUD_CREDENTIAL_FINGERPRINT"] != tc.key {
+			t.Errorf("%s: %q %q %v", tc.name, doc["CLOUD_CREDENTIAL_SHARED"], doc["CLOUD_CREDENTIAL_FINGERPRINT"], err)
+		}
+	}
+}
+
 // A kept tfvars file keeps the kit keys it holds; a key that is neither a
 // contract key nor a kit key is still dropped, and a file whose document has
 // only those keys is not rewritten.

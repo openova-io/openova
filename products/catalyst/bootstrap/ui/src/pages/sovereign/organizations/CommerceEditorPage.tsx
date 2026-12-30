@@ -1,14 +1,15 @@
 /**
- * CommerceEditorPage — /organizations/commerce/{plans,addons,bundles,
- * industries,apps} (issue #3378 DoD 7/8).
+ * CommerceEditorPage — /organizations/commerce/{bundles,industries,apps}
+ * (issue #3378 DoD 7/8).
  *
  * One kind-aware editor over the EXISTING commerce endpoints (§6): a
  * table of the kind's rows + create/edit/delete modals rendering EXACTLY
- * the store.go struct fields (features = list editor; included_quotas =
- * k/v; product_slug = text; Bundle.apps + Industry.suggested_apps =
+ * the store.go struct fields (Bundle.apps + Industry.suggested_apps =
  * multi-select from GET /catalog/apps; Industry.bundle_id = live-bundle
- * select). Price changes take effect immediately — no redeploy (the
- * defect this kills).
+ * select). Changes take effect immediately — no redeploy.
+ *
+ * Plans and add-ons are not edited here: they are packages of the
+ * committed commerce offer, edited in the BSS offer editor (BSS-108).
  *
  * Chrome + tokens inherited from the sibling sovereign surfaces.
  */
@@ -22,11 +23,9 @@ import { PortalShell } from '../PortalShell'
 import {
   createCommerce,
   deleteCommerce,
-  listAddOns,
   listApps,
   listBundles,
   listIndustries,
-  listPlans,
   updateCommerce,
   type CommerceApp,
   type CommerceBundle,
@@ -34,8 +33,6 @@ import {
 } from '@/lib/commerce.api'
 
 const KIND_LABEL: Record<CommerceKind, string> = {
-  plans: 'Plans',
-  addons: 'Add-ons',
   bundles: 'Bundles',
   industries: 'Industries',
   apps: 'Apps',
@@ -75,7 +72,7 @@ export function CommerceEditorPage({
 
   // Option pools — apps (for Bundle.apps + Industry.suggested_apps) and
   // bundles (for Industry.bundle_id). Only fetched for the kinds that
-  // need them so a plans/addons editor doesn't fan out extra calls.
+  // need them so the apps editor doesn't fan out extra calls.
   const needsApps = kind === 'bundles' || kind === 'industries'
   const needsBundles = kind === 'industries'
   const appsQuery = useQuery<CommerceApp[]>({
@@ -229,7 +226,7 @@ export function CommerceEditorPage({
 
 /* ── Field config — mirrors store.go struct fields per kind ──────────── */
 
-type FieldType = 'text' | 'number' | 'bool' | 'list' | 'kv' | 'apps' | 'bundle'
+type FieldType = 'text' | 'number' | 'bool' | 'apps' | 'bundle'
 interface FieldDef {
   key: string
   label: string
@@ -238,29 +235,6 @@ interface FieldDef {
 }
 
 const FIELD_CONFIG: Record<CommerceKind, FieldDef[]> = {
-  plans: [
-    { key: 'slug', label: 'Slug', type: 'text', inTable: true },
-    { key: 'name', label: 'Name', type: 'text', inTable: true },
-    { key: 'description', label: 'Description', type: 'text' },
-    { key: 'cpu', label: 'CPU', type: 'text', inTable: true },
-    { key: 'memory', label: 'Memory', type: 'text', inTable: true },
-    { key: 'storage', label: 'Storage', type: 'text' },
-    { key: 'price_omr', label: 'Price (OMR)', type: 'number', inTable: true },
-    { key: 'popular', label: 'Popular', type: 'bool' },
-    { key: 'sort_order', label: 'Sort order', type: 'number' },
-    { key: 'features', label: 'Features', type: 'list' },
-    { key: 'stripe_price_id', label: 'Stripe price id', type: 'text' },
-    { key: 'product_slug', label: 'Product slug', type: 'text' },
-    { key: 'included_quotas', label: 'Included quotas', type: 'kv' },
-  ],
-  addons: [
-    { key: 'slug', label: 'Slug', type: 'text', inTable: true },
-    { key: 'name', label: 'Name', type: 'text', inTable: true },
-    { key: 'description', label: 'Description', type: 'text' },
-    { key: 'price_omr', label: 'Price (OMR)', type: 'number', inTable: true },
-    { key: 'included', label: 'Included', type: 'bool', inTable: true },
-    { key: 'category', label: 'Category', type: 'text', inTable: true },
-  ],
   bundles: [
     { key: 'slug', label: 'Slug', type: 'text', inTable: true },
     { key: 'name', label: 'Name', type: 'text', inTable: true },
@@ -288,8 +262,6 @@ const FIELD_CONFIG: Record<CommerceKind, FieldDef[]> = {
 
 function listRows(kind: CommerceKind): Promise<Row[]> {
   switch (kind) {
-    case 'plans': return listPlans() as unknown as Promise<Row[]>
-    case 'addons': return listAddOns() as unknown as Promise<Row[]>
     case 'bundles': return listBundles() as unknown as Promise<Row[]>
     case 'industries': return listIndustries() as unknown as Promise<Row[]>
     case 'apps': return listApps() as unknown as Promise<Row[]>
@@ -298,8 +270,7 @@ function listRows(kind: CommerceKind): Promise<Row[]> {
 
 function renderCell(v: unknown, type: FieldType) {
   if (type === 'bool') return v ? 'yes' : 'no'
-  if (type === 'list' || type === 'apps') return Array.isArray(v) ? `${v.length}` : '0'
-  if (type === 'kv') return v && typeof v === 'object' ? `${Object.keys(v as object).length}` : '0'
+  if (type === 'apps') return Array.isArray(v) ? `${v.length}` : '0'
   if (v === undefined || v === null || v === '') return '—'
   return String(v)
 }
@@ -417,25 +388,6 @@ function FieldInput({
       </label>
     )
   }
-  if (field.type === 'list') {
-    const arr = Array.isArray(value) ? (value as string[]) : []
-    return (
-      <label className="grid gap-1 text-sm">
-        <span className="text-[var(--color-text-dim)]">{field.label} (one per line)</span>
-        <textarea data-testid={id} value={arr.join('\n')} onChange={(e) => onChange(e.target.value.split('\n').map((s) => s.trim()).filter(Boolean))} rows={3} className={baseInput} />
-      </label>
-    )
-  }
-  if (field.type === 'kv') {
-    const obj = value && typeof value === 'object' ? (value as Record<string, string>) : {}
-    const text = Object.entries(obj).map(([k, v]) => `${k}=${v}`).join('\n')
-    return (
-      <label className="grid gap-1 text-sm">
-        <span className="text-[var(--color-text-dim)]">{field.label} (key=value per line)</span>
-        <textarea data-testid={id} value={text} onChange={(e) => onChange(parseKV(e.target.value))} rows={3} className={baseInput} />
-      </label>
-    )
-  }
   if (field.type === 'apps') {
     const sel = Array.isArray(value) ? (value as string[]) : []
     return (
@@ -478,8 +430,7 @@ function seedForm(fields: FieldDef[], initial?: Row): Row {
     out[f.key] =
       f.type === 'bool' ? false :
       f.type === 'number' ? 0 :
-      f.type === 'list' || f.type === 'apps' ? [] :
-      f.type === 'kv' ? {} : ''
+      f.type === 'apps' ? [] : ''
   }
   return out
 }
@@ -487,17 +438,5 @@ function seedForm(fields: FieldDef[], initial?: Row): Row {
 function coerceForm(fields: FieldDef[], form: Row): Row {
   const out: Row = {}
   for (const f of fields) out[f.key] = form[f.key]
-  return out
-}
-
-function parseKV(text: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const line of text.split('\n')) {
-    const i = line.indexOf('=')
-    if (i <= 0) continue
-    const k = line.slice(0, i).trim()
-    const v = line.slice(i + 1).trim()
-    if (k) out[k] = v
-  }
   return out
 }

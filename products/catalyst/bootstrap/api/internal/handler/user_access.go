@@ -61,6 +61,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // UserAccess CR group/version/resource (#322 shape — the Claim
@@ -199,6 +200,9 @@ func (h *Handler) HandleSovereignUsers(w http.ResponseWriter, r *http.Request) {
 // surface) and HandleSovereignUsers (chroot-prefix surface). Both return
 // userAccessListResponse byte-byte-identical.
 func (h *Handler) serveUserAccessList(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string) {
+	if !administersOrReads(h, w, r, dep) {
+		return
+	}
 	client, err := h.sovereignDynamicClient(dep)
 	if err != nil {
 		writeUserAccessUnavailable(w, err)
@@ -239,6 +243,9 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeNotFound(w, depID)
 		return
 	}
+	if refuseReleased(w, dep) {
+		return
+	}
 	var body userAccessRequest
 	if !decodeMutationBody(w, r, &body) {
 		return
@@ -246,6 +253,10 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 	normalizeUserAccessErgonomicShape(&body, dep)
 	if msg, ok := validateUserAccess(body); !ok {
 		writeBadRequest(w, "invalid-user-access", msg)
+		return
+	}
+	// An application role goes up to admin, which every caller here has.
+	if orgaccess.RefusesTier(w, r, body.Tier) {
 		return
 	}
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
@@ -273,6 +284,9 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeNotFound(w, depID)
 		return
 	}
+	if refuseReleased(w, dep) {
+		return
+	}
 	if strings.TrimSpace(name) == "" {
 		writeBadRequest(w, "name-required", "useraccess name is required")
 		return
@@ -285,6 +299,10 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 	normalizeUserAccessErgonomicShape(&body, dep)
 	if msg, ok := validateUserAccess(body); !ok {
 		writeBadRequest(w, "invalid-user-access", msg)
+		return
+	}
+	// An application role goes up to admin, which every caller here has.
+	if orgaccess.RefusesTier(w, r, body.Tier) {
 		return
 	}
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
@@ -312,6 +330,9 @@ func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok {
 		writeNotFound(w, depID)
+		return
+	}
+	if refuseReleased(w, dep) {
 		return
 	}
 	if strings.TrimSpace(name) == "" {

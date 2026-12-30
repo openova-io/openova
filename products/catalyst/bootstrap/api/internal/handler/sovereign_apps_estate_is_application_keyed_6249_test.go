@@ -63,6 +63,9 @@ import (
 // else and the difference under test is the one variable.
 func newSovereignHandlerApplicationsUnreadable(t *testing.T, dynObjs []runtime.Object) *Handler {
 	t.Helper()
+	// Its apps reads ask the Organization catalog which Apps are published
+	// (orgCatalog) and take TestMain's answer, a refused connection.
+	askSeam(t, seamOrgCatalog)
 	core := fakek8s.NewSimpleClientset()
 	scheme := runtime.NewScheme()
 	gvrToList := map[schema.GroupVersionResource]string{

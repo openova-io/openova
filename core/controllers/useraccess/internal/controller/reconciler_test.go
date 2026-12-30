@@ -2,10 +2,13 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiextv1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -15,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // newScheme registers everything the fake client needs to round-trip
@@ -508,6 +512,192 @@ func TestReconcile_RequestCarriesNamespace_StillBinds(t *testing.T) {
 	// cluster-scoped owner can legally hold over a cross-namespace binding.
 	if len(rb.OwnerReferences) != 1 || rb.OwnerReferences[0].UID != ua.GetUID() {
 		t.Fatalf("ownerRef: %+v", rb.OwnerReferences)
+	}
+}
+
+// ── The enforced scopes of a tier are bound, never written into the grant ──
+//
+// The controller's role grants get, list and watch on useraccesses and
+// nothing else (useraccess-controller-clusterrole.yaml), so on a cluster
+// every write of a grant's spec is refused. The client of these tests
+// refuses it the same way. A grant of a tier with enforced scopes must bind
+// its own scopes AND the enforced ones, whether it comes from Git or not;
+// a refused write must never leave it with its own (empty) scopes, which
+// bind the tier's ClusterRole cluster-wide.
+
+// tierScopeReconciler builds a reconciler whose client refuses every
+// create, update and patch of a UserAccess (its status excepted) with
+// Forbidden and records each attempt.
+func tierScopeReconciler(t *testing.T, objs ...client.Object) (*UserAccessReconciler, client.Client, *[]string) {
+	t.Helper()
+	s := newScheme(t)
+	var specWrites []string
+	refuse := func(op string, obj client.Object) error {
+		if _, ok := obj.(*unstructured.Unstructured); !ok {
+			return nil
+		}
+		specWrites = append(specWrites, op+" "+obj.GetName())
+		return apierrors.NewForbidden(schema.GroupResource{Group: UserAccessGroup, Resource: "useraccesses"},
+			obj.GetName(), errors.New("the role grants get, list and watch only"))
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		WithStatusSubresource(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": UserAccessGroup + "/" + UserAccessVersion, "kind": UserAccessKind}}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, o ...client.CreateOption) error {
+				if err := refuse("create", obj); err != nil {
+					return err
+				}
+				return cl.Create(ctx, obj, o...)
+			},
+			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, o ...client.UpdateOption) error {
+				if err := refuse("update", obj); err != nil {
+					return err
+				}
+				return cl.Update(ctx, obj, o...)
+			},
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, o ...client.PatchOption) error {
+				if err := refuse("patch", obj); err != nil {
+					return err
+				}
+				return cl.Patch(ctx, obj, p, o...)
+			},
+		}).Build()
+	return &UserAccessReconciler{Client: c, Scheme: s}, c, &specWrites
+}
+
+// tierGrant is a tier-path grant (tierRoleRef openova:tier-<tier>, label
+// catalyst.openova.io/tier) with the given scopes; managedBy "flux" marks
+// it as a grant from Git.
+func tierGrant(name, tier, managedBy string, scopes ...map[string]any) *unstructured.Unstructured {
+	spec := map[string]any{
+		"user":         map[string]any{"keycloakSubject": name + "-sub"},
+		"sovereignRef": "sovereign-a",
+		"tierRoleRef":  TierClusterRolePrefix + tier,
+	}
+	if len(scopes) > 0 {
+		rows := make([]any, 0, len(scopes))
+		for _, s := range scopes {
+			rows = append(rows, s)
+		}
+		spec["scopes"] = rows
+	}
+	ua := newUA(name, 1, spec)
+	l := map[string]string{LabelTier: tier}
+	if managedBy != "" {
+		l["app.kubernetes.io/managed-by"] = managedBy
+	}
+	ua.SetLabels(l)
+	return ua
+}
+
+// tierScopeNamespaces: two Organizations, each with a dev namespace; acme
+// also has a prod namespace.
+func tierScopeNamespaces() []client.Object {
+	return []client.Object{
+		mkNS("acme-dev", map[string]string{"openova.io/org": "acme", "openova.io/env-type": "dev"}),
+		mkNS("acme-prod", map[string]string{"openova.io/org": "acme", "openova.io/env-type": "prod"}),
+		mkNS("globex-dev", map[string]string{"openova.io/org": "globex", "openova.io/env-type": "dev"}),
+	}
+}
+
+// tierBindingsOf returns the sorted namespaces of every RoleBinding and the
+// number of ClusterRoleBindings.
+func tierBindingsOf(t *testing.T, c client.Client) (string, int) {
+	t.Helper()
+	var rbs rbacv1.RoleBindingList
+	var crbs rbacv1.ClusterRoleBindingList
+	if err := c.List(context.Background(), &rbs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.List(context.Background(), &crbs); err != nil {
+		t.Fatal(err)
+	}
+	ns := make([]string, 0, len(rbs.Items))
+	for _, rb := range rbs.Items {
+		ns = append(ns, rb.Namespace)
+	}
+	sort.Strings(ns)
+	return strings.Join(ns, ","), len(crbs.Items)
+}
+
+// checkTierGrant runs one reconcile of the grant and checks the bindings,
+// that no write of the grant's spec was even tried, that spec.scopes is
+// as the grant was given, and the EnforcedScopeApplied reason.
+func checkTierGrant(t *testing.T, ua *unstructured.Unstructured, tierRole *rbacv1.ClusterRole, wantRBs string, wantCRBs int, wantReason string) {
+	t.Helper()
+	wantScopes, _, _ := unstructured.NestedSlice(ua.Object, "spec", "scopes")
+	r, c, specWrites := tierScopeReconciler(t, append(tierScopeNamespaces(), ua, tierRole)...)
+	runReconcile(t, r, ua.GetName())
+
+	gotRBs, gotCRBs := tierBindingsOf(t, c)
+	if gotRBs != wantRBs || gotCRBs != wantCRBs {
+		t.Fatalf("RoleBindings in [%s] and %d ClusterRoleBinding(s); want RoleBindings in [%s] and %d ClusterRoleBinding(s)",
+			gotRBs, gotCRBs, wantRBs, wantCRBs)
+	}
+	if len(*specWrites) != 0 {
+		t.Fatalf("the controller tried to write the grant: %v", *specWrites)
+	}
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(UserAccessGVK())
+	if err := c.Get(context.Background(), types.NamespacedName{Name: ua.GetName()}, got); err != nil {
+		t.Fatal(err)
+	}
+	if gotScopes, _, _ := unstructured.NestedSlice(got.Object, "spec", "scopes"); len(gotScopes) != len(wantScopes) {
+		t.Fatalf("spec.scopes %v, want the grant's own %v", gotScopes, wantScopes)
+	}
+	if !hasCondition(got, condEnforcedScopeApplied, "True", wantReason) {
+		t.Fatalf("want EnforcedScopeApplied=True/%s, status=%v", wantReason, got.Object["status"])
+	}
+}
+
+const devEnforced = `[{"key":"openova.io/env-type","value":"dev"}]`
+
+// The case of the review: a developer-tier grant with no scopes. Without
+// the Flux label the controller used to patch the enforced scope in; the
+// patch is refused, the grant kept its empty scopes and the tier's
+// ClusterRole was bound cluster-wide. It must be bound in the dev
+// namespaces only, from Git or not.
+func TestReconcile_TierGrantWithoutScopes_EnforcedScopesBoundNeverClusterWide(t *testing.T) {
+	for _, managedBy := range []string{"", "flux"} {
+		t.Run("managed-by="+managedBy, func(t *testing.T) {
+			checkTierGrant(t, tierGrant("dev-grant", "developer", managedBy),
+				mkTierClusterRole("openova:tier-developer", devEnforced),
+				"acme-dev,globex-dev", 0, reasonEnforcedBound)
+		})
+	}
+}
+
+// A grant with its own scope plus the enforced one binds where BOTH hold
+// (AND-within): binding its own scope only would add acme-prod, binding
+// the enforced scope only would add globex-dev.
+func TestReconcile_TierGrantOwnScopesAndEnforcedOnesAreBothBound(t *testing.T) {
+	for _, managedBy := range []string{"", "flux"} {
+		t.Run("managed-by="+managedBy, func(t *testing.T) {
+			checkTierGrant(t, tierGrant("acme-dev-grant", "developer", managedBy,
+				map[string]any{"key": "openova.io/org", "value": "acme"}),
+				mkTierClusterRole("openova:tier-developer", devEnforced),
+				"acme-dev", 0, reasonEnforcedBound)
+		})
+	}
+}
+
+// A tier with no enforced scopes binds the grant's own scopes as before:
+// its namespaces for a scoped grant, one ClusterRoleBinding for a grant
+// without scopes.
+func TestReconcile_TierWithoutEnforcedScopesBindsAsBefore(t *testing.T) {
+	for _, managedBy := range []string{"", "flux"} {
+		t.Run("scoped/managed-by="+managedBy, func(t *testing.T) {
+			checkTierGrant(t, tierGrant("acme-admin", "admin", managedBy,
+				map[string]any{"key": "openova.io/org", "value": "acme"}),
+				mkTierClusterRole("openova:tier-admin", ""),
+				"acme-dev,acme-prod", 0, reasonAlreadyPresent)
+		})
+		t.Run("unscoped/managed-by="+managedBy, func(t *testing.T) {
+			checkTierGrant(t, tierGrant("all-admin", "admin", managedBy),
+				mkTierClusterRole("openova:tier-admin", ""),
+				"", 1, reasonAlreadyPresent)
+		})
 	}
 }
 

@@ -150,23 +150,23 @@ func (h *Handler) HandleTenantDiscover(w http.ResponseWriter, r *http.Request) {
 	// subsequent /sovereigns/{id}/* calls resolve to the same
 	// chroot k8s alias).
 	//
-	// This branch runs BEFORE the registry lookup so a chroot
-	// without tenantRegistry wired (test envs, early cutover) still
+	// This branch runs BEFORE the index lookup so a chroot
+	// without the console index wired (test envs, early cutover) still
 	// returns 200 for its own host.
 	if resp, ok := chrootSelfDiscover(host); ok {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
-	if h.tenantRegistry == nil {
+	if h.tenants == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "tenant-registry-unavailable",
-			"detail": "catalyst-api was started without a tenant registry; /tenant/discover disabled",
+			"detail": "catalyst-api was started without the Organization console index; /tenant/discover disabled",
 		})
 		return
 	}
 
-	t, ok := h.tenantRegistry.Get(host)
+	t, ok := h.tenants.Get(host)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "tenant-not-registered",
@@ -257,10 +257,4 @@ func realmFromIssuer(issuer string) string {
 		return s[i+1:]
 	}
 	return s
-}
-
-// SetTenantRegistry wires a tenant registry into the Handler. Called
-// by main.go at startup; tests inject directly.
-func (h *Handler) SetTenantRegistry(reg *store.TenantRegistry) {
-	h.tenantRegistry = reg
 }

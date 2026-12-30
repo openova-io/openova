@@ -9,7 +9,7 @@ and one for each contract an area publishes beside them (no number).
 |---|---|---|---|
 | C1 | Blueprint schema | SVC (service model) | not published yet |
 | C2 | Cloud profile | CLD (cloud abstraction) | `infra/providers/_contract/cloudprofile.schema.json` and `infra/providers/_contract/pack.schema.json` |
-| C3 | Event subjects | CTL (control plane) | `docs/contracts/C3-event-subjects.yaml` and `docs/contracts/C3-alert-changed-v1.schema.json` |
+| C3 | Event subjects | CTL (control plane) | `docs/contracts/C3-event-subjects.yaml`, `docs/contracts/C3-alert-changed-v1.schema.json` and `docs/contracts/C3-entitlement-decision-v1.schema.json` |
 | C4 | Git layout and commit library | CTL (control plane) | `docs/contracts/C4-git-layout-and-commit-library.md` |
 | C5 | Upstream variables | SOV (Sovereign lifecycle) | `docs/contracts/c5-upstream-variables.schema.json` and `docs/contracts/c5-kit-keys.txt` |
 | C6 | Crossplane 2 conventions | CLD (cloud abstraction) | `docs/contracts/c6-crossplane-conventions.md` |
@@ -17,6 +17,7 @@ and one for each contract an area publishes beside them (no number).
 | C8 | Seal provider | SEC (secrets and trust) | `docs/contracts/c8-seal-provider.md` |
 | C9 | Mutating-route table | CTL (control plane) | `docs/contracts/C9-mutating-routes.yaml` |
 | - | Commerce offer | BSS (commerce and billing) | `docs/contracts/commerce-offer.schema.json`; the default offer `core/controllers/pkg/offer/default-offer.json` is checked against it by `tools/guards/cmd/check-commerce-offer` (job tree-guards) |
+| - | Notification API | BSS (commerce and billing) | `docs/contracts/notification-v1.openapi.yaml`; an operation marked `x-status: planned` is decided in `docs/adr/0044-notification-service-of-a-parent-sovereign.md` and not built yet |
 
 How to read the table:
 
@@ -37,9 +38,9 @@ C7, the gate manifest, is checked on every pull request by the workflow
 C3 is checked on every pull request by the workflow `check-contracts-ctl`. Its
 rules are written at the head of `scripts/check-event-subjects.py`.
 
-C9 is checked on every pull request by the workflow `check-generated-docs`,
+C9 is checked on every pull request by the workflow `tree-guards`,
 and on every change to catalyst-api by the test `TestMutatingRoutesContract`.
-Its rules are written at the head of `scripts/generators/mutating-routes.py`.
+Its rules are written at the head of `tools/guards/cmd/mutating-routes/main.go`.
 
 C2 is checked on every pull request by the workflow `check-provider-contract`.
 Its rules are written at the head of `scripts/check-provider-contract.sh`.

@@ -18,49 +18,40 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 )
 
-// seedHandoverSeal writes the Sovereign-side handover marker
-// (secret/catalyst/tofu-phase0-archive) into the fake store, simulating a
-// Sovereign that has received the Phase-0 archive from the mothership.
-func (s *fakeKVStore) seedHandoverSeal() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data["catalyst/tofu-phase0-archive"] = map[string]any{
-		"archive":  "<base64-tofu-archive>",
-		"sealedAt": "2026-06-16T13:36:31Z",
-	}
-}
-
 // TestRunCutoverReconcilePass drives the #4635 level-triggered reconciler
-// through its three pure-state branches. The decision is state, never timing:
-// fire iff (handover seal exists) && (cutover-complete seal absent).
+// through its pure-state branches. The decision is state, never timing:
+// fire iff (the status records the hand-over) && (cutover-complete seal absent).
 func TestRunCutoverReconcilePass(t *testing.T) {
 	cases := []struct {
 		name       string
-		handover   bool // tofu-phase0-archive sealed
-		complete   bool // durable cutover-complete sealed
+		phase      string // cutover status phase ("" = not recorded)
+		complete   bool   // durable cutover-complete sealed
 		wantFires  int
 		wantSource string
 	}{
-		{name: "pre-handover: seal absent → no fire", handover: false, complete: false, wantFires: 0},
-		{name: "already complete → no fire", handover: true, complete: true, wantFires: 0},
-		{name: "sealed-but-uncut → fires with source=reconcile", handover: true, complete: false, wantFires: 1, wantSource: "reconcile"},
+		{name: "pre-handover: no phase → no fire", phase: "", complete: false, wantFires: 0},
+		{name: "pre-handover: other phase → no fire", phase: "Bootstrapping", complete: false, wantFires: 0},
+		{name: "already complete → no fire", phase: "HandedOver", complete: true, wantFires: 0},
+		{name: "handed-over-but-uncut → fires with source=reconcile", phase: "HandedOver", complete: false, wantFires: 1, wantSource: "reconcile"},
+		{name: "phase Independent, seal absent → fires with source=reconcile", phase: "Independent", complete: false, wantFires: 1, wantSource: "reconcile"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			data := map[string]string{"cutoverComplete": "false", "cutoverStartedAt": ""}
+			if tc.phase != "" {
+				data["phase"] = tc.phase
+			}
 			objs := []k8sruntime.Object{
 				makeCutoverStepCM("cutover-step-01-x", "x", 1, cutoverModeJob, minimalPodSpecYAML, ""),
 				&corev1.ConfigMap{
 					ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
-					Data:       map[string]string{"cutoverComplete": "false", "cutoverStartedAt": ""},
+					Data:       data,
 				},
 			}
 			h, _ := fakeHandlerWithCutover(t, objs...)
 			ob, store := newFakeOpenbao(t)
 			h.openbao = ob
-			if tc.handover {
-				store.seedHandoverSeal()
-			}
 			if tc.complete {
 				store.seedCutoverSeal("2026-06-16T13:36:31Z", "2026-06-16T14:11:12Z")
 			}
@@ -85,23 +76,25 @@ func TestRunCutoverReconcilePass(t *testing.T) {
 	}
 }
 
-// TestRunCutoverReconcilePass_FailsClosedOnSealReadError proves a transient
-// OpenBao read error never half-fires the engine — the pass returns without
+// TestRunCutoverReconcilePass_FailsClosedOnStatusReadError proves a transient
+// status read error never half-fires the engine — the pass returns without
 // firing and the next tick retries (no give-up).
-func TestRunCutoverReconcilePass_FailsClosedOnSealReadError(t *testing.T) {
+func TestRunCutoverReconcilePass_FailsClosedOnStatusReadError(t *testing.T) {
 	objs := []k8sruntime.Object{
 		makeCutoverStepCM("cutover-step-01-x", "x", 1, cutoverModeJob, minimalPodSpecYAML, ""),
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
-			Data:       map[string]string{"cutoverComplete": "false"},
+			Data:       map[string]string{"cutoverComplete": "false", "phase": "HandedOver"},
 		},
 	}
-	h, _ := fakeHandlerWithCutover(t, objs...)
-	// A nil OpenBao client makes sovereignHandoverComplete read as
-	// not-handed-over (false, nil) — the gate stays closed, no fire. This is
-	// the Catalyst-Zero / pre-OpenBao path; the reconciler must never fire
-	// without a confirmed seal.
-	h.openbao = nil
+	h, client := fakeHandlerWithCutover(t, objs...)
+	ob, _ := newFakeOpenbao(t)
+	h.openbao = ob
+	// The status records the hand-over, but reading it fails: the reconciler
+	// must never fire without a confirmed hand-over.
+	client.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
 
 	fires := 0
 	h.spawnCutoverEngineFn = func(_ context.Context, _ *cutoverDeps, _ string) (cutoverSpawnResult, error) {
@@ -110,7 +103,7 @@ func TestRunCutoverReconcilePass_FailsClosedOnSealReadError(t *testing.T) {
 	}
 	h.runCutoverReconcilePass(context.Background())
 	if fires != 0 {
-		t.Fatalf("fires=%d, want 0 (no seal ⇒ never fire)", fires)
+		t.Fatalf("fires=%d, want 0 (unreadable status ⇒ never fire)", fires)
 	}
 }
 
@@ -140,10 +133,9 @@ func TestRunCutoverReconcilePass_FailedStepWaitsForItsPause(t *testing.T) {
 	h, client := fakeHandlerWithCutover(t,
 		makeCutoverStepCM("cutover-step-01-gitea-mirror", "gitea-mirror", 1, cutoverModeJob, minimalPodSpecYAML, ""),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
-			Data: map[string]string{"cutoverComplete": "false", "failedStep": "gitea-mirror"}})
-	ob, store := newFakeOpenbao(t)
+			Data: map[string]string{"cutoverComplete": "false", "failedStep": "gitea-mirror", "phase": "HandedOver"}})
+	ob, _ := newFakeOpenbao(t)
 	h.openbao = ob
-	store.seedHandoverSeal()
 	fires := 0
 	h.spawnCutoverEngineFn = func(context.Context, *cutoverDeps, string) (cutoverSpawnResult, error) {
 		fires++

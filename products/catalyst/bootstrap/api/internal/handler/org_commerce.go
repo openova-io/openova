@@ -2,7 +2,7 @@
 // (issue #3378 DoD 7/8).
 //
 // The Sovereign console's Organizations menu surfaces editor UIs for the
-// commerce catalog (plans / add-ons / bundles / industries / apps). Those
+// commerce catalog (bundles / industries / apps). Those
 // editors ride the EXISTING superadmin-JWT /catalog/admin/* endpoints on
 // the Organization commerce catalog (core/services/catalog/handlers/routes.go:
 // 19-38) — §6 of #3378: "Any new endpoint beyond B1-B3 = FAIL". This file
@@ -20,7 +20,7 @@
 //   PUT    /api/v1/org/commerce/{kind}/{id}       → update
 //   DELETE /api/v1/org/commerce/{kind}/{id}       → delete
 //
-// where {kind} ∈ {plans, addons, bundles, industries, apps}. Reads use
+// where {kind} ∈ {bundles, industries, apps}. Reads use
 // the existing public catalog list endpoints via the Organization gateway — the
 // editors fetch those directly, so no read proxy is added here.
 
@@ -38,10 +38,10 @@ import (
 
 // commerceKinds is the closed set of /catalog/admin/* resource families
 // the editors manage. Anything outside this set is rejected with 404 so
-// the proxy can never be pointed at an arbitrary upstream sub-path.
+// the proxy can never be pointed at an arbitrary upstream sub-path. Plans
+// and add-ons are not in it: they are packages of the committed commerce
+// offer, edited in the BSS offer editor (BSS-108).
 var commerceKinds = map[string]bool{
-	"plans":      true,
-	"addons":     true,
 	"bundles":    true,
 	"industries": true,
 	"apps":       true,
@@ -54,15 +54,15 @@ var commerceKinds = map[string]bool{
 // that exist in the catalog store. On the console host (console.<sovereign>)
 // /api/* proxies to catalyst-api, which — unlike the Organization/marketplace
 // gateway — does not route /api/catalog/* to the catalog service, so the
-// console's old direct GET /api/catalog/plans 404'd even though the
-// storefront showed the plan. This read hop closes that gap (issue #3378
-// — the plans-table 404). No bearer: the catalog list endpoints are public.
+// console's old direct GET /api/catalog/* reads 404'd even though the
+// storefront showed the rows. This read hop closes that gap (issue #3378).
+// No bearer: the catalog list endpoints are public.
 func (h *Handler) HandleOrgCommerceList(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "kind")))
 	if !commerceKinds[kind] {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "unknown-commerce-kind",
-			"detail": "kind must be one of plans, addons, bundles, industries, apps",
+			"detail": "kind must be one of bundles, industries, apps",
 		})
 		return
 	}
@@ -121,7 +121,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 	if !commerceKinds[kind] {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "unknown-commerce-kind",
-			"detail": "kind must be one of plans, addons, bundles, industries, apps",
+			"detail": "kind must be one of bundles, industries, apps",
 		})
 		return
 	}
@@ -151,7 +151,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 		subPath += "/" + id
 	}
 
-	if kind == "apps" && method != http.MethodDelete && blueprintedit.Answer(w, catalogCardEditRefusal(r.Context(), h, body)) {
+	if kind == "apps" && method != http.MethodDelete && blueprintedit.Answer(w, catalogCardEditRefusal(r.Context(), applicationSessionToken(r), h, body)) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), orgCatalogProbeBudget)
@@ -164,7 +164,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 		})
 		return
 	}
-	// #3668 (train/hw150) — make the catalog edit a load-bearing IaC commit.
+	// #3668 — make the catalog edit a load-bearing IaC commit.
 	// When an `apps` create/update succeeds at the commerce store, COMMIT the
 	// edited card fields into the catalog-sovereign Gitea Org as a Blueprint
 	// CR — git is the single source of truth, the store is its cache. The
@@ -177,7 +177,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 	// catalog_edit_git.go.
 	if kind == "apps" && method != http.MethodDelete &&
 		upstreamStatus >= 200 && upstreamStatus < 300 {
-		committed, reason := h.commitCatalogAppEditToGit(r.Context(), body)
+		committed, reason := h.commitCatalogAppEditToGit(r.Context(), applicationSessionToken(r), body)
 		// The commerce store (the cache) has the edit; whether git (the
 		// source) durably accepted it is reported alongside so the UI shows
 		// "Saved to IaC ✓" vs "Saved (cache only) — IaC commit failed: …".
@@ -253,7 +253,7 @@ func (h *Handler) writeCatalogEditEnvelope(w http.ResponseWriter, upstreamStatus
 //     short human string for the UI (unwired client / nothing-to-commit /
 //     the transport error). The store write already succeeded, so the entry
 //     is served from the cache until a later edit (or a reconcile) lands it.
-func (h *Handler) commitCatalogAppEditToGit(parent context.Context, body []byte) (bool, string) {
+func (h *Handler) commitCatalogAppEditToGit(parent context.Context, session string, body []byte) (bool, string) {
 	if len(body) == 0 {
 		return false, "empty body"
 	}
@@ -286,7 +286,7 @@ func (h *Handler) commitCatalogAppEditToGit(parent context.Context, body []byte)
 	// is a DURABLE state — the source of truth already carries these bytes —
 	// so it must read as committed/durable to the UI, NOT a "cache only"
 	// failure. We therefore treat (false, nil) here as durable.
-	if _, err := h.writeCatalogEditToGit(ctx, edit); err != nil {
+	if _, err := h.writeCatalogEditToGit(ctx, session, edit); err != nil {
 		if h.log != nil {
 			h.log.Warn("catalog-edit-git: commit to catalog-sovereign failed",
 				"slug", edit.Slug, "err", err)

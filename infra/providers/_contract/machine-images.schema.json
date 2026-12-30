@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:openova:catalyst:machine-images:v1alpha1",
+  "title": "MachineImages",
+  "description": "The image catalogue of a namespace: the document of key machine-images.auto.tfvars.json of ConfigMap machine-images, a variable file of every VirtualMachine Workspace (clusters/_template/providers/<pack>/compositions/virtualmachine-native.yaml). It sets the variable machine_images of each pack's module day2/virtualmachine, whose type is the object below: a missing field fails the plan, so every field is required. A VirtualMachine's spec.image is a key of machine_images; the machine boots machine_images[image].refs[implementation]. Readers: TestMachineImagesSchema and TestMachineImagesModules (INF-230).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["machine_images"],
+  "properties": {
+    "machine_images": {
+      "type": "object",
+      "description": "Image name to its entry. A name is what a VirtualMachine's spec.image holds, so it has that field's length bound and pattern.",
+      "propertyNames": {"maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+      "additionalProperties": {"$ref": "#/$defs/image"}
+    }
+  },
+  "$defs": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refs", "os_family", "os_version", "arch", "default_user"],
+      "properties": {
+        "refs": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "Implementation (the key a Composition passes as the module's variable implementation, such as native) to the image reference that implementation boots: an image identifier of the cloud, or of the container engine on the local pack.",
+          "propertyNames": {"maxLength": 63, "pattern": "^[a-z][a-z0-9-]*$"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "os_family": {"type": "string", "minLength": 1, "description": "Operating system family, such as ubuntu."},
+        "os_version": {"type": "string", "minLength": 1, "description": "Operating system version, such as 24.04."},
+        "arch": {"type": "string", "minLength": 1, "description": "Processor architecture, such as x86_64."},
+        "default_user": {"type": "string", "minLength": 1, "description": "The user cloud-init creates on first boot, such as ubuntu."}
+      }
+    }
+  }
+}

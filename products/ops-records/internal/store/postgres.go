@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,7 @@ import (
 )
 
 // Postgres is the PostgreSQL store. It keeps the rules of the package documentation on the
-// seven tables of schema ops, which migration 0001 creates (migrate.go). It passes the same
+// eight tables of schema ops, which migrations 0001 and 0002 create (migrate.go). It passes the same
 // contract test as the in-memory store (postgres_test.go).
 //
 // A write that the rules refuse (ErrInvalid, ErrNotFound, ErrConflict) is refused before any
@@ -761,6 +762,60 @@ func listFeedback(ctx context.Context, q querier, org, incidentID string) ([]Fee
 		f.Data = data
 		return normFeedback(f), err
 	})
+}
+
+func listChangeLinks(ctx context.Context, q querier, org, incidentID string) ([]ChangeLink, error) {
+	if _, err := getIncident(ctx, q, org, incidentID); err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, `SELECT id, organization, incident_id, change_id, pull_request_url, state, proposed_by, at
+		FROM ops.change_links WHERE incident_id = $1 ORDER BY id`, incidentID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list change links: %w", err)
+	}
+	return collect(rows, func(r pgx.Rows) (ChangeLink, error) {
+		var c ChangeLink
+		err := r.Scan(&c.ID, &c.Organization, &c.IncidentID, &c.ChangeID, &c.PullRequestURL, &c.State, &c.ProposedBy, &c.At)
+		return normChangeLink(c), err
+	})
+}
+
+func (p *Postgres) ListChangeLinks(ctx context.Context, org, incidentID string) ([]ChangeLink, error) {
+	if err := p.ready(ctx); err != nil {
+		return nil, err
+	}
+	return listChangeLinks(ctx, p.pool, org, incidentID)
+}
+
+func (t *pgTx) ListChangeLinks(ctx context.Context, org, incidentID string) ([]ChangeLink, error) {
+	if err := t.check(ctx); err != nil {
+		return nil, err
+	}
+	return listChangeLinks(ctx, t.tx, org, incidentID)
+}
+
+func (t *pgTx) AddChangeLink(ctx context.Context, c ChangeLink) (int64, error) {
+	if err := t.check(ctx); err != nil {
+		return 0, err
+	}
+	if err := ValidateChangeLink(c); err != nil {
+		return 0, err
+	}
+	if err := refIncident(ctx, t.tx, c.Organization, c.IncidentID); err != nil {
+		return 0, err
+	}
+	c = normChangeLink(c)
+	var id int64
+	err := t.tx.QueryRow(ctx, `INSERT INTO ops.change_links (organization, incident_id, change_id, pull_request_url, state, proposed_by, at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (change_id) DO NOTHING RETURNING id`,
+		c.Organization, c.IncidentID, c.ChangeID, c.PullRequestURL, c.State, c.ProposedBy, c.At).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrConflict
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: add change link: %w", err)
+	}
+	return id, nil
 }
 
 // Postgres implements Store.

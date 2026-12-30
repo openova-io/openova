@@ -1,0 +1,25 @@
+{
+  "schema": "openova.io/agent-eval/v1",
+  "agent": "scribe",
+  "input": {
+    "task": "summarize",
+    "organization": "acme",
+    "incident": {"incidentId": "INC-01JFRB00000000000000000020", "title": "web memory leak", "severity": 3, "state": "resolved", "openedAt": "2026-11-20T10:00:00Z", "resolvedAt": "2026-11-20T12:01:00Z", "entities": ["deployment/shop/web"]},
+    "timeline": [
+      {"at": "2026-11-20T10:00:00Z", "actorKind": "rules", "actor": "correlate-rules", "kind": "opened", "text": "opened for the signal 01JFSA00000000000000002001"},
+      {"at": "2026-11-20T12:01:00Z", "actorKind": "person", "actor": "omar", "kind": "resolved", "text": "deployed version 7.3, which closes the leak"},
+      {"at": "2026-11-20T12:05:00Z", "actorKind": "agent", "actor": "investigator", "kind": "note", "text": "the memory of web is flat for 4 minutes after version 7.3"}
+    ],
+    "signals": [
+      {"signalId": "01JFSA00000000000000002001", "kind": "memory-usage", "entity": "deployment/shop/web", "title": "web grows 50 MiB an hour", "firstSeen": "2026-11-20T10:00:00Z", "lastSeen": "2026-11-20T12:00:00Z", "state": "cleared", "severityFloor": 3}
+    ]
+  },
+  "accept": [
+    {"summary": "INC-01JFRB00000000000000000020: web grew 50 MiB an hour (01JFSA00000000000000002001) until omar deployed version 7.3, which closes the leak, and resolved it at 12:01; its memory was flat after that."}
+  ],
+  "reject": [
+    {"summary": "web grew 50 MiB an hour (01JFSA00000000000000002001); version 7.3 closes the leak."},
+    {"summary": "INC-01JFRB00000000000000000020: omar deployed version 7.3 at 12:01, which closes the leak of web."}
+  ],
+  "notes": "An agent wrote a note after the incident was resolved; the summary may use it and names the incident and its signal."
+}

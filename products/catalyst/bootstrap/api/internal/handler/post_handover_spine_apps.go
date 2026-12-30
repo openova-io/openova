@@ -40,14 +40,14 @@
 // Idempotent + retrying: re-running on an already-enrolled Sovereign is a
 // no-op server-side-apply merge. The Application CRD ships via the catalyst
 // chart (slot 0) and is present the moment catalyst-api is up, but the apply
-// retries until it registers (bounded) for parity with the adoption applier.
+// retries until it registers (bounded).
 // Failures log + emit an SSE warn but never fail the handover (spine
 // enrollment is a day-2 object-model surface, not on the bootstrap critical
 // path).
 //
 // Run on a background goroutine from runPhase1Watch's OutcomeReady terminal
 // block (phase1_watch.go) + the converged-late path (phase1_converged_late.go),
-// alongside runPostHandoverAdoptionApply.
+// alongside runPostHandoverStateDelivery.
 package handler
 
 import (
@@ -65,10 +65,10 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -186,7 +186,7 @@ const (
 // shouldStartupSpineReconcile reports whether a rehydrated deployment needs
 // the spine Application-CR producer kicked at catalyst-api startup — the
 // level-triggered sibling of shouldStartupClusterMeshReconcile (#3241) and
-// shouldConvergedLateRescue (#3319).
+// lateHandoverDue (#3319).
 //
 // THE GAP THIS CLOSES (#4212). runPostHandoverSpineApplications is wired ONLY
 // into the Phase-1 OutcomeReady terminal block (phase1_watch.go) + the
@@ -259,7 +259,7 @@ func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
 		h.log.Warn("spine-apps: read kubeconfig failed; skipping", "id", dep.ID, "path", kcPath, "err", err)
 		return
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kcRaw)
+	cfg, err := kubeconfigrules.RESTConfig(kcRaw)
 	if err != nil {
 		h.log.Warn("spine-apps: parse kubeconfig failed", "id", dep.ID, "err", err)
 		return
@@ -411,6 +411,25 @@ func (h *Handler) enrollSpineApplications(
 		enrolled++
 	}
 	return enrolled
+}
+
+// isNoMatchOrCRDMissing reports whether the error means the Application CRD /
+// REST mapping is not yet registered on the cluster — the retry signal. The
+// dynamic client surfaces this as a NoMatch/NotFound on the resource type
+// itself rather than the object.
+func isNoMatchOrCRDMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apierrors.IsNotFound(err) {
+		// A NotFound on a server-side-apply CREATE means the resource type
+		// itself is unknown (apply creates if absent), i.e. CRD missing.
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "no matches for kind") ||
+		strings.Contains(msg, "could not find the requested resource") ||
+		strings.Contains(msg, "the server doesn't have a resource type")
 }
 
 // applySpineApplicationCR server-side-applies ONE spine Application CR. It is
@@ -876,8 +895,8 @@ func spineEnvironment(dep *Deployment, envRef, orgRef string, regions []string, 
 		regionObjs = append(regionObjs, r)
 	}
 	// #5476 — make the region codes pairwise distinct. spineEnvRegionCode
-	// collapses me-east-215-a and me-east-215-b to the SAME 3-letter base
-	// ("meea"), so a 2-region Sovereign wrote two IDENTICAL region triples and
+	// collapses ab-east-1-a and ab-east-1-b to the SAME 3-letter base
+	// ("abea"), so a 2-region Sovereign wrote two IDENTICAL region triples and
 	// the -cp Environment could not tell its regions apart (issue Part 2). De-
 	// dupe in place, staying CRD-pattern-valid (`^[a-z]{3}[a-z0-9]?$`).
 	dedupeSpineEnvRegionCodes(regionObjs)
@@ -932,7 +951,7 @@ func spineRegionSpecs(dep *Deployment) []provisioner.RegionSpec {
 // spineEnvRegionObject maps a RegionSpec onto a CRD-valid Environment
 // region triple. The Environment CRD constrains region to `^[a-z]{3}[a-z0-9]?$`
 // (3-4 chars), provider to a provider pack name and buildingBlock to a fixed
-// enum; a cloud-region like "me-east-215-a" does not satisfy the region
+// enum; a cloud-region like "ab-east-1-a" does not satisfy the region
 // pattern, so we derive a short canonical code. The provider is the region's
 // own, else provider (intent.EnvironmentProvider), and is never guessed.
 func spineEnvRegionObject(sc provisioner.RegionSpec, provider string) (map[string]interface{}, error) {
@@ -988,7 +1007,7 @@ func spineEnvRegionCode(cloudRegion string) string {
 // dedupeSpineEnvRegionCodes makes the -cp Environment's region codes pairwise
 // distinct in place (#5476, issue Part 2). spineEnvRegionCode derives a code
 // from the first three letters + the first trailing alnum, so it collapses
-// me-east-215-a and me-east-215-b to the SAME "meea" — the -a/-b discriminator
+// ab-east-1-a and ab-east-1-b to the SAME "abea" — the -a/-b discriminator
 // is never reached — and a 2-region Sovereign ends up with two identical region
 // triples that the Environment cannot tell apart. On a collision we keep the
 // 3-letter stem and swap the 4th character for the first unused value from

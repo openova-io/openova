@@ -249,6 +249,48 @@ func TestFrameworksRouteDraftsAndScope(t *testing.T) {
 	}
 }
 
+// TestFrameworksDraftsAsTheScreenAsks reads R15 as screen S9 does (CMP-123): an
+// Organization user's session asks without drafts, a sovereign-admin's with
+// drafts=true. The server hides the draft dr from the first, in the list and as
+// one framework, and returns it to the second marked draft. A page that asked
+// for the drafts in an Organization user's session would be refused, also when
+// the session holds the realm role catalyst-admin.
+func TestFrameworksDraftsAsTheScreenAsks(t *testing.T) {
+	rm := frameworkFixture(t)
+	orgRealm := &auth.Claims{Email: "a@example.org", Tier: auth.OrgScopedTier, RealmAccess: auth.RealmAccess{Roles: []string{"catalyst-admin"}}}
+	for _, tc := range []struct {
+		name      string
+		claims    *auth.Claims
+		list, one string
+		listed    string // id|draft of every framework listed
+		code      int    // of the framework dr
+		dr        string // its draft field, or the error code
+		asked     int    // the answer to /frameworks?drafts=true
+	}{
+		{"an Organization user's session", orgAdmin, "/frameworks", "/frameworks/dr", "fw|false,nat|false,gone|false", http.StatusNotFound, "framework-not-found", http.StatusForbidden},
+		{"an Organization user's session with the realm role catalyst-admin", orgRealm, "/frameworks", "/frameworks/dr", "fw|false,nat|false,gone|false", http.StatusNotFound, "framework-not-found", http.StatusForbidden},
+		{"a sovereign-admin's session", admin, "/frameworks?drafts=true", "/frameworks/dr?drafts=true", "fw|false,dr|true,nat|false,gone|false", http.StatusOK, "true", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := serveFrameworks(t, rm, bench, tc.claims, tc.list)
+			if got := strings.Join(pick(body["items"], "id", "draft"), ","); code != http.StatusOK || got != tc.listed {
+				t.Fatalf("GET %s: HTTP %d %q, want 200 %q", tc.list, code, got, tc.listed)
+			}
+			code, body = serveFrameworks(t, rm, bench, tc.claims, tc.one)
+			got, _ := body["error"].(string)
+			if code == http.StatusOK {
+				got = pick([]any{body["framework"]}, "draft")[0]
+			}
+			if code != tc.code || got != tc.dr {
+				t.Fatalf("GET %s: HTTP %d %q, want %d %q (%v)", tc.one, code, got, tc.code, tc.dr, body)
+			}
+			if code, body = serveFrameworks(t, rm, bench, tc.claims, "/frameworks?drafts=true"); code != tc.asked {
+				t.Fatalf("GET /frameworks?drafts=true: HTTP %d, want %d (%v)", code, tc.asked, body)
+			}
+		})
+	}
+}
+
 func TestFrameworkRouteControls(t *testing.T) {
 	code, body := serveFrameworks(t, frameworkFixture(t), bench, owner, "/frameworks/fw")
 	if code != http.StatusOK {

@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,8 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/yaml"
 )
 
@@ -249,20 +246,13 @@ retries() { jq -e '(.spec.backoffLimit // 6) >= 1 and (.spec.podFailurePolicy.ru
 `
 
 // follower is a second region: its own Gitea, whose main is the installed
-// release, the follower pivot and a commit of its own.
+// release and a commit of its own.
 func (f *fixture) follower(name string) (url, main string) {
 	f.t.Helper()
 	repo := f.dir + "/gitea-" + name + "/openova/openova.git"
 	f.git(f.dir, "init", "-q", "--bare", repo)
 	w := f.dir + "/follower-" + name
 	f.git(f.dir, "clone", "-q", "-b", "main", f.upstream, w)
-	cmd := exec.Command("sh", "-c", `. "$KIT"; edited=0; local_prefix="$LP"; trust_secret="$TS"; rewrite_kit_tree `+kitDir)
-	cmd.Dir = w
-	cmd.Env = append(os.Environ(), "KIT="+f.scripts+"/kit-rewrite.sh", "LP="+localPrefix, "TS="+trustSecret, "UPSTREAM_PREFIX="+upstreamPrefix)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		f.t.Fatalf("follower pivot: %v\n%s", err, out)
-	}
-	f.git(w, "commit", "-q", "-am", "cutover: pivot HelmRepository URLs (secondary region "+name+")")
 	f.write(w, "region-notes.txt", name+"\n")
 	f.git(w, "add", "-A")
 	f.git(w, "commit", "-q", "-m", "a commit of region "+name)
@@ -270,29 +260,28 @@ func (f *fixture) follower(name string) (url, main string) {
 	return "file://" + f.dir + "/gitea-" + name, f.git(w, "rev-parse", "HEAD")
 }
 
-// followerPivotJob stands for secondary-pivot-job.yaml of the cutover chart.
-func followerPivotJob(giteaURL string) *batchv1.Job {
+// followerReleaseJob stands for follower-job.yaml of the cutover chart's release
+// base (cutover-release).
+func followerReleaseJob(giteaURL string) *batchv1.Job {
 	return &batchv1.Job{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
-		ObjectMeta: metav1.ObjectMeta{Name: "cutover-helmrepo-pivot-secondary-__REGION__", Namespace: "gitea", Labels: map[string]string{"app.kubernetes.io/managed-by": "flux"}},
+		ObjectMeta: metav1.ObjectMeta{Name: "cutover-release-secondary-__REGION__", Namespace: "gitea", Labels: map[string]string{"app.kubernetes.io/managed-by": "flux"}},
 		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
-				Name: "secondary-helmrepo-pivot", Image: "alpine/k8s:1.31.4",
-				Command: []string{"/bin/sh", "/secondary-pivot/secondary-pivot.sh"},
+				Name: "release", Image: "alpine/k8s:1.31.4",
+				Command: []string{"/bin/sh", "/release/release-region.sh"},
 				Env: []corev1.EnvVar{
-					plain("HOME", "/tmp"), plain("REGION", "__REGION__"), plain("UPSTREAM_BRANCH", "main"),
+					plain("HOME", "/tmp"), plain("UPSTREAM_REPO_URL", "https://github.com/openova-io/openova"), plain("UPSTREAM_BRANCH", "main"),
 					plain("GITEA_INTERNAL_URL", giteaURL), plain("GITEA_ORG", "openova"), plain("GITEA_REPO", "openova"),
 					plain("GITEA_USERNAME", "gitea_admin"),
 					// CTL-801: this region's own admin credential; release-region.sh mints its token with it.
 					{Name: "GITEA_ADMIN_USERNAME", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "username"}}},
 					{Name: "GITEA_ADMIN_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "password"}}},
-					plain("UPSTREAM_PREFIX", upstreamPrefix), plain("LOCAL_PREFIX", "__LOCAL_PREFIX__"), plain("TRUST_SECRET", "__TRUST_SECRET__"),
-					plain("FOLLOWER_SOURCE_DIRS", ""), plain("IMAGE_REGISTRY_SLOT_FILES", ""),
 				},
-				VolumeMounts: []corev1.VolumeMount{{Name: "secondary-pivot", MountPath: "/secondary-pivot"}},
+				VolumeMounts: []corev1.VolumeMount{{Name: "release", MountPath: "/release", ReadOnly: true}},
 			}},
-			Volumes: []corev1.Volume{{Name: "secondary-pivot"}},
+			Volumes: []corev1.Volume{{Name: "release"}},
 		}}},
 	}
 }
@@ -320,7 +309,6 @@ func (r *runFixture) runArgs(args []string, req releaseRequest, extra ...string)
 	cmd.Env = append(os.Environ(), "PATH="+r.stub+"/bin:"+os.Getenv("PATH"), "HOME="+r.home, "GIT_CONFIG_NOSYSTEM=1", "STUB_DIR="+r.stub, "STUB_PAT=not-a-real-token", "STUB_RELEASE="+r.scripts, "STUB_KUBECONFIGS="+r.kubeconfigs,
 		"RELEASE_NAMESPACE=catalyst", "RELEASE_STATUS_CM=sovereign-release", "CANDIDATE="+req.Candidate, "DRY_RUN="+boolString(req.DryRun),
 		"STATE="+r.state, "SECONDARY_KUBECONFIGS="+r.kubeconfigs, "RELEASE_SCRIPTS="+r.scripts, "FOLLOWER_POLL_SECONDS=1", "FOLLOWER_WAIT_SECONDS=60",
-		"KIT_REWRITE="+r.scripts+"/kit-rewrite.sh", "PIN_EXTRACTOR="+r.scripts+"/extract-pins.sh",
 		"PAT_SOURCE_NAMESPACE=catalyst-system", "PAT_SOURCE_SECRET_NAME=catalyst-gitea-token", "PAT_SOURCE_KEY=token",
 		"UPSTREAM_REPO_URL=file://"+r.upstream, "UPSTREAM_BRANCH=main", "UPSTREAM_PREFIX="+upstreamPrefix,
 		"GITEA_INTERNAL_URL="+r.gitea, "GITEA_ORG=openova", "GITEA_REPO=openova", "GITEA_USERNAME=gitea_admin")
@@ -364,6 +352,7 @@ func (r *runFixture) followerRef(ref string) string {
 }
 
 func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -377,7 +366,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 	if !strings.Contains(st["primary.stage"], "phase=staged") || !strings.Contains(st["region-b.stage"], "phase=staged") {
 		t.Fatalf("stage results: primary %q, region-b %q", st["primary.stage"], st["region-b.stage"])
 	}
-	if !strings.Contains(st["region-b.stage.report"], "chart bp-foo 1.0.0 -> 1.1.0") {
+	if !strings.Contains(st["region-b.stage.report"], `image platform/foo/chart/values.yaml: tag: "1.1.0"`) {
 		t.Fatalf("the follower's report is not recorded: %q", st["region-b.stage.report"])
 	}
 	if r.remote("main") != f.main || r.followerRef("main") != r.followerMain {
@@ -394,7 +383,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no follower Job was applied: %v", err)
 	}
-	for _, bad := range []string{"__PHASE__", "__REGION__", "__JOB__", "LOCAL_PREFIX", "/secondary-pivot/"} {
+	for _, bad := range []string{"__PHASE__", "__REGION__", "__JOB__", "LOCAL_PREFIX", "SOURCE_REF", "PIN_EXTRACTOR"} {
 		if strings.Contains(string(applied), bad) {
 			t.Fatalf("the applied follower Job still holds %s:\n%s", bad, applied)
 		}
@@ -421,6 +410,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 }
 
 func TestReleaseRunConflictInAFollowerMovesNoRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -439,6 +429,7 @@ func TestReleaseRunConflictInAFollowerMovesNoRegion(t *testing.T) {
 }
 
 func TestReleaseRunDryRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, DryRun: true}
@@ -477,7 +468,7 @@ func newRunFixtureFrom(t *testing.T, f *fixture, req releaseRequest, conflict bo
 	}
 	f.write(r.kubeconfigs, "region-b.yaml", "apiVersion: v1\nkind: Config\n")
 	f.write(r.stub, "cutover-hr.json", r.cutoverHelmReleaseJSON())
-	in := &releaseInputs{mirror: corev1.Container{Env: []corev1.EnvVar{plain("UPSTREAM_REPO_URL", "file://"+f.upstream)}}, follower: followerPivotJob(r.followerURL), followerNS: "gitea"}
+	in := &releaseInputs{base: corev1.Container{Env: []corev1.EnvVar{plain("UPSTREAM_REPO_URL", "file://"+f.upstream)}}, upstreamPrefix: upstreamPrefix, follower: followerReleaseJob(r.followerURL), followerNS: "gitea"}
 	m, err := in.followerJobManifest(req)
 	if err != nil {
 		t.Fatal(err)
@@ -501,6 +492,7 @@ func registryConfig(bucket string) string {
 // follower's running set only: the state must not report it as a gap (the
 // first delivery to hw307 did, though both regions' Harbor store in one bucket).
 func TestReleaseStageTellsWhetherAFollowerRegistrySharesThePrimaryStorage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, primary, follower string
 		covered                 bool
@@ -516,6 +508,7 @@ func TestReleaseStageTellsWhetherAFollowerRegistrySharesThePrimaryStorage(t *tes
 			"covered: the candidate's step 03 mirrors the release's pins into every follower registry"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			step03 := step03Marker(candidateCutover)
 			if c.covered {
@@ -564,6 +557,7 @@ func (r *runFixture) followerGit(args ...string) string {
 // alone; the primary's main stays the commit it was. A rollback of b then puts
 // b's recorded main back as one commit on top of the promoted one.
 func TestReleaseRunPromotesOneRegionAndRollsItBack(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, Region: "region-b"}
@@ -628,6 +622,7 @@ func TestReleaseRunPromotesOneRegionAndRollsItBack(t *testing.T) {
 // b's promote recorded and a rollback of b still restores the main of before.
 // A whole request after that rollback leaves b rolled back.
 func TestReleaseRunWholeRequestKeepsWhatARegionRequestPromoted(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	region, whole := releaseRequest{Candidate: id, Region: "region-b"}, releaseRequest{Candidate: id}
@@ -676,6 +671,7 @@ func TestReleaseRunWholeRequestKeepsWhatARegionRequestPromoted(t *testing.T) {
 // SOV-521: without a region every region is promoted as before, the followers
 // first, and the state records what each promote moved.
 func TestReleaseRunWholePromoteIsFollowersFirstAndRecordsEachRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -703,6 +699,7 @@ func TestReleaseRunWholePromoteIsFollowersFirstAndRecordsEachRegion(t *testing.T
 // each region it reaches (promoteRegion) before it pushes it. A write of either
 // that fails stops it there: no region it did not record is pushed.
 func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, fail string
 		region     string // the region whose promoteRegion write fails; "" for phase promoting
@@ -713,6 +710,7 @@ func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
 		{"that it reached the primary", `"promoteRegion":"primary"`, "primary", true},
 	} {
 		t.Run("cannot record "+c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, f.laterRelease)
 			req := releaseRequest{Candidate: id}
@@ -751,6 +749,7 @@ func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
 // SOV-521: a rollback is refused, with nothing pushed, when the region's main
 // moved after the promote, and when no promote is recorded for it.
 func TestReleaseRunRollbackRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, Region: "region-b"}
@@ -802,6 +801,7 @@ func TestReleaseRunRollbackRefusals(t *testing.T) {
 // the stage refuses it and nothing moves. A whole delivery of the same
 // candidate runs as before.
 func TestReleaseRunRegionRequestNeedsACandidateWithThePhaseRollback(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, func(w string) {
 		f.candidateCutoverRelease(step03Marker(candidateCutover))(w)
@@ -842,6 +842,7 @@ func TestReleaseRunRegionRequestNeedsACandidateWithThePhaseRollback(t *testing.T
 // mechanism (stage, then deliver: compose, prewarm, promote) moves region b
 // only; the delivery Job's promote gets the region from compose.
 func TestReleaseRunDeliversOneRegionThroughTheCandidatesMechanism(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.candidateCutoverRelease(step03Marker(candidateCutover)))
 	req := releaseRequest{Candidate: id, Credential: &testCredential, Region: "region-b"}
@@ -887,112 +888,51 @@ func TestReleaseRunDeliversOneRegionThroughTheCandidatesMechanism(t *testing.T) 
 	}
 }
 
-// providerPath is the Provider whose package line cutover step 11 rewrote
-// when a candidate changed it (SOV-522).
-const providerPath = "clusters/_template/infrastructure/providers/base/provider-opentofu.yaml"
-
-func providerYAML(pkg string) string {
-	return "apiVersion: pkg.crossplane.io/v1\nkind: Provider\nmetadata:\n  name: provider-opentofu\nspec:\n  package: " + pkg + "\n"
-}
-
-// step11 is cutover step 11's ConfigMap: the chart's own provider-pivot.sh and
-// the settings of its container.
-func step11(t *testing.T) *corev1.ConfigMap {
-	return cm(providerStepConfigMap, map[string]string{
-		"provider-pivot.sh": chartScript(t, "11-crossplane-provider-pivot-job.yaml", "provider-pivot.sh"),
-		"podSpec": "containers:\n  - name: crossplane-provider-pivot\n    env:\n      - {name: SOVEREIGN_FQDN, value: test.example}\n" +
-			"      - {name: REGISTRY_PATH, value: proxy-xpkg}\n      - {name: UPSTREAM_HOST, value: xpkg.upbound.io}\n" +
-			"      - {name: MOTHERSHIP_PROXY_PREFIX, value: harbor.parent.example/proxy-xpkg}\n"})
-}
-
-// The bootstrap's stage runs step 11's provider-pivot.sh with step 11's own
-// settings when the installed chart carries it, and nothing of it otherwise.
-func TestReleaseBootstrapCarriesTheProviderPivotOfStep11(t *testing.T) {
-	for _, c := range []struct {
-		extra []runtime.Object
-		want  string
-	}{{nil, ""}, {[]runtime.Object{step11(t)}, "PROVIDER_PIVOT=/provider-pivot/provider-pivot.sh SOVEREIGN_FQDN=test.example REGISTRY_PATH=proxy-xpkg " +
-		"UPSTREAM_HOST=xpkg.upbound.io MOTHERSHIP_PROXY_PREFIX=harbor.parent.example/proxy-xpkg mount=/provider-pivot volume=" + providerStepConfigMap + ":provider-pivot.sh"}} {
-		in, err := readReleaseInputs(context.Background(), fake.NewSimpleClientset(append(installed(false, false), c.extra...)...), testNS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		job, _, err := composeRelease(in, releaseRequest{Candidate: testCandidate}, testNS, "sovereign-release", nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pod, got := job.Spec.Template.Spec, []string{}
-		for _, e := range pod.InitContainers[0].Env {
-			if strings.Contains(" PROVIDER_PIVOT SOVEREIGN_FQDN REGISTRY_PATH UPSTREAM_HOST MOTHERSHIP_PROXY_PREFIX ", " "+e.Name+" ") {
-				got = append(got, e.Name+"="+e.Value)
+// A candidate whose render lacks the release base stops at stage, and one whose
+// release base has no follower Job stops before its delivery runs while the
+// Sovereign has a follower region: each names what the render lacks, and no
+// main moves in any region.
+func TestReleaseRunRefusesACandidateWhoseRenderLacksTheReleaseBase(t *testing.T) {
+	t.Parallel()
+	const followerKey = "  follower-job.yaml: |\n{{ tpl (.Files.Get \"files/follower-job.yaml\") . | indent 4 }}\n"
+	noBase := strings.SplitN(cutoverFixtureSteps, "---\n", 2)[1]
+	noFollower := strings.Replace(cutoverFixtureSteps, followerKey, "", 1)
+	if strings.Contains(noBase, "name: cutover-release\n") || noFollower == cutoverFixtureSteps {
+		t.Fatal("the fixture's steps no longer hold the release base and its follower Job this test removes")
+	}
+	for _, c := range []struct{ name, steps, failsAt, want string }{
+		{"no release base", noBase, "stage", "renders no ConfigMap cutover-release, which a delivery runs"},
+		{"no follower Job", noFollower, "deliver", "this Sovereign has follower regions, and the render has no follower Job (cutover-release, follower-job.yaml)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			id, _ := f.candidate(1, func(w string) {
+				f.candidateCutoverRelease(step03Marker(candidateCutover))(w)
+				f.write(w+"/"+cutoverChartPath, "templates/steps.yaml", c.steps)
+			})
+			req := releaseRequest{Candidate: id, Credential: &testCredential, Region: "region-b"}
+			r := newRunFixtureFrom(t, f, req, false)
+			r.putPullSecret()
+			r.env = []string{"PULL_SECRET=" + releasePull, "RELEASE_REGION=region-b"}
+			out, code := r.run("stage", req)
+			if c.failsAt == "deliver" {
+				if code != 0 {
+					t.Fatalf("stage: exit %d\n%s", code, out)
+				}
+				out, code = r.run("deliver", req)
 			}
-		}
-		for _, m := range pod.InitContainers[0].VolumeMounts {
-			if m.Name == "release-provider-pivot" {
-				got = append(got, "mount="+m.MountPath)
+			st := r.status()
+			if code == 0 || st["phase"] != "failed" || !strings.Contains(st["message"], c.want) {
+				t.Fatalf("%s: exit %d, phase %q, message %q; want it to fail and say %q\n%s", c.failsAt, code, st["phase"], st["message"], c.want, out)
 			}
-		}
-		for _, v := range pod.Volumes {
-			if v.Name == "release-provider-pivot" && v.ConfigMap != nil && len(v.ConfigMap.Items) == 1 {
-				got = append(got, "volume="+v.ConfigMap.Name+":"+v.ConfigMap.Items[0].Key)
+			if _, err := os.Stat(r.stub + "/step03-ran-" + candidateCutover); err == nil {
+				t.Error("step 03 of the candidate ran")
 			}
-		}
-		if strings.Join(got, " ") != c.want {
-			t.Fatalf("the stage container carries\n%s\nwant\n%s", strings.Join(got, " "), c.want)
-		}
-	}
-}
-
-// A candidate that changes a package line step 11 rewrote: the stage, run with
-// the environment the bootstrap gives it, takes the candidate's line and
-// applies step 11's rewrite again; without step 11's file it refuses, as before.
-func TestReleaseStageReappliesTheProviderPivotOfStep11(t *testing.T) {
-	f := newFixture(t)
-	in, err := readReleaseInputs(context.Background(), fake.NewSimpleClientset(append(installed(false, false), step11(t))...), testNS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.write(f.scripts, "provider-pivot.sh", chartScript(t, "11-crossplane-provider-pivot-job.yaml", "provider-pivot.sh"))
-	var env []string
-	for _, e := range in.providerEnv {
-		env = append(env, e.Name+"="+strings.Replace(e.Value, "/provider-pivot/", f.scripts+"/", 1))
-	}
-	// The installed release gains the Provider; the Sovereign's main merges it
-	// and commits step 11's rewrite, as the cutover did.
-	w, s := f.dir+"/work", f.dir+"/sovereign"
-	f.write(w, providerPath, providerYAML("xpkg.upbound.io/upbound/provider-opentofu@sha256:"+strings.Repeat("a", 64)))
-	f.git(w, "add", "-A")
-	f.git(w, "commit", "-q", "-m", "installed release with a Provider")
-	f.installed = f.git(w, "rev-parse", "HEAD")
-	f.git(w, "push", "-q", f.upstream, "main")
-	f.git(s, "pull", "-q", "--no-rebase", "--no-edit", f.upstream, "main")
-	cmd := command("sh", "-c", `. "$PROVIDER_PIVOT"; provider_pivot_target; lookup_pkg_digest() { :; }; edited=0; provider_pivot_file "$1"`, "step11", providerPath)
-	cmd.Dir, cmd.Env = s, append(os.Environ(), env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("step 11: %v\n%s", err, out)
-	}
-	f.git(s, "commit", "-q", "-am", "cutover: pivot Crossplane Provider spec.package")
-	f.main = f.git(s, "rev-parse", "HEAD")
-	f.git(s, "push", "-q", f.repo, "HEAD:refs/heads/main")
-	newPkg := "upbound/provider-opentofu@sha256:" + strings.Repeat("b", 64)
-	id, _ := f.candidate(1, func(w string) { f.write(w, providerPath, providerYAML("xpkg.upbound.io/"+newPkg)) })
-
-	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)
-	if r := resultOf(out); code != 3 || r["phase"] != "conflict" || !strings.Contains(out, "release-report region=primary conflict "+providerPath) {
-		t.Fatalf("without step 11's file: exit %d, result %v, want a conflict on %s\n%s", code, r, providerPath, out)
-	}
-	for _, sh := range shells() {
-		out, code = f.region(sh, append([]string{"PHASE=stage", "CANDIDATE=" + id}, env...)...)
-		r := resultOf(out)
-		if code != 0 || r["phase"] != "staged" {
-			t.Fatalf("%v: stage: exit %d, result %v\n%s", sh, code, r, out)
-		}
-		if got, want := f.show(r["staged"], providerPath), strings.TrimSuffix(providerYAML("harbor.test.example/proxy-xpkg/"+newPkg), "\n"); got != want {
-			t.Fatalf("%v: the staged Provider is\n%s\nwant the candidate's line with step 11's rewrite\n%s", sh, got, want)
-		}
-		if !strings.Contains(out, "resolved "+providerPath+": the content of rc/"+id+", this region's registry rewrite (provider) applied again") || f.remote("main") != f.main {
-			t.Fatalf("%v: the report does not name the Provider as taken from the candidate, or main moved\n%s", sh, out)
-		}
+			if r.remote("main") != f.main || r.followerRef("main") != r.followerMain {
+				t.Fatal("a main moved")
+			}
+		})
 	}
 }
 
@@ -1019,6 +959,7 @@ func (r *runFixture) retriesOneEviction(file string) {
 // stops), and keeps the region an earlier promote reached. A read that fails is
 // read again; when none answers the Pod stops, and the state names what moved.
 func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
+	t.Parallel()
 	const moved = "Promoted: region-b."
 	for _, c := range []struct{ name, evict, fail, read, phase, want string }{
 		{"evicted before it records its prewarm", `"prewarmedBy"`, "", "", "delivered", ""},
@@ -1028,6 +969,7 @@ func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
 		{"its record of the prewarm cannot be written", "", `"prewarmedBy"`, "", "failed", "it cannot record its end (prewarmedBy)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			if out, code := r.run("stage", req); code != 0 {
 				t.Fatalf("stage: exit %d\n%s", code, out)
@@ -1064,8 +1006,10 @@ func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
 // A follower Job whose first Pod an eviction takes runs a second, and its result
 // is that Pod's log: kubectl logs job/<job> would read the evicted one.
 func TestReleaseFollowerJobResultIsItsCurrentPods(t *testing.T) {
+	t.Parallel()
 	for _, job := range []string{"sovereign-release-stage-region-b", "sovereign-release-promote-region-b"} {
 		t.Run(job, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			r.write(r.stub, "evict-follower", "^"+job+"$\n")
 			out, code := r.run("stage", req)
@@ -1086,6 +1030,7 @@ func TestReleaseFollowerJobResultIsItsCurrentPods(t *testing.T) {
 // and deliver waits for that Job; when it cannot read whether one exists, it
 // stops, and nothing is staged again.
 func TestReleaseBootstrapResumesAfterAnEviction(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	r.write(r.stub, "patch-kill", `"region-b\.stage"`+"\n")
 	if out, code := r.run("stage", req); code == 0 {

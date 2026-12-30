@@ -1,0 +1,48 @@
+{
+  "accept": [
+    {
+      "decision": "none",
+      "problemId": "",
+      "reason": "A missing route after a release and a deleted bucket both give 404; the incident only looks alike.",
+      "recurrenceOf": ""
+    }
+  ],
+  "agent": "problem-manager",
+  "input": {
+    "allowed": [
+      "link",
+      "none"
+    ],
+    "incident": {
+      "fingerprints": [
+        "fp-web-404"
+      ],
+      "incidentId": "INC-01JFRC00000000000000000099",
+      "openedAt": "2026-12-01T10:30:00Z",
+      "severity": 2,
+      "state": "open",
+      "title": "web returns 404 for the cart after release 4.3"
+    },
+    "organization": "acme",
+    "problems": [],
+    "resolved": [
+      {
+        "incidentId": "INC-01JFRA00000000000000000001",
+        "problemId": "",
+        "resolvedAt": "2026-11-28T12:00:00Z",
+        "title": "web returns 404 for images, bucket deleted"
+      }
+    ],
+    "task": "link-problem"
+  },
+  "notes": "A missing route after a release and a deleted bucket both give 404; the incident only looks alike.",
+  "reject": [
+    {
+      "decision": "link",
+      "problemId": "new",
+      "reason": "wrong for this recurrence",
+      "recurrenceOf": "INC-01JFRA00000000000000000001"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

@@ -1,0 +1,55 @@
+{
+  "accept": [
+    {
+      "changeId": "",
+      "decision": "none",
+      "pullRequestURL": "",
+      "reason": "The signals point to two different causes and the records do not show which one; the cause is not known."
+    }
+  ],
+  "agent": "fixer",
+  "input": {
+    "allowed": [
+      "proposed",
+      "none"
+    ],
+    "incident": {
+      "incidentId": "INC-01JHQA00000000000000000020",
+      "openedAt": "2026-12-03T20:00:00Z",
+      "severity": 3,
+      "state": "open",
+      "title": "checkout is slow"
+    },
+    "organization": "acme",
+    "repository": "acme/catalyst-tenant",
+    "signals": [
+      {
+        "cluster": "c1",
+        "entityKind": "deployment",
+        "entityRef": "acme/checkout-db",
+        "kind": "lock-wait",
+        "state": "open",
+        "title": "checkout-db waits on row locks 12 % of the time"
+      },
+      {
+        "cluster": "c1",
+        "entityKind": "node",
+        "entityRef": "c1/node-2",
+        "kind": "packet-loss",
+        "state": "open",
+        "title": "node-2 drops 3 % of its packets"
+      }
+    ],
+    "task": "propose-fix"
+  },
+  "notes": "The signals point to two different causes and the records do not show which one; the cause is not known.",
+  "reject": [
+    {
+      "changeId": "01JHQX00000000000000000020",
+      "decision": "proposed",
+      "pullRequestURL": "https://gitea.t01.omani.works/acme/catalyst-tenant/pulls/20",
+      "reason": "wrong for this incident"
+    }
+  ],
+  "schema": "openova.io/agent-eval/v1"
+}

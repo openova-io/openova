@@ -5,7 +5,8 @@
 # configSchema (blueprint.yaml). The chart refuses at render what that schema
 # refuses (templates/_helpers.tpl, "bp-speech.validate").
 
-# Set by the kit slot from MODEL_PLANE_HOME. The chart renders its workloads
+# Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that
+# serves the model plane, the primary). The chart renders its workloads
 # only when home and enabled are both true; otherwise it renders nothing. It
 # never renders the Namespace (templates/deployment.yaml).
 home: false

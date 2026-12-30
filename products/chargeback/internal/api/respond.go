@@ -44,6 +44,15 @@ func storeErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, store.ErrWalletOwnedByCommerce):
+		// The store refused an operation that would put credit on the
+		// engine's account of an Organization, or hand it money back, beside
+		// its wallet in billing (postAccountCreditTx and its siblings); the
+		// code is stable, the sentence says what to do.
+		writeErrDetails(w, http.StatusConflict, errWalletOwnedByCommerce, map[string]string{
+			"message": store.WalletOwnedByCommerceMessage,
+			"reason":  strings.TrimPrefix(err.Error(), store.ErrWalletOwnedByCommerce.Error()+": "),
+		})
 	case errors.Is(err, store.ErrConflict):
 		// The 409 status already says "conflict"; repeating it in front of
 		// the sentence makes a readable message read like a machine

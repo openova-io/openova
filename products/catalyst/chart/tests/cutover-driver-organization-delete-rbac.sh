@@ -97,7 +97,7 @@ fail=0
 
 assert_granted() {
   local group="$1" resource="$2" verb="$3" why="${4:-required by the delete path}"
-  if verbs_for "$group" "$resource" | grep -qx "$verb"; then
+  if verbs_for "$group" "$resource" | grep -x "$verb" >/dev/null; then
     echo "PASS: ${group}/${resource} grants '${verb}'"
   else
     echo "FAIL: ${group}/${resource} does NOT grant '${verb}' — ${why}"
@@ -108,7 +108,7 @@ assert_granted() {
 
 assert_not_granted() {
   local group="$1" resource="$2" verb="$3" why="${4:-not needed by any catalyst-api code path}"
-  if verbs_for "$group" "$resource" | grep -qx "$verb"; then
+  if verbs_for "$group" "$resource" | grep -x "$verb" >/dev/null; then
     echo "FAIL: ${group}/${resource} grants '${verb}' — ${why}"
     fail=1
   else

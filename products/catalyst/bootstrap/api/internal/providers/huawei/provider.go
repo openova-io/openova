@@ -21,8 +21,11 @@
 //	access_key  — Huawei IAM access key (AK)
 //	secret_key  — Huawei IAM secret key (SK)
 //	project_id  — Huawei project ID (region-scoped)
-//	region      — Huawei region code (default "me-east-215" — HCS)
-//	insecure    — "true" to skip TLS verify (default for on-prem HCS)
+//	region      — the cloud region (the operator's configuration, else the
+//	              one region of the installation, stamped by the engine)
+//	cloud_api_domain, cloud_api_insecure_tls — the settings of the call,
+//	              stamped by the engine from the installation document
+//	              (provisioner.StampCloudCall); a call without them is refused
 //
 // Tracking: Issue #2140 (Wave 3) + Issue #1841 (DoD A6 — provider-mix).
 
@@ -35,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,10 +53,6 @@ import (
 // Name is the canonical provider identifier ("huawei"). MUST match
 // the enum row in core/controllers/environment/api/v1/types.go.
 const Name = "huawei"
-
-// defaultRegion is the operator-confirmed HCS region. Public Huawei
-// Cloud customers override this via wizard input.
-const defaultRegion = "me-east-215"
 
 // httpTimeout caps every signed HTTP call. ValidateCreds is the
 // latency-sensitive caller (the wizard's StepCredentials submit
@@ -77,39 +77,35 @@ func init() {
 // Name returns the canonical provider name.
 func (p *Provider) Name() string { return Name }
 
-var _ providers.AdoptionMapper = (*Provider)(nil)
+// RegionVariable implements providers.KeptVariables: Destroy keeps this
+// adapter's variables file, whose huawei_region (written by TfVars) holds the
+// one cloud region of a file older than module contract version 1.
+func (p *Provider) RegionVariable() string { return "huawei_region" }
 
-// AdoptionKinds implements providers.AdoptionMapper: the OpenTofu resource
-// types of infra/providers/huawei that a Sovereign adopts day-2, each with
-// its neutral CloudAdoption resourceKind.
-func (p *Provider) AdoptionKinds() map[string]string {
-	return map[string]string{
-		"huaweicloud_elb_loadbalancer": "loadbalancer",
-		"huaweicloud_compute_instance": "server",
-		"huaweicloud_vpc":              "network",
-		"huaweicloud_vpc_subnet":       "subnet",
-		"huaweicloud_vpc_eip":          "eip",
-	}
-}
+// ShortName implements providers.ShortNamer.
+func (p *Provider) ShortName() string { return "HCS" }
 
 // Normalize applies profile to spec: the required credential fields, the
 // region capabilities, the worker minimum (spec.compute.minWorkerCount) and
 // the flavor floors (spec.compute.minimumFlavor, floors.go).
 //
-// The Sovereign has one cloud region, regionFromCreds (CLD-090): a request
-// entry's cloudRegion is its region code. Normalize keeps that value in Code,
-// sets CloudRegion of every entry to the one cloud region and empties Zone
-// (the module's own zone variable, huawei_az, places each region). It does so
-// first, before any check, because the engine writes the module's regions
-// from the spec as Normalize leaves it (CLD-104).
+// The Sovereign has one cloud region (CLD-090), placeOf: a request entry's
+// cloudRegion is its region code. Normalize keeps that value in Code, sets
+// CloudRegion of every entry to the one cloud region and Zone to that
+// region's zone in the installation document (CLD-162). It does so first,
+// before any check, because the engine writes the module's regions from the
+// spec as Normalize leaves it (CLD-104).
 func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofile.Profile) error {
-	region := regionFromCreds(spec.Creds)
+	region, zone, placeErr := placeOf(spec.Creds, profile)
 	for i := range spec.Regions {
 		if spec.Regions[i].Code == "" {
 			spec.Regions[i].Code = spec.Regions[i].CloudRegion
 		}
 		spec.Regions[i].CloudRegion = region
-		spec.Regions[i].Zone = ""
+		spec.Regions[i].Zone = zone
+	}
+	if placeErr != nil {
+		return placeErr
 	}
 	if err := providers.CheckCredentials(spec, profile); err != nil {
 		return err
@@ -123,49 +119,108 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 
 // TfVars returns the variables of this cloud for spec (class 3 of module
 // contract version 1): the IAM access key, secret key and project of the
-// credentials map, the OBS bucket name, and huawei_region, the one cloud
-// region. The module reads the region from regions[].cloud_region; the
-// variable stays because the wipe and the janitor read it back from the
-// stored variables file.
+// credentials map, the OBS bucket name, huawei_region (the one cloud region;
+// the module reads regions[].cloud_region, the wipe and the janitor read the
+// variable back from the stored variables file) and the installation values
+// of the effective profile (CLD-162): the cloud's API domain, identity
+// address and TLS posture, the installation's name, the image, the default
+// flavors and the registry mirror. A profile that lacks one is refused with a
+// field error on "installation", never defaulted. A nil profile gives the
+// credential variables only: the wipe's probe of which variable carries each
+// credential (handler workdirCredentials).
 func (p *Provider) TfVars(spec providers.ProvisionSpec, profile *cloudprofile.Profile) (map[string]any, error) {
-	return map[string]any{
+	region := strings.TrimSpace(spec.Creds.Get("region"))
+	if region == "" && len(spec.Regions) > 0 {
+		region = spec.Regions[0].CloudRegion
+	}
+	vars := map[string]any{
 		"huawei_access_key": spec.Creds.Get("access_key"),
 		"huawei_secret_key": spec.Creds.Get("secret_key"),
 		"huawei_project_id": spec.Creds.Get("project_id"),
-		"huawei_region":     regionFromCreds(spec.Creds),
+		"huawei_region":     region,
 		"obs_bucket_name":   spec.ObjectStorage.Bucket,
-	}, nil
-}
-
-// regionFromCreds returns the region for one call. Falls back to
-// the HCS default when the operator didn't override it (Wave 4
-// extends the wizard's StepCredentials to surface this).
-func regionFromCreds(creds providers.ProviderCreds) string {
-	if r := creds.Get("region"); r != "" {
-		return r
 	}
-	return defaultRegion
+	if profile == nil {
+		return vars, nil
+	}
+	refuse := func(field string) error {
+		return &providers.FieldError{Field: "installation", Message: fmt.Sprintf("the effective profile %q gives no %s", profile.Metadata.Name, field)}
+	}
+	api, compute := profile.Spec.API, profile.Spec.Compute
+	switch {
+	case profile.Spec.Extends == "":
+		return nil, &providers.FieldError{Field: "installation", Message: fmt.Sprintf("the pack %q needs an installation document and none is named", profile.Metadata.Name)}
+	case api == nil || strings.TrimSpace(api.Domain) == "":
+		return nil, refuse("cloud API domain (spec.api.domain)")
+	case strings.TrimSpace(compute.Image) == "":
+		return nil, refuse("image (spec.compute.image)")
+	case compute.Defaults == nil || strings.TrimSpace(compute.Defaults.ControlPlaneFlavor) == "" || strings.TrimSpace(compute.Defaults.WorkerFlavor) == "":
+		return nil, refuse("default flavors (spec.compute.defaults)")
+	}
+	mirror := ""
+	if profile.Spec.Registry != nil {
+		mirror = profile.Spec.Registry.MirrorEndpoint
+	}
+	vars["cloud_api_domain"] = api.Domain
+	vars["cloud_auth_url"] = api.AuthURL
+	vars["cloud_api_insecure_tls"] = strconv.FormatBool(api.InsecureTLS)
+	vars["cloud_installation"] = profile.Metadata.Name
+	vars["image_id"] = compute.Image
+	vars["default_control_plane_flavor"] = compute.Defaults.ControlPlaneFlavor
+	vars["default_worker_flavor"] = compute.Defaults.WorkerFlavor
+	vars["registry_mirror_endpoint"] = mirror
+	// NET-186: the module's switch dns_edge_only, written only for a
+	// deployment created with it; an installed Sovereign's var-file never
+	// holds it, so the module's default (false) keeps its DNS where its
+	// glue points.
+	if spec.DNSEdgeOnly {
+		vars["dns_edge_only"] = true
+	}
+	return vars, nil
 }
 
-// endpointFor returns the per-service endpoint for one call.
-// Pattern: `https://<service>.<region>.kom4dc.nationalcloud.om`.
-//
-// It is a package var (not a plain func) ONLY so tests can point the HCS
-// service endpoints at a httptest server — production never reassigns it.
-// (#4466: the orphan-sweep log-only/destructive contract is asserted
-// end-to-end against a fake HCS by overriding this.)
-var endpointFor = func(service, region string) string {
-	return fmt.Sprintf("https://%s.%s.kom4dc.nationalcloud.om", service, region)
+// placeOf returns the cloud region of a provision and its zone: the region
+// the operator's configuration names (the server-only credential "region"),
+// else the one region of the effective profile; and that region's zone in
+// the profile, its defaultZone (which the schema requires). A region the
+// profile does not list, or no region when the profile names several, is
+// refused on field "region".
+func placeOf(creds providers.ProviderCreds, profile *cloudprofile.Profile) (string, string, error) {
+	region := strings.TrimSpace(creds.Get("region"))
+	if profile == nil {
+		return region, "", &providers.FieldError{Field: "provider", Message: "no cloud profile"}
+	}
+	if region == "" && len(profile.Spec.Regions) == 1 {
+		region = profile.Spec.Regions[0].Code
+	}
+	if region == "" {
+		return "", "", &providers.FieldError{Field: "region", Message: fmt.Sprintf("the operator's configuration names no region and the profile %q names %d", profile.Metadata.Name, len(profile.Spec.Regions))}
+	}
+	for _, r := range profile.Spec.Regions {
+		if r.Code != region {
+			continue
+		}
+		return region, r.DefaultZone, nil
+	}
+	return region, "", &providers.FieldError{Field: "region", Message: fmt.Sprintf("%q is not a region of the profile %q", region, profile.Metadata.Name)}
 }
 
-// httpClientFor returns a *http.Client configured for the operator's
-// trust posture. On-prem HCS (default) skips TLS verify; public
-// Huawei Cloud (operator-supplied insecure=false) verifies normally.
-func httpClientFor(creds providers.ProviderCreds) *http.Client {
-	insecure := creds.Get("insecure") != "false" // default true (on-prem HCS)
+// endpointFor returns the endpoint of service in region of the cloud whose
+// API domain is domain: https://<service>.<region>.<domain>. The domain is
+// the call's (hwCreds.Domain), which credsFromProviderCreds refuses when it
+// is empty, before any request leaves. A package variable only so tests can
+// point the service endpoints at a fake cloud (#4466).
+var endpointFor = func(service, region, domain string) string {
+	return fmt.Sprintf("https://%s.%s.%s", service, region, domain)
+}
+
+// httpClientFor returns the client of the calls of hw: TLS is verified
+// unless the installation document says insecureTLS (an on-premises CA not
+// in the standard trust store).
+func httpClientFor(hw hwCreds) *http.Client {
 	tr := &http.Transport{}
-	if insecure {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
+	if hw.InsecureTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the installation document asks for it
 	}
 	return &http.Client{
 		Timeout:   httpTimeout,
@@ -173,14 +228,18 @@ func httpClientFor(creds providers.ProviderCreds) *http.Client {
 	}
 }
 
-// credsFromProviderCreds extracts the signing AK/SK + project_id.
-// Returns an error when any required field is missing so the caller
-// surfaces a clear 400 rather than a 401 several seconds in.
+// credsFromProviderCreds returns the settings of a call from its credentials
+// map: the signing AK/SK and project, the cloud region and the settings the
+// engine stamps from the installation document (provisioner.CloudCallKeys).
+// A missing one is refused with a sentence before any request leaves, so the
+// caller surfaces a clear error rather than a call to a guessed address.
 func credsFromProviderCreds(c providers.ProviderCreds) (hwCreds, error) {
 	out := hwCreds{
 		AccessKey: c.Get("access_key"),
 		SecretKey: c.Get("secret_key"),
 		ProjectID: c.Get("project_id"),
+		Region:    strings.TrimSpace(c.Get("region")),
+		Domain:    strings.TrimSpace(c.Get(provisioner.CloudAPIDomainKey)),
 	}
 	if out.AccessKey == "" {
 		return out, errors.New("huawei: access_key is required")
@@ -191,7 +250,25 @@ func credsFromProviderCreds(c providers.ProviderCreds) (hwCreds, error) {
 	if out.ProjectID == "" {
 		return out, errors.New("huawei: project_id is required")
 	}
-	return out, nil
+	return out, callSettings(&out, c.Get(provisioner.CloudAPIInsecureTLSKey))
+}
+
+// callSettings checks the region and the domain of hw and sets its TLS
+// posture from insecure: a call without them is refused with a sentence
+// before any request leaves.
+func callSettings(hw *hwCreds, insecure string) error {
+	if hw.Region == "" {
+		return errors.New("huawei: no cloud region: the operator's configuration and the installation document name none; the call is refused before any request")
+	}
+	if hw.Domain == "" {
+		return errors.New("huawei: no cloud API domain: the engine sets it from the installation document; the call is refused before any request")
+	}
+	on, err := strconv.ParseBool(strings.TrimSpace(insecure))
+	if err != nil {
+		return fmt.Errorf("huawei: %s is %q, not true or false: the engine sets it from the installation document; the call is refused before any request", provisioner.CloudAPIInsecureTLSKey, insecure)
+	}
+	hw.InsecureTLS = on
+	return nil
 }
 
 // ValidateCreds issues a cheap GET against /v1/<project_id>/vpcs to
@@ -207,10 +284,9 @@ func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCr
 	if err != nil {
 		return err
 	}
-	region := regionFromCreds(creds)
-	url := fmt.Sprintf("%s/v1/%s/vpcs?limit=1", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/vpcs?limit=1", endpointFor("vpc", hw.Region, hw.Domain), hw.ProjectID)
 
-	client := httpClientFor(creds)
+	client := httpClientFor(hw)
 	body, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("huawei: validate request failed: %w", err)
@@ -271,8 +347,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		WipedAt:       time.Now().UTC(),
 	}
 
-	region := regionFromCreds(spec.Creds)
-	client := httpClientFor(spec.Creds)
+	region := hw.Region
+	client := httpClientFor(hw)
 
 	// Step 0 (CLD-116) — remove first what the destroy cannot remove here.
 	removeBeforeDestroy(ctx, beforeDestroyCloud{client: client, hw: hw, region: region,
@@ -288,12 +364,14 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	destroyReq := provisioner.Request{
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
+		Recorded:      &spec.Recorded,
 		Provider:      "huawei",
+		Installation:  spec.Creds.Get(provisioner.InstallationSetting),
 		Credentials: map[string]string{
 			"access_key": hw.AccessKey,
 			"secret_key": hw.SecretKey,
 			"project_id": hw.ProjectID,
-			"region":     regionFromCreds(spec.Creds),
+			"region":     hw.Region,
 		},
 	}
 	provEvents := make(chan provisioner.Event, 32)
@@ -316,7 +394,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// retry. Best-effort: per-resource failures land in out.Errors but do
 	// not abort the remaining sweeps.
 	//
-	// Why the retry: the async NAT/port/subnet teardown on HCS Kom4DC can
+	// Why the retry: the async NAT/port/subnet teardown on HCS can
 	// lag the first purge pass. A NAT gateway whose delete is still
 	// settling keeps a router/dhcp port bound in its subnet, so the
 	// subnet→VPC delete 409s ("Router contains subnets" / "Subnet used by
@@ -339,7 +417,15 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// hard-protected throughout (verifyZeroOrphans + every list*ByName
 	// helper exclude it).
 	const maxPurgePasses = 6
+	// The report judges the last pass: what a pass could not list or delete,
+	// the next one asks again. Its errors go to the progress stream then, and
+	// the errors from before the passes stay.
+	beforePasses := len(out.Errors)
 	for pass := 1; pass <= maxPurgePasses; pass++ {
+		for _, e := range out.Errors[beforePasses:] {
+			progress(fmt.Sprintf("pass %d error, superseded by pass %d: %s", pass-1, pass, e))
+		}
+		out.Errors = out.Errors[:beforePasses]
 		if err := purgeHuaweiResources(ctx, client, hw, region, scope, spec.DeploymentID, progress, out); err != nil {
 			out.Errors = append(out.Errors, "huawei orphan purge: "+err.Error())
 		}
@@ -356,7 +442,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		// deleteSG while the region's ports were still settling. Because SGs
 		// are non-quota resources they fell outside the break sum, so the
 		// loop exited and ONE region's security group leaked on EVERY wipe
-		// (hw40/hw77/hw180 forensic). verifyZeroOrphans already records SG
+		// (seen on three wipes). verifyZeroOrphans already records SG
 		// residuals under out.ResidualOrphans["firewalls"] and sets
 		// VerifiedZeroOrphans=false whenever ANY kind survives, so gating the
 		// break on that flag keeps re-purging (with the per-pass SG retry
@@ -369,7 +455,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			break
 		}
 		if pass < maxPurgePasses {
-			settle := time.Duration(20*pass) * time.Second
+			settle := purgeSettle(pass)
 			progress(fmt.Sprintf("post-wipe verify found %d residual orphan(s) across all kinds (incl. SG/server/LB/keypair, not just VPC/NAT/EIP) — re-purging pass %d/%d after %s async-teardown settle (#3065, #4046)", totalResidual, pass+1, maxPurgePasses, settle))
 			select {
 			case <-ctx.Done():
@@ -387,10 +473,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// #4046 (2026-06-21 live audit) — EIP-egress cooldown preflight.
 	//
-	// THE REAL region-a-never-bootstraps fix. kom4dc's small EIP free-pool +
+	// THE REAL region-a-never-bootstraps fix. The cloud's small EIP free-pool +
 	// rapid wipe→re-prov recycles RECENTLY-RELEASED EIPs back into the very
 	// next allocate(). A just-released EIP stays reputation-blocklisted for
-	// outbound to harbor.openova.io / ghcr "for hours" after release, so when
+	// outbound to the image registries "for hours" after release, so when
 	// the immediate next prov's NAT SNAT draws it, that region's cloud-init
 	// image pull fails, the region never PUTs its kubeconfig, and the prov
 	// dies on the phase-1 15-minute watch timeout (region-a "created
@@ -429,7 +515,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}
 
 	// Step 3 — OBS bucket purge (best effort).
-	endpoint := obsEndpointFor(region)
+	endpoint := obsEndpointFor(region, hw.Domain)
 	bucketCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	removed, berr := purgeOBSBuckets(bucketCtx, endpoint, hw, region, scope, progress)
@@ -437,6 +523,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.Errors = append(out.Errors, "obs bucket purge: "+berr.Error())
 	}
 	out.S3Buckets = append(out.S3Buckets, removed...)
+
+	// Step 3b — the IAM users of the ObjectBucket module's buckets, after the
+	// buckets whose policies name them.
+	purgeIAMUsers(client, hw, region, scope, progress, out)
 
 	// Step 4 (#5028) — the detached volumes of the storage driver.
 	p.reapDetachedVolumes(ctx, spec, hw, region, progress)
@@ -466,6 +556,11 @@ func dedupProviderPurge(out *providers.WipeResult) {
 		out.ProviderPurge[k] = uniq
 	}
 }
+
+// purgeSettle is the pause after purge pass `pass`, in which the cloud's
+// asynchronous teardown settles. A package variable only so tests can run the
+// passes without the pause.
+var purgeSettle = func(pass int) time.Duration { return time.Duration(20*pass) * time.Second }
 
 // wipeRetryShouldBreak decides whether the Wipe() purge-retry loop may
 // stop. #4046 (2026-06-21 live audit): it returns true ONLY when the
@@ -586,8 +681,8 @@ func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN 
 	if err != nil {
 		return nil, err
 	}
-	region := regionFromCreds(creds)
-	client := httpClientFor(creds)
+	region := hw.Region
+	client := httpClientFor(hw)
 
 	servers, err := listECSByTag(ctx, client, hw, region, deploymentID, sovereignFQDN)
 	if err != nil {
@@ -617,13 +712,12 @@ func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN 
 // exact blindness Wave 5.147 closed for the wipe's purge path with
 // listECSByNamePrefix. This exposes that same fallback read-only, so a zero
 // tag-scoped inventory is never mistaken for "infra gone" on HCS.
-func (p *Provider) HasServersByNamePrefix(ctx context.Context, ak, sk, projectID, region, sovereignFQDN, deploymentID string) (bool, error) {
+func (p *Provider) HasServersByNamePrefix(ctx context.Context, hw hwCreds, region, sovereignFQDN, deploymentID string) (bool, error) {
 	scope, err := newDeploymentScope(sovereignFQDN, deploymentID)
 	if err != nil {
 		return false, err
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
+	client := httpClientFor(hw)
 	servers, err := listECSByNamePrefix(ctx, client, hw, region, scope)
 	if err != nil {
 		return false, err
@@ -706,7 +800,7 @@ func listECSByTag(ctx context.Context, client *http.Client, hw hwCreds, region, 
 	// with body `{"action": "filter", "tags": [{"key": "...", "values": ["..."]}]}`.
 	body := buildECSTagFilterBody(deploymentID, sovereignFQDN)
 	url := fmt.Sprintf("%s/v1/%s/cloudservers/resource_instances/action",
-		endpointFor("ecs", region), hw.ProjectID)
+		endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodPost, url, body)
 	if err != nil {
 		return nil, err
@@ -903,7 +997,10 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	if err != nil {
 		out.Errors = append(out.Errors, "list EIP by tag: "+err.Error())
 	}
-	eipsByName, _ := listEIPsByNamePrefix(ctx, client, hw, region, scope)
+	eipsByName, err := listEIPsByNamePrefix(ctx, client, hw, region, scope)
+	if err != nil {
+		out.Errors = append(out.Errors, "list EIP by name-prefix: "+err.Error())
+	}
 	eipSeen := map[string]bool{}
 	for _, e := range eips {
 		eipSeen[e.ID] = true
@@ -1052,7 +1149,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	// cascade. Huawei refuses `DELETE /vpcs/{id}` while a peering
 	// references the VPC, and #3307 creates a mesh peering on EVERY
 	// multi-VPC prov — so without this step every wipe leaks its full
-	// VPC pair (witnessed live: hw128 + hw129 both left their pairs +
+	// VPC pair (witnessed live: two installations both left their pairs +
 	// ACTIVE peerings, wedging the project at 5/5 quota until a manual
 	// API cleanup). Matched by EITHER endpoint VPC belonging to this
 	// deployment OR the catalyst-<stem>- name prefix (union, same
@@ -1071,7 +1168,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	}
 
 	// 9. Neutron-layer subnet+network leftovers (Wave 5.155).
-	// On HCS Kom4DC, VPC delete via v1 sometimes leaves the underlying
+	// On HCS, VPC delete via v1 sometimes leaves the underlying
 	// Neutron subnet+network as orphan records. Witnessed on hw29
 	// 2026-05-27: v1/vpcs returned 204 OK but v2.0/subnets and
 	// v2.0/networks still listed the catalyst-hw29-* entries until
@@ -1080,7 +1177,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 
 	// 10. Keypair sweep (Wave 5.155). ECS keypairs accumulate one per
 	// prov attempt — failed provs leave them stranded. Without this
-	// sweep we accumulated 68 orphan keypairs on me-east-215 across
+	// sweep we accumulated 68 orphan keypairs in one region across
 	// hw01-hw33 attempts. Match by `catalyst-<stem>-` prefix with HARD
 	// bastion-* protection.
 	sweepKeypairs(ctx, client, hw, region, scope, progress, out)
@@ -1088,10 +1185,10 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 }
 
 // sweepNeutronOrphans removes Neutron-layer subnet+network records that
-// outlive the VPC delete on HCS Kom4DC, when their name carries the
+// outlive the VPC delete on HCS, when their name carries the
 // deployment's identity.
 func sweepNeutronOrphans(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
-	vpcNeutron := fmt.Sprintf("%s/v2.0", endpointFor("vpc", region))
+	vpcNeutron := fmt.Sprintf("%s/v2.0", endpointFor("vpc", region, hw.Domain))
 	// Subnets
 	resp, _, _ := doSignedRequest(client, hw, http.MethodGet, vpcNeutron+"/subnets", nil)
 	var subnetList struct {
@@ -1122,7 +1219,7 @@ func sweepNeutronOrphans(ctx context.Context, client *http.Client, hw hwCreds, r
 // listKeypairs returns the names of the project's ECS keypairs that carry
 // the deployment's identity.
 func listKeypairs(client *http.Client, hw hwCreds, region string, scope deploymentScope) []string {
-	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region), hw.ProjectID)
+	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	resp, _, _ := doSignedRequest(client, hw, http.MethodGet, base, nil)
 	var keyList struct {
 		Keypairs []struct {
@@ -1143,7 +1240,7 @@ func listKeypairs(client *http.Client, hw hwCreds, region string, scope deployme
 
 // sweepKeypairs removes the ECS keypairs of the deployment. Wave 5.155.
 func sweepKeypairs(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
-	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region), hw.ProjectID)
+	base := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	for _, name := range listKeypairs(client, hw, region, scope) {
 		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, base+"/"+name, nil)
 		out.ProviderPurge["keypairs"] = append(out.ProviderPurge["keypairs"], name)
@@ -1162,7 +1259,7 @@ type hwELB struct {
 // keeps the ones whose name `owns` accepts: the wipe passes its
 // deploymentScope.owns.
 func listELBsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, owns func(name string) bool) ([]hwELB, error) {
-	url := fmt.Sprintf("%s/v3/%s/elb/loadbalancers", endpointFor("elb", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v3/%s/elb/loadbalancers", endpointFor("elb", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -1196,7 +1293,7 @@ func listELBsByName(ctx context.Context, client *http.Client, hw hwCreds, region
 // canonical wipe always 409'd here because it tried to DELETE the LB
 // with listeners still attached.
 func cascadeDeleteELB(ctx context.Context, client *http.Client, hw hwCreds, region, lbID string) error {
-	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", region), hw.ProjectID)
+	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", region, hw.Domain), hw.ProjectID)
 	// Fetch LB with listeners+pools expanded
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base+"/loadbalancers/"+lbID, nil)
 	if err != nil || status >= 400 {
@@ -1268,7 +1365,7 @@ type hwNAT struct {
 // listNATsByName lists the NAT gateways whose name carries the deployment's
 // identity.
 func listNATsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwNAT, error) {
-	url := fmt.Sprintf("%s/v2/%s/nat_gateways", endpointFor("nat", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v2/%s/nat_gateways", endpointFor("nat", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -1301,15 +1398,15 @@ func listNATsByName(ctx context.Context, client *http.Client, hw hwCreds, region
 // itself. Without this, NAT delete returns VPC.2016 "Rule has not been
 // deleted" forever.
 //
-// Wave 5.154 (2026-05-27): HCS Kom4DC me-east-215 does NOT publish the
+// Wave 5.154 (2026-05-27): HCS does NOT publish the
 // public Huawei spec DELETE /v2/{pid}/snat_rules/{rid} — that path
 // returns APIGW.0101 "method DELETE not found". The ONLY working delete
-// path on Kom4DC is the nested form: DELETE /v2/{pid}/nat_gateways/
+// path on HCS is the nested form: DELETE /v2/{pid}/nat_gateways/
 // {nid}/snat_rules/{rid}. Verified empirically against hw29/hw30/hw31
 // stuck NATs that Wave 5.153 left behind. Same fix for dnat_rules.
 func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, region, natID string) error {
-	base := fmt.Sprintf("%s/v2/%s", endpointFor("nat", region), hw.ProjectID)
-	// snat_rules — nested delete path required by Kom4DC
+	base := fmt.Sprintf("%s/v2/%s", endpointFor("nat", region, hw.Domain), hw.ProjectID)
+	// snat_rules — nested delete path required by HCS
 	resp, _, _ := doSignedRequest(client, hw, http.MethodGet, base+"/snat_rules?nat_gateway_id="+natID, nil)
 	var snat struct {
 		Rules []struct {
@@ -1333,9 +1430,9 @@ func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, regi
 			_, _, _ = doSignedRequest(client, hw, http.MethodDelete, base+"/nat_gateways/"+natID+"/dnat_rules/"+r.ID, nil)
 		}
 	}
-	// Wave 5.157 (2026-05-27): Kom4DC NAT delete returns VPC.2016
+	// Wave 5.157 (2026-05-27): HCS NAT delete returns VPC.2016
 	// "Rule has not been deleted" on the FIRST attempt even when
-	// snat_rule DELETE returned 204, because Kom4DC has an
+	// snat_rule DELETE returned 204, because HCS has an
 	// eventual-consistency gap between the snat_rule control-plane
 	// commit and NAT-readable visibility. Witnessed live on hw34 wipe
 	// 2026-05-27T14:12:03Z: cascade looked correct but NAT delete 400'd;
@@ -1368,7 +1465,7 @@ func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, regi
 // listEIPsByNamePrefix finds the deployment's EIPs by their bandwidth name
 // (Wave 5.138 pattern), which works while tags are disabled.
 func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwEIP, error) {
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -1391,7 +1488,7 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 	return out, nil
 }
 
-// cascadeDeleteVPC walks the full HCS Kom4DC dependency tree for a VPC:
+// cascadeDeleteVPC walks the full HCS dependency tree for a VPC:
 //
 //  0. Read back the servers in the VPC (vpcServers) and REFUSE, before any
 //     call that changes the cloud, when one of them does not carry the
@@ -1401,7 +1498,7 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 //     down. The project-wide reclaim acts for no deployment (the zero
 //     scope), so it never deletes a server and never a VPC that holds one,
 //     whatever the engine remembers.
-//  1. List floating-IPs whose router_id matches this VPC (HCS Kom4DC
+//  1. List floating-IPs whose router_id matches this VPC (HCS
 //     uses the same UUID for VPC and its built-in router). Disassociate
 //     (PUT port_id=null) then DELETE each — otherwise router-interface
 //     removal returns "RouterInterfaceInUseByFloatingIP".
@@ -1409,21 +1506,27 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 //     batch-delete endpoint with delete_publicip+delete_volume, and wait
 //     briefly for them to release their ports.
 //  3. For the router-interface port on each subnet, find the Neutron
-//     subnet_id from fixed_ips (Kom4DC has TWO subnet IDs per subnet:
+//     subnet_id from fixed_ips (HCS has TWO subnet IDs per subnet:
 //     the VPC-layer ID and the underlying Neutron ID). Call
 //     PUT /v2.0/routers/{router_id}/remove_router_interface with the
 //     Neutron subnet_id — direct port DELETE returns VPC.2500
 //     "Port's device_owner is not empty and is not neutron:VIP_PORT".
-//  4. Delete the subnet, then the VPC.
+//  4. Delete the subnet's VIP ports (device_owner neutron:VIP_PORT, e.g.
+//     the site tunnel's VIP of infra/providers/huawei/site-tunnel.tf): the
+//     cloud refuses to delete a subnet that still holds a port, and the
+//     port DELETE is allowed for a VIP port (the VPC.2500 text of step 3).
+//  5. Delete the subnet, then the VPC. A VIP port or a subnet the cloud
+//     refuses to delete is the error returned, never skipped: the VPC
+//     delete could only fail on it.
 //
 // Wave 5.154 (2026-05-27) added the floating-IP, router-interface and
 // server steps; it deleted every non-bastion server in the VPC, which also
 // took the servers of a live deployment whose VPC another caller had
 // selected (the claims of 22 November 2026).
 func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, region, vpcID string, scope deploymentScope) error {
-	vpcBase := fmt.Sprintf("%s/v1/%s", endpointFor("vpc", region), hw.ProjectID)
-	vpcNeutron := fmt.Sprintf("%s/v2.0", endpointFor("vpc", region))
-	ecsBase := fmt.Sprintf("%s/v1/%s", endpointFor("ecs", region), hw.ProjectID)
+	vpcBase := fmt.Sprintf("%s/v1/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
+	vpcNeutron := fmt.Sprintf("%s/v2.0", endpointFor("vpc", region, hw.Domain))
+	ecsBase := fmt.Sprintf("%s/v1/%s", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 
 	// 0. The servers in the VPC, read back from the cloud.
 	servers, portList, err := vpcServers(client, hw, region, vpcID)
@@ -1464,7 +1567,7 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 		_, _, _ = doSignedRequest(client, hw, http.MethodPost, ecsBase+"/cloudservers/delete", delBody)
 	}
 	if len(servers) > 0 {
-		// Give Kom4DC time to release the compute ports.
+		// Give the cloud time to release the compute ports.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1479,13 +1582,15 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 	}
 	var subnetList struct {
 		Subnets []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			VPCID string `json:"vpc_id"`
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			VPCID           string `json:"vpc_id"`
+			NeutronSubnetID string `json:"neutron_subnet_id"`
 		} `json:"subnets"`
 	}
 	_ = json.Unmarshal(resp, &subnetList)
 
+	var failed []error
 	for _, s := range subnetList.Subnets {
 		if s.VPCID != vpcID {
 			continue
@@ -1515,8 +1620,40 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 				vpcNeutron+"/routers/"+vpcID+"/remove_router_interface", rmBody)
 		}
 
-		// 4. Delete the subnet.
-		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		// 4. Delete the subnet's VIP ports (the site tunnel's
+		//    huaweicloud_networking_vip, infra/providers/huawei/site-tunnel.tf):
+		//    the cloud refuses to delete a subnet that still holds a port.
+		vipFailed := false
+		for _, p := range portList.Ports {
+			if p.DeviceOwner != "neutron:VIP_PORT" || !p.onSubnet(s.ID, s.NeutronSubnetID) {
+				continue
+			}
+			body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/ports/"+p.ID, nil)
+			if err == nil && status >= 400 && status != http.StatusNotFound {
+				err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+			}
+			if err != nil {
+				failed = append(failed, fmt.Errorf("delete VIP port %s of subnet %s: %w", p.ID, s.ID, err))
+				vipFailed = true
+			}
+		}
+		if vipFailed {
+			continue
+		}
+
+		// 5. Delete the subnet.
+		body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		if err == nil && status >= 400 && status != http.StatusNotFound {
+			err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("delete subnet %s of VPC %s: %w", s.ID, vpcID, err))
+		}
+	}
+	if len(failed) > 0 {
+		// The VPC delete could only fail on the subnets left; their own
+		// errors are the cause the caller reads.
+		return errors.Join(failed...)
 	}
 
 	// VPC itself.
@@ -1533,14 +1670,33 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 // vpcPorts is the projection of the project's port listing the cascade
 // reads.
 type vpcPorts struct {
-	Ports []struct {
-		ID          string `json:"id"`
-		DeviceOwner string `json:"device_owner"`
-		DeviceID    string `json:"device_id"`
-		FixedIPs    []struct {
-			SubnetID string `json:"subnet_id"`
-		} `json:"fixed_ips"`
-	} `json:"ports"`
+	Ports []vpcPort `json:"ports"`
+}
+
+// vpcPort is one port of the listing. Its network_id is the VPC layer's
+// subnet id, its fixed_ips carry the Neutron subnet id.
+type vpcPort struct {
+	ID          string `json:"id"`
+	DeviceOwner string `json:"device_owner"`
+	DeviceID    string `json:"device_id"`
+	NetworkID   string `json:"network_id"`
+	FixedIPs    []struct {
+		SubnetID string `json:"subnet_id"`
+	} `json:"fixed_ips"`
+}
+
+// onSubnet tells whether the port is on the subnet whose VPC layer id is
+// subnetID and whose Neutron id is neutronID (HCS keeps both).
+func (p vpcPort) onSubnet(subnetID, neutronID string) bool {
+	if p.NetworkID != "" && p.NetworkID == subnetID {
+		return true
+	}
+	for _, fi := range p.FixedIPs {
+		if neutronID != "" && fi.SubnetID == neutronID {
+			return true
+		}
+	}
+	return false
 }
 
 // vpcServer is one server found in a VPC.
@@ -1551,8 +1707,8 @@ type vpcServer struct{ ID, Name string }
 // its addresses name the VPC. A port listing that cannot be read is an
 // error, never "no server". It returns the port listing for the cascade.
 func vpcServers(client *http.Client, hw hwCreds, region, vpcID string) ([]vpcServer, vpcPorts, error) {
-	vpcBase := fmt.Sprintf("%s/v1/%s", endpointFor("vpc", region), hw.ProjectID)
-	ecsBase := fmt.Sprintf("%s/v1/%s", endpointFor("ecs", region), hw.ProjectID)
+	vpcBase := fmt.Sprintf("%s/v1/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
+	ecsBase := fmt.Sprintf("%s/v1/%s", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	var ports vpcPorts
 	pResp, pStatus, err := doSignedRequest(client, hw, http.MethodGet, vpcBase+"/ports", nil)
 	if err != nil {
@@ -1609,7 +1765,7 @@ func vpcServers(client *http.Client, hw hwCreds, region, vpcID string) ([]vpcSer
 // of the FQDN.
 func listECSByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwECSServer, error) {
 	// List all ECSs in project.
-	url := fmt.Sprintf("%s/v1/%s/cloudservers/detail", endpointFor("ecs", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/cloudservers/detail", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -1640,7 +1796,7 @@ func listECSByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, r
 }
 
 func deleteECS(ctx context.Context, client *http.Client, hw hwCreds, region, id string) error {
-	url := fmt.Sprintf("%s/v1/%s/cloudservers/delete", endpointFor("ecs", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/cloudservers/delete", endpointFor("ecs", region, hw.Domain), hw.ProjectID)
 	body, _ := json.Marshal(map[string]any{
 		"servers":         []map[string]string{{"id": id}},
 		"delete_publicip": true,
@@ -1670,7 +1826,7 @@ func listEIPsByTag(ctx context.Context, client *http.Client, hw hwCreds, region,
 	}
 	// EIP list-by-tag follows the standard TMS list-resources pattern.
 	// Endpoint: GET /v1/<project_id>/publicips
-	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -1711,7 +1867,7 @@ func listEIPsByTag(ctx context.Context, client *http.Client, hw hwCreds, region,
 }
 
 func deleteEIP(ctx context.Context, client *http.Client, hw hwCreds, region, id string) error {
-	url := fmt.Sprintf("%s/v1/%s/publicips/%s", endpointFor("vpc", region), hw.ProjectID, id)
+	url := fmt.Sprintf("%s/v1/%s/publicips/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID, id)
 	_, status, err := doSignedRequest(client, hw, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
@@ -1754,14 +1910,14 @@ func deleteEIP(ctx context.Context, client *http.Client, hw hwCreds, region, id 
 // The b9f9590b self-reap would have been caught in this log-only window
 // before any node died. The return value is the count of would-reap (or
 // actually-reaped, when destructive) EIPs.
-func (p *Provider) SweepOrphanEIPs(ctx context.Context, ak, sk, projectID, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
+	projectID := hw.ProjectID
+	client := httpClientFor(hw)
 
-	listURL := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region), projectID)
+	listURL := fmt.Sprintf("%s/v1/%s/publicips", endpointFor("vpc", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("list publicips: %w", err)
@@ -1830,8 +1986,8 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, ak, sk, projectID, regio
 
 // SweepOrphanKeypairs lists all keypairs in the HCS project and deletes
 // catalyst-owned keypairs whose name carries no in-flight deployment-ID
-// prefix. Wave 5.155 RCA in
-// feedback_hcs_kom4dc_wipe_cascade_quirks.md observed 68 orphan
+// prefix. The Wave 5.155 RCA of the
+// wipe cascade's quirks on HCS observed 68 orphan
 // keypairs accumulated across failed provs because keypairs are not
 // tagged on HCS — per-deployment Wipe.sweepKeypairs (line 912) finds
 // them only when their parent Sovereign FQDN survives in tfvars,
@@ -1850,14 +2006,14 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, ak, sk, projectID, regio
 //
 // #4466: `destructive` gates the real delete (default false → log-only
 // `would-reap`). See SweepOrphanEIPs for the rationale.
-func (p *Provider) SweepOrphanKeypairs(ctx context.Context, ak, sk, projectID, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
+	projectID := hw.ProjectID
+	client := httpClientFor(hw)
 
-	listURL := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region), projectID)
+	listURL := fmt.Sprintf("%s/v2/%s/os-keypairs", endpointFor("ecs", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("list keypairs: %w", err)
@@ -1942,13 +2098,13 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, ak, sk, projectID, r
 // wipe whose VPC teardown lagged (the NAT→subnet→port→VPC chain 409s on
 // residual ports/routes, and a peering pinning the VPC blocks the delete
 // — see purgeVPCPeerings) leaves an orphaned catalyst-* VPC that counts
-// against the project quota forever. The HCS Kom4DC me-east-215 default
+// against the project quota forever. The HCS default
 // VPC quota is 5 (publicIp 10), and the raise endpoint is NOT
 // tenant-facing (GET-only; PUT/POST return APIGW.0101 — memory
 // feedback_hcs_quota_raise_apigw_not_published). So the only way to keep
 // a fresh 2-region prov (needs 2 VPCs) from false-failing the G68
 // pre-flight at "project at 5/5 VPCs" is to RECLAIM the leaked orphans —
-// code cannot raise the wall. Witnessed live: hw94/hw96/hw128/hw129 each
+// code cannot raise the wall. Witnessed live: four installations each
 // left their VPC pair until a manual bastion cleanup.
 //
 // Match shape: VPC name prefix `catalyst-` (the renderer in
@@ -1973,14 +2129,14 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, ak, sk, projectID, r
 // log-only `would-reap`). VPC reaping cascade-deleted the live dep's
 // peering/EIPs on b9f9590b, so the log-only window matters most here. See
 // SweepOrphanEIPs for the rationale.
-func (p *Provider) SweepOrphanVPCs(ctx context.Context, ak, sk, projectID, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanVPCs(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
+	projectID := hw.ProjectID
+	client := httpClientFor(hw)
 
-	listURL := fmt.Sprintf("%s/v1/%s/vpcs", endpointFor("vpc", region), projectID)
+	listURL := fmt.Sprintf("%s/v1/%s/vpcs", endpointFor("vpc", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("list vpcs: %w", err)
@@ -2124,7 +2280,7 @@ func isReclaimableOrphanEVS(name, status string, attachmentCount int, metadata m
 // evsDeleteSpacing throttles consecutive EVS DELETE calls in the orphan
 // sweep. The HCS EVS API rate-limits HARD — deletes fired faster than
 // ~0.8s apart trip 429 ("too many 429 error responses") and a large backlog
-// (the 332-volume hw244 heal, #5028) fails wholesale. 900ms leaves margin
+// (the 332-volume heal, #5028) fails wholesale. 900ms leaves margin
 // over the observed ~0.8s floor. Package var so tests run instantly.
 var evsDeleteSpacing = 900 * time.Millisecond
 
@@ -2143,7 +2299,7 @@ var (
 // non-429 status (incl. 404 already-gone) returns straight away. Honours ctx
 // cancellation between retries so a wipe/janitor deadline is respected.
 func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, region, projectID, volID string) (int, error) {
-	delURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/%s", endpointFor("evs", region), projectID, volID)
+	delURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/%s", endpointFor("evs", region, hw.Domain), projectID, volID)
 	backoff := evsDelete429BaseBackoff
 	var status int
 	var err error
@@ -2184,16 +2340,16 @@ func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, regio
 // the protect-by-default set of in-flight deployment-ID 8-char prefixes.
 // Returns the count of volumes reaped (or would-reap, in log-only mode).
 // Idempotent + safe to run during active provisioning.
-func (p *Provider) SweepOrphanEVS(ctx context.Context, ak, sk, projectID, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
+	projectID := hw.ProjectID
+	client := httpClientFor(hw)
 
 	// EVS detail list — /v2/{project}/cloudvolumes/detail returns name,
 	// status, attachments and metadata in one call.
-	listURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/detail", endpointFor("evs", region), projectID)
+	listURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/detail", endpointFor("evs", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
 		return 0, fmt.Errorf("list volumes: %w", err)
@@ -2223,7 +2379,7 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, ak, sk, projectID, region
 		// #5028 — THROTTLE. The HCS EVS API rate-limits HARD: firing DELETEs
 		// back-to-back on a large backlog trips 429 ("too many 429 error
 		// responses") and the reap fails wholesale (live: the 332-volume
-		// hw244 heal could not run un-throttled). Space consecutive deletes
+		// heal could not run un-throttled). Space consecutive deletes
 		// ≥evsDeleteSpacing apart, ctx-interruptible so a wipe/janitor
 		// deadline still bounds the pass.
 		select {
@@ -2258,7 +2414,7 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, ak, sk, projectID, region
 // Sovereign FQDN); this variant is scoped to a single VPC ID for the
 // orphan reclaim path where the Sovereign record is already gone.
 func deleteVPCPeeringsTouching(ctx context.Context, client *http.Client, hw hwCreds, region, vpcID string, progress func(msg string)) {
-	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region))
+	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region, hw.Domain))
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil || status >= 400 {
 		return
@@ -2282,7 +2438,7 @@ func deleteVPCPeeringsTouching(ctx context.Context, client *http.Client, hw hwCr
 		if pr.RequestVPC.VPCID != vpcID && pr.AcceptVPC.VPCID != vpcID {
 			continue
 		}
-		delURL := fmt.Sprintf("%s/v2.0/vpc/peerings/%s", endpointFor("vpc", region), pr.ID)
+		delURL := fmt.Sprintf("%s/v2.0/vpc/peerings/%s", endpointFor("vpc", region, hw.Domain), pr.ID)
 		if _, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil); dErr != nil || (dStatus >= 400 && dStatus != http.StatusNotFound) {
 			progress(fmt.Sprintf("sweep orphan VPC: delete peering %s failed", pr.Name))
 			continue
@@ -2306,10 +2462,10 @@ func deleteVPCPeeringsTouching(ctx context.Context, client *http.Client, hw hwCr
 // proceed" to avoid blocking provs when the quota endpoint is
 // transiently unavailable. The pre-flight is a fast-fail signal, not a
 // hard gate; the canonical authority is the tofu apply error path.
-func (p *Provider) VPCQuota(ctx context.Context, ak, sk, projectID, region string) (used, limit int, err error) {
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
-	url := fmt.Sprintf("%s/v1/%s/quotas?type=vpc", endpointFor("vpc", region), projectID)
+func (p *Provider) VPCQuota(ctx context.Context, hw hwCreds, region string) (used, limit int, err error) {
+	projectID := hw.ProjectID
+	client := httpClientFor(hw)
+	url := fmt.Sprintf("%s/v1/%s/quotas?type=vpc", endpointFor("vpc", region, hw.Domain), projectID)
 	resp, status, reqErr := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return 0, 0, fmt.Errorf("VPC quota GET: %w", reqErr)
@@ -2343,7 +2499,7 @@ type hwSG struct {
 }
 
 func listSGsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwSG, error) {
-	url := fmt.Sprintf("%s/v1/%s/security-groups", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/security-groups", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -2373,7 +2529,7 @@ func listSGsByName(ctx context.Context, client *http.Client, hw hwCreds, region 
 }
 
 func deleteSG(ctx context.Context, client *http.Client, hw hwCreds, region, id string) error {
-	url := fmt.Sprintf("%s/v1/%s/security-groups/%s", endpointFor("vpc", region), hw.ProjectID, id)
+	url := fmt.Sprintf("%s/v1/%s/security-groups/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID, id)
 	_, status, err := doSignedRequest(client, hw, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
@@ -2390,7 +2546,7 @@ type hwVPC struct {
 }
 
 func listVPCsByName(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope) ([]hwVPC, error) {
-	url := fmt.Sprintf("%s/v1/%s/vpcs", endpointFor("vpc", region), hw.ProjectID)
+	url := fmt.Sprintf("%s/v1/%s/vpcs", endpointFor("vpc", region, hw.Domain), hw.ProjectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -2420,7 +2576,7 @@ func listVPCsByName(ctx context.Context, client *http.Client, hw hwCreds, region
 }
 
 func deleteVPC(ctx context.Context, client *http.Client, hw hwCreds, region, id string) error {
-	url := fmt.Sprintf("%s/v1/%s/vpcs/%s", endpointFor("vpc", region), hw.ProjectID, id)
+	url := fmt.Sprintf("%s/v1/%s/vpcs/%s", endpointFor("vpc", region, hw.Domain), hw.ProjectID, id)
 	_, status, err := doSignedRequest(client, hw, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
@@ -2440,7 +2596,7 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 	for _, v := range vpcs {
 		vpcSet[v.ID] = struct{}{}
 	}
-	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region))
+	url := fmt.Sprintf("%s/v2.0/vpc/peerings", endpointFor("vpc", region, hw.Domain))
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		out.Errors = append(out.Errors, "list VPC peerings: "+err.Error())
@@ -2474,7 +2630,7 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 		if !reqMatch && !accMatch && !scope.owns(pr.Name) {
 			continue
 		}
-		delURL := fmt.Sprintf("%s/v2.0/vpc/peerings/%s", endpointFor("vpc", region), pr.ID)
+		delURL := fmt.Sprintf("%s/v2.0/vpc/peerings/%s", endpointFor("vpc", region, hw.Domain), pr.ID)
 		_, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, delURL, nil)
 		if dErr != nil {
 			out.Errors = append(out.Errors, fmt.Sprintf("delete VPC peering %s: %s", pr.Name, dErr))
@@ -2489,19 +2645,70 @@ func purgeVPCPeerings(ctx context.Context, client *http.Client, hw hwCreds, regi
 	}
 }
 
+// purgeIAMUsers deletes the IAM users of the deployment's ObjectBucket
+// buckets (catalyst-<dep8>-ob-<hash>, infra/providers/huawei/day2/objectbucket):
+// a user goes with its access keys. A user of another deployment carries
+// another dep8 and is never selected. Failures are recorded in out.Errors.
+func purgeIAMUsers(client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
+	base := endpointFor("iam", region, hw.Domain) + "/v3/users"
+	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base, nil)
+	if err != nil {
+		out.Errors = append(out.Errors, "list IAM users: "+err.Error())
+		return
+	}
+	if noIdentityAPI(status, resp) {
+		progress(noIdentityNote)
+		return
+	}
+	if status != http.StatusOK {
+		out.Errors = append(out.Errors, fmt.Sprintf("list IAM users: status %d: %s", status, snippet(resp, 240)))
+		return
+	}
+	var decoded struct {
+		Users []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(resp, &decoded); err != nil {
+		out.Errors = append(out.Errors, "decode IAM user list: "+err.Error())
+		return
+	}
+	for _, u := range decoded.Users {
+		if !scope.ownsObjectBucket(u.Name) {
+			continue
+		}
+		_, dStatus, dErr := doSignedRequest(client, hw, http.MethodDelete, base+"/"+u.ID, nil)
+		if dErr != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: %s", u.Name, dErr))
+			continue
+		}
+		if dStatus >= 400 && dStatus != http.StatusNotFound {
+			out.Errors = append(out.Errors, fmt.Sprintf("delete IAM user %s: status %d", u.Name, dStatus))
+			continue
+		}
+		out.ProviderPurge["iam_users"] = append(out.ProviderPurge["iam_users"], u.Name)
+		progress("deleted IAM user " + u.Name)
+	}
+}
+
 // purgeOBSBuckets empties + deletes the OBS buckets whose name carries the
-// deployment's identity (BucketNameForSovereign: catalyst-<fqdn>-<dep8>) and
-// returns their names. The Sovereign's prefix alone would also match the
-// bucket of every other deployment of the FQDN. Same minio-go client
-// internal/hetzner/buckets.go uses.
+// deployment's identity (BucketNameForSovereign: catalyst-<fqdn>-<dep8>; an
+// ObjectBucket bucket of a long FQDN carries the hashed prefix of
+// objectBucketPrefix) and returns their names. The Sovereign's prefix alone
+// would also match the bucket of every other deployment of the FQDN. Same
+// minio-go client internal/hetzner/buckets.go uses.
 func purgeOBSBuckets(ctx context.Context, endpoint string, hw hwCreds, region string, scope deploymentScope, progress func(msg string)) ([]string, error) {
 	if strings.TrimSpace(hw.AccessKey) == "" || strings.TrimSpace(hw.SecretKey) == "" {
 		return nil, errors.New("obs access/secret keys are empty")
 	}
+	// The call settings' transport, as step 0 and the leftover lister use: it
+	// honours the installation document's insecureTLS.
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(hw.AccessKey, hw.SecretKey, ""),
-		Secure: true,
-		Region: region,
+		Creds:     credentials.NewStaticV4(hw.AccessKey, hw.SecretKey, ""),
+		Secure:    true,
+		Region:    region,
+		Transport: httpClientFor(hw).Transport,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("construct minio client: %w", err)
@@ -2658,7 +2865,7 @@ func isNoSuchBucket(err error) bool {
 
 // isReclaimableOrphanOBSBucket is the pure match/protection predicate for the
 // project-wide OBS-bucket orphan sweep (#4872). OBS buckets carry NO usable
-// tags on Kom4DC (Wave 5.4 disabled HCS tags), so — exactly like the EIP /
+// tags on HCS (Wave 5.4 disabled HCS tags), so — exactly like the EIP /
 // keypair / VPC / EVS sweeps — the reclaim decision is driven purely by the
 // deterministic `catalyst-<sovereign-dashed>-<dep-id-prefix>` naming
 // convention, never by a tag.
@@ -2712,17 +2919,18 @@ func isReclaimableOrphanOBSBucket(name string, activeDepIDPrefixes map[string]st
 // the janitor wires this sweep exactly like its siblings. Returns the count
 // reaped (or would-reap, in log-only mode). Idempotent + safe to run during
 // active provisioning.
-func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, ak, sk, projectID, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+func (p *Provider) SweepOrphanOBSBuckets(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
+	ak, sk := hw.AccessKey, hw.SecretKey
 	if strings.TrimSpace(ak) == "" || strings.TrimSpace(sk) == "" {
 		return 0, errors.New("obs access/secret keys are empty")
 	}
-	if strings.TrimSpace(region) == "" {
-		region = "me-east-215"
+	if strings.TrimSpace(region) == "" || hw.Domain == "" {
+		return 0, errors.New("huawei: no cloud region or no cloud API domain: the call is refused before any request")
 	}
-	endpoint := fmt.Sprintf("obs.%s.kom4dc.nationalcloud.om", region)
+	endpoint := obsEndpointFor(region, hw.Domain)
 	client, err := minio.New(endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(ak, sk, ""),
 		Secure: true,

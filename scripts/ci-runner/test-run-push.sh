@@ -1,0 +1,289 @@
+#!/bin/sh
+# test-run-push.sh: runs the main loop of run-push.sh (FND-143) on a scratch runner folder and a
+# scratch "GitHub" repository, with the real `ownci select` and `ownci push-judge` (OWNCI_BIN, an
+# ownci built from ./ownci) and a stand-in for run-workflow.sh that records what it ran and plays
+# check-release-owned-lines.yaml from a file of verdicts.
+#   (a) five merges the check passes: every release workflow of the push runs once.
+#   (b) five merges and a push by hand that changes a pin: only the release workflow the hand
+#       push's paths select (catalyst-build.yaml) is withheld; the others run once; to-rerun of
+#       the push runs the withheld one for the head; the count of judgments is cleared.
+#   (c) GitHub's API cannot answer for two polls, then answers: the push runs nothing and the
+#       poller judges it again (last-main back, .pushed gone, the count 1 then 2); at the third
+#       poll it passes, its builds run once and the count is cleared.
+#   (d) GitHub's rate limit is spent: the push runs nothing, nothing waits, and its state holds the
+#       count and the time before which the poller does not judge it (`ownci push-judge -due`);
+#       judged after, its builds run once and the state is cleared.
+#   (e) dry runs with the repository's own workflow files: a merge that changes a path of
+#       bp-fingate plans build-bp-fingate.yaml, and `-dispatch cut-release-candidate.yaml
+#       dry_run=true` plans the cut (push-run.txt lists both); nothing runs.
+#   (f) a merge starts two workflows push-run.txt has no line for: the one whose SECOND job pushes
+#       an image (the shape of access-controller-build.yaml) is named as publishing, never "a
+#       check"; a check is still "a check".
+# Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
+# Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+: "${OWNCI_BIN:?an ownci built from scripts/ci-runner/ownci}"
+unset OWNCI_PUSH_RETRIES OWNCI_PUSH_BEFORE OWNCI_PUSH_DRY
+t="$(mktemp -d)"
+TEST_DIR="$t"
+export TEST_DIR OWNCI_BIN
+rc=0
+loud=0
+fail() { echo "FAIL: $*"; rc=1; loud=1; }
+want() { [ "$2" = "$3" ] || fail "$1: want [$2], got [$3]"; }
+gone() { [ ! -e "$2" ] || fail "$1: $2 is left"; }
+has() { grep -q -F "$2" "$t/log" || fail "$1: the log has no [$2]"; }
+# shown: the log of the last run, after a failure.
+shown() { [ "$loud" = 0 ] || sed 's/^/    | /' "$t/log"; loud=0; }
+g() { git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+# runs <commit> <workflow> ...: what ran.txt holds once they ran for the commit; ran: what it holds.
+runs() {
+  c="$1"
+  shift
+  for w in "$@"; do printf '%s %s,' "$w" "$c"; done
+}
+ran() { tr '\n' ',' < "$t/ran.txt"; }
+
+# The runner: run-push.sh as it is, its lists empty, stand-ins for run-workflow.sh, curl and
+# `ownci results` (the stand-in's exit is the run's result).
+mkdir -p "$t/runner" "$t/bin" "$t/gh/.github/workflows" "$t/ci/push"
+cp "$here/run-push.sh" "$here/versions.env" "$here/push-run.txt" "$t/runner/"
+: > "$t/runner/host-jobs.txt"
+: > "$t/runner/not-run.txt"
+echo "# no job is dropped" > "$t/runner/job-drop-push.txt"
+cat > "$t/runner/run-workflow.sh" << 'EOF'
+run="$1"
+wf="$2"
+echo "$wf $(git -C "$run/src" rev-parse HEAD)" >> "$TEST_DIR/ran.txt"
+[ "$wf" = check-release-owned-lines.yaml ] || exit 0
+mkdir -p "$run/dispatch"
+cp "$TEST_DIR/verdicts.tsv" "$run/dispatch/push-check.tsv"
+exit "$(cat "$TEST_DIR/check-rc")"
+EOF
+cat > "$t/bin/curl" << 'EOF'
+#!/bin/sh
+echo '{"owner":{"login":"test"}}'
+EOF
+cat > "$t/bin/ownci" << 'EOF'
+#!/bin/sh
+[ "$1" = results ] && exit 0
+exec "$OWNCI_BIN" "$@"
+EOF
+chmod +x "$t/bin/curl" "$t/bin/ownci"
+PATH="$t/bin:$PATH"
+export PATH
+
+# The "GitHub" repository: the check on every push of main, and two builds with path filters.
+gh="$t/gh"
+g init -q -b main "$gh"
+workflow() {
+  {
+    printf 'name: %s\non:\n  push:\n    branches: [main]\n' "$1"
+    [ -z "$2" ] || printf "    paths: ['%s']\n" "$2"
+    printf "jobs:\n  one:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n"
+  } > "$gh/.github/workflows/$1"
+}
+workflow check-release-owned-lines.yaml ""
+workflow catalyst-build.yaml 'products/catalyst/**'
+workflow services-build.yaml 'core/services/**'
+g -C "$gh" add -A
+g -C "$gh" commit -q -m base
+base="$(git -C "$gh" rev-parse HEAD)"
+# merge <path>: a pull request that changes the path, merged; hand <path>: a push by hand to
+# main. Each sets last to the commit on main.
+change() {
+  mkdir -p "$gh/$(dirname "$1")"
+  echo "line" >> "$gh/$1"
+  g -C "$gh" add -A
+  g -C "$gh" commit -q -m "change $1"
+}
+merge() {
+  g -C "$gh" checkout -q -b pr
+  change "$1"
+  g -C "$gh" checkout -q main
+  g -C "$gh" merge -q --no-ff -m "Merge pull request: $1" pr
+  g -C "$gh" branch -q -D pr
+  last="$(git -C "$gh" rev-parse HEAD)"
+}
+hand() {
+  change "$1"
+  last="$(git -C "$gh" rev-parse HEAD)"
+}
+# verdicts <commit> <pass|refused|unanswered> ...: what the check judges; check <rc>: its exit.
+verdicts() {
+  : > "$t/verdicts.tsv"
+  while [ $# -gt 1 ]; do
+    printf '%s\t%s\ttest\n' "$1" "$2" >> "$t/verdicts.tsv"
+    shift 2
+  done
+}
+check() { echo "$1" > "$t/check-rc"; }
+
+ci="$t/ci"
+git init -q --bare -b main "$ci/repo.git"
+git -C "$ci/repo.git" remote add origin "$gh"
+# poll <before> <head>: what poll.sh starts for the pushes since <before> (its last-main is <head>).
+poll() {
+  echo "$2" > "$ci/push/last-main"
+  : > "$t/ran.txt"
+  got=0
+  OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_BEFORE="$1" sh "$t/runner/run-push.sh" "$2" > "$t/log" 2>&1 || got=$?
+}
+
+# (a) Five merges, every commit passed: everything runs once.
+merge products/catalyst/bootstrap/api/a.go
+a1="$last"
+merge core/services/catalog/a.go
+a2="$last"
+merge docs/a.md
+a3="$last"
+merge platform/cilium/chart/a.yaml
+a4="$last"
+merge products/catalyst/bootstrap/ui/a.ts
+a5="$last"
+verdicts "$a1" pass "$a2" pass "$a3" pass "$a4" pass "$a5" pass
+check 0
+poll "$base" "$a5"
+want "(a) exit" 0 "$got"
+want "(a) ran" "$(runs "$a5" check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml)" "$(ran)"
+gone "(a)" "$ci/push/$a5/to-rerun"
+shown
+
+# (b) Five merges and a push by hand that changes a pin: only catalyst-build.yaml, which the hand
+# push's path selects, is withheld (also for the merges that select it); services-build.yaml runs.
+merge products/catalyst/bootstrap/api/b.go
+b1="$last"
+merge core/services/catalog/b.go
+b2="$last"
+hand products/catalyst/chart/pin.yaml
+bh="$last"
+merge docs/b.md
+b3="$last"
+merge platform/cilium/chart/b.yaml
+b4="$last"
+merge products/catalyst/bootstrap/ui/b.ts
+b5="$last"
+verdicts "$b1" pass "$b2" pass "$bh" refused "$b3" pass "$b4" pass "$b5" pass
+check 1
+echo 3 > "$ci/push/$a5/.judged-again"
+poll "$a5" "$b5"
+want "(b) exit" 1 "$got"
+want "(b) ran" "$(runs "$b5" check-release-owned-lines.yaml services-build.yaml)" "$(ran)"
+has "(b)" "WITHHELD: catalyst-build.yaml"
+want "(b) to-rerun" "OWNCI_PUSH_BEFORE=$a5 sh $t/runner/run-push.sh $b5 catalyst-build.yaml" "$(cat "$ci/push/$b5/to-rerun" 2> /dev/null)"
+gone "(b) the count of judgments" "$ci/push/$a5/.judged-again"
+shown
+# A person judged the hand push: to-rerun runs the withheld workflow for the head, and only it.
+: > "$t/ran.txt"
+check 0
+got=0
+env OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 sh -c "$(cat "$ci/push/$b5/to-rerun")" > "$t/log" 2>&1 || got=$?
+want "(b) to-rerun exit" 0 "$got"
+want "(b) to-rerun ran" "$(runs "$b5" catalyst-build.yaml)" "$(ran)"
+shown
+
+# (c) GitHub's API cannot answer for two polls: nothing of the push runs and the poller judges it
+# again; at the third poll it answers, and the builds run once.
+merge products/catalyst/bootstrap/api/c.go
+c1="$last"
+merge core/services/catalog/c.go
+c2="$last"
+verdicts "$c1" unanswered "$c2" pass
+check 1
+for k in 1 2; do
+  poll "$b5" "$c2"
+  want "(c) poll $k exit" 1 "$got"
+  want "(c) poll $k ran" "$(runs "$c2" check-release-owned-lines.yaml)" "$(ran)"
+  has "(c) poll $k" "JUDGED AGAIN AT THE NEXT POLL ($k of 12)"
+  want "(c) poll $k last-main" "$b5" "$(cat "$ci/push/last-main")"
+  gone "(c) poll $k" "$ci/push/$c2/.pushed"
+  want "(c) poll $k count" "$k" "$(cat "$ci/push/$b5/.judged-again" 2> /dev/null)"
+  shown
+done
+verdicts "$c1" pass "$c2" pass
+check 0
+poll "$b5" "$c2"
+want "(c) poll 3 exit" 0 "$got"
+want "(c) poll 3 ran" "$(runs "$c2" check-release-owned-lines.yaml catalyst-build.yaml services-build.yaml)" "$(ran)"
+gone "(c) poll 3 the count of judgments" "$ci/push/$b5/.judged-again"
+shown
+
+# (d) GitHub's rate limit is spent (a fourth field, the reset; unknown: an hour from now): the push
+# runs nothing, nothing waits, and the push's state holds the count and the time before which the
+# poller does not judge it again (`ownci push-judge -due` says it); judged after, its builds run.
+merge products/catalyst/bootstrap/api/d.go
+d1="$last"
+printf '%s\tunanswered\ttest\tunknown\n' "$d1" > "$t/verdicts.tsv"
+check 1
+poll "$c2" "$d1"
+want "(d) exit" 1 "$got"
+want "(d) ran" "$(runs "$d1" check-release-owned-lines.yaml)" "$(ran)"
+has "(d)" "JUDGED AGAIN AFTER GITHUB'S RATE LIMIT RESETS, AT "
+want "(d) last-main" "$c2" "$(cat "$ci/push/last-main")"
+want "(d) count" 1 "$(head -n 1 "$ci/push/$c2/.judged-again" 2> /dev/null)"
+nb="$(sed -n 's/^not-before //p' "$ci/push/$c2/.judged-again" 2> /dev/null)"
+[ -n "$nb" ] || fail "(d) the state holds no not-before time"
+want "(d) due" "$nb" "$("$OWNCI_BIN" push-judge -due -ci "$ci" -before "$c2" 2>&1)"
+shown
+verdicts "$d1" pass
+check 0
+poll "$c2" "$d1"
+want "(d) after the reset exit" 0 "$got"
+want "(d) after the reset ran" "$(runs "$d1" check-release-owned-lines.yaml catalyst-build.yaml)" "$(ran)"
+gone "(d) after the reset the state" "$ci/push/$c2/.judged-again"
+want "(d) after the reset due" "" "$("$OWNCI_BIN" push-judge -due -ci "$ci" -before "$c2" 2>&1)"
+shown
+
+# (e) The repository's own build-bp-fingate.yaml and cut-release-candidate.yaml, dry
+# (OWNCI_PUSH_DRY=1: it plans and runs nothing): a merge that changes a path of bp-fingate plans
+# build-bp-fingate.yaml, and a dispatch of the cut with dry_run=true plans the cut, never "not run
+# here".
+cp "$here/../../.github/workflows/build-bp-fingate.yaml" "$here/../../.github/workflows/cut-release-candidate.yaml" "$gh/.github/workflows/"
+g -C "$gh" add -A
+g -C "$gh" commit -q -m "the workflows of bp-fingate and of the cut"
+e0="$(git -C "$gh" rev-parse HEAD)"
+merge products/fingate/Containerfile
+e1="$last"
+: > "$t/ran.txt"
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 OWNCI_PUSH_BEFORE="$e0" sh "$t/runner/run-push.sh" "$e1" > "$t/log" 2>&1 || got=$?
+want "(e) dry push exit" 0 "$got"
+has "(e) dry push" "RUN  build-bp-fingate.yaml"
+has "(e) dry push" "build-bp-fingate.yaml: jobs that start"
+want "(e) dry push ran" "" "$(ran)"
+gone "(e) dry push" "$ci/push/$e1/.pushed"
+shown
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 sh "$t/runner/run-push.sh" -dispatch cut-release-candidate.yaml dry_run=true > "$t/log" 2>&1 || got=$?
+want "(e) dry dispatch exit" 0 "$got"
+has "(e) dry dispatch" "RUN  cut-release-candidate.yaml"
+has "(e) dry dispatch" "cut-release-candidate.yaml: jobs that start"
+has "(e) dry dispatch" "    cut ("
+! grep -q -F "not run here: cut-release-candidate.yaml" "$t/log" || fail "(e) dry dispatch: the cut is not run here"
+want "(e) dry dispatch ran" "" "$(ran)"
+shown
+
+# (f) Two workflows push-run.txt has no line for, dry: a test job, then a job that pushes an image;
+# and a check.
+printf 'name: pub\non:\n  push:\n    branches: [main]\n    paths: ["products/pub/**"]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n  build:\n    needs: test\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - run: docker push ghcr.io/x/pub:1\n' > "$gh/.github/workflows/pub-second-job.yaml"
+workflow lint.yaml 'products/pub/**'
+g -C "$gh" add -A
+g -C "$gh" commit -q -m "a workflow that pushes in its second job, and a check"
+f0="$(git -C "$gh" rev-parse HEAD)"
+merge products/pub/a.go
+f1="$last"
+: > "$t/ran.txt"
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 OWNCI_PUSH_BEFORE="$f0" sh "$t/runner/run-push.sh" "$f1" > "$t/log" 2>&1 || got=$?
+want "(f) dry push exit" 0 "$got"
+has "(f) dry push" "not run here: pub-second-job.yaml"
+has "(f) dry push" "it publishes (job build asks to write packages) and push-run.txt has no line for it"
+! grep -F "not run here: pub-second-job.yaml" "$t/log" | grep -q -F "a check" || fail "(f) the workflow that pushes is called a check"
+grep -F "not run here: lint.yaml" "$t/log" | grep -q -F ": a check: it publishes and commits nothing" || fail "(f) the check is not called a check"
+want "(f) dry push ran" "" "$(ran)"
+shown
+
+rm -rf "$t"
+if [ "$rc" = 0 ]; then echo "test-run-push: every case passed"; else echo "test-run-push: FAILED"; fi
+exit "$rc"

@@ -1,0 +1,105 @@
+# bp-cortex. An Application of bp-cortex sets models, policy, sources and assistants (the
+# configSchema of products/cortex/blueprint.yaml); the application controller adds bindings and
+# openova (endpoints, identity, application). Nothing here holds a credential: every credential
+# is a file the Secrets Store CSI driver mounts from OpenBao.
+
+image:
+  repository: ghcr.io/openova-io/openova/cortex
+  # Pinned by .github/workflows/build-bp-cortex.yaml; a bound render refuses an empty tag.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+# Written by the application controller: db (postgres v1) and originals (object-storage v1).
+bindings: {}
+
+openbao:
+  addr: https://openbao.openbao.svc.cluster.local:8202
+  role: workload
+
+modelGateway:
+  baseURL: http://model-gateway.model-gateway.svc.cluster.local:8080/v1
+
+# The virtual key of the model gateway that catalyst-api issues for this Application: it lives at
+# mounted/data/<namespace>/shared/model-key-<name>/e1, key "key", and is mounted as a file.
+modelKey:
+  name: cortex
+
+identity:
+  # The issuer of the Organization's realm, an https address; empty: openova.identity.issuerURL.
+  issuerURL: ""
+
+# The agent tokens POST /mcp admits: catalyst-api issues them for one Organization.
+agentTokens:
+  # Their issuer; empty: https://console.<domain> of the realm's issuer https://auth.<domain>/realms/<realm>.
+  issuer: ""
+  # The Organization's slug (configSchema agentTokens.organization); empty: the realm's name,
+  # which is the Organization's own. The realm sovereign names no Organization: the release
+  # renders, the hub works and POST /mcp answers 503 until this value is set.
+  organization: ""
+  # catalyst-api's signer key set, read without credentials. The egress policy takes its host's
+  # port from this address.
+  keySetURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
+
+route:
+  # The public host; empty: the launch endpoint of openova.endpoints.
+  host: ""
+  parentRef:
+    name: cilium-gateway-console
+    namespace: kube-system
+    sectionName: ""
+
+# The fetch Jobs of the git and web connectors: the index process creates one Kubernetes Job per
+# sync run, asked from the console or by the CronJob of a source with a connector.schedule
+# (templates/cronjob-sync.yaml), that reads the remote in a sandbox and posts what it read to the
+# result route on 9091. Only these Jobs talk to the outside; their fence
+# (templates/networkpolicy.yaml) renders whatever networkPolicy.enabled says. A source's credential is the OpenBao entry
+# mounted/data/<namespace>/shared/user-<credential>/e1, key "value", mounted into the Job only.
+fetch:
+  # The run time of a Job; its run times out a minute after it.
+  deadline: 10m
+  cpu: 500m
+  memory: 256Mi
+  maxItems: 2000
+  maxItemBytes: 1048576
+  maxBytes: 67108864
+  # The issuer of the cluster's service account tokens, which sign the Jobs' result-route token.
+  issuer: https://kubernetes.default.svc.cluster.local
+  # The cluster's pod and service ranges: a fetch refuses an address in them beside the fixed
+  # private, loopback, link-local and metadata ranges.
+  clusterCIDRs: []
+
+networkPolicy:
+  enabled: true
+  # The S3 endpoint of the originals bucket, which the Organization's baseline does not admit.
+  objectStorage:
+    namespace: seaweedfs
+    port: 8333
+  # catalyst-api, the host of agentTokens.keySetURL, in any region of the mesh. The Organization's
+  # baseline admits it too; this policy names it so that it is complete on its own. The port is
+  # the one of agentTokens.keySetURL.
+  catalystApi:
+    namespace: catalyst-system
+
+# The Application's parameters (configSchema). models.embed is required once bound.
+models: {}
+policy: {}
+sources: []
+assistants: []
+
+resources:
+  query:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  index:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  functionTest:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  # The pod of a source's CronJob (templates/cronjob-sync.yaml): one request, then it ends.
+  schedule:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 64Mi}

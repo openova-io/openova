@@ -24,7 +24,7 @@
 # products/openova-mcp + core/services/shared from THIS repo).
 #
 #   docker build -f products/agenity/Containerfile \
-#     --build-arg AGENITY_REF=v0.9.4 \
+#     --build-arg AGENITY_REF=v0.15.0 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
@@ -33,12 +33,9 @@
 # `ARG AGENITY_REF` is re-declared inside each stage that needs it
 # (Principle #4: no hardcoded value where a build-arg belongs).
 #
-# Pinned to the #745 merge commit (agenity-org/agenity main HEAD as of
-# 2026-06-22) — the NEW agenity dashboard. v0.9.4 (the prior pin) predated
-# #745, so the demo served the OLD "archaic" dashboard. There is no tag for
-# the #745 merge yet, so we pin the exact COMMIT SHA (never floating main).
-# When agenity cuts a v0.9.5+ tag covering this commit, swap this to the tag.
-ARG AGENITY_REF=bcd38b15816694e82bddbbc9d6385ff3de00e3cf
+# The default is the commit that .github/workflows/agenity-build.yaml pins, where
+# the choice is explained; change both together.
+ARG AGENITY_REF=5d91d7d443199b541254005e6a5490946a03dc07
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
@@ -65,7 +62,7 @@ COPY --from=agenity-src /src/web/ ./
 RUN npm run build
 
 # ─── Stage 2: build the chepherd daemon Go binary (mirrors public S2) ──────
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.27-alpine AS go-builder
 WORKDIR /build
 COPY --from=agenity-src /src/go.mod /src/go.sum ./
 RUN go mod download
@@ -78,10 +75,13 @@ ARG BUILDDATE=unknown
 RUN VERSION="${VERSION:-${AGENITY_REF}}"; \
     CGO_ENABLED=0 GOOS=linux go build \
       -ldflags "-s -w \
-        -X 'github.com/chepherd/chepherd/cmd.Version=${VERSION}' \
-        -X 'github.com/chepherd/chepherd/cmd.Commit=${COMMIT}' \
-        -X 'github.com/chepherd/chepherd/cmd.BuildDate=${BUILDDATE}'" \
+        -X 'github.com/agenity-org/agenity/cmd.Version=${VERSION}' \
+        -X 'github.com/agenity-org/agenity/cmd.Commit=${COMMIT}' \
+        -X 'github.com/agenity-org/agenity/cmd.BuildDate=${BUILDDATE}'" \
       -o /usr/local/bin/chepherd .
+# The licences of what is in the program and in the dashboard.
+COPY --from=web-builder /build/web ./web
+RUN go run ./scripts/third-party-notices
 
 # ─── Stage 3: build the openova-mcp binary (from THIS repo) ────────────────
 # The openova-mcp module imports core/services/shared/auth from this repo
@@ -126,9 +126,10 @@ RUN pip3 install --no-cache-dir graphifyy==0.8.35
 # spawning fails before any model call. Bake node 22 + the claude-code CLI in
 # at /usr/bin/claude (the path internal/ptyhost/agentcatalog expects) so a
 # BareExec spawn of the `claude-code` flavor works out of the box. node 22 is
-# the floor for the modern agent CLIs (#741). Pinned for reproducibility.
+# the floor for the modern agent CLIs (#741). Pinned for reproducibility: the version of
+# claude-code that agenity itself builds into its image of the agents.
 ARG NODE_VERSION=22.14.0
-ARG CLAUDE_CODE_VERSION=2.1.185
+ARG CLAUDE_CODE_VERSION=2.1.357
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
       -o /tmp/node.tar.gz \
  && mkdir -p /opt/node \
@@ -141,6 +142,14 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
  # agentcatalog's claude-code row expects the binary at /usr/bin/claude.
  && ln -sf /opt/node/bin/claude /usr/bin/claude \
  && /usr/bin/claude --version
+# OpenCode is the agent for the models of other makers. Its package brings the same program for
+# five kinds of machines, of which this image needs the one that npm linked.
+ARG OPENCODE_VERSION=2.6.7
+RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
+ && rm -rf /opt/node/lib/node_modules/@opencode/cli/node_modules/@opencode/cli-* \
+ && ln -sf /opt/node/bin/opencode /usr/local/bin/opencode \
+ && HOME=/tmp/try opencode --version \
+ && rm -rf /tmp/try
 
 # Non-root user for the chepherd process itself.
 RUN useradd -m -u 1000 -s /bin/bash chepherd \
@@ -153,8 +162,11 @@ RUN useradd -m -u 1000 -s /bin/bash chepherd \
 COPY --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
 COPY --from=web-builder /build/web/dist          /app/web/dist
 COPY --from=go-builder  /build/catalog            /app/catalog
+COPY --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
 COPY --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
-RUN chmod +x /usr/local/bin/chepherd-entrypoint
+# The help and the messages of the program name the command agenity.
+RUN chmod +x /usr/local/bin/chepherd-entrypoint \
+ && ln -s chepherd /usr/local/bin/agenity
 
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).

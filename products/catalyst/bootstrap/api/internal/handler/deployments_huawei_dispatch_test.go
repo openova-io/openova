@@ -58,6 +58,7 @@ func TestCreateDeployment_Huawei_DispatchesToHuaweiAdapter(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"provider":      "huawei",
+		"installation":  "test-installation",
 		"sovereignFQDN": "hcs.example.om",
 		// BYO domain mode — Huawei deployments today provision against
 		// operator-owned domains; pool-mode is the Hetzner-managed
@@ -82,7 +83,7 @@ func TestCreateDeployment_Huawei_DispatchesToHuaweiAdapter(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -159,6 +160,7 @@ func TestCreateDeployment_Huawei_EnforcesResourceFloor(t *testing.T) {
 	// for BOTH roles. The handler must floor them up.
 	body, _ := json.Marshal(map[string]any{
 		"provider":               "huawei",
+		"installation":           "test-installation",
 		"sovereignFQDN":          "hcs.example.om",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "hcs",
@@ -176,7 +178,7 @@ func TestCreateDeployment_Huawei_EnforcesResourceFloor(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -223,6 +225,7 @@ func TestCreateDeployment_Huawei_MissingAccessKey_Rejected(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"provider":               "huawei",
+		"installation":           "test-installation",
 		"sovereignFQDN":          "hcs.example.om",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "hcs",
@@ -237,7 +240,7 @@ func TestCreateDeployment_Huawei_MissingAccessKey_Rejected(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s; want 400", w.Code, w.Body.String())
@@ -274,7 +277,7 @@ func TestCreateDeployment_Huawei_UnknownProviderRejected(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s; want 400", w.Code, w.Body.String())

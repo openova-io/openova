@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -403,7 +404,7 @@ func kubectlSites(t *testing.T, path string) []kubectlSite {
 }
 
 // runnerRBAC renders the cutover chart and returns the account the bootstrap
-// Job runs as (step 01's: the route copies its pod) and the delivery Job runs
+// Job runs as (the release base's: the route copies its pod) and the delivery Job runs
 // as (step 03's: compose copies its pod), and the rules ClusterRoleBindings
 // grant it. Rules of a RoleBinding are left out, so a namespaced grant can
 // only make this test stricter.
@@ -444,7 +445,7 @@ func runnerRBAC(t *testing.T) (string, []rbacv1.PolicyRule) {
 			}
 			bindings = append(bindings, b)
 		case "ConfigMap":
-			if head.Metadata.Name != mirrorStepConfigMap && head.Metadata.Name != step03ConfigMap {
+			if head.Metadata.Name != releaseBaseConfigMap && head.Metadata.Name != step03ConfigMap {
 				continue
 			}
 			var ps corev1.PodSpec
@@ -454,9 +455,9 @@ func runnerRBAC(t *testing.T) (string, []rbacv1.PolicyRule) {
 			podSA[head.Metadata.Name] = ps.ServiceAccountName
 		}
 	}
-	sa := podSA[mirrorStepConfigMap]
+	sa := podSA[releaseBaseConfigMap]
 	if sa == "" || podSA[step03ConfigMap] != sa {
-		t.Fatalf("the bootstrap Job runs as step 01's account %q and the delivery Job as step 03's %q: this test checks one account", sa, podSA[step03ConfigMap])
+		t.Fatalf("the bootstrap Job runs as the release base's account %q and the delivery Job as step 03's %q: this test checks one account", sa, podSA[step03ConfigMap])
 	}
 	var rules []rbacv1.PolicyRule
 	for _, b := range bindings {
@@ -487,7 +488,8 @@ func peerIsClusterAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	i := strings.Index(s, "N=handover-peer")
+	// SOV-153: one loop writes parent-bootstrap and, in a follower, handover-peer.
+	i := strings.Index(s, `for N in parent-bootstrap%{ if sovereign_region_role != "primary" } handover-peer%{ endif }; do`)
 	if i < 0 || !strings.Contains(s[i:min(len(s), i+1200)], "kind: ClusterRoleBinding") ||
 		!strings.Contains(s[i:min(len(s), i+1200)], "kind: ClusterRole, name: cluster-admin}") {
 		t.Fatal("the peer account of a follower region (kube-system/handover-peer) is no longer bound to cluster-admin: model its role here")
@@ -538,9 +540,39 @@ func allowed(rules []rbacv1.PolicyRule, q apiRequest) bool {
 	return q.anyUser || granted(rules, q.verb, q.group, q.resource, q.name)
 }
 
+// revoke returns the rules with the grant of verbs on resource taken out of
+// every rule that names the resource and one of the verbs, the rule's other
+// resources and other verbs kept as they were, and how many rules held the
+// grant. A grant through a wildcard is not revoked, so a control that relies
+// on it finds no rule holding the grant and fails.
+func revoke(rules []rbacv1.PolicyRule, resource string, verbs ...string) ([]rbacv1.PolicyRule, int) {
+	var out []rbacv1.PolicyRule
+	held := 0
+	for _, r := range rules {
+		if !slices.Contains(r.Resources, resource) || !slices.ContainsFunc(r.Verbs, func(v string) bool { return slices.Contains(verbs, v) }) {
+			out = append(out, r)
+			continue
+		}
+		held++
+		if others := slices.DeleteFunc(slices.Clone(r.Resources), func(s string) bool { return s == resource }); len(others) > 0 {
+			o := *r.DeepCopy()
+			o.Resources = others
+			out = append(out, o)
+		}
+		if kept := slices.DeleteFunc(slices.Clone(r.Verbs), func(v string) bool { return slices.Contains(verbs, v) }); len(kept) > 0 {
+			o := *r.DeepCopy()
+			o.Resources = []string{resource}
+			o.Verbs = kept
+			out = append(out, o)
+		}
+	}
+	return out, held
+}
+
 // TestReleaseScriptCallsAreGrantedToTheirAccount: every kubectl call of every
 // path of a delivery, against the RBAC of the account that makes it.
 func TestReleaseScriptCallsAreGrantedToTheirAccount(t *testing.T) {
+	t.Parallel()
 	sa, rules := runnerRBAC(t)
 	peerIsClusterAdmin(t)
 	calls := replayEveryReleasePath(t)
@@ -623,43 +655,44 @@ func TestReleaseScriptCallsAreGrantedToTheirAccount(t *testing.T) {
 		}
 	}
 
-	// Mutation controls: without the rule that lets the runner delete Secrets
-	// (the credential is deleted in every region), or patch ConfigMaps (the
-	// dry run and the delivery apply the ConfigMaps the Job mounts), the
-	// replay must be refused.
+	// Mutation controls: without the grant that lets the runner delete Secrets
+	// (the credential is deleted in every region), or update and patch
+	// ConfigMaps (the dry run and the delivery apply the ConfigMaps the Job
+	// mounts), the replay must be refused. The grant is revoked from every
+	// rule that holds it, whatever other resources and verbs the chart puts in
+	// that rule, so a merge of rules in the chart cannot leave the control
+	// with nothing to remove; and a request refused without the grant must be
+	// one of the grant's, so the revoke took out nothing else.
 	for _, mc := range []struct {
-		name string
-		rule func(rbacv1.PolicyRule) bool
-		dry  bool
+		resource string
+		verbs    []string
+		dry      bool
 	}{
-		{"secrets delete", func(r rbacv1.PolicyRule) bool {
-			return len(r.Resources) == 1 && r.Resources[0] == "secrets" && len(r.Verbs) == 1 && r.Verbs[0] == "delete"
-		}, false},
-		{"configmaps update, patch", func(r rbacv1.PolicyRule) bool {
-			return len(r.Resources) == 1 && r.Resources[0] == "configmaps" && strings.Join(r.Verbs, ",") == "update,patch"
-		}, true},
+		{"secrets", []string{"delete"}, false},
+		{"configmaps", []string{"update", "patch"}, true},
 	} {
-		var less []rbacv1.PolicyRule
-		for _, r := range rules {
-			if !mc.rule(r) {
-				less = append(less, r)
-			}
-		}
+		grant := mc.resource + " " + strings.Join(mc.verbs, ", ")
+		less, held := revoke(rules, mc.resource, mc.verbs...)
 		refused := 0
 		for _, c := range calls {
-			if _, fl := kubectlArgs(c.args); mc.dry && fl["--dry-run"] != "server" {
+			if _, fl := kubectlArgs(c.args); c.peer() || mc.dry && fl["--dry-run"] != "server" {
 				continue
 			}
 			reqs, _ := c.requests()
 			for _, q := range reqs {
-				if !c.peer() && !allowed(less, q) {
-					refused++
+				if !allowed(rules, q) || allowed(less, q) {
+					continue
 				}
+				if q.resource != mc.resource || !slices.Contains(mc.verbs, q.verb) {
+					t.Fatalf("mutation control: revoking %s refused %s, which is another grant: the revoke is not that grant alone", grant, q)
+				}
+				refused++
 			}
 		}
-		if len(less) == len(rules) || refused == 0 {
-			t.Fatalf("mutation control: with the %s rule removed (%d of %d rules left) no replayed call (dry runs only: %v) is refused: the check cannot fail", mc.name, len(less), len(rules), mc.dry)
+		if held == 0 || refused == 0 {
+			t.Fatalf("mutation control: with %s revoked (%d of %d rules held it) no replayed call (dry runs only: %v) is refused: the check cannot fail", grant, held, len(rules), mc.dry)
 		}
+		t.Logf("mutation control: %s revoked from %d of %d rules: %d replayed requests refused (dry runs only: %v)", grant, held, len(rules), refused, mc.dry)
 	}
 }
 
@@ -667,6 +700,7 @@ func TestReleaseScriptCallsAreGrantedToTheirAccount(t *testing.T) {
 // the runner had: Jobs create, get, list, watch. The model must refuse it, and
 // must allow the create that replaces it.
 func TestReleaseRBACModelRefusesTheServerSideApplyOfAJob(t *testing.T) {
+	t.Parallel()
 	attempt5 := []rbacv1.PolicyRule{
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create"}},
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch"}},

@@ -1,0 +1,55 @@
+{{- /*
+access.nodes (ACC-240): one AccessTarget of kind ssh per node of the cluster,
+in the release namespace, the one namespace a target of a node may be in. A
+session's certificate names acc.<release namespace>.catalyst, the principal the
+node-ssh-trust Plan of bp-system-upgrade-controller lets the node's login
+catalyst hold; no static key is involved. The writer lock (admission-kinds.yaml)
+admits helm-controller for these targets alone. A name or host listed twice,
+or a host that is not an IPv4 address, fails the render.
+*/ -}}
+{{- $nodes := .Values.access.nodes | default list }}
+{{- if not (kindIs "slice" $nodes) }}
+{{- fail "access.nodes: a list of {name, host}" }}
+{{- end }}
+{{- $names := dict }}
+{{- $hosts := dict }}
+{{- range $i, $n := $nodes }}
+{{- if not (kindIs "map" $n) }}
+{{- fail (printf "access.nodes[%d]: a map {name, host}" $i) }}
+{{- end }}
+{{- $name := toString (get $n "name") }}
+{{- $host := toString (get $n "host") }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $name) }}
+{{- fail (printf "access.nodes[%d].name %q: a DNS label" $i $name) }}
+{{- end }}
+{{- if not (regexMatch "^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$" $host) }}
+{{- fail (printf "access.nodes[%d].host %q: an IPv4 address" $i $host) }}
+{{- end }}
+{{- if hasKey $names $name }}
+{{- fail (printf "access.nodes: the name %s is listed twice" $name) }}
+{{- end }}
+{{- if hasKey $hosts $host }}
+{{- fail (printf "access.nodes: the host %s is listed twice" $host) }}
+{{- end }}
+{{- $_ := set $names $name true }}
+{{- $_ := set $hosts $host true }}
+{{- end }}
+{{- if include "bp-guacamole.controllerRendered" . }}
+{{- range $n := $nodes }}
+---
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: {{ toString (get $n "name") }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" $ | nindent 4 }}
+spec:
+  kind: ssh
+  displayName: {{ printf "Node %s" (toString (get $n "name")) | quote }}
+  ssh:
+    host: {{ toString (get $n "host") | quote }}
+    node: true
+    principals: [catalyst]
+{{- end }}
+{{- end }}

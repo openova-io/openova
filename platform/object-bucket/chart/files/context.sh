@@ -4,10 +4,15 @@
 # in the SeaweedFS image (weed and curl; no jq).
 #
 #   MODE=create  make the bucket if it is absent, set its storage rule (read back until the filer
-#                holds it) and versioning, make a key
+#                holds it) and versioning, and its object lock when the Context asks for one (only
+#                on a bucket this run makes: a kept bucket without the lock fails the run), make a key
 #                that may act on this bucket only, and write the nine keys of object-storage v1 to
 #                BINDING_PATH as the OpenBao producer. A key whose binding exists is kept, so a
-#                re-run never changes the key a running consumer holds.
+#                re-run never changes the key a running consumer holds. The binding is only created
+#                where none is: the run reads the path's metadata (never its data) and writes with
+#                cas 0, so the store refuses a write on a path that already holds a binding, and
+#                nothing is overwritten. The install route gives each provider Application a path of
+#                its own (an epoch never handed out before), so the path's one writer is this Context.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept.
 #
 # weed shell exits 0 even when its command fails; its line "error: ..." on stderr is the failure.
@@ -33,16 +38,16 @@ wsh() {
 # bao <method> <path> [body file]: one call to OpenBao with the token of the login; prints the HTTP code.
 bao() {
   if [ $# -eq 3 ]; then
-    curl -sS -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -H 'Content-Type: application/json' \
+    curl -sS --cacert "$OPENBAO_CACERT" -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -H 'Content-Type: application/json' \
       -X "$1" --data-binary "@$3" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
   else
-    curl -sS -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -X "$1" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
+    curl -sS --cacert "$OPENBAO_CACERT" -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -X "$1" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
   fi
 }
 
 login() {
   printf '{"role":"%s","jwt":"%s"}' "$OPENBAO_ROLE" "$(cat "$TOKEN_FILE")" >"$W/login.json"
-  code=$(curl -sS -o "$W/login" -w '%{http_code}' --max-time 20 -H 'Content-Type: application/json' \
+  code=$(curl -sS --cacert "$OPENBAO_CACERT" -o "$W/login" -w '%{http_code}' --max-time 20 -H 'Content-Type: application/json' \
     -X POST --data-binary "@$W/login.json" "$OPENBAO_ADDR/v1/auth/$OPENBAO_AUTH_PATH/login" 2>"$W/curl") || :
   rm -f "$W/login.json"
   [ "$code" = 200 ] || fail "OpenBao login as $OPENBAO_ROLE at $OPENBAO_ADDR: HTTP $code $(oneline "$W/curl")"
@@ -88,12 +93,32 @@ if [ "$RETENTION_DAYS" -gt 0 ] && [ "$VERSIONING" = true ]; then
   fail "retentionDays $RETENTION_DAYS with versioning true is not offered by the in-cluster implementation"
 fi
 
+case $OBJECT_LOCK in
+true) [ "$VERSIONING" = true ] || fail "objectLock true needs versioning true: a lock holds one version of an object" ;;
+false) ;;
+*) fail "objectLock $OBJECT_LOCK is not true or false" ;;
+esac
+
 wsh "$W/buckets" s3.bucket.list || fail "list buckets: $(oneline "$W/err")"
 if grep -q -F -e "$(printf '  %s\t' "$BUCKET")" "$W/buckets"; then
   bucket=kept
 else
-  wsh /dev/null s3.bucket.create -name "$BUCKET" || fail "create bucket $BUCKET: $(oneline "$W/err")"
+  # -withLock makes the bucket with its lock and versioning in one write, so a run that stops here
+  # leaves no bucket without the lock.
+  lock=
+  [ "$OBJECT_LOCK" = true ] && lock=-withLock
+  wsh /dev/null s3.bucket.create -name "$BUCKET" ${lock:+"$lock"} || fail "create bucket $BUCKET: $(oneline "$W/err")"
   bucket=made
+  if [ "$OBJECT_LOCK" = true ]; then
+    wsh /dev/null s3.bucket.lock -name "$BUCKET" -enable || fail "lock bucket $BUCKET: $(oneline "$W/err")"
+  fi
+fi
+if [ "$OBJECT_LOCK" = true ]; then
+  wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
+  # weed would lock a kept bucket in place, but the objects written before stay without a lock while
+  # the bucket reads as locked: the run stops instead.
+  grep -q '^Object Lock: Enabled' "$W/lock" ||
+    fail "bucket $BUCKET exists without object lock: the objects in it are not locked, it must be deleted and made again"
 fi
 
 # One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
@@ -142,6 +167,8 @@ esac
 
 if [ "$has_user" = yes ] && [ "$has_binding" = yes ]; then
   key=kept
+elif [ "$has_binding" = yes ]; then
+  fail "binding $BINDING_PATH exists but user $USER_NAME does not: a binding is never written over, a new key needs a new binding path"
 else
   if [ "$has_user" = yes ]; then
     wsh /dev/null s3.configure -user="$USER_NAME" -delete -apply || fail "delete user $USER_NAME: $(oneline "$W/err")"
@@ -150,12 +177,13 @@ else
   sk=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
   wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions=Read,Write,List,Tagging \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
-  printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s}}' \
+  printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s},"options":{"cas":0}}' \
     "$PROVIDER_JSON" "$ENDPOINT_JSON" "$REGION_JSON" "$BUCKET" "$ak" "$sk" "$CA_JSON" >"$W/binding.json"
   code=$(bao POST "$BINDING_PATH" "$W/binding.json")
   rm -f "$W/binding.json"
   case $code in
   200 | 204) key=made ;;
+  400) fail "write binding $BINDING_PATH: refused, the path already holds a binding (cas 0), nothing is written over" ;;
   *) fail "write binding $BINDING_PATH: HTTP $code $(oneline "$W/curl")" ;;
   esac
 fi

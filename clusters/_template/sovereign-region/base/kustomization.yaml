@@ -4,12 +4,13 @@
 # Kustomization that cloud-init writes (infra/providers/_shared/
 # cloudinit-control-plane.tftpl), with per-region postBuild substitutes:
 #
-#   SOVEREIGN_FQDN       the Sovereign FQDN
-#   SOVEREIGN_REGION_ID  THIS region's canonical id (the openova.io/region
-#                        node label, e.g. hw-me-east-215-b-rtz-prod)
+#   SOVEREIGN_FQDN                    the Sovereign FQDN
+#   SOVEREIGN_REGION_CANONICAL_LABEL  THIS region's canonical id (the
+#                                     openova.io/region node label, e.g.
+#                                     hw-me-east-215-b-rtz-prod)
 #
 # It wires this region's Flux to reconcile
-#   clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}/
+#   clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_CANONICAL_LABEL}/
 # of the Sovereign region repo (openova/sovereign-regions) from THIS region's
 # own Gitea. The organization-controller commits every Organization's Flux
 # objects (GitRepository + Kustomizations) under every region's path, so every
@@ -30,6 +31,11 @@
 # observability-kustomization.yaml (FND-205; ADR-0035 O9) applies the
 # platform's own objectives, clusters/_template/sovereign-region/observability/
 # of the platform repository, in every region.
+#
+# seed-repo-gate.yaml and seed-repo-kustomization.yaml (FND-142) commit the
+# root of every region into the region repo once, in one commit, after the
+# region's Gitea and bp-catalyst-platform run; the follower overlay deletes
+# the seed Job.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -38,3 +44,5 @@ resources:
   - intent-kustomization.yaml
   - receiver.yaml
   - observability-kustomization.yaml
+  - seed-repo-gate.yaml
+  - seed-repo-kustomization.yaml

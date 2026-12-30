@@ -42,7 +42,7 @@ func publicHandler(t *testing.T, st *store.Store, origins []string, perMinute in
 	t.Helper()
 	keys, _ := crypto.NewKeyringFromBytes(bytes.Repeat([]byte{3}, 32))
 	return New(Deps{
-		Store: st, Keys: keys, Mail: &recMail{}, Verifier: &fakeVerifier{},
+		Store: st, Keys: keys, Mail: &recMail{},
 		Config: config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "sovereign", OperatorEmails: []string{opEmail},
 			PublicCalculatorOrigins: origins, PublicCalculatorRatePerMinute: perMinute},
 		Metrics: metrics.New(), Version: "test", Now: now,

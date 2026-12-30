@@ -19,3 +19,4 @@ kind: Kustomization
 resources:
   - base
   - infrastructure-config-kustomization.yaml
+  - infrastructure-admission-kustomization.yaml # CLD-177, a dependency of infrastructure-config

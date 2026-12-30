@@ -1,5 +1,5 @@
-# A third word "install" marks the install check: ci-gate does not judge it (ruling 275: the
-# install is judged on main after merges); every other job here is judged.
+# A third word "install" marks the install check: ci-gate does not judge it (the install-after-merge
+# rule of README.md: the install is judged on main after merges); every other job here is judged.
 # Jobs that run on the machine itself (act -P ubuntu-latest=-self-hosted), one at a time,
 # because they need what a job container does not give: sudo on the machine, kernel modules,
 # privileged machines on the machine's own Docker, two regions of the local pack
@@ -23,3 +23,11 @@ build-keycloak-fapi.yaml build-keycloak-fapi bind
 build-machine-runner.yaml build bind
 build-capability-probe.yaml build bind
 axon-build.yaml build-axon bind
+# The gate of an installation (started only by run-push.sh -dispatch) reads the flight store and the
+# parent kubeconfig in /dev/shm of the machine and its last job shreds them: a job container sees a
+# /dev/shm of its own, so the whole workflow, the gate it calls included, runs on the machine.
+release-gate.yaml store bind
+# The flight of an installation (started only by run-push.sh -dispatch) keeps the mothership key, the
+# parent kubeconfig and the flight store the gate reads in /dev/shm of the machine, and its last job
+# shreds the keys: the whole workflow runs on the machine, for the same reason.
+release-flight.yaml rules bind

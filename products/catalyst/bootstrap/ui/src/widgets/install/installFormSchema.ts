@@ -22,13 +22,26 @@ import type { UiSchema } from '@rjsf/utils'
 import type { CatalogItem } from '@/lib/catalog.api'
 
 /** UIHint values consumed by the install form. */
-export type UIHint = 'password' | 'domain-picker' | 'application-ref' | 'secret-ref'
+// `machine-image` and `machine-flavor` pick from the image catalogue and the
+// cloud profile (INF-260); `hidden` marks a field the write route fills, which
+// the dialog does not show.
+export type UIHint =
+  | 'password'
+  | 'domain-picker'
+  | 'application-ref'
+  | 'secret-ref'
+  | 'machine-image'
+  | 'machine-flavor'
+  | 'hidden'
 
 const KNOWN_HINTS: ReadonlySet<UIHint> = new Set([
   'password',
   'domain-picker',
   'application-ref',
   'secret-ref',
+  'machine-image',
+  'machine-flavor',
+  'hidden',
 ])
 
 /**
@@ -46,6 +59,12 @@ export function widgetForHint(hint: UIHint): string | undefined {
       return 'ApplicationRefWidget'
     case 'secret-ref':
       return 'SecretRefWidget'
+    case 'machine-image':
+      return 'MachineImageWidget'
+    case 'machine-flavor':
+      return 'MachineFlavorWidget'
+    case 'hidden':
+      return 'hidden'
     default:
       return undefined
   }

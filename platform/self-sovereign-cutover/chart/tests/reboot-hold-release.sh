@@ -10,7 +10,10 @@
 #
 # Evidence, each part able to fail:
 #   (a) the step is the last of the chain, and the release is called at the two
-#       exits with status 0 and nowhere before a failing exit;
+#       exits with status 0 and nowhere before a failing exit; and (SOV-270)
+#       the step calls independence-begin once, after its run id is set and
+#       before its first probe or record of that run, so no record of an
+#       earlier attempt is read as this attempt's;
 #   (b) EXECUTION of the rendered release against a recording kubectl: one
 #       create per region (the primary and each mounted kubeconfig), into the
 #       namespace, name and key of values.yaml; one "released" line per region
@@ -84,7 +87,7 @@ PY
 echo "[reboot-hold] (a) the release runs only where the chain ends well"
 read -r order last <"${TMP}/orders.txt"
 if [ "${order}" = "${last}" ]; then pass "egress-block-test has cutover-order ${order}, the highest of the chain"; else fail "egress-block-test has cutover-order ${order}, the chain goes to ${last}: the release would run before the chain is complete"; fi
-python3 - "${TMP}/step.sh" <<'PY' && pass "the release is called twice: before the 'exit 0' of the opt-out path and as the last command, after every 'exit 1'" || fail "the calls of reboot_hold_release are not where the chain ends well (see above)"
+python3 - "${TMP}/step.sh" <<'PY' && pass "the release is called twice: before the 'exit 0' of the opt-out path and as the last command but the drop of the origin login, after every 'exit 1'" || fail "the calls of reboot_hold_release are not where the chain ends well (see above)"
 import re, sys
 lines = open(sys.argv[1]).read().rstrip("\n").split("\n")
 calls = [i for i, l in enumerate(lines) if l.strip() == "reboot_hold_release"]
@@ -98,11 +101,18 @@ def check(cond, text):
 check(len(calls) == 2, "calls: %d, want 2" % len(calls))
 if len(calls) == 2:
     check(lines[calls[0] + 1].strip() == "exit 0", "the first call is not followed by 'exit 0': %r" % lines[calls[0] + 1])
-    check(calls[1] == len(lines) - 1, "the second call is not the last command of the step")
+    check([(l.split() or [""])[0] for l in lines[calls[1] + 1:]] == ["if", "/ops/sovereign-ops", "||", "fi"] and "origin-login-drop" in lines[calls[1] + 2], "only the drop of the origin login may follow the second call: %r" % lines[calls[1] + 1:])
     check("sovereignty proof PASSED" in lines[calls[1] - 1], "the second call does not follow the PASSED line")
     check(all(f < calls[1] for f in fails), "an 'exit 1' follows the last call")
 sys.exit(0 if ok else 1)
 PY
+run_at=$(grep -n -m1 '^[[:space:]]*RUN_ID=' "${TMP}/step.sh" | cut -d: -f1)
+begin_at=$(grep -n '^[[:space:]]*/ops/sovereign-ops independence-begin --run "[$]{RUN_ID}"' "${TMP}/step.sh" | cut -d: -f1)
+probe_at=$(grep -n -m1 -F -e 'sovereign-ops independence-proof' -e '"${RUN_ID}:' "${TMP}/step.sh" | cut -d: -f1)
+if [ -n "${run_at}" ] && [ -n "${probe_at}" ] && [ "$(printf '%s\n' "${begin_at}" | grep -c .)" = 1 ] \
+   && [ "${run_at}" -lt "${begin_at}" ] && [ "${begin_at}" -lt "${probe_at}" ]; then
+  pass "independence-begin is called once (line ${begin_at}), after the run id (line ${run_at}), before the first probe or record of the run (line ${probe_at})"
+else fail "independence-begin is not called once between the run id and the first probe: run id at '${run_at}', begin at '${begin_at}', first probe at '${probe_at}'"; fi
 
 echo "[reboot-hold] (b) the rendered release, run against a recording kubectl"
 mkdir -p "${TMP}/bin" "${TMP}/kc"

@@ -85,7 +85,7 @@ spec:
         cpu: "125m"
         memory: "256Mi"
 
-# ==== vcluster/platformquota.yaml (1784 bytes)
+# ==== vcluster/platformquota.yaml (1782 bytes)
 # OpenOva's own pods in this Organization namespace, and nothing else: the
 # per-Org vCluster control plane (vcluster-0), the per-Organization platform
 # stack, and room for the pods that exist only during a Helm operation (the
@@ -94,8 +94,8 @@ spec:
 # org-platform-scope stamps on those pods at admission. The customer's
 # pods are admitted against plan-quota and can never consume this.
 #   vcluster-0: requests cpu=500m memory=1Gi; limits cpu=500m memory=1Gi
-#   per-Organization platform stack: requests cpu=3820m memory=6016Mi; limits cpu=4010m memory=6880Mi
-#   transient headroom: requests cpu=760m memory=768Mi; limits cpu=950m memory=1408Mi
+#   per-Organization platform stack: requests cpu=2560m memory=4704Mi; limits cpu=2560m memory=4704Mi
+#   transient headroom: requests cpu=300m memory=320Mi; limits cpu=300m memory=320Mi
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -109,8 +109,8 @@ metadata:
   annotations:
     openova.io/quota-formula: "vcluster-0 + per-Organization platform stack + transient headroom (largest hook pod + one surge replica)"
     openova.io/vcluster-control-plane-overhead: "requests cpu=500m memory=1Gi; limits cpu=500m memory=1Gi"
-    openova.io/platform-stack-overhead: "requests cpu=3820m memory=6016Mi; limits cpu=4010m memory=6880Mi"
-    openova.io/platform-transient-headroom: "requests cpu=760m memory=768Mi; limits cpu=950m memory=1408Mi"
+    openova.io/platform-stack-overhead: "requests cpu=2560m memory=4704Mi; limits cpu=2560m memory=4704Mi"
+    openova.io/platform-transient-headroom: "requests cpu=300m memory=320Mi; limits cpu=300m memory=320Mi"
     kustomize.toolkit.fluxcd.io/force: enabled
 spec:
   scopeSelector:
@@ -120,10 +120,10 @@ spec:
         values:
           - catalyst-org-platform
   hard:
-    requests.cpu: "5080m"
-    requests.memory: "7808Mi"
-    limits.cpu: "5460m"
-    limits.memory: "9312Mi"
+    requests.cpu: "3360m"
+    requests.memory: "6048Mi"
+    limits.cpu: "3360m"
+    limits.memory: "6048Mi"
 
 # ==== vcluster/apps/storagequota.yaml (464 bytes)
 apiVersion: v1

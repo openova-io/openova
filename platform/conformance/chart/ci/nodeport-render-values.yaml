@@ -1,0 +1,8 @@
+# Read by scripts/check-no-nodeports.sh and chart/tests/render.sh. At its defaults this chart
+# renders nothing (no sovereignFQDN), so the guard renders it a second time with these values,
+# which switch on its one template, the Job, and scans that render for a NodePort.
+sovereignFQDN: render-test.example.test
+region: primary
+image:
+  tag: "0000000"
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

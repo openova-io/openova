@@ -1,0 +1,109 @@
+{
+  "assessment-results": {
+    "uuid": "5b6a683b-027b-5726-8271-9a29ded11506",
+    "metadata": {
+      "title": "Assessment of Mapped on the Sovereign s.example.test",
+      "last-modified": "2026-12-05T00:10:00Z",
+      "version": "m-1",
+      "oscal-version": "1.1.2",
+      "props": [
+        {
+          "name": "sovereign",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "s.example.test"
+        },
+        {
+          "name": "cluster",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "c"
+        },
+        {
+          "name": "scope",
+          "ns": "https://openova.io/ns/oscal/catalyst",
+          "value": "sovereign"
+        }
+      ]
+    },
+    "import-ap": {
+      "href": "/api/v1/sovereigns/s1/compliance/frameworks/fw",
+      "remarks": "The platform publishes no OSCAL assessment plan: the framework route of the compliance API is the plan, the controls it lists judged as it judges them."
+    },
+    "results": [
+      {
+        "uuid": "64930b82-ecc5-5f55-ab94-7bc0449d58fe",
+        "title": "Assessment of Mapped on 2026-12-05",
+        "description": "The framework Mapped as the posture snapshot of 2026-12-05 holds it, at the scope sovereign: the counts of its controls, not the result of each.",
+        "start": "2026-12-05T00:10:00Z",
+        "end": "2026-12-05T00:10:00Z",
+        "props": [
+          {
+            "name": "framework",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "fw"
+          },
+          {
+            "name": "snapshot-date",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "2026-12-05"
+          },
+          {
+            "name": "controls-pass",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "1"
+          },
+          {
+            "name": "controls-fail",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "2"
+          },
+          {
+            "name": "controls-not-measured",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "3"
+          },
+          {
+            "name": "score",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "50"
+          },
+          {
+            "name": "coverage",
+            "ns": "https://openova.io/ns/oscal/catalyst",
+            "value": "50"
+          }
+        ],
+        "reviewed-controls": {
+          "control-selections": [
+            {
+              "description": "Every control the framework route judged on 2026-12-05; the snapshot holds their counts only.",
+              "include-all": {}
+            }
+          ]
+        },
+        "remarks": "The posture snapshot holds the counts of the controls of the framework, not the result of each: the export has no finding."
+      }
+    ],
+    "back-matter": {
+      "resources": [
+        {
+          "uuid": "edbceff6-9260-5472-bd8e-2bb08b0caaaa",
+          "title": "The posture snapshot of 2026-12-05",
+          "description": "The file of the fleet repository openova/sovereign-regions that the result is read from.",
+          "props": [
+            {
+              "name": "commit",
+              "ns": "https://openova.io/ns/oscal/catalyst",
+              "value": "sha-2026-12-05.json-1"
+            }
+          ],
+          "rlinks": [
+            {
+              "href": "clusters/s.example.test/evidence/posture/2026/2026-12-05.json",
+              "media-type": "application/json"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

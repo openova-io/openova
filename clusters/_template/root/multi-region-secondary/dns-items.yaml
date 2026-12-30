@@ -1,0 +1,27 @@
+# Per-Application DNS that follows the Primary (ADR-0027 R9).
+#
+# The Application controller writes the items of every Application placed in
+# more than one region into ONE file of the fleet repository,
+# clusters/<fqdn>/continuum/dns-items/dns-items.yaml: the ConfigMap
+# flux-system/powerdns-dns-items. This Kustomization applies it in EVERY
+# region, so whichever region holds the zone's writer, its bp-powerdns (kit
+# slot 11, valuesFrom) already reads the items and its hook writes the LUA
+# records. The GitRepository sovereign-region lets the path through (its
+# `ignore` allow-list).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: sovereign-dns-items
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-dns-items
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  path: ./clusters/${SOVEREIGN_FQDN}/continuum/dns-items
+  prune: true
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: sovereign-region

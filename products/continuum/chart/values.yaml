@@ -23,7 +23,7 @@ continuum:
   image:
     repository: "ghcr.io/openova-io/openova/continuum-controller"
     # CI stamps the SHA on every push to main.
-    tag: "48d9708"
+    tag: "3fa92a2"
     pullPolicy: IfNotPresent
 
   # In-region replicas; one is elected per region (in-region Lease). The
@@ -49,11 +49,17 @@ continuum:
     writerRegionID: ""
     # Explicit override of the Gitea API base URL.
     apiURL: ""
-    # Token with write access to every Org's catalyst-tenant repo. In a
-    # follower region the shared PAT must be distributed into this namespace.
+    # Token with write access to every Org's catalyst-tenant repo, mounted as a
+    # file and read per request. It is a token of the WRITER's Git server. In
+    # the writer region the platform chart mints it there: tokenSecret.
     tokenSecret:
       name: catalyst-gitea-token
       key: token
+    # In every other region (writerRegionID names another one) the Secret below
+    # is mounted instead, with the same key: the copy of the writer's token
+    # that the Sovereign's API writes
+    # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).
+    writerTokenSecretName: continuum-writer-gitea-token
 
   observations:
     # Port of GET /v1/observations (read-only native status for the peers).
@@ -66,6 +72,52 @@ continuum:
     # Git lease TTL: a region that stops renewing for this long loses the
     # right to act; another region resumes the transition from the record.
     ttlSeconds: 60
+
+  # The writer lease (ADR-0027): one slot <sovereignFQDN>/writer on the
+  # witness, held by the writer region. A region acts as writer only while it
+  # holds it; promotion is the commit of the writer value
+  # (clusters/<fqdn>/continuum/writer.yaml in the fleet repo) naming the
+  # survivor, made on the survivor's own Gitea. Off while witnessURL or
+  # sovereignFQDN is empty: the Continuum then writes through
+  # git.writerRegionID as before.
+  writer:
+    # Base URL of the witness (the lease Worker of products/continuum/cloudflare-worker).
+    witnessURL: ""
+    # The Sovereign's FQDN: names the lease slot and the fleet repo's directory.
+    sovereignFQDN: ""
+    # The witness credential: the file /var/run/continuum/witness/bearer,
+    # mounted by the Secrets Store CSI driver from OpenBao through the
+    # SecretProviderClass continuum-witness (templates/deployment.yaml); no
+    # Kubernetes Secret holds it and it is never an env var. secretPath empty
+    # means mounted/data/<release namespace>/sa/continuum-controller/witness-bearer/e1,
+    # the path the Pod's own identity (role workload) reads; secretKey is the
+    # key of that entry. Until the entry is written the mount, and so the
+    # Pod, waits.
+    witnessBearer:
+      # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+      openbaoAddress: ""
+      secretPath: ""
+      secretKey: bearer
+    # The fleet repo holding the writer value.
+    repo:
+      owner: openova
+      name: sovereign-regions
+      branch: main
+    # true: after the writer region is lost (unreachable for
+    # regionLossSeconds, its lease expired) the survivor commits the value
+    # naming itself. false (default): the survivor reports the loss, the
+    # sovereign-admin commits the value, and the survivor acts once it
+    # holds the lease.
+    autoPromoteOnRegionLoss: false
+    regionLossSeconds: 300
+    # Lease TTL and renew interval: a holder that cannot renew for ttlSeconds
+    # stops acting as writer.
+    ttlSeconds: 60
+    renewSeconds: 20
+    # This region's Gitea, and another region's ("{region}" substituted,
+    # over ClusterMesh).
+    localGitURL: "http://gitea-http.gitea.svc.cluster.local:3000"
+    giteaURLTemplate: "http://gitea-{region}.gitea.svc.cluster.local:3000"
 
   # A move and a drain take turns. The reboot agent (kured, bp-kured) drains
   # a node only after it takes its one lock, an annotation of its DaemonSet

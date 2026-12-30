@@ -74,9 +74,12 @@ repoints the DB.
 is actually established. A single-region prov never reaches that flip, so a
 default `helm template` renders NOTHING here and the single-region output is
 byte-identical to origin/main.
+
+`crossRegion.regionLocal` (ADR-0048) renders nothing either: each region's
+registry keeps its own Redis, and the registry's name answers one region.
 */ -}}
 {{- $cr := .Values.crossRegion | default dict -}}
-{{- if $cr.enabled -}}
+{{- if and $cr.enabled (not $cr.regionLocal) -}}
 {{- $redis := $cr.redis | default dict -}}
 {{- $svcName := $redis.meshServiceName | default "harbor-redis-mesh" -}}
 {{- $affinity := $redis.affinity | default "local" -}}

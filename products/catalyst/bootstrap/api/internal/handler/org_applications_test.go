@@ -20,13 +20,13 @@ import (
 // orgAppTestRegistry builds a tenant registry with a free-subdomain Org
 // (slug "demo", real namespace org-<uuid>) mirroring the live omantel.biz
 // demo Org (#4116).
-func orgAppTestRegistry(t *testing.T) *store.TenantRegistry {
+func orgAppTestRegistry(t *testing.T) *TenantIndex {
 	t.Helper()
-	reg, err := store.NewTenantRegistry(t.TempDir())
+	reg, err := newTestTenantIndex(t.TempDir())
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                  "console.demo.omani.homes",
 		TenantID:              "7283eb4a-19e5-4e86-9066-d4aa26762064",
 		TenantKind:            store.TenantKindOrg,
@@ -38,7 +38,7 @@ func orgAppTestRegistry(t *testing.T) *store.TenantRegistry {
 		t.Fatalf("put demo: %v", err)
 	}
 	// A sibling Org the demo session must NOT be able to target.
-	if err := reg.Put(store.TenantRegistration{
+	if err := seedIndex(reg, store.TenantRegistration{
 		Host:                  "console.acme.omani.homes",
 		TenantID:              "acme-uuid",
 		TenantKind:            store.TenantKindOrg,
@@ -63,7 +63,7 @@ func orgAppPostBody(t *testing.T, host string, claims *auth.Claims, body map[str
 	}
 	t.Setenv("SOVEREIGN_FQDN", "omantel.biz")
 	h := &Handler{log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
-	h.SetTenantRegistry(orgAppTestRegistry(t))
+	h.SetTenantIndex(orgAppTestRegistry(t))
 	// catalogClient intentionally nil — the install core early-returns
 	// catalog-not-wired (503) AFTER org-resolution + namespace-forcing, so a
 	// 503 catalog-not-wired proves the org-scope plumbing all passed.
@@ -130,7 +130,7 @@ func orgAppsGet(t *testing.T, host string, claims *auth.Claims, dynObjs []runtim
 	t.Helper()
 	t.Setenv("SOVEREIGN_FQDN", "omantel.biz")
 	h := newSovereignHandler(t, nil, dynObjs)
-	h.SetTenantRegistry(orgAppTestRegistry(t))
+	h.SetTenantIndex(orgAppTestRegistry(t))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/org/applications", nil)
 	req.Header.Set("X-Tenant-Host", host)
 	if claims != nil {

@@ -78,9 +78,9 @@ singleton, byte-identical to pre-0.2.0.
 True ONLY when this install is an active-hot-standby REPLICA half — the
 single condition under which the data instance renders a follower Cluster
 instead of the primary/singleton Cluster + its Database/role/Secret
-machinery. Used to gate every primary-only template (the Database CRs,
-the managed roles, the hub Secrets, the Application CR placement) so the
-replica side renders ONLY the follower Cluster + its mesh stub + netpol.
+machinery. The primary-only templates (the Cluster, the Database CRs, the
+Application CR) gate on isReplicaSide instead: a replica side renders none of
+them before the pair is on either (SOV-649).
 */}}
 {{- define "bp-postgres.renderReplicaHalf" -}}
 {{- if and (include "bp-postgres.activeHotStandby" .) (eq (include "bp-postgres.side" .) "replica") -}}true{{- end -}}
@@ -92,178 +92,63 @@ cnpg-pair flip (crossRegion / active-hot-standby) has NOT landed on this region.
 
 This is the exact complement of renderReplicaHalf on the secondary side: the
 region is already stamped `secondary` from cloud-init, but $ahs is still false,
-so cluster.yaml renders the THROWAWAY placeholder singleton `<instance>` Cluster
-here (deliberate — #4460, #6016, #6114) and replica-cluster.yaml renders nothing
-yet. Every template that must treat "a local Cluster named `<instance>` exists on
-the secondary" differently from the post-flip shape keys off this helper. Named
-once so the predicate is not re-derived in prose at each use site.
+and this region runs NO database Cluster yet: cluster.yaml renders none on a
+replica side (SOV-649) and replica-cluster.yaml renders its Cluster at the flip.
+What needs a Cluster (the binder, the base backup, the function test's login)
+keys off this helper. A chart before SOV-649 ran a throwaway placeholder Cluster
+`<instance>` here; the upgrade removes it, and while its Pods still end the mesh
+stubs keep their extra selector term, which keys off this helper too.
 */}}
 {{- define "bp-postgres.preFlipSecondary" -}}
 {{- if and (eq (include "bp-postgres.side" .) "replica") (not (include "bp-postgres.activeHotStandby" .)) -}}true{{- end -}}
 {{- end -}}
 
 {{/*
-Region-B automatic DR promotion — active? (chart 0.2.18, #5623)
-
-The shared-pg data instances render the EXACT bp-cnpg-pair split-side replica
-shape but shipped NO region-local promoter, so on a region-A kill their region-B
-replicas stayed `pg_is_in_recovery()=t` for the whole outage — keycloak and every
-other platform database read-only, the auth path unrecoverable in region-B (hw292
-G12, 2026-08-03). This gate renders the SAME proven bp-cnpg-pair dr-promoter shape
-(templates/dr-promoter.yaml + the shared _dr-promoter-scripts.tpl partials) on this
-side, so the survivor auto-promotes RPO=0 with the same false-promote guards.
-
-TRUE only when ALL of (mirrors bp-cnpg-pair.autoPromoteActive exactly):
-  - renderReplicaHalf            (active-hot-standby AND side=replica|secondary —
-                                  the actor runs ON cluster-B, the half that
-                                  survives a region-A kill)
-  - autoPromote.enabled          (operator gate; default TRUE — absent key ⇒
-                                  enabled, hasKey-guarded because sprig `default`
-                                  swallows a literal `false`)
-  - replication.mode == sync     (the anti-split-brain DATA FENCE: with
-                                  synchronous_commit=remote_apply + FIRST 1 pinned
-                                  to the cross-region replica, the old primary
-                                  CANNOT durably commit while its sync standby is
-                                  unreachable or diverged, so an automatic promote
-                                  can never lose or fork committed data. async has
-                                  no fence → the promoter does NOT render there.)
-renderReplicaHalf is already false when the whole chart is disabled or singleton;
-dr-promoter.yaml additionally guards on `ne (toString .Values.enabled) "false"`.
-
-0.2.21 (#6149): the promoter no longer carries its own precondition set. Both DR
-actors now ride the single SIDE-INDEPENDENT `bp-postgres.drPairCapable` gate
-below, so it is structurally impossible for this chart to render a promoter on
-cluster-B without rendering the matching failback on cluster-A. See
-drPairCapable + assertDRPairSymmetry.
+bp-postgres.rolesRetired (SEC-292) — true once rolePasswords.retired is true:
+every consumer of this instance logs in as a static role of the database
+engine (databaseCredentials.static), so the owners are kept only to own the
+objects. Then cluster.yaml declares each owner with login false and no
+passwordSecret and names no bootstrap.initdb.secret, and role-secrets.yaml
+renders no role Secret and no hub connection copy. Kit slots 16a, 16c and 16d
+set it from ConfigMap flux-system/bp-postgres-shared-retired, which the retire
+gate (templates/retire-gate.yaml) writes only after the consumers run on their
+static roles.
 */}}
-{{- define "bp-postgres.autoPromoteActive" -}}
-{{- include "bp-postgres.assertDRPairSymmetry" . -}}
-{{- $topology := .Values.topology | default dict -}}
-{{- $ap := dig "autoPromote" dict $topology -}}
-{{- $apEnabled := true -}}
-{{- if hasKey $ap "enabled" }}{{- $apEnabled = $ap.enabled -}}{{- end -}}
-{{- if and (not (include "bp-postgres.contractActive" .)) (eq (include "bp-postgres.drPairCapable" .) "true") (eq (include "bp-postgres.side" .) "replica") $apEnabled -}}true{{- end -}}
+{{- define "bp-postgres.rolesRetired" -}}
+{{- if eq (toString (dig "retired" false (.Values.rolePasswords | default dict))) "true" -}}true{{- end -}}
 {{- end -}}
 
 {{/*
-DR PAIR CAPABILITY — the SIDE-INDEPENDENT preconditions under which this pair
-has an automatic DR chain at all (#6149, chart 0.2.21).
-
-WHY THIS EXISTS — the #6149 defect, measured
---------------------------------------------
-hw293 G12 region-kill (2026-08-11, dep a0077ba47e3720e5). Deployment census
-after region-A returned:
-
-    dr-promoter deployments in region B : 4   <- all four pairs
-    dr-failback deployments in region A : 1   <- bp-cnpg-pair ONLY
-
-`shared-pg` and `shared-pg-b` were left DUAL-WRITABLE on divergent timelines —
-both sides `pg_is_in_recovery()=false`, different row counts of the same table,
-neither following the other, nothing scheduled to ever reconcile them.
-`shared-pg` carries keycloak, the authoritative identity store.
-
-That is the SYMMETRIC half of #5623: #5623 added the promoter to this chart and
-converted "does not fail over" into "fails over and never comes back" — strictly
-worse, because a split-brain accepting writes on BOTH sides silently diverges
-rather than simply being unavailable.
-
-THE INVARIANT — a pair that can be PROMOTED must be able to FAIL BACK
----------------------------------------------------------------------
-A promoter without a failback is not a partial feature; it is a data-integrity
-hazard. So the two actors do NOT get independent precondition sets. Everything
-STRUCTURAL is resolved once, here, side-independently, and BOTH actors gate on
-it — the promoter (side=replica, cluster-B) and the failback (side=primary,
-cluster-A). The two sides render in SEPARATE helm invocations, but the only
-input that differs between them is `topology.side`, so this helper — which
-never reads `side` — computes the same answer on both clusters. Rendering one
-actor without the other is therefore not a thing the chart can express.
-
-TRUE only when ALL of:
-  - activeHotStandby          (the pair shape is on at all)
-  - replication.mode == sync  (the anti-split-brain DATA FENCE. remote_apply +
-                               FIRST 1 pinned to the cross-region replica means
-                               the old primary cannot durably commit while its
-                               sync standby is unreachable or diverged, so the
-                               promote cannot fork committed data AND the
-                               failback's "region-B's line ⊇ region-A's acked
-                               history" premise holds. async has neither.)
-  - clusterMesh.enabled AND crossRegionPeerClusters non-empty
-                              (the cross-region probe path. The failback has
-                               ALWAYS required this — without a positive
-                               peer-writable proof it has no safe action at
-                               all. The promoter required it too, in substance:
-                               #5178's PRIMARY_LIVENESS_ENABLED is exactly
-                               `clusterMesh AND peers`, and with it false the
-                               promoter renders but can NEVER promote. Making
-                               the requirement structural turns an actor that
-                               was silently inert into one that is honestly
-                               absent, and — the point — makes the promoter's
-                               precondition set IDENTICAL to the failback's.)
-
-SAFE AGAINST THE RUNTIME FLIP ORDER: catalyst-api stamps
-SOVEREIGN_ENABLE_CNPG_PAIR and SOVEREIGN_PEER_CLUSTERMESH_NAMES in ONE merge
-patch (handler/clustermesh.go patchOne — "Both keys land in ONE merge patch so
-the CNP appears atomically with the crossRegion netpol half it gates"), so
-crossRegion=true with peers=[] is not a window this chart is rendered through.
-And where it is reachable at all, this gate FAILS CLOSED (no actors) rather than
-erroring the render — a template `fail` there would break the atomic bootstrap-
-kit apply and land ZERO HelmReleases, which is the trap clustermesh.go already
-guards its region precondition against.
+bp-postgres.staticRoles (SEC-292) — databaseCredentials.static, or none on a
+pre-flip secondary (bp-postgres.preFlipSecondary): that region runs no Cluster
+yet and its consumers log in to the primary region's (they read the copies the
+primary region writes into this region's store), so
+it gets no static role and no binder. As JSON {"static": [...]}.
+The list also holds bp-postgres.functionTestRole when there is one.
 */}}
-{{- define "bp-postgres.drPairCapable" -}}
-{{- $topology := .Values.topology | default dict -}}
-{{- $peers := dig "networkPolicy" "crossRegionPeerClusters" (list) $topology -}}
-{{- $meshOn := ne (toString (dig "clusterMesh" "enabled" true $topology)) "false" -}}
-{{- if and (include "bp-postgres.activeHotStandby" .) (eq (dig "replication" "mode" "sync" $topology) "sync") $meshOn (gt (len $peers) 0) -}}true{{- end -}}
+{{- define "bp-postgres.staticRoles" -}}
+{{- $static := list -}}
+{{- if not (include "bp-postgres.preFlipSecondary" .) -}}
+{{- $static = (.Values.databaseCredentials | default dict).static | default list -}}
+{{- end -}}
+{{- with include "bp-postgres.functionTestRole" . }}{{ $static = append $static (fromJson .) }}{{ end -}}
+{{- dict "static" $static | toJson -}}
 {{- end -}}
 
 {{/*
-Region-A automatic DR FAILBACK — active? (#6149, chart 0.2.21)
-
-The exact mirror of autoPromoteActive: the SAME drPairCapable structural gate,
-the OTHER side, and its own operator gate. The actor runs ON cluster-A, the half
-being rejoined — by definition it only matters once region-A is back.
+bp-postgres.functionTestRole (SEC-292) — the static entry of the function test
+(templates/tests/function-test.yaml), as JSON, with
+databaseCredentials.functionTest, a database and no pre-flip secondary: role
+function_test of service account <release>-function-test of this namespace on
+the first database, no setRole. It owns schema function_test there
+(database.yaml), where the test writes, and holds no other privilege (CONNECT
+is PUBLIC's). The same entry before and after the owners retire; it owns no
+database, so the retire gate never counts its sessions.
 */}}
-{{- define "bp-postgres.failbackActive" -}}
-{{- include "bp-postgres.assertDRPairSymmetry" . -}}
-{{- $topology := .Values.topology | default dict -}}
-{{- $fb := dig "failback" dict $topology -}}
-{{- $fbEnabled := true -}}
-{{- if hasKey $fb "enabled" }}{{- $fbEnabled = $fb.enabled -}}{{- end -}}
-{{- if and (not (include "bp-postgres.contractActive" .)) (eq (include "bp-postgres.drPairCapable" .) "true") (eq (include "bp-postgres.side" .) "primary") $fbEnabled -}}true{{- end -}}
-{{- end -}}
-
-{{/*
-THE PAIRING INVARIANT, enforced at the producer (#6149, chart 0.2.21).
-
-drPairCapable makes the STRUCTURAL preconditions common to both actors, so the
-only remaining way to render a promoter without a failback is for an operator to
-switch exactly one of the two `enabled` gates off. That is a values mistake, not
-a runtime state, and it must not render — it re-creates the hw293 geometry by
-hand: region B promotes on a kill and region A comes back dual-writable forever.
-
-So it FAILS THE RENDER, loudly, naming both keys. Unlike the structural gate this
-`fail` is reachable ONLY from a hand-edited values file — never from a substitute
-the bootstrap-kit stamps (16a/16c/16d set neither key; the chart defaults are
-both true) — so it cannot wedge an atomic bootstrap-kit apply.
-
-Both directions are refused. `failback.enabled=false` with a live promoter is the
-#6149 hazard itself. `autoPromote.enabled=false` with a live failback is the
-inverse trap: an actor armed to demote region A on a peer-ahead proof, with
-nothing that could ever legitimately produce one — the only way its peer goes
-ahead is an operator promoting region B by hand mid-incident, and it would then
-demote + re-clone region A underneath them.
-*/}}
-{{- define "bp-postgres.assertDRPairSymmetry" -}}
-{{- $topology := .Values.topology | default dict -}}
-{{- $ap := dig "autoPromote" dict $topology -}}
-{{- $apEnabled := true -}}
-{{- if hasKey $ap "enabled" }}{{- $apEnabled = $ap.enabled -}}{{- end -}}
-{{- $fb := dig "failback" dict $topology -}}
-{{- $fbEnabled := true -}}
-{{- if hasKey $fb "enabled" }}{{- $fbEnabled = $fb.enabled -}}{{- end -}}
-{{- if and (eq (include "bp-postgres.drPairCapable" .) "true") (ne (toString $apEnabled) (toString $fbEnabled)) -}}
-{{- fail (printf "bp-postgres: DR PAIRING INVARIANT VIOLATED — topology.autoPromote.enabled=%v but topology.failback.enabled=%v. A pair that can be PROMOTED must be able to FAIL BACK, and vice versa; the two are one feature. Shipping only the promoter is #6149: on the hw293 G12 region-kill (2026-08-11) region B promoted and region A came back a writable primary on a divergent timeline with nothing scheduled to reconcile them — shared-pg (which carries keycloak) and shared-pg-b were left permanently DUAL-WRITABLE. Shipping only the failback is the inverse trap: an actor armed to demote and re-clone region A on a peer-ahead proof that only a hand-promotion could produce. Set BOTH to the same value." $apEnabled $fbEnabled) -}}
+{{- define "bp-postgres.functionTestRole" -}}
+{{- if and (.Values.databaseCredentials | default dict).functionTest (include "bp-postgres.legacyDatabases" . | fromJsonArray) (not (include "bp-postgres.preFlipSecondary" .)) -}}
+{{- if ne (include "bp-postgres.namespace" .) .Release.Namespace }}{{ fail (printf "bp-postgres: databaseCredentials.functionTest needs the instance in the release's namespace %s, not %s: the test reads its role in the database's own namespace" .Release.Namespace (include "bp-postgres.namespace" .)) }}{{ end -}}
+{{- dict "serviceAccount" (printf "%s-function-test" .Release.Name) "database" (index (include "bp-postgres.legacyDatabases" . | fromJsonArray) 0).name "role" "function_test" | toJson -}}
 {{- end -}}
 {{- end -}}
 
@@ -272,8 +157,9 @@ DEMOTED (rejoin) shape — active? (#6149, chart 0.2.21)
 
 TRUE when this install is the active-hot-standby PRIMARY half AND
 `topology.demoted` is set — the region-A rejoin after a region-kill promote.
-The dr-failback actor drives this through the DURABLE SOURCE SEAM: it patches
-the bootstrap-kit Kustomization's per-instance demotion substitute, kustomize
+It is set through the DURABLE SOURCE SEAM (the automatic dr-failback actor that
+once patched it is deleted, CTL-810): the bootstrap-kit Kustomization's
+per-instance demotion substitute, kustomize
 renders `topology.demoted: true` onto this instance's HelmRelease, and helm
 re-renders the primary Cluster CR as a REPLICA CLUSTER of region-B. Never a live
 `kubectl patch` of the Cluster CR — flux drift-correction reverts that mid-outage
@@ -671,7 +557,7 @@ in cluster.yaml name it in bootstrap.pg_basebackup.secret so that a promotion
 can never mint a second, random credential for the same role.
 */}}
 {{- define "bp-postgres.primaryAppSecretName" -}}
-{{- $first := first (.Values.databases | default list) -}}
+{{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
 {{- if $first -}}
 {{- include "bp-postgres.roleSecretName" (dict "ctx" . "db" $first) -}}
 {{- else -}}
@@ -731,10 +617,9 @@ MAPPING onto the existing shapes — no second vocabulary:
   database.topology.promotionToken spec.replica.promotionToken on the member
                                    being promoted
 
-UNDER THE CONTRACT the imperative seams stay OFF: dr-promoter / dr-failback
-(they patch the bootstrap-kit Kustomization), the topology.demoted /
-topology.promoted reshapes, and the chart's own Continuum CR (the region file
-carries it).
+UNDER THE CONTRACT the imperative seams stay OFF: the topology.demoted /
+topology.promoted reshapes and the chart's own Continuum CR (the region file
+carries it). The dr-promoter / dr-failback actors are deleted (CTL-810).
 */ -}}
 
 {{- define "bp-postgres.contractActive" -}}
@@ -791,7 +676,7 @@ promotionToken: {{ $tok | quote }}
      forward stream); the `-replica` entry carries none (its server chain is
      signed by the replica's own CA — the hw278 lesson). */ -}}
 {{- define "bp-postgres.contractExternalClusters" -}}
-{{- $first := first (.Values.databases | default list) -}}
+{{- $first := first (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
 {{- $db := (default (dict) $first).name | default "app" -}}
 {{- $inst := include "bp-postgres.instanceName" . -}}
 - name: {{ $inst }}
@@ -844,7 +729,8 @@ s3-region, the keys of the Sovereign's object-storage Secret), or the render
 fails. The chart renders no Secret: the operator takes a static object-store
 key only as a Secret reference, and that Secret is the register entry
 database-backup-bucket. The write-ahead log is archived continuously to
-s3://<bucket>/database/<region>/<namespace>/<cluster>/, and a ScheduledBackup
+s3://<bucket>/database/<region>/<namespace>/<archive>/ (bp-postgres.cnpgArchiveName:
+one archive per life of the database), and a ScheduledBackup
 (templates/backup.yaml) takes a base backup on backup.schedule, kept for
 backup.retentionPolicy.
 */ -}}
@@ -873,14 +759,66 @@ backup.retentionPolicy.
 {{- required (printf "bp-postgres: backup.%s is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" .key) $v -}}
 {{- end -}}
 
-{{- /* The spec.backup block of the Cluster. */ -}}
+{{- /* The path every archive of this namespace lies under. */ -}}
+{{- define "bp-postgres.backupPath" -}}
+{{- printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) -}}
+{{- end -}}
+
+{{- /*
+The name of the archive, one per life of the database (one data directory). The
+operator refuses a non-empty archive for a new data directory, so a Cluster made
+again under its old name must not come back to its old archive: it would never
+archive, and PostgreSQL keeps every segment until the volume is full.
+  - The Cluster stands with an archive: that archive, whatever its name is. A
+    running database never changes it. (No serverName means the Cluster's name.)
+  - It does not stand, or stands without one: <cluster>-<UTC time of the render>.
+lookup is empty only when the object is not found; a refused or failed read
+fails the render, and the running objects stay as they are. The name is taken
+once per render and kept in the values block, so that every object carries it.
+*/ -}}
+{{- define "bp-postgres.cnpgArchiveName" -}}
+{{- $names := .Values.backup.archiveNames | default dict -}}
+{{- $namespace := include "bp-postgres.namespace" . -}}
+{{- $name := include "bp-postgres.backupCluster" . -}}
+{{- $key := printf "%s/%s" $namespace $name -}}
+{{- if not (hasKey $names $key) -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $name | default dict -}}
+{{- $store := dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- $archive := printf "%s-%s" $name (dateInZone "20060102t150405z" now "UTC") -}}
+{{- if $store -}}{{- $archive = $store.serverName | default $name -}}{{- end -}}
+{{- $_ := set $names $key $archive -}}
+{{- $_ := set .Values.backup "archiveNames" $names -}}
+{{- end -}}
+{{- get $names $key -}}
+{{- end -}}
+
+{{- /* The spec.env, spec.projectedVolumeTemplate and spec.backup blocks of the Cluster. The two variables of
+     the environment make the S3 client of the archiver send and check a checksum only
+     where the operation demands one: a newer client adds one to every upload, and an
+     S3-compatible object store of a cloud may refuse it, so that nothing is archived.
+     The projected volume makes an instance wait for the store's login: kubelet starts no
+     container before the Secret and its key are there, and tries again by itself. The
+     instance reads the login when it starts and not again until the Cluster changes, so
+     one that starts first never archives. Only the region is mounted, never the key. */ -}}
 {{- define "bp-postgres.backupSpec" -}}
 {{- $secret := include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.secretName") -}}
+env:
+  - name: AWS_REQUEST_CHECKSUM_CALCULATION
+    value: when_required
+  - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+    value: when_required
+projectedVolumeTemplate:
+  sources:
+    - secret:
+        name: {{ $secret | quote }}
+        items:
+          - key: s3-region
+            path: archive-login/region
 backup:
   retentionPolicy: {{ .Values.backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:
-    destinationPath: {{ printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) | quote }}
-    serverName: {{ include "bp-postgres.backupCluster" . | quote }}
+    destinationPath: {{ include "bp-postgres.backupPath" . | quote }}
+    serverName: {{ include "bp-postgres.cnpgArchiveName" . | quote }}
     endpointURL: {{ include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.endpoint") | quote }}
     s3Credentials:
       accessKeyId:
@@ -893,3 +831,246 @@ backup:
         name: {{ $secret | quote }}
         key: s3-region
 {{- end -}}
+
+{{- /*
+═══════════════════════════════════════════════════════════════════════════
+SVC-320 — capability Contexts of contract postgres v1
+(platform/_capabilities/postgres.yaml). An entry of .Values.databases that
+carries `capability` is a Context the install API wrote for a consumer:
+  {name, capability: postgres, contract: v1, alias,
+   consumer: {blueprint, application, namespace, mode},
+   binding: {path: mounted/data/<namespace>/shared/binding-<alias>/e<N>}}
+Every other entry is a database of the chart's own (ADR-0010) and keeps its
+meaning: bp-postgres.legacyDatabases lists those, and every template that
+reads name, owner, passwordSecret or reflect reads that list.
+═══════════════════════════════════════════════════════════════════════════
+*/ -}}
+{{- define "bp-postgres.legacyDatabases" -}}
+{{- $out := list -}}
+{{- range (.Values.databases | default list) -}}
+{{- if not (and (kindIs "map" .) (hasKey . "capability")) -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.capabilityContexts: the checked Contexts as a JSON list. Each
+element: key (<namespace>/<name>/<alias>), name, alias, namespace, path,
+role (the login role, which is also the database's name) and resource (the
+name of its Database CR). The render fails on an entry that is not a Context
+of postgres v1, on a consumer outside the instance's namespace (the binding
+Job writes from there, and OpenBao names the caller's namespace in the path
+it may write), on a binding path that is not the consumer's own, on a Context
+listed twice, on two Contexts of one alias (their consumers would share one
+binding path, and each bind would overwrite the other's keys) and on a role that is a database or owner of a database of the
+chart's own. The role is the entry name and a digest of the key, so two
+consumers of one name never share a database; a name that would start with
+a digit or pg_ gets the prefix c_.
+*/ -}}
+{{- define "bp-postgres.capabilityContexts" -}}
+{{- $out := list -}}
+{{- $seen := dict -}}
+{{- $bound := dict -}}
+{{- $dns := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" -}}
+{{- $ns := include "bp-postgres.namespace" . -}}
+{{- $inst := include "bp-postgres.instanceName" . -}}
+{{- $taken := dict -}}
+{{- range (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
+{{- if kindIs "map" . }}{{ $_ := set $taken (toString .name) true }}{{ $_ := set $taken (toString .owner) true }}{{ end -}}
+{{- end -}}
+{{- range $i, $e := (.Values.databases | default list) -}}
+{{- if and (kindIs "map" $e) (hasKey $e "capability") -}}
+{{- $at := printf "bp-postgres: databases[%d]" $i -}}
+{{- $name := toString ($e.name | default "") -}}
+{{- if not (regexMatch $dns $name) }}{{ fail (printf "%s: name %q is not an Application name" $at $name) }}{{ end -}}
+{{- if ne (toString ($e.capability | default "")) "postgres" }}{{ fail (printf "%s: capability %q, want postgres" $at (toString ($e.capability | default ""))) }}{{ end -}}
+{{- if ne (toString ($e.contract | default "")) "v1" }}{{ fail (printf "%s: contract %q, want v1" $at (toString ($e.contract | default ""))) }}{{ end -}}
+{{- $alias := toString ($e.alias | default "") -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,30}$" $alias) }}{{ fail (printf "%s: alias %q is not an alias" $at $alias) }}{{ end -}}
+{{- $consumer := $e.consumer | default dict -}}
+{{- if not (kindIs "map" $consumer) }}{{ fail (printf "%s: consumer is not a map" $at) }}{{ end -}}
+{{- $cns := toString ($consumer.namespace | default "") -}}
+{{- if ne $cns $ns }}{{ fail (printf "%s: consumer.namespace %q is not %s, the namespace of the instance: the binding Job writes the consumer's binding from there" $at $cns $ns) }}{{ end -}}
+{{- $binding := $e.binding | default dict -}}
+{{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end -}}
+{{- $path := toString ($binding.path | default "") -}}
+{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-%s/e[1-9][0-9]{0,8}$" $ns $alias) $path) -}}
+{{- fail (printf "%s: binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>" $at $path $ns $alias) -}}
+{{- end -}}
+{{- $key := printf "%s/%s/%s" $ns $name $alias -}}
+{{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end -}}
+{{- $_ := set $seen $key true -}}
+{{- $base := printf "mounted/data/%s/shared/binding-%s" $ns $alias -}}
+{{- if hasKey $bound $base }}{{ fail (printf "%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials" $at $key $base (get $bound $base)) }}{{ end -}}
+{{- $_ := set $bound $base $key -}}
+{{- $role := printf "%s_%s" (trunc 52 $name | trimSuffix "-" | replace "-" "_") (sha256sum $key | trunc 8) -}}
+{{- if regexMatch "^([0-9]|pg_)" $role }}{{ $role = printf "c_%s" $role }}{{ end -}}
+{{- if hasKey $taken $role }}{{ fail (printf "%s: role and database %s of the Context %s is a database or owner of databases[] already" $at $role $key) }}{{ end -}}
+{{- $_ := set $taken $role true -}}
+{{- $resource := printf "%s-%s" (printf "%s-%s" $inst $name | trunc 54 | trimSuffix "-") (sha256sum $key | trunc 8) -}}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "role" $role "resource" $resource) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /* The write host of the Context keys: the same three shapes as the
+consumer host of templates/role-secrets.yaml (the region-local -rw, or the
+ClusterMesh-global write alias wherever the render emits one). */ -}}
+{{- define "bp-postgres.capabilityHost" -}}
+{{- $ns := include "bp-postgres.namespace" . -}}
+{{- if or (eq (include "bp-postgres.activeHotStandby" .) "true") (eq (include "bp-postgres.meshGlobalServices" .) "true") -}}
+{{- printf "%s.%s.svc.cluster.local" (include "bp-postgres.writeServiceName" .) $ns -}}
+{{- else -}}
+{{- printf "%s-rw.%s.svc.cluster.local" (include "bp-postgres.instanceName" .) $ns -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "bp-postgres.bindingServiceAccount" -}}
+{{- printf "%s-postgres-binding" (trunc 46 .Release.Name | trimSuffix "-") -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.bindingListenerTrust: the ConfigMap with the CA of OpenBao's TLS
+listener that the binding Jobs mount, a mirror of its own per release
+(openova.openbao.listenerTrust; capability-contexts.yaml renders it). Empty
+where a Job dials no such listener: at stage both-clients-plain, and at an
+address of capabilityBinding.openbao.addr, whose CA this chart does not know.
+*/ -}}
+{{- define "bp-postgres.bindingListenerTrust" -}}
+{{- if and (not .Values.capabilityBinding.openbao.addr) (hasPrefix "https://" (include "openova.openbao.address" .)) -}}
+{{- printf "%s-openbao-ca" (include "bp-postgres.bindingServiceAccount" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.capabilityJob: the Job of one Context, which runs
+`capability-probe bind` or `capability-probe remove` (core/cmd/capability-probe,
+bind.go). Arguments: root (the chart context), ctx (an element of
+bp-postgres.capabilityContexts), mode (bind or remove), name, hook (a Helm
+hook or empty). Two projected tokens: one of audience openbao for the OpenBao
+login of role postgres-binding (platform/openbao), one for the Kubernetes API,
+through which the Job finds the primary and runs psql in it. A hook runs before
+the release's own objects, so it mounts a trust ConfigMap of its own (-hook).
+*/ -}}
+{{- define "bp-postgres.capabilityJob" -}}
+{{- $root := .root -}}
+{{- $ctx := .ctx -}}
+{{- $b := $root.Values.capabilityBinding -}}
+{{- $inst := include "bp-postgres.instanceName" $root -}}
+{{- $ns := include "bp-postgres.namespace" $root -}}
+{{- $trust := include "bp-postgres.bindingListenerTrust" $root -}}
+{{- if and $trust .hook -}}{{- $trust = printf "%s-hook" $trust -}}{{- end -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-postgres.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: postgres-binding-{{ .mode }}
+    catalyst.openova.io/context-database: {{ $ctx.role | quote }}
+  {{- with .hook }}
+  annotations:
+    helm.sh/hook: {{ . }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  {{- end }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "bp-postgres.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: postgres-binding-{{ .mode }}
+        catalyst.openova.io/context-database: {{ $ctx.role | quote }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "bp-postgres.bindingServiceAccount" $root }}
+      automountServiceAccountToken: false
+      {{- with $b.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: binding
+          image: {{ printf "%s:%s" $b.image.repository (toString $b.image.tag) | quote }}
+          imagePullPolicy: {{ $b.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - {{ .mode }}
+            - --context={{ $ctx.key }}
+            - --binding-path={{ $ctx.path }}
+            - --cluster={{ $inst }}
+            - --namespace={{ $ns }}
+            - --database={{ $ctx.role }}
+            - --role={{ $ctx.role }}
+            {{- if eq .mode "bind" }}
+            - --host={{ include "bp-postgres.capabilityHost" $root }}
+            - --port=5432
+            - --sslmode=require
+            - --provider=bp-postgres
+            {{- end }}
+            - --openbao-addr={{ $b.openbao.addr | default (include "openova.openbao.address" $root) | trimSuffix "/" }}
+            {{- if $trust }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
+            {{- end }}
+            - --openbao-auth-path={{ $b.openbao.kubernetesAuthPath }}
+            - --openbao-role={{ $b.openbao.role }}
+            - --wait={{ $b.wait }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          volumeMounts:
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/kube
+              readOnly: true
+            {{- if $trust }}
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if $trust }}
+        # The mirror holds no data until the reflector has copied the CA: the
+        # key is named, so the Pod waits for it.
+        - name: openbao-listener-ca
+          configMap:
+            name: {{ $trust }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+{{- end }}
