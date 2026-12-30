@@ -527,21 +527,12 @@ func TestCheckoutKey_QuestionAboutAnOrganizationThatIsGone(t *testing.T) {
 	}
 }
 
-// olderBilling pays a checkout as a release of billing that knows no keys: as a
-// new order that no key answers for. The start of the Organization failed, so it
-// still waits.
-func (s *keyShop) olderBilling(req checkoutRequest) {
+// paidByOlderBilling pays a checkout as a release of billing that knows no keys
+// (olderBilling, checkout_two_versions_test.go): as a new order that no key
+// answers for. The start of the Organization failed, so it still waits.
+func (s *keyShop) paidByOlderBilling(req checkoutRequest) {
 	s.Helper()
-	ctx := context.Background()
-	priced, err := s.h.priceOrder(ctx, req.pricing("single-region"))
-	if err != nil {
-		s.Fatal(err)
-	}
-	cust, err := s.h.Store.GetCustomerByUserID(ctx, s.user)
-	if err != nil || cust == nil {
-		s.Fatalf("customer: %v, %v", cust, err)
-	}
-	if _, err := s.h.Store.CreditOnlyCheckout(ctx, req.order(cust.ID, "single-region", priced), nil); err != nil {
+	if err := s.olderBilling(req); err != nil {
 		s.Fatal(err)
 	}
 }
@@ -566,7 +557,7 @@ func (s *keyShop) paidByOlder(orders int) {
 func TestCheckoutKey_QuestionAboutAnOrderOfAnOlderBilling_IsPlaced(t *testing.T) {
 	noCheckoutLimit(t)
 	s := newKeyShop(t)
-	s.olderBilling(xlFor("org-a"))
+	s.paidByOlderBilling(xlFor("org-a"))
 	var order string
 	s.scan(&order, `SELECT id FROM orders`)
 	s.saysOrdered(s.post("", xlFor("org-a")), "org-a")
@@ -587,7 +578,7 @@ func TestCheckoutKey_OlderAndNewBillingInTurn_ThePaymentCounts(t *testing.T) {
 	noCheckoutLimit(t)
 	s := newKeyShop(t)
 	s.saysNotPlaced(s.post("attempt-1", question()))
-	s.olderBilling(xlFor("org-a"))
+	s.paidByOlderBilling(xlFor("org-a"))
 	s.saysOrdered(s.post("attempt-1", question()), "org-a")
 	s.saysOrdered(s.post("attempt-2", xlFor("org-a")), "org-a")
 	s.paidByOlder(1)
@@ -598,7 +589,7 @@ func TestCheckoutKey_OlderAndNewBillingInTurn_ThePaymentCounts(t *testing.T) {
 func TestCheckoutKey_QuestionBesideOtherOrdersOfAnOlderBilling_IsNotPlaced(t *testing.T) {
 	noCheckoutLimit(t)
 	s := newKeyShop(t)
-	s.olderBilling(xlFor("org-b"))
+	s.paidByOlderBilling(xlFor("org-b"))
 	s.saysNotPlaced(s.post("attempt-1", question()))
 
 	s.exec(`UPDATE orders SET tenant_id = 'org-a', status = 'pending'`)
