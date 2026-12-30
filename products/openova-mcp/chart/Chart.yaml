@@ -136,7 +136,10 @@ version: 0.1.17
 # context) sends a change as a pull request a person merges.
 # 0.2.15 (INF-520): the request_machine_test tool (tier developer and up, Org
 # context) requests a test run of machines that waits for a person's approval.
-appVersion: "0.2.15"
+# 0.2.17: the update_application tool, for an agent token that is limited to a
+# project; create_application names that project, and such a token is offered
+# neither propose_change nor request_machine_test.
+appVersion: "0.2.17"
 keywords:
   - mcp
   - agent
