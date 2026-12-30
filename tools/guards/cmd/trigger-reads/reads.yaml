@@ -51,6 +51,20 @@ reads:
     by: tests/acceptance/sovereign/internal/suite/check_sec_differ_test.go (path built with filepath.Join)
     reason: SEC-224 (#10719) changed the generated secrets and did not start
       the suite unit tests (fixed by #10759)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/openbao/chart
+    by: tests/acceptance/sovereign/internal/suite/check_sec_seal_test.go (TestSecFunctionTestsAreTheCharts)
+    reason: the test renders the function test of the chart and compares its
+      pod with the one the check of the store's seal admits
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/secrets-store-csi/chart
+    by: tests/acceptance/sovereign/internal/suite/check_sec_seal_test.go (TestSecFunctionTestsAreTheCharts)
+    reason: the same comparison for the function test of the secrets driver
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/kube-access-lib/chart
+    by: tests/acceptance/sovereign/internal/suite/check_sec_seal_test.go (TestSecFunctionTestsAreTheCharts)
+    reason: the function test of the secrets driver includes a template of
+      this library
   - workflow: .github/workflows/test-bootstrap-api.yaml
     path: docs/contracts/c5-kit-keys.txt
     by: products/catalyst/bootstrap/api/internal/lifecycle/regions_test.go (TestRegionVariableClasses, pull request 10986)
