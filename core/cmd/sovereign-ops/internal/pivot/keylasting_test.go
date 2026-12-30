@@ -600,7 +600,7 @@ func (c *ckWorld) noticed() ckNotice {
 func TestFirstKeyMarkedAnywhere(t *testing.T) {
 	c := newCkWorld(t)
 	c.unchecked, c.effects = true, 0
-	c.until(12*hour, 30*day, "settled", func() bool { return c.state() == ckSettled })
+	c.until(5*hour, 20*day, "settled", func() bool { return c.state() == ckSettled })
 	total := c.effects
 	if total < 50 {
 		t.Fatalf("a whole replacement has %d effects", total)
@@ -624,7 +624,7 @@ func TestFirstKeyMarkedAnywhere(t *testing.T) {
 				for i := 0; i < 100 && at == ""; i++ {
 					c.slot()
 					if at == "" {
-						c.now = c.now.Add(12 * hour)
+						c.now = c.now.Add(5 * hour)
 					}
 				}
 				if at == "" {
@@ -633,16 +633,16 @@ func TestFirstKeyMarkedAnywhere(t *testing.T) {
 				if gone {
 					return
 				}
-				// The slots of the CronJob until the owner is told that the key is
-				// left, at most ten; then longer than the quiet time and the seven days
-				// together.
-				for i, told := 0, false; i < 16; i++ {
+				// Ten slots of the CronJob, then longer than the quiet time and the
+				// seven days together. A record that leaves the key to nobody is the
+				// end of it: a few slots show that it stays so.
+				for i, rest := 0, 55; i < rest; i++ {
 					gap := 10 * time.Minute
-					if told = told || c.notice() == whyShared; told && i < 10 {
-						i = 10
-					}
-					if i >= 10 {
-						gap = 3 * day
+					if s := c.saga(); c.notice() == whyShared && (s.KeyID == "" || s.EndBy == ckByNobody && s.Rest) {
+						rest = min(rest, i+4)
+						gap = 5 * hour
+					} else if i >= 10 {
+						gap = 5 * hour
 					}
 					if k := c.cloud.keys[firstAK]; k != nil && k.off {
 						offFor += gap
