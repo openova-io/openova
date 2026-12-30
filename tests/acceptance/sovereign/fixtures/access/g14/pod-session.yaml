@@ -30,6 +30,10 @@ metadata:
     access.openova.io/config: "{}"
 spec:
   serviceAccountName: access-session
+  # The pull secret the controller names in every session pod (the check reads
+  # its name in the Deployment of the controller and fails without it).
+  imagePullSecrets:
+    - name: ghcr-pull
   automountServiceAccountToken: false
   restartPolicy: Never
   activeDeadlineSeconds: 600

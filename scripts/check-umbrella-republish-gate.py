@@ -16,7 +16,7 @@ Why this is a REAL delivery gap, not a cosmetic one (verified empirically,
 2026-08-06, see the PR body / issue comment for the full evidence chain):
 on a fresh, PRE-CUTOVER Sovereign, catalyst-catalog's upstream sources
 (Gitea Orgs `catalog` / `catalog-sovereign`) are EMPTY — they are populated
-only by bp-self-sovereign-cutover's step 1 (gitea-mirror), which is DORMANT
+only by bp-self-sovereign-cutover's step gitea-mirror, which is DORMANT
 until post-handover cutover (docs/adr/0002). Every catalog Get/GetVersion on
 such a Sovereign therefore falls through chainedCatalogClient
 (products/catalyst/bootstrap/api/internal/handler/catalog_client_cluster_fallback.go)

@@ -217,8 +217,11 @@ func TestRuntimeCheck(t *testing.T) {
 			if (want == "") != (res.Status == Pass) || !strings.Contains(res.Reason, want) {
 				t.Fatalf("status %s, reason %q; want a reason that holds %q (empty: PASS)", res.Status, res.Reason, want)
 			}
-			if a.reads > a.frames {
-				t.Errorf("R13 was read %d times for %d frames: the check reads on a timer", a.reads, a.frames)
+			a.Lock() // the handler of the stream may still run: the check ended the request, not the handler
+			reads, frames := a.reads, a.frames
+			a.Unlock()
+			if reads > frames {
+				t.Errorf("R13 was read %d times for %d frames: the check reads on a timer", reads, frames)
 			}
 			if fault != "no sensor" && (len(calls) < 2 || calls[len(calls)-1] != "delete namespace "+strings.Fields(calls[1])[2]+" --ignore-not-found --timeout=90s") {
 				t.Errorf("the namespace the Pod was applied in is not deleted last: %v", calls)

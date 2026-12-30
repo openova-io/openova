@@ -8,6 +8,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,17 +98,19 @@ func TestConsoleRouteReady_IsInEveryStatusOfAPass(t *testing.T) {
 	}
 }
 
-// A held pass keeps the live status. It leaves no True behind for a route that
-// it did not write, and everything else as it was.
-func TestConsoleRouteReady_IsNotKeptByAHeldPassThatWroteNoRoute(t *testing.T) {
+// A held pass keeps the live status. It leaves no True behind for a route or a
+// certificate that it did not find in place, and everything else as it was.
+func TestServing_IsNotKeptByAHeldPassThatDidNotFindIt(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		cell tlsCell
-		want string // "" = absent
+		want string // ConsoleRouteReady; "" = absent
+		tls  string // TLSReady
 	}{
-		"the route is written":     {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "two"}, "True"},
-		"a region is not reached":  {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "unwired"}, "False"},
-		"the pool host is no more": {tlsCell{host: "none", issuer: true, regions: "one"}, ""},
+		"both are in place":             {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "two"}, "True", "True"},
+		"a region is not reached":       {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "unwired"}, "False", "False"},
+		"the certificate is not issued": {tlsCell{host: "pool", cert: "refused", issuer: true, regions: "two"}, "True", "False"},
+		"the pool host is no more":      {tlsCell{host: "none", issuer: true, regions: "one"}, "", "Unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, org, _ := tlsFixture(t, tc.cell)
@@ -118,13 +121,13 @@ func TestConsoleRouteReady_IsNotKeptByAHeldPassThatWroteNoRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			live.Status = fullStatus()
-			live.Status.Conditions = append(live.Status.Conditions, orgapi.Condition{
-				Type: consoleRouteReadyType, Status: "True", Reason: consoleRouteReasonWritten, LastTransitionTime: metav1.Now(),
-			})
+			live.Status.Conditions = append(slices.DeleteFunc(live.Status.Conditions, func(c orgapi.Condition) bool { return c.Type == tlsReadyType }),
+				orgapi.Condition{Type: tlsReadyType, Status: "True", Reason: tlsReasonIssued, LastTransitionTime: metav1.Now()},
+				orgapi.Condition{Type: consoleRouteReadyType, Status: "True", Reason: consoleRouteReasonWritten, LastTransitionTime: metav1.Now()})
 			if err := r.Status().Update(ctx, live); err != nil {
 				t.Fatal(err)
 			}
-			before := statusWithout(t, live.Status, "Ready", consoleRouteReadyType)
+			before := statusWithout(t, live.Status, "Ready", tlsReadyType, consoleRouteReadyType)
 			for range 2 { // the first pass may only add the finalizer
 				if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 					t.Fatal(err)
@@ -143,7 +146,10 @@ func TestConsoleRouteReady_IsNotKeptByAHeldPassThatWroteNoRoute(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("ConsoleRouteReady = %q, want %q", got, tc.want)
 			}
-			if after := statusWithout(t, live.Status, "Ready", consoleRouteReadyType); after != before {
+			if c := conditionOf(live, tlsReadyType); c == nil || c.Status != tc.tls {
+				t.Errorf("TLSReady = %+v, want %s", c, tc.tls)
+			}
+			if after := statusWithout(t, live.Status, "Ready", tlsReadyType, consoleRouteReadyType); after != before {
 				t.Errorf("the rest of the status changed\nbefore %s\nafter  %s", before, after)
 			}
 		})

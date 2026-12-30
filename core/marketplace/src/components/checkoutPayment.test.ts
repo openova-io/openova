@@ -79,6 +79,7 @@ function answerFor(path: string, init?: RequestInit): Answer {
   if (path === '/api/billing/balance') return balance;
   if (path === '/api/billing/vouchers/redeem-preview') return preview;
   if (path.startsWith('/api/tenant/check-slug/')) return ok({ available: true });
+  if (path === '/order-domains.json') return ok({ domains: ['omani.homes'] });
   if (path === '/api/tenant/orgs' && method === 'POST') {
     return { status: 201, body: { id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' } };
   }

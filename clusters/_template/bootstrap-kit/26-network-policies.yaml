@@ -126,8 +126,10 @@ spec:
   # backups and the shared databases reach it.
   # originRegistry: the registry the vulnerability-database project of
   # Harbor pulls through from (slot 19, registryProjects.origin).
-  # originProxyEndpoints: where the cutover's copy of the release reads the
-  # artifacts of other registries (slot 06a, closureCopy).
+  # releaseKit: the kit of a Sovereign that was made from a candidate, beside
+  # which the cutover's copy reads the release (slot 06a, closureCopy.candidateKit).
+  # cloudAPIDomain: the domain of the region's cloud, under which registry.k8s.io
+  # keeps the blobs it hands to a reader on that cloud.
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
@@ -187,7 +189,8 @@ spec:
     # reach its host on 443. Empty: no rule.
     parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
-    originProxyEndpoints: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
+    releaseKit: "${CATALOG_URL:=}"
+    cloudAPIDomain: "${CLOUD_API_DOMAIN:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}
