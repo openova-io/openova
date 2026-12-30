@@ -159,6 +159,48 @@ admit() {
   return "$admit_rc"
 }
 
+# wait_lock <name> <what> <command>...: waits until <command> takes a lock of this machine. A workflow
+# that was admitted and waits here holds no place: its running ticket goes, and the machine starts
+# another one. The waiters of a lock have tickets of their own ($QD/lock-waits/<name>), and only the first
+# one, in the order of the queue, tries. It takes its place back at once, not through a second
+# admission: one that holds a lock and waits for a place could wait for ever behind others that hold
+# the places and wait for its lock. So the machine runs, for a while, at most one workflow over its
+# limit for each lock that was waited for. The mark of a heavy workflow stays: few others may start
+# meanwhile, as when it runs. elsewhere (run-workflow.sh) ends a workflow that another machine can take.
+# shellcheck disable=SC2154 # as above
+wait_lock() {
+  lock_line="$QD/lock-waits/$1"
+  lock_what="$2"
+  shift 2
+  mkdir -p "$lock_line"
+  lock_ticket="$lock_line/${ticket##*/}"
+  : > "$lock_ticket"
+  gave_back=0
+  until [ "$(first_ticket "$lock_line")" = "${ticket##*/}" ] && "$@"; do
+    elsewhere "$lock_what"
+    if [ "$gave_back" = 0 ]; then
+      echo "run-workflow: $wf waits for $lock_what on this machine and gives its place back meanwhile"
+      rm -f "$QD/running/$$"
+      gave_back=1
+    fi
+    sleep 3
+  done
+  [ "$gave_back" = 0 ] || : > "$QD/running/$$"
+  rm -f "$lock_ticket"
+}
+
+# lock_folder <folder>: takes the lock that is a folder with the pid of its holder; a holder that is
+# gone frees it.
+lock_folder() {
+  if ! mkdir "$1" 2> /dev/null; then
+    o="$(cat "$1/pid" 2> /dev/null)"
+    [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null || return 1
+    rm -rf "$1"
+    mkdir "$1" 2> /dev/null || return 1
+  fi
+  echo "$$" > "$1/pid"
+}
+
 # wait_turn waits until this workflow is admitted, or until it gives its place up (moved: the
 # machine that can start it now, or the common line), then removes its ticket.
 # shellcheck disable=SC2154 # as above

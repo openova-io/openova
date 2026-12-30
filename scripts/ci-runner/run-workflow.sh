@@ -353,7 +353,7 @@ remove_containers() {
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
-  rm -f "$ticket" "$QD/running/$$" "$QD/heavy/$$"
+  rm -f "$ticket" "$QD/running/$$" "$QD/heavy/$$" ${lock_ticket:+"$lock_ticket"}
   # shellcheck disable=SC2086 # a list of folders
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
@@ -437,8 +437,8 @@ echo "run-workflow: $wf starts after ${waited}s in the queue"
 
 # elsewhere <what>: another workflow holds a lock of this machine that this one needs. One that the common
 # line sent here does not hold a place while it waits for it: nothing of it has run, and it goes to another
-# machine (78, light-run.sh). Any other waits here. The line "back" takes the admission out of the
-# wait times (wait-times.sh).
+# machine (78, light-run.sh). Any other waits here, without a place (wait_lock, queue.sh). The line
+# "back" takes the admission out of the wait times (wait-times.sh).
 elsewhere() {
   [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] || return 0
   echo "run-workflow: $wf gives its place up on $(hostname): another workflow holds $1"
@@ -461,7 +461,7 @@ uses_services=false
 if grep -q -E '^[[:space:]]+services:' "$file"; then
   uses_services=true
   exec 5> /var/lib/ci/services.lock
-  flock -n 5 || { elsewhere "the service containers"; flock 5; }
+  wait_lock services "the service containers" flock -n 5
   OWNCI_CONCURRENT_JOBS=1
 fi
 sweep_services() {
@@ -473,23 +473,13 @@ sweep_services() {
   for n in $(docker network ls --filter name=act- -q 2> /dev/null); do docker network rm "$n" > /dev/null 2>&1 || true; done
 }
 
-# take_lock <name> <what>: waits for the lock /var/lib/ci/locks/<name>.d of this machine (a
-# directory with the pid of its holder; a holder that is gone frees it) and adds it to the
-# locks cleanup frees. Locks are taken in a fixed order (ports by number, then names), so two
-# runs never wait for each other's.
+# take_lock <name> <what>: waits for the lock /var/lib/ci/locks/<name>.d of this machine
+# (lock_folder and wait_lock, queue.sh) and adds it to the locks cleanup frees. Locks
+# are taken in a fixed order (ports by number, then names), so two runs never wait for each other's.
 port_locks=""
 take_lock() {
   d="/var/lib/ci/locks/$1.d"
-  said=0
-  while ! mkdir "$d" 2> /dev/null; do
-    o="$(cat "$d/pid" 2> /dev/null)"
-    if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
-    elsewhere "$2"
-    [ "$said" = 1 ] || echo "run-workflow: $wf waits for $2 on this machine"
-    said=1
-    sleep 3
-  done
-  echo "$$" > "$d/pid"
+  wait_lock "$1" "$2" lock_folder "$d"
   port_locks="$port_locks $d"
 }
 
@@ -521,9 +511,13 @@ sweep_leftovers() {
 # as GitHub's runner does) runs alone among the workflows that bind that port, and its jobs one
 # after another: with unique names, two runs of playwright-e2e.yml (vite on localhost:5173)
 # answered each other's pages (ERR_CONNECTION_REFUSED, pull request 9474). The ports are the
-# literal localhost:/127.0.0.1: ports of the workflow file, and 5173 for Playwright.
+# literal localhost:/127.0.0.1: ports of the workflow file, and 5173 where a line that is no comment
+# runs "playwright test" (the console's playwright.config.ts asks localhost:5173 when nothing else is
+# named) or starts a dev or preview server. A workflow that only builds the front end, runs its
+# unit tests or installs a browser opens no such port: the lock once went to every file with the word
+# playwright or vite ("invite" too), and one that ran for half an hour held the others up.
 ports="$(grep -o -E '(localhost|127\.0\.0\.1):[0-9]{2,5}' "$file" | sed 's/.*://' | sort -u)"
-if grep -q -i -E 'playwright|vite' "$file"; then ports="$(printf '%s\n5173\n' "$ports" | sed '/^$/d' | sort -u)"; fi
+if grep -v -E '^[[:space:]]*#' "$file" | grep -q -E 'playwright test|npm (run )?(dev|preview|start)|vite (dev|preview|serve)'; then ports="$(printf '%s\n5173\n' "$ports" | sed '/^$/d' | sort -u)"; fi
 # A workflow that binds ports but needs nothing of the machine (no Docker, kind or service
 # containers) gets a network of its own per job: its jobs run in parallel, each on its own
 # localhost (act runs a matrix up to its own max-parallel whatever --concurrent-jobs says:
@@ -561,7 +555,7 @@ uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
 if [ "$uses_kind" = true ]; then
   exec 8> /var/lib/ci/kind.lock
-  flock -n 8 || { elsewhere "kind"; flock 8; }
+  wait_lock kind "kind" flock -n 8
   before="$(kind get clusters 2> /dev/null || true)"
 fi
 rc=0

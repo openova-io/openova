@@ -122,7 +122,12 @@ start and one result that counts:
   900) seconds gives its ticket up (exit 77, nothing of it has run) and waits in the common line again, with its age.
 - A place is held by a workflow that runs, not by one that waits: when another one on that machine holds the service
   containers, kind, a fixed port or a container name that the workflow needs, it gives its place up before anything of
-  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine.
+  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine,
+  and there too without a place (`wait_lock`): its running ticket goes until it has the lock. Of several that wait for
+  one lock the first in the order of the queue gets it. It then takes its place back at once, so a machine can run
+  one workflow over its limit for each lock that was waited for.
+- The lock of the browser port 5173 is for a workflow that names `localhost:5173`, runs `playwright test` or starts a
+  dev or preview server, not for one that builds the front end or runs its unit tests.
 - A machine that does not answer, stops answering or lacks a secret file of the workflow is given up for this
   workflow (exit 78). What still runs there ends by its lease. Its results do not count, because the owner
   fetches them only from the machine it chose last; a status it still posts does not count, because its try began
