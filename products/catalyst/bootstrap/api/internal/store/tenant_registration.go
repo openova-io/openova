@@ -31,4 +31,8 @@ type TenantRegistration struct {
 	OrgKeycloakAdminURL string `json:"org_keycloak_admin_url,omitempty"`
 	// OrgKeycloakRealmName is the Organization's realm, `org-<subdomain>`.
 	OrgKeycloakRealmName string `json:"org_keycloak_realm_name,omitempty"`
+
+	// ServesSignInStep says that the Organization's object reports the host as
+	// answering the browser step of the sign-in bridge. Internal to the API.
+	ServesSignInStep bool `json:"-"`
 }
