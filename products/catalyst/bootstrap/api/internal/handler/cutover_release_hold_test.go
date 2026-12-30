@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -232,5 +233,113 @@ func TestReleaseHold_StatusRouteAndOperationState(t *testing.T) {
 	b.setNow(b.now.Add(7 * time.Hour))
 	if !h.operationInProgress(id) {
 		t.Error("after the hold's end the open chain is an operation in progress")
+	}
+}
+
+// The two doors beside the start route refuse on their own, before a run: a run
+// that Before stops would already have recorded an attempt.
+func TestReleaseHold_StepRetryAndTheEngineDoorRefuse(t *testing.T) {
+	b := newHoldBench(t, "6")
+	b.start(http.StatusOK)
+	held := b.status()
+	unchanged := func(door string) {
+		t.Helper()
+		waitCutoverIdle(t, b.h)
+		if b.steps() != "ownership-pivot" || !reflect.DeepEqual(b.status(), held) {
+			t.Fatalf("%s: steps %q, status %v, want unchanged %v", door, b.steps(), b.status(), held)
+		}
+	}
+
+	for _, slug := range []string{cutoverreconcile.PivotStep, cutoverreconcile.ReleaseStep} {
+		_, err := b.h.retryCutoverStep(context.Background(), slug)
+		unchanged("a re-run of " + slug)
+		if !errors.Is(err, errNotDirectlyRetryable) || !strings.Contains(err.Error(), held[cutoverreconcile.HoldUntilKey]) {
+			t.Errorf("a re-run of %s: %v, want a refusal that names the end", slug, err)
+		}
+	}
+	deps, err := b.h.cutoverDepsFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"operator", "handover", "reconcile"} {
+		res, err := b.h.spawnCutoverEngine(context.Background(), deps, source)
+		unchanged("the engine, asked by " + source)
+		if err != nil || res.outcome != cutoverSpawnReleaseHold {
+			t.Errorf("the engine, asked by %s: outcome %v, %v; want the hold", source, res.outcome, err)
+		}
+	}
+}
+
+// The status is emptied during the hold: the reconciler goes on by itself, also
+// where it is dormant, and the hold keeps the end it had.
+func TestReleaseHold_AnEmptiedStatusIsRecordedAnewAndNeverEndsEarlier(t *testing.T) {
+	for name, pass := range map[string]func(*holdBench){
+		"reconciler": func(b *holdBench) { b.h.runCutoverReconcilePass(context.Background()) },
+		"dormant":    func(b *holdBench) { releasehold.Pass(context.Background(), cutoverOps(b.h), b.h.log) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHoldBench(t, "6")
+			b.start(http.StatusOK)
+			until, err := time.Parse(time.RFC3339, b.status()[cutoverreconcile.HoldUntilKey])
+			if err != nil {
+				t.Fatal(err)
+			}
+			cms := b.cluster.CoreV1().ConfigMaps(cutoverTestNS)
+			cm, err := cms.Get(context.Background(), cutoverStatusConfigMapName(), metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm.Data = nil
+			if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			b.restart()
+			step := func(now time.Time) map[string]string {
+				b.setNow(now)
+				pass(b)
+				waitCutoverIdle(t, b.h)
+				return b.status()
+			}
+
+			s := step(until.Add(-5 * time.Hour))
+			again, err := time.Parse(time.RFC3339, s[cutoverreconcile.HoldUntilKey])
+			if err != nil || again.Before(until) || s["phase"] != "HandedOver" || s["failedStep"] != "" {
+				t.Fatalf("the status after the pass is %v (%v), want a hold that ends at %s or later", s, err, until)
+			}
+			step(until.Add(-time.Second))
+			if b.steps() != "ownership-pivot" {
+				t.Fatalf("steps before the end: %q", b.steps())
+			}
+			if s = step(again); b.steps() != allSteps || s["cutoverComplete"] != "true" {
+				t.Fatalf("after the end: steps %q, status %v", b.steps(), s)
+			}
+		})
+	}
+}
+
+// A run whose prior status cannot be read starts nothing: unread, a recorded
+// hold would look like none.
+func TestReleaseHold_AnUnreadableStatusStartsNoRun(t *testing.T) {
+	b := newHoldBench(t, "0")
+	deps, err := b.h.cutoverDepsFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := listCutoverSteps(context.Background(), deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.cluster.PrependReactor("get", "configmaps", func(a clienttesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(clienttesting.GetAction).GetName() != cutoverStatusConfigMapName() {
+			return false, nil, nil
+		}
+		return true, nil, errors.New("the API server is away")
+	})
+	if !b.h.cutoverBusFor().tryStartRun() {
+		t.Fatal("a run is in flight")
+	}
+	b.h.runCutover(context.Background(), deps, steps, false)
+	if b.steps() != "" {
+		t.Fatalf("steps %q ran", b.steps())
 	}
 }
