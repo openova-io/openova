@@ -8,7 +8,7 @@
 // REST surface (registered by main.go inside the RequireSession group,
 // mirroring org_billing_revenue.go):
 //
-//	GET    /api/v1/org/billing/vouchers/list           — list live vouchers
+//	GET    /api/v1/org/billing/vouchers/list           — list vouchers, revoked ones included
 //	POST   /api/v1/org/billing/vouchers/issue          — upsert (resurrects soft-deleted)
 //	POST   /api/v1/org/billing/vouchers/revoke/{code}  — soft-delete via POST (task spec)
 //	DELETE /api/v1/org/billing/vouchers/revoke/{code}  — soft-delete via DELETE (FE wire — see bss.api.ts revokeVoucher)
@@ -208,7 +208,7 @@ func (h *Handler) proxyOrgVoucher(
 // Forwards to `GET /api/billing/vouchers/list` on the Organization gateway,
 // which strips `/api` and proxies to the billing service's
 // `GET /billing/vouchers/list` (core/services/billing/handlers/vouchers.go
-// `ListVouchers`). Returns the array of live vouchers verbatim.
+// `ListVouchers`). Returns every voucher, revoked ones included, verbatim.
 func (h *Handler) HandleListOrgBillingVouchers(w http.ResponseWriter, r *http.Request) {
 	h.proxyOrgVoucher(w, r, http.MethodGet, "/api/billing/vouchers/list")
 }
