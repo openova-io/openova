@@ -132,6 +132,14 @@ access:
       toolDbDesktop:
         repository: ghcr.io/openova-io/openova/access-tool-db-desktop
         digest: "sha256:fa4ce882a7b60df170f0dc7efd5597190db63ffd7c8465c8036428bb4b32fc57"
+    # The login every session pod pulls these images with, as for the
+    # controller's own Pod (access.controller.imagePullSecrets): a Secret of
+    # the pod's namespace, which is the release's for a session of kind pod and
+    # the target's for every other kind. ghcr-pull is mirrored into every
+    # namespace. The controller reads the names as ACCESS_SESSION_PULL_SECRETS
+    # and names them in the session pods it builds; an empty list names none.
+    imagePullSecrets:
+      - name: ghcr-pull
     # A target in one of these namespaces is not Ready (reason
     # NamespaceNotAllowed). The one exception is a target of a cluster node
     # (ssh.node, access.nodes below): it lives in the release namespace alone.
