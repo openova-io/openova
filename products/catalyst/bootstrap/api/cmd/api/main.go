@@ -599,7 +599,7 @@ func main() {
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, ended, signInStep(tenants, k8sFactory), log)
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, ended, tenants, k8sFactory, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",

@@ -34,7 +34,9 @@ import (
 // newOIDCProvider is the provider for its one client, Keycloak's identity
 // broker: the client id is the alias of the identity provider in the realm, and
 // the broker's endpoint for that alias is the only address a code is sent to.
-func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, ended *endedsessions.Record, organizationConsole func(host string) bool, log *slog.Logger) *oidcprovider.Provider {
+// Which console of an Organization it asks is built here, from the index and
+// the cache (signInStep), so there is no provider that asks the index alone.
+func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, ended *endedsessions.Record, tenants *handler.TenantIndex, f *k8scache.Factory, log *slog.Logger) *oidcprovider.Provider {
 	clientID := env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")
 	return &oidcprovider.Provider{
 		IssuerURL:                issuerURL,
@@ -43,19 +45,20 @@ func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer,
 		ExpectedClientSecret:     clientSecret,
 		Signer:                   signer,
 		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), ended, log),
-		OrganizationConsole:      organizationConsole,
+		OrganizationConsole:      signInStep(tenants, f),
 	}
 }
 
 // signInStep is what the provider asks before it sends a browser to the console
 // of an Organization: the console index and the routes the cache f holds of
-// every region. Without the cache no such console is asked.
+// every region of this installation, not of its children. Without the cache no
+// such console is asked.
 func signInStep(tenants *handler.TenantIndex, f *k8scache.Factory) func(host string) bool {
 	if f == nil {
 		return tenants.SignInStep(nil, 0)
 	}
 	regions := strings.FieldsFunc(os.Getenv("CATALYST_CONFIGURED_REGIONS"), func(c rune) bool { return c == ',' || c == ' ' })
-	return tenants.SignInStep(f, len(regions))
+	return tenants.SignInStep(f.Scope(""), len(regions))
 }
 
 // makeSessionValidator returns a closure satisfying
