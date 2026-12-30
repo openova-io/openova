@@ -1141,6 +1141,11 @@ spec:
             # Sovereign-only; empty on the mothership (never a cutover subject).
             - name: CATALYST_CUTOVER_ACK_TOLERANCE
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverAckTolerance }}{{ end }}'
+            # How many hours this Sovereign stands complete before its parent lets
+            # go (ADR-0061). Sovereign-only; empty on the parent. Read by
+            # package releasehold.
+            - name: CATALYST_CUTOVER_RELEASE_AFTER_HOURS
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverReleaseAfterHours }}{{ end }}'
             # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES (orgintake.CallersEnv) —
             # the ServiceAccounts, besides the provisioning service, that the
             # internal Organization routes admit (create, delete, applications;

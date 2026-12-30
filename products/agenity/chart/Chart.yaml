@@ -405,7 +405,8 @@ version: 0.5.49
 # which others it needs. The image has OpenCode for models other than Claude's. /exit in the terminal of an agent stops it and no longer removes it, one agent is
 # readable on two screens of different size, and a page whose sign-in has ended has a
 # button to sign in again.
-appVersion: "0.9.19"
+# 0.9.20 (SOV-719): the embedded openova-mcp follows a renewed signer key.
+appVersion: "0.9.20"
 keywords:
   - agenity
   - agent-runtime

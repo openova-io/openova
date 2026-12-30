@@ -329,3 +329,25 @@ func TestDepsOf(t *testing.T) {
 		t.Errorf("start without a status: %v, %v", calls, err)
 	}
 }
+
+// The mark of an owed pivot asks for another run only until the release has
+// ended well; a request for a key does so after it too.
+func TestPivotOwed(t *testing.T) {
+	const released = "step.parent-release.result"
+	for _, c := range []struct {
+		name, step string
+		status     map[string]string
+		want       bool
+	}{
+		{"marked", pivotStep, map[string]string{PivotOwedKey: "true"}, true},
+		{"marked, and the release failed", pivotStep, map[string]string{PivotOwedKey: "true", released: "failed"}, true},
+		{"marked, and the release ended well", pivotStep, map[string]string{PivotOwedKey: "true", released: "success"}, false},
+		{"a key is asked for after the release", pivotStep, map[string]string{RequestKey: "{}", released: "success"}, true},
+		{"not marked", pivotStep, map[string]string{}, false},
+		{"another step", "parent-release", map[string]string{PivotOwedKey: "true"}, false},
+	} {
+		if got := PivotOwed(c.status, c.step); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

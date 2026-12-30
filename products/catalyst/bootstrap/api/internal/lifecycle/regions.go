@@ -156,7 +156,7 @@ func classOf(k string) varClass {
 var variableClasses = map[string]varClass{
 	// Contract C5: one map var.variables for every region (huawei/main.tf:1385).
 	"SOVEREIGN_MODE": classCopied, "HANDOVER_AUTO": classCopied, "HANDOVER_HOLD_SECONDS": classCopied,
-	"LOCAL_REGISTRY_HOST": classCopied, "REGISTRY_PULL_SECRET": classCopied,
+	"PARENT_RELEASE_AFTER_HOURS": classCopied, "LOCAL_REGISTRY_HOST": classCopied, "REGISTRY_PULL_SECRET": classCopied,
 	"REGISTRY_PATH_CHARTS": classCopied, "REGISTRY_PATH_RELEASE": classCopied,
 	"REGISTRY_PATH_PROVIDER_PACKS": classCopied, "REGISTRY_PATH_XPKG": classCopied,
 	"REGISTRY_PATH_TOFU_PROVIDERS": classCopied, "REGISTRY_PATH_NODE_ARTIFACTS": classCopied,

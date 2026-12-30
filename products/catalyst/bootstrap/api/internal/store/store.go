@@ -349,8 +349,9 @@ type RedactedRequest struct {
 	EnableSharedPostgres    bool                       `json:"enableSharedPostgres,omitempty"`
 	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
 	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
-	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
-	MailMode                string                     `json:"mailMode,omitempty"`  // local, relay or parent; empty: the default of the create
+	ReleaseAfterHours       provisioner.HoldHours      `json:"releaseAfterHours,omitempty"` // hours the Sovereign stands complete before this parent lets go (ADR-0061)
+	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"`         // host, port and sender; the relay's login is a Secret of the Sovereign
+	MailMode                string                     `json:"mailMode,omitempty"`          // local, relay or parent; empty: the default of the create
 	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
 	QAOrganization          string                     `json:"qaOrganization,omitempty"`
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
@@ -421,6 +422,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		EnableSharedPostgres:    req.EnableSharedPostgres,
 		QATestEnabled:           req.QATestEnabled,
 		FireCutoverOnHandover:   req.FireCutoverOnHandover,
+		ReleaseAfterHours:       req.ReleaseAfterHours,
 		MailRelay:               req.MailRelay,
 		MailMode:                req.MailMode,
 		QAFixturesNamespace:     req.QAFixturesNamespace,
@@ -526,6 +528,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		EnableSharedPostgres:    r.EnableSharedPostgres,
 		QATestEnabled:           r.QATestEnabled,
 		FireCutoverOnHandover:   r.FireCutoverOnHandover,
+		ReleaseAfterHours:       r.ReleaseAfterHours,
 		MailRelay:               r.MailRelay,
 		MailMode:                r.MailMode,
 		QAFixturesNamespace:     r.QAFixturesNamespace,
