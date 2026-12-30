@@ -147,6 +147,9 @@ func TestIntentCacheGetAndWatch(t *testing.T) {
 	if got, err := c.List("c1", "application", "other"); err != nil || len(got) != 0 {
 		t.Errorf("List of another namespace: %v, %v; want none", got, err)
 	}
+	if got, err := c.List("c1", "application", ""); err != nil || len(got) != 1 || got[0].GetName() != "seeded" {
+		t.Errorf("List of every namespace: %v, %v; want the seeded Application", got, err)
+	}
 	for _, unread := range [][2]string{{"c1", "helmrelease"}, {"c9", "application"}} {
 		if _, err := c.List(unread[0], unread[1], "acme"); err == nil {
 			t.Errorf("List(%v), which no informer has read, is not an error", unread)

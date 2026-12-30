@@ -25,8 +25,9 @@ import (
 // intent.ObjectCache. A cache without it, or one that cannot answer, refuses
 // every change of a limited agent (503).
 type Lister interface {
-	// List returns the objects of one kind in namespace. A kind whose objects
-	// the cache has not read yet is an error, never an empty answer.
+	// List returns the objects of one kind in namespace, or in every namespace
+	// for "". A kind whose objects the cache has not read yet is an error,
+	// never an empty answer.
 	List(clusterID, kind, namespace string) ([]*unstructured.Unstructured, error)
 	// Regions names the clusters of the other regions of clusterID's
 	// installation that the cache reads. Each region's Flux applies its own
@@ -65,7 +66,9 @@ type holding struct{ name, of, what string }
 //   - every text in its parameters, which can name an object (instance.name);
 //   - the databases its Blueprint declares (spec.manifests.databaseClusters):
 //     every bp-temporal calls its database bp-temporal-pg;
-//   - a release of any region, and every object of its inventory;
+//   - a release of any region, and every object of its inventory, also one of
+//     another namespace that installs into the Organization's
+//     (spec.targetNamespace);
 //   - the agent workspace.
 //
 // What cannot be read counts as held: beside an Application whose objects are
@@ -170,12 +173,12 @@ func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]
 		return nil, nil, err
 	}
 	live, lerr := lister.List(d.ClusterID, "application", org)
-	releases, rerr := lister.List(d.ClusterID, "helmrelease", org)
+	releases, rerr := releasesInto(lister, d.ClusterID, org)
 	if err := errors.Join(lerr, rerr); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", intent.ErrNotReady, err)
 	}
 	for _, region := range lister.Regions(d.ClusterID) {
-		more, err := lister.List(region, "helmrelease", org)
+		more, err := releasesInto(lister, region, org)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: the releases of region %s are not read: %v", intent.ErrNotReady, region, err)
 		}
@@ -186,6 +189,21 @@ func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]
 		apps[app.GetName()] = append(apps[app.GetName()], app)
 	}
 	return apps, releases, nil
+}
+
+// releasesInto are the HelmReleases of one cluster that lie in namespace org or
+// install into it: a release is free to lie elsewhere, and the objects it holds
+// in org are held all the same.
+func releasesInto(lister Lister, clusterID, org string) ([]*unstructured.Unstructured, error) {
+	all, err := lister.List(clusterID, "helmrelease", "")
+	return slices.DeleteFunc(all, func(r *unstructured.Unstructured) bool {
+		return r.GetNamespace() != org && targetNamespace(r) != org
+	}), err
+}
+
+func targetNamespace(release *unstructured.Unstructured) string {
+	ns, _, _ := unstructured.NestedString(release.Object, "spec", "targetNamespace")
+	return ns
 }
 
 // givenNames are the names that the Application of copies gives beside those
@@ -289,7 +307,8 @@ func multiInstance(d intent.Deps, blueprint string) admission.BlueprintMultiInst
 	return admission.BlueprintMultiInstance{Enabled: enabled, MaxPerOrg: int(most)}
 }
 
-// liveNames are the names of a HelmRelease, of its Helm release and of the
+// liveNames are the names of a HelmRelease, of its Helm release (without
+// spec.releaseName Flux puts the target namespace before the name) and of the
 // objects it holds, also one that its chart or a person named freely
 // (status.inventory, ids <namespace>_<name>_<group>_<kind>). whole is false
 // when it has no inventory, so what it holds is not known.
@@ -297,6 +316,8 @@ func liveNames(release *unstructured.Unstructured) (names []string, whole bool) 
 	names = []string{release.GetName()}
 	if of, _, _ := unstructured.NestedString(release.Object, "spec", "releaseName"); of != "" {
 		names = append(names, of)
+	} else if ns := targetNamespace(release); ns != "" {
+		names = append(names, ns+"-"+release.GetName())
 	}
 	entries, whole, err := unstructured.NestedSlice(release.Object, "status", "inventory", "entries")
 	for _, entry := range entries {

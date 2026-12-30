@@ -34,7 +34,7 @@ func (c cache) Get(_, kind, ns, name string) *unstructured.Unstructured {
 func (c cache) List(_, kind, ns string) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	for at, obj := range c {
-		if strings.HasPrefix(at, kind+"/"+ns+"/") {
+		if strings.HasPrefix(at, kind+"/") && (ns == "" || obj.GetNamespace() == ns) {
 			out = append(out, obj)
 		}
 	}

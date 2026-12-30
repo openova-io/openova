@@ -74,14 +74,16 @@ func (c *intentCache) Get(clusterID, kind, namespace, name string) *unstructured
 	return nil
 }
 
-// List returns the cached objects of one kind in namespace; an error before
-// the kind has synced.
+// List returns the cached objects of one kind in namespace, or in every
+// namespace for ""; an error before the kind has synced.
 func (c *intentCache) List(clusterID, kind, namespace string) ([]*unstructured.Unstructured, error) {
 	if !c.f.Synced()[clusterID][kind] {
 		return nil, fmt.Errorf("the informer cache of kind %s has not synced", kind)
 	}
 	items, _, err := c.f.List(clusterID, kind, nil)
-	return slices.DeleteFunc(items, func(o *unstructured.Unstructured) bool { return o.GetNamespace() != namespace }), err
+	return slices.DeleteFunc(items, func(o *unstructured.Unstructured) bool {
+		return namespace != "" && o.GetNamespace() != namespace
+	}), err
 }
 
 // Regions returns the clusters of the other regions of clusterID's

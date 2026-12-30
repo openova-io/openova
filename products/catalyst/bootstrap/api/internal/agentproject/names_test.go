@@ -90,6 +90,37 @@ func TestNamesOfANewApplication(t *testing.T) {
 	}
 }
 
+// TestAReleaseOfAnotherNamespaceHoldsItsNames: a HelmRelease that lies
+// elsewhere and installs into the Organization's namespace, in this cluster or
+// in the other region, holds the names of its objects there.
+func TestAReleaseOfAnotherNamespaceHoldsItsNames(t *testing.T) {
+	for _, target := range []string{"acme", "globex"} {
+		for _, region := range []string{"home", "other"} {
+			for _, name := range []string{"ledger-pg", "ledger", "acme-books", "books"} {
+				r := newRig(t)
+				hr := release("books", "", "ledger-pg")
+				hr.SetNamespace("flux-system")
+				_ = unstructured.SetNestedField(hr.Object, target, "spec", "targetNamespace")
+				b := cache{}
+				if at := "helmrelease/flux-system/books"; region == "home" {
+					r.live[at] = hr
+				} else {
+					b[at] = hr
+				}
+				r.as = func(home cache) intent.ObjectCache { return regional{home, b} }
+				code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf("bp-wordpress", name, ""))
+				if target != "acme" {
+					if code != http.StatusOK || r.calls != 1 {
+						t.Errorf("into %s: %q is %d %v, want it to reach the route", target, name, code, out)
+					}
+				} else if code != http.StatusForbidden || out["error"] != "name-refused" || r.calls != 0 {
+					t.Errorf("in the %s region: %q is %d %v, the route ran %d times; want 403 name-refused", region, name, code, out, r.calls)
+				}
+			}
+		}
+	}
+}
+
 // TestOneApplicationOfABlueprintThatAllowsOne: the chart of bp-temporal calls
 // its database bp-temporal-pg in every Application, so a second one would take
 // over the first one's, whatever its name is. The published Blueprints say
