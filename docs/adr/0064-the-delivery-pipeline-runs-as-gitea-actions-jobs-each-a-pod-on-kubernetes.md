@@ -20,7 +20,7 @@ What runs today:
 - `act` runs neither `concurrency:` nor `schedule` nor `merge_group` (READ, l.371 on). The substitutes are hand-made.
 - The hand-made runner is about 22,500 lines, tests left out (RAN, all files of `scripts/ci-runner` but `testdata`).
 - Load: 3,891 check jobs, 354 job hours, 81 pull requests in 48 hours (READ, `docs/PROTOCOL.md` 12.1). That is 7.4 jobs at once on average (computed); the peaks are not measured. One server stood at load 55 while another was 82 % idle.
-- The workflows: 157 files. 80 need nothing but a container, and 72 of those run on pull requests. 77 need something more: 43 build an image, 12 use kind, 5 use service containers, a few start privileged containers (RAN). The list by file stands with the plan rows of this record.
+- The workflows: 157 files. 80 need nothing but a container, and 72 of those run on pull requests. 77 need something more: 43 build an image, 12 use kind, 5 use service containers, a few start privileged containers (RAN). The list by file comes into the repository with plan row FND-681, the shadow run of the plain workflows.
 
 What the platform carries:
 
