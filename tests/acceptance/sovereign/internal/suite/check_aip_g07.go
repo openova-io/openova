@@ -24,8 +24,9 @@ import (
 // one agent of one Organization to an in-cluster workload named in
 // CATALYST_AGENT_TOKEN_CALLERS (docs/contracts/model-contract.md section 2).
 // The chart's default entry lets the ServiceAccount
-// catalyst-system/catalyst-conformance ask for agent conformance-probe of
-// Organization conformance at tier viewer. The check records nine steps,
+// catalyst-system/catalyst-conformance ask for agent conformance-probe and the
+// agents correlator, investigator and scribe of Organization conformance at
+// tier viewer; this check asks for conformance-probe. It records nine steps,
 // in the first region, the region the API runs in:
 //
 //  1. the API server of the region creates a token of 10 minutes for that

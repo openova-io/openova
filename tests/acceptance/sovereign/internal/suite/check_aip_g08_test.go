@@ -213,8 +213,8 @@ func (w *g08World) run(t *testing.T) *Run {
 		}
 		return strings.TrimPrefix(srv.URL, "http://"), func() { w.stops++ }, nil
 	}
-	mint := func(_ context.Context, cc *CheckContext, r kube.Region) (string, error) {
-		if cc.API == nil || r.ID != "region-a" {
+	mint := func(_ context.Context, cc *CheckContext, r kube.Region, agent string) (string, error) {
+		if cc.API == nil || r.ID != "region-a" || agent != "conformance-probe" {
 			return "", errors.New("a mint of another run")
 		}
 		return g08Token, w.mintErr

@@ -90,7 +90,7 @@ var aipG08EnvType = regexp.MustCompile(`^[a-z0-9]+$`)
 type aipG08Check struct {
 	kubectl kubectlFunc
 	forward forwardFunc
-	mint    func(ctx context.Context, cc *CheckContext, region kube.Region) (string, error)
+	mint    func(ctx context.Context, cc *CheckContext, region kube.Region, agent string) (string, error)
 	http    *http.Client
 	wait    time.Duration // how long a turn may take to end, read with GetTask
 	every   time.Duration // between two reads
@@ -191,7 +191,7 @@ func (c aipG08Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	var token string
 	if !checkStep(rec, aipG08ID, 2, "an agent token of Organization "+aipG07Org+" is minted for "+aipG07Agent, func(ev Evidence) error {
 		var err error
-		if token, err = c.mint(ctx, cc, region); err != nil {
+		if token, err = c.mint(ctx, cc, region, aipG07Agent); err != nil {
 			return fmt.Errorf("the agent token: %v", err)
 		}
 		ev["token_minted"] = true

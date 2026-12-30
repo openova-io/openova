@@ -305,20 +305,25 @@ func rebootFirst(m *Manifest, checks []Check) []Check {
 // runChecks records one result for every selected check, in manifest order,
 // except that a check that needs node-reboot runs first (rebootFirst). A check
 // whose needs the run did not declare is skipped and not run. When discovery
-// failed no check is run: each is recorded SKIP with that reason.
+// failed no check is run: each is recorded SKIP with that reason. Before the
+// first check that looks into the Organization conformance the run makes that
+// Organization ready (fixture_conformance.go).
 func (r *runner) runChecks(ctx context.Context, m *Manifest, checks []Check, cc *CheckContext, discovered bool) {
 	cc.Prior = append([]*Step(nil), r.run.Steps...)
 	for _, c := range rebootFirst(m, checks) {
 		e := m.entry(c.ID())
 		res := CheckResult{ID: e.ID, StateAtRun: e.State, Status: Pass}
 		rec := checkRecorder{r: r, id: e.ID}
-		first := len(r.run.Steps)
 		missing := []string{}
 		for _, n := range e.Needs {
 			if !cc.Caps[n] {
 				missing = append(missing, n)
 			}
 		}
+		if len(missing) == 0 && discovered {
+			r.conformanceOnce(ctx, cc, e.ID)
+		}
+		first := len(r.run.Steps)
 		switch {
 		case len(missing) > 0:
 			res.unmet = true
