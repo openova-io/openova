@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,8 +30,9 @@ type Enricher struct {
 	// "omani.homes" / "talents.scope") used to render WorkspaceURL.
 	// TBD-A67 issue #1990 removed the hardcoded `.openova.io` suffix —
 	// the parent zone is per-Sovereign and the notification service
-	// reads it from the TENANT_PARENT_DOMAIN env (same env name the
-	// provisioning service uses via Handler.TenantParentDomain). Empty
+	// reads it from the TENANT_PARENT_DOMAIN env. It serves only a record
+	// without a parent domain of its own: an Organization answers under the
+	// domain it was sold, which need not be the default (BSS-604). Empty
 	// disables the WorkspaceURL field so the email template can fall
 	// back to a bare-org-name body rather than emit a wrong URL.
 	ParentZone string
@@ -93,7 +95,7 @@ func (e *Enricher) Lookup(ctx context.Context, tenantID string) (*TenantInfo, er
 		TenantID:     tenant.ID,
 		OrgName:      tenant.Name,
 		Subdomain:    tenant.Subdomain,
-		WorkspaceURL: workspaceURL(tenant.Subdomain, e.ParentZone),
+		WorkspaceURL: workspaceURL(tenant.Subdomain, cmp.Or(strings.TrimSpace(tenant.ParentDomain), e.ParentZone)),
 		OwnerEmail:   owner.Email,
 		OwnerName:    owner.Name,
 	}, nil
@@ -139,10 +141,11 @@ func (e *Enricher) serviceToken() (string, error) {
 
 // tenantRecord mirrors services/tenant/store.Tenant for the fields we read.
 type tenantRecord struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	OwnerID   string `json:"owner_id"`
-	Subdomain string `json:"subdomain"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	OwnerID      string `json:"owner_id"`
+	Subdomain    string `json:"subdomain"`
+	ParentDomain string `json:"parent_domain"`
 }
 
 func (e *Enricher) getTenant(ctx context.Context, tenantID, token string) (*tenantRecord, error) {
