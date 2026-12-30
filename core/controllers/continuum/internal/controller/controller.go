@@ -111,14 +111,14 @@ type Controller struct {
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// standing is, per group, the reason last logged why it stands still
+	// without a lease on the lease branch.
+	standing map[string]string
 	// The tick in progress: this region's reboot agent as read when the tick
 	// began, and what the groups need of it.
 	localReboot *transition.RebootStatus
 	holdWanted  bool
 	holdUnknown bool
-	// standing is, per group, the reason last logged why it stands still
-	// without a lease on the lease branch.
-	standing map[string]string
 }
 
 func (c *Controller) now() time.Time {
