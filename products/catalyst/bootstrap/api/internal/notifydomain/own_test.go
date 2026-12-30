@@ -2,12 +2,14 @@ package notifydomain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
@@ -47,11 +49,14 @@ func (n *nameServer) TXTRecords(_ context.Context, _, name string) ([]powerdns.R
 func (n *nameServer) PatchRRSets(_ context.Context, _ string, sets []powerdns.RRSet) error {
 	n.writes++
 	for _, s := range sets {
-		if s.ChangeType != "REPLACE" {
-			return errors.New("not a REPLACE")
-		}
-		if !n.deaf {
-			n.sets[strings.TrimSuffix(s.Name, ".")] = s.Records
+		name := strings.TrimSuffix(s.Name, ".")
+		switch {
+		case s.ChangeType == "DELETE" && len(s.Records) == 0:
+			delete(n.sets, name)
+		case s.ChangeType != "REPLACE" || len(s.Records) == 0:
+			return errors.New("neither a REPLACE nor a DELETE")
+		case !n.deaf:
+			n.sets[name] = s.Records
 		}
 	}
 	return nil
@@ -75,8 +80,8 @@ func ownPublisher(n *nameServer, data map[string]string, registry *string) OwnPu
 }
 
 // TestOwnPublishFollowsItsSources: the records are written once, left alone
-// while they are right, and written again after a new egress address, a new key
-// (a lost mail volume) and a record somebody removed.
+// while they are right, and written again after a new egress address, another key
+// value and a record somebody removed.
 func TestOwnPublishFollowsItsSources(t *testing.T) {
 	n := &nameServer{sets: map[string][]powerdns.Record{ownDomain: {
 		{Content: `"site-verification=1"`}, {Content: `"v=spf1 ip4:192.0.2.1 -all"`},
@@ -116,13 +121,70 @@ func TestOwnPublishFollowsItsSources(t *testing.T) {
 	}
 
 	data[KeyOwnDKIM] = ownDKIM("dHdv")
-	step("new mail volume", 3)
+	step("another value under a selector", 3)
 	if got := n.values("b._domainkey." + ownDomain); !slices.Equal(got, []string{"v=DKIM1; k=ed25519; h=sha256; p=dHdv"}) {
-		t.Errorf("key after a new volume %q", got)
+		t.Errorf("key after another value %q", got)
 	}
 
 	delete(n.sets, "_dmarc."+ownDomain)
 	step("removed record", 4)
+}
+
+// TestOwnPublishKeyChange (SVC-661): while the key changes, the old and the new
+// selectors are both published. An old one goes when its time has come, not
+// before, and stays away.
+func TestOwnPublishKeyChange(t *testing.T) {
+	rsa, ed := "v=DKIM1; k=rsa; h=sha256; p=" + rsaKey, "v=DKIM1; k=ed25519; h=sha256; p="
+	record := func(selector, value string, retire int64) string {
+		r, err := json.Marshal(map[string]any{"selector": selector, "value": value, "retire": retire})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(r)
+	}
+	n := &nameServer{sets: map[string][]powerdns.Record{}}
+	registry := ownRegistry
+	data := map[string]string{KeyOwn: ownJSON}
+	p := ownPublisher(n, data, &registry)
+	now := time.Now().Unix()
+	for _, step := range []struct {
+		name    string
+		records []string
+		writes  int
+		want    string // the selectors the zone holds
+	}{
+		{"two keys", []string{record("a", rsa, 0), record("b", ed+"b25l", 0)}, 1, "a b"},
+		{"the new keys beside them", []string{record("a2", rsa, 0), record("b2", ed+"dHdv", 0), record("a", rsa, 0), record("b", ed+"b25l", 0)}, 2, "a a2 b b2"},
+		{"the old ones have a last day", []string{record("a2", rsa, 0), record("b2", ed+"dHdv", 0), record("a", rsa, now+3600), record("b", ed+"b25l", now+3600)}, 2, "a a2 b b2"},
+		{"it has passed for one", []string{record("a2", rsa, 0), record("b2", ed+"dHdv", 0), record("a", rsa, now-1), record("b", ed+"b25l", now+3600)}, 3, "a2 b b2"},
+		{"nothing changed", []string{record("a2", rsa, 0), record("b2", ed+"dHdv", 0), record("a", rsa, now-1), record("b", ed+"b25l", now+3600)}, 3, "a2 b b2"},
+	} {
+		data[KeyOwnDKIM] = `{"domain":"` + ownDomain + `","records":[` + strings.Join(step.records, ",") + `]}`
+		if _, err := p.Publish(context.Background(), ownDomain); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		var got []string
+		for name := range n.sets {
+			if selector, ok := strings.CutSuffix(name, "._domainkey."+ownDomain); ok {
+				got = append(got, selector)
+			}
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != step.want || n.writes != step.writes || !n.status.DKIM {
+			t.Errorf("%s: selectors %q after %d writes, want %q after %d; status %+v", step.name, got, n.writes, step.want, step.writes, n.status)
+		}
+	}
+
+	// Two keys that retire are no pair to sign with, and a selector has one value.
+	for name, records := range map[string][]string{
+		"only retiring keys": {record("a", rsa, now+3600), record("b", ed+"b25l", now+3600)},
+		"one selector twice": {record("a", rsa, 0), record("b", ed+"b25l", 0), record("b", ed+"dHdv", 0)},
+	} {
+		data[KeyOwnDKIM] = `{"domain":"` + ownDomain + `","records":[` + strings.Join(records, ",") + `]}`
+		if _, err := p.Publish(context.Background(), ownDomain); err == nil || n.writes != 3 || n.status.DKIM {
+			t.Errorf("%s: error %v, %d writes, status %+v", name, err, n.writes, n.status)
+		}
+	}
 }
 
 // TestOwnPublishWritesNothing: records that are there stay while the document
@@ -150,7 +212,7 @@ func TestOwnPublishWritesNothing(t *testing.T) {
 			if n.writes != 0 {
 				t.Errorf("%d writes", n.writes)
 			}
-			if s := n.status; s.State == OwnPublished || s.State == "" || s.Reason == "" {
+			if s := n.status; s.State == OwnPublished || s.State == "" || s.Reason == "" || s.DKIM {
 				t.Errorf("status %+v", s)
 			}
 		})
@@ -175,7 +237,7 @@ func TestOwnPublishWithoutAnAddress(t *testing.T) {
 					t.Error("no error without an address")
 				}
 			}
-			if n.status.State != OwnWaiting || !strings.Contains(n.status.Reason, "registry") {
+			if n.status.State != OwnWaiting || !n.status.DKIM || !strings.Contains(n.status.Reason, "registry") {
 				t.Errorf("status %+v", n.status)
 			}
 			if name == "none is routed" && !strings.Contains(n.status.Reason, "is routed on the internet: 10.0.0.7, fd00::7, 100.64.0.7") {

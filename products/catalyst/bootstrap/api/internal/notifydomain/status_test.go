@@ -78,8 +78,11 @@ func TestStatusRouteKeepsReplaced(t *testing.T) {
 		t.Errorf("before the first report: %d %v", code, doc)
 	}
 	rt.Report(OwnStatus{State: OwnPublished, Version: "7", Replaced: []string{"a: 1", "b: 2"}})
-	rt.Report(OwnStatus{State: OwnWaiting, Reason: "why", Version: "8"})
-	if _, doc := ask(t, rt, "Bearer x"); doc["state"] != OwnWaiting || doc["reason"] != "why" ||
+	if _, doc := ask(t, rt, "Bearer x"); doc["dkim"] != "" {
+		t.Errorf("DKIM keys nobody reported: %v", doc)
+	}
+	rt.Report(OwnStatus{State: OwnWaiting, Reason: "why", DKIM: true, Version: "8"})
+	if _, doc := ask(t, rt, "Bearer x"); doc["state"] != OwnWaiting || doc["reason"] != "why" || doc["dkim"] != OwnPublished ||
 		doc["observedResourceVersion"] != "8" || doc["replaced"] != "a: 1\nb: 2" {
 		t.Errorf("%v", doc)
 	}

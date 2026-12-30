@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
@@ -55,6 +56,9 @@ type OwnStatus struct {
 	State  string
 	Reason string
 	Zone   string
+	// DKIM: the zone holds every DKIM key of this version, also where State is
+	// Waiting for another record. The mail server may sign with them.
+	DKIM bool
 	// Version is the version of the records ConfigMap this outcome belongs to.
 	Version string
 	// Replaced names each value someone else had published and this one took
@@ -92,7 +96,7 @@ func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error
 	st := OwnStatus{State: OwnPublished, Version: src.Version}
 	wrote := false
 	if err == nil {
-		st.Zone, wrote, st.Replaced, err = p.publish(bounded, src, domain)
+		wrote, err = p.publish(bounded, src, domain, &st)
 	}
 	for _, r := range st.Replaced {
 		p.Log.Warn("a mail record of someone else was replaced", "domain", domain, "record", r)
@@ -112,37 +116,46 @@ func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error
 	return st.Zone, nil
 }
 
-func (p OwnPublisher) publish(ctx context.Context, src OwnSources, domain string) (zone string, wrote bool, replaced []string, err error) {
-	want, missing := OwnRecords(src.Records, src.Registry, domain)
+// publish does the comparison and fills in Zone, DKIM and Replaced of st.
+func (p OwnPublisher) publish(ctx context.Context, src OwnSources, domain string, st *OwnStatus) (wrote bool, err error) {
+	want, missing := OwnRecords(src.Records, src.Registry, domain, time.Now())
 	if len(want) == 0 {
-		return "", false, nil, missing
+		return false, missing
 	}
-	if zone, err = closestZone(ctx, p.DNS, domain); err != nil {
-		return "", false, nil, err
+	if st.Zone, err = closestZone(ctx, p.DNS, domain); err != nil {
+		return false, err
 	}
-	stale, lost, err := p.stale(ctx, zone, domain, want)
-	if err != nil || len(stale) == 0 {
-		return zone, false, nil, errors.Join(err, missing)
+	stale, lost, err := p.stale(ctx, st.Zone, domain, want)
+	if err == nil && len(stale) > 0 {
+		if err := p.DNS.PatchRRSets(ctx, st.Zone, stale); err != nil {
+			return false, err
+		}
+		wrote, st.Replaced = true, lost
+		if stale, _, err = p.stale(ctx, st.Zone, domain, want); err == nil && len(stale) > 0 {
+			err = fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
+		}
 	}
-	if err := p.DNS.PatchRRSets(ctx, zone, stale); err != nil {
-		return zone, false, nil, err
-	}
-	if stale, _, err = p.stale(ctx, zone, domain, want); err == nil && len(stale) > 0 {
-		err = fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
-	}
-	return zone, true, lost, errors.Join(err, missing)
+	st.DKIM = err == nil
+	return wrote, errors.Join(err, missing)
 }
 
 // stale gives the sets of want that the zone does not hold, and the values that
 // writing them removes. At the domain itself a value of another kind stays: only
 // one of the same version tag (v=spf1) is replaced. The names of DKIM and DMARC
-// hold our value alone, because a receiver ignores a name that holds two.
+// hold our value alone, because a receiver ignores a name that holds two. A name
+// to delete is stale while it holds anything.
 func (p OwnPublisher) stale(ctx context.Context, zone, domain string, want []powerdns.RRSet) (out []powerdns.RRSet, lost []string, err error) {
 	for _, w := range want {
 		name := strings.TrimSuffix(w.Name, ".")
 		have, err := p.DNS.TXTRecords(ctx, zone, name)
 		if err != nil {
 			return nil, nil, err
+		}
+		if w.ChangeType == "DELETE" {
+			if len(have) > 0 {
+				out = append(out, w)
+			}
+			continue
 		}
 		value := unquote(w.Records[0].Content)
 		merged, right := w.Records, 0
@@ -190,8 +203,10 @@ type ownDoc struct {
 }
 
 // OwnRecords gives the DMARC, DKIM and SPF sets of domain. Where only the address
-// for SPF is missing it gives the others together with the error.
-func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRSet, error) {
+// for SPF is missing it gives the others together with the error. While the key
+// changes, the document names the old and the new selectors: all are published,
+// and an old one is deleted when its time of retirement has come.
+func OwnRecords(data map[string]string, registry, domain string, now time.Time) ([]powerdns.RRSet, error) {
 	if strings.TrimSpace(data[KeyOwn]) == "" {
 		return nil, ErrOwnNotOffered
 	}
@@ -216,15 +231,30 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 	if err := json.Unmarshal([]byte(data[KeyOwnDKIM]), &k); err != nil {
 		return nil, fmt.Errorf("notifydomain: %s: %w", KeyOwnDKIM, err)
 	}
-	// The server signs with an RSA and an Ed25519 key, each under its own name.
-	if k.Domain != domain || len(k.Records) != 2 || k.Records[0].Selector == k.Records[1].Selector {
+	if k.Domain != domain {
 		return nil, ErrNotReady
 	}
+	seen := map[string]bool{}
+	var rsa, ed25519 bool
 	for _, r := range k.Records {
+		if seen[r.Selector] {
+			return nil, fmt.Errorf("notifydomain: %s: selector %q stands there twice", KeyOwnDKIM, r.Selector)
+		}
+		seen[r.Selector] = true
 		if !hostName.MatchString(r.Selector+".x") || !dkimValue.MatchString(r.Value) {
 			return nil, fmt.Errorf("notifydomain: %s: selector %q holds no DKIM key record", KeyOwnDKIM, r.Selector)
 		}
-		sets = append(sets, set(r.Selector+"._domainkey."+domain, "TXT", quote(r.Value)))
+		s := set(r.Selector+"._domainkey."+domain, "TXT", quote(r.Value))
+		if r.Retire != 0 && r.Retire <= now.Unix() {
+			s.ChangeType, s.Records = "DELETE", nil
+		}
+		sets = append(sets, s)
+		rsa = rsa || r.Retire == 0 && strings.Contains(r.Value, " k=rsa;")
+		ed25519 = ed25519 || r.Retire == 0 && strings.Contains(r.Value, " k=ed25519;")
+	}
+	// The server signs with an RSA and an Ed25519 key, each under its own name.
+	if !rsa || !ed25519 {
+		return nil, ErrNotReady
 	}
 	spf, err := ownSPF(d.SPF.Value, registry)
 	if err != nil {

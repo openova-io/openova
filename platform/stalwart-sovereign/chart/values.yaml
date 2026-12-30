@@ -229,8 +229,10 @@ notifyDomain:
 # volume.
 dns:
   dkim:
-    # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
-    # a key that exists keeps the selector it has.
+    # Selectors of the RSA and the Ed25519 key. Another name makes a new key: it
+    # is published first, then the server signs with it, and the old selector
+    # stays published for seven days more. A name that had a key before gets the
+    # ending -r2, -r3 and so on.
     selectors: ["a", "b"]
   spf:
     policy: "~all"

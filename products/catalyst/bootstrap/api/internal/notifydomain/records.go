@@ -53,6 +53,9 @@ type dkimDoc struct {
 	Records []struct {
 		Selector string `json:"selector"`
 		Value    string `json:"value"`
+		// Retire is the Unix time from which nobody needs the key any more. 0:
+		// the server signs with it, or is about to.
+		Retire int64 `json:"retire,omitempty"`
 	} `json:"records"`
 }
 
