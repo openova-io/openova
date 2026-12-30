@@ -25,10 +25,13 @@ import (
 //     followed by a false value. The registry file
 //     /etc/rancher/k3s/registries.yaml of every node, read by the node probe
 //     (sec_probe.go, namespace born-local-<run>, one Pod per node), lists
-//     https://<LOCAL_REGISTRY_HOST> first for every name, and has the entry
-//     "*", so that a name it does not list goes to that registry too.
-//     LOCAL_REGISTRY_HOST is the region's, from the ConfigMap
-//     flux-system/sovereign-variables. The file is read as YAML (bornLocalYAML),
+//     https://<LOCAL_REGISTRY_HOST> for every name, and has the entry "*", so
+//     that a name it does not list goes to that registry too. That registry is
+//     the first of every name, except while SOVEREIGN_CONSUME is origin: then
+//     the origin may come before it, because a node boots before its region's
+//     registry is installed and must not wait on it (SOV-654). Both variables
+//     are the region's, from the ConfigMap flux-system/sovereign-variables.
+//     The file is read as YAML (bornLocalYAML),
 //     of which the JSON the provider modules write is one form and the block
 //     form of the local pack another; only its mirrors are recorded, never its
 //     configs, which hold a login, and an error names a line, never its text.
@@ -81,10 +84,12 @@ const (
 var bornLocalRoots = []string{"bootstrap-kit", "bootstrap-kit-crs", "sovereign-tls", "infrastructure-providers"}
 
 // bornLocalScript runs in a probe Pod as `sh -s -- /host born-local <registry
-// host>`. It prints the host it was given and the registry file in base64, or
-// registries=unreadable; it judges nothing and writes nothing.
+// host> <SOVEREIGN_CONSUME>`. It prints the two values it was given and the
+// registry file in base64, or registries=unreadable; it judges nothing and
+// writes nothing.
 const bornLocalScript = `f=$1/etc/rancher/k3s/registries.yaml
 echo "own=$3"
+echo "consume=$4"
 if [ -r "$f" ]; then echo "registries=$(base64 < "$f" | tr -d '\n')"; else echo registries=unreadable; fi
 `
 
@@ -158,13 +163,13 @@ func (c bornLocalCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		})
 	}
 	return secProbe{id: bornLocalID, prefix: "born-local", mode: "born-local", script: bornLocalScript, selector: "kubernetes.io/hostname",
-		first: n, kubectl: c.kubectl, what: "the registry file lists the region's own registry first for every name",
+		first: n, kubectl: c.kubectl, what: "the registry file lists the region's own registry for every name, first unless the Sovereign consumes from its origin",
 		setup: func(ctx context.Context, region kube.Region, _ string) ([]string, error) {
 			vars, err := bornLocalVariables(ctx, region)
 			if err == nil && vars["LOCAL_REGISTRY_HOST"] == "" {
 				err = fmt.Errorf("sovereign-variables of region %s has no LOCAL_REGISTRY_HOST", region.ID)
 			}
-			return []string{vars["LOCAL_REGISTRY_HOST"]}, err
+			return []string{vars["LOCAL_REGISTRY_HOST"], vars["SOVEREIGN_CONSUME"]}, err
 		},
 		judge: judgeBornLocalRegistry}.run(ctx, cc, rec)
 }
@@ -415,8 +420,8 @@ func bornLocalOwner(byName, sources map[string]kube.Object, name, fqdn string) (
 
 // judgeBornLocalRegistry judges what the probe printed in the mode born-local.
 func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
-	own := "https://" + v.one("own")
-	ev["own_registry"] = own
+	own, origin := "https://"+v.one("own"), v.one("consume") == "origin"
+	ev["own_registry"], ev["consume"] = own, v.one("consume")
 	switch raw := v["registries"]; {
 	case len(raw) == 0:
 		return errors.New("the probe did not finish")
@@ -445,7 +450,7 @@ func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
 	mirrors, other := map[string][]string{}, []string{}
 	for name, m := range file.Mirrors {
 		mirrors[name] = m.Endpoint
-		if len(m.Endpoint) == 0 || m.Endpoint[0] != own {
+		if at := slices.Index(m.Endpoint, own); at < 0 || at > 0 && !origin {
 			other = append(other, name)
 		}
 	}
@@ -458,7 +463,11 @@ func judgeBornLocalRegistry(v probeValues, ev Evidence) error {
 		faults = append(faults, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry`)
 	}
 	if len(other) > 0 {
-		faults = append(faults, fmt.Sprintf("the first endpoint is not %s for [%s]", own, strings.Join(other, " ")))
+		what := "the first endpoint is not"
+		if origin {
+			what = "no endpoint is"
+		}
+		faults = append(faults, fmt.Sprintf("%s %s for [%s]", what, own, strings.Join(other, " ")))
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, "; "))

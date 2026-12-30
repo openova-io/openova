@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
 // Drop removes the login of ORIGIN_REGISTRY_HOST from the pull Secret
 // (REGISTRY_PULL_SECRET) of each region, so nothing the Sovereign keeps can
-// sign in to its origin. A region
+// sign in to its origin. An entry named after the origin that holds the login of
+// LOCAL_REGISTRY_HOST stays: it is how a Pod whose image keeps its public name
+// signs in to the Sovereign's own registry (bp-harbor's pull robot). A region
 // without the Secret, or whose Secret has no origin login, is left as it is.
 // ORIGIN_REGISTRY_HOST is a required key: empty only when SOVEREIGN_CONSUME is
 // local, a Sovereign that names no origin and so keeps no login of it.
@@ -39,7 +42,7 @@ func Drop(ctx context.Context, k Kubectl, varsNS, varsName, secretNS string, reg
 	var evidence []string
 	var errs []error
 	for _, r := range regions {
-		line, err := dropOne(ctx, k, r, secretNS, name, origin)
+		line, err := dropOne(ctx, k, r, secretNS, name, origin, vars["LOCAL_REGISTRY_HOST"])
 		if err != nil {
 			errs = append(errs, fmt.Errorf("region %s: %w", r.Name, err))
 			continue
@@ -49,7 +52,7 @@ func Drop(ctx context.Context, k Kubectl, varsNS, varsName, secretNS string, reg
 	return evidence, errors.Join(errs...)
 }
 
-func dropOne(ctx context.Context, k Kubectl, r Region, ns, name, origin string) (string, error) {
+func dropOne(ctx context.Context, k Kubectl, r Region, ns, name, origin, local string) (string, error) {
 	out, err := k(ctx, r.Kubeconfig, nil, "-n", ns, "get", "secret", name, "--ignore-not-found", "-o", "json")
 	if err != nil {
 		return "", err
@@ -76,8 +79,8 @@ func dropOne(ctx context.Context, k Kubectl, r Region, ns, name, origin string) 
 	}
 	auths, _ := cfg["auths"].(map[string]any)
 	var removed []string
-	for key := range auths {
-		if registryHost(key) == origin {
+	for key, login := range auths {
+		if registryHost(key) == origin && (key == local || auths[local] == nil || !reflect.DeepEqual(login, auths[local])) {
 			delete(auths, key)
 			removed = append(removed, key)
 		}

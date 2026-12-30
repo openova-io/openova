@@ -30,17 +30,9 @@ func TestCreateAndLaunchBodies_DecodePrepaidAmount(t *testing.T) {
 	}
 }
 
-func TestApplyLaunchCommerce_PrepaidAmountTheOrderWins(t *testing.T) {
-	// A create-time 4.490 is replaced by the settled order's 5.990.
-	tn := store.Tenant{ID: "t", PrepaidAmount: "4.490"}
-	delta := applyLaunchCommerce(&tn, launchRequest{PrepaidAmount: " 5.990 "})
-	if tn.PrepaidAmount != "5.990" || delta.PrepaidAmount != "5.990" || delta.IsZero() {
-		t.Errorf("record %q delta %+v, want 5.990 on both", tn.PrepaidAmount, delta)
-	}
-	// An empty body value leaves the record alone and writes nothing.
-	tn = store.Tenant{ID: "t", PrepaidAmount: "4.490"}
-	if delta := applyLaunchCommerce(&tn, launchRequest{}); !delta.IsZero() || tn.PrepaidAmount != "4.490" {
-		t.Errorf("empty launch body changed the record: %q %+v", tn.PrepaidAmount, delta)
+func TestLaunchCommerce_PrepaidAmountOfTheOrder(t *testing.T) {
+	if got := launchCommerce(launchRequest{PrepaidAmount: " 5.990 "}).PrepaidAmount; got != "5.990" {
+		t.Errorf("prepaid amount = %q, want 5.990", got)
 	}
 }
 

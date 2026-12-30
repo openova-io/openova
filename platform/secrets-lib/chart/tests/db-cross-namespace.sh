@@ -10,7 +10,9 @@
 #       wordpress-db, a static and a dynamic entry), the binder across
 #       regions in the owner and in a standby region, and the consumer of a
 #       static role and of a dynamic user; each render's sha256 is pinned (a
-#       change of the binder for every caller moves the pins with it);
+#       change of the binder for every caller moves the pins with it; the two
+#       renders across regions hold the rotator, which keeps a static role
+#       while the views of the regions disagree: SOV-653 moved their pins);
 #   C2  one region, Cluster shared-pg of namespace shared-data, the static
 #       entries of Keycloak and Harbor: the roles ConfigMap holds each with
 #       its namespace; a ServiceAccount of the consumer's name in
@@ -83,8 +85,8 @@ while read -r label want args; do
   else fail "C1 $label: the render changed (sha256 $got, before $want): a use that names no other namespace must render byte for byte as before"; fi
 done <<EOF
 binder,one-region 31772e1b11470a5bcc7f15fae9e90dda505b631d2fcee0fb0b2098f9811b77d7 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
-binder,owner 1d8ca7fd6b85d89927080f40a72e6f9fbf87985dfc3d083dced180506e9e4fce --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
-binder,standby a66db0531c6ce3df958c16357feacdf0951afe08996b1a3d5800ae783b1ff5a9 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,owner ede16d456034f9af7d9ff92e6199f6ec016d1d75d31481cbae4d6b9698fdc473 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,standby 78d6330087947a62a0343370696ec04d9f9cc180a587a6d46793bc8f0fa676d4 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,static 63e971eec9ecead059553e4ed9b6919cd93e4a66d2534aa5de1cadc704bf65aa --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,ro 99b67c272f32d59f5cb6496591d5fdf87f74408fbfec316acf7107daf2f42d46 --set-json 'consumer={"serviceAccount":"reports","database":"appdb","mode":"ro"}'
 EOF

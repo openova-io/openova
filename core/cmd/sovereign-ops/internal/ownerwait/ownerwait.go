@@ -1,9 +1,13 @@
-// Package ownerwait is the contract by which a cutover step says that it
-// waits for an act of the Sovereign's owner. A step that cannot go on until
-// the owner acts has not failed: it returns an Error, and the run writes the
-// wait into the cutover's status ConfigMap. The cutover engine reads it there,
-// repeats the step without counting the repeat as an attempt, and the console
-// tells the owner what to do.
+// Package ownerwait ends the waits that an earlier release left in the
+// cutover's status ConfigMap. That release let a cutover step stop for an act
+// of the Sovereign's owner and wrote what it waited for. No step waits for a
+// person any more, and this package has no way to say that one does: a run
+// removes a wait it finds, so that a cutover that stands waiting goes on at its
+// next run. What a run can still say is that the cloud refuses every key the
+// Sovereign holds (KeyRefused): the step has failed, and the request it leaves
+// opens the route that takes another key. And it can say that a cloud is not
+// taken over (PivotOwed), which no owner has to act on: the engine runs
+// ownership-pivot again by itself.
 package ownerwait
 
 import (
@@ -15,16 +19,21 @@ import (
 )
 
 // The keys of the status ConfigMap. The engine (catalyst-api, package
-// cutoverreconcile) and the console read them under the same names.
+// cutoverreconcile) and the console still read them under the same names.
 const (
-	// KeyWait holds the wait as a JSON object (Wait).
+	// KeyWait held the wait as a JSON object.
 	KeyWait = "ownerWait"
-	// KeyStep names the step whose run ended waiting.
+	// KeyStep named the step whose run ended waiting.
 	KeyStep = "ownerWaitStep"
-	// KeyRequest holds, as a JSON object (Request), which key the owner may
-	// supply. It is there from the first look for the key until a plan has
-	// passed with it.
+	// KeyRequest is, as a JSON object, the cloud and the fields of the key the
+	// route takes. It stands from the refusal of the last key the Sovereign
+	// holds until a run ends well, and while it stands the engine runs
+	// ownership-pivot again before any step after it.
 	KeyRequest = "ownerKeyRequest"
+	// KeyPivotOwed is "true" from the run that found a cloud of the Sovereign
+	// not taken over until a run ends well. While it stands the engine runs
+	// ownership-pivot again although an earlier run of it ended well.
+	KeyPivotOwed = "pivotOwed"
 	// KeyBootstrapDeadAt is when the cloud first refused the bootstrap key.
 	KeyBootstrapDeadAt = "ownerBootstrapKeyDeadAt"
 )
@@ -32,85 +41,55 @@ const (
 // TimeLayout is the layout of every time under these keys.
 const TimeLayout = "2006-01-02T15:04:05Z"
 
-// The reasons of a wait.
-const (
-	// OwnKeyRequired: the Sovereign has no cloud key of its own yet.
-	OwnKeyRequired = "own-key-required"
-	// OwnKeyRefused: the cloud refuses the key the owner supplied.
-	OwnKeyRefused = "own-key-refused"
-	// BootstrapKeyInUse: something still uses the bootstrap key, so the owner
-	// must not delete it yet.
-	BootstrapKeyInUse = "bootstrap-key-in-use"
-	// BootstrapKeyStillValid: the owner may delete the bootstrap key, and the
-	// cloud still accepts it.
-	BootstrapKeyStillValid = "bootstrap-key-still-valid"
-)
-
-// Wait is the value of KeyWait. It never holds a value of a key.
-type Wait struct {
-	Reason    string `json:"reason"`
-	Step      string `json:"step"`
-	Provider  string `json:"provider"`
-	Detail    string `json:"detail"`
-	CheckedAt string `json:"checkedAt"`
-}
-
-// Request is the value of KeyRequest: the names of the fields of the key.
-type Request struct {
-	Provider string   `json:"provider"`
-	Fields   []string `json:"fields"`
-}
-
-// Error is a run that ended because it waits for the owner.
-type Error struct {
-	Reason   string
+// KeyRefused is the error Err of a run whose step failed because the cloud
+// refuses the key the Sovereign works with and the run has no other to take.
+type KeyRefused struct {
 	Provider string
-	// Fields are the names of the fields of the key the owner is asked for;
-	// empty when the wait asks for no key.
-	Fields []string
-	Err    error
+	Fields   []string // the credential fields of a key of the pack
+	Err      error
 }
 
-func (e *Error) Error() string { return e.Err.Error() }
+func (e *KeyRefused) Error() string { return e.Err.Error() }
 
-func (e *Error) Unwrap() error { return e.Err }
+func (e *KeyRefused) Unwrap() error { return e.Err }
 
-// RequestValue is the value of KeyRequest for a key of the provider, and
-// empty, which removes the key, for a pack without a cloud key.
-func RequestValue(provider string, fields []string) string {
-	if len(fields) == 0 {
-		return ""
+// PivotOwed is the error Err of a step that needs what ownership-pivot leaves
+// and does not find it: a run of an older release ended well without it.
+type PivotOwed struct{ Err error }
+
+func (e *PivotOwed) Error() string { return e.Err.Error() }
+
+func (e *PivotOwed) Unwrap() error { return e.Err }
+
+// Patch is what a run that ended with err writes: it removes the wait an
+// earlier release left, opens the request for a key when err is a KeyRefused,
+// marks the pivot as owed when err is a PivotOwed, and takes both back when the
+// run ended well. A run that failed for another reason leaves them as they are.
+// It is nil when status says all that already.
+func Patch(status map[string]string, err error) map[string]string {
+	request, owed := status[KeyRequest], status[KeyPivotOwed]
+	var refused *KeyRefused
+	var missing *PivotOwed
+	switch {
+	case err == nil:
+		request, owed = "", ""
+	case errors.As(err, &refused):
+		if raw, jerr := json.Marshal(map[string]any{"provider": refused.Provider, "fields": refused.Fields}); jerr == nil {
+			request = string(raw)
+		}
+	case errors.As(err, &missing):
+		owed = "true"
 	}
-	return encode(Request{Provider: provider, Fields: fields})
-}
-
-// maxDetail keeps the detail to what a person reads.
-const maxDetail = 1000
-
-// Patch is what the end of a run writes into the status ConfigMap: the wait
-// when err is one, and otherwise the removal of a wait that status still
-// holds. It returns nil when there is nothing to write. clean removes the
-// secret values of the run from a text.
-func Patch(err error, step string, now time.Time, clean func(string) string, status map[string]string) map[string]string {
-	var w *Error
-	if errors.As(err, &w) {
-		detail := []rune(clean(w.Error()))
-		if len(detail) > maxDetail {
-			detail = detail[:maxDetail]
+	out := map[string]string{}
+	for k, want := range map[string]string{KeyWait: "", KeyStep: "", KeyRequest: request, KeyPivotOwed: owed} {
+		if status[k] != want {
+			out[k] = want
 		}
-		out := map[string]string{
-			KeyStep: step,
-			KeyWait: encode(Wait{Reason: w.Reason, Step: step, Provider: w.Provider, Detail: string(detail), CheckedAt: now.UTC().Format(TimeLayout)}),
-		}
-		if len(w.Fields) > 0 {
-			out[KeyRequest] = RequestValue(w.Provider, w.Fields)
-		}
-		return out
 	}
-	if status[KeyWait] == "" && status[KeyStep] == "" {
+	if len(out) == 0 {
 		return nil
 	}
-	return map[string]string{KeyWait: "", KeyStep: ""}
+	return out
 }
 
 // The tries of one write of a patch, and the pause between two.
@@ -121,8 +100,8 @@ const (
 
 // Record writes the patch and returns what the run ends with. A patch that
 // cannot be written is said: with the run's error, whose kind stays, or as a
-// line of the evidence of a run that passed. An engine that reads no wait
-// counts the run as a failed attempt, so the write is tried more than once.
+// line of the evidence of a run that passed. The console shows the owner what
+// stands there, so the write is tried more than once.
 func Record(ctx context.Context, evidence []string, err error, patch map[string]string, clean func(string) string,
 	write func(map[string]string) error,
 ) ([]string, error) {
@@ -141,17 +120,8 @@ func Record(ctx context.Context, evidence []string, err error, patch map[string]
 	case failed == nil:
 		return evidence, err
 	case err != nil:
-		return evidence, fmt.Errorf("%w; the cutover status does not say what this run waits for: %s", err, clean(failed.Error()))
+		return evidence, fmt.Errorf("%w; the cutover status does not say what the owner can do: %s", err, clean(failed.Error()))
 	default:
-		return append(evidence, "the cutover status still shows an ended wait for the owner: "+clean(failed.Error())), nil
+		return append(evidence, "the cutover status still asks the owner for something that is done: "+clean(failed.Error())), nil
 	}
-}
-
-// encode writes a value of this package as JSON; its types always encode.
-func encode(v interface{}) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(b)
 }

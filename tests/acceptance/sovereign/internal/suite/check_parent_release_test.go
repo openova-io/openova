@@ -25,6 +25,12 @@ type releaseWorld struct {
 
 const releaseDone = `{"items":[{"data":{"release.credential-revoke":"done","release.access-revoke":"done","release.release-call":"done","release.custody-proof":"done","pivot.bootstrapUnits":"[\"provisioner-access\"]"}}]}`
 
+// releaseTwoClouds is releaseDone of a Sovereign on two clouds, whose release
+// names clouds.
+func releaseTwoClouds(clouds string) string {
+	return strings.Replace(releaseDone, `"data":{`, `"data":{"pivot.cloudGroups":"[{\"group\":\"r2\",\"provider\":\"cloud-two\",\"units\":[]}]","release.clouds":"`+clouds+`",`, 1)
+}
+
 // unitInputs is the ConfigMap of the plain inputs of the bootstrap unit
 // provisioner-access holding vars, a JSON object.
 func unitInputs(vars string) string {
@@ -103,9 +109,14 @@ func TestParentHoldsNothingCheck(t *testing.T) {
 		}, []string{"the parent still holds bootstrapKey=true, dnsZone=<nil>, kubeconfigs=2"}},
 		{"the parent keeps the deployment record", func(w *releaseWorld) { w.custody.AllHolds["deploymentRecord"] = "live" },
 			[]string{"the parent still holds deploymentRecord=live"}},
-		{"the release did not revoke the bootstrap key", func(w *releaseWorld) {
+		{"the release did not pass credential-revoke", func(w *releaseWorld) {
 			w.status = strings.Replace(releaseDone, `"release.credential-revoke":"done",`, "", 1)
 		}, []string{"the parent release did not pass credential-revoke"}},
+		{"the release names both clouds", func(w *releaseWorld) { w.status = releaseTwoClouds("cloud-one,r2=cloud-two") }, nil},
+		{"the release names no second cloud", func(w *releaseWorld) { w.status = releaseTwoClouds("cloud-one") },
+			[]string{`the parent release does not name cloud group r2 (cloud-two) (release.clouds is "cloud-one")`}},
+		{"the release names another group", func(w *releaseWorld) { w.status = releaseTwoClouds("cloud-one,r1=cloud-two") },
+			[]string{"the parent release does not name cloud group r2 (cloud-two)"}},
 		{"no cutover status", func(w *releaseWorld) { w.status = `{"items":[]}` }, []string{
 			"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one",
 			"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one"}},

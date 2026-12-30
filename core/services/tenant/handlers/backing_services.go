@@ -146,7 +146,7 @@ func (h *Handler) backingServices(w http.ResponseWriter, r *http.Request, tenant
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r.Context(), tenant.Subdomain, slugs)
+	statuses := h.fetchPodStatuses(r.Context(), tenant.Slug, slugs)
 
 	out := make([]BackingService, 0, len(installed))
 	for _, a := range installed {

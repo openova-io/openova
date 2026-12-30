@@ -13,7 +13,9 @@
 // machines from the stream CATALYST_ORG, and a machine under migration gets no Job; until
 // that stream is read, no Job starts at all. Leader election uses the Lease
 // machine-controller-<names> in the namespace of the pod, so that one replica works at a
-// time. Health is served on :8081 (/healthz and /readyz); metrics are off.
+// time. Health is served on :8081 (/healthz and /readyz); metrics are off. "inventory"
+// also serves the version of the published SSH access key on :8082, the channel of the
+// Plan node-ssh-trust.
 package main
 
 import (
@@ -207,6 +209,9 @@ func run(args []string) error {
 			publisher := &inventory.AccessPublisher{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), OpenBao: s.OpenBaoAddress}
 			if err := mgr.Add(publisher); err != nil {
 				return fmt.Errorf("set up the SSH access publisher: %w", err)
+			}
+			if err := mgr.Add(&inventory.AccessChannel{Reader: mgr.GetAPIReader()}); err != nil {
+				return fmt.Errorf("set up the SSH access channel: %w", err)
 			}
 		case "operations":
 			if err := setupOperations(mgr, s, f.rematch, f.rematchText); err != nil {

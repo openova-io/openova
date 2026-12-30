@@ -23,6 +23,12 @@ package handler
 //
 // The fake clientset has no garbage collector, so the test runs the GC step
 // itself: delete every Secret whose ownerReferences name the deleted owner.
+//
+// SOV-649 — the copy never replaces the authority of a running database. The
+// overwrite above left the placeholder's instances with certificates of an
+// authority its operator no longer held (`certificate signed by unknown
+// authority`). The copy now leaves such a Secret alone and refuses the flip;
+// the chart removes the placeholder, and the next pass copies.
 
 import (
 	"context"
@@ -99,11 +105,13 @@ func garbageCollectDependents(t *testing.T, cs kubernetes.Interface, ownerUID ty
 }
 
 // TestSyncSharedPGReplicaAuthSecrets_CopiesSurvivePlaceholderClusterDeletion_7922
-// replays the hw307 sequence: the replica region already holds the
-// placeholder Clusters' own CNPG-minted `<instance>-ca` / `-replication`
-// (owned by `<instance>`), the sync copies region A's bytes over them, then
-// the flip deletes the placeholders and the GC runs. Every copy must survive
-// with region A's bytes.
+// replays the sequence "the follower's shared cluster exists as an ordinary
+// one, then the pair is switched on" (SOV-649): the replica region already
+// holds the placeholder Clusters' own CNPG-minted `<instance>-ca` /
+// `-replication` (owned by `<instance>`). While a placeholder lives the sync
+// refuses and its authority keeps its bytes and its owner. Once the chart has
+// removed the placeholders and the GC ran, the next pass copies region A's
+// bytes, owned by nothing, so no later owner deletion takes them (#7922).
 func TestSyncSharedPGReplicaAuthSecrets_CopiesSurvivePlaceholderClusterDeletion_7922(t *testing.T) {
 	h := &Handler{log: silentLogger()}
 	dep := &Deployment{ID: "dep-7922"}
@@ -142,11 +150,27 @@ func TestSyncSharedPGReplicaAuthSecrets_CopiesSurvivePlaceholderClusterDeletion_
 		{key: "", clientset: primaryCS},
 		{key: "me-east-215-b-1", clientset: replicaCS},
 	}
-	if !h.syncSharedPGReplicaAuthSecrets(ctx, dep, slots) {
-		t.Fatalf("syncSharedPGReplicaAuthSecrets refused with every source present")
+	if h.syncSharedPGReplicaAuthSecrets(ctx, dep, slots) {
+		t.Errorf("syncSharedPGReplicaAuthSecrets let the flip go on while a placeholder Cluster still owns the names it copies to")
+	}
+	for _, inst := range sharedPGInstanceNames {
+		for _, name := range []string{inst + "-ca", inst + "-replication"} {
+			got, err := replicaCS.CoreV1().Secrets(sharedPGNamespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get placeholder Secret %s: %v", name, err)
+			}
+			for k, v := range got.Data {
+				if !strings.HasPrefix(string(v), "B-placeholder-"+inst) {
+					t.Errorf("%s key %q holds %q: the copy replaced the authority the running placeholder's certificates were issued from", name, k, v)
+				}
+			}
+			if len(got.OwnerReferences) != 1 {
+				t.Errorf("%s lost its Cluster owner (%v): it would outlive the placeholder", name, got.OwnerReferences)
+			}
+		}
 	}
 
-	// The flip: Helm deletes each placeholder Cluster, the GC follows.
+	// The chart removes each placeholder Cluster, the GC follows.
 	for _, inst := range sharedPGInstanceNames {
 		deleted := garbageCollectDependents(t, replicaCS, placeholderUID[inst])
 		found := false
@@ -157,6 +181,16 @@ func TestSyncSharedPGReplicaAuthSecrets_CopiesSurvivePlaceholderClusterDeletion_
 		}
 		if !found {
 			t.Fatalf("control failed: GC simulation did not remove %s-server (deleted=%v) — the test would pass vacuously", inst, deleted)
+		}
+	}
+
+	// The next level-triggered pass finds the names free.
+	if !h.syncSharedPGReplicaAuthSecrets(ctx, dep, slots) {
+		t.Fatalf("syncSharedPGReplicaAuthSecrets refused with every source present and no placeholder left")
+	}
+	for _, inst := range sharedPGInstanceNames {
+		if deleted := garbageCollectDependents(t, replicaCS, placeholderUID[inst]); len(deleted) != 0 {
+			t.Errorf("copies %v still belong to the placeholder %s", deleted, inst)
 		}
 	}
 
@@ -184,7 +218,9 @@ func TestSyncSharedPGReplicaAuthSecrets_CopiesSurvivePlaceholderClusterDeletion_
 // TestCopySecretAcrossClusters_OrphansOwnedDestination_7922 covers the two
 // shapes the sync above does not reach on its own: a destination whose bytes
 // ALREADY match but which is still owned (e.g. written by an older
-// catalyst-api before this fix), and the create-raced update fallback.
+// catalyst-api before this fix), and the create-raced update fallback. A
+// destination whose bytes differ and that a CNPG Cluster owns is left alone,
+// on both paths (SOV-649).
 func TestCopySecretAcrossClusters_OrphansOwnedDestination_7922(t *testing.T) {
 	ctx := context.Background()
 	src := &corev1.Secret{
@@ -247,38 +283,39 @@ func TestCopySecretAcrossClusters_OrphansOwnedDestination_7922(t *testing.T) {
 		}
 	})
 
-	t.Run("drifted-and-owned-is-overwritten-and-orphaned", func(t *testing.T) {
+	assertLeft := func(t *testing.T, dst kubernetes.Interface, updates int, changed bool, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "owned by a database Cluster") {
+			t.Errorf("err = %v, want the refusal that names the owning database Cluster", err)
+		}
+		if changed || updates != 0 {
+			t.Errorf("changed=%v with %d Update(s), want nothing written", changed, updates)
+		}
+		got, getErr := dst.CoreV1().Secrets(sharedPGNamespace).Get(ctx, src.Name, metav1.GetOptions{})
+		if getErr != nil {
+			t.Fatalf("get destination: %v", getErr)
+		}
+		if string(got.Data["ca.crt"]) != "B-crt" || string(got.Data["ca.key"]) != "B-key" || len(got.OwnerReferences) != 1 {
+			t.Errorf("the running Cluster's authority was replaced or orphaned: data=%q owners=%v", got.Data, got.OwnerReferences)
+		}
+	}
+
+	t.Run("drifted-and-owned-by-a-cluster-is-left-alone", func(t *testing.T) {
 		h := &Handler{log: silentLogger()}
-		dst, _ := newDst(t, map[string][]byte{"ca.crt": []byte("B-crt"), "ca.key": []byte("B-key")})
+		dst, updates := newDst(t, map[string][]byte{"ca.crt": []byte("B-crt"), "ca.key": []byte("B-key")})
 		changed, err := h.copySecretAcrossClusters(ctx, src, dst, sharedPGNamespace)
-		if err != nil {
-			t.Fatalf("copy: %v", err)
-		}
-		if !changed {
-			t.Errorf("drifted copy reported changed=false")
-		}
-		if refs := ownerRefs(t, dst); len(refs) != 0 {
-			t.Errorf("drifted owned destination kept ownerReferences %v after the Update (the hw307 16:49:53 write)", refs)
-		}
+		assertLeft(t, dst, *updates, changed, err)
 	})
 
-	t.Run("create-race-fallback-orphans", func(t *testing.T) {
+	t.Run("create-race-fallback-leaves-it-alone", func(t *testing.T) {
 		h := &Handler{log: silentLogger()}
-		dst, _ := newDst(t, map[string][]byte{"ca.crt": []byte("B-crt"), "ca.key": []byte("B-key")})
+		dst, updates := newDst(t, map[string][]byte{"ca.crt": []byte("B-crt"), "ca.key": []byte("B-key")})
 		desired := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: src.Name, Namespace: sharedPGNamespace},
 			Type:       src.Type,
 			Data:       src.Data,
 		}
 		changed, err := h.updateCopiedSecret(ctx, desired, dst, sharedPGNamespace)
-		if err != nil {
-			t.Fatalf("race fallback: %v", err)
-		}
-		if !changed {
-			t.Errorf("race fallback over drifted bytes reported changed=false")
-		}
-		if refs := ownerRefs(t, dst); len(refs) != 0 {
-			t.Errorf("race fallback kept ownerReferences %v", refs)
-		}
+		assertLeft(t, dst, *updates, changed, err)
 	})
 }

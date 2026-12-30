@@ -60,4 +60,12 @@ if ! grep -q '"hubble.smoke.example.com"' <<<"$out"; then
 fi
 echo "  PASS"
 
+# ── Case 4: the route names the https port (NET-623) ─────────────────────
+echo "[g117-w3d1-hubble-decorative-gate-removed] Case 4: the parentRef names the https port, not every listener"
+if ! grep -qE '^      port: 443$' <<<"$out"; then
+  echo "FAIL: the parentRef names no https port: hubble.<fqdn> would answer over plain HTTP" >&2
+  exit 1
+fi
+echo "  PASS"
+
 echo "[bp-cilium G117.5 W3.D1 hubble decorative-gate removal] All cases PASS"

@@ -58,15 +58,20 @@ spec:
         name: bp-flux
         namespace: flux-system
   # The function test (the bundled sample transcribed) runs after each install
-  # and upgrade; its bound T is the chart default of 300 seconds, so the
-  # install, upgrade and test timeouts are 5m. Where the release serves
-  # nothing the chart renders no test.
+  # and upgrade. Its bound T, values.functionTest.timeoutSeconds, is 1800
+  # seconds and the install and upgrade timeouts are the same 30m, because the
+  # first start fetches the model, 1.6 GB, from the Hugging Face Hub before the
+  # server can answer: 5m would ask the Hub for more than 5 MB/s without a
+  # pause, and a release that runs out of time is uninstalled and starts the
+  # fetch again. The weights claim keeps the model, so a later start does not
+  # fetch it. The test itself runs against a started server: 5m. Where the
+  # release serves nothing the chart renders no test and no Pod to wait for.
   install:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 5
   upgrade:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 3
   test:
@@ -82,5 +87,7 @@ spec:
     image: harbor.openova.io/proxy-ghcr/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
     cache:
       sizeGi: 10
+    functionTest:
+      timeoutSeconds: 1800
     networkPolicy:
       enabled: false

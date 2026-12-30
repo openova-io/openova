@@ -15,6 +15,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 )
 
 func main() {
@@ -32,11 +33,6 @@ func main() {
 	port := getEnv("PORT", "8084")
 	sovereignFQDN := getEnv("SOVEREIGN_FQDN", "")
 	catalogURL := getEnv("CATALOG_URL", "http://catalog.org-services.svc.cluster.local:8082")
-	// Per-Sovereign org-pool parent zone (e.g. "omani.homes"), the base of
-	// the apps pool (handlers.ResolveParentDomain). Per
-	// docs/INVIOLABLE-PRINCIPLES.md #4 this is never hardcoded; every
-	// Sovereign picks its own pool zone via env.
-	tenantParentDomain := getEnv("TENANT_PARENT_DOMAIN", "")
 	// catalyst-api, which creates the Organization of a tenant.created
 	// (CTL-205): its address and the ServiceAccount token this service
 	// presents to it.
@@ -98,7 +94,7 @@ func main() {
 		slog.Error("failed to create job indexes", "error", err)
 		os.Exit(1)
 	}
-	// Ensure the partial unique index on (tenant_id, in-flight status) backing
+	// Ensure the unique index on the key of a launch (store.LaunchKeyOf), backing
 	// the provision-dedup guarantee (#3744) so a credit-covered checkout that
 	// fires the create entrypoint twice (event + HTTP) can't race itself into a
 	// failed tenant via two workflows.
@@ -115,16 +111,12 @@ func main() {
 		Producer:      publisher,
 		CatalogURL:    catalogURL,
 		SovereignFQDN: sovereignFQDN,
-		// #4421: the EFFECTIVE apps pool (TENANT_PARENT_DOMAIN, defaulting to
-		// omani.homes) the tenant.created handler stamps on the Organization.
-		AppsParentDomain: handlers.ResolveParentDomain(tenantParentDomain),
-		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the
-		// apps pool only, SOV-330) so the tenant.created consumer HONORS the
-		// customer's chosen served pool TLD.
-		PoolDomains:     handlers.PoolDomainsFromEnv(),
+		// The domains an Organization's address can be made in.
+		Pool:            orgpool.FromEnv(),
 		OrganizationAPI: &handlers.OrganizationAPI{URL: catalystAPIURL, TokenFile: catalystAPITokenFile},
 		// The tenant service says who may change an Organization (caller.go).
-		TenantURL: getEnv("TENANT_URL", handlers.DefaultTenantURL),
+		TenantURL:  getEnv("TENANT_URL", handlers.DefaultTenantURL),
+		BillingURL: getEnv("BILLING_URL", handlers.DefaultBillingURL),
 	}
 	slog.Info("catalyst-api client wired (CTL-205)", "url", catalystAPIURL, "token_file", catalystAPITokenFile)
 

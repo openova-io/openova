@@ -439,7 +439,12 @@ tick, never a loop). It decides from what this region knows, in this order:
      not itself: not-owner;
   2. a peer's view in this region's store (written there by that peer's
      PushSecret) is missing, or names another region than this one:
-     regions-disagree, and neither region rotates;
+     regions-disagree, and neither region rotates. A static role this store
+     holds stays, with its password: this is the state of every database from
+     the upgrade that adds a region until that region's first view, and of a
+     switch or an upgrade that reached one region only. To create a role again
+     sets a new password, so a role removed here would lock every running
+     workload out (SOV-653);
   3. else this region is the owner, for each static role:
      absent, the newest  settling: no take-over yet, so that the former
      view under 900 s    owner's rotator has deleted its static role and its
@@ -452,9 +457,10 @@ tick, never a loop). It decides from what this region knows, in this order:
                          rotation; no rotation before both stores hold it;
      due (720h)          rotated, through db/rotate-role;
      else                current.
-Not the owner, it deletes the static role from this region's store when it is
-there: a static role left in a store would rotate again the moment that
-region's database turns writable (a failed rotation stays queued in OpenBao).
+Where this region's own topology names another primary (not-owner), and only
+there, it deletes the static role from this region's store when it is there: a
+static role left in a store would rotate again the moment that region's
+database turns writable (a failed rotation stays queued in OpenBao).
 OpenBao's own timer of a static role is ten years (87600h), so every rotation
 is this script's. Each role's decision is one line of ConfigMap STATUS_NAME,
 "<state> <unix time> <sentence>", which this script alone writes; a failed
@@ -568,11 +574,11 @@ while read -r n role; do
     404) have=no ;;
     *) st "$n" error "reading db/static-roles/$n failed (HTTP $(last "$o"))"; BAD=1; continue ;;
   esac
-  if [ "$OWNER" = no ]; then
-    if [ "$have" = no ]; then
-      st "$n" "$STATE" "$WHY; this store holds no static role of it"
-      continue
-    fi
+  if [ "$OWNER" = no ] && [ "$have" = no ]; then
+    st "$n" "$STATE" "$WHY; this store holds no static role of it"
+    continue
+  fi
+  if [ "$STATE" = not-owner ]; then
     d="$(bao DELETE "db/static-roles/$n" < /dev/null)" || true
     case "$(last "$d")" in
       200|204) st "$n" "$STATE" "$WHY; the static role is removed from this store, which rotates it no more" ;;
@@ -593,12 +599,17 @@ while read -r n role; do
     esac
     continue
   fi
+  # An existing role: this write sets the timer and leaves the password alone.
   if [ "$(body "$o" | jq -r '.data.rotation_period // empty' 2>/dev/null)" != "$KEEP_SECONDS" ]; then
     c="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json" < /dev/null)" || true
     case "$(last "$c")" in
       200|204) say "$n: OpenBao's own timer set to $KEEP" ;;
       *) st "$n" error "setting the timer of db/static-roles/$n failed (HTTP $(last "$c"))"; BAD=1; continue ;;
     esac
+  fi
+  if [ "$STATE" = regions-disagree ]; then
+    st "$n" "$STATE" "$WHY; the static role stays in this store and its password is unchanged"
+    continue
   fi
   L="$(epoch "$(body "$o" | jq -r '.data.last_vault_rotation // empty' 2>/dev/null)")"
   ps="$(kubectl -n "$DB_NAMESPACE" get pushsecret "$copy" -o json < /dev/null 2>/dev/null)" || ps="{}"

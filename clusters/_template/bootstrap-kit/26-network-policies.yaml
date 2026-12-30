@@ -84,7 +84,7 @@ spec:
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
       # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
-      version: 1.0.40
+      version: 1.0.41
       sourceRef:
         kind: HelmRepository
         name: bp-network-policies
@@ -126,6 +126,10 @@ spec:
   # backups and the shared databases reach it.
   # originRegistry: the registry the vulnerability-database project of
   # Harbor pulls through from (slot 19, registryProjects.origin).
+  # releaseKit: the kit of a Sovereign that was made from a candidate, beside
+  # which the cutover's copy reads the release (slot 06a, closureCopy.candidateKit).
+  # cloudAPIDomain: the domain of the region's cloud, under which registry.k8s.io
+  # keeps the blobs it hands to a reader on that cloud.
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
@@ -142,8 +146,8 @@ spec:
   # kube-system have their allow files too and are NOT in the list below
   # either: NET-166 enforces them after the same audit run, kube-system last.
   # The three values below are read by the allow files of rings 3 and 4 only.
-  # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
-  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow files
+  # providerAPICIDRs: the address ranges of the cloud's own API, the list the
+  # deny-egress hold of slot 06a reads (PROVIDER_API_CIDRS_YAML): the allow files
   # of catalyst-system, cluster-autoscaler, the disk driver and kube-system
   # (the VPC route reconciler) let the cloud's clients reach them on 443.
   # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
@@ -185,6 +189,8 @@ spec:
     # reach its host on 443. Empty: no rule.
     parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
+    releaseKit: "${CATALOG_URL:=}"
+    cloudAPIDomain: "${CLOUD_API_DOMAIN:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}

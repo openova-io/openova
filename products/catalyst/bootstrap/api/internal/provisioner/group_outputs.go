@@ -19,7 +19,8 @@ import (
 // union of the groups', each group's keys read against its own regions
 // (normalisePerRegionKeys); a region published by two groups is refused. The
 // network registry is one document: the regions of every group in order, the
-// smallest mtu, the other fields of the first group (mergeRegistries).
+// smallest mtu, the region separation of the joined regions, the other fields
+// of the first group (mergeRegistries).
 func mergeGroupOutputs(subs []Request, outs []*tofuOutputs) (*tofuOutputs, error) {
 	if len(outs) == 0 || len(outs) != len(subs) {
 		return nil, fmt.Errorf("merge outputs: %d sets of outputs for %d provider groups", len(outs), len(subs))
@@ -126,8 +127,9 @@ func registryRegions(doc map[string]any) ([]any, error) {
 }
 
 // mergeRegistries merges the network registries of the groups into one: the
-// first group's document, with the regions of every group in order and the
-// smallest mtu of them. A group that published no registry is refused: the
+// first group's document, with the regions of every group in order, the
+// smallest mtu of them and the separation of the joined regions
+// (RegionSeparation). A group that published no registry is refused: the
 // groups of a deployment of several providers join through it.
 func mergeRegistries(subs []Request, outs []*tofuOutputs) (string, error) {
 	var merged map[string]any
@@ -154,6 +156,7 @@ func mergeRegistries(subs []Request, outs []*tofuOutputs) (string, error) {
 		}
 	}
 	merged["regions"] = regions
+	merged["regionSeparation"] = RegionSeparation(regions)
 	if mtu != "" {
 		merged["mtu"] = mtu
 	}
@@ -165,6 +168,36 @@ func mergeRegistries(subs []Request, outs []*tofuOutputs) (string, error) {
 		return "", fmt.Errorf("merge outputs: encode the merged network registry: %w", err)
 	}
 	return string(out), nil
+}
+
+// RegionSeparation is the network registry's regionSeparation of its region
+// entries, by the rule of infra/providers/PROVIDER-INTERFACE.md: "site" when
+// every region has a cloudRegion of its own, "zone" when every region has a
+// (cloudRegion, az) pair of its own, "none" otherwise and for fewer than two
+// regions. One pair of regions in one zone makes the whole document "none":
+// the value promises what holds for every two regions.
+//
+// The value follows from the regions alone, so every merge of the registries
+// of provider groups computes it from the joined regions: a module sees only
+// the regions of its own provider, and one that holds one region says "none".
+func RegionSeparation(regions []any) string {
+	clouds, zones := map[string]bool{}, map[[2]string]bool{}
+	for _, raw := range regions {
+		region, _ := raw.(map[string]any)
+		cloud, _ := region["cloudRegion"].(string)
+		az, _ := region["az"].(string)
+		clouds[cloud] = true
+		zones[[2]string{cloud, az}] = true
+	}
+	switch n := len(regions); {
+	case n < 2:
+		return "none"
+	case len(clouds) == n:
+		return "site"
+	case len(zones) == n:
+		return "zone"
+	}
+	return "none"
 }
 
 // numberLess reports a < b for two JSON integers; a value that is not an
