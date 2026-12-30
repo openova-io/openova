@@ -67,13 +67,13 @@ async function mockBackend(page: import('@playwright/test').Page, discovery: typ
       }),
     })
   })
-  // /org/users LIST — empty.
+  // /org/users LIST — empty, read by an administrator of the Organization.
   await page.route('**/api/v1/org/users', async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items: [] }),
+        body: JSON.stringify({ items: [], canManage: true }),
       })
       return
     }

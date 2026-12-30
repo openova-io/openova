@@ -65,6 +65,9 @@ export interface OrgOwner {
 export interface OrgPeople {
   owners: OrgOwner[]
   users: OrgUser[]
+  /** Whether the person signed in may add and remove users. When not, the
+   *  lists hold their own entry only. */
+  canManage: boolean
 }
 
 export interface OrgUserCreateRequest {
@@ -93,8 +96,15 @@ export async function listOrgPeople(): Promise<OrgPeople> {
   if (!res.ok) {
     throw new Error(`list org users: HTTP ${res.status}`)
   }
-  const body = (await res.json()) as { owners?: OrgOwner[] | null; items?: OrgUser[] | null }
-  return { owners: body.owners ?? [], users: body.items ?? [] }
+  const body = (await res.json()) as { owners?: OrgOwner[] | null; items?: OrgUser[] | null; canManage?: boolean }
+  return { owners: body.owners ?? [], users: body.items ?? [], canManage: body.canManage === true }
+}
+
+/** The API's own sentence for a refused change (403), or "". */
+async function refusalOf(res: Response): Promise<string> {
+  if (res.status !== 403) return ''
+  const body = (await res.clone().json().catch(() => null)) as { detail?: string } | null
+  return body?.detail ?? ''
 }
 
 export async function createOrgUser(
@@ -107,8 +117,9 @@ export async function createOrgUser(
     body: JSON.stringify(req),
   })
   if (!res.ok && res.status !== 202) {
+    const refusal = await refusalOf(res)
     const detail = await res.text().catch(() => '')
-    throw new Error(`create org user: HTTP ${res.status} ${detail}`)
+    throw new Error(refusal || `create org user: HTTP ${res.status} ${detail}`)
   }
   return (await res.json()) as OrgUser
 }
@@ -120,7 +131,7 @@ export async function deleteOrgUser(uuid: string): Promise<void> {
     headers: orgScopeHeaders(),
   })
   if (!res.ok && res.status !== 204) {
-    throw new Error(`delete org user: HTTP ${res.status}`)
+    throw new Error((await refusalOf(res)) || `delete org user: HTTP ${res.status}`)
   }
 }
 

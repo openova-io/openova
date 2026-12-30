@@ -14,15 +14,11 @@
 //	GET    /api/v1/org/users         — list users in the calling tenant
 //	DELETE /api/v1/org/users/{uuid}  — inverse rollback
 //
-// Tenant scoping: every request must carry a tenant context. In
-// production the SPA sends `X-Tenant-Host: <window.location.host>`; the
-// handler resolves that header against the same tenant registry the
-// public /tenant/discover endpoint serves. The session middleware
-// (auth.RequireSession) guarantees the caller is authenticated; a
-// future enhancement will additionally verify the JWT realm claim
-// matches the registry record (the OIDC token IS the Organization realm
-// proof; until that wiring is plumbed end-to-end the host-header
-// suffices and is preserved in the audit log).
+// Only an administrator of the Organization creates, deletes and lists its
+// users; every other member reads their own entry only (orgaccess/users.go).
+//
+// Tenant scoping: the SPA sends `X-Tenant-Host: <window.location.host>`;
+// ResolveOrganization binds it to the session's own Organization.
 //
 // ADR-0003 contract:
 //
@@ -54,7 +50,6 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -260,7 +255,7 @@ func recordToResponse(rec store.UserProvisionRecord) orgUserResponse {
 // step failed.
 func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
-	if !ok {
+	if !ok || !admitUserManager(h, w, r, tenant) {
 		return
 	}
 	if h.orgDeps.UserProvisionStore == nil {
@@ -315,16 +310,14 @@ func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 
 // HandleListOrgUsers — GET /api/v1/org/users.
 //
-// owners are the people the Organization's own record lists, with their role;
-// items are the people added through the user routes.
+// owners are the people of the Organization's own record, items those added
+// through the user routes; a caller without canManage gets only their own entry.
 func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
 	if !ok {
 		return
 	}
-	owners, err := orgAccess(h).OwnersOf(r.Context(), orgaccess.Scope{
-		Org: orgSlugFromHost(tenant.Host), TenantID: tenant.TenantID, Namespace: tenant.OrganizationNamespace,
-	})
+	view, err := orgAccess(h).UsersOf(r.Context(), auth.ClaimsFromContext(r.Context()), tenant)
 	if err != nil {
 		h.log.Error("org-users: the Organization's owners could not be read", "tenant", tenant.TenantID, "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -333,19 +326,15 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if owners == nil {
-		owners = []orgroster.Person{}
+	items := []orgUserResponse{}
+	if s := h.orgDeps.UserProvisionStore; s != nil {
+		for _, rec := range s.List(tenant.TenantID) {
+			if view.Shows(rec.Email) {
+				items = append(items, recordToResponse(rec))
+			}
+		}
 	}
-	if h.orgDeps.UserProvisionStore == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"owners": owners, "items": []orgUserResponse{}})
-		return
-	}
-	rows := h.orgDeps.UserProvisionStore.List(tenant.TenantID)
-	out := make([]orgUserResponse, 0, len(rows))
-	for _, rec := range rows {
-		out = append(out, recordToResponse(rec))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"owners": owners, "items": out})
+	writeJSON(w, http.StatusOK, map[string]any{"owners": view.Owners, "items": items, "canManage": view.CanManage})
 }
 
 // HandleDeleteOrgUser — DELETE /api/v1/org/users/{uuid}.
@@ -356,7 +345,7 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 // 204 on success, 404 if the uuid is unknown.
 func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
-	if !ok {
+	if !ok || !admitUserManager(h, w, r, tenant) {
 		return
 	}
 	if h.orgDeps.UserProvisionStore == nil {

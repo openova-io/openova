@@ -221,6 +221,7 @@ export async function installOrgUserMocks(
         contentType: 'application/json',
         body: JSON.stringify({
           items: Array.from(state.users.values()),
+          canManage: true,
         }),
       })
       return
