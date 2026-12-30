@@ -178,14 +178,21 @@ spec:
                           that is read is held back until it ends, so a request that streams needs pass.
                           gRPC (content type application/grpc) is never held back: in mode detect it passes
                           on every host; in mode block it is refused, unless the host has pass or an
-                          exclusion of rule 920420 names the path of the gRPC service.
+                          exclusion of rule 920420 names its path. Where it passes, its body is not
+                          inspected, only claimed to be gRPC; the log then has a line of rule 10033, and
+                          none on what the body holds.
                     x-kubernetes-validations:
                       - rule: has(self.mode) || has(self.level) || has(self.requestBody)
                         message: a host override sets mode, level or requestBody.
                 exclusions:
                   type: array
                   maxItems: 8
-                  description: The waivers, each of some rules for one host and path prefix until a date, at most 8.
+                  description: >-
+                    The waivers, each of some rules for one host and path prefix until a date, at most 8.
+                    A waiver of rule 920420 does more than its name: on that path any request body, of any
+                    size, that claims the content type application/grpc passes without inspection in mode
+                    block, whatever the service behind the path is. Give it to the path of a gRPC service
+                    alone, never to a REST API.
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [id]
                   items:

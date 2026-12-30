@@ -61,12 +61,13 @@
 #          not judge the addresses of git's own HTTP protocol
 #   58     a request of content type application/grpc: the filter does not read
 #          its body, for a body it reads it holds back until the end, and a
-#          gRPC stream has none: both sides would wait. This opens no way
-#          around the rules: in mode block rule 920420 refuses that content
-#          type (403, for a gRPC client status 7, permission denied) before a
-#          message reaches the backend, unless the host has requestBody pass or an
-#          exclusion of 920420 names the path of the gRPC service. In mode detect
-#          the stream passes
+#          gRPC stream has none: both sides would wait. In mode block rule 920420
+#          refuses that content type (403, for a gRPC client status 7,
+#          permission denied) before a message reaches the backend. Where it
+#          does not, on a host with requestBody pass and on a path with an
+#          exclusion of 920420, any body that claims the content type passes
+#          unread, whatever the service behind it is; in mode detect it passes
+#          on every host. The rule leaves a line in the log each time
 #   59     the Core Rule Set
 #
 # The front keeps a connection as long as the Gateway behind it does:
@@ -194,7 +195,7 @@ spec:
                           - 'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"'
                           - 'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"'
                           - 'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"'
-                          - 'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,nolog,ctl:requestBodyAccess=Off"'
+                          - 'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:''gRPC, the request body is not inspected'',severity:''WARNING'',ctl:requestBodyAccess=Off"'
                           - Include @owasp_crs/*.conf
             - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'coraza.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'coraza.directives_map.default[5]'}

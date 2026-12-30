@@ -157,7 +157,7 @@ fixed_want="$(printf '%s\n' \
   'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"' \
   'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"' \
   'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"' \
-  'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,nolog,ctl:requestBodyAccess=Off"' \
+  'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:'\''gRPC, the request body is not inspected'\'',severity:'\''WARNING'\'',ctl:requestBodyAccess=Off"' \
   'Include @owasp_crs/*.conf')"
 for pack in $CORAZA_PACKS; do
   fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22], .[55], .[56], .[57], .[58], .[59]] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,30 @@ func TestTheContentTypeOfGRPCOpensNoWay(t *testing.T) {
 		}
 	}
 	f.want(t, http.StatusForbidden, request{method: "POST", host: "mesh." + fqdn, path: "/f", body: attackBody, header: map[string]string{"Content-Type": form}})
+}
+
+// TestAnUnreadGRPCBodyIsLogged: where a body passes unread because it claims
+// gRPC, the log says so, in mode detect and on the path of an exclusion. The
+// same body under another content type is judged on that path.
+func TestAnUnreadGRPCBodyIsLogged(t *testing.T) {
+	for _, host := range []string{"any.", "mesh."} {
+		f := start(t, firewall(), nil, nil)
+		if host == "mesh." {
+			f.want(t, http.StatusForbidden, request{method: "POST", host: host + fqdn, path: service + "Exchange", body: attackBody,
+				header: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}})
+		} else {
+			f.want(t, http.StatusOK, request{method: "GET", host: host + fqdn, path: "/f"})
+		}
+		if slices.Contains(f.rules(), "10033") {
+			t.Errorf("%s: a line of rule 10033 without a gRPC request: %v", host, f.rules())
+		}
+		if code, line, err := f.open(t, host+fqdn, service+"Exchange", grpc("application/grpc")); err != nil || code != http.StatusOK || line != "echo "+attackBody {
+			t.Errorf("%s: %d %q %v, want 200", host, code, line, err)
+		}
+		if !slices.Contains(f.rules(), "10033") {
+			t.Errorf("%s: an unread gRPC body left no line of rule 10033 in the log: %v", host, f.rules())
+		}
+	}
 }
 
 // TestASilentStreamLivesAsLongAsAtTheGateway: the idle time of both listeners
