@@ -295,6 +295,79 @@ func TestTrustPutsTheFilesBackWhenSshdDoesNotReadThem(t *testing.T) {
 	}
 }
 
+// The configuration of a distribution that reads no drop-in folder gets one
+// Include in front, once, and the file as it was stays beside it.
+func TestTrustANodeThatReadsNoDropIn(t *testing.T) {
+	const own = "#Include /etc/ssh/sshd_config.d/*.conf\nPort 22\nMatch User deploy\n  Include /etc/ssh/sshd_config.d/*.conf\n"
+	n := newNode(t, passwd)
+	n.file(t, MainFile, own)
+	if err := os.Chmod(filepath.Join(n.root, MainFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Trust(context.Background(), n.root, "catalyst", "acc.guacamole.catalyst", []string{caKey}); err != nil {
+			t.Fatal(err)
+		}
+		if got, mode, _ := n.read(t, MainFile); got != "Include "+DropIn+"\n"+own || mode != 0o600 {
+			t.Errorf("sshd_config %q %v, want one Include in front of the node's own lines and its mode", got, mode)
+		}
+		if got, mode, _ := n.read(t, KeptMain); got != own || mode != 0o600 {
+			t.Errorf("the kept file %q %v, want the node's own", got, mode)
+		}
+	}
+
+	// A distribution's update brings its own file again: the Include comes
+	// back, and the first kept file stays.
+	n.file(t, MainFile, "Port 2222\n")
+	if _, err := Trust(context.Background(), n.root, "catalyst", "acc.guacamole.catalyst", []string{caKey}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := n.read(t, MainFile); got != "Include "+DropIn+"\nPort 2222\n" {
+		t.Errorf("sshd_config after an update %q", got)
+	}
+	if got, _, _ := n.read(t, KeptMain); got != own {
+		t.Errorf("the kept file is replaced: %q", got)
+	}
+}
+
+func TestTrustPutsTheConfigurationBack(t *testing.T) {
+	n := newNode(t, passwd)
+	n.file(t, MainFile, "Port 22\n")
+	n.sshdErr = errors.New("exit status 255")
+	if _, err := Trust(context.Background(), n.root, "catalyst", "acc.guacamole.catalyst", []string{caKey}); err == nil {
+		t.Fatal("a configuration sshd refuses is accepted")
+	}
+	if got, _, _ := n.read(t, MainFile); got != "Port 22\n" {
+		t.Errorf("sshd_config %q, want the node's own back", got)
+	}
+	if _, _, ok := n.read(t, KeptMain); ok {
+		t.Error("a kept file is left behind")
+	}
+}
+
+func TestIncludesDropIn(t *testing.T) {
+	for config, want := range map[string]bool{
+		"Include /etc/ssh/sshd_config.d/*.conf\n":                   true,
+		"# text\n\n  include \"/etc/ssh/sshd_config.d/*.conf\"\r\n": true,
+		"Include=sshd_config.d/*.conf\n":                            true,
+		"Include /etc/ssh/other.conf " + DropIn + "\n":              true,
+		"": false,
+		"#Include /etc/ssh/sshd_config.d/*.conf\n":                  false,
+		"Include /etc/ssh/sshd_config.d/50-*.conf\n":                false,
+		"Include /etc/crypto-policies/back-ends/*.config\nPort 1\n": false,
+		"Match all\nInclude /etc/ssh/sshd_config.d/*.conf\n":        false,
+	} {
+		if got := includesDropIn(config); got != want {
+			t.Errorf("%q: %v, want %v", config, got, want)
+		}
+	}
+	n := newNode(t, passwd)
+	n.file(t, MainFile, "Include /etc/ssh/sshd_config.d/*.conf\n")
+	if files, err := include(n.root); err != nil || files != nil {
+		t.Errorf("a node that reads the folder: %v %v, want nothing to write", files, err)
+	}
+}
+
 func TestTrustFailures(t *testing.T) {
 	t.Run("useradd fails", func(t *testing.T) {
 		n := newNode(t, passwd)
