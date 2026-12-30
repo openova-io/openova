@@ -6,7 +6,8 @@
 #   1. The organization-controller ClusterRole grants every verb the TLS step
 #      uses: it writes and deletes the Certificate (certificates create, update,
 #      delete), asks for a failed issuance again (certificates/status update,
-#      NET-632), reads it and watches it (get, list, watch), reads the
+#      NET-632), ends the request of a hung order (certificaterequests get,
+#      certificaterequests/status update, orders and challenges list), reads it and watches it (get, list, watch), reads the
 #      ClusterIssuer it names (clusterissuers get, new with CTL-204), reads the
 #      issued Secret it copies into the other regions (secrets get), appends and
 #      removes the Organization's listeners on the console Gateway (gateways get,
@@ -79,6 +80,10 @@ withheld() {
 echo "[org-console-tls-rbac] Case 1: the organization-controller grants every verb of the TLS step"
 granted "$TMP/org.yaml" cert-manager.io certificates get list watch create update delete
 granted "$TMP/org.yaml" cert-manager.io certificates/status update
+granted "$TMP/org.yaml" cert-manager.io certificaterequests get
+granted "$TMP/org.yaml" cert-manager.io certificaterequests/status update
+granted "$TMP/org.yaml" acme.cert-manager.io orders list
+granted "$TMP/org.yaml" acme.cert-manager.io challenges list
 granted "$TMP/org.yaml" cert-manager.io clusterissuers get
 granted "$TMP/org.yaml" "" secrets get
 granted "$TMP/org.yaml" gateway.networking.k8s.io gateways get update

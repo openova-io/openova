@@ -54,7 +54,11 @@ func (f *certManagerFake) wrap(r *Reconciler) {
 	f.inner = r.Client
 	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			if obj.GetObjectKind().GroupVersionKind() != certificateGVK {
+			switch obj.GetObjectKind().GroupVersionKind() {
+			case certificateRequestGVK:
+				return cl.Update(ctx, obj)
+			case certificateGVK:
+			default:
 				return cl.SubResource(sub).Update(ctx, obj, opts...)
 			}
 			if f.refuse != nil {
@@ -144,7 +148,8 @@ func repeatFixture(t *testing.T) (*Reconciler, *certManagerFake) {
 		boundaryResourceQuota("acme"), platformResourceQuota("acme"),
 		consoleGateway(),
 	)
-	for _, gvk := range []schema.GroupVersionKind{certificateGVK, clusterIssuerGVK} {
+	for _, gvk := range []schema.GroupVersionKind{certificateGVK, clusterIssuerGVK, certificateRequestGVK,
+		acmeOrderListGVK.GroupVersion().WithKind("Order"), acmeOrderListGVK.GroupVersion().WithKind("Challenge")} {
 		if !r.Scheme().Recognizes(gvk) {
 			r.Scheme().AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 			r.Scheme().AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
@@ -209,7 +214,7 @@ func TestTLSRepeat_AFailedLastStepEndsWithTheHostServed(t *testing.T) {
 	if f.asked != 0 || res.RequeueAfter != 40*time.Second {
 		t.Fatalf("20 s after the failure: asked %d times, requeue %s; want 0 and 40s", f.asked, res.RequeueAfter)
 	}
-	if tls.Status != "False" || tls.Reason != tlsReasonRefused || !strings.Contains(tls.Message, "404") || !strings.Contains(tls.Message, "try 2 of 4") {
+	if tls.Status != "False" || tls.Reason != tlsReasonRefused || !strings.Contains(tls.Message, "404") || !strings.Contains(tls.Message, "try 2 follows 1m0s") {
 		t.Fatalf("TLSReady = %+v, want the reason and the next try", tls)
 	}
 	if ready.Status != "False" || !strings.Contains(ready.Message, "404") {
@@ -261,32 +266,155 @@ func hasListener(gw *unstructured.Unstructured, name, secret string) bool {
 	return false
 }
 
-// TestTLSRepeat_IsBounded: every try fails. Three repeats are made, 1, 3 and 10
-// minutes after the failure before each, and then none, however often the
-// Organization is reconciled: the weekly limit of the authority is not used up.
-func TestTLSRepeat_IsBounded(t *testing.T) {
+// TestTLSRepeat_ACostlyFailureIsBounded: every try fails where it can have used a
+// certificate. Two repeats are made, 1 and 3 minutes after the failure before
+// each, and then none, however often the Organization is reconciled. Every pass
+// is a controller that has just started, so nothing of the count is in memory;
+// failures that cost nothing in between do not use it up.
+func TestTLSRepeat_ACostlyFailureIsBounded(t *testing.T) {
 	r, f := repeatFixture(t)
 	now := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
 	r.Now = func() time.Time { return now }
 	reconcileToStatus(t, r, "acme")
+	restarted := func() *Reconciler { return newReconcilerLike(r) }
+	for range 3 { // three failed proofs first: they are not counted
+		f.fail(now, tlsInvalidOrderIssuing)
+		now = now.Add(time.Hour)
+		pass(t, restarted())
+	}
+	before := f.asked
 	f.fail(now, tlsNotDeliveredIssuing)
-	for i, pause := range []time.Duration{time.Minute, 3 * time.Minute, 10 * time.Minute} {
+	for i, pause := range []time.Duration{time.Minute, 3 * time.Minute} {
 		now = now.Add(pause - time.Second)
-		if pass(t, r); f.asked != i {
+		if pass(t, restarted()); f.asked != before+i {
 			t.Fatalf("repeat %d came before its pause of %s", i+1, pause)
 		}
 		now = now.Add(time.Second)
-		if pass(t, r); f.asked != i+1 {
-			t.Fatalf("repeat %d was not made after %s: asked %d times", i+1, pause, f.asked)
+		if pass(t, restarted()); f.asked != before+i+1 {
+			t.Fatalf("repeat %d was not made after %s: asked %d times", i+1, pause, f.asked-before)
 		}
 		f.fail(now, tlsNotDeliveredIssuing)
 	}
-	for range 20 {
+	for range 200 {
 		now = now.Add(20 * time.Minute)
-		if _, tls, ready, _ := pass(t, r); f.asked != 3 || tls.Reason != tlsReasonRefused || ready.Status != "False" ||
-			!strings.Contains(tls.Message, "4 tries failed") {
-			t.Fatalf("after four failures: asked %d times, TLSReady %+v, Ready %+v", f.asked, tls, ready)
+		if _, tls, ready, _ := pass(t, restarted()); f.asked != before+2 || tls.Reason != tlsReasonRefused || ready.Status != "False" ||
+			!strings.Contains(tls.Message, "3 tries can each have used one") {
+			t.Fatalf("after three costly failures: asked %d times, TLSReady %+v, Ready %+v", f.asked-before, tls, ready)
 		}
+	}
+	// A success ends the count: the next first failure is asked for again.
+	f.failures = 0
+	f.fail(now, tlsNotDeliveredIssuing)
+	now = now.Add(time.Minute)
+	if pass(t, restarted()); f.asked != before+3 {
+		t.Fatalf("after a success: asked %d times, want 3", f.asked-before)
+	}
+}
+
+// newReconcilerLike is r after a restart: its configuration and its cluster, and
+// nothing it kept in memory.
+func newReconcilerLike(r *Reconciler) *Reconciler {
+	again := *r
+	return &again
+}
+
+// TestTLSRepeat_AFailedProofGoesOn: a fault that costs no certificate is asked
+// for again as long as it lasts, never more than an hour later on the first day
+// and 6 hours later after it, and in 7 days with not more than 51 orders. It is
+// asked for at the full hour too, when cert-manager would have asked by itself.
+func TestTLSRepeat_AFailedProofGoesOn(t *testing.T) {
+	r, f := repeatFixture(t)
+	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	now := t0
+	r.Now = func() time.Time { return now }
+	reconcileToStatus(t, r, "acme")
+	f.fail(now, tlsInvalidOrderIssuing)
+	var tries []time.Duration
+	for now.Sub(t0) < 7*24*time.Hour {
+		asked := f.asked
+		res, _, _, _ := pass(t, r)
+		if f.asked > asked {
+			tries = append(tries, now.Sub(t0))
+			f.fail(now, tlsInvalidOrderIssuing)
+			continue
+		}
+		if res.RequeueAfter <= 0 {
+			t.Fatalf("after %s: no repeat and no requeue", now.Sub(t0))
+		}
+		now = now.Add(res.RequeueAfter)
+	}
+	day := 0
+	for i, at := range tries {
+		if at < 24*time.Hour {
+			day++
+		}
+		if i > 1 {
+			if gap := at - tries[i-1]; gap > 6*time.Hour || (at < 24*time.Hour && gap > time.Hour) {
+				t.Errorf("%s without a try before %s", gap, at)
+			}
+		}
+	}
+	// The first order is cert-manager's own.
+	if tries[0] != time.Minute || tries[1] != 16*time.Minute || tries[2] != time.Hour || day+1 != 26 || len(tries)+1 != 51 {
+		t.Fatalf("%d orders in 7 days, %d on the first day, the repeats at %v", len(tries)+1, day+1, tries)
+	}
+}
+
+// TestTLSRepeat_AHungOrderIsEnded: a Challenge failed and the Order stayed
+// pending. The request is marked as failed, once and only when it is old enough
+// and nothing of it can go on; an Order that waits for its proof is left alone.
+func TestTLSRepeat_AHungOrderIsEnded(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name, order, challenge string
+		age                    time.Duration
+		ended                  bool
+	}{
+		{"hung", "pending", "expired", 5 * time.Minute, true},
+		{"a refused proof the order does not show", "pending", "invalid", time.Hour, true},
+		{"too young", "pending", "expired", 4 * time.Minute, false},
+		{"a slow proof", "pending", "pending", 24 * time.Hour, false},
+		{"the order goes on", "ready", "expired", time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, f := repeatFixture(t)
+			r.Now = func() time.Time { return t0.Add(c.age) }
+			reconcileToStatus(t, r, "acme")
+			owned := func(gvk schema.GroupVersionKind, name, state string, owner *unstructured.Unstructured) *unstructured.Unstructured {
+				u := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"state": state, "conditions": []any{}}}}
+				u.SetGroupVersionKind(gvk)
+				u.SetNamespace(consoleTLSDefaultCertNamespace)
+				u.SetName(name)
+				u.SetUID(types.UID(name))
+				u.SetCreationTimestamp(metav1.NewTime(t0))
+				u.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(owner, owner.GroupVersionKind())})
+				if err := f.inner.Create(context.Background(), u); err != nil {
+					t.Fatal(err)
+				}
+				return u
+			}
+			req := owned(certificateRequestGVK, f.names.CertName+"-1", "", f.cert())
+			order := owned(acmeOrderListGVK.GroupVersion().WithKind("Order"), "o", c.order, req)
+			owned(acmeOrderListGVK.GroupVersion().WithKind("Challenge"), "c1", "valid", order)
+			owned(acmeOrderListGVK.GroupVersion().WithKind("Challenge"), "c2", c.challenge, order)
+			if res, _, _, _ := pass(t, r); res.RequeueAfter <= 0 || res.RequeueAfter > tlsHungAfter {
+				t.Fatalf("the next look is in %s", res.RequeueAfter)
+			}
+			if err := f.inner.Get(context.Background(), client.ObjectKeyFromObject(req), req); err != nil {
+				t.Fatal(err)
+			}
+			ready := readCertificateState(req).Ready
+			at, _, _ := unstructured.NestedString(req.Object, "status", "failureTime")
+			if ended := ready != nil && ready.Status == "False" && ready.Reason == "Failed" && at != ""; ended != c.ended {
+				t.Fatalf("the request is ended: %v (%+v, %q), want %v", ended, ready, at, c.ended)
+			}
+			if f.asked != 0 {
+				t.Fatal("asked for a new order before cert-manager counted the failure")
+			}
+			if st := (certificateState{Issuing: ready}); c.ended && st.costly() {
+				t.Fatal("a hung order counts as one that can have used a certificate")
+			}
+		})
 	}
 }
 
@@ -344,8 +472,13 @@ func TestTLSRepeat_NotWhereItCannotHelp(t *testing.T) {
 		{"a renewal while the certificate serves", tlsNotDeliveredIssuing, func(s map[string]any) {
 			s["conditions"].([]any)[0].(map[string]any)["status"] = "True"
 		}, tlsReasonRenewalRefused},
+		{"another issuer while the certificate serves", tlsNotDeliveredIssuing, func(s map[string]any) {
+			s["conditions"].([]any)[0].(map[string]any)["reason"] = "IncorrectIssuer"
+			s["notAfter"] = "2027-03-01T00:00:00Z"
+		}, tlsReasonRenewalRefused},
 		{"expired", tlsNotDeliveredIssuing, func(s map[string]any) {
 			s["conditions"].([]any)[0].(map[string]any)["reason"] = "Expired"
+			s["notAfter"] = "2026-12-29T00:00:00Z"
 		}, tlsReasonExpired},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -360,8 +493,14 @@ func TestTLSRepeat_NotWhereItCannotHelp(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, tls, _, _ := pass(t, r); f.asked != 0 || tls.Reason != c.reason {
-				t.Fatalf("asked %d times, TLSReady %+v; want 0 and %s", f.asked, tls, c.reason)
+			if c.reason == tlsReasonRenewalRefused {
+				if err := f.inner.Create(context.Background(), issuedSecret(f.names, "CERT-BYTES", "KEY-BYTES")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, tls, ready, _ := pass(t, r)
+			if f.asked != 0 || tls.Reason != c.reason || (ready.Status == "True") != (c.reason == tlsReasonRenewalRefused) {
+				t.Fatalf("asked %d times, TLSReady %+v, Ready %+v; want 0 and %s", f.asked, tls, ready, c.reason)
 			}
 		})
 	}

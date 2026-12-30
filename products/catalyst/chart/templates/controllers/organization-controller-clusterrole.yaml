@@ -115,6 +115,18 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates/status"]
     verbs: ["update"]
+  # NET-632: an order whose challenge failed can stay pending for good. The TLS
+  # step reads the request, its order and its challenges, and marks the request
+  # as failed, so that cert-manager counts the failure (failHungOrder).
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificaterequests"]
+    verbs: ["get"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificaterequests/status"]
+    verbs: ["update"]
+  - apiGroups: ["acme.cert-manager.io"]
+    resources: ["orders", "challenges"]
+    verbs: ["list"]
   # CTL-204: the TLS step of the controller, the one writer of an
   # Organization's console certificate, says TLSReady=False IssuerNotFound when
   # the ClusterIssuer its Certificate names does not exist (tenant_tls.go). It
