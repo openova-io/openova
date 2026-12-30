@@ -26,6 +26,9 @@
 // adds the product's Application, DELETE .../applications/<product> removes
 // it. catalyst-api commits nothing when the Application is already there (or
 // already gone), so a product has one install however often it is asked for.
+// These calls and the deletion name the Organization by its slug and carry the
+// Organization's id as ?organization=<id>; catalyst-api acts only when that is
+// the id the Organization was created with, and answers 409 otherwise.
 // A transient answer (transientChange) leaves the change's Job open and naks
 // the event, which comes again with backoff until catalyst-api commits it or
 // Day2GiveUpAfter has passed. This service writes no Git: the Applications of
@@ -209,34 +212,52 @@ func transientChange(err error) bool {
 	return errors.As(err, &ce) && ce.transient
 }
 
+// organizationPath is the internal path that acts on the Organization slug:
+// rest is what follows the slug, and id, the Organization's id in the tenant
+// service, goes along so catalyst-api can compare it. Without an id nothing is
+// asked: the error is final.
+func organizationPath(slug, id, rest string) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", &changeError{msg: fmt.Sprintf("the change of the Organization %s names no organization id; nothing was asked of catalyst-api", slug)}
+	}
+	return internalOrganizationsPath + "/" + url.PathEscape(slug) + rest + "?organization=" + url.QueryEscape(id), nil
+}
+
 // changeApplication adds (op "install") or removes (op "uninstall") the
-// Application of the catalogue product in the Organization slug through
-// catalyst-api, with one call. nil: catalyst-api committed the change, or had
+// Application of the catalogue product in the Organization slug, whose id is
+// id, through catalyst-api, with one call. nil: catalyst-api committed the change, or had
 // nothing to commit (the Application was already there, or already gone).
 // Any other answer, or none, is a *changeError with catalyst-api's code and
 // sentence; transientChange tells whether it is final.
-func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, product string) error {
-	path := internalOrganizationsPath + "/" + url.PathEscape(slug) + "/applications"
-	method := http.MethodPost
+func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, id, product string) error {
+	method, rest := http.MethodPost, "/applications"
 	var body any = applicationRequest{Product: product}
 	switch op {
 	case "install":
 	case "uninstall":
-		method, path, body = http.MethodDelete, path+"/"+url.PathEscape(product), nil
+		method, rest, body = http.MethodDelete, rest+"/"+url.PathEscape(product), nil
 	default:
 		return fmt.Errorf("unknown Application change %q", op)
+	}
+	path, err := organizationPath(slug, id, rest)
+	if err != nil {
+		return err
 	}
 	status, answer, err := a.call(ctx, method, path, body)
 	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
 }
 
-// deleteOrganization removes the Organization slug, with its Environments and
-// the Applications they hold, through catalyst-api's internal route, the path
+// deleteOrganization removes the Organization slug, whose id is id, with its
+// Environments and the Applications they hold, through catalyst-api's internal route, the path
 // that owns them: one call. nil: catalyst-api committed the deletion, or the
 // Organization was already absent (200 absent). Any other answer, or none, is
 // a *changeError classified like a day-2 change (transientChange).
-func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug string) error {
-	status, answer, err := a.call(ctx, http.MethodDelete, internalOrganizationsPath+"/"+url.PathEscape(slug), nil)
+func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug, id string) error {
+	path, err := organizationPath(slug, id, "")
+	if err != nil {
+		return err
+	}
+	status, answer, err := a.call(ctx, http.MethodDelete, path, nil)
 	return changeAnswer("delete the Organization "+slug, status, answer, err)
 }
 
@@ -333,7 +354,7 @@ func (h *Handler) changeApplications(ctx context.Context, data appChangeData, op
 		return fmt.Errorf("%s %s in %s: the catalyst-api client is not configured", op, data.AppSlug, data.TenantSlug)
 	}
 	for _, p := range products {
-		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, p); err != nil {
+		if err := h.OrganizationAPI.changeApplication(ctx, op, data.TenantSlug, data.TenantID, p); err != nil {
 			return err
 		}
 	}

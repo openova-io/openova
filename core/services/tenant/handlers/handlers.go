@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,30 @@ type Handler struct {
 // Exposed so main.go can wire it at construction.
 func NewTenantLocks() *tenantLocks { return newTenantLocks() }
 
+// membershipReader is the narrow slice of the store memberRole needs.
+type membershipReader interface {
+	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
+}
+
+// memberRole returns the user's role in the tenant, or "" where there is none. A
+// record whose deletion is ordered gives no role: its member rows stay until the
+// deletion is reported, so that a refused deletion leaves the owner his access.
+func memberRole(ctx context.Context, s membershipReader, tenantID, userID string) (string, error) {
+	role, err := s.GetMemberRole(ctx, tenantID, userID)
+	if err != nil || role == "" {
+		return "", err
+	}
+	tenant, err := s.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if tenant != nil && tenant.Status == "deleted" {
+		return "", nil
+	}
+	return role, nil
+}
+
 // requireMembership checks that the calling user is a member of the tenant
 // and returns the role. Returns empty string and writes an error response if
 // the user is not a member.
@@ -140,7 +165,7 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	role, err := memberRole(r.Context(), h.Store, tenantID, userID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
 		return "", false
@@ -986,7 +1011,9 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
-// field is left as stored.
+// field is left as stored. The caller may set name, org_type, industry and
+// custom_domains. Subdomain, apps, addons and the plan of a bought package are
+// decoded only so that a changed value is refused aloud (fixedOrgField).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -998,10 +1025,35 @@ type orgUpdate struct {
 	CustomDomains []string `json:"custom_domains"`
 }
 
+// fixedOrgField returns the sentence that refuses body when it changes a field
+// an update may not change, and "" when it changes none. A value equal to the
+// stored one passes, so a client may send the whole object back.
+//
+// The slug names the Organization in every other service: its files, its
+// namespace, its addresses. So it is fixed at creation, where CreateOrg checks
+// its form, the reserved names and that no other record has it. That check sees
+// this service's own records only; whether a change may act on the Organization
+// of that slug is decided by catalyst-api, which compares the record's id with
+// the id the Organization was created with.
+func fixedOrgField(t *store.Tenant, body orgUpdate) string {
+	switch {
+	case body.Subdomain != nil && *body.Subdomain != t.Subdomain:
+		return "The subdomain of an organization cannot be changed after it is created."
+	case body.Apps != nil && !slices.Equal(body.Apps, t.Apps):
+		return "The apps of an organization are changed by installing or uninstalling an app, not by this request."
+	case body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns):
+		return "The add-ons of an organization are changed by an order, not by this request."
+	case body.PlanID != nil && t.PackageSKU != "" && planSlug(*body.PlanID) != planSlug(t.PlanID):
+		return "The plan of this organization was bought with an order and is changed by an order, not by this request."
+	}
+	return ""
+}
+
 // applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
 // false, having answered the request, when the update must not be written.
-// A non-empty plan_id is checked against the committed offer BEFORE any field
-// is applied, so a refusal leaves t as stored:
+// Every refusal comes BEFORE any field is applied, so it leaves t as stored.
+// A change of a fixed field (fixedOrgField) answers 400. On a row without a
+// package_sku a non-empty plan_id is checked against the committed offer:
 //
 //   - a value that is not a plan of the offer answers 422 plan-unknown;
 //   - an offer that cannot be read answers 502;
@@ -1010,8 +1062,13 @@ type orgUpdate struct {
 // This is the way to give a plan to a row that holds an old catalog id and no
 // package_sku (the 409 plan-unknown of an install names it).
 func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
+	if refusal := fixedOrgField(t, body); refusal != "" {
+		respond.Error(w, http.StatusBadRequest, refusal)
+		return false
+	}
+
 	planID := t.PlanID
-	if body.PlanID != nil {
+	if body.PlanID != nil && t.PackageSKU == "" {
 		planID = planSlug(*body.PlanID)
 		if planID != "" {
 			if h.Offer == nil {
@@ -1045,15 +1102,6 @@ func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *
 		t.Industry = *body.Industry
 	}
 	t.PlanID = planID
-	if body.Apps != nil {
-		t.Apps = body.Apps
-	}
-	if body.AddOns != nil {
-		t.AddOns = body.AddOns
-	}
-	if body.Subdomain != nil {
-		t.Subdomain = *body.Subdomain
-	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}

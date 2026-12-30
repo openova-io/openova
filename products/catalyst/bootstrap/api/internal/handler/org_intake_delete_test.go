@@ -7,16 +7,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 )
 
+// deleteOrg asks for the deletion of Organization slug with the id order gives it.
 func (f *intakeFixture) deleteOrg(t *testing.T, slug, auth string) (int, map[string]any) {
+	t.Helper()
+	return f.deleteOrgAs(t, slug, "tenant-"+slug, auth)
+}
+
+// deleteOrgAs is deleteOrg with the given id; an empty id is not sent.
+func (f *intakeFixture) deleteOrgAs(t *testing.T, slug, id, auth string) (int, map[string]any) {
 	t.Helper()
 	r := chi.NewRouter()
 	r.Delete("/api/v1/internal/organizations/{id}", f.rt.HandleDelete)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug, nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/internal/organizations/"+slug+idQuery(id), nil)
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
@@ -27,6 +35,14 @@ func (f *intakeFixture) deleteOrg(t *testing.T, slug, auth string) (int, map[str
 		t.Fatalf("the answer is not JSON: %q", rec.Body.String())
 	}
 	return rec.Code, out
+}
+
+// idQuery is the query that names the Organization's id; empty for no id.
+func idQuery(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "?organization=" + url.QueryEscape(id)
 }
 
 // TestInternalOrgDelete — without the provisioning service's token 401 and
