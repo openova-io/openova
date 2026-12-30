@@ -142,6 +142,12 @@ toolIdentity:
   # The agent and tier asked for: those that default entry admits.
   agent: agenity
   tier: developer
+  # true: the agents' tools read what the Organization has and change nothing.
+  # The token is asked for with the tier viewer and without an acting person,
+  # whatever tier and actingPerson say, so catalyst-api refuses every write
+  # with it, also one that goes past the tool server. The reads cover every
+  # Application of the Organization.
+  readOnly: false
   # The bearer's life in seconds, 60 to 3600; renewed every third of it.
   ttlSeconds: 3600
   # The Organization asked for. Empty = the release namespace, which is named
