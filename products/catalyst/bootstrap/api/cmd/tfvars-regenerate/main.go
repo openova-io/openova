@@ -93,7 +93,7 @@ const tfvarsName = "tofu.auto.tfvars.json"
 // kept holds the request fields that are not credentials and that a record
 // written before the record kept them does not hold, under the keys of the
 // variables file that writeTfvars writes them to (Variables also gives
-// HANDOVER_AUTO, SOVEREIGN_TIME_ZONE and the MAIL_ keys). A field of kept that
+// HANDOVER_AUTO, PARENT_RELEASE_AFTER_HOURS, SOVEREIGN_TIME_ZONE and the MAIL_ keys). A field of kept that
 // is a string has the name of its request field. A record keeps every field
 // that is not a credential: TestTheRecordKeepsEveryFieldButTheCredentials
 // fails on one that it does not keep.
@@ -293,6 +293,9 @@ func fill(req *provisioner.Request, k kept) {
 	if auto := variable("HANDOVER_AUTO"); req.FireCutoverOnHandover == nil && auto != "" {
 		on := auto == "true"
 		req.FireCutoverOnHandover = &on
+	}
+	if hours, err := strconv.Atoi(variable("PARENT_RELEASE_AFTER_HOURS")); err == nil && req.ReleaseAfterHours == 0 {
+		req.ReleaseAfterHours = provisioner.HoldHours(hours)
 	}
 	if req.MailRelay == nil && variable("MAIL_MODE") == "relay" {
 		req.MailRelay = &provisioner.MailRelay{Host: variable("MAIL_RELAY_HOST"), Port: variable("MAIL_RELAY_PORT"), From: variable("MAIL_FROM")}

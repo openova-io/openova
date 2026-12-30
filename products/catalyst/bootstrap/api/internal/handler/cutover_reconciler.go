@@ -10,6 +10,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
@@ -53,19 +54,24 @@ var cutoverReconcileWarmup = 90 * time.Second
 // CATALYST_FIRE_CUTOVER_ON_HANDOVER=false (the #4061 default on a PERMANENT
 // customer Sovereign, where the cutover is a deliberate operator action via
 // the BSS CTA) the reconciler stays dormant — it would otherwise re-fire a
-// cutover the operator has not chosen to start. Disable entirely with
-// CATALYST_CUTOVER_RECONCILER_ENABLED=false.
+// cutover the operator has not chosen to start. Disable with
+// CATALYST_CUTOVER_RECONCILER_ENABLED=false. In both cases one thing stays: a
+// cutover that rests in the hold before the parent lets go goes on by itself
+// at the hold's end (releasehold.Pass, ADR-0061).
 func (h *Handler) StartCutoverReconciler(ctx context.Context) {
+	interval := durationEnv("CATALYST_CUTOVER_RECONCILE_INTERVAL", defaultCutoverReconcileInterval)
+	afterHold := func(ctx context.Context) { releasehold.Pass(ctx, cutoverOps(h), h.log) }
 	if os.Getenv("CATALYST_CUTOVER_RECONCILER_ENABLED") == "false" {
 		h.log.Info("[CUTOVER-RECONCILE] disabled via CATALYST_CUTOVER_RECONCILER_ENABLED=false")
+		go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, afterHold, h.log)
 		return
 	}
 	if !fireCutoverOnHandover() {
 		h.log.Info("[CUTOVER-RECONCILE] dormant: fireCutoverOnHandover=false (operator-gated Sovereign; cutover fires via the BSS CTA, #4061)")
+		go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, afterHold, h.log)
 		return
 	}
 
-	interval := durationEnv("CATALYST_CUTOVER_RECONCILE_INTERVAL", defaultCutoverReconcileInterval)
 	h.log.Info("[CUTOVER-RECONCILE] starting (level-triggered; a failed step is repeated within a bounded budget)",
 		"intervalSec", int(interval.Seconds()), "warmupSec", int(cutoverReconcileWarmup.Seconds()))
 	go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, h.runCutoverReconcilePass, h.log)

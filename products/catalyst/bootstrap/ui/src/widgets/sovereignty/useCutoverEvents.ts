@@ -40,6 +40,7 @@ import {
   buildInitialCutoverStatus,
   parseCutoverStatus,
   parseCutoverStatusConfigMap,
+  releaseHoldStands,
   type CutoverStatus,
   type CutoverStepStatus,
   type CutoverStepStatusRecord,
@@ -379,7 +380,8 @@ export function useCutoverEvents(
 
   // A wait for the owner ends without him on this page (the engine looks again
   // by itself), and the stream closed when the step ended: read the state anew.
-  const waiting = status.ownerWait !== undefined
+  // The hold before the parent lets go lasts for hours, longer than a stream does.
+  const waiting = status.ownerWait !== undefined || releaseHoldStands(status)
   useEffect(() => {
     if (!waiting) return
     const timer = setInterval(retry, OWNER_WAIT_REFRESH_MS)
