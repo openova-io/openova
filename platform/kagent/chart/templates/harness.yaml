@@ -7,9 +7,16 @@ the upstream chart writes them. The workers run under gVisor
 name this pool and namespace, so the ActorTemplates of another Organization do
 not select its workers. The workers' Pods carry policy.cilium.io/enforced, so
 the worker network policy below is what admits their traffic.
+
+With workerPool.namespace ate-system the pool with the workers is
+agents-<Organization> in the Substrate's namespace. The Substrate places an
+agent by the placement labels of a pool, in whatever namespace the pool is, and
+the Harness needs a pool of its name beside it: kagent-default stays there,
+without the labels and with no worker.
 */ -}}
 {{- if not .Values.cluster }}
 {{- $wp := .Values.workerPool }}
+{{- $hosted := include "kagent.hostedWorkers" . }}
 apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata:
@@ -32,11 +39,13 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+    {{- if not $hosted }}
     kagent.dev/worker-pool-name: kagent-default
     kagent.dev/worker-pool-namespace: {{ .Release.Namespace }}
+    {{- end }}
 spec:
-  replicas: {{ int $wp.replicas }}
-  workerImage: {{ printf "%s@%s" $wp.image.repository $wp.image.digest | quote }}
+  replicas: {{ ternary 0 (int $wp.replicas) (eq $hosted "true") }}
+  workerImage: {{ include "kagent.image" (dict "image" $wp.image "ctx" .) | quote }}
   sandboxClasses:
     - name: gvisor
       configRef:
@@ -46,7 +55,32 @@ spec:
       policy.cilium.io/enforced: "true"
     serviceAccountName: kagent-default
     resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
+      {{- toYaml $wp.resources | nindent 6 }}
+{{- if $hosted }}
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: {{ include "kagent.hostedPool" . }}
+  namespace: ate-system
+  labels:
+    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+    openova.io/organization: {{ .Release.Namespace }}
+    kagent.dev/worker-pool-name: kagent-default
+    kagent.dev/worker-pool-namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ int $wp.replicas }}
+  workerImage: {{ include "kagent.image" (dict "image" $wp.image "ctx" .) | quote }}
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+  template:
+    labels:
+      openova.io/organization: {{ .Release.Namespace }}
+      policy.cilium.io/enforced: "true"
+    serviceAccountName: {{ include "kagent.hostedPool" . }}
+    resources:
+      {{- toYaml $wp.resources | nindent 6 }}
+{{- end }}
 {{- end }}

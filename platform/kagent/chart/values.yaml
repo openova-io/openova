@@ -44,6 +44,13 @@ controller:
   image:
     repository: harbor.openova.io/proxy-ghcr/kagent-dev/kagent/controller
     digest: sha256:5d1c898971de419384144894c5406faaf88bcb34fdfd7698d071e9a757136318
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 512Mi
 
 # The images the controller runs an agent's harness from, by digest: the
 # controller refuses a harness image without one.
@@ -65,11 +72,36 @@ harnessImages:
 # server ordered through the platform carries the name of its Application;
 # namespace "" is the
 # Organization's namespace.
+#
+# create true makes the database part of this release: the CloudNativePG Cluster
+# bp-kagent-postgres (cluster, below) in the Organization's namespace, with an
+# authority of its own for the two users' client certificates, by cert-manager
+# (templates/organization-postgres-certificates.yaml). The signer of the
+# Substrate issues only to the callers named in its start arguments, so an
+# Organization made later could not sign in through it. service is then not
+# read, namespace stays "" and port 5432. A boolean.
 database:
+  create: false
   service: postgres-rw
   namespace: ""
   port: 5432
   name: kagent
+  cluster:
+    instances: 1
+    image:
+      # The path under the registry of controller.image, or global.imageRegistry.
+      repository: proxy-ghcr/cloudnative-pg/postgresql
+      tag: "16.4"
+    storage: 5Gi
+    # Empty: the cluster's default StorageClass.
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
 
 # The platform's model gateway (bp-model-gateway), the base URL of its
 # OpenAI-compatible API, of the form
@@ -110,12 +142,31 @@ telemetry:
 # podLabels}; none by default: whoever needs the port lists itself. A caller can
 # state any user to the controller in trusted-proxy mode, as auth.trustedProxy
 # can. The workers of this namespace are always admitted, the Pods of ate-system
-# only with auth.mode insecure.
+# only with auth.mode insecure. With workerPool.namespace ate-system the
+# Substrate's egress gateway is admitted, through which the agents call, and
+# every Pod of the Organization's namespace is denied, a caller listed here
+# included: the owner of a Pod there could state any user.
 callers: []
 
 # The WorkerPool kagent-default the Harness runs its workers in (gVisor).
+# namespace is where the workers' Pods run:
+#   ""          in the Organization's namespace, as upstream.
+#   ate-system  in the Substrate's own namespace, for an Organization whose
+#               namespace enforces a Pod Security level the workers do not meet
+#               (they mount host paths and run as root outside the sandbox). The
+#               pool agents-<Organization> there takes this Organization's
+#               agents only; the pool kagent-default the Harness names stays in
+#               the Organization's namespace with no worker.
+# The scheduler of the Substrate books each running agent's cpu and memory
+# (runtimeDefaults, 1 and 1Gi) against the limits of resources; without limits
+# only the number of agents bounds a worker.
 workerPool:
+  namespace: ""
   replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
   image:
     repository: harbor.openova.io/proxy-ghcr/kagent-dev/substrate/ateworker-gvisor
     digest: sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
@@ -265,6 +316,10 @@ generatedSecrets:
         AWS_SECRET_ACCESS_KEY: "{{ .password }}"
 
 global:
+  # The registry host of the images of the Organization release, in place of the
+  # host each repository names; empty leaves them. The organization controller
+  # passes the registry the installation itself pulls from.
+  imageRegistry: ""
   # The stage of OpenBao's listener, which chooses the address the Job dials
   # (secrets-lib, openova.openbao.address); the kit slot passes the Sovereign's.
   openbaoListenerStage: ""

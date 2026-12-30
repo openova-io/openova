@@ -1,0 +1,142 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The Organization's own database of its agent runtime (database.create): the
+CloudNativePG Cluster bp-kagent-postgres in the Organization's namespace. It is
+the twin of templates/postgres.yaml, the database of the shared Substrate: the
+same sign-in by client certificate only, the same refusal of every other network
+login, and the SQL of upstream's setup.sql with the names of kagent.
+
+The authority of the users' certificates is the Organization's own
+(organization-postgres-certificates.yaml); the server's certificate is the
+operator's, whose ca.crt the controller mounts from Secret bp-kagent-postgres-ca.
+
+helm.sh/resource-policy keep: an uninstall never drops the agents' sessions.
+*/ -}}
+{{- if and (not .Values.cluster) .Values.database.create }}
+{{- $c := .Values.database.cluster }}
+{{- $db := .Values.database.name }}
+{{- $instances := int $c.instances }}
+{{- $name := "bp-kagent-postgres" }}
+{{- $ns := .Release.Namespace }}
+{{- $backup := (dict "backup" .Values.cnpg.backup "name" $name "namespace" $ns) }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kagent.labels" (dict "name" $name "ctx" .) | nindent 4 }}
+    app.kubernetes.io/component: database
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $instances }}
+  {{- if eq $instances 1 }}
+  # One instance: a PodDisruptionBudget would block every node drain.
+  enablePDB: false
+  {{- end }}
+  imageName: {{ include "kagent.image" (dict "image" (dict "tag" $c.image.tag "repository" (printf "%s/%s" (first (splitList "/" .Values.controller.image.repository)) $c.image.repository)) "ctx" .) | quote }}
+  {{- if gt $instances 1 }}
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  {{- end }}
+  storage:
+    size: {{ $c.storage }}
+    {{- with $c.storageClassName }}
+    storageClass: {{ . }}
+    {{- end }}
+  certificates:
+    clientCASecret: bp-kagent-postgres-client-ca
+    replicationTLSSecret: bp-kagent-postgres-replication-client
+    serverAltDNSNames:
+      - {{ $name }}-rw.{{ $ns }}.svc.cluster.local
+  bootstrap:
+    initdb:
+      database: {{ $db }}
+      owner: kagent_owner
+      postInitApplicationSQL:
+        - ALTER ROLE kagent_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_readwrite NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_owner_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_readwrite_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - GRANT kagent_owner TO kagent_owner_user
+        - GRANT kagent_readwrite TO kagent_readwrite_user
+        - CREATE SCHEMA kagent AUTHORIZATION kagent_owner
+        - REVOKE CREATE ON SCHEMA public FROM PUBLIC
+        - REVOKE ALL ON SCHEMA kagent FROM PUBLIC
+        - GRANT USAGE ON SCHEMA kagent TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT EXECUTE ON ROUTINES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT USAGE ON TYPES TO kagent_readwrite
+  postgresql:
+    pg_hba:
+      - hostssl {{ $db }} kagent_owner_user,kagent_readwrite_user all cert
+      - host all all all reject
+  enableSuperuserAccess: false
+  # The operator copies these labels onto the instance's Pods: the plan's quota
+  # and the invoice count the agent runtime as the platform's by them.
+  inheritedMetadata:
+    labels:
+      catalyst.openova.io/blueprint: bp-kagent
+  resources:
+    {{- toYaml $c.resources | nindent 4 }}
+  {{- with include "kagent.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "kagent.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
+---
+# Who the database is for: the Organization's controller, its operator and, with
+# more than one instance, its own replicas. Policies add up, and the namespace's
+# own admits its Pods to each other: another Pod of this Organization can open
+# the port, and pg_hba refuses it without a client certificate of the two users.
+# A Pod of another Organization is admitted by no policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kagent.labels" (dict "name" $name "ctx" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kagent.controllerSelectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: vcluster.loft.sh/managed-by
+                operator: DoesNotExist
+        {{- if gt $instances 1 }}
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    # The operator reads each instance's status from its manager; without it the
+    # Cluster never becomes ready.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+        {{- if gt $instances 1 }}
+        # A primary asks its replicas' managers whether it is cut off.
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 8000
+          protocol: TCP
+{{- end }}

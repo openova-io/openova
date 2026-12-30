@@ -1,0 +1,49 @@
+# Suite of the PolicyException agent-worker-pools (AIP-622): the Deployment the
+# Substrate makes for a WorkerPool is admitted, and nothing beside it.
+#
+# exception.yaml is the render of templates/exceptions/agent-worker-pools.yaml
+# (tests/agent-worker-pools-current.sh holds the two equal); the policies are
+# the copies of their own suites (tests/suites-current.sh).
+# Run: kyverno test platform/kyverno-policies/chart/tests/agent-worker-pools-admitted
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: agent-worker-pools-admitted-test
+policies:
+  - ../flux-managed/policy.yaml
+  - ../probes-present/policy.yaml
+resources:
+  - resources.yaml
+exceptions:
+  - exception.yaml
+results:
+  # 1. The workers of an Organization, in ate-system.
+  - policy: flux-managed
+    isValidatingPolicy: true
+    kind: Deployment
+    resources: [ate-system/agents-acme]
+    result: skip
+  - policy: probes-present
+    isValidatingPolicy: true
+    kind: Deployment
+    resources: [ate-system/agents-acme]
+    result: skip
+  # 2. The pool without a worker in the Organization's namespace.
+  - policy: probes-present
+    isValidatingPolicy: true
+    kind: Deployment
+    resources: [acme/kagent-default]
+    result: skip
+  # 3. A pool with a worker outside ate-system is judged.
+  # 4. No owner, an owner that is not the controller, and a WorkerPool of
+  #    another API group are judged.
+  - policy: flux-managed
+    isValidatingPolicy: true
+    kind: Deployment
+    resources: [acme/with-a-worker, ate-system/no-owner, ate-system/owner-not-controller, ate-system/other-group]
+    result: fail
+  - policy: probes-present
+    isValidatingPolicy: true
+    kind: Deployment
+    resources: [acme/with-a-worker, ate-system/no-owner, ate-system/owner-not-controller, ate-system/other-group]
+    result: fail

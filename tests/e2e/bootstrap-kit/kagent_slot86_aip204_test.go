@@ -84,7 +84,7 @@ const k86ControllerRules = `[
 const k86IngressRule = `{"from":[
  {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}},
- {"namespaceSelector":{"matchLabels":{"openova.io/tier":"org"}},
+ {"namespaceSelector":{"matchExpressions":[{"key":"openova.io/tier","operator":"In","values":["org","corporate"]}]},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kagent","app.kubernetes.io/component":"controller"}}}],
  "ports":[{"protocol":"TCP","port":443}]}`
 
@@ -333,6 +333,18 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 		if role := k86Find(sub, "ClusterRole", ref); role != nil && k86ReadsSecrets(role) {
 			add("secret-reader", "the ClusterRoleBinding %s binds %s, which reads every Secret", k86Str(k86Get(crb, "metadata", "name")), ref)
 		}
+	}
+
+	// workers-home: in ate-system the Substrate controller holds the writes of
+	// the Deployments of the Organizations' workers (AIP-622), by one binding of
+	// the slot to that one role and that one ServiceAccount.
+	home := k86Find(docs, "RoleBinding", "ate-controller-agent-space")
+	if home == nil || k86Str(k86Get(home, "metadata", "namespace")) != k86NS ||
+		k86Str(k86Get(home, "roleRef", "name")) != "ate-controller-agent-space-writer" ||
+		len(k86List(k86Get(home, "subjects"))) != 1 ||
+		k86Str(k86Get(k86List(k86Get(home, "subjects"))[0], "name")) != "ate-controller" ||
+		k86Str(k86Get(k86List(k86Get(home, "subjects"))[0], "namespace")) != k86NS {
+		add("workers-home", "the slot holds no RoleBinding ate-controller-agent-space in %s of the ServiceAccount ate-controller alone", k86NS)
 	}
 
 	// controller-rules: exactly the narrowed rules.

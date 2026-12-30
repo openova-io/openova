@@ -44,14 +44,42 @@ Organization's namespace when it is empty.
 {{- end }}
 
 {{/*
+Where the controller mounts its database users' certificates.
+*/}}
+{{- define "kagent.databaseCertificateDir" -}}
+{{- ternary "/run/kagent-database" "/run/postgres.podcert.ate.dev" .Values.database.create -}}
+{{- end }}
+
+{{/*
+"true" when the workers run in the Substrate's namespace, else empty.
+*/}}
+{{- define "kagent.hostedWorkers" -}}
+{{- if eq (toString .Values.workerPool.namespace) "ate-system" }}true{{ end -}}
+{{- end }}
+
+{{/*
+The Organization's worker pool in the Substrate's namespace, its workers'
+ServiceAccount and the name of their network policy's subject.
+*/}}
+{{- define "kagent.hostedPool" -}}
+agents-{{ .Release.Namespace }}
+{{- end }}
+
+{{/*
 The URL of one database user (dict user, ctx): no password; the client
 certificate and key are the user's Pod Certificate bundle, the server is checked
-against the cluster's service-DNS trust bundle.
+against the cluster's service-DNS trust bundle. With database.create they are
+the files of the user's cert-manager Secret, and the server is checked against
+the authority of its own Cluster.
 */}}
 {{- define "kagent.databaseURL" -}}
 {{- $v := .ctx.Values.database -}}
-{{- $dir := "/run/postgres.podcert.ate.dev" -}}
+{{- $dir := include "kagent.databaseCertificateDir" .ctx -}}
+{{- if $v.create -}}
+postgres://{{ .user }}@bp-kagent-postgres-rw.{{ .ctx.Release.Namespace }}.svc.cluster.local:5432/{{ $v.name }}?sslmode=verify-full&sslcert={{ $dir }}/{{ .user }}.crt&sslkey={{ $dir }}/{{ .user }}.key&sslrootcert={{ $dir }}/ca.crt
+{{- else -}}
 postgres://{{ .user }}@{{ $v.service }}.{{ include "kagent.databaseNamespace" .ctx }}.svc.cluster.local:{{ $v.port }}/{{ $v.name }}?sslmode=verify-full&sslcert={{ $dir }}/{{ .user }}.pem&sslkey={{ $dir }}/{{ .user }}.pem&sslrootcert={{ $dir }}/trust-bundle.pem
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -153,6 +181,34 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" (toString .Values.database.name)) }}
 {{- fail (printf "database.name must be a database name of ^[a-z_][a-z0-9_]{0,62}$, not %q" (toString .Values.database.name)) }}
 {{- end }}
+{{- if not (kindIs "bool" .Values.database.create) }}
+{{- fail (printf "database.create must be true or false, not %q" (toString .Values.database.create)) }}
+{{- end }}
+{{- if and .Values.database.create (or .Values.database.namespace (ne $port "5432")) }}
+{{- fail "database.create makes the database in the Organization's namespace on port 5432: database.namespace stays empty and database.port 5432" }}
+{{- end }}
+{{- $dc := .Values.database.cluster }}
+{{- $host := toString .Values.global.imageRegistry }}
+{{- if and $host (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?$" $host)) }}
+{{- fail (printf "global.imageRegistry must be a registry host or empty, not %q" $host) }}
+{{- end }}
+{{- if or (not (regexMatch $repo (toString $dc.image.repository))) (regexMatch "[.:]" (first (splitList "/" (toString $dc.image.repository)))) (not (regexMatch "^[A-Za-z0-9_][A-Za-z0-9._-]*$" (toString $dc.image.tag))) }}
+{{- fail (printf "database.cluster.image must be {repository, tag} with a path under the registry and a tag, not %s" (toJson $dc.image)) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9]$" (toString $dc.instances)) }}
+{{- fail (printf "database.cluster.instances must be a whole number from 1 to 9, not %q" (toString $dc.instances)) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*(Mi|Gi|Ti)$" (toString $dc.storage)) }}
+{{- fail (printf "database.cluster.storage must be a size such as 5Gi, not %q" (toString $dc.storage)) }}
+{{- end }}
+{{- range $name, $resources := dict "controller.resources" .Values.controller.resources "workerPool.resources" .Values.workerPool.resources "database.cluster.resources" $dc.resources }}
+{{- if or (not (kindIs "map" $resources)) (not $resources) }}
+{{- fail (printf "%s must state the requests of the container" $name) }}
+{{- end }}
+{{- end }}
+{{- if not (has (toString .Values.workerPool.namespace) (list "" "ate-system")) }}
+{{- fail (printf "workerPool.namespace must be empty (the Organization's namespace) or ate-system, not %q" (toString .Values.workerPool.namespace)) }}
+{{- end }}
 {{- if not (regexMatch $url (toString .Values.modelGateway.url)) }}
 {{- fail (printf "modelGateway.url must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not %q" (toString .Values.modelGateway.url)) }}
 {{- end }}
@@ -231,3 +287,14 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+kagent.image: the reference of one image of the Organization release, by digest
+or else by tag, on global.imageRegistry when that names a host. Argument: a dict
+of image {repository, digest or tag} and ctx.
+*/}}
+{{- define "kagent.image" -}}
+{{- $repo := toString .image.repository -}}
+{{- with .ctx.Values.global.imageRegistry }}{{ $repo = printf "%s/%s" . (join "/" (rest (splitList "/" $repo))) }}{{ end -}}
+{{- if .image.digest }}{{ printf "%s@%s" $repo .image.digest }}{{ else }}{{ printf "%s:%s" $repo .image.tag }}{{ end -}}
+{{- end -}}

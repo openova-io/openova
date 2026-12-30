@@ -43,12 +43,14 @@
 // cannot tell whether the request came from the console or from a worker of
 // the same Organization; nothing verifies the caller in front of it.
 //
-// What the workers' entry is bounded to, and what remains. The bound is at
-// layer 4: the namespace policy of bp-kagent admits the workers of an
-// Organization to TCP 8083 of that Organization's own agent controller and
-// nothing else. No method or path bound exists. What remains: a worker that
-// holds a User's bearer of its own Organization can call any A2A method of
-// its own Organization's agent controller as that User. It cannot reach
+// What the workers' entry is bounded to, and what remains. The workers run in
+// ate-system, and each Organization's policy there lets its own workers reach
+// cluster DNS and the Substrate's egress gateway and nothing else. The gateway
+// holds an agent to the destinations its own Organization's agent controller
+// wrote for it, TCP 8083 of that controller among them. No method or path bound
+// exists. What remains: a worker that holds a User's bearer of its own
+// Organization can call any A2A method of its own Organization's agent
+// controller as that User. It cannot reach
 // another Organization: the space grant, the router rule and the namespace
 // policies all stop at the Organization's own space.
 package controller

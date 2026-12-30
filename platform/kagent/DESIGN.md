@@ -37,6 +37,8 @@ Spike AIP-031 measured that the control plane separates Organizations by configu
 
 The controller's ingress is the callers rule of spike AIP-030 T10 (the callers and the Organization's own workers; `ate-system` only with `auth.mode: insecure`, the mode the spike measured). The router admits every namespace at the network layer and every controller must reach it, so the network rule cannot separate Organizations there (spike AIP-031); the separation is the router rule. The model gateway and the tool server are in the primary region behind global Services, and Cilium judges the Pod after the Service is translated, so their egress rules select the Pods by label with the cluster label present; a rule naming no cluster would match the local cluster only.
 
+The organization controller installs the release with its workers in `ate-system` (`workerPool.namespace`). An Organization's namespace enforces the Pod Security level `baseline`; a worker mounts host paths and runs as root outside the sandbox, so the namespace refuses it, and weakening the level for the workers would weaken it for the Organization's own Pods. Upstream places an agent by the placement labels of a pool in any namespace and asks only that a pool of the Harness's name exists beside it, so that pool stays, with no worker and no label. Read in the source of kagent 1.0.1 and Substrate 1.0.0.
+
 ## The probe
 
 `conformance-probe` uses the stub alias `conformance-echo`, which calls the agent's first tool and answers `echo:` followed by the tool's result, so one turn proves caller to controller to worker to model gateway to tool server and back with no model behind it.

@@ -27,6 +27,16 @@ cluster DNS, the Substrate's egress gateway on 8443, the controller on 8083 and
 the local collector on the port of telemetry.tracesURL, where the agent
 runtimes send their traces.
 
+With workerPool.namespace ate-system the workers of every Organization are in
+one namespace, so each Organization's policy there, kagent-workers-<Organization>,
+names its own pool. An agent's calls leave its worker for the Substrate's egress
+gateway only, which holds them to the destinations this Organization's
+controller wrote for that agent; so port 8083 admits the gateway and no worker,
+and the workers' egress is DNS and the gateway. The namespace's own policies
+admit the Pods of the namespace and the ingress gateway to every port, and
+policies add up: a deny here takes port 8083 from both, because whoever reaches
+it can state any user.
+
 The kubelet's probes and kubectl port-forward come from the node and are not
 judged by these rules.
 */ -}}
@@ -34,6 +44,7 @@ judged by these rules.
 {{- $gateway := include "kagent.address" .Values.modelGateway.url | fromJson }}
 {{- $tools := include "kagent.address" .Values.toolServer.url | fromJson }}
 {{- $collector := include "kagent.address" .Values.telemetry.tracesURL | fromJson }}
+{{- $hosted := include "kagent.hostedWorkers" . }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -45,6 +56,23 @@ spec:
   endpointSelector:
     matchLabels:
       {{- include "kagent.controllerSelectorLabels" . | nindent 6 }}
+  {{- if $hosted }}
+  ingressDeny:
+    - fromEntities:
+        - ingress
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+      toPorts:
+        - ports:
+            - port: "8083"
+              protocol: TCP
+  {{- end }}
   ingress:
     {{- $from := .Values.callers }}
     {{- if and (eq .Values.auth.mode "trusted-proxy") .Values.auth.trustedProxy }}
@@ -72,11 +100,17 @@ spec:
               protocol: TCP
     {{- end }}
     - fromEndpoints:
+        {{- if $hosted }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ate-system
+            k8s:app: atenet-egress
+        {{- else }}
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
           matchExpressions:
             - key: k8s:ate.dev/worker-pool
               operator: Exists
+        {{- end }}
       toPorts:
         - ports:
             - port: "8083"
@@ -161,15 +195,25 @@ spec:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
+  {{- if $hosted }}
+  name: kagent-workers-{{ .Release.Namespace }}
+  namespace: ate-system
+  {{- else }}
   name: kagent-workers
   namespace: {{ .Release.Namespace }}
+  {{- end }}
   labels:
     {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
 spec:
   endpointSelector:
+    {{- if $hosted }}
+    matchLabels:
+      ate.dev/worker-pool: {{ include "kagent.hostedPool" . }}
+    {{- else }}
     matchExpressions:
       - key: ate.dev/worker-pool
         operator: Exists
+    {{- end }}
   ingress:
     - fromEndpoints:
         - matchLabels:
@@ -198,6 +242,7 @@ spec:
         - ports:
             - port: "8443"
               protocol: TCP
+    {{- if not $hosted }}
     - toEndpoints:
         - matchLabels:
             {{- include "kagent.controllerSelectorLabels" . | nindent 12 }}
@@ -212,4 +257,5 @@ spec:
         - ports:
             - port: {{ $collector.port | quote }}
               protocol: TCP
+    {{- end }}
 {{- end }}
