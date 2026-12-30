@@ -1719,7 +1719,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	// still "this attempt's" and nothing is rewound.
 	attemptStart := startedAt
 	continuation := false
-	if opts.resume {
+	// The run that goes on after the hold before the parent lets go is no new attempt either (ADR-0061).
+	if opts.resume || cutoverreconcile.HoldRecorded(priorStatus) {
 		if t, ok := resumedAttemptStart(priorStatus); ok {
 			attemptStart = t
 			continuation = true
@@ -1788,7 +1789,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		Level:   "info",
 		Message: fmt.Sprintf("Self-Sovereignty Cutover started: %d steps", totalSteps),
 	})
-	if continuation {
+	if continuation && opts.resume {
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    startedAt.Format(time.RFC3339),
 			Phase:   cutoverPhaseStarted,
@@ -1867,6 +1868,15 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	h.projectCutoverResumeSeedSteps(activityStepsFromCutover(steps, nil), priorStatus)
 
 	for i, step := range steps {
+		var stepErr error
+		if priorStatus["step."+step.stepName+".result"] != "success" {
+			held, err := h.heldBeforeRelease(ctx, deps, bus, step.stepName, i, totalSteps, priorStatus)
+			if held {
+				return // the run ends without a failure; the reconciler goes on after the hold (ADR-0061)
+			}
+			stepErr = err
+		}
+
 		percent := int(100 * (float64(i) / float64(totalSteps)))
 		_ = patchCutoverStatus(ctx, deps, map[string]string{
 			"currentStep":      step.stepName,
@@ -1895,7 +1905,6 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		// control plane). Read the LIVE status so a mirror re-run earlier in
 		// THIS attempt counts. Fail loud and early instead of silently
 		// rolling the Sovereign onto unpullable tags.
-		var stepErr error
 		if step.stepName == cutoverStepFluxGitRepoPatch {
 			live, readErr := readCutoverStatus(ctx, deps)
 			if readErr != nil {
@@ -2615,6 +2624,11 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 		return
 	}
 
+	if hold, rests := cutoverRests(status); rests {
+		h.log.Info("cutover-resume: the Sovereign stands complete until its parent lets go; nothing to resume", "until", hold.Until.Format(time.RFC3339))
+		return
+	}
+
 	// In-flight detected: cutoverStartedAt != "" AND cutoverComplete != "true".
 	// If a previous attempt failed terminally (failedStep != ""), we still
 	// resume — the operator/auto-trigger will eventually re-POST anyway,
@@ -2743,6 +2757,8 @@ type cutoverStatusResponse struct {
 	FailedStep                  string `json:"failedStep,omitempty"`
 	LastError                   string `json:"lastError,omitempty"`
 	ownerkey.View
+	// ReleaseHold is the hold before the parent lets go (ADR-0061); absent where none was recorded.
+	ReleaseHold *cutoverHoldView `json:"releaseHold,omitempty"`
 	// SettledRollOverrides (#5391) — the audit record step-03 Phase A0
 	// writes when the settled-roll gate passed WITH NAMED operator overrides:
 	// newline-joined "<ns>/<name>=<reason>"; empty without an override.
@@ -2810,6 +2826,12 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 		})
 		resp := buildCutoverStatusResponseFromMap(status, listStepNamesFromStatus(status))
 		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	// Before anything is recorded: a start during the hold is neither a retry nor a way past it (ADR-0061).
+	if hold, rests := cutoverRests(status); rests {
+		writeJSON(w, http.StatusConflict, cutoverRestBody(hold))
 		return
 	}
 
@@ -3092,6 +3114,7 @@ func buildCutoverStatusResponseFromMap(status map[string]string, stepNames []str
 	resp.FailedStep = status["failedStep"]
 	resp.LastError = status["lastError"]
 	resp.View = ownerkey.ViewOf(status)
+	resp.ReleaseHold = cutoverHoldViewOf(status)
 	resp.SettledRollOverrides = status["settledRollOverrides"]
 	resp.SettledRollOverridesAt = status["settledRollOverridesAt"]
 

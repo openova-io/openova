@@ -76,6 +76,7 @@ func (h *Handler) operationInProgress(deploymentID string) bool {
 	// chip exists for is preserved.
 	hasNonTerminal := false
 	hasStarted := false
+	hasRunning := false
 	for _, j := range js {
 		if !isOperationJob(j) {
 			continue
@@ -86,8 +87,16 @@ func (h *Handler) operationInProgress(deploymentID string) bool {
 		if isStartedJobStatus(j.Status) {
 			hasStarted = true
 		}
+		// The group row is running as long as one of its steps is open; only a step's row says that work runs.
+		if _, group := operationGroupSlugs[j.JobName]; !group && strings.EqualFold(j.Status, jobs.StatusRunning) {
+			hasRunning = true
+		}
 	}
-	return hasNonTerminal && hasStarted
+	if !hasNonTerminal || !hasStarted {
+		return false
+	}
+	// Nothing runs while the Sovereign stands complete until its parent lets go (ADR-0061).
+	return hasRunning || !h.cutoverRestsNow()
 }
 
 // isStartedJobStatus reports whether an operation step has progressed past

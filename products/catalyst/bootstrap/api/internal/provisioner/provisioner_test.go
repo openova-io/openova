@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -993,6 +994,99 @@ func TestAddVariablesIfMissing(t *testing.T) {
 			t.Errorf("a variables value that is not an object was accepted")
 		}
 	})
+}
+
+// The hours before the parent lets go: the key stands in the document only when
+// they are not 0, a kept file keeps its own value and is not written again for
+// a key it rightly lacks.
+func TestReleaseAfterHoursInTheVariablesDocument(t *testing.T) {
+	const apiURL, key = "https://console.openova.io/sovereign", "PARENT_RELEASE_AFTER_HOURS"
+	req := Request{SovereignFQDN: "t31.omani.works"}
+	plain, err := childVariables(req, apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := plain[key]; ok {
+		t.Errorf("the document of a request without hours holds %s=%q", key, v)
+	}
+	req.ReleaseAfterHours = 10
+	held, err := childVariables(req, apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held[key] != "10" || len(held) != len(plain)+1 {
+		t.Errorf("%s=%q in a document of %d keys, want 10 and one key more than the %d without", key, held[key], len(held), len(plain))
+	}
+	req.ReleaseAfterHours = 25
+	if _, err := childVariables(req, apiURL); err == nil {
+		t.Error("a document with 25 hours was built")
+	}
+
+	kept := func(doc map[string]string, hours HoldHours) (string, bool) {
+		t.Helper()
+		old, _ := json.Marshal(map[string]any{"catalyst_api_url": apiURL, "variables": doc})
+		path := filepath.Join(t.TempDir(), "tofu.auto.tfvars.json")
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := addVariablesIfMissing(path, Request{SovereignFQDN: req.SovereignFQDN, ReleaseAfterHours: hours}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		return parsed.Variables[key], string(raw) != string(old)
+	}
+	if v, written := kept(plain, 10); v != "" || written {
+		t.Errorf("a complete document without the key: %s=%q, written again: %v", key, v, written)
+	}
+	if v, written := kept(held, 0); v != "10" || written {
+		t.Errorf("a complete document with the key: %s=%q, written again: %v", key, v, written)
+	}
+	delete(plain, "REGISTRY_PATH_NODE_ARTIFACTS")
+	if v, _ := kept(plain, 10); v != "10" {
+		t.Errorf("an older document brought to the contract: %s=%q, want the 10 of the request", key, v)
+	}
+}
+
+// A create states whole hours from 0 to 24; anything else is answered with 422
+// before the rest of the request is judged. Without the field nothing changes.
+func TestAdmitRequestReleaseAfterHours(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want HoldHours
+		ok   bool
+	}{
+		{`{}`, 0, true}, {`{"releaseAfterHours":null}`, 0, true}, {`{"releaseAfterHours":0}`, 0, true},
+		{`{"releaseAfterHours":1}`, 1, true}, {`{"releaseAfterHours":24}`, 24, true},
+		{`{"releaseAfterHours":-1}`, -1, false}, {`{"releaseAfterHours":25}`, 25, false},
+		{`{"releaseAfterHours":1.5}`, -1, false}, {`{"releaseAfterHours":"x"}`, -1, false},
+		{`{"releaseAfterHours":"5"}`, -1, false}, {`{"releaseAfterHours":true}`, -1, false},
+		{`{"releaseAfterHours":[1]}`, -1, false}, {`{"releaseAfterHours":99999999999999999999}`, -1, false},
+	} {
+		var req Request
+		if err := json.Unmarshal([]byte(tc.body), &req); err != nil {
+			t.Errorf("%s: the decoder refuses it: %v", tc.body, err)
+			continue
+		}
+		if req.ReleaseAfterHours != tc.want {
+			t.Errorf("%s reads as %d, want %d", tc.body, req.ReleaseAfterHours, tc.want)
+		}
+		code, err := AdmitRequest(&req) // an otherwise empty request: 400 once the hours are admitted
+		if tc.ok && code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v, want the 400 of the empty request", tc.body, code, err)
+		}
+		if !tc.ok && (code != http.StatusUnprocessableEntity || err == nil || !strings.Contains(err.Error(), "releaseAfterHours must be a whole number of hours from 0 to 24")) {
+			t.Errorf("%s: %d %v, want 422 with the reason", tc.body, code, err)
+		}
+	}
 }
 
 // AIP-321: the two model keys of a child's variables document, every cell of

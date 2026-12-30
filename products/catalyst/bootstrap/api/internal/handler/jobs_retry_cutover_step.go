@@ -123,6 +123,13 @@ func (h *Handler) retryCutoverStep(ctx context.Context, slug string) (string, er
 		)
 	}
 
+	// The hold before the parent lets go is no failure to re-run (ADR-0061).
+	if status, err := readCutoverStatus(ctx, deps); err == nil {
+		if hold, rests := cutoverRests(status); rests {
+			return "", fmt.Errorf("%s: %w", cutoverRestBody(hold)["detail"], errNotDirectlyRetryable)
+		}
+	}
+
 	// Single-run flag — the same guard HandleCutoverStart uses. Released by
 	// runCutover's `defer bus.endRun()`.
 	bus := h.cutoverBusFor()

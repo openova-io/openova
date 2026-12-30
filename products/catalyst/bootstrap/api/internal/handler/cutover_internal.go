@@ -311,6 +311,9 @@ const (
 	// chart is older than cutoverMinChartVersion, or its version could not be
 	// read at all. No engine was started (#5919).
 	cutoverSpawnChartBelowFloor
+	// cutoverSpawnReleaseHold: the Sovereign stands complete and its parent has
+	// not let go yet (ADR-0061). No source starts the engine before the hold's end.
+	cutoverSpawnReleaseHold
 )
 
 // cutoverSpawnResult carries the outcome of spawnCutoverEngine plus the
@@ -447,6 +450,10 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 		return cutoverSpawnResult{outcome: cutoverSpawnHandoverIncomplete}, nil
 	}
 
+	if _, rests := cutoverRests(status); rests {
+		return cutoverSpawnResult{outcome: cutoverSpawnReleaseHold, status: status}, nil
+	}
+
 	steps, err := listCutoverSteps(ctx, deps)
 	if err != nil {
 		return cutoverSpawnResult{}, fmt.Errorf("step-discovery-failed: %w", err)
@@ -579,6 +586,9 @@ func (h *Handler) runCutoverFromTrigger(w http.ResponseWriter, r *http.Request, 
 			"error":  "cutover-in-progress",
 			"detail": "a cutover is already running on this catalyst-api Pod",
 		})
+	case cutoverSpawnReleaseHold:
+		hold, _ := cutoverRests(res.status)
+		writeJSON(w, http.StatusConflict, cutoverRestBody(hold))
 	case cutoverSpawnChartBelowFloor:
 		// 412 Precondition Failed — the request is well-formed and authorized;
 		// the Sovereign's own installed chart fails a precondition the server
