@@ -110,17 +110,16 @@ func renderTemplate(tmpl, subject string, data json.RawMessage) (string, string,
 
 	case "provision-completed":
 		var d struct {
-			OrgName      string   `json:"org_name"`
-			WorkspaceURL string   `json:"workspace_url"`
-			Apps         []string `json:"apps"`
+			OrgName      string `json:"org_name"`
+			WorkspaceURL string `json:"workspace_url"`
 		}
 		if err := json.Unmarshal(data, &d); err != nil {
 			return "", "", err
 		}
 		if subject == "" {
-			subject = "Your tenant is ready!"
+			subject = "Your Organization is ready"
 		}
-		return templates.ProvisionCompletedEmail(d.OrgName, d.WorkspaceURL, d.Apps), subject, nil
+		return templates.ProvisionCompletedEmail(d.OrgName, d.WorkspaceURL), subject, nil
 
 	case "provision-failed":
 		var d struct {

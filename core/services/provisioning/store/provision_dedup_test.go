@@ -8,9 +8,9 @@ import (
 )
 
 // TestCreateProvisionIfAbsent_RejectsEmptyTenant proves the dedup guard refuses
-// a blank TenantID BEFORE touching Mongo. This matters because the partial
-// unique index that enforces the #3744 dedup is keyed on tenant_id filtered to
-// in-flight statuses — a blank tenant_id would either collide spuriously across
+// a blank TenantID BEFORE touching Mongo. This matters because the #3744
+// dedup looks up the in-flight row by tenant_id and the unique key of a launch
+// begins with it — a blank tenant_id would either collide spuriously across
 // unrelated provisions or never collide at all, defeating the guarantee. The
 // guard makes the precondition explicit instead of relying on index semantics.
 func TestCreateProvisionIfAbsent_RejectsEmptyTenant(t *testing.T) {

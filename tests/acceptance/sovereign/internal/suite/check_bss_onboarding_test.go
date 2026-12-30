@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -40,7 +41,10 @@ type onboardWorld struct {
 	seen, mailed            []string
 	issued, orgReq, provReq map[string]any
 	orgSlug                 string
-	deleted, revoked        bool
+	// The domains the storefront offers and the one the Organization is made
+	// under, whatever was ordered.
+	pool, madeUnder  string
+	deleted, revoked bool
 
 	// The first label of the application's routed host, and where its / sends
 	// a visitor who has no session ("": it answers itself with appStatus).
@@ -191,6 +195,8 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		out(200, w.offer)
 	case path == "/api/catalog/apps":
 		out(200, w.apps)
+	case path == "/order-domains.json":
+		out(200, cmp.Or(w.pool, `{"domains":["omani.homes","omani.trade"]}`))
 	case path == "/api/auth/magic-link":
 		w.mailed = append(w.mailed, fmt.Sprint(body["email"]))
 		out(200, `{"message":"check your email","expires_in_sec":600}`)
@@ -208,7 +214,7 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		out(200, fmt.Sprintf(`{"user":{"email":%q,"role":%q}}`, w.mailed[0], w.role))
 	case path == "/api/tenant/orgs":
 		w.orgReq, w.orgSlug = body, fmt.Sprint(body["slug"])
-		out(200, fmt.Sprintf(`{"id":"t-1","slug":%q,"parent_domain":"omani.homes"}`, w.orgSlug))
+		out(200, fmt.Sprintf(`{"id":"t-1","slug":%q,"parent_domain":%q}`, w.orgSlug, cmp.Or(w.madeUnder, "omani.homes")))
 	case path == "/api/billing/checkout":
 		out(200, w.checkout)
 	case path == "/api/provisioning/start":
@@ -349,7 +355,7 @@ func TestOnboardingJourneyPasses(t *testing.T) {
 	if w.issued["credit_omr"] != float64(5) || w.issued["max_redemptions"] != float64(1) || w.issued["plan_tier"] != "s" {
 		t.Errorf("voucher issued: %v", w.issued)
 	}
-	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["defer_launch"] != true {
+	if fmt.Sprint(w.orgReq["apps"]) != "[a-gh]" || w.orgReq["package_sku"] != "plan.s" || w.orgReq["plan_id"] != "s" || w.orgReq["slug"] != "g01-tag1" || w.orgReq["parent_domain"] != "omani.homes" || w.orgReq["defer_launch"] != true {
 		t.Errorf("organization request: %v", w.orgReq)
 	}
 	if w.provReq["order_id"] != "o-1" || w.provReq["subdomain"] != "g01-tag1" {
@@ -539,6 +545,8 @@ func TestOnboardingJourneyFails(t *testing.T) {
 			delete(w.env, envMailboxPhrase)
 			w.secrets = map[string]string{"a": sovSecret("")}
 		}},
+		{"the storefront offers no domain", "BSS-G01.5", "GET /order-domains.json answered no domain", func(w *onboardWorld) { w.pool = `{"domains":[]}` }},
+		{"another address than the one ordered", "BSS-G01.5", `ordered under "omani.homes" and the Organization was made under "omani.works"`, func(w *onboardWorld) { w.madeUnder = "omani.works" }},
 		{"no mailbox", "BSS-G01.1", "no region (a, b) holds the Secret platform/stalwart-sovereign-conformance", func(w *onboardWorld) { w.env = map[string]string{} }},
 		{"the Sovereign's Secret holds no password", "BSS-G01.1", "[b] the Secret platform/stalwart-sovereign-conformance holds no password", func(w *onboardWorld) {
 			w.env, w.secrets = map[string]string{}, map[string]string{"b": sovSecret("password")}
