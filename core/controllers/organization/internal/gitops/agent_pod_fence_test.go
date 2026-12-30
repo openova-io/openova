@@ -447,6 +447,55 @@ func TestAgentPodFence_FilesAndSwitch(t *testing.T) {
 	}
 }
 
+// The controller may name the model provider's hosts (the allow-list of rule G1
+// in scripts/agent-plane-baseline.yaml) only behind the switch: an Organization
+// that says nothing gets no file with one of its domains, whatever the file is
+// called, and the schema of the field sets no default that could switch it on.
+func TestAgentPodFence_TheDefaultNamesNoProviderHost(t *testing.T) {
+	t.Parallel()
+	named := func(out map[string][]byte) (files []string) {
+		for file, raw := range out {
+			for _, domain := range []string{"anthropic.com", "claude.ai", "claude.com"} {
+				if strings.Contains(string(raw), domain) {
+					files = append(files, file+": "+domain)
+				}
+			}
+		}
+		slices.Sort(files)
+		return files
+	}
+	for _, plan := range []string{"s", "m", "l", "xl", "flexi"} {
+		out, err := Render(Inputs{
+			Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan,
+			SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4",
+			OpenBaoListenerStage: "tls", AuthzListener: true,
+		})
+		if err != nil {
+			t.Fatalf("Render(plan %s): %v", plan, err)
+		}
+		if got := named(out); len(got) != 0 {
+			t.Errorf("plan %s: the default names the model provider in %v", plan, got)
+		}
+		// Switched on, both regions' copies name the three domains: the search finds them.
+		if got := named(agentPodRender(t, plan, true)); len(got) != 6 {
+			t.Errorf("plan %s: switched on, the search finds %v, want three domains in two files", plan, got)
+		}
+	}
+
+	raw, err := os.ReadFile("../../../../../products/catalyst/chart/crds/organization.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, field, found := strings.Cut(string(raw), "\n                agentPodModelProvider:\n")
+	field, _, ended := strings.Cut(field, "\n                owners:\n")
+	if !found || !ended || !strings.Contains(field, "type: boolean") {
+		t.Fatal("spec.agentPodModelProvider was not found in the Organization's schema")
+	}
+	if strings.Contains(field, "default:") {
+		t.Errorf("the schema gives spec.agentPodModelProvider a default:\n%s", field)
+	}
+}
+
 // The switch opens exactly four names on 443/TCP, each a full name, and the
 // DNS answers they are learned from; no address range, wildcard or entity.
 func TestAgentPodFence_TheSwitchOpensExactlyFourNames(t *testing.T) {

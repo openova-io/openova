@@ -5,8 +5,12 @@ forbiddenTools:
 - create_application
 rules:
   G1:
-    max: 7
+    max: 6
     allow:
+    # The controller renders the policy agent-pod-model-provider here, only for an Organization
+    # whose spec.agentPodModelProvider is true (default off): its agent workspace signs in at the
+    # provider itself. TestAgentPodFence_TheDefaultNamesNoProviderHost holds the default closed.
+    - core/controllers/organization/internal/gitops/manifests.go
     - products/agenity/README.md
     - products/agenity/chart/Chart.yaml
     - products/agenity/chart/templates/cilium-egress-networkpolicy.yaml
