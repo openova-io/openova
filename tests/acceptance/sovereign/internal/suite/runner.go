@@ -72,6 +72,9 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if cfg.Console == "" {
 		cfg.Console = "https://console." + cfg.Env + ".omani.works"
 	}
+	if err := checkPart(cfg, os.Getenv); err != nil {
+		return nil, err
+	}
 	single, err := singleRegionMode(cfg)
 	if err != nil {
 		return nil, err
@@ -82,6 +85,9 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	}
 	if RunIn(cfg.RunIn) == RunInSelf {
 		return executeSelf(ctx, cfg, out)
+	}
+	if cfg.Part == runPartTwo {
+		return executePartTwo(ctx, cfg, out, partTwoDeps{})
 	}
 	if cfg.Session == "" {
 		return nil, errors.New("CATALYST_SESSION is not set (see README: scripts/acceptance-sovereign.sh mints one when ACCEPT_MINT=1)")
@@ -113,7 +119,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		for _, h := range holds {
 			_, _ = fmt.Fprintf(out, "%s runs at expected-fail in the local pack (%s): %s\n", h.ID, PackHoldFile, h.Reason)
 		}
-		if checks, err = SelectChecks(manifest, RunIn(cfg.RunIn)); err != nil {
+		if checks, err = selectForPart(manifest, cfg); err != nil {
 			return nil, err
 		}
 	}
@@ -239,6 +245,12 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			fmt.Fprintln(out, "note: --record ignored in discover mode (a discover run certifies nothing)")
 		case r.run.Result == NotMeasured:
 			_, _ = fmt.Fprintln(out, "not recorded: a NOT-MEASURED run writes no record (reach.go)")
+		case cfg.Part == runPartOne:
+			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs)
+			if err != nil {
+				return r.run, fmt.Errorf("partial record: %w", err)
+			}
+			_, _ = fmt.Fprintf(out, "part one sealed %s\n", p)
 		default:
 			p, err := r.run.Write(cfg.RecordDir)
 			if err != nil {
