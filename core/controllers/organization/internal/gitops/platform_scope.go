@@ -400,7 +400,7 @@ type platformTransient struct {
 // The pin test re-reads each figure from its Source.
 var platformTransients = []platformTransient{
 	{
-		Name: "bp-keycloak-keycloak-config-cli", Release: "bp-keycloak",
+		Name: OrgTenantKeycloakRelease + "-keycloak-config-cli", Release: OrgTenantKeycloakRelease,
 		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.keycloakConfigCli.resources (post-install/post-upgrade hook)",
 		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "256Mi", LimitsCPU: "250m", LimitsMemory: "256Mi"}},
 	},

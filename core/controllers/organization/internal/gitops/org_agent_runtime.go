@@ -215,4 +215,4 @@ var agentRuntimeRelease = retiringRelease{
 
 // agentRuntimeDatabase is the CNPG Cluster of the runtime
 // (platform/kagent/chart/templates/organization-postgres.yaml).
-const agentRuntimeDatabase = "bp-kagent-postgres"
+const agentRuntimeDatabase = AgentRuntimeChart + "-postgres"
