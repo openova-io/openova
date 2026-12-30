@@ -48,8 +48,16 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   customer still has, and nothing is written. An order whose Organization is
   deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
   still has, so an older one that lives is named instead; with none left the
-  purchase is a new one. `older` lists the other such orders, newest first, for a
-  client that knows of a deletion before billing does.
+  purchase is a new one. The event says only that an Organization was deleted: it
+  may have been restored since. So before the transaction billing asks the tenant
+  service for the status of each reported Organization of the same purchase, and
+  only a confirmed deletion counts; without an answer the request gets 502 and
+  nothing is written. `older` lists the other such orders, newest first, for a
+  client that knows of a deletion before billing does. `living` names the
+  Organizations of this purchase that were reported deleted and that exist after
+  all, by the tenant service's word: a client whose own list misses one of them
+  does not take it for deleted, and sends `besides_order` only when the customer
+  asked for one more.
 - **One more on purpose:** the customer who was shown that order and wants another
   one sends its id as `besides_order`. Only the order named in `order_id` counts,
   so two such requests at once are one order more, not two. It is an order for another

@@ -153,13 +153,18 @@ export interface EarlierOrder {
   tenantId: string;
   /** The Organizations of the other such orders, newest first. */
   olderTenantIds: string[];
+  /**
+   * Those of them that were reported deleted and that exist after all. One that
+   * is missing from the customer's list is not in it, and not gone.
+   */
+  livingTenantIds: string[];
 }
 
 /** The customer's earlier order of the same purchase, if that is why billing refused. */
 export function alreadyOrdered(e: Refusal): EarlierOrder | null {
   if (e?.status !== 409 || codeOf(e) !== 'already-ordered') return null;
-  const { order_id: orderId, tenant_id: tenantId, older } = JSON.parse(e.body ?? '');
-  return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id) };
+  const { order_id: orderId, tenant_id: tenantId, older, living } = JSON.parse(e.body ?? '');
+  return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id), livingTenantIds: living ?? [] };
 }
 
 export const ATTEMPT_STRINGS = {
@@ -175,6 +180,7 @@ export const ATTEMPT_STRINGS = {
   ordersUnread: 'We could not look up your earlier orders. Nothing was sent. Please try again.',
   orderedTitle: 'You already have this order',
   orderedDetail: 'You ordered the same package with the same apps before, maybe in another tab or on another device. You did not pay again. Open it below, or order one more: that is a second Organization with its own address, and you pay for it as well.',
+  orderedUnlistedDetail: 'You ordered the same package with the same apps before. You did not pay again. Its Organization exists, but it is not in your list, so this page cannot open it: please contact support. Or order one more: that is a second Organization with its own address, and you pay for it as well.',
   organizationOrderedTitle: 'This Organization is already ordered',
   organizationOrderedDetail: 'You ordered this Organization before, and you order an Organization only once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',

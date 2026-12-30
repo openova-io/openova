@@ -20,13 +20,16 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/services/billing/store"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
@@ -54,12 +57,8 @@ func (h *Handler) refuseUnlessOwner(r *http.Request, tenantID string) *callerRef
 	if userID == "" {
 		return &callerRefusal{http.StatusUnauthorized, "missing user identity"}
 	}
-	base := strings.TrimRight(h.TenantURL, "/")
-	if base == "" {
-		base = DefaultTenantURL
-	}
 	status, members, err := readMembers(r.Context(),
-		base+orgroutes.Path(orgroutes.Members, tenantID), r.Header.Get("Authorization"))
+		h.tenantBase()+orgroutes.Path(orgroutes.Members, tenantID), r.Header.Get("Authorization"))
 	switch {
 	case err != nil:
 		slog.Error("checkout: the tenant service cannot answer who owns the organization",
@@ -80,6 +79,14 @@ func (h *Handler) refuseUnlessOwner(r *http.Request, tenantID string) *callerRef
 		return &callerRefusal{http.StatusForbidden, "owner or admin role required"}
 	}
 	return &callerRefusal{http.StatusForbidden, msgNotMember}
+}
+
+// tenantBase is the address of the tenant service without a trailing slash.
+func (h *Handler) tenantBase() string {
+	if base := strings.TrimRight(h.TenantURL, "/"); base != "" {
+		return base
+	}
+	return DefaultTenantURL
 }
 
 type orgMember struct {
@@ -114,4 +121,69 @@ func readMembers(ctx context.Context, address, bearer string) (int, []orgMember,
 		return 0, nil, fmt.Errorf("the tenant service answer is not read: %w", err)
 	}
 	return http.StatusOK, members, nil
+}
+
+// errTenantUnavailable: the tenant service did not say whether an Organization
+// is deleted.
+var errTenantUnavailable = errors.New("the tenant service cannot answer")
+
+// goneOrganizations returns the Organizations of the customer's other orders of
+// this purchase that are deleted now. Billing hears of a deletion by an event,
+// but an Organization may be set back afterwards, and an event may come late or
+// twice; so the owner of that state is asked when the answer decides whether the
+// customer pays again. Without an answer the order is refused: an Organization
+// taken for deleted that lives would let him pay twice without a question.
+// living are the reported ones that exist after all.
+func (h *Handler) goneOrganizations(ctx context.Context, order *store.Order) (gone, living []string, err error) {
+	reported, err := h.Store.ReportedDeleted(ctx, order)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, id := range reported {
+		deleted, err := isDeleted(ctx, h.tenantBase()+"/tenant/internal/tenants/"+url.PathEscape(id)+"/subdomain")
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: organization %s: %w", errTenantUnavailable, id, err)
+		}
+		if deleted {
+			gone = append(gone, id)
+		} else {
+			living = append(living, id)
+		}
+	}
+	return gone, living, nil
+}
+
+// isDeleted reads one Organization from the tenant service's internal route:
+// deleted by its status, or its row is gone (404). Only the service's own answer
+// counts: a 404 without its JSON error comes from something else, and an answer
+// without a status from a version that does not say it.
+func isDeleted(ctx context.Context, address string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		return false, fmt.Errorf("the tenant service answered %d", resp.StatusCode)
+	}
+	var answer struct {
+		Status *string `json:"status"`
+		Error  string  `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
+		return false, fmt.Errorf("the tenant service answer is not read: %w", err)
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound && answer.Error != "":
+		return true, nil
+	case resp.StatusCode == http.StatusOK && answer.Status != nil:
+		return *answer.Status == "deleted", nil
+	}
+	return false, fmt.Errorf("the tenant service answered %d without a status", resp.StatusCode)
 }

@@ -38,6 +38,7 @@ let created = 0; // Organizations ever made: an id is never given twice
 let questions: any[] = []; // "did I order this before?", which names no Organization
 let closed = new Set<string | null>(); // keys a question closed
 let unheard = new Set<string>(); // deleted Organizations billing has not heard of
+let unlisted = new Set<string>(); // restored Organizations this customer is no longer a member of
 let stall = false; // the next checkout is on its way for longer than the browser waits
 let late: (() => unknown) | null = null; // ... and this lets it arrive
 let notOwner = false;
@@ -86,7 +87,8 @@ function watchKeptOrders() {
 // The customer's newest order of the same purchase that he still has, or any for
 // the same Organization, and the older ones (refuseSamePurchase in
 // core/services/billing). Billing hears of a deletion by an event, which may
-// not have arrived: "unheard" holds those Organizations.
+// not have arrived: "unheard" holds those Organizations. One that was reported
+// deleted and exists after all ("unlisted") is named as living.
 const content = (b: any) => JSON.stringify([b.plan_id, b.package_sku, [...b.apps].sort(), [...b.addons].sort(), b.topology ?? 'single-region']);
 function earlier(body: any) {
   let consented = false;
@@ -101,7 +103,8 @@ function earlier(body: any) {
   }
   const [named, ...older] = found;
   if (!named) return null;
-  return { status: 409, body: { error: 'already ordered', code: 'already-ordered', ...named, ...(older.length ? { older } : {}) } };
+  const living = found.map((o) => o.tenant_id).filter((id) => unlisted.has(id));
+  return { status: 409, body: { error: 'already ordered', code: 'already-ordered', ...named, ...(older.length ? { older } : {}), ...(living.length ? { living } : {}) } };
 }
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
@@ -132,7 +135,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
     return { status: 201, body: o };
   }
   if (path === '/api/tenant/orgs' && orgsFailOnce) { orgsFailOnce = false; return { status: 503, body: { error: 'x' } }; }
-  if (path === '/api/tenant/orgs') return ok(orgs);
+  if (path === '/api/tenant/orgs') return ok(orgs.filter((o) => !unlisted.has(o.id)));
   if (path === '/api/billing/checkout' && oldBilling) {
     if (!body.plan_id || !body.tenant_id) return { status: 400, body: { error: 'plan_id and tenant_id are required' } };
     sent.push({ key, body });
@@ -234,7 +237,7 @@ beforeEach(() => {
   answers = new Map(); ended = []; endedUnanswered = [];
   hideAnswer = null; otherTab = null; starts = []; oldBilling = false;
   watchKeptOrders();
-  closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
+  closed = new Set(); unheard = new Set(); unlisted = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
@@ -686,6 +689,41 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       await click(ATTEMPT_STRINGS.orderOneMore);
       expect(ordered()).toBeNull();
       expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2', 'tenant-3']);
+    });
+
+    it('BSS-630: the Organization was restored but is not in his list: nothing is paid until he orders one more', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      unlisted.add('tenant-1');
+      await anotherDevice({ subdomain: 'demo-two' });
+      await press();
+      paidOnce();
+      expect(orgs).toHaveLength(1);
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.orderedTitle);
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.orderedUnlistedDetail);
+      expect(ordered()?.textContent).not.toContain('Organization:');
+      expect(document.body.textContent).not.toContain(ATTEMPT_STRINGS.openOrdered);
+      await click(ATTEMPT_STRINGS.orderOneMore);
+      expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2']);
+      expect(sent.at(-1)!.body.besides_order).toBe('order-1');
+    });
+
+    it('BSS-630: the newest of two Organizations is gone and the older one is restored but not in his list: nothing is paid', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice();
+      await press();
+      await click(ATTEMPT_STRINGS.orderOneMore);
+      expect(orders).toHaveLength(2);
+      orgs[1].status = 'deleted';
+      unheard.add('tenant-2');
+      unlisted.add('tenant-1');
+      await anotherDevice({ subdomain: 'demo-three' });
+      await press();
+      expect(orders).toHaveLength(2);
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.orderedUnlistedDetail);
     });
 
     it.each([['other apps', { apps: ['1', '2'] }], ['the same apps', {}]])('the same Organization with %s: the page says that it was ordered before', async (_name, cart) => {

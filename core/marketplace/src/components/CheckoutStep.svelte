@@ -89,8 +89,9 @@
   // be a second payment for the same purchase.
   let unanswered = $state.raw<CheckoutAttempt | null>(null);
   // The order of this same purchase that billing found: the customer opens its
-  // Organization, or says that he wants one more.
-  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant']; sameOrganization: boolean } | null>(null);
+  // Organization, or says that he wants one more. Without a tenant the
+  // Organization exists but is not in his list, so it cannot be opened here.
+  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant'] | null; sameOrganization: boolean } | null>(null);
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
@@ -539,13 +540,16 @@
 
   // Billing found the same purchase: show the newest one the customer still has.
   // Only when none of their Organizations exists is there no reason to refuse a
-  // new one, so then the order goes on by itself. "asked" is the Organization
-  // this order was for, if it had one.
+  // new one, so then the order goes on by itself. An Organization that is not in
+  // his list although billing knows that it exists is such a reason: a second
+  // payment needs his press. "asked" is the Organization this order was for, if
+  // it had one.
   async function showOrdered(earlier: EarlierOrder, asked?: string) {
+    const ids = [earlier.tenantId, ...earlier.olderTenantIds];
     let tenant: Tenant | undefined;
     try {
       const living = (await readMyOrgs()).filter((o) => o.status !== 'deleted');
-      for (const id of [earlier.tenantId, ...earlier.olderTenantIds]) tenant ??= living.find((o) => o.id === id);
+      for (const id of ids) tenant ??= living.find((o) => o.id === id);
     } catch (e: any) {
       provisionError = e.message;
       checkoutLoading = false;
@@ -558,6 +562,9 @@
         tenant: { id: tenant.id, slug: tenant.slug, console_host: tenant.console_host },
         sameOrganization: tenant.id === asked,
       };
+    }
+    else if (ids.some((id) => earlier.livingTenantIds.includes(id))) {
+      ordered = { orderId: earlier.orderId, tenant: null, sameOrganization: false };
     }
     else await handleCheckout(earlier.orderId);
   }
@@ -883,8 +890,12 @@
         {#if ordered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-ordered">
             <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
+            {#if ordered.tenant}
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{ordered.tenant.slug}</span></p>
             <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
+            {:else}
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ATTEMPT_STRINGS.orderedUnlistedDetail}</p>
+            {/if}
           </div>
         {/if}
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.
@@ -1079,12 +1090,14 @@
           {checkoutLoading ? 'Processing…' : ATTEMPT_STRINGS.button}
         </button>
         {:else if ordered}
+        {#if ordered.tenant}
         <button
-          onclick={() => ordered && openOrganization(ordered.tenant)}
+          onclick={() => ordered?.tenant && openOrganization(ordered.tenant)}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
           {ATTEMPT_STRINGS.openOrdered}
         </button>
+        {/if}
         <button
           onclick={() => handleCheckout(ordered?.orderId)}
           disabled={!quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}

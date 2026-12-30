@@ -82,9 +82,11 @@ func expectBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(micro))
 }
 
-// expectLockedBalance opens the order-and-debit transaction: BEGIN, the
+// expectLockedBalance opens the order-and-debit transaction: the read
+// of the customer's orders before it, BEGIN, the
 // customer row lock, and the balance read under it, in micro-OMR.
 func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
@@ -107,6 +109,13 @@ func expectTenantPaid(mock sqlmock.Sqlmock, paid bool) {
 func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
 		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
+	expectNoOrders(mock)
+}
+
+// expectNoOrders is a read of the customer's paid orders that finds none. It
+// also runs once before the transaction, to learn which of their Organizations
+// the tenant service has to be asked about.
+func expectNoOrders(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, tenant_id, plan_id, COALESCE(package_sku, '')")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "plan_id", "package_sku", "apps",
 			"addons", "topology", "overage_mode", "grow_ceiling", "spend_limit_month"}))

@@ -22,6 +22,8 @@ type oneTenantStore struct {
 	reason string
 	// got is the purchase of the launch that won.
 	got store.Commerce
+	// members are the record's members (restoreOwner).
+	members []store.Member
 }
 
 func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error) {

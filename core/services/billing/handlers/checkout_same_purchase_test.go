@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,8 +175,15 @@ func TestSamePurchase_RefusalWritesNothing(t *testing.T) {
 	}
 }
 
-// deleted lets billing handle the deletion of an Organization.
+// deleted deletes an Organization and lets billing handle the event.
 func (s *keyShop) deleted(tenant string) {
+	s.Helper()
+	s.status[tenant] = answers(http.StatusOK, `{"status":"deleted"}`)
+	s.reportedDeleted(tenant)
+}
+
+// reportedDeleted delivers the event of a deletion.
+func (s *keyShop) reportedDeleted(tenant string) {
 	s.Helper()
 	c := &TenantConsumer{Store: s.h.Store}
 	if err := c.handleTenantDeleted(context.Background(), mkTenantDeletedEvent(tenant, tenant)); err != nil {
@@ -261,4 +269,116 @@ func TestSamePurchase_ListsTheOlderOrders(t *testing.T) {
 	if len(body.Older) != 1 || body.Older[0].OrderID != first || body.Older[0].TenantID != "org-a" {
 		t.Errorf("older = %+v, want the one order %s of org-a", body.Older, first)
 	}
+	// Nobody was asked about an Organization that was never reported deleted.
+	if living := livingIn(t, rec); len(living) != 0 {
+		t.Errorf("living = %q, want none", living)
+	}
+}
+
+func livingIn(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var body struct {
+		Living []string `json:"living"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Living
+}
+
+// An Organization that was deleted and set back to active still has its order: a
+// repeat of the purchase finds it, also when the event of the deletion comes
+// again after the restore, and a second one needs the customer's own word.
+func TestSamePurchase_OfARestoredOrganizationIsNotPaidAgain(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.post("k1", xlFor("org-a"))
+	s.deleted("org-a")
+	s.status["org-a"] = answers(http.StatusOK, `{"status":"active"}`)
+	repeat := s.post("k2", xlFor("org-b"))
+	s.paid(1)
+	seen := s.saysOrdered(repeat, "org-a")
+	question := s.post("", asked(""))
+	s.saysOrdered(question, "org-a")
+	// The storefront orders one more by itself for an Organization its own list
+	// misses, unless this answer says that it exists.
+	for name, rec := range map[string]*httptest.ResponseRecorder{"order": repeat, "question": question} {
+		if living := livingIn(t, rec); !slices.Equal(living, []string{"org-a"}) {
+			t.Errorf("%s: living = %q, want org-a", name, living)
+		}
+	}
+
+	s.reportedDeleted("org-a")
+	s.saysOrdered(s.post("k3", xlFor("org-b")), "org-a")
+	s.paid(1)
+
+	s.saysNew(s.post("", asked(seen)))
+	more := xlFor("org-b")
+	more.BesidesOrder = seen
+	if rec := s.post("k4", more); rec.Code != http.StatusOK {
+		t.Errorf("one more on purpose: status %d %s", rec.Code, rec.Body)
+	}
+	s.paid(2)
+}
+
+// The row of a deleted Organization goes when its installation is removed.
+func TestSamePurchase_OfARemovedOrganizationIsOrderedAgain(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("k1", xlFor("org-a"))
+	s.deleted("org-a")
+	s.status["org-a"] = answers(http.StatusNotFound, `{"error":"tenant not found"}`)
+	s.saysNew(s.post("", asked("")))
+	if rec := s.post("k2", xlFor("org-b")); rec.Code != http.StatusOK {
+		t.Errorf("status %d %s", rec.Code, rec.Body)
+	}
+	s.paid(2)
+}
+
+// While nobody can say whether the Organization still is deleted, the customer
+// neither pays again nor is told that he has no order.
+func TestSamePurchase_WithoutAnAnswerOnTheOrganizationNothingIsPaid(t *testing.T) {
+	noCheckoutLimit(t)
+	for name, answer := range map[string]http.HandlerFunc{
+		"error":              answers(http.StatusInternalServerError, `{"error":"failed to fetch tenant"}`),
+		"no status":          answers(http.StatusOK, `{"id":"org-a","subdomain":"a"}`),
+		"404 of another one": answers(http.StatusNotFound, "404 page not found"),
+		"not readable":       answers(http.StatusOK, "<html>"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newKeyShop(t)
+			s.post("k1", xlFor("org-a"))
+			s.reportedDeleted("org-a")
+			s.status["org-a"] = answer
+			for _, rec := range []*httptest.ResponseRecorder{s.post("k2", xlFor("org-b")), s.post("", asked(""))} {
+				if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), msgTenantUnavailable) {
+					t.Errorf("%d %s, want 502", rec.Code, rec.Body)
+				}
+			}
+			s.paid(1)
+			// Another purchase does not depend on the answer.
+			other := xlFor("org-b")
+			other.Apps = []string{"app-1"}
+			if rec := s.post("k3", other); rec.Code != http.StatusOK {
+				t.Errorf("another purchase: status %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+// A deletion that billing hears of after it asked the tenant service is not
+// confirmed: the order still counts, and the customer is asked.
+func TestSamePurchase_ADeletionHeardOfAfterTheQuestionStillCounts(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("k1", xlFor("org-c"))
+	more := xlFor("org-a")
+	more.BesidesOrder = s.saysOrdered(s.post("", asked("")), "org-c")
+	s.post("k2", more)
+	s.paid(2)
+	s.reportedDeleted("org-a")
+	s.status["org-a"] = func(w http.ResponseWriter, r *http.Request) {
+		s.reportedDeleted("org-c")
+		answers(http.StatusOK, `{"status":"deleted"}`)(w, r)
+	}
+	s.saysOrdered(s.post("k3", xlFor("org-b")), "org-c")
+	s.paid(2)
 }

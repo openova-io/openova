@@ -1090,7 +1090,8 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 // AdminUpdateStatus changes a tenant's status (superadmin only). The status
-// provisioning asks for a launch (setStatus).
+// provisioning asks for a launch (setStatus). Any other status but deleted
+// restores a deleted Organization, and its owner gets it back.
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1188,9 +1189,11 @@ func ownedOrganizationsBody(owned []store.Tenant) map[string][]map[string]string
 // by billing: it enriches order.placed events with the subdomain that
 // store.Order doesn't carry (#105), and it asks before a checkout whether the
 // address can be made as sold (address_refusal, see addressRefusal) and whether
-// anything is to be paid at all (payment_refusal, see paymentRefusal). Only
-// these fields are returned, which keeps the blast radius small even if the
-// path were ever exposed at a gateway by accident.
+// anything is to be paid at all (payment_refusal, see paymentRefusal). Its
+// status tells billing whether an Organization it heard was deleted still is,
+// before a customer pays the same purchase again. Only these fields are
+// returned, which keeps the blast radius small even if the path were ever
+// exposed at a gateway by accident.
 func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -1209,6 +1212,7 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusOK, map[string]string{
 		"id":              t.ID,
 		"subdomain":       t.Slug,
+		"status":          t.Status,
 		"address_refusal": h.addressRefusal(t),
 		"payment_refusal": paymentRefusal(t),
 	})

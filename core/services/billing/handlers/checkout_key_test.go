@@ -104,6 +104,9 @@ type keyShop struct {
 	stranger string
 	prod     *capturingProducer
 	launches *atomic.Int32
+	// status answers the tenant service's internal route by Organization; the
+	// ones not named are active.
+	status map[string]http.HandlerFunc
 }
 
 func newKeyShop(t *testing.T) *keyShop {
@@ -118,9 +121,30 @@ func newKeyShop(t *testing.T) *keyShop {
 		"org-b": {s.user: "owner"},
 		"org-c": {s.user: "owner"},
 	})
-	s.h.TenantURL, s.launches = srv.URL, launches
+	s.h.TenantURL, s.launches, s.status = srv.URL, launches, map[string]http.HandlerFunc{}
+	members := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/tenant/internal/tenants/"), "/subdomain")
+		if !ok {
+			members.ServeHTTP(w, r)
+			return
+		}
+		if answer := s.status[id]; answer != nil {
+			answer(w, r)
+			return
+		}
+		answers(http.StatusOK, `{"id":"x","subdomain":"x","status":"active"}`)(w, r)
+	})
 	s.exec(`DELETE FROM orders`)
 	return s
+}
+
+// answers is a fixed answer of the tenant service.
+func answers(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
 }
 
 func (s *keyShop) scan(into any, q string, args ...any) {

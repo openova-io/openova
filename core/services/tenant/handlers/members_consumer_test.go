@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/tenant/store"
 )
 
 // fakeMembersDeleter records the arguments passed to DeleteMembersByTenant so
@@ -15,6 +16,13 @@ type fakeMembersDeleter struct {
 	calls []string
 	n     int64
 	err   error
+	// tenant is the row the consumer reads; readErr fails that read.
+	tenant  *store.Tenant
+	readErr error
+}
+
+func (f *fakeMembersDeleter) GetTenant(context.Context, string) (*store.Tenant, error) {
+	return f.tenant, f.readErr
 }
 
 func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, error) {
@@ -116,5 +124,17 @@ func TestMembersHandleTenantDeleted_StoreErrorPropagates(t *testing.T) {
 	c := &MembersCleanupConsumer{deleter: fake}
 	if err := c.handleTenantDeleted(context.Background(), mkMembersTenantDeletedEvent("tenant-7", "acme")); err == nil {
 		t.Fatal("expected error to propagate so broker redelivers, got nil")
+	}
+}
+
+// Without the Organization's status nothing is purged: the event comes again.
+func TestMembersHandleTenantDeleted_UnreadStatusPurgesNothing(t *testing.T) {
+	fake := &fakeMembersDeleter{readErr: fmt.Errorf("ferretdb: connection refused")}
+	c := &MembersCleanupConsumer{deleter: fake}
+	if err := c.handleTenantDeleted(context.Background(), mkMembersTenantDeletedEvent("tenant-7", "acme")); err == nil {
+		t.Error("the read error is not returned, so the event is lost")
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("purged %v without knowing the status", fake.calls)
 	}
 }
