@@ -13,12 +13,15 @@
 #       names an image its main containers do not, and none is pulled when the
 #       node holds it; also after an overlay sets another server image. The
 #       same holds for every other long-running workload of the chart;
-#   F4. each long-running pod requests as much of the node's disk as its
-#       containers may write logs (50Mi each at the kubelet's default rotation
-#       of 5 files of 10Mi) and sets no limit on it; the database requests its
-#       scratch volume on top;
+#   F4. each long-running pod that the scheduler places requests as much of the
+#       node's disk as its containers may write logs (50Mi each at the kubelet's
+#       default rotation of 5 files of 10Mi) and sets no limit on it; the
+#       database requests its scratch volume on top;
 #   F5. the upstream chart in vendor/charts/ is the one the render uses and is not in
-#       the package twice.
+#       the package twice;
+#   F6. the pod template of the DaemonSet form of dnsdist is the recorded one:
+#       its pod holds the node's port 53, so a new one starts only after the
+#       old one has stopped, and with one DNS node no name is answered between.
 #
 # Usage: tests/full-node-render.sh [chart_dir]
 set -euo pipefail
@@ -41,6 +44,7 @@ render() { helm template powerdns . --namespace powerdns --api-versions postgres
 render > "$TMP/r.yaml"
 render --set dnsdist.hostPortMode=true > "$TMP/hostport.yaml"
 render --set powerdns.image.repository=registry.example/pdns --set powerdns.image.tag=9 > "$TMP/image.yaml"
+render --set dnsdist.hostPortMode=true --set dnsdist.edgeNodesOnly=true > "$TMP/edge.yaml"
 render --set postgres.cluster.instances=2 > "$TMP/two.yaml"
 
 q() { yq ea -N "$1" "$2"; }
@@ -90,7 +94,7 @@ disk() { # what, least MiB, requests (one a line), limits
   if [ "$sum" -ge "$2" ]; then pass "F4 $1 requests ${sum}Mi, at least $2Mi"; else fail "F4 $1 requests ${sum}Mi of the node's disk, want at least $2Mi"; fi
   want "F4 $1: no limit" "$(tr -d '\n' <<<"$4" | sed 's/null//g')" ""
 }
-for w in "Deployment powerdns r" "Deployment dnsdist r" "DaemonSet dnsdist hostport"; do
+for w in "Deployment powerdns r" "Deployment dnsdist r"; do
   read -r kind name file <<<"$w"
   p="$(pod "$kind" "$name")"
   n="$(q "$p | (.containers + (.initContainers // [])) | length" "$TMP/$file.yaml")"
@@ -112,6 +116,20 @@ elif grep -q 'zoneName is not supported' "$TMP/err"; then
 else
   fail "F5 a zoneName: $(tail -1 "$TMP/err")"
 fi
+
+echo "[bp-powerdns] F6: the DaemonSet form of dnsdist does not roll"
+yq '... comments=""' tests/fixtures/dnsdist-daemonset-pod.yaml > "$TMP/recorded.yaml"
+same() { # what, render, what to leave out
+  q "select(.kind == \"DaemonSet\" and .metadata.name == \"dnsdist\") | .spec.template | del($3) | ... comments=\"\"" "$TMP/$2.yaml" > "$TMP/pod.yaml"
+  if [ -s "$TMP/pod.yaml" ] && diff "$TMP/recorded.yaml" "$TMP/pod.yaml"; then
+    pass "F6 $1: the recorded pod template"
+  else
+    fail "F6 $1: the pod template differs from tests/fixtures/dnsdist-daemonset-pod.yaml. Every installation replaces these pods and closes port 53 of each node meanwhile: record the new one there only if the change is worth it"
+  fi
+}
+same "on every node" hostport .spec.nothing
+same "on the edge nodes" edge .spec.nodeSelector
+want "F6 the edge form's node selector" "$(q "$(pod DaemonSet dnsdist) | .nodeSelector[\"catalyst.openova.io/node-role\"]" "$TMP/edge.yaml")" edge
 
 if [ "$FAIL" -ne 0 ]; then
   echo "FAIL: the name server does not outlast a full node" >&2

@@ -359,11 +359,12 @@ powerdns:
     requests:
       cpu: 100m
       memory: 128Mi
-      # Under disk pressure the kubelet puts out first the pods that use
-      # more of the node's disk than they request. This pod uses its logs:
-      # at most 5 files of 10Mi (the kubelet's default rotation) for each
-      # of its two containers, and a few KiB of rendered config. No limit:
-      # a pod over one is evicted also when the node has room.
+      # The scheduler reserves this much of the node's disk for the pod: its
+      # logs, at most 5 files of 10Mi (the kubelet's default rotation) for
+      # each of its two containers, and a few KiB of rendered config. The
+      # kubelet does not weigh it for a pod of this class, which it never
+      # evicts; it does if an overlay sets a lower class. No limit: it would
+      # do nothing for this class.
       ephemeral-storage: 128Mi
     limits:
       cpu: 500m
@@ -569,9 +570,11 @@ postgres:
       requests: { cpu: 50m, memory: 128Mi, ephemeral-storage: 512Mi }
       limits:   { cpu: 500m, memory: 512Mi }
     # The name server cannot answer without its database: the same class and
-    # the same toleration (powerdns.priorityClassName above). The database
-    # writes to its own volume of storageSize, not to the node's disk, so it
-    # does not feed the pressure it tolerates.
+    # the same toleration (powerdns.priorityClassName above). On a storage
+    # class of the cloud the database writes to a volume of its own, not to
+    # the node's disk. On a class that keeps its volumes on the node (the
+    # local pack's) the data lies on that disk and grows there also under
+    # pressure; it is tolerated all the same, as no name is answered without it.
     priorityClassName: system-cluster-critical
     tolerations:
       - key: node.kubernetes.io/disk-pressure
@@ -634,10 +637,14 @@ dnsdist:
     qpsPerSource: 100               # queries/sec per source IP
     blockSeconds: 60                # how long a violator stays blocked
   resources:
-    # ephemeral-storage: the log of its one container, as for powerdns above;
-    # the root file system is read-only.
-    requests: { cpu: 50m, memory: 64Mi, ephemeral-storage: 64Mi }
+    requests: { cpu: 50m, memory: 64Mi }
     limits:   { cpu: 250m, memory: 256Mi }
+  # The Deployment form's request for the node's disk: the log of its one
+  # container, as for powerdns above; the root file system is read-only. The
+  # DaemonSet form does not get it: it is bound to its node, so there is
+  # nothing to schedule, and a changed pod template closes the node's port 53
+  # while its one pod is replaced.
+  deploymentEphemeralStorageRequest: 64Mi
   # Timings of the two probes of the dnsdist container. Both are a TCP
   # connect to its own DNS listener (port 53, the dns-tcp port) on the pod's
   # address, in both modes (templates/dnsdist.yaml). The ClusterPolicy
