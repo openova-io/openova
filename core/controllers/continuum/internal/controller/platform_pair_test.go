@@ -118,12 +118,16 @@ func (l platformLocal) Observe(_ context.Context, ts []observe.Target) map[strin
 	for _, t := range ts {
 		l.s.asked[l.region] = t.HelmRelease
 		db := l.s.dbs[l.region]
+		running := transition.False
+		if db.primary {
+			running = transition.True
+		}
 		out[t.Key()] = transition.MemberStatus{
 			// The slot HelmRelease's spec.values carry no contract (valuesFrom);
 			// the applied primary is the Cluster annotation.
 			Observed: true, AppliedPrimary: l.s.applied[l.region], ReleaseReady: true,
 			DB: transition.DBStatus{Found: true, Cluster: "cnpg-pair-" + l.region, Primary: db.primary, Ready: true,
-				DemotionToken: db.demTok, LastPromotionToken: db.lastProm, TopologyPrimary: l.s.applied[l.region]},
+				DemotionToken: db.demTok, LastPromotionToken: db.lastProm, RunningPrimary: running, TopologyPrimary: l.s.applied[l.region]},
 		}
 	}
 	return out

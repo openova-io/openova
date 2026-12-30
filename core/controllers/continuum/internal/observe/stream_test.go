@@ -140,9 +140,13 @@ func TestAnOldWriterThatCameBackIsNeverTheStandby(t *testing.T) {
 			s := &transition.StandbyStream{Peer: "db-b", Pinned: waits}
 			readStream(strings.NewReader(metrics("0", "1", c)), nil, s)
 			st := func(primary bool, s *transition.StandbyStream) transition.RegionView {
+				running := transition.False
+				if primary {
+					running = transition.True
+				}
 				return transition.RegionView{Reachable: true, LastSeen: now, Members: map[string]transition.MemberStatus{m.Key(): {
 					Observed: true, AppliedPrimary: "b", ReleaseReady: true,
-					DB: transition.DBStatus{Found: true, Ready: true, Primary: primary, PeerRule: true, Standby: s}}}}
+					DB: transition.DBStatus{Found: true, Ready: true, Primary: primary, RunningPrimary: running, PeerRule: true, Standby: s}}}}
 			}
 			v := transition.View{Now: now, Regions: map[string]transition.RegionView{"b": st(true, s), "a": st(false, nil)},
 				Files: map[string]map[string]transition.FileView{m.Key(): {
