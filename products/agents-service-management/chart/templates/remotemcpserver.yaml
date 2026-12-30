@@ -1,0 +1,25 @@
+{{- include "agents-service-management.validate" . }}
+{{- /*
+The operations records as the MCP server the agents read with: kagent makes no
+Agent Ready whose template names a server that does not exist. With
+tokenPassthrough the runtime sends the caller's own bearer token, and the
+records answer for the Organization that token names, so no key is stored here.
+The controller's tool discovery has no caller token, so it is off (label
+kagent.dev/discovery): an agent names the tools it uses.
+*/ -}}
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: ops-records
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agents-service-management.labels" (dict "name" "ops-records" "ctx" .) | nindent 4 }}
+    kagent.dev/discovery: "disabled"
+spec:
+  description: The operations records, read with the rights of the caller.
+  url: {{ .Values.opsRecords.url | quote }}
+  protocol: STREAMABLE_HTTP
+  timeout: 30s
+  sseReadTimeout: 5m0s
+  terminateOnClose: true
+  tokenPassthrough: true

@@ -832,7 +832,7 @@ spec:
             # default of agentTokens.callers in values.yaml: the conformance
             # entry and the agent workspace of each Organization.
             - name: CATALYST_AGENT_TOKEN_CALLERS
-              value: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
+              value: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
             # CATALYST_OPENBAO_CA_FILE (SEC-330) — empty, as the Helm twin
             # renders it without global.sovereignFQDN: this copy runs no store
             # listener, and a store client trusts the system roots.

@@ -21,6 +21,9 @@ helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version }}
 {{- if not (regexMatch "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$" (toString $v.language)) }}
 {{- fail "language must be a BCP 47 language tag, for example en or de-CH" }}
 {{- end }}
+{{- if not (regexMatch "^https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9/_.-]*$" (toString $v.opsRecords.url)) }}
+{{- fail "opsRecords.url must be the http or https address of the tool endpoint, with no credentials and no query" }}
+{{- end }}
 {{- if not (kindIs "string" $v.organizationName) }}
 {{- fail "organizationName must be a string" }}
 {{- end }}

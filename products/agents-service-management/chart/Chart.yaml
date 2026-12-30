@@ -24,11 +24,13 @@ type: application
 # appVersion 0.5.0 (AIP-245): the fixer: AgentTemplate + Agent, the same
 # Harness, model alias, strict schema and six read tools, and a second binding,
 # propose_change of the RemoteMCPServer openova-mcp (a pull request a person
-# merges) + fixer.md and fixer.json in the ConfigMaps. The chart version is
+# merges) + fixer.md and fixer.json in the ConfigMaps.
+# appVersion 0.6.0 (AIP-622): the RemoteMCPServer ops-records, which every agent
+# names and nothing made, so no agent became Ready. The chart version is
 # release-owned (FND-011): the release writer of blueprint-release.yaml bumps
 # it after the merge.
 version: 0.1.4
-appVersion: 0.5.0
+appVersion: 0.6.0
 keywords:
   - agents
   - kagent

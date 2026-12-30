@@ -1181,13 +1181,14 @@ services:
 # ["{organization}"], admits the ServiceAccount <name> of every namespace
 # of an Organization (label openova.io/organization), for that Organization
 # only. The default has two entries: the one the gate checks need on a
-# fresh Sovereign, and the agent workspace (bp-agenity, ServiceAccount
+# fresh Sovereign (the test agent and the three service-management agents of
+# the Organization conformance), and the agent workspace (bp-agenity, ServiceAccount
 # agenity, agent agenity) of each Organization, with no values commit per
 # Organization; neither names an Organization wildcard. Any other workload
 # may ask for a token only after a values commit adds its entry. A value
 # that does not parse makes the route answer 503 agent-tokens-misconfigured.
 agentTokens:
-  callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
+  callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe", "correlator", "investigator", "scribe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
 
 # ─── provisioner: who reaches a new Sovereign's API port (NET-011) ────────
 # A new Sovereign opens its Kubernetes API port 6443 to its own addresses
