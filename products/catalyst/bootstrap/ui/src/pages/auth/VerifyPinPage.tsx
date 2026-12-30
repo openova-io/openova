@@ -21,6 +21,7 @@ import { PinInput6 } from '@/components/PinInput6'
 import { API_BASE, isCatalystZeroURL } from '@/shared/config/urls'
 import { markAuthed, sanitizeNextParam } from '@/app/auth-gate'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { UNREACHABLE, refusalText } from '@/shared/lib/signInErrors'
 import { useSignInMailFailed } from '@/shared/lib/useSignInMailFailed'
 
 type State = 'idle' | 'verifying' | 'error'
@@ -74,6 +75,8 @@ export function VerifyPinPage() {
     if (value.length !== 6) return
     setState('verifying')
     setErrorMsg('')
+    // What a failure of this request says; once it is answered, the answer decides.
+    let failure = UNREACHABLE
     try {
       const res = await fetch(`${API_BASE}/v1/auth/pin/verify`, {
         method: 'POST',
@@ -81,10 +84,9 @@ export function VerifyPinPage() {
         credentials: 'include',
         body: JSON.stringify({ email, pin: value, requestId }),
       })
-      const body = (await res.json().catch(() => ({}))) as {
+      const body = ((await res.json().catch(() => null)) ?? {}) as {
         ok?: boolean
         error?: string
-        detail?: string
         attemptsRemaining?: number
         // G113 #2725 Option B Step 6 (2026-06-02): when catalyst-api
         // has CATALYST_OIDC_PROVIDER_ENABLED + SOVEREIGN_FQDN set,
@@ -95,6 +97,7 @@ export function VerifyPinPage() {
         // Harbor / OpenBao) succeeds silently — no second login form.
         kcBrokerURL?: string
       }
+      failure = refusalText(body)
       if (res.ok && body.ok) {
         // Mark the rootRoute auth gate (#1090 cluster A2) as satisfied
         // BEFORE navigating. The catalyst_session cookie just set is
@@ -180,12 +183,7 @@ export function VerifyPinPage() {
         return
       }
       if (res.status === 401 && body.error === 'pin-invalid') {
-        const remaining = body.attemptsRemaining ?? 0
-        setErrorMsg(
-          remaining > 0
-            ? `Code incorrect. ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} remaining.`
-            : 'Code incorrect.',
-        )
+        setErrorMsg(failure)
         setPin('')
         setResetCounter((n) => n + 1)
         setState('error')
@@ -201,10 +199,10 @@ export function VerifyPinPage() {
         })
         return
       }
-      setErrorMsg(body.detail ?? body.error ?? `HTTP ${res.status}`)
+      setErrorMsg(failure)
       setState('error')
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Network error')
+    } catch {
+      setErrorMsg(failure)
       setState('error')
     }
   }

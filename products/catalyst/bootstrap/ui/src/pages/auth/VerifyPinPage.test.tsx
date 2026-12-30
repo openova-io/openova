@@ -293,3 +293,50 @@ describe('VerifyPinPage — what it says about the mail', () => {
     expect(read).toHaveBeenCalledTimes(reads)
   })
 })
+
+describe('VerifyPinPage — what it says when the code is not taken', () => {
+  const DOWN =
+    'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.'
+  const refusal = (error: string, more = {}) =>
+    JSON.stringify({ error, detail: 'words for the log', ...more })
+
+  it.each<[string, number, string, string]>([
+    [
+      'a wrong code',
+      401,
+      refusal('pin-invalid', { attemptsRemaining: 1 }),
+      'Code incorrect. 1 attempt remaining.',
+    ],
+    [
+      'org-membership-required',
+      403,
+      refusal('org-membership-required'),
+      'This address does not belong to this Organization. Use another address, or ask an owner of the Organization to add you.',
+    ],
+    [
+      'org-membership-unavailable',
+      503,
+      refusal('org-membership-unavailable'),
+      'We could not check your access to this Organization. Wait a moment, then request a new code.',
+    ],
+    ['auth-unconfigured', 503, refusal('auth-unconfigured'), DOWN],
+    ['user-provisioning-failed', 502, refusal('user-provisioning-failed'), DOWN],
+    ['session-signing-failed', 500, refusal('session-signing-failed'), DOWN],
+    ['a page of a gateway', 502, '<html>Bad gateway</html>', DOWN],
+    ['an empty JSON answer', 500, 'null', DOWN],
+  ])('%s', async (_, status, body, text) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status })))
+    render(<VerifyPinPage />)
+    fireEvent.click(screen.getByTestId('pin-complete-stub'))
+    expect((await screen.findByTestId('verify-error')).textContent).toBe(text)
+  })
+
+  it('no answer', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    render(<VerifyPinPage />)
+    fireEvent.click(screen.getByTestId('pin-complete-stub'))
+    expect((await screen.findByTestId('verify-error')).textContent).toBe(
+      'We could not reach the sign-in service. Check your connection and try again.',
+    )
+  })
+})

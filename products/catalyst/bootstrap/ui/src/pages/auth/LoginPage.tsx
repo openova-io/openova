@@ -11,34 +11,14 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { z } from 'zod'
 import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
 import { sanitizeNextParam } from '@/app/auth-gate'
+import { INVALID_ADDRESS, UNREACHABLE, isAddress, refusalText } from '@/shared/lib/signInErrors'
 
 type State = 'idle' | 'sending' | 'error'
-
-// The same rule and sentence as the other pages of this layout. The API
-// refuses a malformed address too; this only answers without a request.
-const INVALID_ADDRESS = 'Enter a valid email address'
-const addressSchema = z.string().email(INVALID_ADDRESS)
-
-// What the page says when a request fails: what happened and what to do.
-// The server's own words are for its log and are never shown.
-const UNREACHABLE =
-  'We could not reach the sign-in service. Check your connection and try again.'
-const SIGN_IN_DOWN =
-  'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.'
-const REFUSALS = new Map([
-  ['email-invalid', INVALID_ADDRESS],
-  [
-    'email-rejected',
-    'We could not send a code to this address. Check the address, or ask your administrator.',
-  ],
-  ['email-send-failed', 'We could not send the code. Try again in a few minutes.'],
-])
 
 interface IssueReply {
   ok?: boolean
@@ -47,13 +27,6 @@ interface IssueReply {
   sent?: boolean
   error?: string
   retryAfterSec?: number
-}
-
-function refusalText(reply: IssueReply): string {
-  if (reply.error === 'pin-rate-limited') {
-    return `Please wait ${Number(reply.retryAfterSec) || 60}s before requesting another code.`
-  }
-  return REFUSALS.get(reply.error ?? '') ?? SIGN_IN_DOWN
 }
 
 /**
@@ -80,20 +53,18 @@ export function LoginPage() {
   // 'code expired', TC-R-060 'wrong attempts'). Keep these phrases
   // verbatim — they are the user-visible contract.
   const [errorMsg, setErrorMsg] = useState<string>(
-    initialError === 'pin-expired'
-      ? 'Your sign-in code expired. Request a new one.'
-      : initialError === 'attempts-exceeded'
-        ? 'Too many wrong attempts. Request a new code.'
-        : initialError === 'flow_changed'
-          ? 'The sign-in flow has changed. Enter your email to receive a 6-digit code.'
-          : '',
+    initialError === 'pin-expired' || initialError === 'attempts-exceeded'
+      ? refusalText({ error: initialError })
+      : initialError === 'flow_changed'
+        ? 'The sign-in flow has changed. Enter your email to receive a 6-digit code.'
+        : '',
   )
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
     const address = email.trim()
     if (!address) return
-    if (!addressSchema.safeParse(address).success) {
+    if (!isAddress(address)) {
       setErrorMsg(INVALID_ADDRESS)
       setState('error')
       return

@@ -1127,7 +1127,7 @@ export function StepReview() {
         }}
         initialEmail={store.orgEmail}
         title="Sign in to launch"
-        subtitle="We'll email you a 6-digit PIN. Your wizard answers stay exactly as you left them."
+        subtitle="We'll email you a 6-digit code. Your wizard answers stay exactly as you left them."
       />
     </StepShell>
   )
