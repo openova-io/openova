@@ -17,6 +17,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 )
 
 func main() {
@@ -77,7 +78,9 @@ func main() {
 		Store:       domainStore,
 		Producer:    publisher,
 		CNAMETarget: cnameTarget,
-		TenantURL:   tenantURL,
+		// The domains a free subdomain can be registered under.
+		Pool:      orgpool.FromEnv(),
+		TenantURL: tenantURL,
 	}
 
 	// Start the tenant-events consumer so tenant.deleted cascades remove

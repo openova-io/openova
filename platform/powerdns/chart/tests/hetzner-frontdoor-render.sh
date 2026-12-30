@@ -43,7 +43,8 @@
 #   8. ITS PLACE: a pod bound to one node cannot go elsewhere when that node is
 #      full, so every host-port form carries priorityClassName
 #      system-node-critical and the scheduler preempts ordinary pods for it.
-#      The Deployment, which can run on any node, carries no class.
+#      The Deployment, which can run on any node, never carries that class; it
+#      carries system-cluster-critical (full-node-render.sh says why).
 
 set -euo pipefail
 
@@ -228,17 +229,19 @@ fi
 echo "[bp-powerdns] Case 7: PASS"
 
 # ── Case 8: the host-port front takes its place on a full node ──
-echo "[bp-powerdns] Case 8: every host-port form carries system-node-critical, the Deployment carries no class"
+echo "[bp-powerdns] Case 8: every host-port form carries system-node-critical, the Deployment system-cluster-critical"
 for form in hz_dnsdist edge_dnsdist move_dnsdist; do
   if [ "$(grep -cE '^      priorityClassName: system-node-critical$' <<<"${!form}" || true)" -ne 1 ]; then
     echo "FAIL: $form: the host-port DaemonSet must carry priorityClassName: system-node-critical, or it stays Pending (Insufficient cpu, no preemption victims) on a node that ordinary pods filled first"
     exit 1
   fi
 done
-if grep -qE 'priorityClassName:' <<<"$def_dnsdist$dep_edge"; then
-  echo "FAIL: the dnsdist Deployment is bound to no node and must not carry a node-critical class"
-  exit 1
-fi
+for form in def_dnsdist dep_edge; do
+  if [ "$(grep -E 'priorityClassName:' <<<"${!form}" || true)" != '      priorityClassName: system-cluster-critical' ]; then
+    echo "FAIL: $form: the dnsdist Deployment is bound to no node and must not carry a node-critical class; it carries system-cluster-critical"
+    exit 1
+  fi
+done
 echo "[bp-powerdns] Case 8: PASS"
 
 echo "[bp-powerdns] All Hetzner front-door render-contract cases PASS"

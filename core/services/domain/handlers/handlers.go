@@ -15,6 +15,7 @@ import (
 	"github.com/openova-io/openova/core/services/domain/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
@@ -26,6 +27,9 @@ type Handler struct {
 	// an events.MultiPublisher wired to NATS only.
 	Producer    events.BrokerPublisher
 	CNAMETarget string // e.g., openova.io
+	// Pool is the installation's domain pool: the domains a free subdomain can
+	// be registered under.
+	Pool orgpool.Pool
 	// TenantURL is the internal base URL for the tenant service
 	// (e.g., http://tenant.org-services.svc.cluster.local:8083). Used for cross-service
 	// membership checks. When empty, authorization helpers fall back to
@@ -167,16 +171,20 @@ func (h *Handler) RegisterSubdomain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Subdomain = strings.ToLower(strings.TrimSpace(req.Subdomain))
-	req.TLD = strings.ToLower(strings.TrimSpace(req.TLD))
+	req.TLD = orgpool.Normalize(req.TLD)
 
 	if err := validateSubdomain(req.Subdomain); err != nil {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	if !store.IsAllowedTLD(req.TLD) {
-		respond.Error(w, http.StatusBadRequest, fmt.Sprintf("TLD %q is not available; choose from: %s",
-			req.TLD, strings.Join(store.AllowedTLDs, ", ")))
+	// A subdomain needs a domain: without one there is nothing to register.
+	if req.TLD == "" {
+		respond.Error(w, http.StatusBadRequest, "tld is required")
+		return
+	}
+	if _, err := h.Pool.Resolve(req.TLD); err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -487,10 +495,10 @@ func (h *Handler) CheckAvailability(w http.ResponseWriter, r *http.Request) {
 	tld := r.PathValue("tld")
 
 	subdomain = strings.ToLower(strings.TrimSpace(subdomain))
-	tld = strings.ToLower(strings.TrimSpace(tld))
+	tld = orgpool.Normalize(tld)
 
-	if !store.IsAllowedTLD(tld) {
-		respond.Error(w, http.StatusBadRequest, fmt.Sprintf("TLD %q is not available", tld))
+	if _, err := h.Pool.Resolve(tld); err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

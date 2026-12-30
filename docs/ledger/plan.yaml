@@ -71139,3 +71139,70 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "What an Organization installs is what its Blueprint's schema describes, in the Organization's own namespaces. Before, read by the independent reader of the repair of the agent workspace and shown by a render: parameters of an Application that its Blueprint's schema does not name reach the chart unchanged, the release of an Application names no account of its own, and the admission rules on hosts speak of one route kind. When done a schema refuses fields it does not name, the install route of an Organization takes the Blueprints listed for Organizations alone, the release of an Application runs with an account that may write into the Organization's namespaces only, and the rule on hosts covers every route kind and the Gateway. A decision record says how an older Application gets its account. Proof: a render per part that is refused, the controller's tests of the release account in every region, and a check in the acceptance suite that installs with a field the schema does not name and reads the refusal."
+- id: AIP-632
+  title: "An agent's tools change the Applications of its own project and of no other"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/chart-tests-pr.yaml
+  - .github/workflows/test-bootstrap-api.yaml
+  - core/controllers/application/**
+  - core/controllers/pkg/**
+  - docs/RUNBOOKS.md
+  - docs/contracts/model-contract.md
+  - platform/postgres/**
+  - products/agenity/**
+  - products/catalyst/bootstrap/api/**
+  - products/catalyst/chart/**
+  - products/openova-mcp/**
+  - scripts/**
+  - tools/guards/cmd/installation-literals/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An agent of an Organization's workspace installs and changes Applications through its tools, limited to the Applications of its own project. It may install only a Blueprint that itself says an agent may install it and that is listed, and it may change only the number of instances and the version; it never enables or disables one, never sets a free text and never a host name. A person keeps every right as before. Before, shown on a running environment: the tools only read or proposed a change, and a token of an agent was bound to its Organization, not to a project."
+- id: SEC-651
+  title: "A product pipeline stores an outside credential with its own workload token"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - docs/contracts/C9-mutating-routes.yaml
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - products/catalyst/bootstrap/api/internal/usercredential/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product's delivery pipeline stores the credential of an outside service for its own Application with its own short-lived workload token, with nobody signed in and with no role of its own in the key store. Before, shown on a running environment: the route took only a person's session, and three credentials of two products waited for a hand."

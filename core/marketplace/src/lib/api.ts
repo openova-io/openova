@@ -402,6 +402,15 @@ export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
+// The domains this installation makes customer addresses under, its default
+// first: a file the chart mounts into the storefront's own web server, from the
+// values the tenant and provisioning services judge an order by.
+export const getPoolDomains = async (): Promise<{ domains: string[] }> => {
+  const res = await fetch('/order-domains.json');
+  if (!res.ok) throw new RequestError('the domains could not be read', res.status, await res.text());
+  return res.json();
+};
+
 // Billing
 export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {
   if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);

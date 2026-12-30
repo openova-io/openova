@@ -2,15 +2,15 @@
 // bridge for the self-sovereignty cutover.
 //
 // Root cause (#5359, live-proven on one installation: on a
-// 2-region Sovereign the 11-step cutover chain runs its Jobs in the
-// CONTROL-PLANE (region-A) cluster only. Steps 04/05/06/08 pivoted only
+// 2-region Sovereign the cutover chain runs its Jobs in the
+// CONTROL-PLANE (region-A) cluster only. Its steps pivoted only
 // region-A; region-B's Flux GitRepository stayed on github.com, all 64
 // HelmRepositories on ghcr.io, node images on quay.io — yet
-// cutoverComplete=true was earned because the step-08 deny-egress proof
+// cutoverComplete=true was earned because egress-block-test's deny-egress proof
 // never touched region-B. cc=true was a FALSE POSITIVE for Pillar-5.
 //
-// The chart-side fix (bp-self-sovereign-cutover 0.1.151) teaches steps
-// 05/06/08 to run a region-B leg with `kubectl --kubeconfig` against each
+// The chart-side fix (bp-self-sovereign-cutover 0.1.151) teaches its steps
+// to run a region-B leg with `kubectl --kubeconfig` against each
 // secondary region. The Jobs run in region-A, so they need the secondary
 // regions' kubeconfigs — which the platform ALREADY holds: the chroot
 // catalyst-api's PVC carries `<kubeconfigsDir>/<depID>-<regionKey>.yaml`
@@ -39,7 +39,7 @@
 //   - MULTI-REGION Sovereign → the Secret MUST carry every expected
 //     secondary region. If the deployment record says N-1 secondaries
 //     exist but fewer kubeconfigs can be resolved/read, the run FAILS
-//     LOUDLY before step 1 — a cutover that would silently skip
+//     LOUDLY before the first step — a cutover that would silently skip
 //     region-B is the exact false-positive #5359 exists to kill.
 //
 // Idempotent: create-or-update with fully-replaced data (stale region
@@ -362,7 +362,7 @@ func sanitizeSecondaryRegionKey(key string) string {
 //
 // Fail-loud contract (#5359): on a deployment whose spec expects
 // secondaries, an unreadable/missing kubeconfig or a failed Secret write
-// returns an error — runCutover aborts BEFORE step 1 rather than running
+// returns an error — runCutover aborts BEFORE the first step rather than running
 // a chain whose region-B legs would silently no-op into a false-positive
 // cc=true.
 func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, deps *cutoverDeps) (int, error) {
@@ -777,7 +777,7 @@ func describeEndpoint(raw string) string {
 // watch-loss, where a leaked default-deny egress policy on region-B would
 // freeze its CSI attaches exactly as it did on region-A (seen three times).
 // Best-effort per region: an unreachable secondary (possibly mid region
-// outage) is logged and skipped — the next step-08 leg deletes-before-
+// outage) is logged and skipped — the next egress-block-test leg deletes-before-
 // apply so a stale policy also self-heals on re-run.
 func (h *Handler) reapSecondaryCutoverEgressPolicies(ctx context.Context) {
 	dep := h.resolveCutoverDeployment()

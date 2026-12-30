@@ -15,7 +15,11 @@ import (
 )
 
 // oneProvision is a store that holds the provision p1 of the Organization org-a.
-type oneProvision struct{ p *store.Provision }
+// The two reads use only its two reads: the rest of the store is not there.
+type oneProvision struct {
+	provisionStore
+	p *store.Provision
+}
 
 func (s oneProvision) GetProvision(_ context.Context, id string) (*store.Provision, error) {
 	if id == s.p.ID {
@@ -75,7 +79,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 			{"the owner, the tenant service is down", bearerOf(t, "u-owner"), down.URL, http.StatusBadGateway},
 			{"no token, the tenant service is down", "", down.URL, http.StatusUnauthorized},
 		} {
-			h := &Handler{Provisions: oneProvision{p}, TenantURL: c.tenantURL}
+			h := &Handler{Provisions: oneProvision{p: p}, TenantURL: c.tenantURL}
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			if c.bearer != "" {
 				req.Header.Set("Authorization", c.bearer)
@@ -104,7 +108,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 // first one is written; an unknown provision is a 404 to the superadmin role,
 // and of an Organization a caller is no member of he does not learn even that.
 func TestProvisionReads_NoStepsAndNoProvision(t *testing.T) {
-	h := &Handler{Provisions: oneProvision{&store.Provision{ID: "p1", TenantID: "org-a", Status: "pending"}}, TenantURL: tenantFake(t).URL}
+	h := &Handler{Provisions: oneProvision{p: &store.Provision{ID: "p1", TenantID: "org-a", Status: "pending"}}, TenantURL: tenantFake(t).URL}
 	admin := signedAs(t, callerTestSecret, jwt.MapClaims{"sub": "x", "role": "superadmin"})
 	for _, c := range []struct {
 		path, bearer string

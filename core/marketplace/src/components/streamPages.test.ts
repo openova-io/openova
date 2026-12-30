@@ -136,6 +136,10 @@ describe('LaunchingStep', () => {
     Source.all[0].send(PROVISION);
     await wait(500);
     expect(text()).toContain('Something went wrong at the Provisioning vCluster stage');
+    // what happens next, and no way that leads to a second order
+    expect(text()).toContain('Your order stays on record: please do not order or pay again.');
+    expect(text()).toContain('they can start the setup again');
+    expect(document.querySelector('a[href="/checkout"]')).toBeNull();
     expect(Source.all[0].readyState).toBe(2);
     expect(bearerOf(PROV)).toEqual(['Bearer tok-hand', 'Bearer tok-hand']);
     unmount(page);

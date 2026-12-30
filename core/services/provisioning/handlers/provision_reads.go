@@ -10,25 +10,14 @@ package handlers
 // customer bought with.
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
-// provisionStore is the part of the store the two reads use.
-type provisionStore interface {
-	GetProvision(ctx context.Context, id string) (*store.Provision, error)
-	GetProvisionByTenant(ctx context.Context, tenantID string) (*store.Provision, error)
-}
-
-func (h *Handler) provisions() provisionStore {
-	if h.Provisions != nil {
-		return h.Provisions
-	}
-	return h.Store
-}
+// The two reads use the provision records of the handler (provisions,
+// launch.go).
 
 // GetStatus returns the provision by ID. Whose it is stands in the record, so
 // the record is read before the caller's membership is.

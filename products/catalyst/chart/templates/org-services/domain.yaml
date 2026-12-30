@@ -65,6 +65,12 @@ spec:
                   name: org-services-config
                   key: VALKEY_ADDR
             {{- include "catalyst.orgValkeyPasswordEnv" . }}
+            # The same pool the tenant and provisioning services read: a free
+            # subdomain is registered only under a domain served here.
+            - name: TENANT_PARENT_DOMAIN
+              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
+            - name: TENANT_POOL_DOMAINS
+              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
