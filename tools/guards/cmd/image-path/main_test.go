@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -347,9 +350,9 @@ func TestOriginHasBlobs(t *testing.T) {
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova-mcp:1\n", args...)
 	want(t, "a first-party image outside the hosted project", rc, 0, out, `(?m)^PRESENT ghcr.io/openova-io/openova-mcp:1 sha256:`)
 
-	// The config is read, not only asked for; a layer is only asked for.
+	// The config and the layer are read, not only asked for.
 	_, log := st.record()
-	for _, line := range []string{"GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubConfig, "HEAD /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1} {
+	for _, line := range []string{"GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubConfig, "GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1} {
 		if !slices.Contains(log, line) {
 			t.Errorf("the origin was not asked %q", line)
 		}
@@ -445,5 +448,55 @@ func TestSubst(t *testing.T) {
 	rc, _ = runWith(t, nil, "x: ${ON:?required}\n", "subst", "-vars", vars)
 	if rc != 2 {
 		t.Errorf("an unsupported form must stop the substitution, rc=%d", rc)
+	}
+}
+
+// A cache answers for a blob it does not hold only once it has fetched it: the
+// probe waits for that answer, and says what it knows when none comes.
+func TestProbeStillFilling(t *testing.T) {
+	_, _, mirrors := originStub(t, stubOptions{user: robot, password: "node-token", fillAfter: 900 * time.Millisecond,
+		absent: map[string]bool{"openova-io/openova/gone": true}})
+	env := probeEnv(mirrors, robot, "node-token")
+	run := func(wait, refs string) (int, string) {
+		return runWith(t, env, refs, "probe", "-parallel", "1", "-timeout", "300ms", "-fill-wait", wait, "-fill-every", "100ms")
+	}
+
+	rc, out := run("10s", "ghcr.io/slowfill/app:1\n")
+	want(t, "a layer never held passes at the first run", rc, 0, out, `(?m)^PASS ghcr.io/slowfill/app:1 .* blobs=3 \(was still filling: answered after 1s\)$`)
+	want(t, "  and the run counts it", rc, 0, out, `(?m)^  ℹ 1 image\(s\) were still filling: the cache answered later than 300ms, within 10s$`)
+	rc, out = run("10s", "ghcr.io/slowfill/app:1\n")
+	want(t, "once stored it is answered at once", rc, 0, out, `(?m)^PASS ghcr.io/slowfill/app:1 .* blobs=3$`)
+
+	rc, out = run("1s", "ghcr.io/neveranswer/app:1\n")
+	want(t, "no answer within the stated time", rc, 1, out, `(?m)^FAIL ghcr.io/neveranswer/app:1 STILL FILLING .*no answer within 1s .*2 of 3 blobs not read: the cache is still fetching, nothing is known to be missing`)
+	want(t, "  and the summary names it", rc, 1, out, `(?m)^IMAGE-PATH FAIL 1/1: ghcr.io/neveranswer/app:1 \(STILL FILLING\)$`)
+
+	rc, out = run("10s", "ghcr.io/slowfill/app:1\nghcr.io/openova-io/openova/gone:1\n")
+	want(t, "an image the origin lacks is still refused and named", rc, 1, out, `(?m)^IMAGE-PATH FAIL 1/2: ghcr.io/openova-io/openova/gone:1 \(MISSING AT THE ORIGIN\)$`)
+
+	// A cache that answers nothing costs the run one full wait, not one per image.
+	start := time.Now()
+	rc, out = run("2s", "ghcr.io/neveranswer/app:1\nghcr.io/neveranswer/app:2\nghcr.io/neveranswer/app:3\nghcr.io/neveranswer/app:4\n")
+	want(t, "every image without an answer is named", rc, 1, out, `(?m)^IMAGE-PATH FAIL 4/4: `)
+	if took := time.Since(start); took > 6*time.Second {
+		t.Errorf("four images without an answer took %s, want one wait of 2s and three of 300ms", took)
+	}
+}
+
+// A connection that never stood is a dead cache, not a filling one.
+func TestUnanswered(t *testing.T) {
+	timeout := &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("blob x: %w", timeout), true},
+		{fmt.Errorf("blob x: %w", context.DeadlineExceeded), true},
+		{&net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, false},
+		{errors.New("connection reset by peer"), false},
+	} {
+		if got := unanswered(c.err); got != c.want {
+			t.Errorf("unanswered(%v) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }

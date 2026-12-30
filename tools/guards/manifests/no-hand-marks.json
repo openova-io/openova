@@ -1,0 +1,11 @@
+{
+  "holds": "The start-up data and the charts restart no workload with kubectl rollout restart and write no object FND-G02 tracks without --field-manager=catalyst-",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "no-hand-marks"
+      ]
+    }
+  ]
+}

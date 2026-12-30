@@ -49,7 +49,7 @@ func tenantFake(t *testing.T) *httptest.Server {
 		_, _ = w.Write([]byte(`[{"user_id":"u-owner","role":"owner"},{"user_id":"u-viewer","role":"viewer"}]`))
 	}))
 	mux.HandleFunc("GET "+orgroutes.Organization, signedIn(func(w http.ResponseWriter, id string) {
-		_, _ = w.Write([]byte(`{"id":"` + id + `","subdomain":"acme"}`))
+		_, _ = w.Write([]byte(`{"id":"` + id + `","slug":"acme"}`))
 	}))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

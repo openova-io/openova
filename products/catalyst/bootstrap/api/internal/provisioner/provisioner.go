@@ -49,6 +49,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -720,6 +721,13 @@ type Request struct {
 	// click; a prov must send `"fireCutoverOnHandover": false` explicitly to
 	// keep the cutover an operator-gated action.
 	FireCutoverOnHandover *bool `json:"fireCutoverOnHandover,omitempty"`
+
+	// ReleaseAfterHours is how long the Sovereign stands complete before its
+	// parent lets go, a whole number of hours from 0 (the default: at once) to
+	// 24 (ADR-0061). AdmitRequest refuses any other value. childVariables hands
+	// it down as PARENT_RELEASE_AFTER_HOURS of the variables document, only
+	// when it is not 0; nothing changes it after the create.
+	ReleaseAfterHours HoldHours `json:"releaseAfterHours,omitempty"`
 
 	// MailRelay — set on a cloud where a mail server inside the Sovereign
 	// cannot send: its sign-in codes then go through this relay (MAIL_MODE
@@ -4160,6 +4168,7 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		return nil, fmt.Errorf("variables document: %w", err)
 	}
 	v.HandoverAuto = req.FireCutoverOnHandover == nil || *req.FireCutoverOnHandover
+	v.ParentReleaseAfterHours = int(req.ReleaseAfterHours)
 	v.LocalRegistryHost = "registry." + strings.ToLower(strings.TrimSpace(req.SovereignFQDN))
 	v.K3sVersion = moduleK3sVersion
 	// SOV-510: the release AdmitRelease resolved at create; the tag of the kit
@@ -4230,6 +4239,37 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	return doc, nil
 }
 
+// maxHoldHours is the longest time a Sovereign stands complete before its
+// parent lets go: the parent's access is a standing risk for as long as it lasts.
+const maxHoldHours = 24
+
+// HoldHours is a number of hours as a create request states it. A JSON value
+// that is no whole number reads as -1, which check refuses: the request is
+// then answered with the reason in place of a decoder's text.
+type HoldHours int
+
+// UnmarshalJSON never fails; null is the field left out.
+func (h *HoldHours) UnmarshalJSON(raw []byte) error {
+	text := string(bytes.TrimSpace(raw))
+	if text == "null" {
+		return nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		n = -1
+	}
+	*h = HoldHours(n)
+	return nil
+}
+
+// check refuses a number of hours outside 0 to maxHoldHours.
+func (h HoldHours) check() error {
+	if h < 0 || h > maxHoldHours {
+		return fmt.Errorf("releaseAfterHours must be a whole number of hours from 0 to %d: how long the Sovereign stands complete before its parent lets go", maxHoldHours)
+	}
+	return nil
+}
+
 // addVariablesIfMissing brings the module input `variables` of a kept
 // tofu.auto.tfvars.json to the keys of contract C5, which the provider
 // modules require, and the kit keys it holds (kitKeys, SOV-761). A missing
@@ -4265,6 +4305,12 @@ func addVariablesIfMissing(path string, req Request) error {
 			}
 		}
 		doc[key] = fresh[key]
+	}
+	// Not in the range above: a document holds this key only when it is not 0.
+	if value, ok := kept[upstream.ParentReleaseAfterHoursKey]; ok {
+		doc[upstream.ParentReleaseAfterHoursKey] = value
+	} else if value, ok := fresh[upstream.ParentReleaseAfterHoursKey]; ok {
+		doc[upstream.ParentReleaseAfterHoursKey] = value
 	}
 	for _, key := range upstream.KitKeys() {
 		if value, ok := kept[key]; ok {

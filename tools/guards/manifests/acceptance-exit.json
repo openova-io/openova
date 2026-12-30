@@ -1,0 +1,11 @@
+{
+  "holds": "The acceptance commands of the tickets not merged lose no part of their exit status",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "acceptance-exit"
+      ]
+    }
+  ]
+}

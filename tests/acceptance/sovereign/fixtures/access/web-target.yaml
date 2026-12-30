@@ -57,6 +57,7 @@ metadata:
   namespace: ${NAMESPACE}
   labels:
     app.kubernetes.io/name: acc-g11-site
+    app.kubernetes.io/managed-by: flux
     acc-g11/part: site
 spec:
   type: ClusterIP
@@ -109,6 +110,7 @@ metadata:
   namespace: ${NAMESPACE}
   labels:
     app.kubernetes.io/name: acc-g11-other
+    app.kubernetes.io/managed-by: flux
     acc-g11/part: site
 spec:
   type: ClusterIP

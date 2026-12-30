@@ -39,6 +39,15 @@ describe('HandoverErrorPage — body-text contract (TC-004)', () => {
     expect(page.textContent).toContain('already been used')
   })
 
+  it.each([
+    ['released', 'now belongs to itself'],
+    ['release-state-unknown', 'Open it again in a minute'],
+  ])('says in one sentence why ?reason=%s is refused and where to sign in', (reason, words) => {
+    render(<HandoverErrorPage search={`?reason=${reason}`} />)
+    expect(screen.getByTestId('handover-error-page').textContent).toContain(words)
+    expect(screen.getByTestId('handover-error-try-again').getAttribute('href')).toBe('/login')
+  })
+
   it('falls back to a generic copy when ?reason is unrecognised', () => {
     render(<HandoverErrorPage search="?reason=mystery" />)
     const page = screen.getByTestId('handover-error-page')

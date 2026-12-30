@@ -1,0 +1,25 @@
+{
+  "holds": "Every event subject the code names is in docs/contracts/C3-event-subjects.yaml, and the streams the code creates only fall",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-event-subjects.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-event-subjects.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

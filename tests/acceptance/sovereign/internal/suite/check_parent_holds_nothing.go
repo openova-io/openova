@@ -28,7 +28,8 @@ import (
 //     Sovereign was created with: a Sovereign keeps that key until it has
 //     replaced it after the cutover. On a Sovereign on more than one cloud
 //     the record names every further cloud the parent let go of.
-//  3. No region holds the service account parent-bootstrap.
+//  3. No region holds a service account whose login the parent had:
+//     parent-bootstrap, and handover-peer of each region but the first.
 //  4. In the first region, each bootstrap unit the ownership pivot recorded
 //     (pivot.bootstrapUnits in the cutover status) lists no address of the
 //     parent: its plain inputs, the ConfigMap catalyst-infra/<unit>-inputs,
@@ -40,6 +41,7 @@ const parentHoldsNothingID = "SOV-G05"
 const (
 	parentBootstrapNS = "kube-system"
 	parentBootstrapSA = "parent-bootstrap"
+	handoverPeerSA    = "handover-peer"
 	cutoverStatusName = "self-sovereign-cutover-status"
 	// bootstrapUnitsKey is where the ownership pivot records the bootstrap
 	// units it moved, and unitInputsNS the namespace of their plain inputs.
@@ -57,7 +59,7 @@ var unitAccessInputs = map[string]string{"provisioner-access": "provisioner_cidr
 
 // parentReleaseSteps are the sub-steps of the cutover step parent-release in
 // their order; the status records each as release.<name>=done.
-var parentReleaseSteps = []string{"credential-revoke", "access-revoke", "release-call", "custody-proof"}
+var parentReleaseSteps = []string{"credential-revoke", "access-revoke", "session-key-renew", "release-call", "custody-proof"}
 
 type parentHoldsNothingCheck struct{ kubectl kubectlFunc }
 
@@ -76,7 +78,7 @@ func (c parentHoldsNothingCheck) Run(ctx context.Context, cc *CheckContext, rec 
 		return c.released(ctx, cc.Regions[0], ev)
 	})
 	for i, region := range cc.Regions {
-		rec.Step(parentHoldsNothingID+"."+strconv.Itoa(i+3), "region "+region.ID+" holds no service account "+parentBootstrapSA, func(ev Evidence) error {
+		rec.Step(parentHoldsNothingID+"."+strconv.Itoa(i+3), "region "+region.ID+" holds no service account whose login the parent had", func(ev Evidence) error {
 			return c.noBootstrapAccount(ctx, region, ev)
 		})
 	}
@@ -96,28 +98,54 @@ func (c parentHoldsNothingCheck) noParentAddress(ctx context.Context, region kub
 	if err != nil {
 		return err
 	}
+	lists, err := c.unitAddresses(ctx, region, data, ev)
+	if err != nil {
+		return err
+	}
+	var left []string
+	for _, l := range lists {
+		if l.count != 0 {
+			left = append(left, fmt.Sprintf("%s of %s/%s-inputs is %s, not []", l.input, unitInputsNS, l.unit, l.shown))
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("the parent's address is still listed: %s", strings.Join(left, "; "))
+	}
+	return nil
+}
+
+// unitAddressList is the address list of one bootstrap unit in its plain
+// inputs: count is -1 for a value that is no list.
+type unitAddressList struct {
+	unit, input, shown string
+	count              int
+}
+
+// unitAddresses reads the address list of every bootstrap unit that data, the
+// cutover status of region, records.
+func (c parentHoldsNothingCheck) unitAddresses(ctx context.Context, region kube.Region, data map[string]string, ev Evidence) ([]unitAddressList, error) {
 	raw, ok := data[bootstrapUnitsKey]
 	var units []string
 	if !ok || json.Unmarshal([]byte(raw), &units) != nil || units == nil {
-		return fmt.Errorf("the cutover status records no list of bootstrap units (%s): %q", bootstrapUnitsKey, raw)
+		return nil, fmt.Errorf("the cutover status records no list of bootstrap units (%s): %q", bootstrapUnitsKey, raw)
 	}
 	ev["bootstrap_units"] = units
-	var left []string
+	lists := make([]unitAddressList, 0, len(units))
 	for _, u := range units {
 		input, ok := unitAccessInputs[u]
 		if !ok {
-			return fmt.Errorf("the check knows no address list of the bootstrap unit %s", u)
+			return nil, fmt.Errorf("the check knows no address list of the bootstrap unit %s", u)
 		}
 		out, err := c.kubectl(region, ctx, nil, "-n", unitInputsNS, "get", "configmap", u+"-inputs", "-o", "json")
 		if err != nil {
-			return fmt.Errorf("the inputs of the bootstrap unit %s cannot be read: %w", u, err)
+			return nil, fmt.Errorf("the inputs of the bootstrap unit %s cannot be read: %w", u, err)
 		}
 		var cm struct {
 			Data map[string]string `json:"data"`
 		}
 		var vars map[string]json.RawMessage
 		if json.Unmarshal(out, &cm) != nil || json.Unmarshal([]byte(cm.Data[unitInputsKey]), &vars) != nil {
-			return fmt.Errorf("%s/%s-inputs holds no JSON object %s", unitInputsNS, u, unitInputsKey)
+			return nil, fmt.Errorf("%s/%s-inputs holds no JSON object %s", unitInputsNS, u, unitInputsKey)
 		}
 		got, set := vars[input]
 		shown := string(got)
@@ -126,14 +154,13 @@ func (c parentHoldsNothingCheck) noParentAddress(ctx context.Context, region kub
 		}
 		ev[u+"."+input] = shown
 		var list []any
-		if json.Unmarshal(got, &list) != nil || list == nil || len(list) > 0 {
-			left = append(left, fmt.Sprintf("%s of %s/%s-inputs is %s, not []", input, unitInputsNS, u, shown))
+		count := -1
+		if json.Unmarshal(got, &list) == nil && list != nil {
+			count = len(list)
 		}
+		lists = append(lists, unitAddressList{unit: u, input: input, shown: shown, count: count})
 	}
-	if len(left) > 0 {
-		return fmt.Errorf("the parent's address is still listed: %s", strings.Join(left, "; "))
-	}
-	return nil
+	return lists, nil
 }
 
 // status is the data of the cutover status in region.
@@ -235,14 +262,24 @@ func (c parentHoldsNothingCheck) released(ctx context.Context, region kube.Regio
 	return nil
 }
 
-// noBootstrapAccount fails when region still holds the parent's service
-// account.
-func (c parentHoldsNothingCheck) noBootstrapAccount(ctx context.Context, region kube.Region, ev Evidence) error {
+// bootstrapAccount is the name of the parent's service account in region, ""
+// when the region holds none.
+func (c parentHoldsNothingCheck) bootstrapAccount(ctx context.Context, region kube.Region) (string, error) {
 	out, err := c.kubectl(region, ctx, nil, "-n", parentBootstrapNS, "get", "serviceaccount", parentBootstrapSA, "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return "", fmt.Errorf("the service accounts cannot be read: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// noBootstrapAccount fails when region still holds a service account whose
+// login the parent had.
+func (c parentHoldsNothingCheck) noBootstrapAccount(ctx context.Context, region kube.Region, ev Evidence) error {
+	out, err := c.kubectl(region, ctx, nil, "-n", parentBootstrapNS, "get", "serviceaccount", parentBootstrapSA, handoverPeerSA, "--ignore-not-found", "-o", "name")
 	if err != nil {
 		return fmt.Errorf("the service accounts cannot be read: %w", err)
 	}
-	if name := strings.TrimSpace(string(out)); name != "" {
+	if name := strings.Join(strings.Fields(string(out)), ", "); name != "" {
 		ev["found"] = name
 		return fmt.Errorf("region %s still holds %s in %s", region.ID, name, parentBootstrapNS)
 	}

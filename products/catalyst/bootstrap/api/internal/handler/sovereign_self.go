@@ -19,7 +19,7 @@
 //     UI fall back gracefully (instead of looping on empty).
 //  3. Both empty → 404 not-a-sovereign — the mothership (contabo) hits
 //     this and the UI silently treats it as "not on a Sovereign", which
-//     is the correct default for `console.openova.io`.
+//     is the correct default for the mothership's own console.
 //
 // No authentication required: the response carries no secrets, only
 // public identifiers (deployment id + FQDN are both visible in URLs).
@@ -106,7 +106,7 @@ func (h *Handler) SovereignSelf(r *http.Request) (deploymentID, fqdn string, ok 
 
 	// Step 3: still no id — synthesize one from SOVEREIGN_FQDN. The
 	// chroot post-cutover often has neither CATALYST_SELF_DEPLOYMENT_ID
-	// stamped (cutover step-07 only patches GITOPS_REPO_URL) nor the
+	// stamped (no cutover step stamps it) nor the
 	// mother's deployment record imported. Returning 503 here breaks
 	// every downstream view (apps/jobs/cloud) for users who logged in
 	// directly via Keycloak (no handover JWT). Fall back to a stable

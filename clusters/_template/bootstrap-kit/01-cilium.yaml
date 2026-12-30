@@ -433,6 +433,8 @@ spec:
           # cilium-gateway/kube-system; this overlay matches.
           name: cilium-gateway
           namespace: kube-system
+          # The https listener only (NET-623).
+          port: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}
         # G117.5 #2744 (2026-06-03): default flipped `none` → `oidc` now
         # that bp-cilium 1.4.0 ships the oauth2-proxy enforcement sidecar
         # AND bp-keycloak's sovereign realm-import codifies the
@@ -519,7 +521,7 @@ spec:
 # `sovereign-wildcard-tls` is referenced by the Gateway listener.
 #
 # Cross-namespace HTTPRoute attachment (route admission by owner, NET-190):
-# every listener admits HTTPRoutes only from the kit namespaces that own a
+# every https listener admits HTTPRoutes only from the kit namespaces that own a
 # route (allowedRoutes.namespaces.from=Selector on the namespace name). An
 # Organization's routes attach to its own listeners on the console Gateway,
 # never to these. The namespace list is the one of
@@ -547,8 +549,7 @@ spec:
 # clusters/_template/sovereign-tls/cilium-gateway-cert.yaml file
 # header lines 23-29), the legacy wildcard Cert was superseded by per-
 # zone `sovereign-wildcard-tls-${SOVEREIGN_FQDN_DASHED}` issued from
-# the sovereign-tls Kustomization (which reconciles AFTER bootstrap-
-# kit and overwrites the Gateway listener certificateRefs).
+# the sovereign-tls Kustomization, the owner of this Gateway (below).
 #
 # Why removal NOW: leaving the legacy Cert in bootstrap-kit causes
 # Flux KSM strict-dry-run validation to fail with `no matches for
@@ -561,27 +562,36 @@ spec:
 # bootstrap-kit Kustomization stuck at `ReconciliationFailed` with
 # this exact error; ZERO HelmReleases applied; Phase 1 deadlocked.
 #
-# TLS material for the Gateway listener is now provided exclusively
-# by the per-name certs in sovereign-tls. The Gateway listener's
-# Secret reference (`sovereign-wildcard-tls` below) is OVERWRITTEN by
-# sovereign-tls's cilium-gateway.yaml at reconcile time with the
-# per-zone Secret. Pre-overwrite the listener has no TLS Secret —
-# harmless; sovereign-tls applies seconds-to-minutes after bootstrap-
-# kit Ready, and console.${SOVEREIGN_FQDN} HTTP 200 lights up once
-# the per-zone cert lands. Confirmed canonical per the file headers
-# in sovereign-tls/cilium-gateway-cert.yaml + cilium-gateway.yaml.
+# One owner per object (NET-635). This copy is the first-boot Gateway: the
+# annotation `ssa: IfNotPresent` below makes Flux create it when no such
+# Gateway exists and leave it alone from then on. The Kustomization
+# sovereign-tls (sovereign-tls/cilium-gateway.yaml) owns every field of the
+# live Gateway, the listeners of all parent zones included. Both Kustomizations
+# apply under one field manager, so without the annotation each apply removes
+# the listeners the other one wrote: the Gateway flips for ever, and every flip
+# closes the held connections of all its hosts.
+#   - A change of a listener or an annotation of a running Sovereign belongs in
+#     sovereign-tls (its listeners: platform/sovereign-tls-vars/chart). A
+#     change made only here reaches new Sovereigns until sovereign-tls applies.
+#   - Do not delete the Gateway from this file: this Kustomization prunes, and
+#     a live Gateway it still has in its inventory could go with the entry.
+#
+# TLS material comes from the per-name certificates in sovereign-tls; until
+# they are issued the https listeners have no Secret, which is harmless.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: cilium-gateway
   namespace: kube-system
   annotations:
+    # Create only: sovereign-tls owns this Gateway once it exists (see above).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
     # Cilium gateway-controller will provision an Envoy LB exposing
     # this Gateway on the node IPs. The CP EIP is the public address.
     io.cilium/lb-ipam-ips: "${SOVEREIGN_LB_IP}"
     # The address external-dns publishes for every name routed here. Equal to
-    # the line in sovereign-tls/cilium-gateway.yaml, which applies this Gateway
-    # too: a difference would make the two applies undo each other.
+    # the line in sovereign-tls/cilium-gateway.yaml, so the names published
+    # during the first boot keep their target when that file takes over.
     external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_LB_IP:=}"
 spec:
   gatewayClassName: cilium
@@ -636,31 +646,16 @@ spec:
                   - openbao
                   - powerdns
                   - powerdns-admin
+    # NET-623: plain HTTP is answered with a redirect to https and reaches no
+    # service, so this listener admits only the Gateway's own namespace, where
+    # that redirect lives (sovereign-tls/console-http-redirect.yaml).
     - name: http
       port: ${SOVEREIGN_GATEWAY_HTTP_PORT:=80}
       protocol: HTTP
       hostname: "*.${SOVEREIGN_FQDN}"
       allowedRoutes:
         namespaces:
-          from: Selector
-          selector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values:
-                  - catalyst-system
-                  - chargeback
-                  - gitea
-                  - grafana
-                  - harbor
-                  - keycloak
-                  - kube-system
-                  - model-gateway
-                  - notification
-                  - oidc-gate
-                  - openbao
-                  - powerdns
-                  - powerdns-admin
+          from: Same
     - name: apex-https
       port: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}
       protocol: HTTPS

@@ -18,6 +18,7 @@ and one for each contract an area publishes beside them (no number).
 | C9 | Mutating-route table | CTL (control plane) | `docs/contracts/C9-mutating-routes.yaml` |
 | - | Commerce offer | BSS (commerce and billing) | `docs/contracts/commerce-offer.schema.json`; the default offer `core/controllers/pkg/offer/default-offer.json` is checked against it by `tools/guards/cmd/check-commerce-offer` (job tree-guards) |
 | - | Notification API | BSS (commerce and billing) | `docs/contracts/notification-v1.openapi.yaml`; an operation marked `x-status: planned` is decided in `docs/adr/0044-notification-service-of-a-parent-sovereign.md` and not built yet |
+| - | The parent's access | SOV (Sovereign lifecycle) | `docs/contracts/sovereign-parent-access.schema.json`; the test `TestTheContractNamesEveryField` of catalyst-api holds the answer against it |
 
 How to read the table:
 
@@ -38,9 +39,9 @@ C7, the gate manifest, is checked on every pull request by the workflow
 C3 is checked on every pull request by the workflow `check-contracts-ctl`. Its
 rules are written at the head of `scripts/check-event-subjects.py`.
 
-C9 is checked on every pull request by the workflow `check-generated-docs`,
+C9 is checked on every pull request by the workflow `tree-guards`,
 and on every change to catalyst-api by the test `TestMutatingRoutesContract`.
-Its rules are written at the head of `scripts/generators/mutating-routes.py`.
+Its rules are written at the head of `tools/guards/cmd/mutating-routes/main.go`.
 
 C2 is checked on every pull request by the workflow `check-provider-contract`.
 Its rules are written at the head of `scripts/check-provider-contract.sh`.

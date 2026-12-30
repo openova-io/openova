@@ -1,0 +1,11 @@
+{
+  "holds": "The topology default of every Blueprint is one of the modes its placementSchema allows, so the platform never chooses a placement it then refuses",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "blueprint-modes"
+      ]
+    }
+  ]
+}

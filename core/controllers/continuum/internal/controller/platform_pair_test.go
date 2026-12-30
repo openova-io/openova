@@ -74,6 +74,7 @@ type platformSim struct {
 	dbs     map[string]*liveDB
 	asked   map[string]string // region → last target's HelmRelease
 	applied map[string]string // region → openova.topology.primary Helm applied
+	newest  string            // the token of the last demotion
 }
 
 func (s *platformSim) fields(region string) regionfile.TransitionFields {
@@ -93,17 +94,15 @@ func (s *platformSim) step(t *testing.T) {
 		want := f.Primary == r
 		switch {
 		case db.primary && !want:
-			db.primary, db.demTok = false, "tok-"+r
+			s.newest = demote(s.dbs, r)
 		case !db.primary && want:
 			for pr, pdb := range s.dbs {
 				if pr != r && pdb.primary {
 					t.Fatalf("%s promoted while %s is still primary (split brain)", r, pr)
 				}
 			}
-			for pr, pdb := range s.dbs {
-				if pr != r && pdb.demTok != "" && pdb.demTok == f.PromotionToken {
-					db.primary, db.lastProm, db.demTok = true, f.PromotionToken, ""
-				}
+			if f.PromotionToken != "" && f.PromotionToken == s.newest {
+				db.primary, db.lastProm, db.demTok = true, f.PromotionToken, ""
 			}
 		}
 	}
@@ -119,12 +118,16 @@ func (l platformLocal) Observe(_ context.Context, ts []observe.Target) map[strin
 	for _, t := range ts {
 		l.s.asked[l.region] = t.HelmRelease
 		db := l.s.dbs[l.region]
+		running := transition.False
+		if db.primary {
+			running = transition.True
+		}
 		out[t.Key()] = transition.MemberStatus{
 			// The slot HelmRelease's spec.values carry no contract (valuesFrom);
 			// the applied primary is the Cluster annotation.
 			Observed: true, AppliedPrimary: l.s.applied[l.region], ReleaseReady: true,
 			DB: transition.DBStatus{Found: true, Cluster: "cnpg-pair-" + l.region, Primary: db.primary, Ready: true,
-				DemotionToken: db.demTok, LastPromotionToken: db.lastProm, TopologyPrimary: l.s.applied[l.region]},
+				DemotionToken: db.demTok, LastPromotionToken: db.lastProm, RunningPrimary: running, TopologyPrimary: l.s.applied[l.region]},
 		}
 	}
 	return out
@@ -193,7 +196,7 @@ func TestPlatformPair_TwoRegions_ThreeCommitProtocol(t *testing.T) {
 		if strings.Contains(path, "/regions/") {
 			fileCommits = append(fileCommits, path)
 			actors[strings.SplitN(strings.SplitN(c, "continuum(", 2)[1], ")", 2)[0]] = true
-		} else if !strings.HasPrefix(path, platformLayout.Root+"/continuum/transitions/") {
+		} else if !strings.HasPrefix(strings.TrimPrefix(path, regionfile.LeaseBranch+":"), platformLayout.Root+"/continuum/transitions/") {
 			t.Fatalf("commit outside the platform layout: %s", c)
 		}
 	}
@@ -211,7 +214,7 @@ func TestPlatformPair_TwoRegions_ThreeCommitProtocol(t *testing.T) {
 	if f := s.fields(regionB); f.Primary != regionA || f.PromotionToken != "" {
 		t.Fatalf("B's file after the move: %+v", f)
 	}
-	ld, _, _, _ := store.Read(ctx, Repo{}, platformLayout.LeasePath("cnpg--dr-cnpg-pair"))
+	ld, _, _, _ := store.Read(ctx, Repo{}.Leases(), platformLayout.LeasePath("cnpg--dr-cnpg-pair"))
 	lease, err := transition.ParseLease(ld)
 	if err != nil || lease.Holder != "" || lease.Transition == nil || lease.Transition.Outcome != transition.OutcomeConverged {
 		t.Fatalf("lease after transition: %+v %v", lease, err)

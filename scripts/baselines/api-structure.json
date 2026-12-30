@@ -47,7 +47,6 @@
       "products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_secondary_kubeconfigs.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_snapshot_steps.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/cutover_step_logs.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/dashboard.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/deployment_handover_export.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/deployment_handover_import.go": 1,
@@ -153,13 +152,13 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 78455
+      "products/catalyst/bootstrap/api/internal/handler": 78296
     },
     "handler_methods": {
-      "products/catalyst/bootstrap/api/internal/handler": 541
+      "products/catalyst/bootstrap/api/internal/handler": 540
     },
     "main_lines": {
-      "products/catalyst/bootstrap/api/cmd/api/main.go": 743
+      "products/catalyst/bootstrap/api/cmd/api/main.go": 727
     }
   },
   "schema": "openova.io/guard-baseline/v1"

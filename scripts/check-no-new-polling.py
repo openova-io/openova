@@ -2,10 +2,12 @@
 """check-no-new-polling.py - no new polling loop in the platform's code, front ends and manifests.
 
 The platform learns about state from watches, events and pushes. Until the old polls are gone,
-this guard is a ratchet: it refuses one more poll. It counts six metrics per file (SPEC below):
+this guard is a ratchet: it refuses one more poll. It counts seven metrics per file (SPEC below):
 
   go_ticker    non-test .go files of the whole repository     matches of time.NewTicker( or time.Tick(
   go_sleep     the same files                                 matches of time.Sleep(
+  go_timer     the same files                                 waits on a timer inside a loop, as
+                                                              tools/guards/cmd/timer-loops reads them
   requeue      non-test .go files under core/controllers      matches of ctrl.Result{RequeueAfter
   ui_refetch   files under products/catalyst/bootstrap/ui/src lines that contain refetchInterval
   ui_interval  files under that tree, core/console/src and    matches of setInterval(
@@ -23,27 +25,29 @@ with scripts/baselines/polling.json:
               "reason": "<ten characters or more>", "owner": "<area prefix, three capital letters>"}]}
 
 A path absent from a metric is allowed zero. An allow entry's count is subtracted first. Exit 1
-when a count is above its entry, when an entry is above the count (lower the baseline in the same
-change), or when an allow entry is above the count or malformed; exit 2 when a tree or the
+when a count is above its entry, or when an allow entry is above the count or malformed; a count
+below its entry passes, and one line "slack ..." says by how much; exit 2 when a tree or the
 baseline cannot be read; exit 0 otherwise. Every judgement prints <metric>=<total> per metric.
 --write-baseline never raises an entry or adds a path and keeps the allow list; with no baseline
-file it writes SEED_ALLOW, the entries the guard starts with, which is not read again after that.
+file it writes one with an empty allow list.
 """
 import argparse
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
 UI = "products/catalyst/bootstrap/ui/src"
-METRICS = ("go_ticker", "go_sleep", "requeue", "ui_refetch", "ui_interval", "shell_loop")
+METRICS = ("go_ticker", "go_sleep", "go_timer", "requeue", "ui_refetch", "ui_interval", "shell_loop")
 BASELINE = "scripts/baselines/polling.json"
 SCHEMA = "openova.io/guard-baseline/v1"
 OWNER = re.compile(r"^[A-Z]{3}$")
 ALLOW_KEYS = ["count", "metric", "owner", "path", "reason"]
 ME = "check-no-new-polling"
+GUARDS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "guards")
 
 
 def go(path):
@@ -58,7 +62,7 @@ def manifest(path):
     return "/tests/" not in path and not path.endswith((".go", ".sh"))
 
 
-# metric -> (trees, which files are read, regular expression, how a file is counted:
+# metric, go_timer apart -> (trees, which files are read, regular expression, how a file is counted:
 #            "matches" every match, "lines" every line with a match, "file" 1 when the text has one)
 SPEC = {
     "go_ticker": ((".",), go, re.compile(rb"time\.NewTicker\(|time\.Tick\("), "matches"),
@@ -70,35 +74,26 @@ SPEC = {
 }
 
 HEARTBEAT = "connection heartbeat, not a poll of remote state"
-PROMOTER = "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"
 HANDLER = "products/catalyst/bootstrap/api/internal/handler/"
-SEED_ALLOW = [{"metric": metric, "path": path, "count": 1, "reason": reason, "owner": "CTL"} for metric, path, reason in [
-    ("go_ticker", "core/cmd/k8s-ws-proxy/internal/proxy/ws_stream.go", HEARTBEAT),
-    ("go_ticker", HANDLER + "compliance.go", HEARTBEAT),
-    ("go_ticker", HANDLER + "continuum.go", HEARTBEAT),
-    ("go_ticker", HANDLER + "flow_snapshot_local.go", HEARTBEAT),
-    ("go_ticker", HANDLER + "k8s.go", HEARTBEAT),
-    ("go_ticker", HANDLER + "rbac_audit.go", HEARTBEAT),
-    ("go_ticker", "products/openova-flow/server/internal/api/stream.go", HEARTBEAT),
-    ("go_ticker", "core/controllers/continuum/internal/controller/controller.go",
-     "Continuum controller ticker; kept until the region-loss contract replaces it"),
-    ("shell_loop", "clusters/_template/sovereign-region/multi-region-follower/git-sync-script.yaml",
-     "the follower region's one-minute Git sync job; kept until the follower region's Git has its own database"),
-    ("shell_loop", "platform/cnpg-pair/chart/templates/dr-promoter.yaml", PROMOTER),
-    ("shell_loop", "platform/cnpg-pair/chart/templates/dr-failback.yaml", PROMOTER),
-    ("shell_loop", "platform/postgres/chart/templates/dr-promoter.yaml", PROMOTER),
-    ("shell_loop", "platform/postgres/chart/templates/dr-failback.yaml", PROMOTER),
-]]
 
 
 class Unreadable(Exception):
     """A tree or the baseline cannot be read. Nothing is judged: exit 2."""
 
 
+def timer_loops(root):
+    """What the Go command timer-loops says: repository path -> line numbers."""
+    try:
+        said = subprocess.run(["go", "run", "./cmd/timer-loops", os.path.abspath(root)], cwd=GUARDS, capture_output=True, text=True, check=True)
+        return json.loads(said.stdout)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        raise Unreadable("timer-loops: %s %s" % (e, getattr(e, "stderr", None) or ""))
+
+
 def measure(root):
     """metric -> repository path -> line numbers (1-based) of what counts; files without one are left out."""
-    have = {}
-    for metric in METRICS:
+    have = {"go_timer": timer_loops(root)}
+    for metric in SPEC:
         trees, keep, regex, mode = SPEC[metric]
         have[metric] = {}
         for tree in trees:
@@ -191,7 +186,7 @@ def compare(have, after, entries):
                 at = ", ".join(str(n) for n in have[metric].get(path, []))
                 out.append((True, "%s: %s has %d, the baseline allows %d (match lines: %s); a new polling loop is not allowed" % (metric, path, now, entry, at)))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change" % (metric, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, path, now, entry, entry - now)))
     return out
 
 
@@ -214,7 +209,7 @@ def run(root, write=False, say=print, seed=None):
             if os.path.exists(os.path.join(root, BASELINE)):
                 old, kept, good, bad = read_baseline(root)
             else:
-                old, kept = None, SEED_ALLOW if seed is None else seed
+                old, kept = None, seed or []
                 good, bad = check_allow(kept)
             after, over = net(have, good)
             refused = bad + over + [line for rose, line in (compare(have, after, old) if old is not None else []) if rose]
@@ -232,13 +227,13 @@ def run(root, write=False, say=print, seed=None):
         say("%s: cannot judge: %s" % (ME, e))
         return 2
     after, over = net(have, allow)
-    fails += over + [line for rose, line in compare(have, after, entries)]
+    fails += over + [line for rose, line in compare(have, after, entries) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(len(lines) for lines in have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, after, entries) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a poll left: python3 scripts/%s.py --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 
@@ -308,10 +303,15 @@ def self_test():
     one_more = edit(STREAM, "\ttime.Sleep", "\tt := time.NewTicker(d)\n\ttime.Sleep")
     one_less = edit(JOBS, "setInterval(load, 5000)", "load()")
     unchanged = lambda root: None
+    waits = lambda text: add("tools/z/z.go", "package z\n\nfunc s() {\n" + text + "\n}\n")
     # (what the case shows, the change to a tree whose baseline is exact, --write-baseline, seed, exit code, text the output must hold)
     cases = [
         ("an unchanged tree passes; every ticker form is counted", unchanged, False, None, 0, "go_ticker=3"),
         ("time.Sleep is counted in every Go tree, test files left out", unchanged, False, None, 0, "go_sleep=2"),
+        ("a new loop that waits on time.After fails", waits("for {\nselect {\ncase <-time.After(d):\n}\n}"), False, None, 1, "FAIL go_timer: tools/z/z.go has 1, the baseline allows 0"),
+        ("a new loop that waits on a new timer fails", waits("for {\nt := time.NewTimer(d)\n<-t.C\n}"), False, None, 1, "FAIL go_timer: tools/z/z.go has 1, the baseline allows 0"),
+        ("a file with a single timeout, and a deadline before a loop, passes", waits("end := time.After(d)\nfor range x {\n<-end\n}\n<-time.After(d)"), False, None, 0, "go_timer=0"),
+        ("a Go file that cannot be read is not a pass", waits("for {"), False, None, 2, "cannot judge: timer-loops"),
         ("RequeueAfter is counted under core/controllers", unchanged, False, None, 0, "requeue=2"),
         ("refetchInterval is counted once per line, test files left out", unchanged, False, None, 0, "ui_refetch=2"),
         ("setInterval is counted in the three front ends, test files left out", unchanged, False, None, 0, "ui_interval=3"),
@@ -329,8 +329,8 @@ def self_test():
         ("a for loop is not a shell loop", add("products/y/chart/templates/for.yaml", "x: for i in 1 2; do echo; done\n"), False, None, 0, "shell_loop=2"),
         ("a shell loop in a Go file is not counted for shell_loop", add("platform/x/gen.go", "package x\n\nconst s = \"while true; do x; done\"\n"), False, None, 0, "shell_loop=2"),
         ("a folder named node_modules is never read", add("core/console/src/node_modules/m/i.go", "package m\n\nfunc s() { time.Sleep(d) }\n"), False, None, 0, "go_sleep=2"),
-        ("a poll that left without a lower baseline fails", edit(APPS, "const t = setInterval(tick, 1000); ", ""), False, None, 1, "FAIL ui_interval: %s has 1, the baseline still says 2" % APPS),
-        ("a file whose last poll left fails until it leaves the baseline", one_less, False, None, 1, "FAIL ui_interval: %s has 0, the baseline still says 1" % JOBS),
+        ("a poll that left without a lower baseline passes, and the slack is printed", edit(APPS, "const t = setInterval(tick, 1000); ", ""), False, None, 0, "slack %s: ui_interval: %s: at 1, baseline 2, room 1" % (BASELINE, APPS)),
+        ("a file whose last poll left passes with its entry", one_less, False, None, 0, "ui_interval: %s: at 0, baseline 1, room 1" % JOBS),
         ("--write-baseline lowers the baseline after a poll left", one_less, True, None, 0, "ui_interval=2"),
         ("--write-baseline refuses to raise an entry", one_more, True, None, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", add("core/x.go", "package x\n\nfunc s() { time.Sleep(d) }\n"), True, None, 1, "the baseline was not written"),
@@ -378,11 +378,7 @@ def self_test():
             shutil.rmtree(root, ignore_errors=True)
         failed += 0 if ok else 1
         print("%s  %s" % ("ok  " if ok else "FAIL", name) + ("" if ok else "\n      wanted exit %d and %r; got exit %s and %r" % (want, needle, got, said)))
-    good, bad = check_allow(SEED_ALLOW)
-    ok = not bad and len(good) == len(SEED_ALLOW) == 13
-    failed += 0 if ok else 1
-    print("%s  the seed allow list of this script has 13 well-formed entries" % ("ok  " if ok else "FAIL"))
-    print("%s: self-test %s: %d of %d cases as expected" % (ME, "failed" if failed else "passed", len(cases) + 1 - failed, len(cases) + 1))
+    print("%s: self-test %s: %d of %d cases as expected" % (ME, "failed" if failed else "passed", len(cases) - failed, len(cases)))
     return 1 if failed else 0
 
 

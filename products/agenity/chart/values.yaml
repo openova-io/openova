@@ -138,8 +138,8 @@ openovaMCP:
   # Bearer verification mode for the MCP: rs256 against catalyst-api's own
   # signer key set, GET /api/v1/auth/signers.jwks, which the tool-identity
   # sidecar reads at every pass. The tool server's launcher hands that set
-  # to the tool server as OPENOVA_MCP_RS256_PUBKEY_SET when it starts. No
-  # Secret carries it.
+  # to the tool server as OPENOVA_MCP_RS256_PUBKEY_SET when it starts, and
+  # the tool server reads the file again at every call. No Secret carries it.
   verify: rs256
 
 # ── The tool identity (AIP-152, AIP-153, AIP-154, AIP-155) ────────────────

@@ -264,33 +264,46 @@ func judgeIndependenceHold(status map[string]string, run, holdVar string, region
 
 // originLoginGone is clause 4 in one region.
 func (c independenceProofCheck) originLoginGone(ctx context.Context, region kube.Region, ev Evidence) error {
-	vars, err := c.vars(ctx, region)
+	held, name, origin, err := c.originLogin(ctx, region, ev)
 	if err != nil {
 		return err
 	}
+	if held {
+		return fmt.Errorf("region %s: flux-system/%s still holds a login of %s", region.ID, name, origin)
+	}
+	return nil
+}
+
+// originLogin says whether the pull Secret name of region holds a login of the
+// origin registry.
+func (c independenceProofCheck) originLogin(ctx context.Context, region kube.Region, ev Evidence) (held bool, name, origin string, err error) {
+	vars, err := c.vars(ctx, region)
+	if err != nil {
+		return false, "", "", err
+	}
 	host, named := vars["ORIGIN_REGISTRY_HOST"]
-	origin := independenceHost(host)
+	origin = independenceHost(host)
 	switch {
 	case !named:
-		return fmt.Errorf("sovereign-variables of region %s has no key ORIGIN_REGISTRY_HOST to name the origin login", region.ID)
+		return false, name, origin, fmt.Errorf("sovereign-variables of region %s has no key ORIGIN_REGISTRY_HOST to name the origin login", region.ID)
 	case origin == "" && vars["SOVEREIGN_CONSUME"] == "local":
 		ev["origin"] = "none (SOVEREIGN_CONSUME local)"
-		return nil
+		return false, name, origin, nil
 	case origin == "":
-		return fmt.Errorf("sovereign-variables of region %s has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is %q, not local: nothing names the origin login", region.ID, vars["SOVEREIGN_CONSUME"])
+		return false, name, origin, fmt.Errorf("sovereign-variables of region %s has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is %q, not local: nothing names the origin login", region.ID, vars["SOVEREIGN_CONSUME"])
 	}
-	name := vars["REGISTRY_PULL_SECRET"]
+	name = vars["REGISTRY_PULL_SECRET"]
 	if name == "" {
 		name = "ghcr-pull"
 	}
 	ev["secret"], ev["origin"] = "flux-system/"+name, origin
 	secret, ok, err := getNamed(ctx, region, "secrets", "flux-system", name)
 	if err != nil {
-		return err
+		return false, name, origin, err
 	}
 	if !ok {
 		ev["hosts"] = "no pull Secret"
-		return nil
+		return false, name, origin, nil
 	}
 	enc, _ := secret.Get("data", ".dockerconfigjson").(string)
 	raw, err := base64.StdEncoding.DecodeString(enc)
@@ -298,11 +311,10 @@ func (c independenceProofCheck) originLoginGone(ctx context.Context, region kube
 		Auths map[string]any `json:"auths"`
 	}
 	if err != nil || json.Unmarshal(raw, &cfg) != nil {
-		return fmt.Errorf("region %s: the .dockerconfigjson of flux-system/%s cannot be read", region.ID, name)
+		return false, name, origin, fmt.Errorf("region %s: the .dockerconfigjson of flux-system/%s cannot be read", region.ID, name)
 	}
 	hosts := make([]string, 0, len(cfg.Auths))
 	local := cfg.Auths[vars["LOCAL_REGISTRY_HOST"]]
-	held := false
 	for key, login := range cfg.Auths {
 		host := independenceHost(key)
 		hosts = append(hosts, host)
@@ -310,10 +322,7 @@ func (c independenceProofCheck) originLoginGone(ctx context.Context, region kube
 	}
 	sort.Strings(hosts)
 	ev["hosts"] = hosts
-	if held {
-		return fmt.Errorf("region %s: flux-system/%s still holds a login of %s", region.ID, name, origin)
-	}
-	return nil
+	return held, name, origin, nil
 }
 
 // independenceHost is the host of a registry address or auths key: scheme

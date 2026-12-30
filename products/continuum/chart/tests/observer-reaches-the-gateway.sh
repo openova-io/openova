@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # bp-continuum — the observer of every region may reach that region's gateway
 # from inside: 443 (shared gateway) and 8443 (console gateway) over TCP.
+# And it may read the metrics port of the CNPG instances, and of no other pod:
+# there the writer says whether the other region's member streams.
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
 set -euo pipefail
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -18,4 +20,9 @@ done
 echo "[observer-gateway] no egress rule is without a port"
 [ "$(yq '[.spec.egress[] | select((.ports // []) | length == 0)] | length' "$TMP/np.yaml")" = "0" ] || fail "an egress rule opens every port"
 
-echo "PASS: the observer reaches its region's gateway on 443 and 8443"
+echo "[observer-gateway] TCP 9187 is open to the CNPG instances alone"
+got="$(yq -o=json -I=0 '[.spec.egress[] | select(.ports[].port == 9187)]' "$TMP/np.yaml")"
+want='[{"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"cnpg.io/podRole":"instance"}}}],"ports":[{"port":9187,"protocol":"TCP"}]}]'
+[ "$got" = "$want" ] || fail "the metrics port of the CNPG instances: got $got, want $want"
+
+echo "PASS: the observer reaches its region's gateway on 443 and 8443, and the CNPG metrics on 9187"

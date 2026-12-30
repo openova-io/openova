@@ -128,11 +128,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverlogs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1703,23 +1706,25 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	totalSteps := len(steps)
 
 	// The prior status is read before the seed: cutoverStartedAt is written once, by the first attempt, and no resume
-	// or re-fire stamps it again (#3681); cutoverLastAttemptStartedAt names the latest attempt.
-	priorStatus, _ := readCutoverStatus(ctx, deps)
+	// or re-fire stamps it again (#3681); cutoverLastAttemptStartedAt names the latest attempt. Unread, it would look
+	// like a cutover that never began and recorded no hold: the run ends, and the reconciler's next pass tries again.
+	priorStatus, err := readCutoverStatus(ctx, deps)
+	if err != nil {
+		h.publishCutoverEvent(bus, cutoverEvent{Phase: cutoverPhaseStepFailed, Level: "error", Message: fmt.Sprintf("cutover not run: %v", err)})
+		h.log.Error("cutover: the status is unreadable before the run; nothing was started", "err", err)
+		return
+	}
 
-	// Second precision on purpose: every timestamp the durable record
-	// carries is RFC3339 (whole seconds), and the snapshot judgement +
-	// pre-pivot freshness assert compare recorded finishedAt values against
-	// this start. A sub-second start would read a mirror that finished in
-	// the same second as "before the attempt" and refuse its own pivot.
+	// Second precision on purpose, as in the durable record: a sub-second start would read a
+	// mirror that finished in the same second as "before the attempt" and refuse its own pivot.
 	startedAt := time.Now().UTC().Truncate(time.Second)
 	// attemptStart is the time the #5437 snapshot judgement and the
 	// pre-pivot freshness assert measure against. For a new attempt it is
-	// now; for a process-restart resume (#6288) it is the start of the
-	// attempt being continued, so a mirror taken during that attempt is
-	// still "this attempt's" and nothing is rewound.
+	// now; for a process-restart resume (#6288) it is the start of the attempt being continued: nothing is rewound.
 	attemptStart := startedAt
 	continuation := false
-	if opts.resume {
+	// The run that goes on after the hold before the parent lets go is no new attempt either (ADR-0061).
+	if opts.resume || cutoverreconcile.HoldRecorded(priorStatus) {
 		if t, ok := resumedAttemptStart(priorStatus); ok {
 			attemptStart = t
 			continuation = true
@@ -1765,9 +1770,9 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		}
 		break
 	}
-
+	// An owed pivot runs again, but never beside or after a release: a Job of the release that runs or ended well comes first.
 	for _, step := range steps {
-		if row := "step." + step.stepName + ".result"; ownerkey.PivotOwed(priorStatus, step.stepName) && priorStatus[row] == "success" {
+		if row := "step." + step.stepName + ".result"; ownerkey.PivotOwed(priorStatus, step.stepName) && priorStatus[row] == "success" && !stepHasLiveOrCompleteJob(cutoverreconcile.ReleaseStep) {
 			forceRerun[step.stepName], priorStatus[row], seed[row] = true, "", ""
 		}
 	}
@@ -1788,7 +1793,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		Level:   "info",
 		Message: fmt.Sprintf("Self-Sovereignty Cutover started: %d steps", totalSteps),
 	})
-	if continuation {
+	if continuation && opts.resume {
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    startedAt.Format(time.RFC3339),
 			Phase:   cutoverPhaseStarted,
@@ -1852,10 +1857,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	}
 
 	// priorStatus (read above, before the seed) is the durable record used
-	// for resume-after-restart: if a previous run completed step 1 and 2
-	// then crashed before step 3, a fresh /start picks up at step 3. The
-	// seed never touches the per-step rows, so the snapshot read at the top
-	// is the correct skip-success basis.
+	// for resume-after-restart. The seed never touches the per-step rows, so the
+	// snapshot read at the top is the correct skip-success basis.
 
 	// Project the Cutover group + a pending step Job per discovered step
 	// (with the linear dependsOn chain) into the jobs/activity store so
@@ -1867,6 +1870,15 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	h.projectCutoverResumeSeedSteps(activityStepsFromCutover(steps, nil), priorStatus)
 
 	for i, step := range steps {
+		var stepErr error
+		if priorStatus["step."+step.stepName+".result"] != "success" {
+			held, err := releasehold.Before(ctx, cutoverOps(h), h.log, step.stepName, i, totalSteps, priorStatus)
+			if held {
+				return // the run ends without a failure; the reconciler goes on after the hold (ADR-0061)
+			}
+			stepErr = err
+		}
+
 		percent := int(100 * (float64(i) / float64(totalSteps)))
 		_ = patchCutoverStatus(ctx, deps, map[string]string{
 			"currentStep":      step.stepName,
@@ -1895,7 +1907,6 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		// control plane). Read the LIVE status so a mirror re-run earlier in
 		// THIS attempt counts. Fail loud and early instead of silently
 		// rolling the Sovereign onto unpullable tags.
-		var stepErr error
 		if step.stepName == cutoverStepFluxGitRepoPatch {
 			live, readErr := readCutoverStatus(ctx, deps)
 			if readErr != nil {
@@ -2399,7 +2410,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		tailDone := make(chan struct{})
 		go func() {
 			defer close(tailDone)
-			h.tailCutoverStepJobLogs(tailCtx, deps, step.stepName, jobOrDS)
+			if ab := h.cutoverActivityBridge(); ab != nil {
+				cutoverlogs.Tail(tailCtx, deps.core, deps.ns, ab, step.stepName, jobOrDS)
+			}
 		}()
 		cond, err := watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
 		stopTail()
@@ -2615,6 +2628,11 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 		return
 	}
 
+	if hold, rests := releasehold.Rests(status); rests {
+		h.log.Info("cutover-resume: the Sovereign stands complete until its parent lets go; nothing to resume", "until", hold.Until.Format(time.RFC3339))
+		return
+	}
+
 	// In-flight detected: cutoverStartedAt != "" AND cutoverComplete != "true".
 	// If a previous attempt failed terminally (failedStep != ""), we still
 	// resume — the operator/auto-trigger will eventually re-POST anyway,
@@ -2743,6 +2761,10 @@ type cutoverStatusResponse struct {
 	FailedStep                  string `json:"failedStep,omitempty"`
 	LastError                   string `json:"lastError,omitempty"`
 	ownerkey.View
+	// ReleaseHold is the hold before the parent lets go (ADR-0061); absent where none was recorded.
+	ReleaseHold *releasehold.View `json:"releaseHold,omitempty"`
+	// ParentAccess: GET /status only (docs/contracts/sovereign-parent-access.schema.json).
+	ParentAccess *parentaccess.Report `json:"parentAccess,omitempty"`
 	// SettledRollOverrides (#5391) — the audit record step-03 Phase A0
 	// writes when the settled-roll gate passed WITH NAMED operator overrides:
 	// newline-joined "<ns>/<name>=<reason>"; empty without an override.
@@ -2810,6 +2832,12 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 		})
 		resp := buildCutoverStatusResponseFromMap(status, listStepNamesFromStatus(status))
 		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	// Before anything is recorded: a start during the hold is neither a retry nor a way past it (ADR-0061).
+	if hold, rests := releasehold.Rests(status); rests {
+		writeJSON(w, http.StatusConflict, releasehold.Refusal(hold))
 		return
 	}
 
@@ -2885,9 +2913,7 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 	}
 	go h.runCutoverWith(context.Background(), deps, steps, cutoverRunOpts{operatorRetry: true, remirror: remirror})
 
-	// Re-read status so the response reflects the freshly-patched
-	// `cutoverStartedAt` from the engine — the goroutine has likely
-	// already written it.
+	// Re-read: the engine's goroutine has likely written `cutoverStartedAt` by now.
 	freshStatus, _ := readCutoverStatus(r.Context(), deps)
 	stepNames := make([]string, 0, len(steps))
 	for _, s := range steps {
@@ -2954,12 +2980,9 @@ func (h *Handler) HandleCutoverStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Pull step names from the status ConfigMap keys; the chart's
-	// step ConfigMaps may be deleted post-cutover, so /status MUST
-	// reconstruct from the durable status keys.
+	// The step ConfigMaps may be deleted post-cutover: the durable status keys name the steps.
 	stepNames := listStepNamesFromStatus(status)
-	// Fall back to live discovery if the status has no per-step keys
-	// yet (cutover never started).
+	// Live discovery where the status has no per-step keys yet (cutover never started).
 	if len(stepNames) == 0 {
 		if steps, err := listCutoverSteps(r.Context(), deps); err == nil {
 			for _, s := range steps {
@@ -2968,6 +2991,7 @@ func (h *Handler) HandleCutoverStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := buildCutoverStatusResponseFromMap(status, stepNames)
+	resp.ParentAccess = h.parentAccess.Report(r.Context(), status, parentAccessOf(h, deps))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -3092,6 +3116,7 @@ func buildCutoverStatusResponseFromMap(status map[string]string, stepNames []str
 	resp.FailedStep = status["failedStep"]
 	resp.LastError = status["lastError"]
 	resp.View = ownerkey.ViewOf(status)
+	resp.ReleaseHold = releasehold.ViewOf(status)
 	resp.SettledRollOverrides = status["settledRollOverrides"]
 	resp.SettledRollOverridesAt = status["settledRollOverridesAt"]
 

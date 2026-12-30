@@ -62,6 +62,9 @@
 //   no hint, token present  -> probe, as before
 //   no hint, no token       -> funnel        (anonymous — unchanged)
 //
+// All of this is about `/redeem` opened WITHOUT a code. A voucher link leads
+// to the redeem page for everybody: the hand-off would lose the voucher.
+//
 // `ownerProbeIsAuthenticable` stays exactly as it was, and still returns
 // false for a cookie-only visitor. That fact did not change and is not
 // being papered over: the fix routes AROUND the probe rather than
@@ -84,6 +87,11 @@ export type RedeemDestination = 'funnel' | 'console';
 export type RedeemReason =
   /** Demo/partner Organization that opts out of the console hand-off. */
   | 'opt-out'
+  /**
+   * The visitor opened a voucher link. The voucher is spent by ordering in
+   * the storefront, so an owner stays here too (`./voucherVisit`).
+   */
+  | 'voucher-link'
   /**
    * #5940: the readable `catalyst_session_hint` cookie identified a
    * signed-in visitor before any probe was needed. This is the persona
@@ -166,6 +174,8 @@ export function ownerProbeIsAuthenticable(input: {
 export interface RedeemDestinationDeps {
   /** Demo/partner opt-out (`__ORG_TENANT__.skipConsoleRedirect`). */
   skipConsoleRedirect: boolean;
+  /** The code of the voucher link ('' when the page was opened without one). */
+  voucherCode: string;
   /** marketplace-origin localStorage `org-token` ('' for a cookie-only owner). */
   token: string;
   /** The active-Organization id previously stamped by the funnel, if any. */
@@ -209,6 +219,12 @@ export async function resolveRedeemDestination(
     }) === 'funnel'
   ) {
     return { destination: 'funnel', reason: 'opt-out' };
+  }
+
+  // Before any ownership question: the answer would not change where a voucher
+  // link leads.
+  if (deps.voucherCode) {
+    return { destination: 'funnel', reason: 'voucher-link' };
   }
 
   // #5940 — the readable signal, checked BEFORE the probe. This is the

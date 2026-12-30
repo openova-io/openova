@@ -273,13 +273,15 @@ func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.Servi
 func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []Task) *batchv1.Job {
 	no, yes, user := false, true, int64(SSHRunAsUser)
 	backoff, deadline, ttl, life := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds), int64(TokenSeconds)
+	grace := int64(runner.CancelGrace / time.Second) // a cancelled scan still removes its work folder from the machine
 	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", labelMode: jobMode(tasks), LabelManagedBy: ManagedBy}
 	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name, AnnotationMachineUID: string(m.UID)}
 	pod := corev1.PodSpec{
-		ServiceAccountName:           SSHServiceAccount(m.Namespace),
-		AutomountServiceAccountToken: &no,
-		RestartPolicy:                corev1.RestartPolicyNever,
-		EnableServiceLinks:           &no,
+		ServiceAccountName:            SSHServiceAccount(m.Namespace),
+		AutomountServiceAccountToken:  &no,
+		RestartPolicy:                 corev1.RestartPolicyNever,
+		EnableServiceLinks:            &no,
+		TerminationGracePeriodSeconds: &grace,
 		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user,
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 		Volumes: []corev1.Volume{

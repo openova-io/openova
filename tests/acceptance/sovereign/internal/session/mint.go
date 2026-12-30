@@ -26,12 +26,18 @@ import (
 // session of a user of that Organization instead of the owner's: the claims
 // the Organization sign-in issues (handler/org_handover.go), tier org-admin,
 // realm role org-admin and the Organization in org and org_id.
+//
+// Tier is the tier of a session of the Sovereign: empty or owner mints the
+// owner's; viewer mints the one a person outside the group sovereign-admins
+// receives (pinSessionAuthority): tier viewer and no realm role, because a
+// realm role alone would raise the tier again. No other tier is minted.
 type Claims struct {
 	Issuer string
 	Email  string
 	TTL    time.Duration
 	Now    time.Time
 	Org    string
+	Tier   string
 }
 
 // ParseKey accepts PKCS#1 ("RSA PRIVATE KEY") or PKCS#8 ("PRIVATE KEY") PEM.
@@ -67,6 +73,12 @@ func Mint(key *rsa.PrivateKey, c Claims) (string, error) {
 	if c.Issuer == "" || c.Email == "" {
 		return "", errors.New("session: issuer and email are required")
 	}
+	if c.Tier != "" && c.Tier != "owner" && c.Tier != "viewer" {
+		return "", fmt.Errorf("session: tier %q is not owner or viewer", c.Tier)
+	}
+	if c.Tier != "" && c.Org != "" {
+		return "", errors.New("session: a session of an Organization takes no tier")
+	}
 	if c.TTL <= 0 {
 		c.TTL = 2 * time.Hour
 	}
@@ -86,6 +98,10 @@ func Mint(key *rsa.PrivateKey, c Claims) (string, error) {
 		"exp":            c.Now.Add(c.TTL).Unix(),
 		"jti":            jti(),
 		"typ":            "session",
+	}
+	if c.Tier == "viewer" {
+		claims["tier"] = "viewer"
+		claims["realm_access"] = map[string]any{"roles": []string{}}
 	}
 	if c.Org != "" {
 		claims["tier"] = "org-admin"

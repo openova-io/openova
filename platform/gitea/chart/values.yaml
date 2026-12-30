@@ -43,11 +43,19 @@ gitea:
   # pods are admitted pre-enforcement during bootstrap, so the landmine
   # only fires on the FIRST chart roll of a converged env — live on hw128
   # the 1.2.27 roll's replacement ReplicaSet had every pod denied and the
-  # gitea Deployment went 0/1. Tag/rootless stay at upstream defaults
-  # (proxy-dockerhub is a read-through cache of the same bytes).
+  # gitea Deployment went 0/1 (proxy-dockerhub is a read-through cache of
+  # the same bytes).
+  # The tag is set here, newer than the app version 1.22.3 of upstream chart
+  # 10.5.0; `rootless` stays at the upstream default true and appends
+  # `-rootless`. Three things keep 1.27 behaving as 1.22 did under this chart:
+  # templates/app-ini-command.yaml, server.PUBLIC_URL_DETECTION and
+  # GITEA__migrations__ALLOW_LOCALNETWORKS below. The database moves one way:
+  # an older Gitea refuses to start on it. gitBundle.image moves with this tag
+  # (tests/git-server-version-and-accounts.sh).
   image:
     registry: harbor.openova.io
     repository: proxy-dockerhub/gitea/gitea
+    tag: "1.27.3"
   gitea:
     admin:
       username: gitea_admin
@@ -63,8 +71,8 @@ gitea:
       # which is a credential-hygiene catastrophe.
       #
       # The contract Secret shape (`username` + `password`) is also what
-      # bp-self-sovereign-cutover Step 1 (gitea-mirror) reads to push the
-      # upstream openova/openova mirror into the local Gitea (issue #830
+      # the release scripts of bp-self-sovereign-cutover read to reach the
+      # local Gitea (as step gitea-mirror of earlier charts did, issue #830
       # Bug 2). Sharing the contract here means there is exactly ONE
       # source of truth for the admin credentials on the Sovereign.
       existingSecret: gitea-admin-secret
@@ -107,15 +115,26 @@ gitea:
       # landing/explore pages. REQUIRE_SIGNIN_VIEW sends anonymous ->
       # /user/login, which the HTTPRoute redirects -> the OIDC entry ->
       # signed in. Git/Flux/API clients are unaffected (token auth).
+      # ALLOW_ONLY_EXTERNAL_REGISTRATION: an account is made by single
+      # sign-on only (oauth2_client.ENABLE_AUTO_REGISTRATION below); the
+      # local form /user/sign_up makes none. DISABLE_REGISTRATION is not the
+      # key for it: it also ends the account a person makes on the page that
+      # links a sign-on.
       service:
         REQUIRE_SIGNIN_VIEW: true
+        ALLOW_ONLY_EXTERNAL_REGISTRATION: true
       # LANDING_PAGE=login: gitea EXEMPTS its home page from
       # REQUIRE_SIGNIN_VIEW (verified in-pod: anon / = 200), so anonymous
       # visitors must be steered to /user/login (-> the gateway OIDC
       # redirect -> signed in). Signed-in users at / get their dashboard
       # (session checked first) — no loop.
+      # PUBLIC_URL_DETECTION=legacy: links follow ROOT_URL unless the gateway
+      # forwarded the request. The default since 1.26 takes the Host header,
+      # so the pull request links that a controller or catalyst-api reads at
+      # gitea-http.gitea.svc would name that in-cluster host to a person.
       server:
         LANDING_PAGE: login
+        PUBLIC_URL_DETECTION: legacy
       oauth2_client:
         ENABLE_AUTO_REGISTRATION: true
         # Use email + username from claims; never email-only (avoids
@@ -191,15 +210,22 @@ gitea:
             key: password
       # CTL-801 (decision record 0027 R2): the writer's push mirrors push to
       # the follower regions' Git servers, which Gitea allows only to hosts
-      # of [migrations] ALLOWED_DOMAINS (ALLOW_LOCALNETWORKS stays off).
-      # templates/mirror-config.yaml computes the list from mirror.followers;
-      # empty (no restriction, Gitea's default) in a follower and on a
-      # Sovereign of one region.
+      # of [migrations] ALLOWED_DOMAINS, and since 1.27 to a host with a
+      # private address only with ALLOW_LOCALNETWORKS as well.
+      # templates/mirror-config.yaml computes both from mirror.followers;
+      # empty and "false" (Gitea's defaults) in a follower and on a Sovereign
+      # of one region.
       - name: GITEA__migrations__ALLOWED_DOMAINS
         valueFrom:
           configMapKeyRef:
             name: gitea-mirror
             key: allowedDomains
+            optional: true
+      - name: GITEA__migrations__ALLOW_LOCALNETWORKS
+        valueFrom:
+          configMapKeyRef:
+            name: gitea-mirror
+            key: allowLocalNetworks
             optional: true
     # G91.gitea (#2653) — upstream chart's per-provider OAuth list.
     # Empty: bp-gitea's sign-on reconciler (templates/sso-configure-
@@ -244,14 +270,14 @@ gitea:
   strategy:
     type: Recreate
   # ─── #4885: roll gitea when gitea-admin-secret changes (Stakater Reloader) ─
-  # Root cause (hw232 live, Pillar-5 cutover step-06 demirror 401): the Gitea
+  # Root cause (hw232 live, the cutover's demirror of the catalog, 401): the Gitea
   # admin user's password is seeded into the live DB by the init container from
   # `gitea-admin-secret`, and GITEA_ADMIN_PASSWORD_MODE=keepUpdated re-syncs the
   # DB password to the Secret ONLY ON POD RESTART. Gitea never restarts on its
   # own, so if `gitea-admin-secret` ever changes (rotation, a re-render, an
   # operator reset) the live DB keeps the OLD password while the Secret holds
   # the NEW one — every admin-API auth (including bp-self-sovereign-cutover
-  # step-06 demirror) then 401s `user's password is invalid [uid:1 gitea_admin]`.
+  # itself) then 401s `user's password is invalid [uid:1 gitea_admin]`.
   #
   # The store holds the password (generatedSecrets below), so a reconcile
   # never generates it again (issue #830 Bug 2, SEC-233). This
@@ -292,12 +318,23 @@ gitea:
       configMap:
         name: gitea-mirror-hooks
         defaultMode: 0555
+    - name: app-ini-command
+      configMap:
+        name: gitea-app-ini-command
+        defaultMode: 0555
   # The init containers get the same environment, so they get the folder too.
-  extraInitVolumeMounts: &mirrorHooksMount
-    - name: mirror-hooks
+  # app-ini-command: templates/app-ini-command.yaml, in place of the image's own.
+  extraInitVolumeMounts:
+    - &mirrorHooksMount
+      name: mirror-hooks
       mountPath: /etc/gitea-mirror-hooks
       readOnly: true
-  extraContainerVolumeMounts: *mirrorHooksMount
+    - name: app-ini-command
+      mountPath: /usr/local/bin/environment-to-ini
+      subPath: environment-to-ini
+      readOnly: true
+  extraContainerVolumeMounts:
+    - *mirrorHooksMount
   # The upstream connection test Pod gitea-test-connection — OFF (CMP-067).
   # Kit slot 10 enables the release's tests, so helm-controller creates it
   # after each install and upgrade, and it pulls busybox:latest directly with
@@ -438,8 +475,8 @@ mirror:
   waitAttempts: 20
   # Gitea pushes again at this interval what a sync on commit did not carry.
   interval: "8h0m0s"
-  # The cutover copies these into each region itself and rewrites them there
-  # (step 01 and its follower leg, step 06's follower leg), each follower leg
+  # The bootstrap kit seeds these in each region itself and the cutover commits
+  # there (upstream-flip, ownership-pivot), each follower leg
   # with a token of its own region's database that it mints from that region's
   # gitea-admin-secret; a push mirror would overwrite those commits, so they are
   # never mirrored (the controllers' follower copy skips the same list,
@@ -508,7 +545,7 @@ postgres:
     # (harbor.openova.io/proxy-ghcr) so fresh-prov bootstrap pulls the
     # ~300MB image through Harbor instead of throttling on anonymous ghcr
     # (#3058). PUBLIC image → proxy-ghcr serves it cred-free. Post-cutover
-    # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
+    # registry-pivot's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
     pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
@@ -558,7 +595,7 @@ gateway:
 #
 # bp-gitea opts in by default — Sovereign-operator SSO is mandatory; per-
 # user logins flow through the Sovereign realm only. The local Gitea admin
-# (`gitea_admin`) still exists as a break-glass account for cutover step 1.
+# (`gitea_admin`) still exists as a break-glass account.
 sso:
   enabled: true
   # Keycloak realm. Defaults to the shared-sovereign realm shipped by
@@ -845,10 +882,10 @@ gitBundle:
   schedule: "*/15 * * * *"
   # The newest bundles kept per repository.
   keep: 10
-  # The image of the Gitea Deployment (gitea.image and the subchart's app
-  # version): it carries git, curl and a shell. Pulled through the Harbor
-  # proxy cache, like every image of this chart.
-  image: "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.22.3-rootless"
+  # The image of the Gitea Deployment (gitea.image with its tag): it carries
+  # git, curl and a shell. Pulled through the Harbor proxy cache, like every
+  # image of this chart.
+  image: "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.27.3-rootless"
   # Upper bound of the scratch volume that holds one repository's clone and
   # bundle at a time.
   scratchSizeLimit: 2Gi

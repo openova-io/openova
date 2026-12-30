@@ -161,7 +161,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
 # Parent domains: the Sovereign's own FQDN as primary plus the three Organization
 # pool domains of the canon, so PARENT_DOMAINS_FILTER and TENANT_PARENT_DOMAIN render too.
 ORG_POOLS = ["omani.homes", "omani.rest", "omani.trade"]
-# Provider API CIDRs of the step-08 deny-egress allow-list: four /24s of the longest form.
+# Provider API CIDRs of the egress-block-test deny-egress allow-list: four /24s of the longest form.
 PROVIDER_API_CIDRS = [f"{ipv4('cidr' + str(i)).rsplit('.', 1)[0]}.0/24" for i in range(4)]
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + filler("ssh", 43, ALNUM) + " sovereign-admin"
 

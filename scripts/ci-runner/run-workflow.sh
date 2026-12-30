@@ -141,13 +141,33 @@ fi
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
 # for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token. ownci
 # secrets reads the list: a line marked unless-dry-run is left out of a dispatch with dry_run
-# true, and a secret whose file is missing refuses the run ("is missing", exit 2).
+# true, one marked unless-part-two of a dispatch with part two, one marked unless-whole of one with
+# no part, and a secret whose file is missing
+# refuses the run ("is missing", exit 2). A job may shred its file from here on: act has the value.
+# A line that ends with the word address hands over the address in the gate's mailbox file alone.
+# First of all, whatever workflow this is: the logins and the mailbox file of a flight that nobody
+# judged for 72 hours are shredded (ownci/flight.go). A run that goes on has read its files already.
+ownci flight expire || echo "run-workflow: old logins of a flight could not be shredded, see above"
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
-plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
-while read -r name src; do
+plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || {
+  # Sent here by the common line of all machines (light-run.sh): the file may lie on another one.
+  if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then
+    echo "run-workflow: $(hostname) does not have every secret file of $wf: another machine is asked"
+    exit 78
+  fi
+  exit 2
+}
+while read -r name src how; do
   [ -n "$name" ] || continue
+  if [ "$how" = address ]; then
+    address="$(ownci secrets -address-of "$src")" || exit 2
+    eval "$name=\$address; export $name"
+    secret_flags="$secret_flags -s $name"
+    leak_pairs="$leak_pairs $name=$src"
+    continue
+  fi
   if [ "$name" = GITHUB_TOKEN ]; then
     token_src="$src"
     continue
@@ -180,6 +200,21 @@ wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-na
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
 
+# The jobs of the local reusable workflows this one calls: act prints a called job's lines under
+# its own id, and ownci watch gives them to the calling job by the names (ownci/called.go). A
+# called job has 90 minutes when it sets no timeout-minutes; one that sets an expression (of the
+# caller's inputs) has the run's limit only. The tab comes from the shell: yq 4.44.3 writes "\t"
+# as a backslash and a t.
+callers="$(yq -r '.jobs | to_entries[] | select((.value.uses // "") | test("^\./")) | .key + " " + .value.uses' "$file")" || exit 1
+printf '%s\n' "$callers" | while read -r id uses; do
+  [ -n "$id" ] || continue
+  # shellcheck disable=SC2016 # $n is yq's
+  ID="$id" BASE="${uses##*/}" TAB="$(printf '\t')" yq -r '(.name // strenv(BASE)) as $n | .jobs | to_entries[] | [strenv(ID), $n, .key, .value."timeout-minutes" // 90] | join(strenv(TAB))' "${SRC:-$run/src}/$uses" || exit 1
+done > "$run/called-$stem.txt" || {
+  echo "run-workflow: the jobs of a workflow that $wf calls could not be read: $wf does not run"
+  exit 1
+}
+
 # act's artifact server gets its port from ownci watch (--artifact-server-port 0): the kernel
 # assigns it and ownci holds it until act ends (ownci/port.go). A port the scripts picked and
 # checked (34600 and up, in the kernel's ephemeral range) was taken between the check and act's
@@ -210,6 +245,12 @@ play() {
       copts="$copts -v $run/dispatch:/ownci-dispatch"
     fi
   fi
+  # The machine's stored OpenTofu, read only, for a light job of a push or a dispatch: the
+  # workflows of a release take it from there (stored-tofu.sh, which checks it). A job on the
+  # machine sees it as it is. Without the file docker would make a folder of that name.
+  if [ "$EVENT" != pull_request ] && [ "$onhost" != true ] && [ -f /usr/local/bin/tofu ]; then
+    copts="$copts -v /usr/local/bin/tofu:/usr/local/bin/tofu:ro"
+  fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
@@ -228,7 +269,7 @@ EOF
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
+    -timeouts "$run/timeouts-$stem.txt" -called "$run/called-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
@@ -258,12 +299,13 @@ EOF
 # The queue of the machine (/var/lib/ci/queue/<mode>, queue.sh): a workflow starts when its ticket is the
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
-# Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (10) seconds since
+# Light: the 1-minute load under OWNCI_MAX_LOAD (twice the machine's cores), more than OWNCI_MIN_FREE_GB (16) GB of
+# memory available, at most OWNCI_MAX_LIGHT (half the cores, at least 2) light workflows running, and OWNCI_LIGHT_GAP (10) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor. A host workflow that
 # waits here while another machine can start it now ends with 77 before anything of it has run, and
-# host-run.sh places it again: 77 means that and nothing else.
+# host-run.sh places it again: 77 means that and nothing else. A light workflow that the common line
+# sent here (light-run.sh) ends with 77 in the same way when it is not admitted in time.
 mkdir -p /var/lib/ci/locks
 QD=/var/lib/ci/queue
 HOST_LOCK=/var/lib/ci/host.lock
@@ -271,6 +313,8 @@ q="$QD/$mode"
 mkdir -p "$q" "$QD/running" "$QD/heavy"
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
 : > "$ticket"
+# It has arrived: from now on this machine's own answer counts it (pick-light.sh -probe).
+if [ -n "${OWNCI_TURN:-}" ]; then mkdir -p "$QD/turns" && : > "$QD/turns/$OWNCI_TURN"; fi
 label="ownci.run=$(basename "$run")-$stem"
 
 # The machines of the local pack (containers, volumes, networks named catalyst-sov-*): the
@@ -289,6 +333,23 @@ pack_leftovers() {
   done
 }
 
+# remove_containers: this run's job containers go, and the two volumes of each (<name>,
+# <name>-env): act removes them when it ends a job itself, a stopped run or a job act could not
+# clean up left them (152 held 94 GB of ci-runner-1 on 3 December). Also before a second attempt:
+# act names a called job's container without the run's unique name (<caller>/<called
+# workflow>/<job>), so one the first attempt left would be in the way of the second.
+remove_containers() {
+  ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
+  # shellcheck disable=SC2086 # a list of ids
+  [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
+  if [ -s "${names_file:-}" ]; then
+    while read -r c; do
+      docker volume rm "$c" > /dev/null 2>&1 || true
+      docker volume rm "$c-env" > /dev/null 2>&1 || true
+    done < "$names_file"
+  fi
+}
+
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
@@ -297,19 +358,8 @@ cleanup() {
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
-  ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
-  # shellcheck disable=SC2086 # a list of ids
-  [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
-  # The two volumes of each job container (<name>, <name>-env): act removes them when it ends a
-  # job itself, a stopped run or a job act could not clean up left them (152 held 94 GB of
-  # ci-runner-1 on 3 December).
+  remove_containers
   [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
-  if [ -s "${names_file:-}" ]; then
-    while read -r c; do
-      docker volume rm "$c" > /dev/null 2>&1 || true
-      docker volume rm "$c-env" > /dev/null 2>&1 || true
-    done < "$names_file"
-  fi
   [ -z "${names_file:-}" ] || rm -f "$names_file"
   # Only a host run that held the machine may clear the pack's machines: a run still waiting in
   # the queue that is stopped must not touch the machines of the install that runs (it did once,
@@ -321,17 +371,22 @@ trap 'stopped=1; cleanup; exit 143' TERM INT
 . "$here/queue.sh"
 wait_turn
 if [ -n "$moved" ]; then
-  echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s: $moved can start it now"
+  if [ "$mode" = host ]; then
+    echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s: $moved can start it now"
+  else
+    echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s without room: it goes back to $moved"
+  fi
   cleanup
   exit 77
 fi
 admitted=1
 metrics_pid=""
-# The install family fetches github.sha from GitHub: when the run tests the runner's own merge
-# (GitHub's merge commit is of an older main, run-pr.sh), such a workflow keeps GitHub's merge
-# commit, in a copy of the checkout, with its event's base.
+# conformance-local fetches github.sha from GitHub: when the run tests the runner's own merge
+# (GitHub's merge commit is of an older main, run-pr.sh), it keeps GitHub's merge commit, in a copy
+# of the checkout, with its event's base. No other install check does: they test the head joined
+# with the present main, like every other workflow.
 EVENT_FILE="$run/event.json"
-if [ -n "${GH_MERGE_SHA:-}" ] && awk -v wf="$wf" '$1 == wf && $3 == "install" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+if [ -n "${GH_MERGE_SHA:-}" ] && [ "$wf" = conformance-local.yaml ]; then
   rm -rf "$run/src-$stem"
   cp -a "$run/src" "$run/src-$stem"
   SRC="$run/src-$stem"
@@ -380,6 +435,17 @@ if [ "$mode" = host ]; then
 fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
+# elsewhere <what>: another workflow holds a lock of this machine that this one needs. One that the common
+# line sent here does not hold a place while it waits for it: nothing of it has run, and it goes to another
+# machine (78, light-run.sh). Any other waits here. The line "back" takes the admission out of the
+# wait times (wait-times.sh).
+elsewhere() {
+  [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] || return 0
+  echo "run-workflow: $wf gives its place up on $(hostname): another workflow holds $1"
+  echo "$(date +%s%3N) $mode $wf $PR back" >> "$QD/admitted.log"
+  cleanup
+  exit 78
+}
 
 # A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
 # two such jobs at once collide ("port is already allocated", pull request 9492). A workflow
@@ -395,7 +461,7 @@ uses_services=false
 if grep -q -E '^[[:space:]]+services:' "$file"; then
   uses_services=true
   exec 5> /var/lib/ci/services.lock
-  flock 5
+  flock -n 5 || { elsewhere "the service containers"; flock 5; }
   OWNCI_CONCURRENT_JOBS=1
 fi
 sweep_services() {
@@ -418,6 +484,7 @@ take_lock() {
   while ! mkdir "$d" 2> /dev/null; do
     o="$(cat "$d/pid" 2> /dev/null)"
     if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
+    elsewhere "$2"
     [ "$said" = 1 ] || echo "run-workflow: $wf waits for $2 on this machine"
     said=1
     sleep 3
@@ -494,7 +561,7 @@ uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
 if [ "$uses_kind" = true ]; then
   exec 8> /var/lib/ci/kind.lock
-  flock 8
+  flock -n 8 || { elsewhere "kind"; flock 8; }
   before="$(kind get clusters 2> /dev/null || true)"
 fi
 rc=0
@@ -519,6 +586,7 @@ if [ "$rc" -eq 75 ]; then
       printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true
     done
   fi
+  remove_containers
   sweep_services
   sweep_leftovers
   play || rc=$?
@@ -551,5 +619,9 @@ if [ "$rc" -eq 76 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -lt 3 ]; then
   export OWNCI_DISK_REQUEUE
   exec sh "$0" "$run" "$wf" "$mode" "$port"
 fi
-[ "$rc" -ne 77 ] || rc=1
+# For the order of the next rounds (light-run.sh, keep_length): the time of a green run alone, a red one may
+# have ended early.
+[ "$rc" -ne 0 ] || echo "run-workflow: $wf ran for $(($(date +%s) - admitted_s))s"
+# 77 and 78 tell light-run.sh that nothing of the workflow ran; one that ran has failed.
+case "$rc" in 77 | 78) rc=1 ;; esac
 exit "$rc"

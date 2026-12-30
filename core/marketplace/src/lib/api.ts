@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { refusedCodeMessage } from './checkoutSignIn';
 
 const API_BASE = '/api';
 
@@ -334,11 +335,19 @@ export const sendMagicLink = (email: string) =>
     body: JSON.stringify({ email }),
   });
 
-export const verifyMagicLink = (email: string, code: string) =>
-  request<AuthResponse>('/auth/verify', {
-    method: 'POST',
-    body: JSON.stringify({ email, code }),
-  });
+// A refused code reaches the customer as a sentence; any other failure keeps its text.
+export const verifyMagicLink = async (email: string, code: string): Promise<AuthResponse> => {
+  try {
+    return await request<AuthResponse>('/auth/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    });
+  } catch (e) {
+    const sentence = e instanceof RequestError && e.status === 401 ? refusedCodeMessage(e.body) : null;
+    if (sentence) throw new RequestError(sentence, 401, (e as RequestError).body);
+    throw e;
+  }
+};
 
 export const getMe = async (): Promise<User> => {
   const data = await request<{ user: User }>('/auth/me');
@@ -410,6 +419,15 @@ export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
+
+// The domains this installation makes customer addresses under, its default
+// first: a file the chart mounts into the storefront's own web server, from the
+// values the tenant and provisioning services judge an order by.
+export const getPoolDomains = async (): Promise<{ domains: string[] }> => {
+  const res = await fetch('/order-domains.json');
+  if (!res.ok) throw new RequestError('the domains could not be read', res.status, await res.text());
+  return res.json();
+};
 
 // Billing
 export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {

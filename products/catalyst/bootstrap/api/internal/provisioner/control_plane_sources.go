@@ -108,9 +108,14 @@ func CheckControlPlaneSources(req Request) error {
 // CheckControlPlaneSources with HTTP 422. Without an error the status is 200
 // and means nothing. The kit keys are judged here and not in Validate, which
 // also runs for a record that was admitted before (a retry, tfvars-regenerate).
+// A releaseAfterHours that is no whole number from 0 to 24 is answered with
+// HTTP 422, first and here only: a record admitted before is not judged again.
 // Last, the release the create installs is decided and checked (AdmitRelease,
 // SOV-510), answered by releaseAnswer.
 func AdmitRequest(req *Request) (int, error) {
+	if err := req.ReleaseAfterHours.check(); err != nil {
+		return http.StatusUnprocessableEntity, err
+	}
 	if err := req.Validate(); err != nil {
 		return http.StatusBadRequest, err
 	}

@@ -27,7 +27,8 @@
 #   anything else fails, and so does an empty list.
 #
 # UPSTREAM_IMAGE_RESOLVER names the program that is called with one reference
-# and ends 0 when it resolves (default: docker buildx imagetools inspect).
+# and ends 0 when it resolves (default: HEAD of the manifest, image_head of
+# scripts/lib/image-origin.sh).
 #
 # Exit: 0 every image is proven; 1 one is not; 2 usage or an unreadable input.
 set -euo pipefail
@@ -36,11 +37,16 @@ ME="$(basename "$0")"
 FIRST_PARTY_PREFIX="ghcr.io/openova-io/"
 PINNED_IMAGE="ghcr.io/openova-io/openova/sovereign-ops"
 
+# shellcheck source=scripts/lib/image-origin.sh
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/lib/image-origin.sh"
+
 resolves() {
+  local host repo at
   if [ -n "${UPSTREAM_IMAGE_RESOLVER:-}" ]; then
     "${UPSTREAM_IMAGE_RESOLVER}" "$1" < /dev/null
   else
-    docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' < /dev/null > /dev/null
+    read -r host repo at < <(image_split "$1")
+    [ "$(image_head https "${host}" "${repo}" "${at}")" = 200 ]
   fi
 }
 
@@ -61,8 +67,7 @@ check() {
     # The host ends at the first slash; the proxy project is the segment after it.
     path="${image#*/}"
     case "${image%%/*} ${path}" in
-      harbor.*" proxy-ghcr/"*) ref="ghcr.io/${path#proxy-ghcr/}" ;;
-      harbor.*" proxy-dockerhub/"*) ref="docker.io/${path#proxy-dockerhub/}" ;;
+      harbor.*" proxy-ghcr/"* | harbor.*" proxy-dockerhub/"*) ref="$(image_origin "${image%%/*}" "${path}")"; ref="${ref/ //}" ;;
       *) echo "::error::${image}: not a path of the Harbor proxy"; failed=1; continue ;;
     esac
     # The last path segment holds the tag and the digest.

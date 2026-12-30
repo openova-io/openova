@@ -19,7 +19,9 @@
 //	SOVEREIGN_REGIONS_JSON  the Sovereign's region registry (pkg/regions)
 //	GITEA_API_URL           the WRITER region's Gitea (gitea-<writer-id> over
 //	                        ClusterMesh in a follower region)
-//	GITEA_TOKEN             token with write access to the Org repos
+//	GITEA_TOKEN_FILE        file holding the token with write access to the Org
+//	                        repos, read per request (default
+//	                        /var/run/continuum/git/token)
 //	OBSERVATIONS_ADDR       listen address for /v1/observations (default :8082)
 //	PEER_URL_TEMPLATE       peer observation URL, "{region}" substituted
 //	                        (default http://continuum-{region}.<ns>.svc.cluster.local:8082)
@@ -139,6 +141,13 @@ func (s observationServer) Start(ctx context.Context) error {
 	return nil
 }
 
+// gitToken is the token of the Git servers. It is a mounted file read per
+// request, not a variable read at start: in a follower region the Secret is
+// written after this process has started, and nothing restarts it then.
+func gitToken() gitwrite.TokenSource {
+	return gitwrite.SharedTokenFile(env("GITEA_TOKEN_FILE", "/var/run/continuum/git/token"))
+}
+
 // writerLease builds the writer lease of ADR-0027 when the witness is
 // configured (WITNESS_URL and SOVEREIGN_FQDN): the Promoter that holds the
 // lease and makes the promotion commit, and the store through which the
@@ -150,7 +159,7 @@ func writerLease(region string, regionIDs []string, peers observe.Peers, log *sl
 	if witness == "" || fqdn == "" {
 		return nil, nil, nil
 	}
-	tokens := gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN"))
+	tokens := gitToken()
 	gitAt := func(url string) (*gitwrite.Client, error) {
 		return gitwrite.New(gitwrite.Config{
 			BaseURL:     url,
@@ -226,10 +235,11 @@ func lossDrill(p *writerlease.Promoter) *drill.Drill {
 	}
 }
 
-// wire gives the controller what the writer lease knows: the promoted region
+// wire gives the controller what the writer lease knows: the promoted region,
+// whether the commits move by themselves once the writer region is lost,
 // and the loss drill.
 func wire(c *controller.Controller, p *writerlease.Promoter) {
-	c.PromotedFrom = p.PromotedFrom
+	c.PromotedFrom, c.GitWriterMoves = p.PromotedFrom, p.Auto
 	c.Drill = lossDrill(p).Step
 }
 
@@ -302,7 +312,7 @@ func main() {
 	// committer names the region instead.
 	writer, err := gitwrite.New(gitwrite.Config{
 		BaseURL:     env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"),
-		Tokens:      gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN")),
+		Tokens:      gitToken(),
 		RobotDomain: "robots." + region,
 	})
 	if err != nil {
@@ -320,6 +330,7 @@ func main() {
 	}
 	c := &controller.Controller{
 		Dyn:      dyn,
+		Events:   mgr.GetEventRecorderFor("continuum"),
 		Store:    store,
 		Local:    obs,
 		Peers:    peers,
@@ -330,6 +341,7 @@ func main() {
 		Log:      log,
 
 		RebootWait: envSeconds("REBOOT_WAIT_SECONDS", transition.DefaultRebootWait),
+		GitRegion:  env("GIT_WRITER_REGION_ID", ""),
 	}
 	if agent != nil {
 		c.Reboot = agent

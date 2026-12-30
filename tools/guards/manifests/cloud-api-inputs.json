@@ -1,0 +1,11 @@
+{
+  "holds": "The scripts that call the cloud take its API domain and region from the variables document, with no default (stand-in python3)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "sh scripts/tests/test-cloud-api-inputs.sh"
+      ]
+    }
+  ]
+}

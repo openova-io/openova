@@ -24,7 +24,9 @@
 # is always an oversight. So:
 #
 #   every scripts/check-*.sh that advertises `--self-test`
-#     MUST be INVOKED by at least one .github/workflows/*.yml|yaml
+#     MUST be INVOKED by at least one .github/workflows/*.yml|yaml, or by a
+#     `run` line of a manifest in tools/guards/manifests/, which the job
+#     tree-guards runs through tools/guards/cmd/run-all (FND-673)
 #
 # Scripts WITHOUT a `--self-test` are deliberately out of scope: many require a
 # live cluster to say anything at all, and forcing them into CI would only breed
@@ -41,9 +43,10 @@
 #     script be "wired" by a path filter in a workflow that never calls it, and
 #     this guard would then certify the exact theater it exists to prevent.
 #   * a YAML comment mentioning the script.
+#   * any other field of a manifest (`holds`, `elsewhere`): prose, not a command.
 #
 # Exit codes:
-#   0 — every self-test-capable guard is invoked by at least one workflow.
+#   0 — every self-test-capable guard is invoked by a workflow or a manifest.
 #   1 — at least one is orphaned.
 #   2 — usage / setup error.
 
@@ -70,7 +73,9 @@ advertises_self_test() {
   grep -qE -- '--self-test' "$1" 2>/dev/null
 }
 
-# invoked_set <workflow-dir> — every guard basename any workflow EXECUTES.
+# invoked_set <workflow-dir> [<manifest-dir>] — every guard basename any workflow
+# EXECUTES, itself or through run-all. The manifests count only while a workflow
+# runs run-all; jq gives their `run` lines bare, so one matcher reads both.
 #
 # ONE pass over the workflow tree (per-script rescanning was O(scripts x lines)
 # and took minutes on this repo). Comment-only lines are dropped first, then a
@@ -79,7 +84,7 @@ advertises_self_test() {
 # carries no such token and is therefore correctly not counted.
 INVOKE_RE='(^|[[:space:]|;&(])((bash|sh|source)[[:space:]]+|\./)[A-Za-z0-9_./-]*check-[A-Za-z0-9_.-]+\.sh'
 invoked_set() {
-  local wfdir="$1" f
+  local wfdir="$1" mandir="${2:-}" f text lines
   [ -d "$wfdir" ] || return 0
   # Collect only files that EXIST. A bare `cat dir/*.yml dir/*.yaml` breaks when
   # one glob matches nothing: bash passes the literal pattern, cat exits 1, and
@@ -92,7 +97,12 @@ invoked_set() {
     [ -f "$f" ] && files+=("$f")
   done
   [ "${#files[@]}" -gt 0 ] || return 0
-  grep -hvE '^[[:space:]]*#' "${files[@]}" \
+  text="$(cat "${files[@]}")"
+  if [ -d "$mandir" ] && grep -qE '^[^#]*go run \./cmd/run-all' "${files[@]}"; then
+    lines="$(jq -r '.steps[]?.run[]' "$mandir"/*.json)" || return 1
+    text+=$'\n'"$lines"
+  fi
+  grep -vE '^[[:space:]]*#' <<<"$text" \
     | grep -oE "$INVOKE_RE" \
     | grep -oE 'check-[A-Za-z0-9_.-]+\.sh' \
     | sort -u || true
@@ -123,7 +133,7 @@ contains() {
 # is_invoked <basename> <workflow-dir> — thin wrapper, used by the self-test so
 # it exercises the SAME matcher and the SAME membership test the real run uses.
 is_invoked() {
-  in_set "$1" "$(invoked_set "$2")"
+  in_set "$1" "$(invoked_set "$2" "${3:-}")"
 }
 
 # ── Self-test — fixtures only, no repo state, no cluster ────────────────
@@ -175,6 +185,17 @@ YAML
   expect "--self-test advertised is detected"            0 advertises_self_test "$T/scripts/check-orphan.sh"
   expect "CONTROL: cluster-only guard has no --self-test" 1 advertises_self_test "$T/scripts/check-cluster-only.sh"
 
+  # A MANIFEST'S `run` LINE COUNTS, AND ONLY WHILE A WORKFLOW RUNS run-all. The
+  # prose of a manifest never does.
+  MAN="$T/tools/guards/manifests"
+  mkdir -p "$MAN" "$T/runs-all"
+  echo '{"holds": "x", "steps": [{"name": "check", "run": ["cd .", "bash scripts/check-in-manifest.sh --self-test"]}]}' > "$MAN/a.json"
+  echo '{"elsewhere": "a workflow runs bash scripts/check-in-prose.sh"}' > "$MAN/b.json"
+  echo '        run: cd tools/guards && go run ./cmd/run-all' > "$T/runs-all/w.yaml"
+  expect "a run line of a manifest is wired"             0 is_invoked "check-in-manifest.sh" "$T/runs-all" "$MAN"
+  expect "the prose of a manifest is NOT wired"          1 is_invoked "check-in-prose.sh"    "$T/runs-all" "$MAN"
+  expect "manifests no workflow runs are NOT wired"      1 is_invoked "check-in-manifest.sh" "$WF"         "$MAN"
+
   # (e) MEMBERSHIP GIVES THE SAME ANSWER ON EVERY RUN. The list is far larger
   #     than a pipe's buffer (64 KiB), so a membership test that pipes the list
   #     into a reader which exits at its first match fails here on every run,
@@ -219,7 +240,7 @@ cd "$ROOT" || { echo "cannot cd to $ROOT" >&2; exit 2; }
 WFDIR=".github/workflows"
 [ -d "$WFDIR" ] || { echo "no $WFDIR under $ROOT" >&2; exit 2; }
 
-INVOKED="$(invoked_set "$WFDIR")"
+INVOKED="$(invoked_set "$WFDIR" tools/guards/manifests)" || { echo "cannot read tools/guards/manifests" >&2; exit 2; }
 
 orphans=0
 checked=0
@@ -229,7 +250,7 @@ for s in scripts/check-*.sh; do
   checked=$((checked + 1))
   b="$(basename "$s")"
   if ! in_set "$b" "$INVOKED"; then
-    echo "ORPHANED GUARD: $s advertises --self-test but no workflow INVOKES it"
+    echo "ORPHANED GUARD: $s advertises --self-test but no workflow and no manifest INVOKES it"
     orphans=$((orphans + 1))
   fi
 done
@@ -237,11 +258,12 @@ done
 if [ "$orphans" -gt 0 ]; then
   echo ""
   echo "FAIL: $orphans of $checked self-test-capable guard(s) are never run by CI."
-  echo "A guard nothing runs is a guard that cannot fire. Add a workflow step:"
-  echo "    - run: bash scripts/<guard>.sh --self-test"
+  echo "A guard nothing runs is a guard that cannot fire. Add it to the run lines of"
+  echo "tools/guards/manifests/<guard>.json, or to a workflow step:"
+  echo "    bash scripts/<guard>.sh --self-test"
   echo "(a 'paths:' trigger entry does NOT count — it selects WHEN a workflow"
   echo " runs, never WHAT it executes.)"
   exit 1
 fi
 
-echo "OK — all $checked self-test-capable guard(s) are invoked by at least one workflow."
+echo "OK — all $checked self-test-capable guard(s) are invoked by a workflow or a manifest."

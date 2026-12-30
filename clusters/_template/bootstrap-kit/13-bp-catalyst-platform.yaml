@@ -1804,11 +1804,13 @@ spec:
       # ── Shared-instance flip (#3370 — the gitea/harbor/keycloak/pda
       # one-flag contract). Defaults keep the bundled org-pg Cluster
       # byte-identical (envs provisioned before these vars existed
-      # resolve the `:=` defaults). Cloud-init computes the flips from
-      # the SAME enable_shared_pg var that turns slot 16d ON: the mesh
-      # then dials shared-pg-c-rw with credentials from the
-      # reflector-PUSHED org-database-secret hub (the 16d `org` role,
-      # one password across org_auth/org_billing/org_documents).
+      # resolve the `:=` defaults). SEC-645: nothing in the platform writes
+      # the three substitutes, so every installation keeps org-pg; only a
+      # sovereign-admin's own Git can set them. The mesh then dials
+      # shared-pg-c-rw as the owner `org` (the reflector-PUSHED
+      # org-database-secret hub of slot 16d), a login the retirement ends: the
+      # retire gate of slot 16c names auth, billing and ferretdb and does not
+      # pass with the host set or the own Cluster off.
       externalHost: ${SOVEREIGN_ORG_PG_HOST:=}
       credentialSecret: ${SOVEREIGN_ORG_PG_SECRET:=}
       cluster:
@@ -2001,6 +2003,7 @@ spec:
       # SOV-151: the hand-over switch is HANDOVER_AUTO of the variables; a Sovereign
       # whose variables predate that key keeps reading the kit key FIRE_CUTOVER_ON_HANDOVER.
       fireCutoverOnHandover: ${HANDOVER_AUTO:=${FIRE_CUTOVER_ON_HANDOVER:-true}}
+      cutoverReleaseAfterHours: ${PARENT_RELEASE_AFTER_HOURS:=0}
       # #4971 — keep catalyst-api OFF the driverless control-plane node on every
       # fresh Sovereign. catalyst-api mounts two RWO Huawei-EVS PVCs whose CSI
       # node-plugin (evs.csi.huaweicloud.com) runs ONLY on workers; with

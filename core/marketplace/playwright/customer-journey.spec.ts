@@ -11,7 +11,7 @@
 //   04 voucher input visible on /redeem
 //   05 voucher redeem-preview shows credit
 //   06 signup email input + button (/checkout sign-in surface)
-//   07 subdomain picker shows omani.homes pool (/addons)
+//   07 subdomain picker offers the domains of the installation (/addons)
 //   08 terms / continuation gate accept (cart-CTA on /apps becomes active)
 //   09 PIN field appears after Send-code submit
 //   10 (mocked) PIN verify → session
@@ -36,7 +36,7 @@
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
-import { stubOffer } from './offer-stub'
+import { stubOffer, stubPoolDomains } from './offer-stub'
 
 // ────────────────────────────────────────────────────────────────────────
 // Fixture: register `page.route()` mocks for every backend the marketplace
@@ -157,6 +157,7 @@ async function installMocks(page: Page): Promise<MockState> {
   )
 
   // /api/tenant/check-slug/:slug — subdomain availability (step 07).
+  await stubPoolDomains(page, ['homes.example', 'trade.example'])
   await page.route('**/api/tenant/check-slug/**', (route) =>
     route.fulfill({
       status: 200,
@@ -285,7 +286,7 @@ async function seedCart(page: Page, overrides?: Partial<Record<string, unknown>>
     orgName: 'Demo Co',
     subdomain: 'demo-co',
     email: 'demo@example.com',
-    tld: 'omani.homes',
+    tld: 'homes.example',
     agents: [],
     ...overrides,
   }
@@ -368,56 +369,36 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.locator('#redeem-valid-code')).toContainText('OPENOVA-DEV-2026')
   })
 
-  test('05b authed owner on /redeem is NOT immediately shown the public funnel (owner-redirect contract, #4546 / UAT row 3)', async ({ page }) => {
-    // KNOWN-RED (#5762), root-caused, NOT a live regression: this test's
-    // own mock — `/tenant/orgs` -> `[]` (0 live orgs) — is the "signed-in
-    // visitor with no live Organization" persona, and
-    // resolveRedeemDestination()'s own ALREADY-PASSING unit test
-    // (redeemDestination.test.ts, "CONTROL: a signed-in visitor with no
-    // live Organization still reaches the funnel") confirms that persona
-    // is CORRECTLY routed to the funnel, not the console — per the #5421
-    // refactor's own persona table in redeemDestination.ts. The copy this
-    // test waits for ("Taking you to your dashboard") does not exist
-    // anywhere in src/ either; redeem.astro's loading shim says "One
-    // moment…". This is a stale assertion against code that already
-    // correctly does something else, not a product defect.
-    //
-    // `test.fail()` (not `test.skip()`) so it still RUNS every PR — same
-    // idiom as redeemDestination.test.ts's `it.fails('OPEN #5421: ...')`
-    // for the genuinely open gap next door. It goes red (fails the gate)
-    // the moment someone "fixes" it into passing without updating the
-    // mock/assertion pair, which is the guard this repo wants here.
-    test.fail(true, 'KNOWN-RED #5762 — mock simulates 0-live-org (funnel-correct per CONTROL test), assertion expects owner/console copy that never existed')
-    // An authed owner landing on the public redeem funnel must never see the
-    // public funnel chrome ("Voucher not valid" / the signup CTA) while the
-    // Layout's returning-user redirect bounces them to their console. The redeem
-    // page must suppress its own funnel paint when a session token is present.
-    //
-    // We return [] for /tenant/orgs so the Layout cross-host redirect does NOT
-    // navigate away (keeping this test on-origin + deterministic) — the redeem
-    // guard's neutral "redirecting" shim is the surface under test. (A real
-    // owner WITH a live workspace is additionally bounced by the Layout; that
-    // cross-host nav is exercised by the live UAT walk, not this on-origin test.)
+  test('05b a signed-in owner opens a voucher link and carries the voucher to the checkout', async ({ page }) => {
+    // The owner has a live Organization, so every page without a voucher hands
+    // them to their console. The voucher link and the order steps after it do
+    // not: the voucher is spent by ordering here (src/lib/voucherVisit.ts).
     await page.addInitScript(() => {
-      try {
-        localStorage.setItem('org-token', 'mock-jwt-token')
-        localStorage.setItem('org-refresh-token', 'mock-refresh-token')
-      } catch (_) {}
+      localStorage.setItem('org-token', 'mock-jwt-token')
+      localStorage.setItem('org-refresh-token', 'mock-refresh-token')
     })
     await page.route('**/api/tenant/orgs', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' }]),
+      }),
     )
-    // If the funnel ever ran, this resolves it to a definite "not valid" panel,
-    // making a wrong "funnel painted" outcome assertable rather than racy.
-    await page.route('**/api/billing/vouchers/redeem-preview', (route) =>
-      route.fulfill({ status: 404, contentType: 'application/json', body: '{}' }),
-    )
-    await page.goto('/redeem?code=DEMO123')
-    // The guard keeps the neutral redirecting shim and suppresses the public
-    // funnel — assert in the grace window BEFORE the safety fall-through fires.
-    await expect(page.getByText(/Taking you to your dashboard/i)).toBeVisible({ timeout: 5_000 })
-    await expect(page.locator('#redeem-not-valid')).toBeHidden()
-    await expect(page.locator('#redeem-valid')).toBeHidden()
+    await seedCart(page)
+
+    await page.goto('/redeem/?code=OPENOVA-DEV-2026')
+    await expect(page.locator('#redeem-valid-code')).toContainText('OPENOVA-DEV-2026')
+    await expect(page.locator('#redeem-valid-credit')).toContainText(/25 OMR/i)
+    await page.locator('#redeem-cta').click()
+    await expect(page).toHaveURL(/\/plans\/?$/)
+    // The hand-off runs after the page has loaded; give it the time to act.
+    await page.waitForLoadState('networkidle')
+    await expect(page).toHaveURL(/\/plans\/?$/)
+
+    await page.goto('/checkout')
+    await expect(page.getByPlaceholder('e.g. OPENOVA-DEV-2026')).toHaveValue('OPENOVA-DEV-2026')
+    await page.waitForLoadState('networkidle')
+    await expect(page).toHaveURL(/\/checkout\/?$/)
   })
 
   test('06 signup email input + button (checkout sign-in surface)', async ({ page }) => {
@@ -427,17 +408,15 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.getByRole('button', { name: /Send sign-in code/i })).toBeVisible()
   })
 
-  test('07 subdomain picker shows omani.homes pool', async ({ page }) => {
+  test('07 subdomain picker offers the domains of the installation', async ({ page }) => {
     await page.goto('/addons')
-    // The TLD <select> options are the 4-domain pool from AddonsStep.svelte.
+    // The options are what the installation answers, not a list in the page.
     const tldSelect = page.locator('select.domain-tld')
     await expect(tldSelect).toBeVisible({ timeout: 10_000 })
     const optionValues = await tldSelect.locator('option').evaluateAll((opts) =>
       opts.map((o) => (o as HTMLOptionElement).value)
     )
-    expect(optionValues, 'omani.homes is in the subdomain pool').toContain('omani.homes')
-    // Pool size guard: the four canonical TLDs are present.
-    expect(optionValues.sort()).toEqual(['omani.homes', 'omani.rest', 'omani.trade', 'omani.works'])
+    expect(optionValues).toEqual(['homes.example', 'trade.example'])
   })
 
   test('08 terms / continuation gate accept (Continue CTA active after app selected)', async ({ page }) => {

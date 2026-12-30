@@ -16,14 +16,17 @@
 #     beyond OWNCI_MAX_ACTIVE. A pull request the file names is checked whatever its branch or
 #     age (not from a fork);
 #   - stops the run of an older head of a pull request that has a new head (its systemd unit
-#     ownci-run-<pr>-<sha>, on the machine that runs it), then marks every status of that old
-#     head that had not ended as error "superseded" (ownci supersede); nothing is written on
-#     the new head;
+#     ownci-run-<pr>-<sha>, on the machine that runs it). As the last work of the poll, after the
+#     new runs have started, it marks that old head with one status: its ci-gate becomes error
+#     "superseded" (ownci supersede); nothing is written on the new head. What is still to be
+#     marked is a file, .supersede-owed in the old head's folder, so a later poll goes on with it;
 #   - ends the wait of a job whose try was killed before it had a result, 12 hours after the try
 #     began (OWNCI_WAIT_LIMIT, ownci settle): the newest result counts again, or error without one;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
 #     branches fix/, then the oldest pull request first.
+# Before all of that it shreds the logins of a flight that nobody judged for 72 hours (ownci flight
+# expire): a flight and its gate run on this machine, and no workflow may start here for days.
 #
 # Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
 # machine alone without the file). A head belongs to ONE machine: its run is there and its gate is
@@ -40,6 +43,8 @@
 # run-pr.sh writes .done there when it ends. run-pr.sh also claims the head across the machines
 # (ownci claim, OWNCI_STARTED_BY=poll): a run of the head that is alive anywhere (one started by
 # hand) keeps it, and this start does not run; a lost machine's claim is dropped here.
+# When GitHub's budget of the login is spent, the first read says so: the poll then ends 0 with one line
+# that names the time of the reset, and stops and starts nothing.
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -58,6 +63,9 @@ DRY="${OWNCI_POLL_DRY:-}"
 
 log() { printf '%s poll: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
+# Before the lock and the API: neither a poll that still runs nor GitHub's silence keeps a login alive.
+[ "$DRY" = 1 ] || ownci flight expire || log "old logins of a flight could not be shredded, see above"
+
 mkdir -p "$CI"
 exec 9> "$CI/poll.lock"
 flock -n 9 || { log "a poll is still running"; exit 0; }
@@ -66,6 +74,36 @@ if [ ! -s "$HEADER_FILE" ]; then
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HEADER_FILE")
 fi
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+# first_read <path> <file>: the first read of a poll. A spent budget (403 or 429 with no call remaining, or with
+# a time to come back) is no fault of the poll: it ends here, with 0. Each poll until the reset was a
+# failed unit otherwise. Every other refusal is a fault, as in api (22, as curl -f ends).
+first_read() {
+  code="$(curl -sS --retry 3 --retry-max-time 60 -D "$tmp/head" -o "$2" -w '%{http_code}' -H @"$HEADER_FILE" \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/$1")"
+  [ "$code" != 200 ] || return 0
+  reset=""
+  case "$code" in
+    403 | 429)
+      reset="$(awk -v now="$(date +%s)" '{sub(/\r$/, ""); k = tolower($1)}
+        /^HTTP\// {left = at = after = ""}
+        k == "x-ratelimit-remaining:" {left = $2}
+        k == "x-ratelimit-reset:" {at = $2}
+        k == "retry-after:" {after = $2}
+        END {
+          if (left == "0" && at ~ /^[0-9]+$/) print at
+          else if (after ~ /^[0-9]+$/) print now + after
+          else if (left == "0" || after != "") print "unknown"
+        }' "$tmp/head")"
+      ;;
+  esac
+  if [ -n "$reset" ]; then
+    [ "$reset" = unknown ] || reset="$(date -u -d "@$reset" +%H:%M:%S) UTC"
+    log "GitHub's budget of this login is spent (HTTP $code), reset: $reset; this poll starts nothing"
+    exit 0
+  fi
+  log "GitHub refused the list of the pull requests: HTTP $code"
+  exit 22
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -139,7 +177,8 @@ machine_of() { cat "$CI/$1/$2/.machine" 2> /dev/null || hostname; }
 page=1
 : > "$tmp/prs.ndjson"
 while :; do
-  api "repos/$REPO/pulls?state=open&per_page=100&page=$page" > "$tmp/page.json"
+  list="repos/$REPO/pulls?state=open&per_page=100&page=$page"
+  if [ "$page" -eq 1 ]; then first_read "$list" "$tmp/page.json"; else api "$list" > "$tmp/page.json"; fi
   n="$(jq length "$tmp/page.json")"
   jq -c '.[]' "$tmp/page.json" >> "$tmp/prs.ndjson"
   [ "$n" -eq 100 ] || break
@@ -232,7 +271,10 @@ for d in "$CI"/[0-9]*/; do
   done
 done
 
-# A new head supersedes the run of an older one.
+# A new head supersedes the run of an older one: its units stop here, which frees the machines. It
+# is marked at the end of the poll, after the starts: the marks of 21 old heads in front of the starts let
+# no run begin for 17 minutes. .supersede-owed says that the mark is still to be written. The file comes
+# before the stop: a later poll finds no unit any more.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   [ "$kind" != ignored ] || continue
   [ -d "$CI/$pr" ] || continue
@@ -240,18 +282,16 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     old="$(basename "$d")"
     [ "$old" != "$sha" ] || continue
     m="$(machine_of "$pr" "$old")"
-    stopped=0
+    h="$CI/$pr/$old"
     for u in "$(unit_of "$pr" "$old")" "ownci-install-$pr-$(printf '%.12s' "$old")"; do
       grep -q -x -F "$m $u" "$tmp/units" || continue
       log "pull request $pr: the head $sha supersedes $old: stopping $u on $m"
       [ "$DRY" != 1 ] || continue
+      [ -f "$h/.superseded" ] || echo "$sha" > "$h/.supersede-owed"
       stop_unit "$m" "$u"
-      stopped=1
     done
-    if [ "$stopped" = 1 ] || [ -f "$CI/$pr/$old/.install-held" ] && [ ! -f "$CI/$pr/$old/.superseded" ]; then
-      [ "$DRY" != 1 ] || continue
-      ownci supersede -repo "$REPO" -sha "$old" -by "$sha" || log "pull request $pr: the statuses of $old could not be marked"
-      : > "$CI/$pr/$old/.superseded"
+    if [ -f "$h/.install-held" ] && [ ! -f "$h/.superseded" ] && [ "$DRY" != 1 ]; then
+      echo "$sha" > "$h/.supersede-owed"
     fi
   done
 done < "$tmp/prs.tsv"
@@ -307,8 +347,17 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
   done
   [ -n "$sel" ] || continue
-  excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-    ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+  # The install checks run-pr.sh judged on this head (its install-own.txt) are judged here too. A
+  # list that is missing, empty or cut short (no "# end") leaves no check out: nobody can tell then
+  # which were judged, and a skipped one is a success anyway.
+  excl=""
+  if grep -q -x "# end" "${sel%/*}/install-own.txt" 2> /dev/null; then
+    excl="$(awk -v own="${sel%/*}/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
+      NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
+      ($2 " " $3) in inst {print $5; only[$2] = 1; next}
+      $1 == "run" {judged[$2] = 1}
+      END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+  fi
   ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
     || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"
@@ -341,7 +390,7 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
 
 # The load of each machine that answers: its installs (host workflows queued or running,
 # run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest runs, then
-# the fewest installs: its light workflows (up to 14 at once on a machine) are what a merge
+# the fewest installs: its light workflows (up to OWNCI_MAX_LIGHT at once on a machine) are what a merge
 # waits for (the install-after-merge rule: the install runs after them, it is no gate). A head started in this
 # poll counts as one install and one run.
 : > "$tmp/load"
@@ -477,4 +526,37 @@ if [ ! -f "$HOLD_FILE" ]; then
       /bin/sh /opt/ownci/src/run-pr.sh '$pr' \$(cat '$h')" < /dev/null || continue
     log "pull request $pr ($ref): the held install starts on $m: $u"
   done < "$tmp/queue.tsv"
+fi
+
+# The last work of a poll: the marks of the old heads whose run was stopped (.supersede-owed, which
+# holds the new head), the pull requests in the order of the queue, then every other one (closed since).
+# .superseded is written, and .supersede-owed goes, only after that head is marked. No
+# other poll starts a run while this one marks: after OWNCI_MARK_SECONDS (60) it takes no further head,
+# and the next poll goes on.
+if [ "$DRY" != 1 ]; then
+  for f in "$CI"/[0-9]*/*/.supersede-owed; do
+    [ -f "$f" ] || continue
+    d="${f%/.supersede-owed}"
+    old="${d##*/}"
+    pr="${d%/*}"
+    pr="${pr##*/}"
+    # A head that is the pull request's present one again gets no mark.
+    ! awk -F'\t' -v p="$pr" -v s="$old" '$1 == p && $2 == s {f = 1} END {exit !f}' "$tmp/prs.tsv" || continue
+    printf '%s\t%s\n' "$pr" "$old"
+  done > "$tmp/owed"
+  awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] {at[$3] = FNR; next} {print (($1 in at) ? at[$1] : 999999), $1, $2}' \
+    "$tmp/queue.tsv" "$tmp/owed" | sort -k1,1n -k2,2n > "$tmp/owed.sorted"
+  began="$(date +%s)"
+  left=0
+  while IFS="$(printf '\t')" read -r _ pr old; do
+    if [ "$left" -gt 0 ] || [ $(($(date +%s) - began)) -gt "${OWNCI_MARK_SECONDS:-60}" ]; then
+      left=$((left + 1))
+      continue
+    fi
+    h="$CI/$pr/$old"
+    ownci supersede -repo "$REPO" -sha "$old" -by "$(cat "$h/.supersede-owed")" < /dev/null || log "pull request $pr: the old head $old could not be marked"
+    : > "$h/.superseded"
+    rm -f "$h/.supersede-owed"
+  done < "$tmp/owed.sorted"
+  [ "$left" = 0 ] || log "$left old head(s) are marked by the next poll"
 fi

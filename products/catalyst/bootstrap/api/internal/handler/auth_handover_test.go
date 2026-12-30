@@ -63,6 +63,7 @@ func testHandoverSetup(t *testing.T) (h *Handler, privKey *rsa.PrivateKey, keyPa
 	h = &Handler{
 		log:                       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		handoverJWTPublicKeyPath:  keyPath,
+		parentGate:                func(context.Context) error { return nil },
 		handoverSigner:            signer,
 		authHandoverSovereignFQDN: "sov.test",
 		authHandoverRedirect:      "/dashboard",

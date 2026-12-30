@@ -77,6 +77,27 @@
 #        and result= (the run's result: with <record>, the record's own result when complete;
 #        NOT-MEASURED for halted, failed and not-ended; FAIL for unreachable). The workflow uses
 #        these lines verbatim; chain_plan says why a halted or failed chain's record never counts.
+#   The two parts of the judgment of an installation with a pause before the release (ACCEPT_PART, the input part of
+#        the workflows; empty: today's whole run). In part one the wait ends in the state held: the cutover stands in
+#        its pause. Part two runs on the check machine and never in a Job on the parent.
+#   gate-parent-job.sh seal --record <partial record> --until <time> --store <flight store> --run <flight run>
+#        The last step of part one, after every row is in the record: keeps it, compressed, with the SHA-256 of its
+#        bytes and the end of the pause in the flight store. That digest is the one seal: the file carries none itself. Exit 0 sealed; 3 part one ended later than PART_ONE_MARGIN_MINUTES before the end of the
+#        pause: nothing is kept; 1 the file is not one partial record of part one, or cannot be kept.
+#   gate-parent-job.sh unseal --out <dir> --deployment <id> --candidate <id> --store <flight store> --run <flight run>
+#        The start of part two: writes that record into <dir>, its digest beside it (partial_sha256, which the suite
+#        compares with the bytes it reads: --partial-sha256), and prints the record's path; refused (exit 1) when it is
+#        not there, not the bytes that were sealed, or of another deployment or candidate. The fact part_two_began in
+#        the store says that part two came this far: before it, the end of a dispatch keeps the store.
+#   gate-parent-job.sh joined <partial record> <record>
+#        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: any field of the
+#        run that differs (its installation, candidate, release, capabilities, provision, ...), a step of part
+#        one that is missing or has another result, a check or journey of part one that is missing or has a better one
+#        (PASS before SKIP before FAIL: it may only get worse), a FAIL of part one that became another result, or no
+#        step of a check beyond those of part one: then part two judged nothing.
+#   gate-parent-job.sh blank <mailbox file>
+#        Standard input to standard output with the password of the gate's mailbox blanked, as it is and as JSON
+#        writes it: the log of part two is uploaded and shown in the summary. Refused when the file names no password.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -92,6 +113,8 @@
 #
 # Environment of run and cleanup (files are never printed):
 #   GATE_PARENT_KUBECONFIG   the kubeconfig of the access (secret ACCEPTANCE_PARENT_KUBECONFIG)
+#   GATE_LOGIN_DIR           the folder of the logins (in a flight in memory): the Secrets of the run are written there
+#                            until they are created. Default: the folder of --out
 #   GATE_KUBECONFIG_A, _B    the kubeconfigs of the regions that start as Primary and as Standby
 #   GATE_SESSION_FILE        optional: an owner session (secret ACCEPTANCE_CATALYST_SESSION)
 #   GATE_PULL_USER, GATE_PULL_TOKEN   the credential the node pulls the images with
@@ -479,10 +502,10 @@ PY
 # ---------------------------------------------------------------- manifests
 # manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json (when a pull
 # credential is set), job.json and resources (one line: what the Pod requests and its limits). Only
-# secret.json and pull.json hold a credential; they are written with mode 600 and removed by the
-# caller once created. Exit 2 when GATE_RESOURCES is not valid. The deadline of a live Job is 320
-# minutes as before plus 750 for the worst case of the child walk (SOV-G15), 10 minutes under the
-# timeout of the job live of foundation-gate.yaml.
+# secret.json and pull.json hold a credential; they are written to GATE_LOGIN_DIR (default OUTDIR)
+# with mode 600 and removed by the caller once created. Exit 2 when GATE_RESOURCES is not valid. The
+# deadline of a live Job is 320 minutes as before plus 750 for the worst case of the child walk
+# (SOV-G15), 10 minutes under the timeout of the job live of foundation-gate.yaml.
 manifests() {
   local res
   res="$(resources_json)" || return 2
@@ -507,8 +530,8 @@ sess = os.environ.get("GATE_SESSION_FILE", "")
 data["session"] = b64(read(sess).strip()) if sess and os.path.isfile(sess) else ""
 secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": name, "namespace": "acceptance-gate", "labels": labels}, "data": data}
-json.dump(secret, open(os.path.join(out, "secret.json"), "w"))
-pull_name = ""
+logins, pull_name = os.environ.get("GATE_LOGIN_DIR") or out, ""
+json.dump(secret, open(os.path.join(logins, "secret.json"), "w"))
 user, token = os.environ.get("GATE_PULL_USER", ""), os.environ.get("GATE_PULL_TOKEN", "")
 if user and token:
     pull_name = name + "-pull"
@@ -517,7 +540,7 @@ if user and token:
     pull = {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson",
             "metadata": {"name": pull_name, "namespace": "acceptance-gate", "labels": labels},
             "data": {".dockerconfigjson": b64(json.dumps(cfg).encode())}}
-    json.dump(pull, open(os.path.join(out, "pull.json"), "w"))
+    json.dump(pull, open(os.path.join(logins, "pull.json"), "w"))
 paths = {"ACCEPT_KUBECONFIG_A", "ACCEPT_KUBECONFIG_B", "ACCEPT_MANIFEST", "ACCEPT_REPO_ROOT", "ACCEPT_RECORD_DIR"}
 fixed = ["ENV_LABEL", "GATE_RUN", "CANDIDATE_COMMIT", "CANDIDATE_ID", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID",
          "GITHUB_RUN_ATTEMPT", "GATE_DISCOVERY", "GATE_BROWSER_CHECKS"]
@@ -734,24 +757,25 @@ cmd_run() {
     [ -r "${!v:-}" ] || die "$v is not a readable file"
   done
   mkdir -p "$RUN_OUT"
+  RUN_LOGINS="${GATE_LOGIN_DIR:-$RUN_OUT}"
   local name
   name="gate-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}-$mode-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   printf '%s\n' "$name" > "$RUN_OUT/name"
-  trap 'rm -f "$RUN_OUT/secret.json" "$RUN_OUT/secret.json.new" "$RUN_OUT/pull.json"; cleanup_names "$RUN_OUT"' EXIT
+  trap 'rm -f "$RUN_LOGINS/secret.json" "$RUN_LOGINS/secret.json.new" "$RUN_LOGINS/pull.json"; cleanup_names "$RUN_OUT"' EXIT
   manifests "$mode" "$name" "$jimg" "${pimg:-none}" "$RUN_OUT" || die "the manifests could not be written"
   if [ "$mode" = update ]; then # the run's pull credential, as the key pull of the Secret of the run (FND-076)
-    ( umask 077; jq --slurpfile p "$RUN_OUT/pull.json" '.data.pull = $p[0].data[".dockerconfigjson"]' "$RUN_OUT/secret.json" > "$RUN_OUT/secret.json.new" ) \
-      && mv "$RUN_OUT/secret.json.new" "$RUN_OUT/secret.json" || die "the pull credential could not be added to the Secret of the run"
+    ( umask 077; jq --slurpfile p "$RUN_LOGINS/pull.json" '.data.pull = $p[0].data[".dockerconfigjson"]' "$RUN_LOGINS/secret.json" > "$RUN_LOGINS/secret.json.new" ) \
+      && mv "$RUN_LOGINS/secret.json.new" "$RUN_LOGINS/secret.json" || die "the pull credential could not be added to the Secret of the run"
   fi
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
   echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
-  pk create -f "$RUN_OUT/secret.json" > /dev/null || die "the Secret of the run could not be created"
-  rm -f "$RUN_OUT/secret.json"
-  if [ -s "$RUN_OUT/pull.json" ]; then
-    pk create -f "$RUN_OUT/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
-    rm -f "$RUN_OUT/pull.json"
+  pk create -f "$RUN_LOGINS/secret.json" > /dev/null || die "the Secret of the run could not be created"
+  rm -f "$RUN_LOGINS/secret.json"
+  if [ -s "$RUN_LOGINS/pull.json" ]; then
+    pk create -f "$RUN_LOGINS/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
+    rm -f "$RUN_LOGINS/pull.json"
   fi
   pk create -f "$RUN_OUT/job.json" > /dev/null || die "the Job could not be created"
   local created
@@ -1006,8 +1030,8 @@ kc() { # kcadm.sh inside region A's identity provider; the password never leaves
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
-mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it
-  local issuer signer
+mint() { # $1 the e-mail, or empty for the owner of the installation; $2 the life, $3 the tier
+  local issuer signer owner
   issuer="$(kubectl --kubeconfig "$KA" -n catalyst-system get deploy catalyst-api \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CATALYST_PIN_ISSUER")].value}')"
   issuer="${issuer:-https://console.$ENV_LABEL.omani.works}"
@@ -1016,10 +1040,13 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
   signer="${signer:-/var/lib/catalyst/handover-jwt-private.pem}"
   if [ -n "${1:-}" ]; then
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" ${3:+--tier "$3"}
   else
+    # The owner the create request named, as the installation keeps it; the suite's own default when it keeps none.
+    owner="$(kubectl --kubeconfig "$KA" -n catalyst-system get configmap sovereign-fqdn -o jsonpath='{.data.orgEmail}' 2>/dev/null)" || owner=""
+    [[ "$owner" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || owner=""
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" ${owner:+--email "$owner"}
   fi
 }
 
@@ -1101,6 +1128,9 @@ not_read() { # $1 the region rk gave up on (its GATE-ERROR line is printed): the
 # for the pace of the wait's own readings. A failedStep without its record for longer gets no repetition.
 ENGINE_TICK_MINUTES=2
 NO_RECORD_MINUTES=$(( 2 * ENGINE_TICK_MINUTES + 1 ))
+# Part one ends at least this long before the pause of the cutover does: no session the gate mints lives longer than
+# 3 hours (mint-session --ttl 3h of the browser checks), so none is left when the parent's access ends.
+PART_ONE_MARGIN_MINUTES=180
 now() { date +%s; } # the clock of the wait; the self-test replaces it with a stub clock
 
 # live_wait: the creation time, then the wait for the hand-over chain. It sets CHAIN (the state) and
@@ -1116,6 +1146,14 @@ now() { date +%s; } # the clock of the wait; the self-test replaces it with a st
 #                "failed at step X, the engine recorded no repetition"
 #   not-ended    GATE_CHAIN_MINUTES (180) passed: "not ended at step X after ... minutes"
 #   unreachable  a region could not be read for GATE_UNREAD_MINUTES; returns 1, the only state without suite
+# In part one (ACCEPT_PART=one) it ends in one state more, and complete is not one it can judge:
+#   held         no failedStep, and the cutover recorded its pause before the release (releaseHold.startedAt and
+#                releaseHold.until), whose end is more than PART_ONE_MARGIN_MINUTES ahead; printed as hold_until
+#   halted       nothing is judged: the pause is over or ends too soon for part one, or the cutover is complete; or the
+#                recorded pause is not the one of the create request (ACCEPT_HOLD_HOURS), cannot be read (the engine
+#                then fails the step: said as the record's own fault, not as the step's), or was not recorded though
+#                the step before the release has succeeded: an older release or parent does not know the request
+#                and lets go at once, so part one must not start.
 # It does not end while failedStep is set and autoRetryStep equals it without the halt: the engine pauses
 # before a repetition (each pass prints "repeating step X, attempt n of m, next at T"). An engine older
 # than SOV-242 has no record and clears failedStep at once when it fires the chain again, so for it a
@@ -1128,6 +1166,47 @@ now() { date +%s; } # the clock of the wait; the self-test replaces it with a st
 # read)"; unreachable as above.
 CHAIN="" CHAIN_STATE=""
 discovery_run() { [ "${GATE_DISCOVERY:-false}" != false ]; }
+part_one() { [ "${ACCEPT_PART:-}" = one ]; }
+minutes_until() { # MINUTES from now until the RFC 3339 time $1, rounded down; fails when it is no such time
+  local t
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t="$(date -u -d "$1" +%s 2> /dev/null)" || return 1
+  echo $(( (t - $(now)) / 60 ))
+}
+held_state() { # part one: sets CHAIN and CHAIN_STATE when the wait is over for it; $1 cutoverComplete, $2 failedStep, $3 currentStep
+  local asked="${ACCEPT_HOLD_HOURS:-}" started until hours pivot release left
+  if [[ ! "$asked" =~ ^([1-9]|1[0-9]|2[0-4])$ ]]; then
+    CHAIN=halted CHAIN_STATE="the hours of the pause in the create request are not given ('$asked'): the recorded pause cannot be held against them"
+    return 0
+  fi
+  if [ "$1" = true ]; then
+    CHAIN=halted CHAIN_STATE="the cutover is complete: there is no pause left that part one could judge in"
+    return 0
+  fi
+  rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.releaseHold\.startedAt}|{.data.releaseHold\.until}|{.data.releaseHold\.requestedHours}|{.data.step\.ownership-pivot\.result}|{.data.step\.parent-release\.result}' || return 1
+  IFS='|' read -r started until hours pivot release <<< "$RK_OUT"
+  if [ -z "$started$until$hours" ]; then
+    [ -z "$2" ] || return 1
+    if [ "$3" != parent-release ] && [ -z "$release" ]; then
+      # The step's success and the record of the pause may be two writes: the record gets the bound of one.
+      [ "$pivot" = success ] || { NO_HOLD_SINCE=""; return 1; }
+      NO_HOLD_SINCE="${NO_HOLD_SINCE:-$(now)}"
+      [ $(( $(now) - NO_HOLD_SINCE )) -ge $(( NO_RECORD_MINUTES * 60 )) ] || return 1
+    fi
+    CHAIN=halted CHAIN_STATE="the create request asked for a pause of $asked hours and the installation recorded none: the parent's access ends at once, and part one does not start"
+  elif ! left="$(minutes_until "$until")" || ! minutes_until "$started" > /dev/null || [[ ! "$hours" =~ ^[0-9]{1,2}$ ]]; then
+    CHAIN=halted CHAIN_STATE="the record of the pause cannot be read (startedAt '$started', until '$until', requestedHours '$hours')${2:+; the cutover failed at step $2}"
+  elif [ -n "$2" ]; then
+    return 1
+  elif [ "$hours" != "$asked" ] || [ $(( $(date -u -d "$until" +%s) - $(date -u -d "$started" +%s) )) != $(( asked * 3600 )) ]; then
+    CHAIN=halted CHAIN_STATE="the recorded pause from $started to $until (requestedHours $hours) is not the $asked hours of the create request"
+  elif [ "$left" -le "$PART_ONE_MARGIN_MINUTES" ]; then
+    CHAIN=halted CHAIN_STATE="the pause of the cutover ends at $until, too soon: part one ends $PART_ONE_MARGIN_MINUTES minutes before it"
+  else
+    CHAIN=held CHAIN_STATE="the cutover stands in its pause until $until"
+    out "hold_until=$until"
+  fi
+}
+NO_HOLD_SINCE=""
 live_wait() {
   local r t rc born="" last="nothing was read" step="" step_since=0 norec="" norec_since=0 deadline mins="${GATE_CHAIN_MINUTES:-180}"
   local complete failed current halted again count limit next n once
@@ -1152,6 +1231,7 @@ live_wait() {
          t="$(now)"
          # The step the chain is at (the failed one while one is set), and since when it is read there.
          if [ "${failed:-${current:-none}}" != "$step" ]; then step="${failed:-${current:-none}}"; step_since="$t"; fi
+         if part_one && held_state "$complete" "$failed" "$current"; then break; fi
          if [ "$complete" = true ]; then CHAIN=complete CHAIN_STATE=complete; break; fi
          if [ -n "$failed" ] && [ "$again" = "$failed" ]; then
            norec=""
@@ -1208,7 +1288,7 @@ live_wait() {
   out "chain_state=$CHAIN_STATE"
   discovery_run && summ "Discovery run: the hand-over chain was read once, without waiting for it to end; the record of this run is never committed."
   summ "Hand-over chain: $CHAIN_STATE"
-  if [ "$CHAIN" != complete ]; then
+  if [ "$CHAIN" != complete ] && [ "$CHAIN" != held ]; then
     rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.lastError}'
     summ "Hand-over error: ${RK_OUT:-$RK_ERR}"
   fi
@@ -1226,6 +1306,9 @@ live_wait() {
 # candidate and does not look at the install, so a PASS measured on an install whose cutover failed would
 # count as proof of that candidate. Every state but unreachable runs the suite with the inputs it always
 # had; the record of a state that is not complete is an artifact of the run, and the run is NOT-MEASURED.
+# In part one the suite runs in the state held alone, and NOTHING is committed: its record is a partial one that is
+# sealed for part two (result PARTIAL), and every other state is NOT-MEASURED without a suite. Part two is a whole
+# run for this decision: only a complete chain's record is committed.
 chain_plan() {
   local state="${1:-}" suite=true commit=false result=NOT-MEASURED
   case "$state" in
@@ -1234,8 +1317,15 @@ chain_plan() {
       if [ -n "${2:-}" ] && [ -f "$2" ]; then result="$(jq -r '.result // "FAIL"' "$2" 2>/dev/null)" || result=FAIL; fi ;;
     halted | failed | not-ended) ;;              # judged, never counted: the record is an artifact
     unreachable) suite=false result=FAIL ;;      # no suite, as before
+    held) part_one || suite=false; result=PARTIAL ;; # the state of part one only
     *) state=unknown suite=false result=FAIL ;;  # the wait printed no state: as unreachable
   esac
+  if part_one && [ "$state" != held ]; then
+    suite=false commit=false
+    [ "$result" = FAIL ] && [ "$state" != complete ] || result=NOT-MEASURED
+  fi
+  part_one || [ "$state" != held ] || result=NOT-MEASURED
+  case "${ACCEPT_PART:-}" in '' | one | two) ;; *) state=unknown suite=false commit=false result=FAIL ;; esac
   # A discovery run (GATE_DISCOVERY, the input discovery of the workflow) read the chain once and did not
   # wait for it to end. Its record is NEVER committed, whatever the chain's state, a complete chain's too,
   # and the run is NOT-MEASURED (unreachable stays FAIL: no suite, no record): the verdict counts a check's
@@ -1252,6 +1342,9 @@ chain_plan() {
 inner_live() {
   local rc f
   trap '[ -e "$SHARED/probe.go" ] || touch "$SHARED/probe.skip"' EXIT
+  # The parent's access has ended when part two judges, so no Job of the parent may be what judges it.
+  case "${ACCEPT_PART:-}" in '') unset ACCEPT_PART ;; one) ;; *) die "a Job on the parent judges part one or a whole run, not part '$ACCEPT_PART'" ;; esac
+  [ -n "${ACCEPT_HOLD_HOURS:-}" ] || unset ACCEPT_HOLD_HOURS # as the part: a run without it is today's
   live_wait
   [ "$(chain_plan "$CHAIN" | sed -n 's/^suite=//p')" = true ] || return 0
   # The suite, as scripts/acceptance-sovereign.sh runs it, from the files of the commit under test, with
@@ -1285,18 +1378,17 @@ inner_live() {
 }
 
 # record_not_run: adds to the record $1 the check $3 as not run (status SKIP, with the reason $4), when nothing measured
-# it: its result file $2 is missing, or says itself that no test of the check ran (the words of the harness's
+# it: its result file $2 is missing, or says itself that its tests did not all run (the words of the harness's
 # reporter.ts). That is neither a PASS nor a FAIL of the platform. A SKIP is never green (pass rule 4), and a required
 # check that did not run sets the result of the record to FAIL (pass rule 5).
 # Exit 0 added; 3 not a case of this function, the record is unchanged and acceptance-gate.py merge-check has the
 # answer (a measured result, a broken file, a check it refuses, a check whose needs the run does not declare); 2 cannot run.
-NO_TEST_RAN="no test of the check ran"
+NO_TEST_RAN="the tests of the check did not all run"
 record_not_run() {
   local rec="$1" result="$2" id="$3" why="$4" manifest new
   [[ "$why" =~ [^[:space:]] ]] || { echo "gate-parent-job: not-run needs the reason why the check did not run" >&2; return 2; }
   if [ -e "$result" ]; then
-    jq -e --arg w "$NO_TEST_RAN" '.status != "PASS" and any(.steps[]; .error == $w)' "$result" > /dev/null 2>&1 || return 3
-    why="$NO_TEST_RAN"
+    why="$(jq -er --arg w "$NO_TEST_RAN" 'select(.status != "PASS") | [.steps[].error // "" | select(startswith($w))][0] // empty' "$result" 2> /dev/null)" || return 3
   fi
   manifest="$(mktemp)" new="$(mktemp)"
   if ! python3 "$TOOLS/scripts/acceptance-gate.py" export > "$manifest" \
@@ -1374,6 +1466,7 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
   for role in run second viewer; do
     # the realm puts every new user into its default group sovereign-viewers
     case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins sovereign-viewers" ;; viewer) want="sovereign-viewers" ;; esac
+    tier=owner; [ "$role" != viewer ] || tier=viewer
     user="gate-$GATE_RUN-$role@$BROWSER_FQDN"
     BROWSER_WHY="the user gate-$GATE_RUN-$role could not be created"
     uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i < /dev/null)" || return 1
@@ -1388,7 +1481,8 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
     have="$(kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes < /dev/null | sort | tr '\n' ' ')" || return 1
     [ "$have" = "$want " ] || return 1
     BROWSER_WHY="no session could be made for the user gate-$GATE_RUN-$role"
-    ( umask 077; mint "$user" 3h > "$SHARED/sessions/$role" ) < /dev/null || return 1
+    # A session lives as long as browser_wait waits for the harness, and ten minutes for what lies before and after.
+    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" "$tier" > "$SHARED/sessions/$role" ) < /dev/null || return 1
     [ -s "$SHARED/sessions/$role" ] || return 1
   done
   BROWSER_WHY=""
@@ -1425,7 +1519,7 @@ inner_browser() {
     touch "$SHARED/browser.go"
     if browser_wait; then
       rc="$(cat "$SHARED/browser.rc" 2> /dev/null)" || rc=""
-      # A harness cut by its time limit may leave result files of checks whose tests never ran, so none is taken.
+      # The result files are valid at every moment (reporter.ts), so those of a harness that was cut are taken too.
       case "$rc" in
         0 | 1) ;;
         124 | 137 | 143) BROWSER_WHY="the browser harness was stopped by its time limit" ;;
@@ -1440,10 +1534,9 @@ inner_browser() {
     tail -n 2000 "$d/harness.log" | redact > "$SCRATCH/harness.log" && emit_file harness.log "$SCRATCH/harness.log"
   fi
   if [ -n "$BROWSER_WHY" ]; then
-    echo "GATE-ERROR console regression: not run, $BROWSER_WHY"
-    summ "Console regression: not run, $BROWSER_WHY"
+    echo "GATE-ERROR console regression: not run to its end, $BROWSER_WHY"
+    summ "Console regression: not run to its end, $BROWSER_WHY"
     out "not_run=$BROWSER_WHY"
-    return 0
   fi
   for id in $GATE_BROWSER_CHECKS; do
     [ -f "$d/results/$id.json" ] || continue
@@ -1456,7 +1549,7 @@ inner_browser() {
     k=$((k + 1))
     emit_file "test-results/$k-$(basename "$(dirname "$f")" | tr -c 'A-Za-z0-9._\n-' _)/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' _)" "$f"
   done < <(find "$d/test-results" -type f -name '*.png' -size -300k -print0 | sort -z)
-  summ "Console regression: the harness ran in the browser Job on the parent"
+  [ -n "$BROWSER_WHY" ] || summ "Console regression: the harness ran in the browser Job on the parent"
 }
 
 cmd_browser() { # container browser: waits for the sessions, runs the commit's harness, leaves its exit code
@@ -1517,6 +1610,96 @@ cmd_wait() {
 cmd_plan() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then usage; fi
   chain_plan "$@"
+}
+
+# ---------------------------------------------------------------- the record of part one, between the parts
+store_put() { ownci flight put -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$1" -from - > /dev/null; }
+part_flags() { # the flags of seal and unseal
+  RECORD="" UNTIL="" STORE="" RUN_OF_FLIGHT="" OUT_DIR="" DEPLOYMENT="" CANDIDATE=""
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --record) RECORD="$2" ;; --until) UNTIL="$2" ;; --store) STORE="$2" ;; --run) RUN_OF_FLIGHT="$2" ;;
+      --out) OUT_DIR="$2" ;; --deployment) DEPLOYMENT="$2" ;; --candidate) CANDIDATE="$2" ;; *) usage ;;
+    esac
+    shift 2
+  done
+  [ $# = 0 ] && [ -n "$STORE" ] && [ -n "$RUN_OF_FLIGHT" ] || usage
+}
+PARTIAL_SHAPE='.part == "one" and ([.env, .run_id, .deployment_id] | all(type == "string" and length > 0)) and (.checks | type == "array" and length > 0)'
+
+cmd_seal() {
+  local left
+  part_flags "$@"
+  [ -n "$RECORD" ] && [ -n "$UNTIL" ] || usage
+  if ! part_one || discovery_run; then die "only a run of part one that waited for the pause seals a record"; fi
+  [[ "$RECORD" == *.partial.json ]] && jq -e "$PARTIAL_SHAPE" "$RECORD" > /dev/null 2>&1 || die "$RECORD is not the partial record of part one"
+  left="$(minutes_until "$UNTIL")" || die "the end of the pause ('$UNTIL') cannot be read"
+  if [ "$left" -lt "$PART_ONE_MARGIN_MINUTES" ]; then
+    echo "gate-parent-job: part one ended $left minutes before the end of the pause ($UNTIL), and it must end $PART_ONE_MARGIN_MINUTES minutes before it: the run is halted and its partial record is not kept" >&2
+    return 3
+  fi
+  # The record goes in last: a store that holds it holds its digest and the end of the pause too.
+  printf '%s' "$UNTIL" | store_put hold_until && sha256sum < "$RECORD" | cut -d' ' -f1 | store_put partial_sha256 \
+    && gzip -nc "$RECORD" | store_put partial_record || die "the partial record could not be kept in the flight store"
+  echo "part one is sealed, $left minutes before the end of the pause ($UNTIL)"
+}
+
+cmd_unseal() {
+  local f name
+  part_flags "$@"
+  [ -n "$OUT_DIR" ] || usage
+  mkdir -p "$OUT_DIR" || die "the folder $OUT_DIR cannot be written"
+  now | store_put part_two_began || die "the start of part two could not be noted in the flight store of $RUN_OF_FLIGHT"
+  for f in partial_record partial_sha256; do
+    ownci flight get -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$f" -to "$OUT_DIR/$f" || die "no sealed record of part one: $f is not in the flight store of $RUN_OF_FLIGHT"
+  done
+  gzip -dc < "$OUT_DIR/partial_record" > "$OUT_DIR/partial.json" && [ "$(sha256sum < "$OUT_DIR/partial.json" | cut -d' ' -f1)" = "$(cat "$OUT_DIR/partial_sha256")" ] \
+    || die "the sealed record of part one is not the one part one wrote (its SHA-256 differs)"
+  jq -e "$PARTIAL_SHAPE" "$OUT_DIR/partial.json" > /dev/null 2>&1 || die "the sealed file is not a partial record of part one"
+  jq -e --arg d "$DEPLOYMENT" --arg c "$CANDIDATE" '.deployment_id == $d and (.candidate.id // "") == $c' "$OUT_DIR/partial.json" > /dev/null \
+    || die "the sealed record of part one is of another deployment or candidate than this run names"
+  name="$(jq -r '"\(.env)-\(.run_id)"' "$OUT_DIR/partial.json")"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "the sealed record names no run"
+  mv "$OUT_DIR/partial.json" "$OUT_DIR/$name.partial.json" && rm -f "$OUT_DIR/partial_record"
+  echo "$OUT_DIR/$name.partial.json"
+}
+
+# The suite joins the two parts; this reads its result beside the partial record once more, so that a fault of the join
+# cannot turn what part one saw into a PASS.
+cmd_joined() {
+  local bad
+  [ $# = 2 ] || usage
+  bad="$(jq -rn --slurpfile p "$1" --slurpfile r "$2" '
+    def rank: {"PASS": 0, "SKIP": 1, "FAIL": 2}[tostring] // -1;       # an unknown word is better than no result
+    def counted: group_by([.journey, .id, .name, .status]) | map({key: (.[0] | [.journey, .id, .name, .status] | map(tostring) | join(" ")), value: length}) | from_entries;
+    # What part two adds to: every other field of the run is one of part one. The first seven are the partial record alone.
+    ["part", "regions", "region_ips", "logins", "organization_namespaces", "peer_logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
+    | $p[0] as $p | $r[0] as $r | [$r.checks[]?] as $checks | ([$r.steps[]?] | counted) as $steps
+    | (if $p.part != "one" then "the first file is not a partial record of part one" else empty end),
+      (if $r | has("part") then "the record is a partial one" else empty end),
+      (([$p, $r] | map(keys) | add | unique)[] as $k | select(($grows | index([$k])) == null and $p[$k] != $r[$k]) | "\($k) is not the one of part one"),
+      ($p.checks[] as $c | [$checks[] | select(.id == $c.id)] as $now
+        | if ($now | length) != 1 then "\($c.id) of part one is missing or there more than once"
+          elif $now[0].state_at_run != $c.state_at_run then "\($c.id) was \($c.state_at_run) in part one and is \($now[0].state_at_run) in the record"
+          elif ($now[0].status | rank) < ($c.status | rank) then "\($c.id) was \($c.status) in part one and is \($now[0].status) in the record"
+          else empty end),
+      ([$p.steps[]?] | counted | to_entries[] | select(($steps[.key] // 0) < .value) | "the step \(.key) of part one is missing or has another result"),
+      (($p.journeys // {}) | to_entries[] | select(($r.journeys[.key] | rank) < (.value | rank)) | "the journey \(.key) was \(.value) in part one and is \($r.journeys[.key] // "missing") in the record"),
+      # A step of a check has the check as its journey; a check that could not be judged has one too, of status SKIP.
+      (def judged: [.steps[]? | select(.journey as $j | any($checks[]; .id == $j))] | length;
+        select(($r | judged) <= ($p | judged)) | "part two judged no check: the record holds no step of a check beyond those of part one"),
+      (select($p.result != "PASS" and $r.result != "FAIL") | "part one was \($p.result) and the record is \($r.result)")')" \
+    || die "the two records could not be compared"
+  [ -z "$bad" ] || { sed 's/^/gate-parent-job: joined: /' <<< "$bad" >&2; return 1; }
+  echo "the record carries part one on"
+}
+
+cmd_blank() { # stdin to stdout without the password of the mailbox file $1
+  local pw quoted l
+  [ $# = 1 ] || usage
+  pw="$(jq -er '.password | strings | select(length > 0)' "$1" 2> /dev/null)" || die "the mailbox file names no password: nothing is printed"
+  quoted="$(jq -r '.password | tojson | .[1:-1]' "$1")"
+  while IFS= read -r l || [ -n "$l" ]; do l="${l//"$pw"/[blanked]}"; printf '%s\n' "${l//"$quoted"/[blanked]}"; done
 }
 
 # ---------------------------------------------------------------- in the Job: container probe
@@ -1592,6 +1775,7 @@ a=" $* "
 case "$a" in
   *" get namespace kube-system -o jsonpath="*) echo 2026-11-19T20:00:00Z ;;
   *" get namespace kube-system -o name "*) echo namespace/kube-system ;;
+  *" get configmap self-sovereign-cutover-status "*releaseHold*) cat "$S/hold" 2>/dev/null ;;
   *" get configmap self-sovereign-cutover-status "*)
     [ ! -f "$S/clock" ] || echo $(( $(cat "$S/clock") + 60 )) > "$S/clock"
     case "${STUB_CHAIN:-true||}" in
@@ -1807,6 +1991,272 @@ STUB
   state unreachable a 30
   ran unreachable no unreachable false FAIL unreachable
   ok $? "chain unreachable: the suite does not run and nothing is committed, as before"
+  # Part one of an installation with a pause. The stub clock starts at 2025-11-20T00:53:20Z.
+  held() { # held CASE STATE SUITE(yes/no) RESULT CHAIN_STATE: a case of part one on chain.seq and the pause in the file hold
+    local f="$T/st-$1.out" inputs="${inputs/ACCEPT_REPO_ROOT/ACCEPT_PART ACCEPT_REPO_ROOT}"
+    inputs="${inputs/ACCEPT_KUBECONFIG_A/ACCEPT_HOLD_HOURS ACCEPT_KUBECONFIG_A}"
+    export ACCEPT_PART=one ACCEPT_HOLD_HOURS="${ASKED-15}"; state "$1" '' 30; unset ACCEPT_PART ACCEPT_HOLD_HOURS
+    if [ "$3" = yes ]; then grep -qx "suite:$inputs" "$f" || return 1; else ! grep -q '^suite:' "$f" || return 1; fi
+    grep -qx "GATE-OUTPUT chain_state=$5" "$f" \
+      && [ "$(sed -n 's/^plan://p' "$f" | tr '\n' ' ')" = "state=$2 suite=$([ "$3" = yes ] && echo true || echo false) commit=false result=$4 " ]
+  }
+  { rep 3 '||upstream-flip|||||'; rep 30 '||ownership-pivot|||||'; } > "$T/chain.seq"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
+  held held held yes PARTIAL 'the cutover stands in its pause until 2025-11-20T16:00:00Z' && grep -qx 'GATE-OUTPUT hold_until=2025-11-20T16:00:00Z' "$T/st-held.out"
+  ok $? "part one: the wait ends in the pause of the cutover, the suite runs, and nothing is committed"
+  state wholeheld '' 5
+  ran wholeheld yes not-ended false NOT-MEASURED 'not ended at step ownership-pivot after 5 minutes (read at that step for the last 1 minutes)' \
+    && [ "$(calls_of releaseHold)" = 0 ]
+  ok $? "without a part the pause is not read: the wait, the suite's inputs and the plan are those of a whole run"
+  printf '2025-11-19T12:30:00Z|2025-11-20T03:30:00Z|15|success|' > "$T/hold"
+  held late halted no NOT-MEASURED 'the pause of the cutover ends at 2025-11-20T03:30:00Z, too soon: part one ends 180 minutes before it'
+  ok $? "part one: a pause that ends within three hours halts the run: no suite, nothing committed"
+  printf '2025-11-20T01:00:00Z|soon|15|success|' > "$T/hold"
+  held badhold halted no NOT-MEASURED "the record of the pause cannot be read (startedAt '2025-11-20T01:00:00Z', until 'soon', requestedHours '15')"
+  ok $? "part one: a pause without a readable end halts the run"
+  printf '|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
+  held nostart halted no NOT-MEASURED "the record of the pause cannot be read (startedAt '', until '2025-11-20T16:00:00Z', requestedHours '15')"
+  ok $? "part one: a pause without its start halts the run"
+  printf '2025-11-20T01:00:00Z|2025-11-20T15:00:00Z|14|success|' > "$T/hold"
+  held shorter halted no NOT-MEASURED 'the recorded pause from 2025-11-20T01:00:00Z to 2025-11-20T15:00:00Z (requestedHours 14) is not the 15 hours of the create request'
+  ok $? "part one: a pause whose record agrees with itself and not with the create request halts the run"
+  printf '2025-11-20T01:00:00Z|2025-11-20T20:00:00Z|15|success|' > "$T/hold"
+  held longer halted no NOT-MEASURED 'the recorded pause from 2025-11-20T01:00:00Z to 2025-11-20T20:00:00Z (requestedHours 15) is not the 15 hours of the create request'
+  ok $? "part one: a pause that lasts longer than the create request asked for halts the run"
+  ASKED="" held unasked halted no NOT-MEASURED "the hours of the pause in the create request are not given (''): the recorded pause cannot be held against them"
+  ok $? "part one: without the hours of the create request nothing is judged"
+  printf '||||' > "$T/hold"; echo '||parent-release|||||' > "$T/chain.seq"
+  held ignored halted no NOT-MEASURED "the create request asked for a pause of 15 hours and the installation recorded none: the parent's access ends at once, and part one does not start"
+  ok $? "part one: a cutover at the release without a recorded pause (the request was not known to it) is not judged"
+  printf '|||success|' > "$T/hold"; rep 30 '||ownership-pivot|||||' > "$T/chain.seq"
+  held forgotten halted no NOT-MEASURED "the create request asked for a pause of 15 hours and the installation recorded none: the parent's access ends at once, and part one does not start" \
+    && [ "$(lines forgotten 'not ended, current step: ownership-pivot')" = 5 ]
+  ok $? "part one: a pause not recorded for five minutes after the step before the release halts the run"
+  : > "$T/hold"
+  held nohold not-ended no NOT-MEASURED 'not ended at step ownership-pivot after 30 minutes (read at that step for the last 29 minutes)'
+  ok $? "part one: a cutover that never reaches its pause is not judged"
+  echo 'true||egress-block-test|||||' > "$T/chain.seq"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
+  held passed halted no NOT-MEASURED 'the cutover is complete: there is no pause left that part one could judge in'
+  ok $? "part one: a complete cutover is not judged as part one, and its record would not be committed"
+  echo '|ownership-pivot|ownership-pivot|true|ownership-pivot|3|3|' > "$T/chain.seq"
+  held failedhold halted no NOT-MEASURED 'failed at step ownership-pivot after 4 attempts'
+  ok $? "part one: a failed step wins over a recorded pause"
+  echo '|parent-release|parent-release|||||' > "$T/chain.seq"; printf 'x|y|15|success|failed' > "$T/hold"
+  held failedrecord halted no NOT-MEASURED "the record of the pause cannot be read (startedAt 'x', until 'y', requestedHours '15'); the cutover failed at step parent-release"
+  ok $? "part one: a step that failed because the record of the pause cannot be read is said as that, and is no pause"
+  rm -f "$T/hold"
+  [ "$(cmd_plan held | tr '\n' ' ')" = "state=held suite=false commit=false result=NOT-MEASURED " ] \
+    && [ "$(ACCEPT_PART=one GATE_DISCOVERY=true cmd_plan held | tr '\n' ' ')" = "state=held suite=true commit=false result=NOT-MEASURED discovery=true " ] \
+    && [ "$(ACCEPT_PART=one cmd_plan complete "$T/fl/record/stub.json" | tr '\n' ' ')" = "state=complete suite=false commit=false result=NOT-MEASURED " ] \
+    && [ "$(ACCEPT_PART=one cmd_plan unreachable | tr '\n' ' ')" = "state=unreachable suite=false commit=false result=FAIL " ] \
+    && [ "$(ACCEPT_PART=two cmd_plan complete | tr '\n' ' ')" = "state=complete suite=true commit=true result=FAIL " ] \
+    && [ "$(ACCEPT_PART=three cmd_plan complete | tr '\n' ' ')" = "state=unknown suite=false commit=false result=FAIL " ]
+  ok $? "plan: held commits in no case, part one commits in no state, part two commits a complete chain only, another part never"
+  for o in failed halted not-ended held '' unreachable; do ! ACCEPT_PART=two cmd_plan "$o" | grep -qx commit=true || break; o=none; done
+  [ "$o" = none ]; ok $? "plan: part two of a cutover that failed, halted or did not end after its pause commits nothing"
+  ( export ACCEPT_PART=two; SECRET_DIR="$T/sec" SCRATCH="$T/fl" SHARED="$T/sh"; reset_stub; inner_setup; inner_live ) > "$T/two.out" 2>&1
+  [ $? = 1 ] && [ "$(calls)" = 0 ] && grep -q "judges part one or a whole run, not part 'two'" "$T/two.out"
+  ok $? "part two never runs in a Job on the parent"
+  # The record between the parts, with a stand-in ownci that keeps facts as files.
+  cat > "$T/bin/ownci" <<'STUB'
+#!/usr/bin/env bash
+v="$2"; shift 2
+while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; -from | -to) f="$2" ;; esac; shift 2; done
+[ "$v" != get ] || [ -d "$s" ] || exit 3 # as the runner's: no store holds no fact
+[ "$(cat "$s/.run")" = "$r" ] || { echo "ownci flight: refused" >&2; exit 2; }
+case "$v" in put) cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
+STUB
+  sed -i 's/^\[ "\$(cat/[ "$v" != end ] || { : > "$s\/.ended"; exit; }\n&/' "$T/bin/ownci"
+  chmod +x "$T/bin/ownci"
+  local p="$T/part/envone-r1.partial.json" st="$T/part/store" u
+  mkdir -p "$st"; echo flight-1 > "$st/.run"
+  jq -n '{part: "one", env: "envone", run_id: "r1", deployment_id: "d1", candidate: {id: "c1", commit: "0a"}, suite_git_sha: "0a", artifacts: {release: "sha256:1"},
+    capabilities: ["multi-region", "second-cloud"], provision: {fresh: false, created_at: "2025-11-20T00:00:00Z"}, finished_at: "a", result: "FAIL", journeys: {J1: "PASS", J2: "FAIL"},
+    steps: [{journey: "J1", id: "J1.1", name: "opens", status: "PASS"}, {journey: "J2", id: "J2.1", name: "installs", status: "FAIL"}],
+    checks: [{id: "SOV-G01", status: "PASS"}, {id: "SOV-G02", status: "FAIL"}, {id: "SOV-G03", status: "SKIP"}] | map(.state_at_run = "required")}' > "$p"
+  sealed() { ( export ACCEPT_PART="${PART-one}"; now() { date -u -d 2025-11-20T02:00:00Z +%s; }; cmd_seal --record "$1" --until "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
+  opened() { ( cmd_unseal --out "$T/part/two" --deployment "$1" --candidate "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
+  sealed "$p" 2025-11-20T04:59:00Z; [ $? = 3 ] && [ ! -e "$st/partial_record" ] && grep -q 'the run is halted and its partial record is not kept' "$T/part/out"
+  ok $? "seal: a part one that ended less than three hours before the end of the pause is halted and keeps nothing"
+  u=0
+  sealed "$p" soon && u=1
+  PART='' sealed "$p" 2025-11-20T16:00:00Z && u=2
+  GATE_DISCOVERY=true sealed "$p" 2025-11-20T16:00:00Z && u=3
+  cp "$p" "$T/part/envone-r1.json"; sealed "$T/part/envone-r1.json" 2025-11-20T16:00:00Z && u=4
+  jq 'del(.part)' "$p" > "$T/part/whole.partial.json"; sealed "$T/part/whole.partial.json" 2025-11-20T16:00:00Z && u=5
+  sealed "$p" 2025-11-20T16:00:00Z flight-2 && u=6
+  [ "$u" = 0 ] && [ ! -e "$st/partial_record" ]
+  ok $? "seal: an unreadable end, a whole run, a discovery run, a whole record, a record without its part and another flight's store are refused (case $u)"
+  ! opened d1 c1 && grep -q 'no sealed record of part one' "$T/part/out"; ok $? "unseal: without a sealed part one there is no part two"
+  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && [ "$(cat "$T/part/out")" = "$T/part/two/envone-r1.partial.json" ] && cmp -s "$p" "$T/part/two/envone-r1.partial.json" \
+    && [ "$(cat "$st/hold_until")" = 2025-11-20T05:00:00Z ] && [ "$(cat "$T/part/two/partial_sha256")" = "$(sha256sum < "$p" | cut -d ' ' -f 1)" ]
+  ok $? "seal and unseal: part two reads the bytes part one wrote, with their digest for the suite, sealed at the latest three hours before the end of the pause"
+  # The seal is the last step of part one: the workflow's own rows come in before it, and none after it.
+  u="$(awk '/^  part_two:/ {exit} /merge-check/ {m = NR} /gate-parent-job.sh seal / {s = NR} END {print (m && s > m) ? "last" : "not last"}' "$TOOLS/.github/workflows/foundation-gate.yaml")"
+  jq '.checks += [{id: "FND-G07", state_at_run: "required", status: "PASS"}]' "$p" > "$T/part/more" && cp "$p" "$T/part/kept" && cp "$T/part/more" "$p"
+  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && cmp -s "$T/part/more" "$T/part/two/envone-r1.partial.json" && [ "$u" = last ]
+  ok $? "seal: a record that got the workflow's rows after the suite wrote it is what part two opens; the seal comes after the last of them ($u)"
+  cp "$T/part/kept" "$p"; sealed "$p" 2025-11-20T05:00:00Z
+  u=0
+  opened d2 c1 && u=1
+  opened d1 c2 && u=2
+  opened d1 '' && u=3
+  opened d1 c1 flight-2 && u=4
+  jq '.checks[1].status = "PASS"' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=5
+  [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight and changed bytes are refused (case $u)"
+  joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
+  # What part two adds: a check of its own with the step it judged it by.
+  local judged=' | .checks += [{id: "SOV-G05", status: "PASS"}] | .steps += [{journey: "SOV-G05", id: "SOV-G05.P1", name: "ended", status: "PASS"}]'
+  joins 'del(.part) | .finished_at = "b" | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'"$judged"
+  ok $? "joined: the record with every check and step of part one, more of part two and two checks that got worse is accepted"
+  jq '. + {regions: ["r-1"], region_ips: {}, logins: {}, organization_namespaces: {"r-1": []}, peer_logins: {}, unmet_needs: []}' "$p" > "$T/part/alone.json"
+  jq "del(.part)$judged" "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
+  ok $? "joined: the fields that only the partial record holds are not missed in the one record"
+  u=''
+  for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
+    'del(.part) | .suite_git_sha = "0b"' 'del(.part) | .artifacts.release = "sha256:2"' 'del(.part) | del(.checks[0])' \
+    'del(.part) | .checks[1].status = "PASS"' 'del(.part) | .checks[2].status = "PASS"' 'del(.part) | del(.checks)' \
+    'del(.part) | .checks[1].status = "SKIP"' 'del(.part) | .checks[1].status = "ABSENT"' 'del(.part) | .checks[1].state_at_run = "expected-fail"' 'del(.part) | .checks += [.checks[0]]' \
+    'del(.part) | .capabilities = ["multi-region"]' 'del(.part) | del(.capabilities)' 'del(.part) | .provision.fresh = true' 'del(.part) | .anything = 1' \
+    'del(.part) | del(.steps[0])' 'del(.part) | .steps[1].status = "PASS"' 'del(.part) | .journeys.J2 = "PASS"' 'del(.part) | del(.journeys.J1)' \
+    'del(.part) | .result = "PASS"' 'del(.part) | del(.result)'; do
+    ! joins "$o$judged" || u="$u [$o]"
+  done
+  joins "del(.part)$judged" || u="$u [the control is refused]"
+  [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, fewer capabilities, an installation called fresh, a missing check, step or journey, a FAIL turned SKIP, any better result and another field are refused$u"
+  u=''
+  for o in 'del(.part)' 'del(.part) | .finished_at = "b" | .steps += [{journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"' \
+    'del(.part) | .checks += [{id: "SOV-G05", status: "PASS"}]' 'del(.part) | .steps += [{journey: "SOV-G09", id: "SOV-G09.P1", name: "of no check", status: "PASS"}]'; do
+    ! joins "$o" && grep -q 'part two judged no check' "$T/part/out" || u="$u [$o]"
+  done
+  joins 'del(.part) | .steps += [{journey: "SOV-G01", id: "SOV-G01.P1", name: "ended", status: "PASS"}]' || u="$u [a check of both parts that passed again is refused]"
+  joins 'del(.part) | .checks[0].status = "SKIP" | .steps += [{journey: "SOV-G01", id: "SOV-G01.P1", name: "check not run", status: "SKIP"}]' || u="$u [a check said to be not judged is refused]"
+  [ -z "$u" ]; ok $? "joined: the partial record without its field part, and any record in which part two judged no check, are refused; one step of a check is enough$u"
+  # The log of part two leaves the machine: the password is blanked in the file, whatever signs it is made of.
+  u=''
+  jq -n '{password: "a*b\\c\"[d]&%"}' > "$T/part/box.json"
+  printf '%s\n%s\n%s' 'LOGIN a*b\c"[d]&% refused' '{"e":"a*b\\c\"[d]&%"} axb  two  spaces' 'last a*b\c"[d]&%' | ( cmd_blank "$T/part/box.json" ) > "$T/part/out" 2>&1 || u="$u rc"
+  [ "$(cat "$T/part/out")" = "$(printf '%s\n%s\n%s' 'LOGIN [blanked] refused' '{"e":"[blanked]"} axb  two  spaces' 'last [blanked]')" ] || u="$u text"
+  for o in '{}' '{"password":""}' m; do
+    printf '%s' "$o" > "$T/part/box.json"
+    ! echo secret | ( cmd_blank "$T/part/box.json" ) > "$T/part/out" 2>&1 && ! grep -q secret "$T/part/out" || u="$u no-password [$o]"
+  done
+  [ "$(grep -c 'gate-parent-job.sh" blank "$PART_KEYS/mailbox" | tee "$PART/acceptance.log"$' "$TOOLS/.github/workflows/foundation-gate.yaml")" = 1 ] \
+    && [ "$(grep -c 'tee "$PART/acceptance.log"' "$TOOLS/.github/workflows/foundation-gate.yaml")" = 1 ] || u="$u the-log-is-written-unblanked"
+  [ -z "$u" ]; ok $? "blank: the mailbox's password leaves the log of part two before the file is written, also as JSON writes it, and nothing passes without a password to look for$u"
+  # The pause and the checks of part two go in together: a pause that no check waits for or that the parent does
+  # not know, loses the installation, and a check of part two without a pause is never judged.
+  local asks parts
+  asks="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/ {f = 1; next} f && /^    / {print; next} f {exit}' "$TOOLS/.github/workflows/release-flight.yaml" | jq -r '.releaseAfterHours // 0')"
+  parts="$(grep -cE '^  part: *"?(two|both)"? *$' "$TOOLS/docs/ledger/gates.yaml")"
+  if [ "$parts" = 0 ]; then [ "$asks" = 0 ]; else [ "$asks" = 14 ]; fi
+  ok $? "release-flight: the request asks for a pause of 14 hours when checks are marked for part two in the manifest, and for none while no check is (asks $asks, checks $parts)"
+  # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
+  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep gone logins began BOX
+  unset BOX
+  step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
+  refuse="$(step_body 'Refuse a store of another flight')" gone="$(step_body 'Shred the parent kubeconfig')" keep="$(step_body 'Shred the mailbox file and end the flight store')"
+  facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig" "$gs/held/owner-mailbox"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
+  gated() { # gated PART: the job store of a dispatch with it
+    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" CAPABILITIES="${CAPS-two-clouds}" PREVIOUS_ID="${PREV-}" PREVIOUS_ORPHANS="" PREFLIGHT="" NODES="${NODES-}" PROVIDERS="" DISCOVERY="${DISC-false}" KEYS="$gs/held" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
+  }
+  at() { date -u -d "@$(( $(date +%s) + $1 * 60 ))" +%Y-%m-%dT%H:%M:%SZ; }
+  local flight=(deployment_id d1 candidate_id c1 env envone hold_hours 15 capabilities two-clouds)
+  u=''
+  [ -n "$refuse" ] && [ -n "$keep" ] && [ -n "$gone" ] || u="$u no-text"
+  facts "${flight[@]}"; gated one && u="$u one-without-a-pause"; gated '' || u="$u whole"; gated two && u="$u two-without-one"
+  facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
+  HOURS=14 gated one && u="$u other-hours"; HOURS='' gated one && u="$u no-hours"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
+  # A run that was killed never reached the job end: the store still holds what it had noted.
+  facts "${flight[@]}" part one part_one_began 2025-11-20T01:00:00Z; gated one && u="$u one-after-a-kill"
+  grep -q 'began at 2025-11-20T01:00:00Z and its run was cut before it sealed' "$T/part/out" || u="$u one-after-a-kill-unsaid"; gated two && u="$u two-after-a-killed-one"
+  facts "${flight[@]}" part one part_one_began x partial_sha256 0a hold_until "$(at 200)" partial_record x part_two_began x; gated two || u="$u two-after-a-kill"
+  facts "${flight[@]}" part one; DISC=true gated one && u="$u one-as-discovery"; grep -q 'discovery=true with part=one' "$T/part/out" || u="$u one-as-discovery-unsaid"
+  rm -rf "$gs"; gated one && u="$u one-without-a-store"; grep -q 'part=one and there is no flight store' "$T/part/out" || u="$u one-without-a-store-unsaid"
+  ID='' CANDIDATE_ID='' LABEL='' HOURS='' CAPS='' gated '' || u="$u whole-alone-without-a-store"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x
+  DISC=true gated two && u="$u two-as-discovery"; grep -q 'discovery=true with part=two' "$T/part/out" || u="$u two-as-discovery-unsaid"; CAPS='' gated two && u="$u other-capabilities"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
+  facts deployment_id d2 candidate_id c1 env envone hold_hours 15 partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one (also after a part one that was killed once it had begun), and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause or without a store, and either part as a discovery run; a second part two after one that was killed is accepted$u"
+  u='' # every fact that the flight did not hand over and the dispatch names
+  facts deployment_id d1 candidate_id c1 env envone hold_hours 15; gated '' && u="$u capabilities"; CAPS='' gated '' || u="$u none-named"
+  facts deployment_id d1 env envone hold_hours 15 capabilities two-clouds; gated '' && u="$u candidate"
+  facts deployment_id d1 candidate_id c1 hold_hours 15 capabilities two-clouds; gated '' && u="$u label"
+  facts deployment_id d1 candidate_id c1 env envone capabilities two-clouds; gated '' && u="$u hours"
+  facts "${flight[@]}"; PREV=d0 gated '' && u="$u previous"; NODES=3 gated '' && u="$u nodes"; grep -q 'names nodes_requested 3 and the flight handed over none' "$T/part/out" || u="$u unsaid"
+  facts; gated '' || u="$u alone"
+  [ -z "$u" ]; ok $? "release-gate: a fact that the dispatch names and the flight did not hand over is refused; only a store without a flight is a gate alone$u"
+  # The parent's login: the first job shreds it, so whatever ends the run later (a failure, a cancelled job, a kill) finds it gone.
+  accepted() { ( export KEYS="$gs/held"; bash --noprofile --norc -eo pipefail -c "$gone" ) > "$T/part/out" 2>&1; }
+  u="$(awk '/^  store:/ {j = 1} /^  gate:/ {exit} j && /^      - name: / {print}' "$rg" | tail -n 1)"
+  [ "$u" = "      - name: Shred the parent kubeconfig" ] && u='' || u=" [$u is the last step of store]"
+  awk '/^  gate:/ {g = 1} /^  end:/ {exit} g' "$rg" | grep -q '^    needs: store$\|^    needs: \[store\]$' || u="$u the-gate-does-not-wait"
+  for o in one two ''; do
+    facts "${flight[@]}"; accepted && [ ! -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ] && accepted || u="$u part-$o"
+  done
+  facts "${flight[@]}"; rm "$gs/held/parent-kubeconfig"; mkdir "$gs/held/parent-kubeconfig"; accepted && u="$u not-shredded"
+  [ -z "$u" ]; ok $? "release-gate: the parent kubeconfig is gone before the gate starts, a second time is no fault, and a file that stays stops the run$u"
+  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/held/owner-mailbox" ] && [ -z "$(find "$gs/held" -type f)" ]; }
+  stays() { ! ended "$1" && [ ! -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ]; }
+  u=''
+  facts "${flight[@]}" part one; stays one || u="$u one-not-begun"; gated one || u="$u one-played-again"
+  # The step of the job live that writes that fact stands after every step of its set-up, right before the suite.
+  began="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body '"Part one: it begins to judge (noted in the flight store)"')"
+  [ "$(awk '/^  live:/ {j = 1} /^  part_two:/ {exit} j && /^      - name: / {if ($0 == "      - name: Run the suite") print last; last = $0}' "$TOOLS/.github/workflows/foundation-gate.yaml")" \
+    = '      - name: "Part one: it begins to judge (noted in the flight store)"' ] || u="$u the-fact-is-not-right-before-the-suite"
+  ( export STORE="$gs" FLIGHT_RUN=flight-1; bash --noprofile --norc -eo pipefail -c "$began" ) > "$T/part/out" 2>&1 && [ -s "$gs/part_one_began" ] || u="$u began"
+  ended one || u="$u one-not-sealed"; rm -rf "$gs"; gated one && u="$u one-played-again-after-it-began"
+  facts "${flight[@]}" part one partial_record x; stays one || u="$u one-sealed"; stays two || u="$u two-not-begun"
+  printf 1 > "$gs/part_two_began"; mkdir -p "$gs/held/part-two/old" "$gs/held/run/gate"; touch "$gs/held/run/gate/a.yaml" "$gs/held/part-two/mailbox" "$gs/held/part-two/old/r.kubeconfig"; ended two || u="$u two"
+  facts "${flight[@]}"; ended '' || u="$u whole"
+  [ -z "$u" ]; ok $? "release-gate: only a sealed part one, a part one that did not begin to judge (it can be played again) and a part two that did not open it, keep the store and the mailbox file; the parent kubeconfig stays at no end, and every other end shreds everything$u"
+  # The logins that the jobs addresses and live write: in a flight in memory, below a folder that expire and the job end empty.
+  local fg="$TOOLS/.github/workflows/foundation-gate.yaml" folder j
+  folder="$(rg="$fg" step_body 'Choose the folder of the logins')"
+  chosen() { # chosen FLIGHT-RUN KEYS: that step; what it wrote for the steps after it
+    rm -rf "$T/part/rt"; mkdir -p "$T/part/rt"
+    ( export FLIGHT_RUN="$1" KEYS="$2" RUNNER_TEMP="$T/part/rt" GITHUB_OUTPUT="$T/part/rt/o" GITHUB_ENV="$T/part/rt/e"; bash --noprofile --norc -eo pipefail -c "$folder" ) > "$T/part/out" 2>&1 \
+      && [ "$(sed -n 's/^dir=//p' "$T/part/rt/o")" = "$3" ] && [ "$(sed -n 's/^GATE_LOGIN_DIR=//p' "$T/part/rt/e")" = "$3" ] && [ "$(stat -c %a "$3")" = 700 ]
+  }
+  u=''
+  [ -n "$folder" ] || u="$u no-text"
+  mkdir -p "$T/part/shm/run/gate"; touch "$T/part/shm/run/gate/b.yaml"
+  chosen flight-1 "$T/part/shm" "$T/part/shm/run/gate" && [ ! -e "$T/part/shm/run/gate/b.yaml" ] || u="$u flight"
+  chosen flight-1 "$T/part/none" "$T/part/none/run/gate" && u="$u no-memory-folder"
+  chosen '' "$T/part/none" "$T/part/rt/logins" || u="$u elsewhere"
+  for j in addresses live; do
+    awk -v j="  $j:" '$0 == j {f = 1; next} f && /^  [a-z_]+:$/ {exit} f' "$fg" > "$T/part/job"
+    # Every line that writes a login, but the sessions of the hosted steps: none runs in a flight, which is in parent execution.
+    grep -E 'base64 -d >|"\$CATALYST_SESSION" >' "$T/part/job" > "$T/part/writes"
+    [ "$(grep -c . "$T/part/writes")" = "$([ "$j" = live ] && echo 6 || echo 3)" ] || u="$u $j-writes"
+    ! grep -vE '> "\$(GATE_LOGIN_DIR|l)/[a-z]+(\.yaml)?"' "$T/part/writes" || u="$u $j-elsewhere"
+    ! grep -nE '(RUNNER_TEMP|runner\.temp \}\})/(kube|parent)/' "$T/part/job" || u="$u $j-old-folder"
+    [ "$(awk '/KEYS: / {print $2; exit}' "$T/part/job")" = /dev/shm/ownci-train ] && [ "$(grep -c '^      - name: Shred the logins of this job$' "$T/part/job")" = 1 ] || u="$u $j-shred"
+  done
+  [ -z "$u" ]; ok $? "foundation-gate: in a flight every login of the jobs addresses and live is written in memory, never on the disk of the check machine; what a killed run left there goes first$u"
+  logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
+  named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
+    rm -rf "$T/part/two"; mkdir -p "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
+    ( export PART_KEYS="$T/part/two/key" PARTIAL="$T/part/logins.json" KA KB MAILBOX
+      KA="$(printf one | base64)" KB="$(printf two | base64)" MAILBOX="$(printf '%s' "${BOX-{\"password\":\"a%b\"\}}" | base64 -w0)"
+      bash --noprofile --norc -eo pipefail -c "$logins" ) > "$T/part/out" 2>&1
+  }
+  local one two; one="sha256:$(printf one | sha256sum | cut -d ' ' -f 1)" two="sha256:$(printf two | sha256sum | cut -d ' ' -f 1)"
+  u=''
+  [ -n "$logins" ] || u="$u no-text"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\"}}" && [ "$(cat "$T/part/two/key/old/r-1.kubeconfig")$(cat "$T/part/two/key/old/r-2.kubeconfig")" = onetwo ] || u="$u named"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"sha256:0\"}}" && u="$u another-login"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\", \"r-3\": \"$two\"}}" && u="$u one-login-twice"
+  named "{\"logins\": {\"../r\": \"$one\", \"r-2\": \"$two\"}}" && u="$u a-path"
+  named '{}' && u="$u no-logins"
+  o="{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\"}}"
+  named "$o" && [ "$(cat "$T/part/out")" = '::add-mask::a%25b' ] || u="$u password-not-blanked"
+  for BOX in '{}' '{"password":""}' '{"password":"a\nb"}' m; do named "$o" && u="$u no-password [$BOX]"; done; unset BOX
+  [ -z "$u" ]; ok $? "foundation-gate: part two names each old login by the region part one read with it, refuses a login part one did not use, and has the log blank the mailbox's password$u"
   # The same states in a discovery run (GATE_DISCOVERY=true, the input discovery of the workflow), with the
   # deadline of 180 minutes and a status that reads complete from its second reading on: the status is read
   # once and nothing pauses, the suite runs at once with its inputs of today in every state but unreachable,
@@ -1899,8 +2349,22 @@ STUB
   # A discovery run is the input discovery of both triggers (boolean, default false), set as GATE_DISCOVERY in
   # the environment of the whole job live, so every plan of the job and the Job on the parent see the same value.
   [ "$(awk '$0 == "      discovery:" {f = 1; n++; next} f && !/^        / {f = 0} f && ($0 == "        type: boolean" || $0 == "        default: false") {c++} END {print n + 0 "/" c + 0}' "$wf")" = 2/4 ] \
-    && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}" ]
-  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live"
+    && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}
+      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite
+      ACCEPT_HOLD_HOURS: \${{ inputs.hold_hours }} # the pause the create request asked for: the recorded one must be it" ] \
+    && [ "$(grep -c -F 'ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }}' "$wf")" = 2 ]
+  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live, the part its ACCEPT_PART, and both parts get the hours of the create request"
+  # Part two commits on the plan of a complete cutover alone, after the record is valid and carries part one on;
+  # part one never reaches the step that offers a record to the commit; no job of part one runs in part two.
+  v="$(awk -v n='      - name: "Part two: the one record is valid and carries part one on"' '$0 == n {f = 1; next} f && /^      - / {exit} f' "$wf")"
+  want="steps.one_record.outputs.commit == 'true'"
+  [ "$(step_if '"Part two: commit the one record (PASS or FAIL)"')" = "$want" ] && [ "$(step_if '"Part two: push with the release-writer key"')" = "$want" ] \
+    && [ "$(step_if 'Validate the record')" = "steps.run.outputs.not_measured != 'true' && inputs.part != 'one'" ] \
+    && grep -q -F 'set -euo pipefail' <<< "$v" && ! grep -q -F 'commit=' <<< "$v" \
+    && [ "$(grep -n -F -e 'acceptance-gate.py validate-record' -e 'gate-parent-job.sh joined' -e 'gate-parent-job.sh plan' <<< "$v" | grep -o -e validate-record -e joined -e 'sh plan' | tr '\n' ' ')" = 'validate-record joined sh plan ' ] \
+    && [ "$(grep -F 'plan "$CHAIN" "$rec"' <<< "$v" | sed 's/^ *//')" = 'bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"' ] \
+    && [ "$(grep -c -F "github.event_name != 'merge_group' && inputs.part != 'two' &&" "$wf")" = 2 ] && [ "$(grep -c -F "inputs.part == 'two' && needs.unit" "$wf")" = 1 ]
+  ok $? "workflow: part one offers no record to the commit; part two commits a valid record that carries part one on, for a complete cutover"
   reset_stub
   ( export STUB_FAIL_TIMES=2 GATE_UNREAD_MINUTES=5; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w6.out" 2>&1
@@ -1965,6 +2429,14 @@ STUB
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
     && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
+  # The session of the owner: minted for the address the installation keeps as its owner, for the suite's default when it
+  # keeps none or cannot be read; and an address given by the caller stays that one.
+  minted() { ( kubectl() { case "$*" in *orgEmail*) [ "$OWNED" != unreadable ] && printf '%s' "$OWNED" ;; *) printf x ;; esac; }
+    sovereign-acceptance() { cat > /dev/null; echo "$*"; }; OWNED="$1" KA=ka ENV_LABEL=t1; mint "$2" ); }
+  o="mint-session --key - --issuer x"
+  [ "$(minted gate@mail.test '')" = "$o --email gate@mail.test" ] && [ "$(minted '' '')" = "$o" ] && [ "$(minted unreadable '')" = "$o" ] \
+    && [ "$(minted 'no address' '')" = "$o" ] && [ "$(minted gate@mail.test user@t1.test)" = "$o --email user@t1.test --ttl 1h" ]
+  ok $? "the owner session of the gate is the installation's own owner's, and the suite's default when it names none"
   # An installation created from an older release: its program answers with its usage line and exit 2.
   ( export STUB_OLD_PROGRAM=1 STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w11.out" 2>&1
@@ -1988,7 +2460,7 @@ STUB
   ok $? "outside-addresses: a program that is not there is an error, the older way is not taken"
   body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-parent-job.sh outside-addresses/ {printf "%s", b; exit}' "$wf")"
   # wb OUT [NAME=VALUE]: that text, as GitHub runs it, with the outputs it wrote
-  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d "${@:2}" \
+  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d l="$d" "${@:2}" \
     && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/$1.out" 2>&1; }
   wb w10; [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out" && grep -q '^way=the program of the commit under test' "$T/w10.out"
   ok $? "workflow: a run on its own machine reads the same addresses"
@@ -2117,6 +2589,14 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   parse_log "$T/noend.txt" "$T/p4" 2>/dev/null; [ $? = 1 ]; ok $? "files: a block without its end fails"
   { echo "GATE-FILE-BEGIN ../escape $(sha256sum < "$T/payload" | cut -c1-64)"; base64 -w 76 < "$T/payload"; echo "GATE-FILE-END ../escape"; echo GATE-DONE; } > "$T/esc.txt"
   parse_log "$T/esc.txt" "$T/p5" 2>/dev/null; [ $? = 1 ] && [ ! -e "$T/escape" ]; ok $? "files: a path outside the folder is refused"
+
+  # the Secrets of a run hold the logins: with GATE_LOGIN_DIR they are written there alone, also for a moment
+  reset_stub; mkdir -p "$T/ld"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GATE_TOOLS="$T/tools" GITHUB_RUN_ID=42 ENV_LABEL=envone GATE_LOGIN_DIR="$T/ld" GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl
+    TOOLS="$T/tools" cmd_run --mode live --out "$T/r0" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r0.out" 2>&1 \
+    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/policy.json create -f $T/ld/secret.json create -f $T/ld/pull.json create -f $T/r0/job.json" ] \
+    && [ -z "$(find "$T/ld" -type f)" ]
+  ok $? "run: the Secrets are written to the folder of the logins, not beside the output, and are gone after it"
 
   # a whole run against the stand-in parent: created, streamed, read, deleted
   reset_stub
@@ -2290,13 +2770,13 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   [ "$o" = 0 ] && jq -e '.result == "PASS" and .checks[0].status == "SKIP"' "$NR/e.json" > /dev/null
   ok $? "not-run: an expected-fail check that did not run is a SKIP and leaves the result as it was"
   local step='{"journey": "ACC-G04", "id": "a", "name": "n", "status": "FAIL", "started_at": "2026-11-02T10:00:00Z", "finished_at": "2026-11-02T10:00:01Z", "duration_ms": 1}'
-  jq -n --argjson s "$step" --arg e "$NO_TEST_RAN" '{id: "ACC-G04", status: "FAIL", steps: [$s + {error: $e}]}' > "$NR/empty.json"
+  jq -n --argjson s "$step" --arg e "$NO_TEST_RAN" '{id: "ACC-G04", status: "FAIL", steps: [$s + {status: "PASS"}, $s + {error: ($e + ": 1 of 2")}]}' > "$NR/empty.json"
   jq -n --argjson s "$step" '{id: "ACC-G04", status: "FAIL", steps: [$s + {error: "the button is missing"}]}' > "$NR/measured.json"
   cp "$NR/base.json" "$NR/n.json"
   ( cmd_not_run --record "$NR/n.json" --result "$NR/empty.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
   o=$?
-  [ "$o" = 0 ] && jq -e --arg w "not run: $NO_TEST_RAN" '.checks[0].status == "SKIP" and .checks[0].reason == $w' "$NR/n.json" > /dev/null
-  ok $? "not-run: a harness that ran no test of the check measured nothing"
+  [ "$o" = 0 ] && jq -e --arg w "not run: $NO_TEST_RAN: 1 of 2" '.checks[0].status == "SKIP" and .checks[0].reason == $w' "$NR/n.json" > /dev/null
+  ok $? "not-run: a check whose tests did not all run is not run, with the count as the reason"
   grep -qF "'$NO_TEST_RAN'" "$TOOLS/products/catalyst/bootstrap/ui/e2e/gate/reporter.ts"; ok $? "not-run: these are the words of the harness's reporter"
   cp "$NR/base.json" "$NR/m.json"
   ( cmd_not_run --record "$NR/m.json" --result "$NR/measured.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
@@ -2396,7 +2876,7 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     ( set +e
       SHARED="$B/shared" SCRATCH="$B/scratch" SECRET_DIR="$B" ENV_LABEL=envone GATE_RUN=74 GATE_BROWSER_CHECKS="$CHECKS"
       GATE_BROWSER_START_SECONDS=0
-      mint() { [ "$2" = 3h ] && echo "session of $1"; }
+      mint() { echo "$1 $2 $3" >> "$B/log/mint"; echo "session of $1"; }
       kc() {
         local a="$*" id f
         echo "$a" >> "$B/log/kc"
@@ -2426,15 +2906,17 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   ok $? "browser: a failed test's screenshot is printed, its trace with the session never is"
   [ "$(browser_left b1)" = "$KEPT" ] && [ "$(grep -c '^create users' "$T/b1/log/kc")" = 3 ] && [ ! -e "$T/b1/shared/sessions" ] && [ -e "$T/b1/shared/browser.go" ]
   ok $? "browser: the three users of the run and a left-over one are deleted, a user of another name is kept, no session file is left"
-  browser_case b2 ':'
+  [ "$(sed 's/^gate-74-//; s/@[^ ]*//' "$T/b1/log/mint" | tr '\n' ',')" = "run 160m owner,second 160m owner,viewer 160m viewer," ]
+  ok $? "browser: each session lives ten minutes longer than the wait for the harness, and the viewer's has the tier viewer"
+  browser_case b2 'rm "$SCRATCH/console/results/ACC-G04.json"'
   grep -qx 'GATE-OUTPUT not_run=the browser container did not start' "$T/b2/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b2/out" && [ "$(browser_left b2)" = "$KEPT" ]
   ok $? "browser: a browser container that does not start is said as the reason, no result is printed, the users are deleted"
   browser_case b3 'touch -d "10 minutes ago" "$SHARED/browser.beat"'
-  grep -qx 'GATE-OUTPUT not_run=the browser container died before its harness ended' "$T/b3/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b3/out" && [ "$(browser_left b3)" = "$KEPT" ]
-  ok $? "browser: a browser container that dies is said as the reason, no result is printed, the users are deleted"
+  grep -qx 'GATE-OUTPUT not_run=the browser container died before its harness ended' "$T/b3/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b3/out" && [ "$(browser_left b3)" = "$KEPT" ]
+  ok $? "browser: a browser container that dies is said as the reason, the results it had written are printed, the users are deleted"
   browser_case b4 'echo 124 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"'
-  grep -qx 'GATE-OUTPUT not_run=the browser harness was stopped by its time limit' "$T/b4/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b4/out"
-  ok $? "browser: a harness cut by its time limit gives no result, also when it left files"
+  grep -qx 'GATE-OUTPUT not_run=the browser harness was stopped by its time limit' "$T/b4/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b4/out"
+  ok $? "browser: a harness cut by its time limit gives the reason and the results it had written"
   browser_case b5 'mint() { [ "${1#gate-74-second}" = "$1" ] && echo x; }'
   grep -qx 'GATE-OUTPUT not_run=no session could be made for the user gate-74-second' "$T/b5/out" && [ ! -e "$T/b5/shared/browser.go" ] \
     && [ -e "$T/b5/shared/browser.skip" ] && [ "$(browser_left b5)" = "$KEPT" ]
@@ -2494,6 +2976,10 @@ case "${1:-}" in
   redact) shift; redact "$@" ;;
   wait) shift; cmd_wait "$@" ;;
   plan) shift; cmd_plan "$@" ;;
+  seal) shift; cmd_seal "$@" ;;
+  unseal) shift; cmd_unseal "$@" ;;
+  joined) shift; cmd_joined "$@" ;;
+  blank) shift; cmd_blank "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;

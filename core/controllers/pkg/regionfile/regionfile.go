@@ -213,7 +213,7 @@ func Marshal(objs []*unstructured.Unstructured) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// TransitionFields are the two values a topology transition commits.
+// TransitionFields are the values a topology transition commits.
 type TransitionFields struct {
 	// Primary is `openova.topology.primary` — the region the chart treats as
 	// the writer. In the old primary's file it moves first (demotion).
@@ -221,6 +221,11 @@ type TransitionFields struct {
 	// PromotionToken is `database.topology.promotionToken` — the CNPG
 	// demotion token the new primary replays to before promoting.
 	PromotionToken string
+	// PeerStandby is `database.topology.peerStandby` — this region's writer
+	// waits for the other region's copy before it confirms a write. Absent
+	// means it does not, so a chart that knows the field and a controller that
+	// does not (or the reverse) leave the database as it was before the field.
+	PeerStandby bool
 }
 
 func isHelmRelease(o *unstructured.Unstructured) bool {
@@ -306,9 +311,10 @@ func ReadTransitionFields(objs []*unstructured.Unstructured) (TransitionFields, 
 			continue
 		}
 		tok, _, _ := unstructured.NestedString(v, "database", "topology", "promotionToken")
-		cur := TransitionFields{Primary: p, PromotionToken: tok}
+		peer, _, _ := unstructured.NestedBool(v, "database", "topology", "peerStandby")
+		cur := TransitionFields{Primary: p, PromotionToken: tok, PeerStandby: peer}
 		if found && cur != out {
-			return TransitionFields{}, false, fmt.Errorf("region file: topology carriers disagree on the topology primary (%q vs %q)", out.Primary, cur.Primary)
+			return TransitionFields{}, false, fmt.Errorf("region file: topology carriers disagree on the topology primary (%q vs %q), its promotion token or peerStandby (%t vs %t)", out.Primary, cur.Primary, out.PeerStandby, cur.PeerStandby)
 		}
 		out, found = cur, true
 	}
@@ -316,7 +322,8 @@ func ReadTransitionFields(objs []*unstructured.Unstructured) (TransitionFields, 
 }
 
 // SetTransitionFields writes f into every topology carrier of objs that
-// carries a topology contract. An empty PromotionToken removes the key.
+// carries a topology contract. An empty PromotionToken and a false PeerStandby
+// remove their key.
 // Returns the number of carriers changed.
 func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) (int, error) {
 	changed := 0
@@ -333,7 +340,8 @@ func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) 
 			continue
 		}
 		curTok, _, _ := unstructured.NestedString(v, "database", "topology", "promotionToken")
-		if cur == f.Primary && curTok == f.PromotionToken {
+		curPeer, _, _ := unstructured.NestedBool(v, "database", "topology", "peerStandby")
+		if cur == f.Primary && curTok == f.PromotionToken && curPeer == f.PeerStandby {
 			continue
 		}
 		if err := unstructured.SetNestedField(v, f.Primary, "openova", "topology", "primary"); err != nil {
@@ -345,6 +353,13 @@ func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) 
 			}
 		} else {
 			unstructured.RemoveNestedField(v, "database", "topology", "promotionToken")
+		}
+		if f.PeerStandby {
+			if err := unstructured.SetNestedField(v, true, "database", "topology", "peerStandby"); err != nil {
+				return changed, err
+			}
+		} else {
+			unstructured.RemoveNestedField(v, "database", "topology", "peerStandby")
 		}
 		if err := setCarrierValues(o, v); err != nil {
 			return changed, err
@@ -399,9 +414,9 @@ func DeclarePromotionMechanism(objs []*unstructured.Unstructured, mechanism stri
 // UNINSTALL: for a two-region database app it deletes the first region's CNPG
 // Cluster while the other region's standby — already cloned from it — keeps
 // the old system identifier and can never stream again ("database system
-// identifier differs"), so the pair is permanently split (live hw307
-// 2026-11-11, Refs #7067). A failed first install now stays failed and
-// visible; upgrades keep their rollback remediation (non-destructive).
+// identifier differs"), so the pair is permanently split (measured
+// on a live install, 2026-11-11, Refs #7067). A failed first install now stays
+// failed and visible. RetryUpgradesWithoutRollback is the same rule for an upgrade.
 // Returns the number of carriers changed.
 func DisableDestructiveInstallRemediation(objs []*unstructured.Unstructured) (int, error) {
 	changed := 0
@@ -423,6 +438,49 @@ func DisableDestructiveInstallRemediation(objs []*unstructured.Unstructured) (in
 			continue
 		}
 		if err := unstructured.SetNestedMap(o.Object, want, "spec", "install", "remediation"); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// upgradeRetryInterval is the pause between two tries of a failed upgrade.
+const upgradeRetryInterval = "1m"
+
+// RetryUpgradesWithoutRollback sets, on every multi-region HelmRelease carrier
+// of objs, `spec.upgrade.strategy = {name: RetryOnFailure, retryInterval}`.
+// The role of a region (openova.topology.primary) is a value of its release, so
+// the upgrade that makes a region the Primary moves its database out of
+// recovery. Upgrade remediation in helm-controller is a ROLLBACK to the values
+// before: it makes the promoted database a replica again while the other
+// region is demoted already, so no region serves, and the next try promotes it
+// once more. A failed upgrade is therefore tried again on the state it
+// reached. Who is Primary changes by a new desired state only.
+// Its one caller hands it the region files of an Application that a Continuum
+// governs (active-hot-standby or active-passive with a standby region); an
+// active-active Application, whose Primary never moves, keeps the rollback.
+// Returns the number of carriers changed.
+func RetryUpgradesWithoutRollback(objs []*unstructured.Unstructured) (int, error) {
+	changed := 0
+	for _, o := range objs {
+		if !isHelmRelease(o) {
+			continue
+		}
+		v, _, err := carrierValues(o)
+		if err != nil {
+			return changed, err
+		}
+		mode, _, _ := unstructured.NestedString(v, "openova", "topology", "mode")
+		if mode == "" || mode == "singleton" {
+			continue
+		}
+		want := map[string]interface{}{"name": "RetryOnFailure", "retryInterval": upgradeRetryInterval}
+		cur, _, _ := unstructured.NestedMap(o.Object, "spec", "upgrade", "strategy")
+		if cur != nil && cur["name"] == want["name"] && cur["retryInterval"] == want["retryInterval"] {
+			continue
+		}
+		if err := unstructured.SetNestedMap(o.Object, want, "spec", "upgrade", "strategy"); err != nil {
 			return changed, err
 		}
 		changed++

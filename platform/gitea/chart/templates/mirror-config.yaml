@@ -1,11 +1,18 @@
 {{- /*
 CTL-801 (decision record 0027 R2): the hosts the writer's push mirrors may
 push to. Gitea allows a push mirror only to a host of [migrations]
-ALLOWED_DOMAINS (ALLOW_LOCALNETWORKS stays off); values.yaml binds key
-allowedDomains to GITEA__migrations__ALLOWED_DOMAINS. One host per follower
-region: its stub Service gitea-<region> in namespace gitea. Empty in a follower
+ALLOWED_DOMAINS; values.yaml binds key allowedDomains to
+GITEA__migrations__ALLOWED_DOMAINS. One host per follower region: its stub
+Service gitea-<region> in namespace gitea. Empty in a follower
 (platformRepos.follower) and on a Sovereign of one region, which keeps
-Gitea's default. A ConfigMap because the upstream subchart reads
+Gitea's default.
+Key allowLocalNetworks, bound to GITEA__migrations__ALLOW_LOCALNETWORKS: since
+1.27 Gitea refuses a host whose address is private, also one that
+ALLOWED_DOMAINS names, unless this is on; a stub Service has a private address.
+On only where there is a follower: it allows every private address, and what the
+pod can then reach is what the network policy of namespace gitea lets out
+(platform/network-policies/chart/templates/allow/gitea.yaml).
+A ConfigMap because the upstream subchart reads
 additionalConfigFromEnvs with toYaml, so a value cannot be templated into it.
 */ -}}
 {{- $follower := eq (toString .Values.platformRepos.follower) "true" }}
@@ -27,3 +34,4 @@ metadata:
     catalyst.openova.io/component: gitea-mirror
 data:
   allowedDomains: {{ join "," $hosts | quote }}
+  allowLocalNetworks: {{ gt (len $hosts) 0 | quote }}

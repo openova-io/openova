@@ -1,0 +1,11 @@
+{
+  "holds": "The default offer validates against the commerce offer schema and carries its own content hash",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "check-commerce-offer"
+      ]
+    }
+  ]
+}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,6 +13,18 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
+
+// No write waits for a peer region whose loss would take the release with it,
+// unless the commits move by themselves: only automatic promotion does that.
+func TestTheControllerKnowsWhetherTheCommitsMove(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		c := &controller.Controller{}
+		wire(c, &writerlease.Promoter{Auto: auto})
+		if c.GitWriterMoves != auto {
+			t.Errorf("automatic promotion %t: GitWriterMoves is %t", auto, c.GitWriterMoves)
+		}
+	}
+}
 
 // The controller of a region with a writer lease runs the loss drill: a
 // declared drill gets its first numbered write on the writer's Git server.
@@ -43,5 +57,20 @@ func TestTheControllerRunsTheLossDrill(t *testing.T) {
 	}
 	if _, _, err := git["fsn"].Read(context.Background(), gitwrite.FleetRendered(fqdn), repo, drill.RecordPath(fqdn, "d1", "hel")); err != nil {
 		t.Errorf("the declared drill has no numbered write on the writer: %v", err)
+	}
+}
+
+// In a follower region the Secret of the Git token is written after the
+// controller has started, and nothing restarts it for that: the token must be
+// read when it is used.
+func TestTheGitTokenIsReadWhenItIsUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	t.Setenv("GITEA_TOKEN_FILE", path)
+	tokens := gitToken()
+	if err := os.WriteFile(path, []byte("written-later\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tokens.Token(context.Background(), gitwrite.SharedRobot); err != nil || got != "written-later" {
+		t.Errorf("token = %q, %v; want the one written after the start", got, err)
 	}
 }

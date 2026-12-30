@@ -1,0 +1,17 @@
+{
+  "holds": "No tracked file is the vendor disk library",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "bash scripts/check-no-vendor-disk-library.sh --self-test"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "bash scripts/check-no-vendor-disk-library.sh --repo"
+      ]
+    }
+  ]
+}

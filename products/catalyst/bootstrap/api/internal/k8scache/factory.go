@@ -2100,8 +2100,8 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 	}
 	if depID == "" {
 		// Post-cutover the chroot's catalyst-api typically has neither
-		// CATALYST_SELF_DEPLOYMENT_ID stamped (cutover step-07 patches
-		// CATALYST_GITOPS_REPO_URL only) nor a per-deployment record
+		// CATALYST_SELF_DEPLOYMENT_ID stamped (no cutover step
+		// stamps it) nor a per-deployment record
 		// imported into the local store (no cutover step POSTs the
 		// mother's record to /api/v1/internal/deployments/import).
 		// Earlier builds deferred chroot self-register here and left
@@ -2160,7 +2160,7 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 // ~1-minute timer but NEVER resets its cache in response to a 401 — unlike the
 // tokenSourceTransport client-go installs for a ResettableTokenSource, which
 // calls ResetTokenOlderThan on every 401. After a cutover disruption (the
-// step-08 10-minute deny-egress hold and/or the step-04 registry-pivot node
+// egress-block-test 10-minute deny-egress hold and/or the registry-pivot node
 // rolls) interrupts the long-lived watch streams and the bound token rotates,
 // the reflector LIST/WATCH goroutines and the DynamicClientFor resource-GET can
 // pin a cached/expired token and 401-loop against the local apiserver even

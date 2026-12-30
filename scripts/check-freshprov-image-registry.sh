@@ -52,8 +52,8 @@
 #     still 503'd on the pull).
 #   * platform/self-sovereign-cutover/chart/tests/image-registry-coverage.sh
 #     checks the CUTOVER offline-mirror coverage map (a different window: it
-#     ensures step-03 mirrors every host at cutover; e.g. it maps
-#     mirror.gcr.io -> proxy-gcr, which is valid POST-cutover because step-03
+#     ensures harbor-prewarm mirrors every host at cutover; e.g. it maps
+#     mirror.gcr.io -> proxy-gcr, which is valid POST-cutover because harbor-prewarm
 #     skopeo-PUSHES the real image, but is INERT during Phase-1 where the
 #     mothership proxy-gcr is a gcr.io pull-through that has no aquasec/* image).
 #   Neither guards the Phase-1 node-mirror pull window this gate owns. (Both
@@ -121,7 +121,7 @@ PROXY_SAFE_RE='(/proxy-[a-z0-9-]+(/|$))|(/openova-io/)'
 #    PROVIDER PACKAGES. `Provider.pkg.crossplane.io` CRs with a `spec.package:`
 #    field fetched by crossplane's in-process xpkg fetcher (NOT a kubelet
 #    `image:` pull — a containerd mirror is inert for it), rewritten to the
-#    local Harbor by cutover step-11 (crossplaneProviderPivot). Known + tracked
+#    local Harbor by crossplane-provider-pivot of earlier cutover charts (crossplaneProviderPivot). Known + tracked
 #    (#4541/#5204, #5281 body, self-sovereign-cutover offlineMirror.excludedHosts).
 #    They are `spec.package:` not `image:`, so the scans below never see them;
 #    the entry documents the boundary.
@@ -213,7 +213,7 @@ if [ "${1:-}" = "--self-test" ]; then
   must_pass "harbor.openova.io/proxy-dockerhub/crossplane/crossplane:v1.18.0"
   must_pass "registry.hw279.omani.works/proxy-quay/jetstack/cert-manager-controller:v1.16.5"
   must_pass "ghcr.io/openova-io/openova/catalyst-api:1.2.3"
-  must_pass "xpkg.upbound.io/crossplane-contrib/provider-hcloud:v0.4.0"  # allowlisted (spec.package, cutover step-11)
+  must_pass "xpkg.upbound.io/crossplane-contrib/provider-hcloud:v0.4.0"  # allowlisted (spec.package, crossplane-provider-pivot)
   must_pass "docker.io" 1                                     # split `registry:` field, mirror-served
   must_pass "harbor.openova.io/proxy-dockerhub" 1             # split `registry:` field, explicit proxy prefix (bp-trivy shape)
   must_pass "busybox:latest"                                  # short name -> docker.io
@@ -294,7 +294,13 @@ render_chart() {
   printf 'ok' > "$RENDER_STATUS_FILE"
   if grep -q '^dependencies:' "$dir/Chart.yaml" 2>/dev/null \
      && ! ls "$dir"/charts/*.tgz >/dev/null 2>&1 && ! ls "$dir"/charts/*/Chart.yaml >/dev/null 2>&1; then
+    # One fetch serves every set of values: what a fetch brings stays in charts/, and
+    # one that failed is noted, so a second set does not wait for it again (SOV-638).
+    if [ -n "${LIST_TMP:-}" ] && grep -qxF -- "$dir" "$LIST_TMP/depfail" 2>/dev/null; then
+      printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
+    fi
     if ! dep_build "$dir" && ! { [ "${LIST_MODE:-0}" = "1" ] && add_dep_repos "$dir" && dep_build "$dir"; }; then
+      [ -z "${LIST_TMP:-}" ] || printf '%s\n' "$dir" >> "$LIST_TMP/depfail"
       printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
     fi
   fi

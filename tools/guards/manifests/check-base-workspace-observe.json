@@ -1,0 +1,11 @@
+{
+  "holds": "Guard G6 of the base Workspace: every base Workspace of the tree observes only (managementPolicies exactly [Observe], no maintenance-window annotation); the window opens only on the Sovereign",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "check-base-workspace-observe"
+      ]
+    }
+  ]
+}

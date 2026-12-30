@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionend"
 )
 
 type contextKey string
@@ -25,6 +27,9 @@ const (
 // And sets request headers for downstream handlers:
 //   - X-User-Email → claims.Email
 //   - X-User-Sub   → claims.Sub
+//
+// The request ends when the key that signs the sessions is replaced, however
+// long its connection stays open (package sessionend).
 //
 // Nil-safe: when cfg is nil (Sovereign clusters, CI without Keycloak),
 // the middleware is a transparent passthrough — all requests proceed
@@ -56,6 +61,7 @@ func RequireSession(cfg *Config, log *slog.Logger) func(http.Handler) http.Handl
 				return
 			}
 
+			key := cfg.keyInUse() // before the check: a key replaced after it ends the request
 			claims, err := cfg.ValidateToken(r.Context(), rawToken)
 			if err != nil {
 				log.Debug("session validation failed", "err", err)
@@ -90,7 +96,7 @@ func RequireSession(cfg *Config, log *slog.Logger) func(http.Handler) http.Handl
 
 			// Inject into context for handlers that prefer context lookup.
 			ctx := context.WithValue(r.Context(), ClaimsKey, claims)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			sessionend.Serve(next, w, r.WithContext(ctx), key)
 		})
 	}
 }

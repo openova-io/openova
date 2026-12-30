@@ -22,11 +22,19 @@ type lossCluster struct {
 	heads       map[string][]string // region id -> its answers to the heads script, one per read (the last repeats)
 	pairs       string              // the CNPG clusters of the writer, items of a JSON list
 	replicas    string              // the CNPG clusters of the follower, items of a JSON list
+	commit      string              // synchronous_commit of the pair's primary; "": on
+	standbys    string              // synchronous_standby_names of the pair's primary
 	replication string              // the rows of pg_stat_replication of the pair's primary
 	sealed      string              // the region whose OpenBao is sealed
 	drills      map[string]string   // region id -> its answer to the drills script
+	drillsErr   map[string]error    // region id -> the error of the drills script
 	calls       []string
 	reads       map[string]int
+}
+
+// lossTwo makes the pair declare two synchronous standbys and run with a list.
+func lossTwo(f *lossCluster, standbys, replication string) {
+	f.pairs, f.standbys, f.replication = strings.Replace(lossPair, `"number": 1`, `"number": 2`, 1), standbys, replication
 }
 
 const lossHead1, lossHead2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -83,14 +91,21 @@ func (f *lossCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 		n := min(f.reads[r.ID], len(answers)-1)
 		f.reads[r.ID]++
 		return []byte(answers[n]), nil
-	case args[0] == "exec" && args[3] == "gitea-7c9-y" && args[len(args)-1] == regionLossDrills:
+	case args[0] == "exec" && args[3] == "gitea-7c9-y" && slices.Contains(args, regionLossDrills):
+		if err, ok := f.drillsErr[r.ID]; ok {
+			return nil, err
+		}
 		return []byte(f.drills[r.ID]), nil
 	case args[0] == "exec" && slices.Contains(args, "psql"):
 		b, _ := io.ReadAll(stdin)
 		if !strings.HasPrefix(string(b), "BEGIN READ ONLY;\n"+regionLossReplSQL) {
 			return nil, fmt.Errorf("not a read-only select: %q", b)
 		}
-		return []byte(f.replication), nil
+		commit := f.commit
+		if commit == "" {
+			commit = "on"
+		}
+		return []byte("synchronous_commit " + commit + "\nsynchronous_standby_names " + f.standbys + "\n" + f.replication), nil
 	case args[0] == "-n" && args[1] == secBaoNS && slices.Contains(args, "status"):
 		return []byte(fmt.Sprintf(`{"type": "transit", "initialized": true, "sealed": %v, "n": 5}`, r.ID == f.sealed)), nil
 	}
@@ -106,7 +121,8 @@ func lossGood() lossCluster {
 		},
 		pairs:       lossPair,
 		replicas:    lossPairReplica,
-		replication: "shared-pg-2 potential\nshared-pg-replica sync\n",
+		standbys:    `FIRST 1 ("shared-pg-replica")`,
+		replication: "shared-pg-2 async\nshared-pg-replica sync\n",
 	}
 }
 
@@ -127,7 +143,7 @@ func TestRegionLossCheck(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		change func(*lossCluster)
-		step   int    // the step that must fail besides step 7; 0: none
+		step   int    // the step that must fail; 0: none, the check passes
 		want   string // a part of the reason of that step
 	}{
 		"every bound holds": {func(*lossCluster) {}, 0, ""},
@@ -156,21 +172,64 @@ func TestRegionLossCheck(t *testing.T) {
 			"writer region-a: its Git server holds no mirrored repository with a commit; nothing is measured"},
 		"the heads script prints something else": {func(f *lossCluster) { f.heads["region-b"] = []string{"fatal: not a git repository\n"} }, 4,
 			`follower region-b: pod gitea-7c9-y printed "fatal: not a git repository"`},
+		"one synchronous standby in each region": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 2 ("shared-pg-replica","shared-pg-2")`, "shared-pg-replica sync\nshared-pg-2 sync\nshared-pg-3 async\n")
+		}, 0, ""},
+		"two declared, only the follower's standby streams": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 2 ("shared-pg-replica")`, "shared-pg-replica sync\n")
+		}, 5, "shared-data/shared-pg confirms no commit: 1 of the 2 synchronous standbys it waits for stream, so every commit waits"},
+		"two declared, the primary runs with one": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 1 ("shared-pg-replica")`, "shared-pg-replica sync\n")
+		}, 5, "shared-data/shared-pg confirms no commit: 1 of the 2 synchronous standbys"},
+		"two own instances before the follower, one of them away": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 2 ("shared-pg-2","shared-pg-3","shared-pg-1","shared-pg-replica")`, "shared-pg-2 sync\nshared-pg-replica sync\n")
+		}, 5, "shared-data/shared-pg can confirm a commit without a follower region: a commit waits for 2 standby(s) and synchronous_standby_names lists [shared-pg-2 shared-pg-3] outside"},
+		"any two of two own instances and the follower, one of them away": {func(f *lossCluster) {
+			lossTwo(f, `ANY 2 ("shared-pg-2","shared-pg-3","shared-pg-1","shared-pg-replica")`, "shared-pg-2 quorum\nshared-pg-replica quorum\n")
+		}, 5, "shared-data/shared-pg can confirm a commit without a follower region: a commit waits for 2 standby(s) and synchronous_standby_names lists [shared-pg-2 shared-pg-3] outside"},
+		"the own region stands in for the follower": {func(f *lossCluster) {
+			f.standbys = `FIRST 1 ("shared-pg-replica","shared-pg-2","shared-pg-1")`
+			f.replication = "shared-pg-replica sync\nshared-pg-2 potential\n"
+		}, 5, "shared-data/shared-pg can confirm a commit without a follower region: a commit waits for 1 standby(s) and synchronous_standby_names lists [shared-pg-2] outside"},
+		"any standby will do": {func(f *lossCluster) { f.standbys = "FIRST 1 (*)" }, 5, "synchronous_standby_names lists [*] outside"},
+		"the primary runs without a list": {func(f *lossCluster) { f.standbys = "" }, 5,
+			`shared-data/shared-pg runs with synchronous_standby_names "", which is not FIRST or ANY`},
+		"the list holds the primary itself": {func(f *lossCluster) {
+			lossTwo(f, `ANY 2 ("shared-pg-2","shared-pg-1","shared-pg-replica")`, "shared-pg-2 quorum\nshared-pg-replica quorum\n")
+		}, 0, ""},
+		"the list is over the own region": {func(f *lossCluster) {
+			f.standbys, f.replication = `FIRST 1 ("shared-pg-2","shared-pg-3")`, "shared-pg-replica async\nshared-pg-2 sync\nshared-pg-3 potential\n"
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2])"},
+		"the primary confirms before any standby": {func(f *lossCluster) { f.commit = "local" }, 5,
+			"nothing is measured (not judged: shared-data/shared-pg: it runs with synchronous_commit local"},
+		"both synchronous standbys in the own region": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 2 ("shared-pg-2","shared-pg-1")`, "shared-pg-2 sync\nshared-pg-1 sync\nshared-pg-replica async\n")
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2 shared-pg-1])"},
+		"two declared, the follower's standby is potential": {func(f *lossCluster) {
+			lossTwo(f, `FIRST 2 ("shared-pg-2","shared-pg-1","shared-pg-replica")`, "shared-pg-2 sync\nshared-pg-1 sync\nshared-pg-replica potential\n")
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2 shared-pg-1])"},
+		"no standby anywhere": {func(f *lossCluster) { lossTwo(f, `FIRST 2 ("shared-pg-replica")`, "") }, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
+		"a quorum of two, one in each region": {func(f *lossCluster) {
+			lossTwo(f, `ANY 2 ("shared-pg-replica","shared-pg-2")`, "shared-pg-2 quorum\nshared-pg-replica quorum\n")
+		}, 0, ""},
+		"a quorum the own region fills alone": {func(f *lossCluster) {
+			lossTwo(f, `ANY 2 ("shared-pg-2","shared-pg-3","shared-pg-replica")`, "shared-pg-2 quorum\nshared-pg-3 quorum\nshared-pg-replica quorum\n")
+		}, 5, "shared-data/shared-pg can confirm a commit without a follower region: a commit waits for 2 standby(s)"},
 		"the pair streams to its own instance only": {func(f *lossCluster) { f.replication = "shared-pg-2 sync\nshared-pg-replica async\n" }, 5,
-			"shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+			"shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2])"},
 		"the synchronous standby is a cluster of the writer region": {func(f *lossCluster) {
 			f.pairs = lossPair + `, {"metadata": {"name": "shared-pg-copy", "namespace": "shared-data"},
 			  "spec": {"replica": {"enabled": true}}, "status": {"instanceNames": ["shared-pg-copy-1"]}}`
 			f.replication = "shared-pg-2 potential\nshared-pg-copy sync\n"
-		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-copy])"},
 		"the follower has no replica cluster": {func(f *lossCluster) { f.replicas = "" }, 5,
-			"shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+			"shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
 		"the replica cluster names another primary": {func(f *lossCluster) {
 			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg")
 		}, 0, ""},
 		"the synchronous standby on the follower is a primary of its own": {func(f *lossCluster) {
 			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg-replica")
-		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
 		"the cluster of the writer region names another primary": {func(f *lossCluster) {
 			f.pairs = lossTopology("shared-pg", "shared-pg-replica")
 		}, 5, "has no database pair at dataDurability required"},
@@ -179,7 +238,7 @@ func TestRegionLossCheck(t *testing.T) {
 		}, 5, "shared-data/shared-pg names no instance in status.instanceNames; nothing is measured"},
 		"the writer has no pair at required": {func(f *lossCluster) {
 			f.pairs = strings.Replace(lossPair, `"required"`, `"preferred"`, 1)
-		}, 5, "writer region-a has no database pair at dataDurability required; nothing is measured"},
+		}, 5, "writer region-a has no database pair at dataDurability required whose commits wait for a standby; nothing is measured (not judged: shared-data/shared-pg: its dataDurability is \"preferred\""},
 		"a replica cluster is not the pair's primary": {func(f *lossCluster) {
 			f.pairs = strings.Replace(lossPair, `"spec": {`, `"spec": {"replica": {"enabled": true}, `, 1)
 		}, 5, "has no database pair at dataDurability required"},
@@ -190,22 +249,20 @@ func TestRegionLossCheck(t *testing.T) {
 		c.change(&f)
 		f.reads = map[string]int{}
 		r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
-		want := []string{"CTL-G10.7"}
+		want, status := []string{}, Pass
 		if c.step > 0 {
-			want = []string{fmt.Sprintf("CTL-G10.%d", c.step), "CTL-G10.7"}
+			want, status = []string{fmt.Sprintf("CTL-G10.%d", c.step)}, Fail
 		}
 		got, errs := failedIDs(r), failedSteps(r)
 		switch {
-		case len(r.run.Steps) != 7:
-			t.Errorf("%s: want 7 steps, got %d: %v", name, len(r.run.Steps), errs)
+		case len(r.run.Steps) != 6:
+			t.Errorf("%s: want 6 steps, got %d: %v", name, len(r.run.Steps), errs)
 		case !slices.Equal(got, want):
 			t.Errorf("%s: want the failed steps %v, got %v: %v", name, want, got, errs)
 		case c.step > 0 && !strings.Contains(errs[0], c.want):
 			t.Errorf("%s: want a reason with %q, got %q", name, c.want, errs[0])
-		case errs[len(errs)-1] != regionLossNoDrill:
-			t.Errorf("%s: step 7 does not say that no drill measures the recovery times: %q", name, errs[len(errs)-1])
-		case r.run.Checks[0].Status != Fail:
-			t.Errorf("%s: the check is %s; without the drill it must fail", name, r.run.Checks[0].Status)
+		case r.run.Checks[0].Status != status:
+			t.Errorf("%s: the check is %s, want %s", name, r.run.Checks[0].Status, status)
 		}
 		for _, call := range f.calls {
 			// A call "-n <namespace> <verb> ..." names its verb third.
@@ -221,21 +278,49 @@ func TestRegionLossCheck(t *testing.T) {
 	}
 }
 
-// Step 7 judges the recorded drill: with a good one it no longer says that
-// there is none, and stays red for the services that nothing measures yet.
-func TestRegionLossCheckReadsTheDrill(t *testing.T) {
+// Step 5 passes on the pairs it can judge and names every other database of the
+// writer region with the reason, so none passes without a word.
+func TestRegionLossCheckNamesWhatItDoesNotJudge(t *testing.T) {
 	f := lossGood()
 	f.reads = map[string]int{}
-	f.drills = map[string]string{"region-b": lossDeclared + "record " + lossRecord + "\n"}
+	f.pairs = lossPair + `, {"metadata": {"name": "shared-pg-b", "namespace": "shared-data"}, "spec": {}, "status": {"currentPrimary": "shared-pg-b-1", "instanceNames": ["shared-pg-b-1"]}},
+	  {"metadata": {"name": "copy", "namespace": "acme"}, "spec": {"replica": {"enabled": true}}}`
 	r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
-	if got := failedIDs(r); !slices.Equal(got, []string{"CTL-G10.7"}) {
-		t.Fatalf("want only step 7 failed, got %v: %v", got, failedSteps(r))
+	got, _ := r.run.Steps[4].Evidence["not_judged"].(map[string]string)
+	if r.run.Checks[0].Status != Pass || len(got) != 2 || !strings.Contains(got["shared-data/shared-pg-b"], `its dataDurability is "", not "required"`) ||
+		!strings.Contains(got["acme/copy"], "a replica cluster") {
+		t.Errorf("want PASS and the two clusters that are not judged, got %s %v and %v", r.run.Checks[0].Status, failedSteps(r), got)
 	}
-	if why := failedSteps(r)[0]; why == regionLossNoDrill || !strings.Contains(why, regionLossUnmeasured) {
-		t.Errorf("step 7 does not judge the recorded drill: %q", why)
+}
+
+// A database that confirms before any standby has the commit is named beside a
+// pair that is judged.
+func TestRegionLossCheckNamesACommitThatWaitsForNoStandby(t *testing.T) {
+	f := lossGood()
+	f.reads = map[string]int{}
+	f.pairs = lossPair + `, ` + strings.NewReplacer("shared-pg", "local-pg").Replace(lossPair)
+	kubectl := func(r kube.Region, ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+		g := f
+		if slices.Contains(args, "local-pg-1") {
+			g.commit = "local"
+		}
+		return g.kubectl(r, ctx, stdin, args...)
 	}
-	if r.run.Checks[0].Status != Fail {
-		t.Errorf("the check is %s; while a service is unmeasured it must fail", r.run.Checks[0].Status)
+	r := runCheck(t, "none", regionLossCheck{kubectl: kubectl, lag: time.Millisecond}, &CheckContext{})
+	got, _ := r.run.Steps[4].Evidence["not_judged"].(map[string]string)
+	if r.run.Checks[0].Status != Pass || len(got) != 1 || !strings.Contains(got["shared-data/local-pg"], "synchronous_commit local") {
+		t.Errorf("want PASS and local-pg named, got %s %v and %v", r.run.Checks[0].Status, failedSteps(r), got)
+	}
+}
+
+// A drill outside the numbers, or none, changes nothing on check CTL-G10.
+func TestRegionLossCheckIgnoresTheDrill(t *testing.T) {
+	f := lossGood()
+	f.reads = map[string]int{}
+	f.drills = map[string]string{"region-b": "record " + strings.Replace(lossRecord, "10:06:40Z", "10:59:41Z", 1) + "\n"}
+	r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
+	if r.run.Checks[0].Status != Pass || slices.ContainsFunc(f.calls, func(call string) bool { return strings.Contains(call, regionLossDrills) }) {
+		t.Errorf("want PASS without a read of the drills, got %s: %v", r.run.Checks[0].Status, failedSteps(r))
 	}
 }
 

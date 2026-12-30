@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 62
+adr_next: 64
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -10904,7 +10904,7 @@ packages:
     lines: 600
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "A UDP port in the input `extra_public_udp_ports` reaches the pod in the edge namespace on both clouds, with the caller's own address and without a node port. It can start when a product's card declares a public UDP port, which its precondition asks for; no product does so today, and the first one that was planned with it no longer asks for one."
 - id: SOV-010
   title: Record the cutover result of the baseline provision and correct the lifecycle documents
@@ -27437,7 +27437,7 @@ packages:
     lines: 600
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "A pod opens a UDP port of its node only in the edge namespace and only when the sovereign-admin listed that port. It can start when a product's card declares a public UDP port, which its precondition asks for; no product does so today, and the first one that was planned with it no longer asks for one."
 - id: SVC-010
   title: Decision record and glossary edits
@@ -56130,7 +56130,7 @@ packages:
     lines: 150
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "One section of the runbook takes a product team from its image to an installed catalog item, with inputs, rules and checks."
 - id: FND-601
   title: "Every repair merged to main is a task of the plan with points"
@@ -60977,7 +60977,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "What one person may not see of another can be tested. The tests of the products on their installation have one ordinary user, so every rule between two users (a private page, a shared item, a role) is untested there. A second ordinary user with an address of its own in the test mailbox now exists, the sign-in script of the tests takes the user as an argument and keeps one session file for each, and neither user has more rights than a customer. Proof: both users are signed in at the same time in two browsers, and a page that belongs to the first answers the second with a refusal."
 - id: AIP-620
   title: "The agent workspace is measured with open models on a cloud's model service"
@@ -61202,7 +61202,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A check that was run again and is green stays green. Before, the repository's own runner made a result only from the run that posts it: when a whole round ended, it wrote its own older error over the result of a newer run of one check, and a pull request that was ready stood red. Each try now writes its result and the time it began into one ledger, every poster takes the newest try of each check, and a try that has only been queued never hides a newer red result. The change travels with FND-615, which gives the host checks any machine's free place and lets a pull request pay the wait behind light checks once. Proof: a test in which an older error ends after a newer green result leaves the check green, a newer red result stays red, and both are red with the order rule switched off."
 - id: SEC-615
   title: "The image check sends the parent registry's login to the parent registry only"
@@ -61522,7 +61522,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 62
   due: null
   budget: null
   repeatable: false
@@ -62077,7 +62077,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "What was removed from the code is gone from the running parent too. Before, the flow engine's server had left the code, and its database on the parent, asleep since 1 August, still held a volume of 6.7 GiB. Its content was archived and the archive compared file by file on 27 December. The reading found that the parent's desired state does not lie in this repository, so no pull request here can remove it: the session that runs the platform does this step at the parent. In this repository one trace is left: the shared databases of the kit (slot 16d) still declare the database `openova_flow`, which no chart uses, and it is taken out there. CTL-345 to CTL-348 did the same step for an installation. Proof: the archive is checked once more before the removal; after it the parent has neither the release, nor the database, nor its volume, and every remaining object there is ready; a render of the kit names no database of the flow engine."
 - id: SOV-624
   title: "A first boot takes its three install files from our mirror"
@@ -63052,7 +63052,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A change that the platform's own policies would refuse on a Sovereign with the model capabilities is stopped before it is merged. Follow-up of PRD-608. Before, the guard `kit-policies` (CMP-067) rendered the kit without the model keys, so nothing judged these slots; one run by hand with the keys on found no violation. Now the guard renders the kit with the keys on as well. Proof: a violation put into one of the model slots turns the guard red, and the guard is green over the tree."
 - id: FND-633
   title: "The release gate signs in to the identity provider and its browser checks run"
@@ -64643,7 +64643,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A developer who reads the platform's documents learns that a product may install an instance of NATS JetStream of its own. Before, docs/ARCHITECTURE.md in two places and docs/STATUS.md in one described the Blueprint as part of the control plane alone. Now they say what SVC-372 made: one instance of the platform, and an instance of its own for a product that asks for it, reached only from its own namespace and with its credential. Proof: the three places agree with the Blueprint's card, and the document checks pass."
 - id: SVC-651
   title: "A late event brings back neither an application nor an Organization"
@@ -65693,7 +65693,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "Whoever reads the decisions finds what the notification service does. Decision record 0058 replaces point N11 of record 0044, which keeps every notice in the code of the service, by what SVC-612 built: a product registers its notice types with their text and the schema of their values. It says what a product may put into a text, who answers for it and what the service still refuses. The code names the new record. Proof: the record is in the index, and no comment cites N11 as the reason any more."
 - id: SVC-658
   title: "The notices of a deleted Organization go with it"
@@ -67512,7 +67512,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A finished pull request is judged sooner. The test that joins two clusters runs on a check machine itself and holds its place for 3,460 seconds; with many pull requests open, finished ones stood for half an hour without a round. It also starts for changes far from the mesh, because the program that brings its two regions up reads much of the tree. The first step measures how long each of its five cases takes and how often a pull request started it that changed nothing of the mesh. Now a pull request that changes the mesh runs the whole test in a shorter time, a pull request that only changes what the two regions are built from runs a short part or is judged by the other tests of the same local installation, and the whole test runs on main after each such merge, so nothing is left untested. Proof: the runner's own times of a day before and after stand in the change; a seeded fault in the mesh is still found on its pull request, and one in what the regions are built from is found on the pull request or on main."
 - id: FND-643
   title: "The check of a chart's annotations is green for every chart and starts when a chart changes"
@@ -67912,7 +67912,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A person who reads what OpenOva offers for AI finds what is there today and what is planned, and the same in every document. Before, the status page, the architecture and the page of Cortex said different things, and the page of the Huawei module and its comments named more machines and more public addresses than the module makes. Now each says what the tree holds, with a planned part named as planned. Proof: the change lists for each corrected line the file that shows it, and the guard of the documents' state is green."
 - id: SOV-670
   title: "The contract of the variables document lists every key a cloud pack writes"
@@ -68359,7 +68359,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A release is judged on an installation that became independent by itself, so an owner who installs it is not asked to act in the middle of the cutover. Before, no check of the gate looked at whether a step waits for the owner, so a cutover that stands and waits looked like one that is still running. Now a check of the gate reads the cutover's status at every step of a test installation. It fails as soon as a step waits for the owner and names the step and the reason; it never acts in the owner's place. Where a cloud allows a second key, the test installation is created with a key of the gate's own, and the check proves what SOV-675 delivers: at the end the cloud refuses the first key and the installation runs on its new one. After the wipe no key of the run is left at the cloud, also when the run broke off. An installation whose create request marks its key as shared is found to keep it: the same key, still valid, in use. No key stands in a log or in the evidence. Proof: tests against a recorded status find the check red for a wait at each step that can have one, with the step and the reason named, and green for a cutover that ends with no wait; tests against a stand-in of a cloud find it red when the first key still works at the end, and red when a shared key was ended. The first is red before. On a test installation the check follows the cutover to its end. The last part needs an installation, and its proof of the replaced key needs SOV-675. A second reader reads the change before it merges."
 - id: INF-633
   title: "The platform's own images are built for linux/arm64 as well as linux/amd64"
@@ -68471,7 +68471,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: []
-  after: [SOV-675, FND-644]
+  after: [SOV-675, FND-657]
   touches:
   - core/cmd/sovereign-ops/internal/rotation/**
   - docs/RUNBOOKS.md
@@ -68864,7 +68864,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A check round is red only when something is wrong. Before, seen in a round of an unrelated change, a test of the sign-in chart ended with exit 141 after every case before it had passed: it sends the chart's render through a pipe to a program that stops reading at its first match, and by chance of timing the renderer was still writing. The guard pipe-cannot-break refuses this shape for grep, head, awk and sed, and does not know a program in another language that leaves its loop early. Now that test takes the whole render first and searches it then. Every chart test is searched for the same shape and repaired where it is found, and the guard names a new one, for a program written in the line as well. Proof: a test of the guard gives it such a reader and finds it refused with file and line, and one that reads to the end accepted; the first is red before, and so is the guard over the chart tests of today. The repaired test passes many times in a row with a renderer that writes slowly."
 - id: SOV-691
   title: "The release closes and asks every cloud of a Sovereign"
@@ -69212,7 +69212,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A pull request is not stopped by a test that is sometimes red. The test `gives the progress the focus` of `CreateOrganizationPage.progress.test.tsx` failed about once in several rounds: the focus was on the page and not yet on the progress. The first step is to find out whether only the test looks too early, or whether a person with a slow machine meets the same. In the first case the test waits for the focus itself, in the second the page sets it with the change that shows the progress. Proof: the test passes 200 times in a row on a machine under full load, where it fails before, and it is still red when the page does not set the focus."
 - id: FND-648
   title: "The copy of a release writes its log without a data race"
@@ -69238,7 +69238,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "The round of the operations tool is red only for a fault. The race detector reports now and then a race in `TestCountsTheFailuresByKind` of the package that copies a release. The first step is to read whether the program writes one log from several copies at once, or only the test does. When it is the program, its lines go through one writer, so that no line is torn on an installation; when it is the test, the test gets a safe buffer. Proof: the package passes 200 times in a row under the race detector, and the same command shows the race before."
 - id: FND-649
   title: "Every render of the charts takes the Kubernetes version of the release"
@@ -69380,7 +69380,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "Anyone who may cut a release can do it from the runbook alone. Its steps stand in one list in their order: the builds that are owed, the pins, the node content, the machine image of each cloud, the trial cut, the filling of the parent's registry, the cut itself and what follows it. Each step has its command, what it must print, about how long it takes, what may not be merged meanwhile, and what to do when it fails. A step without a way back is marked. Proof: a check reads the list and fails when it names a workflow, a script or an option that does not exist, or when a workflow that builds a part of a release is in no step; it is red before. The next cut is made from this list, and what was missing in it is added in the same change."
 - id: INF-635
   title: "A whole Sovereign installs on one server that exists already"
@@ -69707,7 +69707,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A release whose commit raises the version of a product's image builds without a second run and without a hand. Seen at a release: the platform's own build stands first in the runner's order, and its copy step refuses when an image that the commit names is not published yet; the build that publishes this image stands later in the same list. The runner's second run of the workflow passed, because it copied only what was new and did not ask again the question that had failed. Now a build that publishes an image runs before the build that asks for it, and a second run asks every question of the first. Proof: a test of the order with a commit that raises such a version, and a test in which the copy step's second run fails as the first did while the image is missing."
 - id: INF-644
   title: "The engine installs a Sovereign on a given server from the request to the hand-over"
@@ -70279,27 +70279,58 @@ packages:
   - .github/workflows/release-flight.yaml
   - .github/workflows/release-gate.yaml
   - docs/RUNBOOKS.md
-  - docs/ledger/gates.yaml
   - scripts/acceptance-gate.py
-  - scripts/ci-runner/**
+  - scripts/ci-runner/README.md
+  - scripts/ci-runner/host-jobs.txt
+  - scripts/ci-runner/ownci/flight.go
+  - scripts/ci-runner/ownci/flight_lists_test.go
+  - scripts/ci-runner/ownci/flight_test.go
+  - scripts/ci-runner/ownci/main.go
+  - scripts/ci-runner/ownci/publish.go
+  - scripts/ci-runner/ownci/secrets.go
+  - scripts/ci-runner/ownci/secrets_test.go
+  - scripts/ci-runner/poll.sh
+  - scripts/ci-runner/push-run.txt
+  - scripts/ci-runner/push-secrets.txt
+  - scripts/ci-runner/run-workflow.sh
   - scripts/gate-parent-job.sh
   - scripts/sovereign-lifecycle.sh
   - tests/acceptance/sovereign/README.md
-  - tests/acceptance/sovereign/internal/suite/check_crossplane*.go
-  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover*.go
-  - tests/acceptance/sovereign/internal/suite/registry*.go
+  - tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go
+  - tests/acceptance/sovereign/internal/suite/check_crossplane.go
+  - tests/acceptance/sovereign/internal/suite/check_crossplane_test.go
+  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
+  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover_test.go
+  - tests/acceptance/sovereign/internal/suite/config.go
+  - tests/acceptance/sovereign/internal/suite/registry.go
+  - tests/acceptance/sovereign/internal/suite/registry_test.go
+  - tests/acceptance/sovereign/internal/suite/runner.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c part_one_began .github/workflows/foundation-gate.yaml"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/acceptance-gate.py --self-test"
+  - id: A2
+    run: "bash scripts/gate-parent-job.sh --self-test"
+  - id: A3
+    run: "bash scripts/sovereign-lifecycle.sh --self-test"
+  - id: A4
+    run: "out=\"$(cd scripts/ci-runner/ownci && go test -count=1 -v ./...)\" && test \"$(grep -c -E '^--- PASS: (TestPartTwoOfTheGateNeedsNoLoginOfTheParent|TestTheFlightIsHandedTheAddressOfTheMailboxAlone|TestExpireShredsTheLoginsNobodyEnded|TestEveryWorkflowEndsOldLoginsFirst|TestEveryPollEndsOldLoginsFirst|TestTheMarkOfPartTwoIsRefusedOffTheGatesLines) ' <<<\"$out\")\" = 6"
+  - id: A5
+    run: "out=\"$(cd tests/acceptance/sovereign && go test -count=1 -v ./...)\" && test \"$(grep -c -E '^--- PASS: (TestCrossplaneCLIConfigLocalOnceTheFlipSucceeded|TestZeroTouchHandoverPause|TestZeroTouchHoldAsRequested|TestSelectPart) ' <<<\"$out\")\" = 4"
+  - id: A6
+    run: "grep -q part_one_began .github/workflows/foundation-gate.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: "An installation that became independent by itself can be judged. Before, found at the first install of two regions that came this far: the gate read the clusters with the parent's access, the cutover deletes that access one step before it writes that it is complete, and the gate keeps a record only of a complete cutover, so no such installation could ever have one. Now the gate judges what needs the clusters, and the plan in the parent's working directory, while the cutover pauses before the release, and keeps that result sealed and uncounted. After the end the second part is added. One record is written, only when the cutover is complete and candidate, installation and release versions are the same in both; a check judged twice passes only when it passed twice. The first part must end three hours before the release, so that no session of it outlives the parent's access; if it does not, no record is written. The check of the zero-touch hand-over keeps its four hours and leaves out only the pause that was asked for. The check of the provider mirror asks for the Sovereign's own registry as soon as the switch to it has succeeded. A check that neither part can judge is written down as not measured, with the reason, and never as passed. The manifest says which part judges a check; the field is read by this row's code, and its values, like any changed words of a check, come in by a plan change. The names are fixed here, so that this row, SOV-718 and FND-657 can be built side by side: the request field releaseAfterHours (0 to 24, absent means 0), the status keys releaseHold.startedAt, releaseHold.until and releaseHold.requestedHours, and the chain state held. Until SOV-718 has merged, the tests use a recorded status with these keys; the run on an installation needs SOV-718. Proof, red before: tests of the join with a changed candidate, installation, release version and digest, each refused; with a cutover that failed after the pause, nothing written; with a first part that ended late, nothing written; the zero-touch check red for a pause longer than the one asked for; the mirror check red for the origin's mirror after the switch. A run of the first part on an installation that stands in the pause names no required check that is red only because the cutover has not ended. The last part needs an installation. A second reader reads the change before it merges."
 - id: FND-657
@@ -70753,6 +70784,37 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A customer's first page, the storefront and the sign-up, can stand behind the same firewall as the other public hosts. Before, seen at an install of two regions: the console, its API, the storefront and the consoles of the Organizations are served by a gateway of their own on their own ports, and the firewall object has a front for the shared gateway only, so gate check NET-G15 cannot measure the console's host. When done a firewall object may name the console's gateway too: its front takes that gateway's public ports, the listeners move to inner ports, the consoles of Organizations follow them, a page that holds a connection open for a long time keeps it, and two firewalls for two gateways are both ready because they claim different ports. An installation without a firewall object serves exactly as before. No check of the gate is narrowed. Proof: the render without the object is unchanged; in a real proxy with the released filter a server-sent event stream and a WebSocket stay open through the front in both modes; on an installation with the object NET-G15 measures the console's host."
+- id: NET-635
+  title: "One Kustomization owns the installation's Gateway: its listeners no longer flip"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/01-cilium.yaml
+  - clusters/_template/providers/*/sovereign-tls/**
+  - clusters/_template/sovereign-tls/**
+  - platform/sovereign-tls-vars/chart/**
+  - scripts/check-network-guards.py
+  - tests/e2e/bootstrap-kit/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A host of the shared Gateway stays reachable and a held connection stays open. Before, measured on a running installation: the bootstrap kit's network slot and the provider overlay's folder sovereign-tls both applied the Gateway kube-system/cilium-gateway every five minutes, under the same field manager and with different lists of listeners. Its generation passed 3,400 in seven days, a route that names a listener of only one list was away for minutes at a time, and every rewrite closed the held connections of every host on that Gateway. Read in the code: the same holds in both regions of a pair. When done, after the first boot exactly one Flux Kustomization writes that Gateway, on every provider overlay, on a single site and in both regions of a pair; the other copy, if it stays, carries the create-only mark (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent) and only creates the Gateway when it is absent. The owner renders every listener that either copy rendered before and that a route, a Certificate or a test relies on. scripts/check-network-guards.py does not grow. Proof, red before: a test builds the kit and each provider's sovereign-tls folder and fails when an object stands in both without the create-only mark in exactly one of them; with the kit's copy as the one that only creates, its Gateway in 01-cilium.yaml carries that mark once, where today it carries none. On an installation the Gateway's generation stands still over fifteen minutes."
 - id: FND-660
   title: "A check that needs more age than the pause before the release is judged in the gate's second part, at that age"
   area: FND
@@ -70938,4 +71000,673 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A move that began because a region was lost never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. When done Continuum checks before each promotion without a token that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and a random run over many orders of loss and return for two and three regions in which no promotion without a token happens beside a primary that answers."
+  delivers: "A move that began because a region was lost, and a planned move that replaces such a move, never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. The same happens in a planned move that replaces it once the lost region is back (read by the fifth reader of CTL-624, also on the code before it): sent on to a third region, the move commits a database's promotion there while the returned region still runs a primary, as its data step does not ask whether another region runs one; called back, it promotes a member that the loss move had left unpromoted without the token of the returned region's demotion. In 2,000 random orders of two regions the code of that reading promoted without a token 21 times (4 before CTL-624), where 39 orders had ended without a writer before and none then: a returned region's last writes can be lost. When done Continuum checks before each promotion without a token, also in a planned move, that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and of a planned move that replaces one, and a random run over many orders of loss, return and change of the primary for two and three regions in which no promotion without a token happens beside a primary that answers."
+- id: ACC-660
+  title: "A person's access session starts also on an installation that uses its own registry"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/access/**
+  - platform/guacamole/chart/**
+  - tests/acceptance/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An access session starts on every installation, also after its cutover. Before, shown by the acceptance suite on an install of two regions after its cutover: the Pod of a session stayed waiting for its image; the Pod that the access controller makes names its service account and no pull secret, and no service account of that namespace carries one, while the controller's own Pods name the namespace's pull secret and run. When done the session Pod names the pull secret of its namespace, the name comes from the chart with the present name as its default, and the fixture of the suite's check carries it. Proof: the unit test of the Pod the controller makes, the chart's render test with another name, and on an installation the check of a recorded session, which starts its session Pod and passes its first step."
+- id: SEC-649
+  title: "The check of a dynamic database user logs in while the user's lease still runs"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check that proves a dynamic database user judges the product and not its own order of steps. Before, shown by the acceptance suite on an install of two regions: the check's login as the issued user was refused; the check gives its own store token back before it logs in as the user that this token issued, and the store ends what a token issued when the token is given back. When done the check keeps its token until it has logged in, lets the token end by its own time, and the later wait for the user to disappear measures the lease. The fake store of the test drops a user at a revocation, so that the old order fails in the test. Proof: the suite's unit tests, and on an installation the check alone, which passes its login step. No product code changes."
+- id: SVC-666
+  title: "A shared database and a shared bucket of an Organization are bound before the Application that names them starts"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/**
+  - infra/providers/**
+  - platform/object-bucket/**
+  - platform/postgres-managed/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Application that names a shared database or a shared bucket of its Organization finds its binding when it starts. Before, shown twice by the acceptance suite on an install of two regions: the Pod of the probe waited for a mounted file whose entry in the secret store did not exist. For the shared database, the claim was composed and its unit had made the server at the cloud, and the unit was not yet ready when the check ended after twenty minutes; in a run of the check alone no claim was rendered at all. For the shared bucket the Job that writes the binding was not read. When done the cause of each is read during a run and repaired where it lies, the claim is rendered in a single run as in a whole one, and the probe's Application is not reported ready before its binding exists. Proof: the tests of the changed path, and on an installation the two checks of the shared database and the shared bucket, each alone and in a whole run, with no managed server left at the cloud afterwards."
+- id: SVC-667
+  title: "The removal and the install of an Organization act on the Organization that the caller's own record made"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-665]
+  touches:
+  - core/services/provisioning/**
+  - core/services/tenant/**
+  - docs/contracts/**
+  - products/catalyst/bootstrap/api/internal/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A removal and an install reach only the Organization that the caller's own record made, and nobody pays for a name that is taken. Before, read while the repair of the paid order was read: the routes of the control plane that remove an Organization or install into it identify it by its name, and the service that stores an order does not ask the control plane whether the name is free. When done the provisioning service sends the id of the caller's record with each removal and install, the routes compare it with the label that both makers of an Organization write and answer 409 when it names another record, an older control plane ignores the new parameter, and an order for a name that an Organization holds is refused before it is stored. The unique index of the records themselves stays with SVC-633. Proof: handler tests for a removal and an install with a foreign id, a test of an order for a name that is taken, and the counts of older records whose name and address differ, read before the roll."
+- id: CTL-640
+  title: "The check of a lost region accepts a second copy in the other region beside one in the own region"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check of a lost region judges the second copy of a shared database as the product delivers it. Before, shown by the acceptance suite on an install of two regions: the clause on the shared databases failed, and a read of the check showed that it asks for every declared synchronous copy in the other region, so that a database with one copy in its own region and one in the other can never pass. When done the clause passes when at least one synchronous copy follows in another region and names the copies that follow in the own region; no copy in another region still fails. Proof: the suite's unit tests with one copy in each region, with two in the own region and with none anywhere. No product code changes; the product's part is CTL-624."
+- id: CTL-641
+  title: "The gate judges the recovery times after the loss of a region in a check of their own"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [CTL-640]
+  touches:
+  - docs/adr/**
+  - docs/ledger/gates.yaml
+  - tests/acceptance/sovereign/README.md
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 63
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pair can pass the required check of a lost region, and the recovery times are judged where they can be measured. Before, shown by the acceptance suite on an install of two regions and read in the check: the clause on the recovery times ends in an error on every path of its function, because the drill that would measure them is not built, and the clause belongs to a required check, so that no install can pass the gate. When done a decision record moves the clause into a check of its own, which enters the gate's list as expected-fail and names the drill it waits for; the required check keeps its other clauses. By decision record 0022 a clause leaves a required check only by such a record. Proof: the suite's unit tests for both checks, the guard of the gate's list, and the record itself."
+- id: SEC-650
+  title: "An Application's parameters reach its chart as its schema names them, and its release writes into its own namespaces"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: [SEC-648]
+  touches:
+  - core/controllers/application/**
+  - core/controllers/pkg/**
+  - docs/adr/**
+  - platform/flux/chart/**
+  - platform/plane-isolation/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What an Organization installs is what its Blueprint's schema describes, in the Organization's own namespaces. Before, read by the independent reader of the repair of the agent workspace and shown by a render: parameters of an Application that its Blueprint's schema does not name reach the chart unchanged, the release of an Application names no account of its own, and the admission rules on hosts speak of one route kind. When done a schema refuses fields it does not name, the install route of an Organization takes the Blueprints listed for Organizations alone, the release of an Application runs with an account that may write into the Organization's namespaces only, and the rule on hosts covers every route kind and the Gateway. A decision record says how an older Application gets its account. Proof: a render per part that is refused, the controller's tests of the release account in every region, and a check in the acceptance suite that installs with a field the schema does not name and reads the refusal."
+- id: AIP-632
+  title: "An agent's tools change the Applications of its own project and of no other"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/chart-tests-pr.yaml
+  - .github/workflows/test-bootstrap-api.yaml
+  - core/controllers/application/**
+  - core/controllers/pkg/**
+  - docs/RUNBOOKS.md
+  - docs/contracts/model-contract.md
+  - platform/postgres/**
+  - products/agenity/**
+  - products/catalyst/bootstrap/api/**
+  - products/catalyst/chart/**
+  - products/openova-mcp/**
+  - scripts/**
+  - tools/guards/cmd/installation-literals/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An agent of an Organization's workspace installs and changes Applications through its tools, limited to the Applications of its own project. It may install only a Blueprint that itself says an agent may install it and that is listed, and it may change only the number of instances and the version; it never enables or disables one, never sets a free text and never a host name. A person keeps every right as before. Before, shown on a running environment: the tools only read or proposed a change, and a token of an agent was bound to its Organization, not to a project."
+- id: SEC-651
+  title: "A product pipeline stores an outside credential with its own workload token"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - docs/contracts/C9-mutating-routes.yaml
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - products/catalyst/bootstrap/api/internal/usercredential/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product's delivery pipeline stores the credential of an outside service for its own Application with its own short-lived workload token, with nobody signed in and with no role of its own in the key store. Before, shown on a running environment: the route took only a person's session, and three credentials of two products waited for a hand."
+- id: FND-661
+  title: "The way of a task from an issue to a validated installation stands in the protocol"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - docs/PROTOCOL.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every session can follow one written way of a task: the issue, the short check before a push, one check round, the merge when it is green, the booking by the merge, the images and the standing installation, the user walk, the nightly installation, and the four measures by which the way itself is judged. Before, the protocol ended at the merge and at a marker made by hand."
+- id: FND-662
+  title: "Any free check machine takes the next waiting check"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A waiting check of any round is taken by a machine that has room for it, by priority and then by age, with a lease, so that none runs twice and none is lost. The time of a check from ready to started is measured, as a median and as the value that 90 % stay under. Before, a round was bound to one machine: one stood at load 55 while another was 82 % idle."
+- id: FND-663
+  title: "The long install tests are judged on main after the merge"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The mesh and registry tests run once per batch of merges on main. A red one names the change that caused it and holds the next release until main is green again. A round no longer waits for them. Before, the mesh test alone took 45 to 49 minutes before every merge."
+- id: FND-664
+  title: "A count below its baseline passes, and main lowers the baseline"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/baselines/**
+  - scripts/check-api-structure.py
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Two changes that both shrink a counted package no longer conflict in one number. A count below its baseline passes and main lowers the baseline by itself; growth is refused as before. Before, a change that shrank a package had to write the new number itself, so each merge made the waiting ones conflict."
+- id: FND-665
+  title: "A merged task is booked by its merge"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - docs/PROTOCOL.md
+  - docs/ledger/plan/unbooked.yaml
+  - scripts/plan.py
+  - tools/guards/internal/planbooking/booking_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F 'unbooked' scripts/plan.py"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tools/guards && go test -count=1 -v ./internal/planbooking)\" && test \"$(grep -c -E '^--- PASS: (TestTheMergeBooksItsTasks|TestTheDateIsTheMergesInUTC|TestWhatIsNotBookedIsNamed|TestAMergeOfATaskThatHasItsMarkerChangesNothing|TestARevertUnbooks|TestAMergeThatDidNotFinishItsTask|TestAnUnreadableListOfUnfinishedMergesStops|TestAShallowCheckoutIsRefused|TestCheckPR) ' <<<\"$out\")\" = 9"
+  - id: A2
+    run: "python3 scripts/plan.py --self-test"
+  - id: A3
+    run: "python3 scripts/plan.py validate --no-fetch"
+  - id: A4
+    run: "grep -q -F -- '- **The merge books the repair.**' docs/PROTOCOL.md && test -s docs/ledger/plan/unbooked.yaml"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The line `Work-Package:` or `Repair-Task:` of the merge commit books the task: with the merge its row is done, on the day of the merge. No pull request for a marker is needed any more. Before, 33 of the 83 pull requests merged in 48 hours only booked work."
+- id: FND-666
+  title: "A pull request merges at the minute its round is green, tested on the main it lands on"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-662]
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request whose round is green is merged in the same minute by the runner's own queue, and never on a main it was not tested with. A task needs at most two rounds. Before, a green pull request waited for a hand, and main could have moved since its round."
+- id: FND-667
+  title: "The check before a push takes two minutes"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "One command checks a change before its push in two minutes: format, lint and tests of the changed module, and the guard against names. The long run before a push ends for ordinary rows. Before, a session ran by hand most of what the round then ran once more."
+- id: FND-668
+  title: "A new task begins as an issue and a program makes its plan row"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-665]
+  touches:
+  - .github/ISSUE_TEMPLATE/task.md
+  - docs/PROTOCOL.md
+  - docs/ledger/**
+  - scripts/plan.py
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e tools/guards/internal/planissue; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tools/guards && go test -count=1 -v ./internal/planissue)\" && test \"$(grep -c -E '^--- PASS: (TestTwoIssuesAtTheSameTimeGetTwoIDs|TestARepeatedRunMakesNoSecondRow|TestAFaultyIssueIsAnsweredAndMakesNoRow|TestStandingRowsKeepIDPointsAndState) ' <<<\"$out\")\" = 4"
+  - id: A2
+    run: "python3 scripts/plan.py --self-test"
+  - id: A3
+    run: "python3 scripts/plan.py validate --no-fetch"
+  - id: A4
+    run: "test \"$(grep -c -E '^## (Title|Size|Waits for|Delivers)$' .github/ISSUE_TEMPLATE/task.md)\" = 4"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "Whoever finds work opens an issue, and a program makes the plan row: id, points and order come from the issue. No row is written by hand or by a pull request. The rows that stand already are not moved. Before, each new row needed a plan change with a check round of its own."
+- id: FND-669
+  title: "The release is cut by itself for each batch of merges"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/**
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a batch of merges the images of the changed parts are built and signed on the one release machine and a release is cut, without a hand. Before, a cut was started by hand, and merged work waited until somebody did."
+- id: FND-670
+  title: "One standing installation follows main in place, and its user walk closes the task"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [FND-669]
+  after: []
+  touches:
+  - .github/workflows/**
+  - docs/RUNBOOKS.md
+  - docs/ledger/**
+  - scripts/ci-runner/**
+  - scripts/plan.py
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After each cut one standing installation takes the release in place, through its own mirror as every installation does, and the gate's user walks run there. A task is validated when its walk passed on a release that contains it, and the numbers of tasks not yet deployed and not yet validated fall by what passed. Before, nothing deployed after a merge."
+- id: FND-671
+  title: "Every night one fresh installation from zero runs every test and counts the tests a round left out"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-669]
+  touches:
+  - .github/workflows/**
+  - docs/RUNBOOKS.md
+  - scripts/ci-runner/**
+  - tests/acceptance/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every night one installation is made from zero with the newest release, goes through its cutover and runs every test. Each test that is red there and that the round of the pull request had left out is counted by name, so it is known what the shorter round costs. Before, an installation from zero was started by hand."
+- id: FND-672
+  title: "The closure test of sovereign-ops gives the same answer on every run"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The two tests of the closure package that were red on 30 December on pull requests that had not touched it give the same answer on every run. Before, such a red cost an unrelated change a second round."
+- id: FND-673
+  title: "The guards of the tree are found from the tree, not listed in one file"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/tree-guards.yaml
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Two changes that each add a guard no longer touch a common line. The guards run at the same time, and the one that is red is named. Before, every guard was a step at the end of one file, and the steps ran one after another: 26 minutes for every change."
+- id: FND-696
+  title: "A check that waits for a lock of its machine holds no place, and only a check that serves the browser port locks it"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A check that waits for a lock of its check machine (the service containers, a port, kind) gives its place back while it waits, and the waiters of one lock get it in the order of the queue. The lock of the browser port goes only to a workflow that serves that port, no longer to every workflow file that holds the word playwright or vite. Before, on 30 December, one gate run of half an hour held three other workflows of other pull requests for over an hour, and the sleepers held every light place of a machine that stood idle."

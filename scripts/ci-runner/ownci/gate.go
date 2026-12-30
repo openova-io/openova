@@ -17,16 +17,20 @@ type commitStatus struct {
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	Description string `json:"description"`
+	// Updated is when it was posted (RFC 3339, whole seconds).
+	Updated string `json:"updated_at"`
 }
 
 // latest reads the combined status of the poster's commit, every page: the newest status of
-// each context.
+// each context. A read refused because GitHub's budget is spent waits for the reset (budgetWait),
+// which is none of the four tries.
 func (p *poster) latest() ([]commitStatus, error) {
 	tok, err := os.ReadFile(p.tokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("token: %w", err)
 	}
 	var all []commitStatus
+	var waited time.Duration
 	for page := 1; page <= 20; page++ {
 		url := fmt.Sprintf("https://api.github.com/repos/%s/commits/%s/status?per_page=100&page=%d", p.repo, p.sha, page)
 		req, _ := http.NewRequest(http.MethodGet, url, nil)
@@ -39,13 +43,14 @@ func (p *poster) latest() ([]commitStatus, error) {
 			Statuses   []commitStatus `json:"statuses"`
 		}
 		var last error
-		for attempt := 1; attempt <= 4; attempt++ {
+		for attempt := 1; attempt <= 4; {
 			resp, err := p.client.Do(req)
 			if err != nil {
 				last = err
 			} else {
 				b, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
+				rememberBudget(resp.Header)
 				if resp.StatusCode == http.StatusOK {
 					last = json.Unmarshal(b, &body)
 					if last == nil {
@@ -53,9 +58,16 @@ func (p *poster) latest() ([]commitStatus, error) {
 					}
 				} else {
 					last = fmt.Errorf("HTTP %d", resp.StatusCode)
+					if p.budgetWait(resp, "the read of the statuses of "+p.sha, &waited) {
+						if p.cancelled.Load() {
+							return nil, fmt.Errorf("combined status of %s: the run was told to stop", p.sha)
+						}
+						continue
+					}
 				}
 			}
 			time.Sleep(time.Duration(attempt*attempt) * time.Second)
+			attempt++
 		}
 		if last != nil {
 			return nil, fmt.Errorf("combined status of %s: %w", p.sha, last)
@@ -175,8 +187,10 @@ func postVerdict(p *poster, context string, ex map[string]bool) error {
 	return nil
 }
 
-// runSupersede marks every status of an old head that has not ended as error "superseded":
-// a new head of the same pull request cancelled its run. Nothing is written on the new head.
+// runSupersede marks an old head as superseded: a new head of the same pull request cancelled its
+// run. It is one status, ci-gate; the checks that had not ended stay pending, and nothing reads them.
+// One for each check was about a hundred writes a head, and they spent the hourly budget of the login.
+// Nothing is written on the new head.
 func runSupersede(args []string) error {
 	fs := flag.NewFlagSet("supersede", flag.ContinueOnError)
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
@@ -190,22 +204,10 @@ func runSupersede(args []string) error {
 	if *sha == "" || *by == "" {
 		return fmt.Errorf("supersede needs -sha and -by")
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	all, err := p.latest()
-	if err != nil {
-		return err
-	}
 	short := *by
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	for _, s := range all {
-		if s.State != "pending" {
-			continue
-		}
-		if err := p.post(s.Context, "error", "superseded by the new head "+short+": this run was cancelled", ""); err != nil {
-			fmt.Fprintln(os.Stderr, "ownci:", err)
-		}
-	}
-	return nil
+	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	return p.post("ci-gate", "error", "superseded by the new head "+short+": this run was cancelled", "")
 }

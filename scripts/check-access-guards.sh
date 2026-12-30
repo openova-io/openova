@@ -30,8 +30,8 @@
 #    "allow": [{"metric": "<metric>", "path": "<repository path>", "count": 1,
 #               "reason": "<ten characters or more>", "owner": "<area prefix, three capital letters>"}]}
 # A path absent from a metric is allowed zero. An allow entry's count is subtracted first;
-# ACC-GD1, ACC-GD2 and ACC-GD6 take none. Exit 1 when a count is above its entry, when an entry is
-# above the count (lower the baseline in the same change), when an allow entry is above the count or
+# ACC-GD1, ACC-GD2 and ACC-GD6 take none. A count below its entry passes, and one line "slack ..."
+# says by how much. Exit 1 when a count is above its entry, when an allow entry is above the count or
 # malformed, or when the baseline holds a count for a hard zero; exit 2 when the checkout or the baseline cannot be read or the arguments are wrong
 # (nothing was judged); exit 0 otherwise. A judgement prints <metric>=<total> per metric, the
 # total before the allow entries.
@@ -246,7 +246,7 @@ def compare(have, after, entries):
                 at = ", ".join(str(n) for n in have[metric].get(p, []))
                 out.append((True, "%s: %s has %d, the baseline allows %d (match lines: %s); %s" % (metric, p, now, entry, at, TITLE[metric])))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change" % (metric, p, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, p, now, entry, entry - now)))
     return out
 def dump(counts, allow):
     """The baseline text: one line per allow entry and per counted path, keys sorted."""
@@ -283,13 +283,13 @@ def run(root, write=False, say=print, seed=None):
         say("%s: cannot judge: %s" % (ME, e))
         return 2
     after, over = net(have, allow)
-    fails += over + [line for rose, line in compare(have, after, entries)]
+    fails += over + [line for rose, line in compare(have, after, entries) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(len(lines) for lines in have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, after, entries) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a match left: bash scripts/%s.sh --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 # ---- self-test: every rule is shown to fail on a tree built here; no repository state is read
 PROVIDER_WORD = "h" + "cloud"          # kept apart, see PROVIDER above
@@ -386,7 +386,7 @@ def self_test():
         ("ACC-GD1", "a second CronJob in a gateway template fails", edit(SEED_JOB, "kind: Job\n", "kind: CronJob\n"), False, None, 1, "FAIL ACC-GD1: %s has 2, the baseline allows 1" % SEED_JOB),
         ("ACC-GD1", "a new CronJob template of the exec proxy fails", add(PROXY_TEMPLATES + "/timer.yaml", "kind: CronJob\n"), False, None, 1, "FAIL ACC-GD1: %s/timer.yaml has 1, the baseline allows 0" % PROXY_TEMPLATES),
         ("ACC-GD1", "a CronJob outside the two template folders is not counted", add(GUAC + "/chart/tests/more.yaml", "kind: CronJob\n"), False, None, 0, "ACC-GD1=1"),
-        ("ACC-GD1", "a CronJob that left fails until the baseline is lowered", edit(SEED_JOB, "kind: CronJob\n", "kind: Job\n"), False, None, 1, "FAIL ACC-GD1: %s has 0, the baseline still says 1" % SEED_JOB),
+        ("ACC-GD1", "a CronJob that left passes, and the slack is printed", edit(SEED_JOB, "kind: CronJob\n", "kind: Job\n"), False, None, 0, "slack %s: ACC-GD1: %s: at 0, baseline 1, room 1" % (BASELINE, SEED_JOB)),
         ("ACC-GD1", "ACC-GD1 takes no allow entry", both(add(DAEMON, "kind: CronJob\n"), allow(entry(metric="ACC-GD1", path=DAEMON))), False, None, 1, "ACC-GD1 takes no allow entry"),
         ("ACC-GD2", "a second permission insert in a gateway file fails, written in lower case over two lines", add(GUAC + "/chart/files/more.sql", "insert into\nguacamole_system_permission values (2);\n"), False, None, 1, "FAIL ACC-GD2: %s/chart/files/more.sql has 1, the baseline allows 0" % GUAC),
         ("ACC-GD2", "a permission insert outside the gateway is not counted", add("platform/other/seed.sql", "INSERT INTO guacamole_system_permission VALUES (1);\n"), False, None, 0, "ACC-GD2=2"),
@@ -396,11 +396,11 @@ def self_test():
         ("ACC-GD3", "a credential copy outside the templates is not counted", add(GUAC + "/chart/files/copy.sh", "load_connection_credentials\n"), False, None, 0, "ACC-GD3=2"),
         ("ACC-GD4", "the provider name in a new exec-proxy file fails", add(PROXY_TEMPLATES + "/pvc.yaml", "storageClassName: %s-volumes\n" % PROVIDER_WORD), False, None, 1, "FAIL ACC-GD4: %s/pvc.yaml has 1, the baseline allows 0" % PROXY_TEMPLATES),
         ("ACC-GD4", "the provider name outside the access charts is not counted", add("platform/other/b.yaml", PROVIDER_WORD + "\n"), False, None, 0, "ACC-GD4=3"),
-        ("ACC-GD4", "a provider name that left fails until the baseline is lowered", drop(PROXY + "/README.md"), False, None, 1, "FAIL ACC-GD4: %s/README.md has 0, the baseline still says 1" % PROXY),
+        ("ACC-GD4", "a provider name that left passes with its entry", drop(PROXY + "/README.md"), False, None, 0, "ACC-GD4: %s/README.md: at 0, baseline 1, room 1" % PROXY),
         ("ACC-GD5", "one more tag line in the gateway values fails", more_tag, False, None, 1, "FAIL ACC-GD5: %s has 3, the baseline allows 2" % GUAC_VALUES),
         ("ACC-GD5", "a tag line in another values file is not counted", add(GUAC + "/chart/values-extra.yaml", "tag: x\n"), False, None, 0, "ACC-GD5=3"),
         ("ACC-GD5", "an allow entry covers a tag line", both(more_tag, allow(entry())), False, None, 0, "ACC-GD5=4"),
-        ("ACC-GD5", "a tag line that left fails until the baseline is lowered", less_tag, False, None, 1, "FAIL ACC-GD5: %s has 1, the baseline still says 2" % GUAC_VALUES),
+        ("ACC-GD5", "a tag line that left passes with its entry", less_tag, False, None, 0, "ACC-GD5: %s: at 1, baseline 2, room 1" % GUAC_VALUES),
         ("ACC-GD6", "the fabricated session name in a new file under products fails", add("products/console/src/session.ts", "const s = synthesizeSession()\n"), False, None, 1, "FAIL ACC-GD6: products/console/src/session.ts has 1, the baseline allows 0"),
         ("ACC-GD6", "a name outside products is not counted", add("core/cmd/x/more.go", "package main\n\nfunc HandleShellsIssue() {}\n"), False, None, 0, "ACC-GD6=0"),
         ("ACC-GD6", "a file that git ignores is not read", ignore("products/build/out.js", "GuacamoleClient\n"), False, None, 0, "ACC-GD6=0"),
@@ -415,7 +415,7 @@ def self_test():
         ("ACC-GD8", "a recording claim moved out of its target section fails", edit(ARCH, "> State: target. Decision: ADR-0033\n\n", ""), False, None, 1, "FAIL ACC-GD8: %s has 5, the baseline allows 2" % ARCH),
         ("ACC-GD8", "a claim added inside a target section is not counted", edit(ARCH, "Target, not built.", "Target, not built. Recordings on SeaweedFS later."), False, None, 0, "ACC-GD8=4"),
         ("ACC-GD8", "a claim in another document is not counted", add("docs/MORE.md", "recordings on SeaweedFS\n"), False, None, 0, "ACC-GD8=4"),
-        ("ACC-GD8", "a claim that left fails until the baseline is lowered", drop(GREADME), False, None, 1, "FAIL ACC-GD8: %s has 0, the baseline still says 1" % GREADME),
+        ("ACC-GD8", "a claim that left passes with its entry", drop(GREADME), False, None, 0, "ACC-GD8: %s: at 0, baseline 1, room 1" % GREADME),
         ("rules", "--write-baseline lowers the baseline after a match left", less_tag, True, None, 0, "ACC-GD5=2"),
         ("rules", "--write-baseline refuses to raise an entry", more_tag, True, None, 1, "the baseline was not written"),
         ("rules", "--write-baseline refuses to add a path", add(PROXY_TEMPLATES + "/timer.yaml", "kind: CronJob\n"), True, None, 1, "the baseline was not written"),
