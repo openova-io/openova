@@ -35,6 +35,7 @@ on:
       - 'platform/cnpg/chart/**'
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/kyverno-policies/chart/**'
       - 'platform/openbao/chart/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
