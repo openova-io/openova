@@ -599,8 +599,8 @@ func (c *ckWorld) noticed() ckNotice {
 // at the next effect. As long as the key exists it goes on working.
 func TestFirstKeyMarkedAnywhere(t *testing.T) {
 	c := newCkWorld(t)
-	c.effects = 0
-	c.settled()
+	c.unchecked, c.effects = true, 0
+	c.until(12*hour, 30*day, "settled", func() bool { return c.state() == ckSettled })
 	total := c.effects
 	if total < 50 {
 		t.Fatalf("a whole replacement has %d effects", total)
@@ -624,7 +624,7 @@ func TestFirstKeyMarkedAnywhere(t *testing.T) {
 				for i := 0; i < 100 && at == ""; i++ {
 					c.slot()
 					if at == "" {
-						c.now = c.now.Add(5 * hour)
+						c.now = c.now.Add(12 * hour)
 					}
 				}
 				if at == "" {
@@ -633,12 +633,16 @@ func TestFirstKeyMarkedAnywhere(t *testing.T) {
 				if gone {
 					return
 				}
-				// Ten slots of the CronJob, then longer than the quiet time and the
-				// seven days together.
-				for i := 0; i < 34; i++ {
+				// The slots of the CronJob until the owner is told that the key is
+				// left, at most ten; then longer than the quiet time and the seven days
+				// together.
+				for i, told := 0, false; i < 16; i++ {
 					gap := 10 * time.Minute
+					if told = told || c.notice() == whyShared; told && i < 10 {
+						i = 10
+					}
 					if i >= 10 {
-						gap = 12 * hour
+						gap = 3 * day
 					}
 					if k := c.cloud.keys[firstAK]; k != nil && k.off {
 						offFor += gap
