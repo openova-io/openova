@@ -1,0 +1,25 @@
+{
+  "holds": "The machine plane gains no unsafe pattern",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-machine-plane.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-machine-plane.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

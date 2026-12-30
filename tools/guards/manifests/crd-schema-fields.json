@@ -1,0 +1,11 @@
+{
+  "holds": "Every CustomResourceDefinition file of the tree holds only the fields its type declares, at every depth of its schema, so a server-side apply on a fresh install accepts it",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "crd-schema-fields"
+      ]
+    }
+  ]
+}

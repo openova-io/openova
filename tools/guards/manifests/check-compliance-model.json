@@ -1,0 +1,11 @@
+{
+  "holds": "The compliance model and the policies agree, exemptions only shrink",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "check-compliance-model"
+      ]
+    }
+  ]
+}

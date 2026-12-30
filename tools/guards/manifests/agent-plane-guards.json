@@ -1,0 +1,25 @@
+{
+  "holds": "The agent-plane rules hold and no stored number rose",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-agent-plane.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-agent-plane.py --base HEAD^1"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

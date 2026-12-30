@@ -1,0 +1,11 @@
+{
+  "holds": "The decision whether a change runs the conformance of the local pack: plan data only skips it, any other path, gates.yaml or an empty list runs it",
+  "steps": [
+    {
+      "name": "Self-test of the decision (plan data only skips the pack; any other path, gates.yaml or an empty list runs it)",
+      "run": [
+        "bash scripts/check-plan-only-change.sh --self-test"
+      ]
+    }
+  ]
+}

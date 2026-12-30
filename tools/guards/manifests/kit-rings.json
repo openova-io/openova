@@ -1,0 +1,11 @@
+{
+  "holds": "The wizard ring list, the component logos and the display terms are the ones the kit, the catalogue, the logo folder and the provider packs give (sh tools/guards/cmd/kit-rings/write.sh writes them)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "sh cmd/kit-rings/write.sh --check"
+      ]
+    }
+  ]
+}

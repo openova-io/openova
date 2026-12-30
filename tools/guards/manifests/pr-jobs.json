@@ -1,0 +1,23 @@
+{
+  "holds": "Every shared job lets each guard run after a failure and names it, and a change of one document starts at most 12 jobs",
+  "steps": [
+    {
+      "name": "Self-test of the job rules (every rule can fail)",
+      "run": [
+        "python3 scripts/check-pr-jobs.py --self-test"
+      ]
+    },
+    {
+      "name": "Every shared job lets each guard run after a failure and names it",
+      "run": [
+        "python3 scripts/check-pr-jobs.py folded"
+      ]
+    },
+    {
+      "name": "A pull request that changes one document starts at most 12 jobs",
+      "run": [
+        "python3 scripts/check-pr-jobs.py count"
+      ]
+    }
+  ]
+}

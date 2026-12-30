@@ -1,0 +1,33 @@
+{
+  "holds": "No switch of the kit adds an image the release lacks, and the release lists every image an installation can pull",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "cd core/cmd/sovereign-ops",
+        "KIT_CHART_DEPS=required go test -count=1 -run TestNoSwitchOfTheKitAddsAnImageTheReleaseLacks ./internal/releasebuild"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    },
+    {
+      "name": "every image an installation can pull",
+      "run": [
+        "cd core/cmd/sovereign-ops",
+        "KIT_CHART_DEPS=required go test -count=1 -run TestTheReleaseListsEveryImageAnInstallationCanPull ./internal/releasebuild"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    }
+  ]
+}

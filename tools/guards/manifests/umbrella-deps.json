@@ -1,0 +1,11 @@
+{
+  "holds": "Every renderer of the umbrella chart products/catalyst/chart builds its dependencies before Helm renders it",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "umbrella-deps"
+      ]
+    }
+  ]
+}

@@ -463,17 +463,19 @@ func TestWorkflowWiring(t *testing.T) {
 		}
 	}
 
+	// run-all runs the tests of every folder of cmd/.
 	tg := workflow(t, "tree-guards.yaml")
 	job := tg["jobs"].(yamlMap)["tree-guards"].(yamlMap)
 	var tests yamlMap
 	for _, s := range job["steps"].([]any) {
-		if m := s.(yamlMap); m["run"] == "cd tools/guards && go test -count=1 ./cmd/release-publish" {
+		if m := s.(yamlMap); m["run"] == "cd tools/guards && go run ./cmd/run-all" {
 			tests = m
 		}
 	}
-	same(t, "the step of tree-guards that runs these tests", tests, yamlMap{
-		"name": "release-publish | Tests of the release of release-train.yaml, which runs on no pull request: the candidate built once and staged apart, the check before the wipe, the verdict, the promotion by digest, the channel moved last and once, and their wiring (every rule can fail)",
-		"if":   "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}", "run": "cd tools/guards && go test -count=1 ./cmd/release-publish"})
+	if tests == nil {
+		t.Fatal("no step of tree-guards runs the guards and these tests")
+	}
+	same(t, "if of that step", tests["if"], nil)
 }
 
 // ghExpr evaluates the expressions of a workflow's if, env and outputs as GitHub and act read them,

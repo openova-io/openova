@@ -1,0 +1,25 @@
+{
+  "holds": "The handler package and main() did not grow",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-api-structure.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-api-structure.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

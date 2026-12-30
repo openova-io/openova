@@ -1,0 +1,11 @@
+{
+  "holds": "Every sed of a build that rewrites a pinned line matches exactly one line of its file, the build commits that file, and every line marked as a pin has such a sed",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "build-pins"
+      ]
+    }
+  ]
+}

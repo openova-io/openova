@@ -1,0 +1,11 @@
+{
+  "holds": "The precondition and acceptance jobs of a work package install exactly the tools their lines name, OpenTofu as the provider modules test with",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "acceptance-tools"
+      ]
+    }
+  ]
+}
