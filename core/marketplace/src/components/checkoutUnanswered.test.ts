@@ -109,6 +109,8 @@ function earlier(body: any) {
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
   const ok = (b: unknown) => ({ status: 200, body: b });
+  // The domains the installation offers: the cart's is one of them.
+  if (path === '/order-domains.json') return ok({ domains: [CART.tld] });
   if (sessionOver) return { status: 401, body: { error: 'the session is over' } };
   if (path === '/api/auth/me') return ok({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo' } });
   if (path === '/api/billing/offer') return ok(OFFER);
@@ -633,15 +635,17 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       paidOnce();
     });
 
+    // A second Organization stands under a name of its own: an address is
+    // ordered as it stands on the page or not at all, never with a number added.
     it('the customer wants one more: a second Organization, a second order', async () => {
       balance = 20_000;
       await load();
       await press();
-      await anotherDevice();
+      await anotherDevice({ subdomain: 'demo-two' });
       await press();
       await click(ATTEMPT_STRINGS.orderOneMore);
       expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2']);
-      expect(orgs.map((o) => o.slug)).toEqual(['demo-co', 'demo-co-2']);
+      expect(orgs.map((o) => o.slug)).toEqual(['demo-co', 'demo-two']);
       expect(balance).toBe(20_000 - 2 * TOTAL);
       expect(localStorage.getItem('org-active-org')).toBe('tenant-2');
     });
@@ -650,7 +654,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       balance = 20_000;
       await load();
       await press();
-      await anotherDevice({ apps: ['1', '2'] });
+      await anotherDevice({ apps: ['1', '2'], subdomain: 'demo-two' });
       await press();
       expect(orders).toHaveLength(2);
     });
@@ -672,7 +676,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       balance = 20_000;
       await load();
       await press();
-      await anotherDevice();
+      await anotherDevice({ subdomain: 'demo-two' });
       await press();
       await click(ATTEMPT_STRINGS.orderOneMore);
       expect(orders).toHaveLength(2);
@@ -713,7 +717,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       balance = 20_000;
       await load();
       await press();
-      await anotherDevice();
+      await anotherDevice({ subdomain: 'demo-two' });
       await press();
       await click(ATTEMPT_STRINGS.orderOneMore);
       expect(orders).toHaveLength(2);

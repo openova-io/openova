@@ -95,8 +95,12 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     const method = (init?.method ?? 'GET').toUpperCase();
-    calls.push(`${method} ${path}`);
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    // The question whether the purchase was ordered before: no. It orders nothing.
+    if (path === PAY && body.asks_only) {
+      return new Response('{"already_ordered":false}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    calls.push(`${method} ${path}`);
     if (init?.body) sent[path] = body;
     const a = answerFor(method, path, body);
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
