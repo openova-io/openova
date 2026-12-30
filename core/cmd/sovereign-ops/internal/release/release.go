@@ -26,7 +26,11 @@
 //	                   Only then are the parent-bootstrap ServiceAccount, its
 //	                   token and its binding deleted in every region, and
 //	                   handover-peer, whose login the parent held, in every
-//	                   further region, which must refuse that login. The address
+//	                   further region, which must refuse that login. Then each
+//	                   further region gets a second login of region-peer, made
+//	                   when nothing of the parent can read it, the installation
+//	                   moves to it and the first one is deleted and must be
+//	                   refused. The address
 //	                   list of each bootstrap unit ownership-pivot moved
 //	                   (first: provisioner-access) is committed empty in the
 //	                   repository of the regions, so the unit's managed
@@ -327,9 +331,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if status == nil {
 		return nil, fmt.Errorf("the status ConfigMap %s/%s does not exist: the cutover creates it before its first step", cfg.statusNS, cfg.statusName)
 	}
-	if status["custodyHolder"] == "self" && status[subKey("custody-proof")] == "done" {
-		return []string{"the Sovereign holds its own custody: nothing is left to release"}, nil
-	}
+	released := status["custodyHolder"] == "self" && status[subKey("custody-proof")] == "done"
 	defer func() {
 		if err != nil {
 			msg := red.clean(err.Error())
@@ -347,13 +349,14 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if err != nil {
 		return nil, err
 	}
-	own, token, err := d.login(ctx)
-	if err != nil {
+	red.add(d.saToken)
+	r := &releaser{cfg: cfg, d: d, kit: k, status: status, red: red}
+	if err := r.login(ctx); err != nil {
 		return nil, err
 	}
-	red.add(token)
-	red.add(d.saToken)
-	r := &releaser{cfg: cfg, d: d, kit: k, bao: own, status: status, red: red}
+	if released {
+		return r.releasedBefore(ctx)
+	}
 	for _, s := range r.steps() {
 		key := subKey(s.name)
 		if status[key] == "done" {
@@ -392,6 +395,44 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		evidence = append(evidence, s.name+": "+ev)
 	}
 	return evidence, nil
+}
+
+// login opens OpenBao. Its token lives for a quarter of an hour (role
+// sovereign-ops), so a sub-step that waits for long calls it again.
+func (r *releaser) login(ctx context.Context) error {
+	own, token, err := r.d.login(ctx)
+	if err != nil {
+		return err
+	}
+	r.red.add(token)
+	r.bao = own
+	return nil
+}
+
+// releasedBefore is a run on an installation whose release is complete. The
+// parent has let go and is not asked again; what is judged is the access alone,
+// and access-revoke runs again when it does not hold: an earlier version of the
+// step ended fewer logins, and a kubeconfig may carry a login that has ended.
+func (r *releaser) releasedBefore(ctx context.Context) ([]string, error) {
+	ok, why, err := r.accessHolds(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("access-revoke: %w", err)
+	}
+	if ok {
+		return []string{"the Sovereign holds its own custody: nothing is left to release; " + why}, nil
+	}
+	evidence := []string{"access-revoke: the release is complete, but " + why + "; it runs again"}
+	ev, _, err := r.accessRevoke(ctx)
+	if err != nil {
+		return evidence, fmt.Errorf("access-revoke: %w", err)
+	}
+	evidence = append(evidence, "access-revoke: "+ev)
+	if ok, why, err = r.accessHolds(ctx); err != nil {
+		return evidence, fmt.Errorf("access-revoke: %w", err)
+	} else if !ok {
+		return evidence, errors.New("access-revoke: " + why)
+	}
+	return evidence, r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{"rotation.lastError": ""})
 }
 
 // runner runs a binary in dir with env and stdin and returns what it wrote and

@@ -505,14 +505,13 @@ func (r *releaser) bringUpRegions(ctx context.Context) ([]bringup.Region, error)
 		default:
 			continue
 		}
-		rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+		held, err := r.peerLogin(ctx, g.name)
 		if err != nil {
 			return nil, err
 		}
 		c := g.c
-		if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
-			r.red.add(tok)
-			c = g.withToken(tok)
+		if held.token != "" {
+			c = g.withToken(held.token)
 		}
 		out = append(out, bringup.Region{Name: g.name, API: c})
 	}
@@ -719,17 +718,15 @@ func (r *releaser) regions(ctx context.Context) ([]reached, []region, []string, 
 	out := []reached{{name: r.kit.self, c: r.d.cluster}}
 	var missing []string
 	for _, g := range peers {
-		rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+		held, err := r.peerLogin(ctx, g.name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		tok, _ := rec["token"].(string)
-		if strings.TrimSpace(tok) == "" {
+		if held.token == "" {
 			missing = append(missing, g.name)
 			continue
 		}
-		r.red.add(tok)
-		out = append(out, reached{name: g.name, c: g.withToken(tok), token: strings.TrimSpace(tok)})
+		out = append(out, reached{name: g.name, c: g.withToken(held.token), token: held.token})
 	}
 	return out, peers, missing, nil
 }
@@ -756,6 +753,10 @@ func (r *releaser) accessRevoke(ctx context.Context) (string, map[string]string,
 	if len(peers) > 0 {
 		ev, err := r.endFormerLogins(ctx, peers, at)
 		if err != nil {
+			return "", nil, err
+		}
+		said = append(said, ev)
+		if ev, err = r.renewPeerLogins(ctx, peers, at); err != nil {
 			return "", nil, err
 		}
 		said = append(said, ev)
@@ -813,7 +814,7 @@ func (r *releaser) accessHolds(ctx context.Context) (bool, string, error) {
 	if len(left) > 0 {
 		return false, strings.Join(left, "; "), nil
 	}
-	return true, "no parent-bootstrap object is left in any region, the parent's login of no further region is accepted and no bootstrap unit lists an address of the parent", nil
+	return true, "no parent-bootstrap object is left in any region, the parent's login of no further region is accepted, the installation's own was made after it had ended, and no bootstrap unit lists an address of the parent", nil
 }
 
 // report is the custody report of the parent, field for field the parent's

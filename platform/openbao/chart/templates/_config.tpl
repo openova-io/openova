@@ -28,7 +28,9 @@ reachable over the mesh) the op is skipped this tick and retried next tick.
 
 {{- /* SEC-080: the legacy cluster-wide stores read sso/, catalyst/ and the
 apps prefix only, never the hand-over archive: not its index and not the
-parts below it (SOV-655). */ -}}
+parts below it (SOV-655). What the hand-over keeps below catalyst/tofu/, the
+logins of the further regions among it, has no reader through them either
+(SOV-728). */ -}}
 {{- define "openbao.policy.external-secrets-read" -}}
 path "{{ .kv }}/data/sso/*" {
   capabilities = ["read"]
@@ -58,6 +60,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
   capabilities = ["deny"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/data/catalyst/tofu/*" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu/*" {
   capabilities = ["deny"]
 }
 {{ end -}}

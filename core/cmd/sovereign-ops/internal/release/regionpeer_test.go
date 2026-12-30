@@ -14,8 +14,9 @@ import (
 const (
 	peerSecretID    = "catalyst/cutover-secondary-kubeconfigs"
 	formerSecretID  = "kube-system/handover-peer-token"
-	formerTokenFix  = "peer-token-old" //nolint:gosec // G101: a made-up token of the tests
-	ownTokenFix     = "peer-token-new" //nolint:gosec // G101: a made-up token of the tests
+	formerTokenFix  = "peer-token-old"   //nolint:gosec // G101: a made-up token of the tests
+	firstTokenFix   = "peer-token-first" //nolint:gosec // G101: a made-up token of the tests
+	ownTokenFix     = "peer-token-new"   //nolint:gosec // G101: a made-up token of the tests
 	stillAccepted   = "region r2 still accepts the login the parent held"
 	accessRevokeKey = "release.access-revoke"
 )
@@ -116,7 +117,7 @@ func (f *fixture) withPeer(file string) {
 
 // carries is the login in the kubeconfig the installation's services read.
 func (f *fixture) carries() string {
-	for _, tok := range []string{formerTokenFix, ownTokenFix} {
+	for _, tok := range []string{formerTokenFix, firstTokenFix, ownTokenFix} {
 		if f.own.data[peerSecretID][f.peerFile] == peerKubeconfig(tok) {
 			return tok
 		}
@@ -161,7 +162,7 @@ func (a *fakeAPI) renewLogins(w http.ResponseWriter, r *http.Request) {
 // TestTheParentsLoginOpensNoFurtherRegion: after the step the login the parent
 // held is refused, its account is gone, and the installation reaches the
 // region with the login of its own account, in OpenBao and in the kubeconfigs
-// its services read. A repeat makes no second login and ends as done.
+// its services read. A repeat makes no further login and ends as done.
 func TestTheParentsLoginOpensNoFurtherRegion(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, "minted")
@@ -192,7 +193,8 @@ func TestTheParentsLoginOpensNoFurtherRegion(t *testing.T) {
 			t.Fatalf("run %d: %v %q %v", n, ok, why, err)
 		}
 	}
-	if want := []string{regionPeerSA, bindingsPath + "/" + regionPeer, kubeSystem + "/secrets/" + regionPeerToken}; !reflect.DeepEqual(f.peer.created, want) {
+	if want := []string{regionPeerSA, bindingsPath + "/" + regionPeer,
+		kubeSystem + "/secrets/" + regionPeerFirst, kubeSystem + "/secrets/" + regionPeerToken}; !reflect.DeepEqual(f.peer.created, want) {
 		t.Fatalf("created %v, want each once: %v", f.peer.created, want)
 	}
 }
@@ -246,7 +248,7 @@ func TestTheFormerLoginStaysUntilTheNewOneIsProven(t *testing.T) {
 			func(f *fixture) { f.peer.noRights = nil }, "the new login does not open the region"},
 		"the region issues no login": {func(f *fixture) { f.peer.noTokens = true }, func(f *fixture) {
 			f.peer.noTokens = false
-			delete(f.peer.objects, kubeSystem+"/secrets/"+regionPeerToken)
+			delete(f.peer.objects, kubeSystem+"/secrets/"+regionPeerFirst)
 		}, "the token controller has not filled"},
 		"the console API does not reach the region": {func(f *fixture) { f.api.refuseLogins = 502 },
 			func(f *fixture) { f.api.refuseLogins = 0 }, "HTTP 502 region-not-reached r2"},
@@ -305,6 +307,7 @@ func TestTheStepFailsWhileARegionAcceptsTheParentsLogin(t *testing.T) {
 		t.Fatalf("run with a login without rights: %v", err)
 	}
 	delete(f.peer.tokens, formerTokenFix)
+	f.peer.keepsTokens = false
 	if _, err := run(ctx, f.cfg, f.d); err != nil || f.status()["custodyHolder"] != "self" {
 		t.Fatalf("the next run: %v", err)
 	}

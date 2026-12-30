@@ -20,6 +20,11 @@ import (
 // region-peer, moves every user of the login to it and only then ends
 // handover-peer.
 //
+// The login the installation goes on with is made once the parent's access has
+// ended, as the session key is (sessionkey.go): the first login of region-peer
+// carries the installation across, a second one takes its place, and the first
+// is deleted and must be refused.
+//
 // One region's API server does not accept the projected token of another
 // region, so what crosses from region to region is a login the other region
 // issued. Its readers install, roll and read in every namespace there, so the
@@ -35,7 +40,11 @@ const (
 	kubeSystem   = "/api/v1/namespaces/kube-system"
 	regionPeer   = "region-peer"
 	regionPeerSA = kubeSystem + "/serviceaccounts/" + regionPeer
-	// regionPeerToken is a fixed name: a repeat finds the login it made.
+	// The two token Secrets of the account: the first is made while the
+	// parent's logins still work, the other once they are refused. The names
+	// are fixed, so a repeat finds the login it made, and they differ, as a
+	// Secret made again under its name may hold the very same token.
+	regionPeerFirst = regionPeer + "-first-token"
 	regionPeerToken = regionPeer + "-token"
 
 	formerPeer      = "handover-peer"
@@ -48,7 +57,67 @@ const (
 	// until the region has issued it and its rights are in force.
 	loginTries = 30
 	loginWait  = 2 * time.Second
+
+	// openReads covers the reads that go on after their login has ended: an
+	// API server checks a login when a request starts, and a watch of the
+	// parent's API runs for up to ten minutes (client-go). What is made after
+	// it is delivered to none of them.
+	openReads = 10*time.Minute + 30*time.Second
 )
+
+// peerLogin is the record of the installation's own login of a further region
+// in OpenBao. afterParent says when it was made, for a login made once the
+// parent's access had ended, and is empty before. replaced is the login it
+// took the place of, kept so that it can be tried.
+type peerLogin struct {
+	token, secret, afterParent string
+	replaced                   *peerLogin
+}
+
+func (r *releaser) peerLogin(ctx context.Context, name string) (peerLogin, error) {
+	rec, err := r.bao.get(ctx, peerTokenPath+name)
+	if err != nil {
+		return peerLogin{}, err
+	}
+	read := func(m map[string]interface{}) peerLogin {
+		var l peerLogin
+		l.token, _ = m["token"].(string)
+		l.secret, _ = m["secret"].(string)
+		l.afterParent, _ = m["afterParent"].(string)
+		l.token = strings.TrimSpace(l.token)
+		r.red.add(l.token)
+		return l
+	}
+	l := read(rec)
+	if old, _ := rec["replaced"].(map[string]interface{}); old != nil {
+		was := read(old)
+		l.replaced = &was
+	}
+	return l, nil
+}
+
+// storePeerLogin writes the record in one piece and reads it back: only what
+// the store gives back is used from then on.
+func (r *releaser) storePeerLogin(ctx context.Context, name string, l peerLogin) error {
+	rec := map[string]interface{}{"token": l.token, "secret": l.secret, "storedAt": r.d.now().UTC().Format(time.RFC3339)}
+	if l.afterParent != "" {
+		rec["afterParent"] = l.afterParent
+	}
+	if l.replaced != nil {
+		rec["replaced"] = map[string]interface{}{"token": l.replaced.token, "secret": l.replaced.secret}
+	}
+	if err := r.bao.put(ctx, peerTokenPath+name, rec); err != nil {
+		return err
+	}
+	held, err := r.peerLogin(ctx, name)
+	if err != nil {
+		return err
+	}
+	if held.token != l.token || held.secret != l.secret || held.afterParent != l.afterParent {
+		return errors.New("OpenBao does not give back the login that was stored at " + peerTokenPath + name)
+	}
+	return nil
+}
 
 // formerObjects are the API paths of the account whose login the parent held,
 // in every region but the first. The token Secrets go with the account.
@@ -78,13 +147,12 @@ func loginAnswer(ctx context.Context, c cluster) (bool, error) {
 // makes the account and its token once; a login that an earlier run stored is
 // kept while it opens the region.
 func (r *releaser) ownLogin(ctx context.Context, g region) (cluster, string, error) {
-	rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+	held, err := r.peerLogin(ctx, g.name)
 	if err != nil {
 		return nil, "", err
 	}
-	if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
-		r.red.add(tok)
-		c := g.withToken(tok)
+	if held.token != "" {
+		c := g.withToken(held.token)
 		code, body, err := c.Get(ctx, regionPeerSA)
 		if err != nil {
 			return nil, "", err
@@ -92,7 +160,7 @@ func (r *releaser) ownLogin(ctx context.Context, g region) (cluster, string, err
 		switch code {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		default:
-			return c, tok, status(http.MethodGet, regionPeerSA, code, body)
+			return c, held.token, status(http.MethodGet, regionPeerSA, code, body)
 		}
 	}
 	for _, o := range []struct {
@@ -105,9 +173,6 @@ func (r *releaser) ownLogin(ctx context.Context, g region) (cluster, string, err
 			"metadata": map[string]interface{}{"name": regionPeer},
 			"roleRef":  map[string]string{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
 			"subjects": []map[string]string{{"kind": "ServiceAccount", "name": regionPeer, "namespace": "kube-system"}}}},
-		{kubeSystem + "/secrets", map[string]interface{}{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token",
-			"metadata": map[string]interface{}{"name": regionPeerToken, "namespace": "kube-system",
-				"annotations": map[string]string{"kubernetes.io/service-account.name": regionPeer}}}},
 	} {
 		body, err := json.Marshal(o.body)
 		if err != nil {
@@ -117,23 +182,41 @@ func (r *releaser) ownLogin(ctx context.Context, g region) (cluster, string, err
 			return nil, "", err
 		}
 	}
+	c, tok, err := r.issueLogin(ctx, g, g.c, regionPeerFirst)
+	if err != nil {
+		return nil, "", err
+	}
+	return c, tok, r.storePeerLogin(ctx, g.name, peerLogin{token: tok, secret: regionPeerFirst})
+}
+
+// issueLogin has region g, reached with c, issue a login of region-peer as the
+// token Secret name, and proves that it opens the region.
+func (r *releaser) issueLogin(ctx context.Context, g region, c cluster, name string) (cluster, string, error) {
+	body, err := json.Marshal(map[string]interface{}{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token",
+		"metadata": map[string]interface{}{"name": name, "namespace": "kube-system",
+			"annotations": map[string]string{"kubernetes.io/service-account.name": regionPeer}}})
+	if err != nil {
+		return nil, "", err
+	}
+	if err := c.create(ctx, kubeSystem+"/secrets", body); err != nil {
+		return nil, "", err
+	}
 	for i := 0; ; i++ {
-		data, err := g.c.secretData(ctx, "kube-system", regionPeerToken)
+		data, err := c.secretData(ctx, "kube-system", name)
 		if err != nil {
 			return nil, "", err
 		}
-		why := "the token controller has not filled kube-system/" + regionPeerToken
+		why := "the token controller has not filled kube-system/" + name
 		if tok := data["token"]; tok != "" {
 			r.red.add(tok)
-			c := g.withToken(tok)
+			own := g.withToken(tok)
 			// The account may read itself only once its binding is in force.
-			code, body, err := c.Get(ctx, regionPeerSA)
+			code, body, err := own.Get(ctx, regionPeerSA)
 			if err != nil {
 				return nil, "", err
 			}
 			if err = status(http.MethodGet, regionPeerSA, code, body); err == nil {
-				return c, tok, r.bao.put(ctx, peerTokenPath+g.name, map[string]interface{}{
-					"token": tok, "secret": regionPeerToken, "storedAt": r.d.now().UTC().Format(time.RFC3339)})
+				return own, tok, nil
 			}
 			why = err.Error()
 		}
@@ -318,10 +401,124 @@ func formerStillAccepted(region string) string {
 	return "region " + region + " still accepts the login the parent held"
 }
 
+func firstStillAccepted(region string) string {
+	return "region " + region + " still accepts the first login of " + regionPeer + ", which was made before the parent's access had ended"
+}
+
+// renewPeerLogins gives every further region the login the installation goes
+// on with. It runs once the parent's logins are refused: each region whose
+// stored login was made before gets a second one, proven, stored and read
+// back; the installation moves to it in all of them; and only then is the
+// first one deleted in each region, which must refuse it. at are the regions
+// reached with the stored login.
+//
+// A run that ends on the way leaves every region open with a stored login, and
+// the next one goes on: a second login that was made and not stored is found by
+// its name, one that was stored and not moved is moved by replacePeerLogins,
+// and a first one that is not deleted is named in the record.
+func (r *releaser) renewPeerLogins(ctx context.Context, peers []region, at []reached) (string, error) {
+	held := make([]peerLogin, len(peers))
+	fresh := 0
+	for i, g := range peers {
+		var err error
+		if held[i], err = r.peerLogin(ctx, g.name); err != nil {
+			return "", fmt.Errorf("region %s: %w", g.name, err)
+		}
+		if held[i].afterParent == "" {
+			fresh++
+		}
+	}
+	if fresh > 0 {
+		if err := r.d.sleep(ctx, openReads); err != nil {
+			return "", err
+		}
+		if err := r.login(ctx); err != nil {
+			return "", err
+		}
+		want, logins := map[string]string{}, map[string]string{}
+		for i, g := range peers {
+			if held[i].afterParent == "" {
+				next, err := r.secondLogin(ctx, g, at[i].c, held[i])
+				if err != nil {
+					return "", fmt.Errorf("region %s: %w", g.name, err)
+				}
+				held[i], at[i].token, at[i].c = next, next.token, g.withToken(next.token)
+			}
+			want[g.name], logins[g.key] = held[i].token, held[i].token
+		}
+		if err := r.moveLogins(ctx, logins); err != nil {
+			return "", err
+		}
+		left, err := r.notCarried(ctx, want)
+		if err != nil {
+			return "", err
+		}
+		if len(left) > 0 {
+			return "", errors.New(strings.Join(left, "; "))
+		}
+	}
+	for i, g := range peers {
+		if was := held[i].replaced; was != nil && was.secret != held[i].secret {
+			if err := at[i].c.remove(ctx, kubeSystem+"/secrets/"+was.secret); err != nil {
+				return "", fmt.Errorf("region %s: %w", g.name, err)
+			}
+		}
+	}
+	if err := r.d.sleep(ctx, tokenCacheAge); err != nil {
+		return "", err
+	}
+	want := map[string]string{}
+	for i, g := range peers {
+		want[g.name] = held[i].token
+		accepted, err := r.firstAccepted(ctx, g, held[i])
+		if err != nil {
+			return "", fmt.Errorf("region %s: %w", g.name, err)
+		}
+		if accepted {
+			return "", errors.New(firstStillAccepted(g.name))
+		}
+	}
+	left, err := r.notCarried(ctx, want)
+	if err != nil {
+		return "", err
+	}
+	if len(left) > 0 {
+		return "", ops.Transient(errors.New(strings.Join(left, "; ")))
+	}
+	return fmt.Sprintf("their logins were made after the parent's access had ended, in %d of them by this run, and the first ones are refused", fresh), nil
+}
+
+// secondLogin makes, proves and stores the login that takes the place of was
+// in region g, reached with c. Its Secret has the name that was does not have.
+func (r *releaser) secondLogin(ctx context.Context, g region, c cluster, was peerLogin) (peerLogin, error) {
+	name := regionPeerToken
+	if was.secret == name {
+		name = regionPeerFirst
+	}
+	_, tok, err := r.issueLogin(ctx, g, c, name)
+	if err != nil {
+		return peerLogin{}, err
+	}
+	if tok == was.token {
+		return peerLogin{}, errors.New("the region issued the first login again")
+	}
+	next := peerLogin{token: tok, secret: name, afterParent: r.d.now().UTC().Format(time.RFC3339), replaced: &was}
+	return next, r.storePeerLogin(ctx, g.name, next)
+}
+
+// firstAccepted tries the login that l took the place of in region g.
+func (r *releaser) firstAccepted(ctx context.Context, g region, l peerLogin) (bool, error) {
+	if l.replaced == nil || l.replaced.token == "" {
+		return false, nil
+	}
+	return loginAnswer(ctx, g.withToken(l.replaced.token))
+}
+
 // peerLoginsLeft names what is left of the former logins: a further region
-// without an own login that opens it, an object of the former account, a
-// kubeconfig that does not carry the own login, and a former login that is
-// still accepted. It returns the further regions reached with their own login.
+// without an own login that opens it, or whose own login was made while the
+// parent still had access, an object of the former account, a kubeconfig that
+// does not carry the own login, and a login of the parent or a first login
+// that is still accepted. It returns the further regions reached with their own login.
 func (r *releaser) peerLoginsLeft(ctx context.Context) ([]reached, []string, error) {
 	at, peers, missing, err := r.regions(ctx)
 	if err != nil {
@@ -365,6 +562,20 @@ func (r *releaser) peerLoginsLeft(ctx context.Context) ([]reached, []string, err
 		}
 		if accepted {
 			left = append(left, formerStillAccepted(g.name))
+		}
+		held, err := r.peerLogin(ctx, g.name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("region %s: %w", g.name, err)
+		}
+		if held.token != "" && held.afterParent == "" {
+			left = append(left, "region "+g.name+": the installation's own login was made before the parent's access had ended")
+		}
+		first, err := r.firstAccepted(ctx, g, held)
+		if err != nil {
+			return nil, nil, fmt.Errorf("region %s: %w", g.name, err)
+		}
+		if first {
+			left = append(left, firstStillAccepted(g.name))
 		}
 	}
 	return append(at[:1:1], open...), left, nil

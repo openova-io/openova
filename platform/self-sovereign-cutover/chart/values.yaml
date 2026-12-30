@@ -1820,8 +1820,9 @@ stepTimeouts:
   ownershipPivotSeconds: 1800
   # Step 07 (parent-release): key revocation and probes, the access revocation
   # in every region, one call to the parent and the custody proof: the step's
-  # work besides the wait below.
-  parentReleaseSeconds: 900
+  # work besides the wait below. 660 s of it are access-revoke's wait before a
+  # further region's lasting login is made (openReads in sovereign-ops).
+  parentReleaseSeconds: 1560
   # Step 07's wait for the bring-up drivers of every region to run on the own
   # key before the bootstrap key is revoked (mode minted, credential-revoke, stage
   # propagate): a 15-minute interval of the bring-up releases, should the watch

@@ -78,6 +78,7 @@ type fakeCluster struct {
 	// rights, and away is a region that answers no login.
 	tokens      map[string]string
 	keepsTokens bool
+	keepsFirst  bool // a login outlives its deleted Secret
 	noTokens    bool
 	noRights    map[string]bool
 	away        error
@@ -309,13 +310,17 @@ func (f *fakeCluster) remove(_ context.Context, path string) error {
 		}
 	}
 	if name, ok := strings.CutPrefix(path, kubeSystem+"/secrets/"); ok {
+		if !f.keepsFirst && !f.keepsTokens {
+			delete(f.tokens, f.data["kube-system/"+name]["token"])
+		}
 		delete(f.data, "kube-system/"+name)
 	}
 	return nil
 }
 
 // create stands in for the token controller too: the new token Secret is
-// filled at once. An object that exists is left as it is.
+// filled at once, always with the same token for its name. An object that
+// exists is left as it is.
 func (f *fakeCluster) create(_ context.Context, path string, body []byte) error {
 	var o struct {
 		Metadata struct {
@@ -333,8 +338,9 @@ func (f *fakeCluster) create(_ context.Context, path string, body []byte) error 
 	f.objects[path] = true
 	f.created = append(f.created, path)
 	if account := o.Metadata.Annotations["kubernetes.io/service-account.name"]; account != "" && !f.noTokens {
-		f.data[o.Metadata.Namespace+"/"+o.Metadata.Name] = map[string]string{"token": ownTokenFix}
-		f.tokens[ownTokenFix] = account
+		tok := map[string]string{regionPeerFirst: firstTokenFix, regionPeerToken: ownTokenFix}[o.Metadata.Name]
+		f.data[o.Metadata.Namespace+"/"+o.Metadata.Name] = map[string]string{"token": tok}
+		f.tokens[tok] = account
 	}
 	return nil
 }
@@ -882,11 +888,15 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	f := newFixture(t, "minted")
 	f.identity.revoked = true
 	r := f.releaser(t)
-	if _, err := r.replacePeerLogins(context.Background(), f.peers(t, r)); err != nil {
+	at, err := r.replacePeerLogins(context.Background(), f.peers(t, r))
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range formerObjects {
 		_ = f.peer.remove(context.Background(), p)
+	}
+	if _, err := r.renewPeerLogins(context.Background(), f.peers(t, r), at); err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range parentObjects {
 		delete(f.own.objects, p)
@@ -918,7 +928,7 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 		{"bootstrap key still accepted", func() { f.identity.accepted = true }, func() { f.identity.accepted = false }, "still accepts the bootstrap key"},
 		{"another session key in use", func() { f.api.n = 2 }, func() { f.api.n = 1 }, `signs sessions with "kid-2"`},
 		{"peer token missing", func() { delete(f.store.data, peerTokenPath+"r2") }, func() {
-			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": ownTokenFix}
+			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": ownTokenFix, "secret": regionPeerToken, "afterParent": "t"}
 		}, "r2 has no login of the installation's own in OpenBao"},
 		{"the parent's login accepted again", func() { f.peer.tokens[formerTokenFix] = formerPeer }, func() { delete(f.peer.tokens, formerTokenFix) }, stillAccepted},
 		{"the parent's account left", func() { f.peer.objects[formerObjects[1]] = true }, func() { delete(f.peer.objects, formerObjects[1]) }, "r2 still has " + formerObjects[1]},

@@ -1467,10 +1467,27 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 
 **Each further region gets a login of the installation's own (access-revoke).** The console API and the installation's services and Jobs reach a further region with one kubeconfig each. *access-revoke* makes the ServiceAccount `kube-system/region-peer` in every further region, keeps its login in OpenBao under `catalyst/tofu/region-peer/<region>`, and has the console API put that login into every kubeconfig it keeps and into the Secret `catalyst/cutover-secondary-kubeconfigs`. When every region is reached that way, and only then, it deletes the account `kube-system/handover-peer` of the first boot in each further region and tries its login, which must be refused.
 
+**That first login is replaced once the parent's access has ended.** It was made while the parent could still read the region. The step waits ten and a half minutes, because a read that the parent opened before may go on for up to ten; then it makes a second login of `region-peer` in each further region, proves it, stores it and reads it back, has the console API put it into every kubeconfig, deletes the first one and tries it, which must be refused. The first login is the Secret `kube-system/region-peer-first-token`, the one that stays is `kube-system/region-peer-token`; the record in OpenBao says when it was made (`afterParent`). An installation of one region makes no login and does not wait.
+
 - A region that is not reached with its new login fails the step before any login ends: all regions stay reachable with the present one. Repair what the message names and run the step again; it goes on with the login it has made.
+- **A step that is broken off** leaves each region open with a login that is in OpenBao and in the kubeconfigs, or with the one of the first boot. The next run ends with exactly one login in each further region: it finds a login that was made and not stored, moves one that was stored and not moved, and deletes a first one that is left. Broken off before the second logins are stored, it waits the ten and a half minutes again.
 - "still accepts the login the parent held": the account was made again or is not gone. `kubectl -n kube-system get serviceaccount,secret | grep handover-peer` in that region shows what is left; the next run deletes it and tries again.
-- "does not carry its own login": the installation's kubeconfig of that region was written again with another login. The next run of the step puts the region's own one back.
-- *custody-proof* asks all three once more: the account is gone, its login is refused, and every kubeconfig carries the installation's own login.
+- "still accepts the first login of region-peer": its Secret was made again or is not gone; the next run deletes it and tries again. "was made before the parent's access had ended": the next run makes the second login.
+- "does not carry its own login": the installation's kubeconfig of that region was written again with another login. A run of the step puts the region's own one back from OpenBao.
+- *custody-proof* asks all of it once more: the account is gone, its login and the first one are refused, the login in use was made after the parent's access had ended, and every kubeconfig carries it. The independence proof of the last step fails with `handover-peer-in-<region>` while a further region keeps the account of the first boot.
+- **After the release the step does not run by itself.** The cutover does not start again once it is complete, and an installation whose cutover was completed by an earlier version is not proven again: it keeps `handover-peer`, and its login works, until the step has run once more. Run it by hand as the sovereign-admin
+  - on an installation that completed its cutover with an earlier version, once it has this one;
+  - after a restore of the console API's volume from a copy older than the last run of the step. The restored kubeconfigs carry a login that has ended, and the services do not reach the further regions until the run has put the present one back.
+
+  ```
+  kubectl -n catalyst get configmap cutover-step-07-parent-release -o jsonpath='{.data.podSpec}' \
+    | yq '{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "parent-release-again", "namespace": "catalyst"}, "spec": {"backoffLimit": 1, "template": {"spec": .}}}' \
+    | kubectl create -f -
+  kubectl -n catalyst logs -f job/parent-release-again
+  ```
+
+  On a released installation this run judges the access alone: it does not call the parent, renews no session key and touches no cloud key. It ends with "nothing is left to release" when all holds. Else it runs *access-revoke* again and fails when that did not help. Delete the Job afterwards.
+- When a further region refuses the login in OpenBao and `handover-peer` is gone, no program of the installation can enter that region, and the step fails with "refuses". With the region's own administrator access make a short-lived token of an administrator there (`kubectl create token`), put it into the document of that region in the Secret `catalyst/cutover-secondary-kubeconfigs`, and run the step at once: it makes the logins of `region-peer` anew with it and writes them over that token.
 - `region-peer` has the rights of `cluster-admin`, as its users install and remove whole releases in the region. Its login has no end date and is the one way of the installation into that region: never delete the account or its Secret `kube-system/region-peer-token`.
 
 ## §3 — Blueprint authoring
