@@ -237,3 +237,40 @@ func TestJanitor_ItsOwnDestroyMarksADiskLeft(t *testing.T) {
 		t.Errorf("after a destroy that left nothing: in memory, stored, kubeconfig, working directory = %v, want all gone", got)
 	}
 }
+
+// The process ends in the middle of a wipe: the record holds the request, which
+// is stored before the destroy, and no word on the disks. The janitor keeps it
+// although no server lives; one whose wipe nobody asked for goes as before.
+func TestJanitor_KeepsTheRecordOfAWipeThatNeverEnded(t *testing.T) {
+	t.Setenv("CATALYST_JANITOR_DESTRUCTIVE", "")
+	for name, tc := range map[string]struct {
+		asked bool
+		want  [4]bool
+	}{"the wipe was asked": {true, keptWhole}, "no wipe was asked": {false, [4]bool{}}} {
+		t.Run(name, func(t *testing.T) {
+			_, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6a7f")
+			rec, err := st.Load(dep.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.WipeAskedAt = nil; tc.asked {
+				at := time.Now().Add(-26 * time.Hour)
+				rec.WipeAskedAt = &at
+			}
+			if err := st.Save(rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec, err = st.Load(dep.ID); err != nil || rec.DisksLeft {
+				t.Fatalf("stored record: mark %v (%v), want a record without the mark", rec.DisksLeft, err)
+			}
+			dep = fromRecord(rec)
+			dep.Request.Credentials = map[string]string{"token": "fixture-not-a-secret"}
+			h := NewWithStoreAndKubeconfigsDir(silentLogger(), &fakePDM{}, st, filepath.Dir(kubeconfig))
+			h.deployments.Store(dep.ID, dep)
+			h.runJanitorPass(root, 24*time.Hour, time.Hour)
+			if got := kept(h, st, dep.ID, root, kubeconfig); got != tc.want {
+				t.Errorf("after the janitor: in memory, stored, kubeconfig, working directory = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

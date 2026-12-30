@@ -450,7 +450,7 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 //
 // Contract (every ambiguity PROTECTS, mirroring cleanGhostRecords):
 //   - infra GONE → true: today's reap is correct local cleanup.
-//   - a disk left by the last destroy (store.Record.DisksLeft) counts as ALIVE.
+//   - a disk left (store.Record.DisksLeft) or a wipe asked and not ended counts as ALIVE.
 //   - infra ALIVE, log-only (default) → false: ONE loud Warn; the record +
 //     tofu state (the destroy capability) are preserved and the target is
 //     re-evaluated next pass.
@@ -471,7 +471,7 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		return true
 	}
 	dep.mu.Lock()
-	status, wipeInFlight, disksLeft := dep.Status, dep.wipeInFlight, dep.disksLeft
+	status, wipeInFlight, disksLeft, wipeAsked := dep.Status, dep.wipeInFlight, dep.disksLeft, dep.wipeAskedAt != nil
 	dep.mu.Unlock()
 	if status != "failed" || wipeInFlight {
 		// Status moved since the Range snapshot (operator retry / wipe took
@@ -493,11 +493,11 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		)
 		return false
 	}
-	if !alive && !disksLeft { // the probe asks for servers only
+	if !alive && !disksLeft && !wipeAsked { // the probe asks for servers only
 		return true
 	}
 	if !janitorDestructive() {
-		h.log.Warn("[JANITOR] failed record "+id+" has LIVE cloud infra — preserving record+tofu state (destroy capability); ask its wipe again, or set CATALYST_JANITOR_DESTRUCTIVE=true to destroy+reap", "servers", alive, "disksLeft", disksLeft)
+		h.log.Warn("[JANITOR] failed record "+id+" has LIVE cloud infra — preserving record+tofu state (destroy capability); ask its wipe again, or set CATALYST_JANITOR_DESTRUCTIVE=true to destroy+reap", "servers", alive, "disksLeft", disksLeft, "wipeAsked", wipeAsked)
 		return false
 	}
 
