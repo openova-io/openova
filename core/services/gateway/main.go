@@ -153,8 +153,9 @@ func apiRoutes(u upstreams) []Route {
 	}
 }
 
-// newMux is the route table of the gateway.
-func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *http.ServeMux {
+// newMux is the gateway's handler: its routes behind the one reading of a
+// request's path (canonical.go).
+func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) http.Handler {
 	// Build handler chain: outermost listed first.
 	handler := middleware.Chain(
 		proxy,
@@ -181,7 +182,7 @@ func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *htt
 	mux.Handle("/healthz", health.Handler())
 	mux.Handle(streamPrefix, streamed)
 	mux.Handle("/", handler)
-	return mux
+	return withCanonicalPath(mux)
 }
 
 func getEnv(key, fallback string) string {

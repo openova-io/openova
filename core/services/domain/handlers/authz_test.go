@@ -83,14 +83,14 @@ func signTestJWT(claims jwt.MapClaims) string {
 // regardless of membership.
 func TestAuthorizeTenantAccess_Superadmin(t *testing.T) {
 	tenantSrv := fakeTenantServer(t, map[string]int{
-		"tenant-B": http.StatusForbidden, // superadmin bypass should make this moot
+		otherOrg: http.StatusForbidden, // superadmin bypass should make this moot
 	})
 	h := &Handler{TenantURL: tenantSrv.URL, TenantClient: http.DefaultClient}
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	req = req.WithContext(ctxWithClaims("superadmin-user", "superadmin"))
-	if !h.authorizeTenantAccess(rec, req, "tenant-B") {
+	if !h.authorizeTenantAccess(rec, req, otherOrg) {
 		t.Fatalf("superadmin should be authorised, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -98,7 +98,7 @@ func TestAuthorizeTenantAccess_Superadmin(t *testing.T) {
 // TestAuthorizeTenantAccess_Member: a member of the tenant must be authorised.
 func TestAuthorizeTenantAccess_Member(t *testing.T) {
 	tenantSrv := fakeTenantServer(t, map[string]int{
-		"tenant-A": http.StatusOK,
+		ownOrg: http.StatusOK,
 	})
 	h := &Handler{TenantURL: tenantSrv.URL, TenantClient: http.DefaultClient}
 
@@ -106,7 +106,7 @@ func TestAuthorizeTenantAccess_Member(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	req.Header.Set("Authorization", "Bearer fake-token")
 	req = req.WithContext(ctxWithClaims("user-A", "member"))
-	if !h.authorizeTenantAccess(rec, req, "tenant-A") {
+	if !h.authorizeTenantAccess(rec, req, ownOrg) {
 		t.Fatalf("member should be authorised, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -115,7 +115,7 @@ func TestAuthorizeTenantAccess_Member(t *testing.T) {
 // This is the core IDOR assertion.
 func TestAuthorizeTenantAccess_NonMember(t *testing.T) {
 	tenantSrv := fakeTenantServer(t, map[string]int{
-		"tenant-B": http.StatusForbidden,
+		otherOrg: http.StatusForbidden,
 	})
 	h := &Handler{TenantURL: tenantSrv.URL, TenantClient: http.DefaultClient}
 
@@ -123,7 +123,7 @@ func TestAuthorizeTenantAccess_NonMember(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	req.Header.Set("Authorization", "Bearer fake-token")
 	req = req.WithContext(ctxWithClaims("user-A", "member"))
-	if h.authorizeTenantAccess(rec, req, "tenant-B") {
+	if h.authorizeTenantAccess(rec, req, otherOrg) {
 		t.Fatalf("non-member must be rejected")
 	}
 	if rec.Code != http.StatusForbidden {
@@ -139,7 +139,7 @@ func TestAuthorizeTenantAccess_NoIdentity(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	// No JWT middleware in path — context has no claims.
-	if h.authorizeTenantAccess(rec, req, "tenant-A") {
+	if h.authorizeTenantAccess(rec, req, ownOrg) {
 		t.Fatalf("missing identity must be rejected")
 	}
 	if rec.Code != http.StatusUnauthorized {
@@ -156,7 +156,7 @@ func TestAuthorizeTenantAccess_TenantUnconfigured(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	req.Header.Set("Authorization", "Bearer fake-token")
 	req = req.WithContext(ctxWithClaims("user-A", "member"))
-	if h.authorizeTenantAccess(rec, req, "tenant-A") {
+	if h.authorizeTenantAccess(rec, req, ownOrg) {
 		t.Fatalf("unconfigured tenant URL must fail closed")
 	}
 	if rec.Code != http.StatusInternalServerError {
@@ -180,7 +180,7 @@ func TestAuthorizeTenantAccess_ForwardsAuthHeader(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "/domain/domains/x", nil)
 	req.Header.Set("Authorization", "Bearer the-token")
 	req = req.WithContext(ctxWithClaims("user-A", "member"))
-	if !h.authorizeTenantAccess(rec, req, "tenant-A") {
+	if !h.authorizeTenantAccess(rec, req, ownOrg) {
 		t.Fatalf("call should succeed, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if received != "Bearer the-token" {
