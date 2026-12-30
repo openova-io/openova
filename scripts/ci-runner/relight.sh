@@ -1,9 +1,11 @@
 #!/bin/sh
 # relight.sh <pr>: on the machine that runs a pull request head, hands the light workflows of
-# its run that have not started yet to the light machine: the light part of the run (its xargs
-# and the workflows still waiting in this machine's queue, by their process ids) is ended, and
+# its run that wait in this machine's queue to the light machine: the light part of the run (its
+# xargs and those workflows, by their process ids) is ended, and
 # those workflows run again in a run of their own (unit ownci-install-<pr>-<sha12>, which
-# run-pr.sh gives to light-remote.sh). Workflows that already started stay where they run.
+# run-pr.sh gives to light-remote.sh). Workflows that already started stay where they run. It is for a
+# machine that takes no part in the common line of all machines (light-run.sh): there a workflow is bound to
+# a machine only when that one has room, and nothing is left to hand over.
 set -u
 pr="$1"
 u="$(systemctl list-units "ownci-run-$pr-*" --state=active --no-legend --plain | awk '{print $1; exit}' | sed 's/\.service$//')"
@@ -16,24 +18,25 @@ xp="$(ps -o pid=,args= --ppid "$pid" | awk '$2 == "xargs" {print $1; exit}')"
 [ -n "$xp" ] || { echo "relight: the light part of $u has ended"; exit 0; }
 run=""
 waiting=""
+list=""
 for c in $(ps -o pid= --ppid "$xp"); do
   for w in $(ps -o pid= --ppid "$c"); do
     # shellcheck disable=SC2046 # the words of a command line
     set -- $(tr '\0' ' ' < "/proc/$w/cmdline")
-    [ "${2:-}" = /opt/ownci/src/run-workflow.sh ] || continue
+    [ "${2:-}" = /opt/ownci/src/light-run.sh ] || continue
     run="$3"
-    if ! grep -q 'starts after' "$run/out-${4%.y*ml}.txt" 2> /dev/null; then waiting="$waiting $w"; fi
+    # One that was given to another machine waits or runs there.
+    ! ps -o args= --ppid "$w" | grep -q -F /light-remote.sh || continue
+    if ! grep -q 'starts after' "$run/out-${4%.y*ml}.txt" 2> /dev/null; then
+      waiting="$waiting $w"
+      list="$list $4"
+    fi
   done
 done
 kill -TERM "$xp"
 # shellcheck disable=SC2086 # a list of pids
 [ -z "$waiting" ] || kill -TERM $waiting
 sleep 12
-[ -n "$run" ] || run="$(ls -d "$work"/run-* | tail -n 1)"
-list=""
-while read -r wf; do
-  grep -q 'starts after' "$run/out-${wf%.y*ml}.txt" 2> /dev/null || list="$list $wf"
-done < "$run/light-workflows.txt"
 [ -n "$list" ] || { echo "relight: every light workflow of $pr has started"; exit 0; }
 lu="ownci-install-$pr-$(printf '%.12s' "$sha")"
 systemctl is-active --quiet "$lu" && { echo "relight: $lu runs already"; exit 0; }

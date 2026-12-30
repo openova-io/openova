@@ -18,7 +18,8 @@ import (
 // namespace, also when a step failed. The Pod mounts /var/lib and
 // /etc/rancher/k3s of its node read-only and runs as root with no capability.
 const (
-	secProbeImage   = "harbor.openova.io/proxy-dockerhub/library/alpine:3.20"
+	parentRegistry  = "harbor.openova.io" // no check asks it about an image (package imageorigin)
+	secProbeImage   = parentRegistry + "/proxy-dockerhub/library/alpine:3.20"
 	secProbeWait    = "180s" // the longest wait for the probe Pods of a region to be Ready
 	secControlPlane = "node-role.kubernetes.io/control-plane=true"
 )
