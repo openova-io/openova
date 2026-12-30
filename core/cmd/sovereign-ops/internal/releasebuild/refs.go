@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"sigs.k8s.io/yaml"
 )
 
@@ -112,8 +113,17 @@ func (m mapper) path(r ref) (string, error) {
 	return p + "/" + r.Repo, nil
 }
 
-// source is the host release.yaml records for r (release.Artifact.Source): the
-// host that path drops, of a registry without a project, else none.
+// origin is r at the registry it is published on. A chart may name an image at
+// a pull-through project of the parent registry; that one is never asked.
+func (m mapper) origin(r ref) (ref, error) {
+	var err error
+	r.Host, r.Repo, err = imageorigin.Origin(m, r.Host, r.Repo)
+	return r, err
+}
+
+// source is the host release.yaml records for r, a reference at its origin
+// (release.Artifact.Source): the host that path drops, of a registry without a
+// project, else none.
 func (m mapper) source(r ref) string {
 	if _, proxied := m[r.Host]; proxied {
 		return ""

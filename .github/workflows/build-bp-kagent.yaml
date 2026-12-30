@@ -38,6 +38,7 @@ on:
       - '.github/workflows/build-bp-kagent.yaml'
       - 'scripts/helm-dep.sh'
       - 'scripts/check-upstream-images.sh'
+      - 'scripts/lib/image-origin.sh'
   push:
     branches: [main]
     paths:

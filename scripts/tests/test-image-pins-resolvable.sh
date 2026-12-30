@@ -12,6 +12,12 @@
 #   T5  empty reference set                    -> 2  (vacuity guard)
 #   T6  back to the T1 fixture                 -> 0  (the RED states were the
 #                                                     mutation, not a wedge)
+#   T7  the parent registry as the target, and references below its projects
+#       -> refused before a request, and translated to the origin
+#
+# The stub notes every request that is not HEAD of a manifest: a gate that reads
+# a manifest whole makes a pull-through registry fetch the image, so T1 to T6
+# end with that note empty.
 #
 # T3 is the load-bearing one: an expired credential must never be laundered into
 # "every image is missing", which is both wrong and the fastest way to teach
@@ -57,6 +63,11 @@ class H(BaseHTTPRequestHandler):
             return f.read().strip()
 
     def do_GET(self):
+        with open(MODE_FILE + ".read", "a") as f:
+            f.write(self.command + " " + self.path + "\n")
+        self.do_HEAD()
+
+    def do_HEAD(self):
         mode = self._mode()
         if mode == "auth401":
             # Challenge with a realm this harness never satisfies -> the gate
@@ -74,11 +85,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Type",
                              "application/vnd.oci.image.manifest.v1+json")
             self.end_headers()
-            self.wfile.write(b'{"schemaVersion":2}')
             return
         self.send_response(200); self.end_headers()
-
-    do_HEAD = do_GET
 
     def log_message(self, *a):
         pass
@@ -105,6 +113,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/v2/" || fail "stub registry never came up on 127.0.0.1:${PORT}"
+: > "${TMP}/mode.read"   # the two questions above are this harness's own
 
 run_gate() {   # run_gate <refs-file> <port> -> sets RC, writes $TMP/out.txt
   "${GATE}" --refs-file "$1" --registry "127.0.0.1:$2" --scheme http --insecure \
@@ -160,5 +169,31 @@ grep -q 'parsed ZERO image references' "${TMP}/out.txt" || fail "T5 did not name
 echo "[image-pins-selftest] T6 GREEN: restore the T1 fixture"
 run_gate "${TMP}/refs.txt" "${PORT}"
 expect 0 "back to green — the RED states above were the mutations, not a wedged harness"
+
+[ ! -s "${TMP}/mode.read" ] || { cat "${TMP}/mode.read"; fail "the gate read more than the header of a manifest"; }
+
+echo "[image-pins-selftest] T7 the parent registry is never asked"
+"${GATE}" --refs-file "${TMP}/refs.txt" --registry harbor.openova.io:443 > "${TMP}/out.txt" 2>&1; RC=$?
+expect 2 "the parent registry as the target is refused"
+. "${REPO_ROOT}/scripts/lib/image-origin.sh"
+image_ask() { echo "$*" >> "${TMP}/asked"; }   # no request leaves this test
+for r in "https harbor.openova.io openova-io/app 1" "https harbor.openova.io:443 proxy-ghcr/team/app 1" "https registry.example.test proxy-quay/team/app 1"; do
+  # shellcheck disable=SC2086
+  image_head $r > "${TMP}/out.txt" 2>&1; RC=$?
+  expect 2 "refused: ${r}"
+done
+[ ! -e "${TMP}/asked" ] || fail "a refused question was sent: $(cat "${TMP}/asked")"
+IMAGE_HOLDS=registry.example.test image_head https registry.example.test proxy-quay/team/app 1 > /dev/null; RC=$?
+expect 0 "an installation's registry, which holds its images itself, is asked"
+same() { [ "$2" = "$3" ] || fail "$1: '$2', want '$3'"; echo "  ok      $1"; }
+same "short name"          "$(image_split busybox)"                                   "docker.io library/busybox latest"
+same "tag and digest"      "$(image_split quay.io/team/app:1@sha256:0123)"             "quay.io team/app sha256:0123"
+same "port and tag"        "$(image_split localhost:5000/team/app:2)"                  "localhost:5000 team/app 2"
+same "below a project"     "$(image_origin harbor.openova.io proxy-k8s/pause)"         "registry.k8s.io pause"
+same "project, other host" "$(image_origin registry.example.test proxy-dockerhub/a/b)" "docker.io a/b"
+same "hosted project"      "$(image_origin harbor.openova.io openova-io/openova/app)"  "ghcr.io openova-io/openova/app"
+same "its own registry"    "$(image_origin quay.io team/app)"                          "quay.io team/app"
+same "unknown project"     "$(image_origin harbor.openova.io proxy-other/a/b || echo none)" "none"
+same "unknown at parent"   "$(image_origin harbor.openova.io library/a || echo none)"  "none"
 
 echo "[image-pins-selftest] All gates green (0/1/2/3 all reachable and distinct)."

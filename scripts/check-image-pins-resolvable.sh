@@ -131,33 +131,17 @@ TARGET_DESC="ghcr.io (upstream)"
 [ -n "${REGISTRY}" ] && TARGET_DESC="${SCHEME}://${REGISTRY}"
 echo "[image-pins] ${REF_COUNT} openova-io image reference(s) to resolve in ${TARGET_DESC}"
 
-# ── 2. Probe helpers ─────────────────────────────────────────────────────────
-# curl_code URL [EXTRA...] -> prints the HTTP status, 000 on transport failure.
-curl_code() {
-  local url="$1"; shift
-  curl -s ${INSECURE} -o /dev/null -w '%{http_code}' --max-time 30 \
-    -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
-    "$@" "${url}" 2>/dev/null || echo 000
-}
-
-# bearer_token REGISTRY_HOST REPO -> prints a token, or empty on failure.
-# The realm/service come from the registry's own challenge, so this works for
-# GHCR, Harbor and any other v2 registry without a per-registry special case.
-bearer_token() {
-  local host="$1" repo="$2" realm service tok
-  curl -s ${INSECURE} -o /dev/null -D "${REFS_TMP}.hdr" --max-time 20 "${SCHEME}://${host}/v2/" 2>/dev/null
-  realm=$(grep -i '^www-authenticate:' "${REFS_TMP}.hdr" 2>/dev/null | sed -n 's/.*realm="\([^"]*\)".*/\1/p' | head -1)
-  service=$(grep -i '^www-authenticate:' "${REFS_TMP}.hdr" 2>/dev/null | sed -n 's/.*service="\([^"]*\)".*/\1/p' | head -1)
-  [ -n "${realm}" ] || return 0
-  if [ -n "${USERNAME}" ] && [ -n "${PASSWORD}" ]; then
-    tok=$(curl -s ${INSECURE} --max-time 20 -u "${USERNAME}:${PASSWORD}" \
-      "${realm}?service=${service}&scope=repository:${repo}:pull" 2>/dev/null)
-  else
-    tok=$(curl -s ${INSECURE} --max-time 20 \
-      "${realm}?service=${service}&scope=repository:${repo}:pull" 2>/dev/null)
-  fi
-  printf '%s' "${tok}" | sed -n 's/.*"\(token\|access_token\)":"\([^"]*\)".*/\2/p' | head -1
-}
+# ── 2. The question ──────────────────────────────────────────────────────────
+# scripts/lib/image-origin.sh asks, by HEAD of the manifest, and refuses the
+# parent registry and its pull-through projects, which fetch what they are asked
+# for. The registry of --registry holds its images itself.
+# shellcheck source=scripts/lib/image-origin.sh
+. "${REPO_ROOT}/scripts/lib/image-origin.sh"
+if [ "${REGISTRY%%:*}" = "${IMAGE_PARENT_REGISTRY}" ]; then
+  echo "ERROR: --registry ${REGISTRY}: the parent registry fetches what it is asked for; ask the images at their origin (no --registry)" >&2
+  exit 2
+fi
+export IMAGE_INSECURE="${INSECURE}" IMAGE_HOLDS="${REGISTRY}"
 
 # ── 3. Resolve each reference ────────────────────────────────────────────────
 MISSING=""
@@ -167,36 +151,19 @@ AUTH_FAILURES=0
 
 while IFS= read -r ref; do
   [ -n "${ref}" ] || continue
-  # Split host / path, then path / manifest reference.
-  case "${ref}" in
-    */*) src_host="${ref%%/*}"; rest="${ref#*/}" ;;
-    *)   src_host="docker.io"; rest="${ref}" ;;
-  esac
-  case "${src_host}" in
-    *.*|*:*|localhost) : ;;
-    *) rest="${ref}"; src_host="docker.io" ;;
-  esac
-  mref="latest"; repo="${rest}"
-  case "${rest}" in
-    *@*) mref="${rest##*@}"; repo="${rest%@*}"; case "${repo##*/}" in *:*) repo="${repo%:*}" ;; esac ;;
-    *)   case "${rest##*/}" in *:*) mref="${rest##*:}"; repo="${rest%:*}" ;; esac ;;
-  esac
-
+  read -r src_host repo mref < <(image_split "${ref}")
   if [ -n "${REGISTRY}" ]; then
     target_host="${REGISTRY}"          # host-drop: the local path is the ref path
-  else
-    target_host="${src_host}"
+  elif ! read -r target_host repo < <(image_origin "${src_host}" "${repo}"); then
+    UNRESOLVED="${UNRESOLVED}${ref} => no registry is known that publishes it"$'\n'
+    continue
   fi
 
-  url="${SCHEME}://${target_host}/v2/${repo}/manifests/${mref}"
-  code=$(curl_code "${url}")
-  if [ "${code}" = "401" ] || [ "${code}" = "403" ]; then
-    tok=$(bearer_token "${target_host}" "${repo}")
-    if [ -n "${tok}" ]; then
-      code=$(curl_code "${url}" -H "Authorization: Bearer ${tok}")
-    elif [ -n "${USERNAME}" ] && [ -n "${PASSWORD}" ]; then
-      code=$(curl_code "${url}" -u "${USERNAME}:${PASSWORD}")
-    fi
+  # The login is for the target registry, else for ghcr.io, never for another host.
+  if [ -n "${REGISTRY}" ] || [ "${target_host}" = ghcr.io ]; then
+    code="$(IMAGE_USERNAME="${USERNAME}" IMAGE_PASSWORD="${PASSWORD}" image_head "${SCHEME}" "${target_host}" "${repo}" "${mref}")"
+  else
+    code="$(image_head "${SCHEME}" "${target_host}" "${repo}" "${mref}")"
   fi
 
   case "${code}" in

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -71,8 +72,16 @@ func (c config) sourceRule(from *registry, logins map[string]string, log io.Writ
 // of returns the registry and the repository a is read from. An artifact whose
 // source nothing names is refused with errNoSource, before a request: the origin
 // answers for the path of another registry's artifact only that it has none.
+// An image the release says to fetch at its origin is read there and never at
+// the parent registry, neither as the origin nor as the endpoint of a registry;
+// a registry of an installation, which holds the whole release, gives it as
+// every other.
 func (s *sources) of(a release.Artifact, from *registry, releasePath string) (*registry, string, error) {
+	direct := a.Fetch == release.FetchOrigin
 	if s == nil {
+		if direct && imageorigin.IsParent(from.host) {
+			return nil, "", fmt.Errorf("%w: %s does not carry it, and without --proxy-projects its repository at %s is not known", errNoSource, from, a.Source)
+		}
 		return from, a.Path, nil
 	}
 	own := path.Dir(releasePath)            // the path of the platform's own artifacts
@@ -85,7 +94,12 @@ func (s *sources) of(a release.Artifact, from *registry, releasePath string) (*r
 		dir, name := path.Split(a.Path)
 		return from, path.Join(own, "tofu-providers", path.Base(dir), name), nil
 	}
-	if name, repo := s.proxied(a); name != "" {
+	name, repo := s.proxied(a)
+	if direct && (upstream || imageorigin.IsParent(from.host)) {
+		r, err := s.at("https://"+a.Source, a.Source)
+		return r, repo, err
+	}
+	if name != "" {
 		switch ep := s.endpoints[name]; {
 		case ep != "":
 			r, err := s.at(ep, name)

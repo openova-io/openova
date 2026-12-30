@@ -73,13 +73,25 @@ type Kit struct {
 // where Path does not say it: the host has no project of its own in
 // REGISTRY_PROXY_PROJECTS_JSON, so Path is the bare repository. There it is
 // <Source>/<Path>. A release built before the field existed has none.
+//
+// Fetch says how an installation gets the artifact. Empty: through the chain,
+// the parent registry included. FetchOrigin: from Source alone, never through
+// the parent, which does not carry it; Source is then always set, and the
+// repository there is Path below its project. SizeMiB is the compressed size of
+// such an image for one architecture. A reader that does not know the two
+// fields takes the artifact as every other.
 type Artifact struct {
-	Path   string   `json:"path"`
-	Digest string   `json:"digest"`
-	Kind   string   `json:"kind"`
-	Tags   []string `json:"tags,omitempty"`
-	Source string   `json:"source,omitempty"`
+	Path    string   `json:"path"`
+	Digest  string   `json:"digest"`
+	Kind    string   `json:"kind"`
+	Tags    []string `json:"tags,omitempty"`
+	Source  string   `json:"source,omitempty"`
+	Fetch   string   `json:"fetch,omitempty"`
+	SizeMiB int      `json:"sizeMiB,omitempty"`
 }
+
+// FetchOrigin is the one value of Artifact.Fetch.
+const FetchOrigin = "origin"
 
 var (
 	semver    = `(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?`
@@ -173,6 +185,10 @@ func (r *Release) Validate() error {
 			return bad(f+".kind", a.Kind, strings.Join(kinds, " | "))
 		case a.Source != "" && !hostRe.MatchString(a.Source):
 			return bad(f+".source", a.Source, "a registry host")
+		case a.Fetch != "" && a.Fetch != FetchOrigin:
+			return bad(f+".fetch", a.Fetch, "absent or "+FetchOrigin)
+		case a.Fetch == FetchOrigin && (a.Kind != KindImage || a.Source == "" || a.SizeMiB <= 0):
+			return bad(f+".fetch", a.Fetch, "that of an image with a source and a sizeMiB")
 		case seen[a.Path+"@"+a.Digest]:
 			return fmt.Errorf("release.yaml: %s@%s is listed twice", a.Path, a.Digest)
 		}

@@ -138,6 +138,7 @@ func TestTheReleaseListsEveryImageAnInstallationCanPull(t *testing.T) {
 			}
 		}
 	}
+	p.onDemand(t)
 	if p.judged == 0 {
 		t.Error("no choice of a configSchema was judged")
 	}
@@ -286,6 +287,28 @@ func (p *pullable) holds(im string) bool {
 		}
 	}
 	return false
+}
+
+// onDemand refuses a line of the table of the images fetched at their origin
+// that no listed image needs any more.
+func (p *pullable) onDemand(t *testing.T) {
+	t.Helper()
+	table := string(readFile(filepath.Join(realTree, "core/controllers/pkg/release/ondemand.tsv")))
+	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
+		repository, _, _ := strings.Cut(line, "\t")
+		r, err := parseRef(repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := p.m.path(r)
+		used := err == nil && isLeftOut(r)
+		for im := range p.listed {
+			used = used || strings.HasPrefix(im, at+":") || strings.HasPrefix(im, at+"@")
+		}
+		if !used {
+			t.Errorf("ondemand.tsv: no chart names %s any more: remove the line", repository)
+		}
+	}
 }
 
 // count is the number of listed images: a reference with a tag and a digest

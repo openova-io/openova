@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -317,6 +318,10 @@ func TestSourceOfAnArtifact(t *testing.T) {
 	art := func(kind, path, source string) release.Artifact {
 		return release.Artifact{Kind: kind, Path: path, Source: source}
 	}
+	direct := func(path, source string) release.Artifact {
+		return release.Artifact{Kind: "image", Path: path, Source: source, Fetch: release.FetchOrigin, SizeMiB: 900}
+	}
+	ours := map[string]string{"docker.io": "https://" + imageorigin.Parent, "ghcr.io": "https://" + imageorigin.Parent}
 	for name, c := range map[string]struct {
 		from      string
 		projects  map[string]string
@@ -324,20 +329,25 @@ func TestSourceOfAnArtifact(t *testing.T) {
 		a         release.Artifact
 		want      string // empty: refused
 	}{
-		"first-party":                 {"ghcr.io", child, ends, art("image", "openova-io/openova/api", ""), "https://ghcr.io/openova-io/openova/api"},
-		"proxied":                     {"ghcr.io", child, ends, art("image", "proxy-dockerhub/library/nginx", ""), "http://parent.example.org:5000/proxy-dockerhub/library/nginx"},
-		"xpkg at its own registry":    {"ghcr.io", child, ends, art("xpkg", "proxy-xpkg/upbound/p", ""), "https://" + xpkgName + "/upbound/p"},
-		"tofu provider, former path":  {"ghcr.io", child, ends, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
-		"tofu provider":               {"ghcr.io", child, ends, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
-		"recorded source":             {"ghcr.io", child, ends, art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
-		"ghcr.io without endpoint":    {"ghcr.io", child, nil, art("image", "proxy-ghcr/team/x", ""), "https://ghcr.io/team/x"},
-		"no endpoint":                 {"ghcr.io", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), ""},
-		"no source":                   {"ghcr.io", child, ends, art("image", "nvidia/x", ""), ""},
-		"parent, tofu provider":       {"parent.example.org", child, nil, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers/hashicorp/random"},
-		"parent, former path":         {"parent.example.org", child, nil, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://parent.example.org/tofu-providers/hashicorp/random"},
-		"parent, recorded source":     {"parent.example.org", child, nil, art("image", "nvidia/x", "nvcr.io"), "https://parent.example.org/nvidia/x"},
-		"parent, not in the map":      {"other.example.org", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), "https://other.example.org/proxy-dockerhub/library/nginx"},
-		"no project is its neighbour": {"ghcr.io", child, ends, art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
+		"first-party":                            {"ghcr.io", child, ends, art("image", "openova-io/openova/api", ""), "https://ghcr.io/openova-io/openova/api"},
+		"proxied":                                {"ghcr.io", child, ends, art("image", "proxy-dockerhub/library/nginx", ""), "http://parent.example.org:5000/proxy-dockerhub/library/nginx"},
+		"xpkg at its own registry":               {"ghcr.io", child, ends, art("xpkg", "proxy-xpkg/upbound/p", ""), "https://" + xpkgName + "/upbound/p"},
+		"tofu provider, former path":             {"ghcr.io", child, ends, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
+		"tofu provider":                          {"ghcr.io", child, ends, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
+		"recorded source":                        {"ghcr.io", child, ends, art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
+		"ghcr.io without endpoint":               {"ghcr.io", child, nil, art("image", "proxy-ghcr/team/x", ""), "https://ghcr.io/team/x"},
+		"no endpoint":                            {"ghcr.io", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), ""},
+		"no source":                              {"ghcr.io", child, ends, art("image", "nvidia/x", ""), ""},
+		"parent, tofu provider":                  {"parent.example.org", child, nil, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers/hashicorp/random"},
+		"parent, former path":                    {"parent.example.org", child, nil, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://parent.example.org/tofu-providers/hashicorp/random"},
+		"parent, recorded source":                {"parent.example.org", child, nil, art("image", "nvidia/x", "nvcr.io"), "https://parent.example.org/nvidia/x"},
+		"parent, not in the map":                 {"other.example.org", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), "https://other.example.org/proxy-dockerhub/library/nginx"},
+		"at its origin alone":                    {"ghcr.io", child, ours, direct("proxy-dockerhub/team/big", "registry-1.docker.io"), "https://registry-1.docker.io/team/big"},
+		"at its origin alone, no project":        {"ghcr.io", child, ours, direct("nvidia/big", "nvcr.io"), "https://nvcr.io/nvidia/big"},
+		"at its origin alone, from the parent":   {imageorigin.Parent, child, ours, direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin alone, no projects":       {imageorigin.Parent, nil, nil, direct("proxy-ghcr/team/big", "ghcr.io"), ""},
+		"at its origin alone, an installation's": {"other.example.org", child, nil, direct("proxy-ghcr/team/big", "ghcr.io"), "https://other.example.org/proxy-ghcr/team/big"},
+		"no project is its neighbour":            {"ghcr.io", child, ends, art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			from, err := newRegistry(c.from, "https", "", "")

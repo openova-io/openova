@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
 // run starts a program and returns its standard output; a failure carries
@@ -31,10 +33,14 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 }
 
 // helmPull fetches the chart r into a new folder under dst and returns the
-// chart's folder.
+// chart's folder. It pulls at the registry the chart is published on.
 func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, error) {
 	return func(ctx context.Context, r ref, dst string) (string, error) {
-		if _, err := run(ctx, bin, "pull", "oci://"+r.Host+"/"+r.Repo, "--version", r.Tag, "--untar", "--untardir", dst); err != nil {
+		host, repo, err := imageorigin.Origin(nil, r.Host, r.Repo)
+		if err != nil {
+			return "", err
+		}
+		if _, err := run(ctx, bin, "pull", "oci://"+host+"/"+repo, "--version", r.Tag, "--untar", "--untardir", dst); err != nil {
 			return "", err
 		}
 		entries, err := os.ReadDir(dst)

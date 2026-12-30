@@ -64,7 +64,7 @@ func TestResolveAllRecordsTheSource(t *testing.T) {
 	d := deps{resolve: func(context.Context, ref) (string, error) { return dg("1"), nil }}
 	list := []found{{value: "registry.example.org/team/app:1"}, {value: "mirror.example.org/team/app:2"},
 		{value: "quay.io/cilium/cilium:3"}, {value: "xpkg.upbound.io/upbound/p:v1"}}
-	arts, problems := resolveAll(context.Background(), d, list, m.path, m.source, release.KindImage, nil, nil)
+	arts, problems := resolveAll(context.Background(), d, m, list, m.path, release.KindImage, nil, nil)
 	if len(problems) != 0 {
 		t.Fatal(problems)
 	}
