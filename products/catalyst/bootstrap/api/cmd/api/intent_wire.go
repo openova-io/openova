@@ -175,7 +175,13 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 	if err != nil {
 		return intent.Deps{}, err
 	}
+	// The API's own Git access reads an Organization's repository whose robot is gone; it commits nothing.
+	own, err := intent.OwnGitFromEnv(getenv)
+	if err != nil {
+		return intent.Deps{}, err
+	}
 	return intent.Deps{
+		OwnGit:    own,
 		Git:       w,
 		Cache:     newIntentCache(f),
 		ClusterID: clusterID,

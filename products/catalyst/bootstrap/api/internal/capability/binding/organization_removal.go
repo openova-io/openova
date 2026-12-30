@@ -24,14 +24,16 @@ import (
 //  1. its sections of shared Contexts, each replaced by the mark of a removed Organization (an empty map), on which
 //     the shared instance takes away what it holds for it: the binding with its entries in the store, the database
 //     with its role, the bucket with its objects;
-//  2. its Application files, while its robot still exists; the epoch mark stays, so a binding path is never handed
-//     out a second time;
+//  2. its Application files, with its robot, which exists while the record does (a robot missing here is a step not
+//     done); the epoch mark stays, so a binding path is never handed out a second time;
 //  3. its own record, after which the organization-controller takes the Organization away in every region;
 //  4. files and sections once more, from the repositories as they are then: an install that ran between the steps
 //     leaves nothing.
 //
 // The removal is done when Standing names nothing. Until then its routes say what still stands, and NameFree
-// refuses an order of the name, so an Organization never starts with anything of an earlier one of its name.
+// refuses an order of the name, so an Organization never starts with anything of an earlier one of its name. The
+// repository outlives the robot: Standing reads it with the API's own access (intent.Deps.OwnGit) once the robot is
+// gone, and a repository that cannot be read is never "nothing stands".
 
 const (
 	// OrganizationRemoving is the code of an answer about an Organization of which something still stands.
@@ -67,7 +69,8 @@ type Removed struct {
 // *Refusal (503, the same call sent again goes on) or the failure to delete the record.
 func RemoveOrganization(ctx context.Context, d intent.Deps, idx capability.Index, m Removal) (Removed, error) {
 	var out Removed
-	if owner, err := tenantOf(ctx, d, m.Org); err != nil {
+	owner, recorded, err := tenantOf(ctx, d, m.Org)
+	if err != nil {
 		return out, notRemoved(m.Org, "its record cannot be read", err)
 	} else if m.Tenant != "" && owner != "" && owner != m.Tenant {
 		return Removed{Outcome: intent.Outcome{Noop: true}, RecordGone: true}, nil
@@ -75,15 +78,14 @@ func RemoveOrganization(ctx context.Context, d intent.Deps, idx capability.Index
 	if r := RemoveSections(ctx, d, idx, m.Org, nil, m.Author); r != nil {
 		return out, r
 	}
-	if err := deleteFiles(ctx, d, m); err != nil {
+	if err := deleteFiles(ctx, d, m, recorded); err != nil {
 		return out, err
 	}
-	var err error
 	if out.Outcome, err = intent.DeleteOrganization(ctx, d, m.Org, m.Author, m.Via); err != nil {
 		return out, fmt.Errorf("delete Organization %s: %w", m.Org, err)
 	}
 	out.RecordGone = true
-	if err := deleteFiles(ctx, d, m); err != nil {
+	if err := deleteFiles(ctx, d, m, false); err != nil {
 		return out, err
 	}
 	if r := Rebuild(ctx, d, idx, m.Org, true, m.Author); r != nil {
@@ -94,6 +96,9 @@ func RemoveOrganization(ctx context.Context, d intent.Deps, idx capability.Index
 	}
 	return out, nil
 }
+
+// errFilesUnread marks an answer of Standing whose Application files of the Organization could not be read.
+var errFilesUnread = errors.New("its Application files cannot be read")
 
 func notRemoved(org, what string, err error) *Refusal {
 	return &Refusal{Status: http.StatusServiceUnavailable, Code: OrganizationRemoving,
@@ -110,12 +115,15 @@ func WriteRemoval(w http.ResponseWriter, err error) {
 	intent.WriteRefusal(w, err)
 }
 
-// deleteFiles deletes the Application files of m's Organization. Without the robot that writes its repository there
-// is no file this API could have written or could read: a removed Organization's robot is gone with it.
-func deleteFiles(ctx context.Context, d intent.Deps, m Removal) error {
+// deleteFiles deletes the Application files of m's Organization; recorded says that its record still stands. The
+// robot that writes its repository goes with the Organization, after its record, and the repository stays. So while
+// the record stands, a robot that is missing or refused is a step not done (503): the organization-controller makes the
+// robot again, and the same delete sent again deletes the files. Once the record is gone the robot may be gone with
+// it: the files are then read with the API's own access, and Standing names those that stand.
+func deleteFiles(ctx context.Context, d intent.Deps, m Removal, recorded bool) error {
 	err := intent.DeleteApplications(ctx, d, m.Org, m.Author, m.Via)
-	if errors.Is(err, intent.ErrNoRobotToken) {
-		slog.Info("the Application files of a removed Organization are not read: its robot is gone", "organization", m.Org)
+	if errors.Is(err, intent.ErrNoRobotToken) && !recorded {
+		slog.Info("the Application files of a removed Organization are not deleted: its robot is gone", "organization", m.Org)
 		return nil
 	}
 	if err != nil {
@@ -125,18 +133,20 @@ func deleteFiles(ctx context.Context, d intent.Deps, m Removal) error {
 }
 
 // tenantOf is the tenant of the Organization org, of its file or, without one, of the live object; "" for none.
-func tenantOf(ctx context.Context, d intent.Deps, org string) (string, error) {
+// recorded says that its file stands.
+func tenantOf(ctx context.Context, d intent.Deps, org string) (tenant string, recorded bool, err error) {
 	o, _, err := intent.ReadOrganization(ctx, d, org)
 	if err != nil && !errors.Is(err, gitwrite.ErrNotFound) {
-		return "", err
+		return "", false, err
 	}
+	recorded = o != nil
 	if o == nil {
 		o = d.Cache.Get(d.ClusterID, "organization", "", org)
 	}
 	if o == nil {
-		return "", nil
+		return "", recorded, nil
 	}
-	return strings.TrimSpace(o.GetLabels()[tenantIDLabel]), nil
+	return strings.TrimSpace(o.GetLabels()[tenantIDLabel]), recorded, nil
 }
 
 // Standing names, in words for a person and sorted, what of the removed Organization org still stands: the
@@ -149,8 +159,8 @@ func Standing(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 		out = append(out, "the Organization itself, while its regions are cleared")
 	}
 	files, err := intent.ApplicationFiles(ctx, d, org)
-	if err != nil && !errors.Is(err, intent.ErrNoRobotToken) {
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errFilesUnread, err)
 	}
 	for _, f := range files {
 		out = append(out, "the Application file "+f)
@@ -194,8 +204,9 @@ func NameFree(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	}
 	standing, err := Standing(ctx, d, idx, org)
 	if err != nil {
-		if marked, merr := sectionsOf(ctx, d, idx, org); merr == nil && len(marked) == 0 {
-			// Nothing of the name was ever shared: a region that does not answer holds back no first order.
+		// Nothing of the name was ever shared: a region that does not answer holds back no first order. Files of the
+		// name are no matter of the regions: a repository that cannot be read may hold them.
+		if marked, merr := sectionsOf(ctx, d, idx, org); !errors.Is(err, errFilesUnread) && merr == nil && len(marked) == 0 {
 			slog.Warn("a new Organization's name is given without the answer of every region", "organization", org, "err", err)
 			return nil
 		}

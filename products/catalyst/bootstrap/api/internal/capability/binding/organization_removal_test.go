@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
@@ -35,6 +36,41 @@ type removalSim struct {
 	failFleet   bool
 	regions     map[string][]*unstructured.Unstructured
 	unreachable error
+	// gone is a robot whose token is missing or refused, with the error of the commit library for it; own gives the
+	// dependencies the API's own access to the Git server, which reads every repository (intent.Deps.OwnGit).
+	gone map[string]error
+	own  bool
+}
+
+// The errors of the commit library for a robot gone: its token is not in the store, or the Git server refuses it.
+var (
+	tokenMissing = fmt.Errorf("gitwrite: token of the robot: %w", intent.ErrNoRobotToken)
+	tokenRefused = fmt.Errorf("gitwrite: list: %w", &gitea.HTTPError{Method: http.MethodGet, URL: "/repos/acme/catalyst-tenant", Status: http.StatusUnauthorized})
+)
+
+func (s *removalSim) robotGone(org string, err error) {
+	if s.gone == nil {
+		s.gone = map[string]error{}
+	}
+	if err == nil {
+		delete(s.gone, gitwrite.OrgIntent(org).Robot)
+		return
+	}
+	s.gone[gitwrite.OrgIntent(org).Robot] = err
+}
+
+func (s *removalSim) List(ctx context.Context, sc gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error) {
+	if err := s.gone[sc.Robot]; err != nil {
+		return nil, err
+	}
+	return s.Writer.List(ctx, sc, r, dir)
+}
+
+func (s *removalSim) Read(ctx context.Context, sc gitwrite.Scope, r gitwrite.Repo, path string) ([]byte, string, error) {
+	if err := s.gone[sc.Robot]; err != nil {
+		return nil, "", err
+	}
+	return s.Writer.Read(ctx, sc, r, path)
 }
 
 func newRemovalSim(t *testing.T, apps ...*unstructured.Unstructured) *removalSim {
@@ -52,6 +88,9 @@ func liveOrg(name, tenant string) *unstructured.Unstructured {
 }
 
 func (s *removalSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	if err := s.gone[c.Scope.Robot]; err != nil {
+		return gitwrite.Result{}, err
+	}
 	for _, f := range c.Files {
 		if s.failFleet && strings.HasSuffix(f.Path, "/"+ContextsFile) {
 			return gitwrite.Result{}, errors.New("gitea answered 503")
@@ -84,7 +123,11 @@ func (s *removalSim) Watch(string, string) (<-chan intent.CacheEvent, func()) {
 }
 
 func (s *removalSim) deps() intent.Deps {
-	return intent.Deps{Git: s, Cache: s, ClusterID: "sim", FQDN: sharedFQDN, SyncWait: time.Millisecond,
+	var own intent.RepoLister
+	if s.own {
+		own = s.Writer
+	}
+	return intent.Deps{Git: s, Cache: s, ClusterID: "sim", FQDN: sharedFQDN, SyncWait: time.Millisecond, OwnGit: own,
 		Everywhere: func(kind, ns string) ([]*unstructured.Unstructured, error) {
 			if s.unreachable != nil {
 				return nil, s.unreachable
@@ -348,6 +391,121 @@ func TestNameFree_WhatIsNotKnownIsNotFree(t *testing.T) {
 	s.live["runs"] = liveOrg("runs", "t-9")
 	if r := NameFree(ctx, s.deps(), nil, "runs"); r == nil || r.Status != http.StatusConflict || r.Code != "organization-exists" {
 		t.Fatalf("the name of an Organization that runs: %+v; want 409 organization-exists", r)
+	}
+}
+
+// plainSim is acme alive with no Application and no section of a shared Context.
+func plainSim(t *testing.T) *removalSim {
+	t.Helper()
+	return &removalSim{Writer: newSharedTest(t), live: map[string]*unstructured.Unstructured{"acme": liveOrg("acme", "t-1")}}
+}
+
+// plainApp is Application name of acme that binds nothing shared.
+func plainApp(name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "apps.openova.io/v1", "kind": "Application",
+		"metadata": map[string]interface{}{"name": name, "namespace": "acme"},
+		"spec":     map[string]interface{}{"blueprint": "bp-wordpress"}}}
+}
+
+// left are acme's Application files as its repository holds them, read past every robot.
+func (s *removalSim) left(t *testing.T) []string {
+	t.Helper()
+	d := s.deps()
+	d.Git, d.OwnGit = s.Writer, nil
+	out, err := intent.ApplicationFiles(context.Background(), d, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestRemoveOrganization_ARobotGoneWhileTheRecordStandsIsAStepNotDone — SVC-666: the repository outlives its robot.
+// A robot whose token is missing or refused at the delete of the files, while the record stands, answers 503 and
+// keeps the record and the files, with the API's own access to the Git server or without it: the record is never
+// deleted over files that stand. Once the robot is back the same call finishes.
+func TestRemoveOrganization_ARobotGoneWhileTheRecordStandsIsAStepNotDone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		own  bool
+	}{{"token missing", tokenMissing, true}, {"token refused", tokenRefused, true}, {"token missing, no own access", tokenMissing, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := plainSim(t)
+			putRecord(t, s.Writer, "acme", plainApp("blog"))
+			s.own = c.own
+			s.robotGone("acme", c.err)
+			out, err := s.remove("t-1")
+			var ref *Refusal
+			if !errors.As(err, &ref) || ref.Status != http.StatusServiceUnavailable || ref.Code != OrganizationRemoving || out.RecordGone || !s.record(t) {
+				t.Fatalf("%+v, %v, record in Git %v; want a 503 %s and the record kept", out, err, s.record(t), OrganizationRemoving)
+			}
+			if f := s.left(t); len(f) != 1 {
+				t.Fatalf("the files %v after a refused step; want the one file kept", f)
+			}
+			s.robotGone("acme", nil)
+			if out, err := s.remove("t-1"); err != nil || len(out.Standing) != 0 || s.record(t) || len(s.left(t)) != 0 {
+				t.Fatalf("the same call with the robot back: %+v, %v, record in Git %v, files %v; want done", out, err, s.record(t), s.left(t))
+			}
+		})
+	}
+}
+
+// TestStanding_TheRepositoryOutlivesItsRobot — SVC-666: a file that lands in the repository after the files were
+// deleted (an install between the steps) stands once the robot is gone with the Organization. The removal names it
+// and the name stays refused: read with the API's own access, 409 with the file named; without that access, 503,
+// also for an Organization that shared nothing. "Cannot read" is never "nothing stands". Once the file is gone the
+// name is free; a name never used has no repository and is free.
+func TestStanding_TheRepositoryOutlivesItsRobot(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name   string
+		own    bool
+		status int
+	}{{"own access", true, http.StatusConflict}, {"no own access", false, http.StatusServiceUnavailable}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := plainSim(t)
+			putRecord(t, s.Writer, "acme", plainApp("blog"))
+			s.own = c.own
+			s.onRecord = func() {
+				putRecord(t, s.Writer, "acme", plainApp("late"))
+				s.robotGone("acme", tokenMissing)
+			}
+			out, err := s.remove("t-1")
+			if want := []string{"the Application file " + intent.ApplicationPath("late")}; c.own && (err != nil || !out.RecordGone || !reflect.DeepEqual(out.Standing, want)) {
+				t.Fatalf("the removal: %+v, %v; want %q named", out, err, want)
+			}
+			var ref *Refusal
+			if !c.own && (!errors.As(err, &ref) || ref.Status != http.StatusServiceUnavailable || !out.RecordGone) {
+				t.Fatalf("the removal without the API's own access: %+v, %v; want a 503, not done", out, err)
+			}
+			if r := NameFree(ctx, s.deps(), nil, "acme"); r == nil || r.Status != c.status || r.Code != OrganizationRemoving {
+				t.Fatalf("an order of the name while a file stands: %+v; want %d %s", r, c.status, OrganizationRemoving)
+			}
+			if f := s.left(t); !reflect.DeepEqual(f, []string{intent.ApplicationPath("late")}) {
+				t.Fatalf("the repository holds %v; want the late file alone", f)
+			}
+			// A person deletes the file.
+			if _, err := s.Writer.Commit(ctx, gitwrite.Change{Scope: gitwrite.OrgIntent("acme"), Repo: intent.TenantRepo("acme"), Author: sharedAuthor,
+				Via: gitwrite.ViaAPI, ChangeID: gitwrite.NewChangeID(), Summary: "delete a file left",
+				Files: []gitwrite.FileChange{{Path: intent.ApplicationPath("late"), Op: gitwrite.OpDelete}}}); err != nil {
+				t.Fatal(err)
+			}
+			if !c.own {
+				return
+			}
+			if r := NameFree(ctx, s.deps(), nil, "acme"); r != nil {
+				t.Fatalf("nothing stands and the name is refused: %+v", r)
+			}
+			if out, err := s.remove("t-1"); err != nil || len(out.Standing) != 0 {
+				t.Fatalf("the same removal at the end: %+v, %v; want done", out, err)
+			}
+		})
+	}
+	s := plainSim(t)
+	s.own = true
+	s.robotGone("newco", tokenMissing)
+	if r := NameFree(ctx, s.deps(), nil, "newco"); r != nil {
+		t.Fatalf("a name never used, with no robot: %+v; want it free", r)
 	}
 }
 

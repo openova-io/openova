@@ -91,16 +91,51 @@ func noRobot(err error) bool {
 	return errors.Is(err, ErrNoRobotToken) || (errors.As(err, &h) && h.Status == http.StatusUnauthorized)
 }
 
+// RepoLister lists a folder of a repository, as gitwrite.Writer.List does: a missing folder is empty, a missing
+// repository is gitwrite.ErrNotFound. It has no commit.
+type RepoLister interface {
+	List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error)
+}
+
+// OwnGitFromEnv is Deps.OwnGit of production: the Git server (CATALYST_GITEA_URL) with catalyst-api's own token of
+// it (CATALYST_GITEA_TOKEN, the one its catalogue routes use, handler.NewGiteaClientFromEnv), read through getenv;
+// nil when either is empty. Every commit of this package stays the robot's its scope names (RobotTokens): the token
+// of the API is used for a list only, of a repository whose robot is gone.
+func OwnGitFromEnv(getenv func(string) string) (RepoLister, error) {
+	base, token := strings.TrimSpace(getenv("CATALYST_GITEA_URL")), strings.TrimSpace(getenv("CATALYST_GITEA_TOKEN"))
+	if base == "" || token == "" {
+		return nil, nil
+	}
+	// The robot domain is one gitwrite.New asks for; the lister commits nothing, so no identity of it is ever used.
+	w, err := gitwrite.New(gitwrite.Config{BaseURL: base, Tokens: gitwrite.SharedTokenSource(token), RobotDomain: "robots.invalid"})
+	if err != nil {
+		return nil, err
+	}
+	return listOnly{w}, nil
+}
+
+// listOnly hides every method of the client but List, so no caller reaches a commit with the API's own token.
+type listOnly struct{ c *gitwrite.Client }
+
+func (l listOnly) List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error) {
+	return l.c.List(ctx, s, r, dir)
+}
+
 // ApplicationFiles are the paths of the Application files in the repository of Organization org; none without a
-// repository. A robot that is gone is ErrNoRobotToken: nobody can read the repository until an Organization of the
-// name exists again.
+// repository. The repository outlives its robot: where the robot is gone, the repository is read with the API's own
+// access (Deps.OwnGit). Without that access the answer is ErrNoRobotToken, never "none": the files of a removed
+// Organization that stand would otherwise free its name, and the next Organization of the name would run them.
 func ApplicationFiles(ctx context.Context, d Deps, org string) ([]string, error) {
 	entries, err := d.Git.List(ctx, gitwrite.OrgIntent(org), TenantRepo(org), ApplicationsDir)
+	if noRobot(err) {
+		if d.OwnGit == nil {
+			return nil, fmt.Errorf("%w: %w", ErrNoRobotToken, err)
+		}
+		entries, err = d.OwnGit.List(ctx, gitwrite.OrgIntent(org), TenantRepo(org), ApplicationsDir)
+	}
 	switch {
 	case errors.Is(err, gitwrite.ErrNotFound):
 		return nil, nil
-	case noRobot(err):
-		return nil, fmt.Errorf("%w: %w", ErrNoRobotToken, err)
 	case err != nil:
 		return nil, err
 	}
@@ -115,8 +150,9 @@ func ApplicationFiles(ctx context.Context, d Deps, org string) ([]string, error)
 
 // DeleteApplications deletes every Application file of Organization org in one commit: the removal of the Organization
 // takes its Applications with it. EpochsPath stays, so a binding path is never handed out twice, also not to a later
-// Organization of the name. Nothing to delete commits nothing. The removal calls it while the Organization lives: the
-// robot that writes the repository goes with the Organization (ErrNoRobotToken).
+// Organization of the name. Nothing to delete commits nothing, also without the robot. Files to delete without the
+// robot that writes the repository are ErrNoRobotToken: the robot goes with the Organization, so the removal calls
+// it while the Organization's record stands.
 func DeleteApplications(ctx context.Context, d Deps, org string, author gitwrite.Identity, via gitwrite.Via) error {
 	paths, err := ApplicationFiles(ctx, d, org)
 	if err != nil || len(paths) == 0 {

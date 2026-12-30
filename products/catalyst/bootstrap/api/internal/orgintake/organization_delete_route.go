@@ -26,8 +26,9 @@ import (
 // reports the tenant removed, which frees the name for an order, only once
 // nothing does: 200. An Organization with neither a file nor an object, or
 // one of the name that belongs to another tenant than the query's, is 200
-// "absent" and nothing of it is removed. A commit path that is not ready
-// answers 503.
+// "absent" and nothing of it is removed. A delete without the tenant is 422
+// "tenant-required": it could remove a later Organization of the name. A
+// commit path that is not ready answers 503.
 func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
@@ -42,12 +43,18 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-slug", fmt.Sprintf("%q is not the name of an Organization; nothing was committed", slug))
 		return
 	}
+	tenant := strings.TrimSpace(r.URL.Query().Get("tenant"))
+	if tenant == "" {
+		refuse(w, http.StatusUnprocessableEntity, "tenant-required",
+			fmt.Sprintf("the delete of Organization %s names no tenant (?tenant=), so it could remove a later Organization of the name; nothing was committed", slug))
+		return
+	}
 	d, err := intent.OrganizationsReady(r.Context(), rt.orgs)
 	if err != nil {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	out, err := binding.RemoveOrganization(r.Context(), d, nil, binding.Removal{Org: slug, Tenant: r.URL.Query().Get("tenant"), Via: gitwrite.ViaEvent})
+	out, err := binding.RemoveOrganization(r.Context(), d, nil, binding.Removal{Org: slug, Tenant: tenant, Via: gitwrite.ViaEvent})
 	if err != nil {
 		refused(w, err)
 		return

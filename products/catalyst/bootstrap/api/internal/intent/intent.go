@@ -59,6 +59,10 @@ type Deps struct {
 	// informer caches; an error names a region whose cache does not hold the kind yet, so an answer is never
 	// short of a region. Nil: the regions are not looked at (no informer cache).
 	Everywhere func(kind, namespace string) ([]*unstructured.Unstructured, error)
+	// OwnGit lists a repository with catalyst-api's own access to the Git server, never with a robot's: what an
+	// Organization's repository holds once its robot is gone (ApplicationFiles). It commits nothing. Nil: the API has
+	// no such access, and such a repository cannot be read.
+	OwnGit RepoLister
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is

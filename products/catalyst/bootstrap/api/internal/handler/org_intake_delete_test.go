@@ -73,6 +73,10 @@ func TestInternalOrgDelete(t *testing.T) {
 	if code, ans := f.deleteOrg(t, "zeta", "tenant-zeta", ""); code != http.StatusUnauthorized || f.orgCommits() != n {
 		t.Fatalf("no token: %d %v, %d commits; want 401 and none", code, ans, f.orgCommits()-n)
 	}
+	// SVC-666: a delete that names no tenant could remove a later Organization of the name.
+	if code, ans := f.deleteOrg(t, "zeta", "", provisioningBearer); code != http.StatusUnprocessableEntity || ans["error"] != "tenant-required" || f.orgCommits() != n {
+		t.Fatalf("no tenant: %d %v, %d commits; want 422 tenant-required and none", code, ans, f.orgCommits()-n)
+	}
 	if code, ans := f.deleteOrg(t, "nobody", "tenant-nobody", provisioningBearer); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
 		t.Fatalf("an Organization that does not exist: %d %v, %d commits; want 200 absent and none", code, ans, f.orgCommits()-n)
 	}
