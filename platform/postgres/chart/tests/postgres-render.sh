@@ -2478,6 +2478,9 @@ PS23=database.topology.peerStandby=true
 render23 c23-a-pinned   "$A23" "$A23" "" "$PS23"
 render23 c23-b-pinned   "$B23" "$B23" "" "$PS23"
 render23 c23-b-notprim  "$B23" "$A23" "" "$PS23"
+# A promotion delivers the demotion token and the mark in one commit.
+render23 c23-a-tokpin   "$A23" "$A23" TOK-B "$PS23"
+render23 c23-b-tokpin   "$B23" "$B23" TOK-A "$PS23"
 render23 c23-a-unpinned "$A23" "$A23" "" database.topology.peerStandby=false
 render23 c23-a-one      "$A23" "$A23" "" topology.haInstances=1
 render23 c23-b-one      "$B23" "$B23" "" topology.haInstances=1
@@ -2584,6 +2587,23 @@ fence23 c23-a-back     shared-pg         true  before
 # The mark: the other region's member and one local instance.
 fence23 c23-a-pinned   shared-pg         true  both shared-pg-replica
 fence23 c23-b-pinned   shared-pg-replica true  both shared-pg
+# The token and the mark together: the render with the token alone, but for the
+# fence; and the render with the mark alone, but for the token.
+fence23 c23-a-tokpin   shared-pg         true  both shared-pg-replica
+fence23 c23-b-tokpin   shared-pg-replica true  both shared-pg
+same23() { # <render> <render> <yq path that may differ>...
+  local x="$1" y="$2" p; shift 2
+  local del='.'
+  for p in "$@"; do del="$del | del($p)"; done
+  yq "$del" "$TMP/$x.yaml" > "$TMP/same-x.yaml"; yq "$del" "$TMP/$y.yaml" > "$TMP/same-y.yaml"
+  cmp -s "$TMP/$x.yaml" "$TMP/$y.yaml" && { echo "FAIL: Case 23 $x and $y are the same render." >&2; exit 1; }
+  diff "$TMP/same-x.yaml" "$TMP/same-y.yaml" >&2 || { echo "FAIL: Case 23 $x and $y differ in more than $*." >&2; exit 1; }
+}
+for pair in "a back" "b promote"; do
+  m="${pair% *}"
+  same23 "c23-$m-tokpin" "c23-$m-${pair#* }" .spec.postgresql.synchronous .spec.postgresql.parameters.synchronous_commit
+  same23 "c23-$m-tokpin" "c23-$m-pinned" .spec.replica.promotionToken
+done
 # One instance per region: the other member alone, or no fence.
 fence23 c23-a-onepin   shared-pg         false peer shared-pg-replica
 fence23 c23-b-onepin   shared-pg-replica false peer shared-pg

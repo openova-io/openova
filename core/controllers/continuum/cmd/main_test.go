@@ -12,6 +12,18 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
 
+// No write waits for a peer region whose loss would take the release with it,
+// unless the commits move by themselves: only automatic promotion does that.
+func TestTheControllerKnowsWhetherTheCommitsMove(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		c := &controller.Controller{}
+		wire(c, &writerlease.Promoter{Auto: auto})
+		if c.GitWriterMoves != auto {
+			t.Errorf("automatic promotion %t: GitWriterMoves is %t", auto, c.GitWriterMoves)
+		}
+	}
+}
+
 // The controller of a region with a writer lease runs the loss drill: a
 // declared drill gets its first numbered write on the writer's Git server.
 func TestTheControllerRunsTheLossDrill(t *testing.T) {
