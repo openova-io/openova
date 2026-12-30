@@ -116,13 +116,6 @@
       "agentPods.image.tag=v0.18.1"
     ]
   },
-  "products/agenity-hub/chart": {
-    "set": [
-      "httpRoute.hostnames[0]=hub.example.com",
-      "relay.publicAddress=203.0.113.10"
-    ],
-    "why": "bp-agenity-hub renders its ServiceAccount alone until a sovereign-admin names the hub's host name and the relay's public address."
-  },
   "products/continuum/chart": {
     "set": [
       "continuum.enabled=true",

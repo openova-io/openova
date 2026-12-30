@@ -20,8 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 func pinTestBlueprint(name string, pinned bool) *unstructured.Unstructured {
@@ -98,7 +96,7 @@ func storedRegions(t *testing.T, client *dynamicfake.FakeDynamicClient) []string
 		t.Fatalf("get Application: %v", err)
 	}
 	raw, _, _ := unstructured.NestedSlice(got.Object, "spec", "regions")
-	return instances.Strings(raw)
+	return stringsFromAnySlice(raw)
 }
 
 func TestHandleApplicationUpdate_RegionPinned_422PlacementImmutable(t *testing.T) {

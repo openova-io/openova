@@ -25,9 +25,6 @@ Organization / Application / Blueprint canon.
 > own contract — the `chepherd run` CLI, the `CHEPHERD_*` env vars — is passed
 > through unchanged so the overlaid image keeps working. Only the product identity is rebranded.
 
-> **Workspaces in different places.** The meeting point that joins them, with its
-> relay, is a Blueprint of its own: [`products/agenity-hub`](../agenity-hub/).
-
 ## The journey this enables (UAT 218–223)
 
 1. A User, signed into their Org (passwordless 6-digit PIN), opens the
