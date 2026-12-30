@@ -2510,8 +2510,6 @@ Test harness lives at the D31 acceptance test (PR #2075).
 
 `Continuum` (group `dr.openova.io/v1`) orchestrates switchover with a Cloudflare-KV or DNS-quorum lease witness (anti-split-brain). Schema in `products/continuum/chart/crds/continuum.yaml`. Controller lives in EPIC-6 (#1101).
 
-Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
-
 **Rolling Continuum back to a version before the lease branch.** The lease of a move is a file in Git, `continuum/transitions/<group>.yaml` (in the Sovereign region repository below `clusters/<fqdn>/`), on the branch `continuum-leases` (ADR-0015). On `main` the same path holds a mark, `holder: moved-to-continuum-leases`. An earlier version obeys the mark as a lease of another holder: after a rollback it starts no move of that group, also not when a region is lost, until the mark is removed. The sovereign-admin removes it, per group, with one commit on `main` in the writer's Gitea that deletes the file, when all of this holds:
 
 1. Every region runs the earlier version.
@@ -2530,6 +2528,8 @@ First read the condition's message: it names the step and what it waits for. To 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
 **Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. Find the region whose database is the running primary and name it in every region file on `main`: that ends the state, and a move that is still wanted starts from there.
+
+Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
