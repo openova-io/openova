@@ -192,7 +192,7 @@ export function OwnCloudKeyForm({ request, next, replacing, onStored }: OwnCloud
         }}
         missing={unanswered}
         firstRef={questionRef}
-        hint="With “No” the Sovereign may later replace this key by itself and end it. With “Yes” or “I do not know” it never ends this key."
+        hint="With “No” the Sovereign may later replace this key by itself; this key then stays valid until you delete it. With “Yes” or “I do not know” it never replaces it."
       />
       {error ? (
         <p ref={errorRef} role="alert" tabIndex={-1} data-testid="own-cloud-key-error" className="mt-3 text-[var(--color-danger)]">

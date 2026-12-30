@@ -207,7 +207,7 @@ function CredentialsSection({ profile, optional }: { profile: CloudProfile; opti
             className="text-xs text-[var(--wiz-text-md)]"
             value={store.credentialShared}
             onChange={store.setCredentialShared}
-            hint="With “No” the Sovereign replaces this key by itself after the cutover and ends it. With “Yes” or “I do not know” it never touches it."
+            hint="With “No” the Sovereign replaces this key by itself after the cutover; this key then stays valid until you delete it. With “Yes” or “I do not know” it keeps this key."
           />
         )}
 
