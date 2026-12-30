@@ -12,9 +12,7 @@ metadata:
   labels: {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 rules:
   {{- /* CREATE verbs: in a rule of their own, WITHOUT resourceNames. */}}
-  - apiGroups: [""]
-    resources: ["configmaps"]   # cutover-status ConfigMap is created+updated by every step
-    verbs: ["create"]
+  - {apiGroups: [""], resources: ["configmaps"], verbs: ["create"]}   # cutover-status ConfigMap is created+updated by every step
   - apiGroups: [""]
     resources: ["secrets"]   # the registry-pivot DaemonSet creates dragonfly-harbor-ca
     verbs: ["create"]
@@ -98,18 +96,14 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
     verbs: ["update", "patch"]   # secrets: the registry-pivot DaemonSet patches dragonfly-harbor-ca
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["delete"]   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
+  - {apiGroups: [""], resources: ["pods"], verbs: ["delete"]}   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["delete"]   # #4652 (Refs #4641): registry-pivot rollback (v1) deletes the dragonfly-namespace dragonfly-harbor-ca Secret it created for the dfdaemon registryMirror.cert trust anchor (best-effort, paired with the addr/cert revert)
   - apiGroups: ["apps"]
     resources: ["deployments", "daemonsets", "statefulsets"]
     verbs: ["update", "patch"]   # step 08 (#3695) rolls EVERY external-registry workload under deny-egress to prove fresh-pullability — the restart patches catalyst.openova.io/restartedAt onto the workload's pod template; AND step 04 (#4639) patches the bp-dragonfly dfdaemon DaemonSet + seed-peer StatefulSet hostAliases (registry.<fqdn> -> cilium-gateway ClusterIP) + restartedAt for the Dragonfly upstream flip
-  - apiGroups: ["helm.toolkit.fluxcd.io"]
-    resources: ["helmreleases"]
-    verbs: ["update", "patch"]   # step 03 annotates HelmReleases
+  - {apiGroups: ["helm.toolkit.fluxcd.io"], resources: ["helmreleases"], verbs: ["update", "patch"]}   # step 03 annotates HelmReleases
   {{- /*
    #6309: both kinds need patch here. The hold is a CiliumClusterwideNetworkPolicy, and `kubectl apply`
    over one a killed run left behind is a PATCH, not a POST. tests/rbac-coverage.sh compares resources
