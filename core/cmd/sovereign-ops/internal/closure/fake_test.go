@@ -32,26 +32,28 @@ type fake struct {
 	srv       *httptest.Server
 	ca        string // a PEM file of the server's certificate
 	mu        sync.Mutex
-	manifests map[string]map[string]stored // repo -> digest -> manifest
-	tags      map[string]map[string]string // repo -> tag -> digest
-	blobs     map[string]map[string][]byte // repo -> digest -> bytes
-	uploads   map[string]string            // upload id -> repo
-	login     string                       // when set, every request needs Basic with it, or the Bearer token it gives
-	bearer    bool                         // the login is asked through a Bearer token service
-	reqs      []string                     // "<method> <path>" of every request, logged before its login is checked
-	shakes    atomic.Int32                 // TLS handshakes begun: a client that refuses the certificate leaves one each
-	reads     []string                     // "GET <repo>@<ref>" of every manifest and blob read
-	writes    []string                     // in order: "blob <repo>@<d>", "manifest <repo>@<d>", "tag <repo>:<t> <d>"
-	failWrite func(n int) bool             // when it says so, the n-th write (from 1) answers 500
-	failRead  func(repo, ref string) bool  // when it says so, a GET or HEAD of the manifest repo:ref or repo@ref answers 503
-	missing   func(repo, ref string) bool  // when it says so, a GET of the manifest or the blob ref answers 404: a mirror that has not stored it yet
-	lie       func(repo, ref string) bool  // when it says so, a manifest PUT answers 201 and stores nothing, or kept
-	kept      []byte                       // when set, what a lying PUT stores (under its tag) in place of what it was given
-	tamper    map[string][]byte            // digest -> other bytes served for it
-	realm     string                       // when set, the realm of the Bearer challenge
-	uploadAt  string                       // when set, the base of the upload address a POST answers
-	redirect  string                       // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
-	projects  []string                     // when set, a path below any other project answers 401 without a challenge, as Harbor does
+	manifests map[string]map[string]stored                          // repo -> digest -> manifest
+	tags      map[string]map[string]string                          // repo -> tag -> digest
+	blobs     map[string]map[string][]byte                          // repo -> digest -> bytes
+	uploads   map[string]string                                     // upload id -> repo
+	login     string                                                // when set, every request needs Basic with it, or the Bearer token it gives
+	bearer    bool                                                  // the login is asked through a Bearer token service
+	reqs      []string                                              // "<method> <path>" of every request, logged before its login is checked
+	shakes    atomic.Int32                                          // TLS handshakes begun: a client that refuses the certificate leaves one each
+	reads     []string                                              // "GET <repo>@<ref>" of every manifest and blob read
+	writes    []string                                              // in order: "blob <repo>@<d>", "manifest <repo>@<d>", "tag <repo>:<t> <d>"
+	failWrite func(n int) bool                                      // when it says so, the n-th write (from 1) answers 500
+	failRead  func(repo, ref string) bool                           // when it says so, a GET or HEAD of the manifest repo:ref or repo@ref answers 503
+	missing   func(repo, ref string) bool                           // when it says so, a GET of the manifest or the blob ref answers 404: a mirror that has not stored it yet
+	lie       func(repo, ref string) bool                           // when it says so, a manifest PUT answers 201 and stores nothing, or kept
+	kept      []byte                                                // when set, what a lying PUT stores (under its tag) in place of what it was given
+	refuse    func(repo, ref string) (code int, after, body string) // when code is set, a GET of the manifest or the blob ref answers it
+	tamper    map[string][]byte                                     // digest -> other bytes served for it
+	public    bool                                                  // the token service gives a token without a login too
+	realm     string                                                // when set, the realm of the Bearer challenge
+	uploadAt  string                                                // when set, the base of the upload address a POST answers
+	redirect  string                                                // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
+	projects  []string                                              // when set, a path below any other project answers 401 without a challenge, as Harbor does
 	nwrites   int
 	page      int // when set, a tag list answers at most this many tags a page
 }
@@ -126,6 +128,17 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 	if p == "" {
 		w.WriteHeader(http.StatusOK)
 		return
+	}
+	if i := strings.LastIndex(p, "/"); req.Method == http.MethodGet && f.refuse != nil && i > 0 {
+		repo := strings.TrimSuffix(strings.TrimSuffix(p[:i], "/manifests"), "/blobs")
+		if code, after, body := f.refuse(repo, p[i+1:]); code != 0 {
+			if after != "" {
+				w.Header().Set("Retry-After", after)
+			}
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(body))
+			return
+		}
 	}
 	write := req.Method == http.MethodPut || req.Method == http.MethodPost
 	if write {
@@ -367,6 +380,26 @@ func (f *fake) image(repo string, layers ...string) string {
 	return f.put(repo, digest(b), ociManifestType, b)
 }
 
+// platforms stores an index of one manifest per platform, with its build
+// attestation, as BuildKit writes them, and returns the digests of the index and
+// of each platform's manifest and attestation.
+func (f *fake) platforms(repo, what string, names ...string) (string, map[string][2]string) {
+	out := map[string][2]string{}
+	var ms []any
+	for _, n := range names {
+		img, att := f.image(repo, what+" for "+n), f.image(repo, "attestation of "+what+" for "+n)
+		out[n] = [2]string{img, att}
+		os, arch, _ := strings.Cut(n, "/")
+		ms = append(ms, map[string]any{"mediaType": ociManifestType, "digest": img, "size": 1, "platform": map[string]string{"os": os, "architecture": arch}},
+			map[string]any{"mediaType": ociManifestType, "digest": att, "size": 1, "platform": map[string]string{"os": "unknown", "architecture": "unknown"},
+				"annotations": map[string]string{"vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": img}})
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, _ := json.MarshalIndent(map[string]any{"schemaVersion": 2, "mediaType": ociIndexType, "manifests": ms}, "", "   ")
+	return f.put(repo, digest(b), ociIndexType, b), out
+}
+
 // index stores a multi-platform index of the given manifests.
 func (f *fake) index(repo string, children ...string) string {
 	f.mu.Lock()
@@ -446,7 +479,7 @@ func newKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 func (f *fake) authorized(w http.ResponseWriter, req *http.Request) bool {
 	a := req.Header.Get("Authorization")
 	if f.bearer && req.URL.Path == "/token" {
-		if a != "Basic "+f.login || req.URL.Query().Get("scope") == "" {
+		if (a != "Basic "+f.login && (!f.public || a != "")) || req.URL.Query().Get("scope") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return false
 		}
