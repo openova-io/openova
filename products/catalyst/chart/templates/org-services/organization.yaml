@@ -49,6 +49,11 @@ kind: Deployment
 metadata:
   name: organizations
   namespace: org-services
+  {{- if include "catalyst.organizationsDatabase" . }}
+  annotations:
+    # OpenBao changes the password of the database's login; Reloader then replaces the pod.
+    secretproviderclass.reloader.stakater.com/reload: organizations-db
+  {{- end }}
 spec:
   replicas: 1
   selector:

@@ -49,6 +49,7 @@ q() { yq ea -o=json -I=0 "$1" "$2"; }   # one expression over every document of 
 db='[select(.kind == "Database" and .apiVersion == "postgresql.cnpg.io/v1")]'
 cluster='[select(.kind == "Cluster" and .metadata.name == "org-pg")]'
 pod='[select(.kind == "Deployment" and .metadata.name == "organizations" and .metadata.namespace == "org-services")] | .[0].spec.template.spec'
+follow='[select(.kind == "Deployment" and .metadata.name == "organizations" and .metadata.namespace == "org-services")] | map(.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"])'
 spc='[select(.kind == "SecretProviderClass" and .metadata.name == "organizations-db")]'
 roles='[select(.kind == "ConfigMap" and .metadata.name == "org-pg-openbao-db-roles")]'
 binder='[select(.kind == "Job" and .metadata.namespace == "org-services" and (.metadata.name | test("^openbao-db-bind-")))]'
@@ -79,6 +80,8 @@ for r in one two; do
     '["host org_organizations org_organizations all scram-sha-256","host all org_organizations all reject"]'
   check "2 the CSI volume" "$(q "${pod}"' | [.volumes[] | select(.name == "organizations-db")] | sort_keys(..)' "${f}")" \
     '[{"csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"organizations-db"}},"name":"organizations-db"}]'
+  check "2 a changed password replaces the pod" \
+    "$(q "${follow}" "${f}")" '["organizations-db"]'
   check "2 the class reads the login of this role alone, into two files" \
     "$(q "${spc}"' | map([.metadata.namespace, .spec.parameters.roleName, (.spec.parameters.objects | from_yaml), (.spec | has("secretObjects"))])' "${f}")" \
     '[["org-services","workload",[{"objectName":"username","secretPath":"db/static-creds/org-services.organizations.org_organizations","secretKey":"username"},{"objectName":"password","secretPath":"db/static-creds/org-services.organizations.org_organizations","secretKey":"password"}],false]]'
@@ -106,6 +109,7 @@ none() {  # $1 = label, $2 = render
     "$(q "${cluster}"' | map(select(.spec.managed != null or .spec.postgresql.pg_hba != null)) | length' "$2")" 0
   check "4 $1: no login set up" "$(q "${spc} + ${roles} + ${binder}"' | length' "$2")" 0
   check "4 $1: no volume" "$(q "${pod}"' | [(.volumes // [])[] | select(.name == "organizations-db")] | length' "$2")" 0
+  check "4 $1: no class to follow" "$(q "${follow}"' | map(select(. != null)) | length' "$2")" 0
   check "4 $1: no setting" "$(q "${pod}"' | (.containers[0].env // []) | '"${dbenv}"' | length' "$2")" 0
 }
 echo "[organizations-database] no connection"
