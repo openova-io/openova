@@ -284,6 +284,25 @@ func TestTakesNoOtherIndexForACut(t *testing.T) {
 			}
 		})
 	}
+
+	// A true cut, complete on the registry, of an index the release does not name.
+	other := newFake(t)
+	index, of := other.platforms(toolPath, "another tool", "linux/amd64", "linux/arm64")
+	whole, _, _, err := other.client("").manifest(context.Background(), toolPath, index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := cut(whole, map[string]bool{of["linux/amd64"][0]: true, of["linux/amd64"][1]: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, keep := cutOf(b, index); len(keep) != 2 {
+		t.Fatalf("the cut of the other index is not proven for it: %v", keep)
+	}
+	other.locked(func() { other.put(toolPath, toolTag, ociIndexType, b) })
+	if ev, err := r.run(t, version, other, "--platforms", "linux/amd64"); err == nil || !strings.Contains(err.Error(), toolPath) {
+		t.Errorf("a cut of another index was taken: %q, %v", ev, err)
+	}
 }
 
 // Every region of a Sovereign ends with one digest for each image, whatever its

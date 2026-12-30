@@ -79,13 +79,13 @@ objectStorageEndpoint: ""
 # host (the slot's value while ORIGIN_REGISTRY_HOST is empty): no rule.
 originRegistry: ""
 
-# Where the self-sovereign cutover's copy of the release reads the artifacts of
-# other registries: ORIGIN_PROXY_ENDPOINTS_JSON of contract C5, a JSON object,
-# registry to address, the value slot 06a gives that copy. The allow files of
-# catalyst (the steps that copy) and harbor (the follower region's copy) name
-# each address. Empty: no rule beside the fixed hosts of
-# network-policies.closureEgress.
-originProxyEndpoints: ""
+# The address of the kit of a Sovereign that was made from a candidate, a URL
+# (the kit key CATALOG_URL, which slot 06a gives the self-sovereign cutover's
+# copy of the release as closureCopy.candidateKit): the copy reads the
+# candidate beside it. The allow files of catalyst (the steps that copy) and
+# harbor (the follower region's copy) name its host on the URL's port. Empty:
+# no rule beside the fixed hosts of network-policies.closureEgress.
+releaseKit: ""
 
 # The registry the Dragonfly seed peers fetch from (registryMirror of slot 06)
 # when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets one, a URL. The allow file of

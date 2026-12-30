@@ -214,23 +214,47 @@ for example behind the parent's proxy: the bill, the kit and the packs are then 
 from that registry and everything else from the origin. Step 11 verifies the same
 `closureCopy.version`.
 
-Each artifact is read where a node of this Sovereign would pull it before the
-cutover, by the same three keys (`REGISTRY_PROXY_PROJECTS_JSON`,
-`ORIGIN_PROXY_ENDPOINTS_JSON`, `REGISTRY_PATH_XPKG`; slot 06a passes them): what the
-release lists below the project of a registry is read at that registry's endpoint, at
-the path without the project (with an endpoint that is a Sovereign's own registry, below
-the project). The platform's own artifacts, and with an origin that is a Sovereign's
-registry everything without an endpoint, come from the origin. An image of a registry
-without a project is read at the host the release records for it (`source` in
-`release.yaml`). An artifact none of this gives a source is refused by name before a
-request, unless the Sovereign's registry already holds it. The digests of the signed bill
-decide what is accepted, whatever the source. A follower region's copy asks that region's
-own addresses: `ORIGIN_PROXY_ENDPOINTS_JSON` and, for a candidate, `CATALOG_URL` depend on
-the region's cloud, so step 3 reads both from the follower's own
-`flux-system/sovereign-variables` and hands them to its Job. The same document renders the
-network rules of that region (slot 26), so the copy asks only what they admit. A follower
-whose document cannot be read stops the step by its name. The projects it pushes into are those of
-the registry projects Job of `platform/harbor`; a missing one is named.
+Each artifact is read at its own registry. The platform's own artifacts, the ones
+the release publishes, come from `closureCopy.originHost`. An artifact of another
+registry stands in the release below the project of that registry
+(`REGISTRY_PROXY_PROJECTS_JSON`, `REGISTRY_PATH_XPKG`; slot 06a passes them) and is
+read at that registry, at the path without the project; of a registry without a
+project, at the host the release records for it (`source` in `release.yaml`). It is
+never read through a project of `originHost`: the copy depends on the public
+registries and leaves nothing in the registry of the parent. Docker Hub has a second
+place, `mirror.gcr.io`: what one place refuses, throttles or does not hold is asked at
+the next, and an artifact no place hands out is named with the answer of each. The
+reads carry no login, unless the Sovereign's pull secret holds one for that very host;
+our own private images below the project of `ghcr.io` are read with it, or at a parent's
+registry when that is the origin. The digests of the signed bill decide what is
+accepted, whatever the source. A refused or throttled read is asked again up to six
+times, after pauses of 5 to 80 seconds with jitter or the time the registry names (five
+minutes at most), and no pause ends later than an hour after the copy began; what is in
+the Sovereign's registry already is not read again. An artifact without a source is
+refused by name before a request, unless the Sovereign's registry holds it. The hosts
+are fixed text in the network rules (`network-policies.closureEgress`).
+
+An image of another registry is copied for the platforms the nodes have. Step 3
+reads the operating system and architecture of every node of every region and hands
+the union to the copy (`--platforms`). A registry stores an index only when it holds
+every manifest the index names, so the copied index lists the wanted manifests alone,
+has a digest of its own and carries the release's index, byte for byte, in the
+annotation `io.openova.release.index`: the check of step 11 and every later copy prove
+by it that the index is a cut of the one the signed bill names. Such an image is pulled
+by its tag, and each manifest by its own digest. The digest of the release's index does
+not name it, so an image stays whole when a chart, a provider pack or the kit of the
+release names it by digest, when it has no tag, and when a node or a Pod of any region
+holds it already (`--whole`): one reference then has one digest on every node. A
+follower's copy gets the platforms and the images step 3 kept whole, so the
+registries of both regions hold the same digests. A node pool of another architecture
+needs the copy again before its nodes pull.
+
+A follower region reads a candidate's kit at its own address: `CATALOG_URL` depends on
+the region's cloud, so step 3 reads it from the follower's own
+`flux-system/sovereign-variables` and hands it to its Job. A follower whose document,
+nodes or Pods cannot be read stops the step by its name. The projects the copy pushes
+into are those of the registry projects Job of `platform/harbor`; a missing one is
+named.
 
 No channel is read. Before it copies anything, and so before a node or a Flux source
 changes, step 3 stops when `closureCopy.version` is empty or is not the
@@ -238,7 +262,7 @@ changes, step 3 stops when `closureCopy.version` is empty or is not the
 Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-proxy-projects`). An image that
+(`sovereign-ops closure-copy --help` lists `-whole-out`). An image that
 predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 

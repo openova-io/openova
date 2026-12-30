@@ -34,9 +34,9 @@ that step harbor-prewarm of the cutover stamps into this namespace
 templates/secondary-harbor-prewarm-script-configmap.yaml) runs
 `sovereign-ops closure-copy`: it copies the signed release's closure from the
 origin registry, closureCopy.originHost (ghcr.io; its blobs from
-pkg-containers.githubusercontent.com), and the artifacts of other registries
-where the nodes pull them, .Values.originProxyEndpoints, xpkg.upbound.io and
-nvcr.io (network-policies.closureEgress), and pushes it to
+pkg-containers.githubusercontent.com), a candidate's beside its kit
+(.Values.releaseKit), and the artifacts of other registries at those
+registries themselves (network-policies.closureEgress), and pushes it to
 registry.<sovereignFQDN>, which that step pins to the region's own Gateway,
 so by its DNS name and through the in-cluster gateway on 443; the database
 shared-pg-mesh-rw of namespace shared-data when SOVEREIGN_HARBOR_PG_HOST
@@ -48,10 +48,7 @@ endpoints of auth.<sovereignFQDN>
 (OIDC_ENDPOINT of the core) by its DNS name and through the in-cluster
 gateway on 443; OpenBao on 8200 (the seed and birth Jobs); the API server
 (the Jobs, the configurator, the integrity CronJob, the CNPG instances).
-Left denied: the other upstream registries of the kit (docker.io, quay.io,
-registry.k8s.io, gcr.io, public.ecr.aws): their projects are hosted and
-filled by the cutover's copy, which reads what they hold at the endpoints of
-.Values.originProxyEndpoints.
+Left denied:
 github.com and release-assets.githubusercontent.com: no pod of the namespace
 downloads from them (the follower's prewarm no longer fetches skopeo).
 catalyst-api of namespace catalyst-system and Keycloak of namespace keycloak,

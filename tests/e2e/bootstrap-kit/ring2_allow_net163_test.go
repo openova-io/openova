@@ -175,9 +175,17 @@ var n163Edges = []n162Edge{
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
-	// The artifacts of other registries that copy reads where the nodes pull
-	// them: at an endpoint, or, without one, at their own registry.
+	// A candidate that copy reads beside its kit, and the artifacts of other
+	// registries, which it reads at those registries, never at the parent's.
 	{from: "harbor", to: "dns:parent.example.test", port: 443},
+	{from: "harbor", to: "dns:registry-1.docker.io", port: 443},
+	{from: "harbor", to: "dns:auth.docker.io", port: 443},
+	{from: "harbor", to: "dns:mirror.gcr.io", port: 443},
+	{from: "harbor", to: "dns:quay.io", port: 443},
+	{from: "harbor", to: "dns:registry.k8s.io", port: 443},
+	{from: "harbor", to: "dns:gcr.io", port: 443},
+	{from: "harbor", to: "dns:public.ecr.aws", port: 443},
+	{from: "harbor", to: "dns:xpkg.upbound.io", port: 443},
 	{from: "harbor", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
 	{from: "harbor", to: "dns:nvcr.io", port: 443},
 	{from: "harbor", to: "dns:layers.nvcr.io", port: 443},
@@ -300,10 +308,9 @@ var n163OpenTargets = map[string]string{
 	"kube-system/cilium-gateway-cilium-gateway": "entity:ingress",
 }
 
-// n163Endpoints is the chart value of ORIGIN_PROXY_ENDPOINTS_JSON on a
-// Sovereign whose parent's registry serves every other registry but one.
-const n163Endpoints = `originProxyEndpoints: '{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test","xpkg.upbound.io":"https://xpkg.upbound.io"}'
-`
+// n163Kit is the chart value of CATALOG_URL on a Sovereign that was made from a
+// candidate its parent's registry serves.
+const n163Kit = "releaseKit: https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit\n"
 
 // n163Cutover holds the endpoints of the self-sovereign cutover that move a
 // flow of ring 2: the chart's values with the overrides of slot 06a.
@@ -539,7 +546,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if !readsStore {
 		t.Error("slot 26 does not read objectStorageEndpoint from the key s3-endpoint of the Secret object-storage with an optional valuesFrom: the registry and the backups lose their object storage")
 	}
-	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n"+n163Endpoints)
+	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n"+n163Kit)
 	var slot struct {
 		Enforced []string `yaml:"enforcedNamespaces"`
 	}

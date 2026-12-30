@@ -1101,11 +1101,16 @@ type n164CutoverValues struct {
 }
 
 // n164Also are the hosts a registry or a download answers from beside its
-// own: Docker Hub gives its token at auth.docker.io and its blobs from
-// production.cloudflare.docker.com; ghcr.io serves its blobs from
-// pkg-containers.githubusercontent.com.
+// own: Docker Hub gives its token at auth.docker.io and its blobs from three
+// hosts, and its images lie on mirror.gcr.io too; ghcr.io serves its blobs from
+// pkg-containers.githubusercontent.com; registry.k8s.io from a bucket per region.
 var n164Also = map[string][]string{
-	"docker.io":            {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"},
+	"docker.io": {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com",
+		"docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com", "mirror.gcr.io"},
+	"gcr.io":               {"storage.googleapis.com"},
+	"quay.io":              {"cdn.quay.io", "cdn01.quay.io"},
+	"registry.k8s.io":      n164K8sBuckets(),
+	"public.ecr.aws":       {"d5l0dvt14r5h8.cloudfront.net"},
 	"registry-1.docker.io": {"auth.docker.io", "production.cloudflare.docker.com"},
 	"index.docker.io":      {"auth.docker.io", "production.cloudflare.docker.com"},
 	"ghcr.io":              {"pkg-containers.githubusercontent.com"},
@@ -1113,18 +1118,53 @@ var n164Also = map[string][]string{
 	"nvcr.io":              {"layers.nvcr.io"},
 }
 
-// n164Endpoints is ORIGIN_PROXY_ENDPOINTS_JSON on a Sovereign whose parent's
-// registry serves every other registry but the one of the Crossplane packages.
-const n164Endpoints = `{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test","xpkg.upbound.io":"https://xpkg.upbound.io"}`
+// n164K8sBuckets are the hosts registry.k8s.io redirects a blob to.
+func n164K8sBuckets() []string {
+	out := []string{"us-west1-docker.pkg.dev", "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.amazonaws.com"}
+	for _, r := range strings.Fields(`af-south-1 ap-east-1 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-south-1 ap-south-2
+		ap-southeast-1 ap-southeast-2 ap-southeast-3 ap-southeast-4 ap-southeast-5 ap-southeast-6 ap-southeast-7 ca-central-1 ca-west-1
+		eu-central-1 eu-central-2 eu-north-1 eu-south-1 eu-south-2 eu-west-1 eu-west-3 il-central-1 me-central-1 mx-central-1
+		sa-east-1 us-east-1 us-east-2 us-west-1 us-west-2`) {
+		out = append(out, "prod-registry-k8s-io-"+r+".s3.dualstack."+r+".amazonaws.com")
+	}
+	return out
+}
+
+// n164Kit is CATALOG_URL on a Sovereign that was made from a candidate its
+// parent's registry serves.
+const n164Kit = "https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit"
+
+// n164Registries are the addresses the cutover's copy reads the artifacts of
+// other registries at: each registry the contract's fixture gives a project
+// (REGISTRY_PROXY_PROJECTS_JSON), and nvcr.io, the source of one image of the
+// release.
+func n164Registries(t *testing.T, root string) []string {
+	t.Helper()
+	var fixture struct {
+		Variables map[string]string `yaml:"variables"`
+	}
+	raw := n164Read(t, root, "infra", "providers", "_contract", "fixtures", "single-region.tfvars.json")
+	projects := map[string]string{}
+	if err := yaml.Unmarshal([]byte(raw), &fixture); err != nil {
+		t.Fatal(err)
+	} else if err := yaml.Unmarshal([]byte(fixture.Variables["REGISTRY_PROXY_PROJECTS_JSON"]), &projects); err != nil || len(projects) < 5 {
+		t.Fatalf("the fixture's REGISTRY_PROXY_PROJECTS_JSON names %d registries: %v", len(projects), err)
+	}
+	out := []string{"https://nvcr.io"}
+	for name := range projects {
+		out = append(out, "https://"+name)
+	}
+	return out
+}
 
 // n164CutoverDialers are the pods of namespace catalyst that dial the
 // outside source each key of the cutover's values names (the reference text
 // of the key in the pod's template in brackets): the release fetches the
 // upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
 // release (which runs the candidate's step 03 as its prewarm) copy from the
-// origin registry with sovereign-ops closure-copy (closureCopy.originHost), and
-// the artifacts of other registries from the endpoints the nodes pull them at
-// or, without one, from their own (closureCopy.originProxyEndpointsJSON).
+// origin registry with sovereign-ops closure-copy (closureCopy.originHost), a
+// candidate beside its kit (closureCopy.candidateKit), and the artifacts of
+// other registries from those registries (closureCopy.proxyProjectsJSON).
 // The CronJob pack-push of the kit is no template of the cutover, but its pod
 // runs in the same namespace and reads the provider pack from the same origin
 // (ORIGIN_REGISTRY_HOST) until the cutover.
@@ -1132,9 +1172,10 @@ const n164Endpoints = `{"docker.io":"https://parent.example.test","quay.io":"htt
 // allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
-	"upstream.repoURL":                     {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost":               {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
-	"closureCopy.originProxyEndpointsJSON": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"upstream.repoURL":              {"app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost":        {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
+	"closureCopy.candidateKit":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.proxyProjectsJSON": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
 }
 
 // n164PackPush is the pod label by which allow-catalyst selects pack-push.
@@ -1143,9 +1184,10 @@ const n164PackPush = "app.kubernetes.io/name=pack-push"
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
 var n164Reference = map[string]string{
-	"upstream.repoURL":                     "upstream.repoURL",
-	"closureCopy.originHost":               "bp-self-sovereign-cutover.closureCopyEnv",
-	"closureCopy.originProxyEndpointsJSON": "closureCopy.originProxyEndpointsJSON",
+	"upstream.repoURL":              "upstream.repoURL",
+	"closureCopy.originHost":        "bp-self-sovereign-cutover.closureCopyEnv",
+	"closureCopy.candidateKit":      "closureCopy.candidateKit",
+	"closureCopy.proxyProjectsJSON": "bp-self-sovereign-cutover.closureCopyEnv",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and
@@ -1247,12 +1289,12 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	if got, zones := n164HelmValue(t, root, "26-network-policies.yaml", "parentDomains"), n164HelmValue(t, root, "11-powerdns.yaml", "zones"); got != "${PARENT_DOMAINS_YAML:=[]}" || zones != "${PARENT_DOMAINS_YAML}" {
 		t.Errorf("slot 26 sets parentDomains to %v and slot 11 its zones to %v; both must read the kit key PARENT_DOMAINS_YAML", got, zones)
 	}
-	for _, slot := range [][]string{{"26-network-policies.yaml", "originProxyEndpoints"}, {"06a-bp-self-sovereign-cutover.yaml", "closureCopy", "originProxyEndpointsJSON"}} {
-		if got := n164HelmValue(t, root, slot[0], slot[1:]...); got != "${ORIGIN_PROXY_ENDPOINTS_JSON:=}" {
-			t.Errorf("%s sets %v to %v; the copy and the rules that let it out must both read ORIGIN_PROXY_ENDPOINTS_JSON", slot[0], slot[1:], got)
+	for _, slot := range [][]string{{"26-network-policies.yaml", "releaseKit"}, {"06a-bp-self-sovereign-cutover.yaml", "closureCopy", "candidateKit"}} {
+		if got := n164HelmValue(t, root, slot[0], slot[1:]...); got != "${CATALOG_URL:=}" {
+			t.Errorf("%s sets %v to %v; the copy and the rules that let it out must both read CATALOG_URL", slot[0], slot[1:], got)
 		}
 	}
-	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"originProxyEndpoints": n164Endpoints})
+	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"releaseKit": n164Kit})
 	if failed != "" {
 		t.Fatalf("helm template bp-network-policies with the ring enforced: %s", failed)
 	}
@@ -1296,9 +1338,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls := map[string][]string{
-		"upstream.repoURL":                     {c.Upstream.RepoURL},
-		"closureCopy.originHost":               {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
-		"closureCopy.originProxyEndpointsJSON": {"https://parent.example.test", "https://xpkg.upbound.io", "https://nvcr.io"},
+		"upstream.repoURL":              {c.Upstream.RepoURL},
+		"closureCopy.originHost":        {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
+		"closureCopy.candidateKit":      {n164Kit},
+		"closureCopy.proxyProjectsJSON": n164Registries(t, root),
 	}
 	if c.ClosureCopy.OriginHost == "" || c.ClosureCopy.OriginScheme == "" {
 		urls["closureCopy.originHost"] = nil
@@ -1405,7 +1448,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// the pods of egress-block-test must find
 	// them closed too.
 	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com",
-		"xpkg.upbound.io", "d3qrbvrml4iuq4.cloudfront.net", "nvcr.io", "layers.nvcr.io"}
+		"xpkg.upbound.io", "d3qrbvrml4iuq4.cloudfront.net", "nvcr.io", "layers.nvcr.io", "gcr.io", "storage.googleapis.com",
+		"quay.io", "cdn.quay.io", "registry.k8s.io", "us-west1-docker.pkg.dev", "prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com",
+		"public.ecr.aws", "d5l0dvt14r5h8.cloudfront.net"}
+	grantedElsewhere = append(grantedElsewhere, n164Also["docker.io"]...)
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
 		dynamicNot = append(dynamicNot, n164Edge{from: testJob, to: "dns:" + h, port: 443})
 		if !n164DeniedFor(denials, "catalyst", h, "egress-block-test") {
