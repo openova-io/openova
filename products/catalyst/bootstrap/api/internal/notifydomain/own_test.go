@@ -164,6 +164,7 @@ func TestOwnPublishWithoutAnAddress(t *testing.T) {
 		"no registry":       "",
 		"registry is empty": `{"regions":[]}`,
 		"address is no IP":  `{"regions":[{"egressAddresses":["a +all"]}]}`,
+		"none is routed":    `{"regions":[{"egressAddresses":["10.0.0.7","fd00::7"]},{"egressAddresses":["100.64.0.7"]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			const old = "v=spf1 ip4:192.0.2.1 -all"
@@ -177,11 +178,61 @@ func TestOwnPublishWithoutAnAddress(t *testing.T) {
 			if n.status.State != OwnWaiting || !strings.Contains(n.status.Reason, "registry") {
 				t.Errorf("status %+v", n.status)
 			}
+			if name == "none is routed" && !strings.Contains(n.status.Reason, "is routed on the internet: 10.0.0.7, fd00::7, 100.64.0.7") {
+				t.Errorf("the reason names no address: %q", n.status.Reason)
+			}
 			if n.writes != 1 || len(n.values("_dmarc."+ownDomain)) != 1 || len(n.values("b._domainkey."+ownDomain)) != 1 {
 				t.Errorf("%d writes, zone %v", n.writes, n.sets)
 			}
 			if got := n.values(ownDomain); !slices.Equal(got, []string{old}) {
 				t.Errorf("apex TXT %q", got)
+			}
+		})
+	}
+}
+
+// TestOwnPublishNamesOnlyRoutedAddresses: an address that no receiver can see as
+// the sender does not go into the SPF record. The documentation ranges stand for
+// the public addresses.
+func TestOwnPublishNamesOnlyRoutedAddresses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		unseen []string
+		public string
+		want   string
+	}{
+		"IPv4": {
+			unseen: []string{
+				"10.0.0.7", "172.16.0.7", "172.31.255.7", "192.168.0.7", // private
+				"100.64.0.7", "100.127.255.7", // shared
+				"169.254.0.7", // link-local
+				"127.0.0.1", "0.0.0.0", "0.0.0.7", "192.0.0.7", "198.18.0.7", "224.0.0.7", "240.0.0.7", "255.255.255.255",
+			},
+			public: "198.51.100.70",
+			want:   "ip4:198.51.100.70",
+		},
+		"IPv6": {
+			unseen: []string{
+				"fc00::7", "fd00::7", // private
+				"fe80::7", // link-local
+				"::1", "::", "ff02::7", "64:ff9b::a00:7",
+				"::ffff:10.0.0.7", "::ffff:100.64.0.7", // IPv4 written as IPv6
+			},
+			public: "2001:db8::7",
+			want:   "ip6:2001:db8::7",
+		},
+		"IPv4 written as IPv6": {public: "::ffff:198.51.100.70", want: "ip4:198.51.100.70"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registry := `{"regions":[{"egressAddresses":["` + strings.Join(append(tc.unseen, tc.public), `","`) + `"]}]}`
+			n := &nameServer{sets: map[string][]powerdns.Record{}}
+			if _, err := ownPublisher(n, map[string]string{KeyOwn: ownJSON, KeyOwnDKIM: ownDKIM("b25l")}, &registry).Publish(context.Background(), ownDomain); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := n.values(ownDomain), []string{"v=spf1 " + tc.want + " -all"}; !slices.Equal(got, want) {
+				t.Errorf("SPF %q, want %q", got, want)
+			}
+			if n.status.State != OwnPublished {
+				t.Errorf("status %+v", n.status)
 			}
 		})
 	}
