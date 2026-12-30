@@ -311,9 +311,12 @@ func TestStoreLosesAnAnswer(t *testing.T) {
 	}
 	_, total := run(t, 0)
 	for n := 1; n <= total; n++ {
-		if c, _ := run(t, n); len(c.cloud.keys) != 1 || !c.works(c.inUse()) {
-			t.Errorf("write %d: the cloud has %s, calls %s", n, c.cloud.has(), c.cloud.changes())
-		}
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			if c, _ := run(t, n); len(c.cloud.keys) != 1 || !c.works(c.inUse()) {
+				t.Errorf("the cloud has %s, calls %s", c.cloud.has(), c.cloud.changes())
+			}
+		})
 	}
 }
 
@@ -416,7 +419,23 @@ func TestAWorkingKeyStays(t *testing.T) {
 							}
 							c.lasting(what, had)
 						}
-						c.slots(48, hour)
+						// unnamed is a working key of this Sovereign that nothing uses or names.
+						unnamed := func() bool {
+							return c.works(newAK) && c.inUse() != newAK && !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK))
+						}
+						// Three runs in a row with nothing left to move or to say are the end.
+						for run, calm := 0, 0; run < 48 && calm < 3; run++ {
+							c.slots(1, hour)
+							calm++
+							if s := c.saga(); at == "" || s.Back != "" || s.Step > 0 && s.Step < 7 || !c.works(c.inUse()) || unnamed() {
+								calm = 0
+							}
+							for _, ak := range c.readerKeys() {
+								if !c.works(ak) {
+									calm = 0
+								}
+							}
+						}
 						c.effects = -1 << 30
 						c.lasting("the end", had)
 						left := false
@@ -433,7 +452,7 @@ func TestAWorkingKeyStays(t *testing.T) {
 							}
 						}
 						c.paired()
-						if c.works(newAK) && c.inUse() != newAK && !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK)) {
+						if unnamed() {
 							t.Errorf("the key this Sovereign made works, is not in use and is named nowhere: %s", c.status()[ckKeyNotice])
 						}
 					})
