@@ -143,6 +143,9 @@ func (c *ckRun) inspect(ctx context.Context, signer map[string]string) (ckIdenti
 	return i, nil
 }
 
+// errKept is a new key that is not deleted: its owner marked it.
+var errKept = errors.New("something else uses the new key, so it is not deleted")
+
 // change is the one way the saga switches, switches back or deletes a key. It
 // refuses every key this Sovereign did not record, and the key in use.
 func (c *ckRun) change(ctx context.Context, verb string, signer map[string]string, id string) error {
@@ -163,6 +166,13 @@ func (c *ckRun) change(ctx context.Context, verb string, signer map[string]strin
 		}
 		if id == s.KeyID && (s.Owner || verb != "own-key-delete") {
 			return fmt.Errorf("%s: the new key is not ended by the product", verb)
+		}
+		if id == s.KeyID {
+			if marked, err := c.marked(ctx, s.Fingerprint); err != nil {
+				return err
+			} else if marked {
+				return errKept
+			}
 		}
 		if id == s.FirstKeyID && (s.EndBy != ckBySovereign || s.ReplacedAt == "" || s.DisableIntentAt == "") {
 			return fmt.Errorf("%s: the old key is not the Sovereign's to end now", verb)

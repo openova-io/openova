@@ -1,0 +1,504 @@
+package pivot
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bucket"
+)
+
+// The two promises of the replacement that outlast any single step: a key that
+// is marked as shared is neither switched off nor deleted, and no step takes the
+// last key that works away from the store or from a reader.
+
+func (c *ckWorld) knows(creds map[string]string, name, user string) {
+	c.cloud.names[creds["access_key"]] = name
+	c.cloud.keys[creds["access_key"]] = &ckCloudKey{creds: creds, user: user, made: c.now}
+}
+
+// say is what the console's routes do: a fingerprint into one lasting list.
+func (c *ckWorld) say(name string, creds map[string]string) {
+	path, next := c.ownPath()+"-shared", map[string]interface{}{}
+	for k, v := range c.kv[path] {
+		next[k] = v
+	}
+	next[name] = []interface{}{fpOf(creds)}
+	c.kv[path] = next
+	c.versions[path]++
+}
+
+// slots runs n scheduled runs with a gap before each.
+func (c *ckWorld) slots(n int, gap time.Duration) {
+	for i := 0; i < n; i++ {
+		c.now = c.now.Add(gap)
+		c.slot()
+	}
+}
+
+func (c *ckWorld) works(ak string) bool { k := c.cloud.keys[ak]; return k != nil && !k.off }
+
+// TestMarkedWhileSwitchedOff: a mark on a key that is switched off switches it
+// on again in the next run, not after the days without a reader that misses it.
+func TestMarkedWhileSwitchedOff(t *testing.T) {
+	c := newCkWorld(t)
+	c.upTo(9)
+	c.now = c.now.Add(10 * time.Minute)
+	c.say(ckListShared, ownKeyFix)
+	if c.check(); !c.works(firstAK) || c.notice() != whyShared || c.status()[ckKeyDisabledAt] != "" {
+		t.Errorf("the cloud has %s, notice %s, off since %q", c.cloud.has(), c.notice(), c.status()[ckKeyDisabledAt])
+	}
+	if c.slots(90, 6*hour); c.cloud.changes() != "make by first, disable first by new, enable first by new" {
+		t.Errorf("calls %s", c.cloud.changes())
+	}
+}
+
+// TestMarkInsideTheSwitchOff: the mark comes after the last reading and before
+// the cloud's answer, which may be lost.
+func TestMarkInsideTheSwitchOff(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		c := newCkWorld(t)
+		c.cloud.lost["disable"] = lost
+		if !lost {
+			delete(c.cloud.lost, "disable")
+		}
+		c.cloud.before = func(verb string) {
+			if verb == "disable" {
+				c.say(ckListShared, ownKeyFix)
+			}
+		}
+		c.until(hour, 3*day, "switched off", func() bool { return strings.Contains(c.cloud.changes(), "disable") })
+		if lost {
+			c.slots(1, 10*time.Minute)
+		}
+		if !c.works(firstAK) || c.notice() != whyShared {
+			t.Errorf("answer lost %v: the cloud has %s, notice %s, %v", lost, c.cloud.has(), c.notice(), c.err)
+		}
+	}
+}
+
+// TestNewKeyMarkedShared: the way back leaves a new key whose owner marked it.
+func TestNewKeyMarkedShared(t *testing.T) {
+	for _, measured := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the owner enters a key, measured %v", measured), func(t *testing.T) {
+			c := newCkWorld(t)
+			c.cloud.measured = measured
+			c.upTo(7)
+			if !measured {
+				c.slots(24, day)
+			}
+			c.say(ckListShared, newKeyFix)
+			c.check()
+			c.knows(key3Fix, "entered", "someone")
+			c.enter(key3Fix, false)
+			c.slots(30, hour)
+			if !c.works(newAK) || strings.Contains(c.cloud.changes(), "delete new") {
+				t.Errorf("a key marked shared was deleted: %s; the cloud has %s", c.cloud.changes(), c.cloud.has())
+			}
+			if c.inUse() != key3Fix["access_key"] {
+				t.Errorf("in use %s, notice %s, %v", c.cloud.name(c.inUse()), c.notice(), c.err)
+			}
+			named := false
+			for _, l := range c.saga().Left {
+				named = named || l.Reason == whyShared && l.KeyIDEnd == keyEnd(newAK)
+			}
+			if !named {
+				t.Errorf("the key left valid is named nowhere: %v", c.saga().Left)
+			}
+		})
+	}
+	t.Run("a reader is refused", func(t *testing.T) {
+		c := newCkWorld(t)
+		c.up[peerID].refusedAK = newAK
+		c.onPut = func(_ string, data map[string]interface{}) {
+			if data["back"] != nil {
+				c.onPut = nil
+				c.say(ckListShared, newKeyFix)
+			}
+		}
+		c.until(10*time.Minute, day, "marked", func() bool { return c.onPut == nil })
+		c.slots(48, hour)
+		if !c.works(newAK) || c.inUse() != firstAK {
+			t.Errorf("calls %s, in use %s", c.cloud.changes(), c.cloud.name(c.inUse()))
+		}
+		// The user is at the cloud's limit now; nobody is told to delete the key.
+		if c.notice() != whyShared || !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK)) {
+			t.Errorf("notice %s", c.status()[ckKeyNotice])
+		}
+	})
+	t.Run("an entered key, marked, then another one", func(t *testing.T) {
+		c := newCkWorld(t)
+		c.knows(newKeyFix, "new", "u")
+		c.enter(newKeyFix, false)
+		c.upTo(6)
+		c.say(ckListShared, newKeyFix)
+		c.knows(key3Fix, "entered", "u")
+		c.enter(key3Fix, false)
+		c.until(hour, 3*day, "on the third key", func() bool { return c.inUse() == key3Fix["access_key"] })
+		if l := c.saga().Left; len(l) != 1 || l[0].Reason != whyShared {
+			t.Errorf("left %v", l)
+		}
+	})
+}
+
+// TestNoticeAfterTheMark: whoever marks the old key is not told any more that it
+// may be deleted, whoever was to end it.
+func TestNoticeAfterTheMark(t *testing.T) {
+	for _, api := range []string{"caller", "none"} {
+		c := newCkWorld(t)
+		c.cloud.measured = false
+		before := whyUnread
+		if c.api(api); api == "none" {
+			before = whyStillValid
+			c.knows(newKeyFix, "new", "u")
+			c.enter(newKeyFix, false)
+		}
+		c.upTo(7)
+		if c.slots(36, 6*hour); c.notice() != before {
+			t.Fatalf("api %s: notice %s", api, c.notice())
+		}
+		c.say(ckListShared, ownKeyFix)
+		if c.check(); c.notice() != whyShared {
+			t.Errorf("api %s: notice %s after the mark", api, c.notice())
+		}
+		if c.slots(120, 6*hour); c.notice() != whyShared || !c.works(firstAK) {
+			t.Errorf("api %s: 30 days after the mark: notice %s, calls %s", api, c.notice(), c.cloud.changes())
+		}
+	}
+}
+
+// TestUnmeasured: a cloud whose report of a last use counts as no answer never
+// loses a key to a guess; the owner's word ends it, and only without a use.
+func TestUnmeasured(t *testing.T) {
+	t.Run("nobody says anything", func(t *testing.T) {
+		c := newCkWorld(t)
+		c.cloud.measured = false
+		for i := 0; i < 90*4; i++ {
+			c.slot()
+			switch i % 7 {
+			case 2:
+				c.check()
+			case 4:
+				c.monthly()
+			}
+			c.now = c.now.Add(6 * hour)
+		}
+		if c.cloud.changes() != "make by first" || c.notice() != whyUnread {
+			t.Errorf("calls %s, notice %s", c.cloud.changes(), c.notice())
+		}
+	})
+	told := func(t *testing.T) *ckWorld {
+		c := newCkWorld(t)
+		c.cloud.measured = false
+		c.upTo(7)
+		c.until(6*hour, 9*day, "told", func() bool { return c.notice() == whyUnread })
+		return c
+	}
+	t.Run("the owner says that nothing else uses it", func(t *testing.T) {
+		c := told(t)
+		c.say(ckListUnused, ownKeyFix)
+		if c.check(); c.works(firstAK) {
+			t.Fatalf("not switched off: notice %s, %v", c.notice(), c.ev)
+		}
+		if c.slots(6*4, 6*hour); !strings.HasSuffix(c.cloud.changes(), "disable first by new") {
+			t.Fatalf("deleted before seven days: %s", c.cloud.changes())
+		}
+		c.settled()
+		if c.cloud.changes() != fullRun || c.cloud.has() != "new" {
+			t.Errorf("calls %s", c.cloud.changes())
+		}
+	})
+	t.Run("the cloud reports a use", func(t *testing.T) {
+		c := told(t)
+		c.say(ckListUnused, ownKeyFix)
+		for i := 0; i < 40; i++ {
+			c.cloud.keys[firstAK].used = c.now
+			c.slots(1, 6*hour)
+		}
+		if !c.works(firstAK) || c.notice() != whyUsed {
+			t.Errorf("calls %s, notice %s", c.cloud.changes(), c.notice())
+		}
+	})
+	t.Run("the mark wins", func(t *testing.T) {
+		c := told(t)
+		c.say(ckListUnused, ownKeyFix)
+		c.say(ckListShared, ownKeyFix)
+		c.check()
+		if c.slots(60, 6*hour); c.cloud.changes() != "make by first" || c.notice() != whyShared {
+			t.Errorf("calls %s, notice %s", c.cloud.changes(), c.notice())
+		}
+	})
+}
+
+// TestMistypedKeyInAReplacement: an entered key the cloud refuses is taken out
+// before any key in use is touched, its owner is told, and the replacement goes
+// on to its end.
+func TestMistypedKeyInAReplacement(t *testing.T) {
+	for step := 3; step <= 7; step++ {
+		c := newCkWorld(t)
+		if step == 3 {
+			c.monthly() // records the replacement and makes nothing
+		} else {
+			c.upTo(step)
+		}
+		c.enter(key3Fix, false)
+		c.slots(1, 10*time.Minute)
+		if c.kv[c.ownPath()+"-next"] != nil || c.notice() != whyRefused || !strings.Contains(c.status()[ckKeyNotice], keyEnd(key3Fix["access_key"])) || c.saga().Back != "" {
+			t.Errorf("step %d: notice %s, back %q", step, c.status()[ckKeyNotice], c.saga().Back)
+		}
+		c.settled()
+		if c.cloud.changes() != fullRun || c.inUse() != newAK {
+			t.Errorf("step %d: calls %s", step, c.cloud.changes())
+		}
+	}
+	// Beside an old key that is its owner's to end, the key in use stays too.
+	c := newCkWorld(t)
+	c.mark(ownKeyFix, "true")
+	c.knows(newKeyFix, "new", "u")
+	c.enter(newKeyFix, false)
+	c.upTo(7)
+	c.enter(key3Fix, false)
+	if c.slots(1, hour); c.inUse() != newAK || c.saga().Step < 7 || c.kv[c.ownPath()+"-next"] != nil {
+		t.Errorf("in use %s, step %d", c.cloud.name(c.inUse()), c.saga().Step)
+	}
+}
+
+// TestStopOnTheWayBack ends the process after every effect of a way back.
+func TestStopOnTheWayBack(t *testing.T) {
+	start := func(t *testing.T) *ckWorld {
+		c := newCkWorld(t)
+		c.upTo(7)
+		c.knows(key3Fix, "entered", "u")
+		c.enter(key3Fix, false)
+		c.effects = 0
+		return c
+	}
+	c := start(t)
+	c.settled()
+	for n := 1; n <= c.effects; n++ {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			c := start(t)
+			c.die = n
+			c.settled()
+			if c.cloud.has() != "entered" || c.inUse() != key3Fix["access_key"] {
+				t.Errorf("after %q: the cloud has %s, in use %s", c.diedAfter, c.cloud.has(), c.cloud.name(c.inUse()))
+			}
+		})
+	}
+}
+
+// TestStoreLosesAnAnswer: every write the store takes and whose answer is lost.
+func TestStoreLosesAnAnswer(t *testing.T) {
+	run := func(t *testing.T, n int) (*ckWorld, int) {
+		c, i := newCkWorld(t), 0
+		c.failPut = func(path string, data map[string]interface{}) bool {
+			if data == nil {
+				return false
+			}
+			if i++; i != n {
+				return false
+			}
+			must(c.t, c.world.put(context.Background(), path, data))
+			return true
+		}
+		c.settled()
+		return c, i
+	}
+	_, total := run(t, 0)
+	for n := 1; n <= total; n++ {
+		if c, _ := run(t, n); len(c.cloud.keys) != 1 || !c.works(c.inUse()) {
+			t.Errorf("write %d: the cloud has %s, calls %s", n, c.cloud.has(), c.cloud.changes())
+		}
+	}
+}
+
+// ownStorage gives the object storage a key of its own, as another pack does.
+func (c *ckWorld) ownStorage() {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei", "main.tf"))
+	must(c.t, err)
+	c.opts.bucket = func(_, _, name, _, _ string) bucket.Reader { return ckBucket{c, strings.TrimPrefix(name, "bucket-")} }
+	c.packs["huawei"]["main.tf"] = storageLine.ReplaceAllStringFunc(string(b), func(l string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(l, "var.huawei_access_key", "x_key.obj.id"), "var.huawei_secret_key", "x_key.obj.secret")
+	})
+}
+
+// readerKeys are the keys the readers take from the cluster's Secrets.
+func (c *ckWorld) readerKeys() []string {
+	out := []string{c.inUse()}
+	for _, id := range []string{selfFix, peerID} {
+		out = append(out, c.up[id].data[bringUpSecret]["huawei-ak"], c.up[id].data["kube-system/vpc-podcidr-route-reconciler-credentials"]["HW_AK"])
+	}
+	return out
+}
+
+// lasting is the promise at one moment: where the cloud still accepts a key that
+// the store held once, which had collects, the store holds such a key, and a
+// reader on a key that does not work is being moved to one that does.
+func (c *ckWorld) lasting(what string, had map[string]bool) {
+	store, held, lost := jsonOf(c.kv), 0, ""
+	for ak, k := range c.cloud.keys {
+		switch {
+		case !c.works(ak):
+		case strings.Contains(store, k.creds["secret_key"]):
+			had[ak] = true
+			held++
+		case had[ak]:
+			lost += " " + c.cloud.name(ak)
+		}
+	}
+	if held == 0 {
+		if lost != "" {
+			c.t.Errorf("after %q: the store holds no key that works and lost%s", what, lost)
+		}
+		return
+	}
+	for _, ak := range c.readerKeys() {
+		moving := c.saga().State == ckReplacing && !c.saga().Rest || c.kv[c.ownPath()+"-next"] != nil
+		if !c.works(ak) && !moving {
+			c.t.Errorf("after %q: a reader holds %s, which does not work, and nothing moves it; the cloud has %s", what, c.cloud.name(ak), c.cloud.has())
+		}
+	}
+}
+
+// TestAWorkingKeyStays lets the first key end at the cloud after every single
+// effect of a way back, alone or together with the end of the process at that
+// effect or at the next one, for every kind of key the owner may have entered.
+func TestAWorkingKeyStays(t *testing.T) {
+	entered := []string{"another key", "a mistyped one after it", "none"}
+	start := func(t *testing.T, kind string, own bool) *ckWorld {
+		c := newCkWorld(t)
+		if own {
+			c.ownStorage()
+		}
+		// whole asks for more than can be true once the first key has ended.
+		c.unchecked = true
+		if kind == "none" {
+			c.up[peerID].refusedAK = newAK // the way back begins by itself
+			return c
+		}
+		c.upTo(7)
+		c.knows(key3Fix, "entered", "u")
+		c.enter(key3Fix, false)
+		if kind != entered[0] {
+			c.onPut = func(_ string, data map[string]interface{}) {
+				if data["back"] != nil {
+					c.onPut = nil
+					delete(c.cloud.keys, key3Fix["access_key"])
+				}
+			}
+		}
+		return c
+	}
+	for _, kind := range entered {
+		for _, own := range []bool{false, true} {
+			c := start(t, kind, own)
+			c.effects = 0
+			c.slots(6, hour)
+			for n := 1; n <= c.effects; n++ {
+				for stop := 0; stop <= 2; stop++ {
+					t.Run(fmt.Sprintf("%s, own storage key %v, effect %d, stop %d", kind, own, n, stop), func(t *testing.T) {
+						t.Parallel()
+						c := start(t, kind, own)
+						if c.effects = 0; stop > 0 {
+							c.die = n + stop - 1
+						}
+						at, had := "", map[string]bool{}
+						c.each = func(what string) {
+							if c.effects == n {
+								delete(c.cloud.keys, firstAK)
+								c.cloud.gone[firstAK], at = true, what
+								c.up[peerID].refusedAK = ""
+							}
+							c.lasting(what, had)
+						}
+						c.slots(48, hour)
+						c.effects = -1 << 30
+						c.lasting("the end", had)
+						left := false
+						for ak := range had {
+							left = left || c.works(ak)
+						}
+						if !left {
+							return // The new key was deleted or not yet made, and none was entered.
+						}
+						for _, ak := range c.readerKeys() {
+							if !c.works(ak) {
+								t.Fatalf("the first key ended after %q, the process after %q: a reader holds %s, the cloud has %s, notice %s, %v",
+									at, c.diedAfter, c.cloud.name(ak), c.cloud.has(), c.notice(), c.err)
+							}
+						}
+						c.paired()
+						if c.works(newAK) && c.inUse() != newAK && !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK)) {
+							t.Errorf("the key this Sovereign made works, is not in use and is named nowhere: %s", c.status()[ckKeyNotice])
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestNoKeyWorks: with both keys refused the owner is asked for one, and the one
+// entered then is taken although the first key can never go back.
+func TestNoKeyWorks(t *testing.T) {
+	c := newCkWorld(t)
+	c.up[peerID].refusedAK = newAK
+	c.unchecked = true
+	c.onPut = func(_ string, data map[string]interface{}) {
+		if data["back"] != nil {
+			delete(c.cloud.keys, firstAK)
+			delete(c.cloud.keys, newAK)
+		}
+	}
+	c.until(10*time.Minute, day, "told", func() bool { return c.notice() == whyRefused })
+	c.onPut, c.up[peerID].refusedAK = nil, ""
+	c.enter(key3Fix, false) // mistyped
+	if c.slots(1, hour); c.notice() != whyRefused || c.kv[c.ownPath()+"-next"] != nil {
+		t.Errorf("notice %s", c.notice())
+	}
+	c.knows(key3Fix, "entered", "u")
+	c.enter(key3Fix, false)
+	c.slots(6, hour)
+	for _, ak := range c.readerKeys() {
+		if ak != key3Fix["access_key"] {
+			t.Errorf("a reader holds %s, %v", c.cloud.name(ak), c.err)
+		}
+	}
+}
+
+// TestOvertakenRun: a run whose Lease ended while it rolled the nodes comes back
+// to a record that another run wrote, and stops.
+func TestOvertakenRun(t *testing.T) {
+	c := newCkWorld(t)
+	c.unchecked = true
+	roll, nested := c.opts.roll, false
+	var rec string
+	c.opts.roll = func(ctx context.Context, args []string) (int, string, error) {
+		if !nested && c.saga().Step == 6 && c.saga().MovedAt != "" {
+			nested = true
+			c.now = c.now.Add(50 * time.Minute) // longer than the Lease of 38 minutes
+			c.knows(key3Fix, "entered", "u")
+			c.enter(key3Fix, false)
+			for i := 0; i < 3; i++ {
+				c.check()
+				c.now = c.now.Add(11 * time.Minute)
+			}
+			rec = jsonOf(c.kv[c.ownPath()+"-minted"])
+		}
+		return roll(ctx, args)
+	}
+	c.slot()
+	if !nested || c.saga().KeyID == "" || jsonOf(c.kv[c.ownPath()+"-minted"]) != rec {
+		t.Fatalf("the overtaken run wrote the record: %v", c.err)
+	}
+	c.unchecked = false
+	c.until(hour, 30*day, "settled", func() bool { return c.state() == ckSettled })
+	if c.inUse() != key3Fix["access_key"] || c.cloud.has() != "entered" {
+		t.Errorf("in use %s, the cloud has %s", c.cloud.name(c.inUse()), c.cloud.has())
+	}
+}

@@ -231,6 +231,7 @@ type ckWorld struct {
 
 	// die ends the process after the n-th effect; 0 never.
 	die, effects int
+	each         func(what string) // runs after every effect
 	dead         bool
 	diedAfter    string
 
@@ -321,6 +322,9 @@ func (c *ckWorld) alive() {
 // effect is one thing the run did to the world outside its process.
 func (c *ckWorld) effect(what string) {
 	c.effects++
+	if c.each != nil {
+		c.each(what)
+	}
 	if c.effects == c.die {
 		c.dead, c.diedAfter = true, what
 		panic(ckDead{what})
@@ -351,17 +355,14 @@ func (c *ckWorld) sync() {
 		if c.stuck[id] || len(c.versionsHad) <= c.failTries {
 			continue
 		}
-		s := c.kv
-		if id != selfFix {
-			s = c.peer
+		fp := c.pairOf(id)
+		if len(v) != 16+1+8+1+2 && len(v) != 16+1+8+1+4 {
+			c.t.Errorf("region %s: the version %s has another form", id, v)
 		}
-		pair := map[string]string{}
-		for k, x := range s[cloudvalues.ReaderPath(snapReader)] {
-			pair[k] = fmt.Sprint(x)
-		}
-		fp := bringup.Fingerprint(pair)
-		if len(v) != 16+1+8+1+2 && len(v) != 16+1+8+1+4 || v[:16] != fp[:16] {
-			c.t.Errorf("region %s: the version %s asks for a pair the region's store does not hold", id, v)
+		if v[:16] != fp[:16] {
+			// A run that ended between the pair and its version: the command
+			// etcd-snapshot-key changes nothing on the node then and is retryable.
+			continue
 		}
 		u.cpNodes[id+"-cp1"] = fp
 		if !c.held[id] {
@@ -443,6 +444,7 @@ type ckAPI struct {
 func (a ckAPI) Put(ctx context.Context, path string, body []byte) (int, []byte, error) {
 	a.c.alive()
 	code, out, err := a.upRegion.Put(ctx, path, body)
+	a.served(path)
 	a.c.effect(a.name + " put " + path)
 	return code, out, err
 }
@@ -450,6 +452,7 @@ func (a ckAPI) Put(ctx context.Context, path string, body []byte) (int, []byte, 
 func (a ckAPI) Post(ctx context.Context, path string, body []byte) (int, []byte, error) {
 	a.c.alive()
 	code, out, err := a.upRegion.Post(ctx, path, body)
+	a.served(path)
 	a.c.effect(a.name + " post " + path)
 	return code, out, err
 }
@@ -693,4 +696,40 @@ func (c *ckWorld) upTo(n int) {
 func (c *ckWorld) settled() {
 	c.t.Helper()
 	c.until(5*time.Hour, 20*24*time.Hour, "settled", func() bool { return c.state() == ckSettled })
+	c.paired()
+}
+
+// paired holds the store of every region to the pair its version asks for.
+func (c *ckWorld) paired() {
+	c.t.Helper()
+	for id := range c.up {
+		c.pairedIn(id)
+	}
+}
+
+func (c *ckWorld) pairedIn(id string) {
+	c.t.Helper()
+	if v := c.up[id].config["version"]; v != "" && v[:16] != c.pairOf(id)[:16] {
+		c.t.Errorf("region %s: the version %s asks for a pair the region's store does not hold", id, v)
+	}
+}
+
+// pairOf is the fingerprint of the pair in a region's store.
+func (c *ckWorld) pairOf(id string) string {
+	s := c.kv
+	if id != selfFix {
+		s = c.peer
+	}
+	pair := map[string]string{}
+	for k, x := range s[cloudvalues.ReaderPath(snapReader)] {
+		pair[k] = fmt.Sprint(x)
+	}
+	return bringup.Fingerprint(pair)
+}
+
+// served holds a write of the version to its order: the pair comes first.
+func (a ckAPI) served(path string) {
+	if strings.Contains(path, "/namespaces/"+snapNamespace+"/configmaps") {
+		a.c.pairedIn(a.name)
+	}
 }

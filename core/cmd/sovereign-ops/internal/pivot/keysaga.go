@@ -120,6 +120,7 @@ type ckSaga struct {
 	Fails            int               `json:"fails,omitempty"`
 	Rest             bool              `json:"rest,omitempty"`
 	Backups          map[string]string `json:"backups,omitempty"`
+	Refused          *ckLeft           `json:"refused,omitempty"` // an entered key that was not used; the replacement went on
 	Left             []ckLeft          `json:"left,omitempty"`
 }
 
@@ -149,6 +150,7 @@ func when(s string) time.Time {
 type ckRun struct {
 	*rotationRun
 	saga    *ckSaga
+	version int  // the store's version of the record, 0 for none
 	waiting *key // a key the owner entered that no replacement uses yet
 	left    []ckLeft
 	pack    ckPack
@@ -232,10 +234,11 @@ func (c *ckRun) open(ctx context.Context) error {
 // load reads the record of the replacement and the key the owner entered.
 func (c *ckRun) load(ctx context.Context) error {
 	c.saga, c.waiting = nil, nil
-	rec, err := c.kv.get(ctx, c.mintedPath())
+	rec, version, err := c.vs().getVersion(ctx, c.mintedPath())
 	if err != nil {
 		return fmt.Errorf("read %s/%s: %w", kvMount, c.mintedPath(), err)
 	}
+	c.version = version
 	if state := rec["state"]; state == ckReplacing || state == ckUndone {
 		raw, err := json.Marshal(rec)
 		if err != nil {
@@ -264,6 +267,9 @@ func (c *ckRun) load(ctx context.Context) error {
 	return nil
 }
 
+// save writes the record over the version this run read or wrote last. A run
+// that outlived its Lease finds another version there and stops before its next
+// step: the record is the fencing token of the replacement.
 func (c *ckRun) save(ctx context.Context) error {
 	c.saga.State, c.saga.Left = ckReplacing, c.left
 	raw, err := json.Marshal(c.saga)
@@ -274,18 +280,31 @@ func (c *ckRun) save(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return err
 	}
-	if err := c.kv.put(ctx, c.mintedPath(), rec); err != nil {
+	return c.write(ctx, rec)
+}
+
+func (c *ckRun) write(ctx context.Context, rec map[string]interface{}) error {
+	err := c.vs().putVersion(ctx, c.mintedPath(), rec, c.version)
+	if errors.Is(err, errVersion) {
+		err = ops.Transient(err)
+	}
+	if err != nil {
 		return fmt.Errorf("record the replacement at %s/%s: %w", kvMount, c.mintedPath(), err)
 	}
+	c.version++
 	return nil
 }
 
-// drop ends the record. The keys left to their owner outlive it.
+// drop ends the record. The keys left to their owner outlive it. The write
+// before the removal, which has no version, stops a run that another one overtook.
 func (c *ckRun) drop(ctx context.Context) error {
+	if err := c.save(ctx); err != nil {
+		return err
+	}
 	if err := c.vs().remove(ctx, c.mintedPath()); err != nil {
 		return fmt.Errorf("remove %s/%s: %w", kvMount, c.mintedPath(), err)
 	}
-	c.saga = nil
+	c.saga, c.version = nil, 0
 	if len(c.left) == 0 {
 		return nil
 	}
@@ -293,7 +312,7 @@ func (c *ckRun) drop(ctx context.Context) error {
 	for _, l := range c.left {
 		left = append(left, map[string]interface{}{"reason": l.Reason, "keyIdEnd": l.KeyIDEnd, "since": l.Since})
 	}
-	return c.kv.put(ctx, c.mintedPath(), map[string]interface{}{"state": ckUndone, "left": left})
+	return c.write(ctx, map[string]interface{}{"state": ckUndone, "left": left})
 }
 
 // early tells why a scheduled run has nothing to do now, "" when it has.
@@ -430,7 +449,9 @@ func (c *ckRun) ask(ctx context.Context) error {
 		}
 	}
 	if c.saga != nil {
-		c.leave()
+		if err := c.leave(ctx); err != nil {
+			return err
+		}
 		c.saga = nil
 	}
 	if c.waiting != nil {
@@ -546,6 +567,9 @@ func (c *ckRun) only(i ckIdentity, first string) error {
 		if k.KeyID == first {
 			continue
 		}
+		if c.isLeft(whyShared, k.KeyID) {
+			return &ckRest{reason: whyShared, keyID: k.KeyID, detail: "the user has a second key, which something else uses, so this Sovereign cannot make a new one"}
+		}
 		reason, detail := whyUnconfirmed, "the user has a second key that this Sovereign did not record; it is not touched"
 		if len(i.Keys) >= c.pack.KeysPerIdentity && (c.saga == nil || c.saga.MakeAt == "") {
 			reason, detail = whyLimit, "the user has as many keys as the cloud allows"
@@ -596,21 +620,9 @@ func (c *ckRun) endBy(ctx context.Context, k key) (string, error) {
 func (c *ckRun) enter(ctx context.Context, cur key) error {
 	next := *c.waiting
 	fp := c.print(next.creds)
-	c.old = cur
-	why := c.whole(next.creds)
-	if id := c.keyID(next.creds); why == "" && (fp == "" || fp == c.print(cur.creds) || id != "" && id == c.keyID(cur.creds)) {
-		why = "it is the key in use"
-	}
-	rec, err := c.kv.get(ctx, c.sharedPath())
-	if err != nil {
-		return fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err)
-	}
-	ended, err := list(rec, ckListReplaced)
+	why, err := c.unfit(ctx, cur)
 	if err != nil {
 		return err
-	}
-	if why == "" && holds(ended, fp) {
-		why = "this Sovereign ended that key before"
 	}
 	if why != "" {
 		return c.refuse(ctx, fp, c.keyID(next.creds), why)
@@ -625,6 +637,67 @@ func (c *ckRun) enter(ctx context.Context, cur key) error {
 		c.waiting = nil
 	}
 	return err
+}
+
+// unfit tells, without a call to the cloud, why the entered key cannot follow
+// the keys in use, "" when it can.
+func (c *ckRun) unfit(ctx context.Context, inUse ...key) (string, error) {
+	creds := c.waiting.creds
+	fp, id := c.print(creds), c.keyID(creds)
+	for _, k := range inUse {
+		if k.creds == nil {
+			continue // Not made yet.
+		}
+		c.old = k
+		if why := c.whole(creds); why != "" {
+			return why, nil
+		}
+		if fp == "" || fp == c.print(k.creds) || id != "" && id == c.keyID(k.creds) {
+			return "it is a key in use", nil
+		}
+	}
+	rec, err := c.kv.get(ctx, c.sharedPath())
+	if err != nil {
+		return "", fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err)
+	}
+	ended, err := list(rec, ckListReplaced)
+	if err == nil && holds(ended, fp) {
+		return "this Sovereign ended that key before", nil
+	}
+	return "", err
+}
+
+// usable judges and probes the entered key before a key in use is touched for
+// it. One that cannot be used is taken out of the store and its owner is told;
+// the running replacement goes on with the key it has.
+func (c *ckRun) usable(ctx context.Context) (bool, error) {
+	keys := []key{c.newKey()}
+	if !c.saga.over() {
+		first, err := c.firstKey(ctx)
+		if err != nil {
+			return false, err
+		}
+		keys = append(keys, first)
+	}
+	why, err := c.unfit(ctx, keys...)
+	if err != nil {
+		return false, err
+	}
+	creds := c.waiting.creds
+	if why == "" {
+		ok, err := c.accepted(ctx, creds)
+		if err != nil || ok {
+			return ok, err
+		}
+		why = "the cloud refuses it"
+	}
+	if err := c.takeNext(ctx, c.print(creds)); err != nil {
+		return false, err
+	}
+	c.waiting = nil
+	c.saga.Refused = &ckLeft{Reason: whyRefused, KeyIDEnd: keyEnd(c.keyID(creds)), Since: c.stamp()}
+	c.ev = append(c.ev, "the entered key is not used: "+why+"; the running replacement goes on")
+	return false, c.save(ctx)
 }
 
 // refuse takes an entered key back out of the store and tells the owner.
@@ -699,12 +772,36 @@ func (c *ckRun) newKey() key {
 }
 
 // leave notes the first key as one left to its owner.
-func (c *ckRun) leave() {
+func (c *ckRun) leave(ctx context.Context) error {
+	return c.leaveKey(ctx, c.saga.FirstKeyID, c.saga.FirstFingerprint, c.saga.EndBy == ckByNobody)
+}
+
+// leaveKey notes a key as left to its owner, who is asked to delete it only
+// where nothing else is known to use it.
+func (c *ckRun) leaveKey(ctx context.Context, id, fp string, shared bool) error {
+	if !shared {
+		var err error
+		if shared, err = c.marked(ctx, fp); err != nil {
+			return err
+		}
+	}
 	reason := whyStillValid
-	if c.saga.EndBy == ckByNobody {
+	if shared {
 		reason = whyShared
 	}
-	c.left = append(c.left, ckLeft{Reason: reason, KeyIDEnd: keyEnd(c.saga.FirstKeyID), Since: c.stamp()})
+	if !c.isLeft(reason, id) {
+		c.left = append(c.left, ckLeft{Reason: reason, KeyIDEnd: keyEnd(id), Since: c.stamp()})
+	}
+	return nil
+}
+
+func (c *ckRun) isLeft(reason, id string) bool {
+	for _, l := range c.left {
+		if l.Reason == reason && l.KeyIDEnd == keyEnd(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // advance carries the replacement on. It returns nil when the replacement is
@@ -713,20 +810,37 @@ func (c *ckRun) advance(ctx context.Context) error {
 	s := c.saga
 	s.Rest = false
 	if c.waiting != nil && s.Back == "" && !s.off() && s.Step < 10 {
+		ok, err := c.usable(ctx)
+		if err != nil {
+			return err
+		}
 		switch {
+		case !ok:
 		case s.over():
 			// Nothing is written back; the notice goes on naming the old key.
-			c.leave()
+			if err := c.leave(ctx); err != nil {
+				return err
+			}
 			return c.drop(ctx)
 		case !s.NoBack:
-			s.Back = "the owner entered another key"
+			s.Back, s.Refused = "the owner entered another key", nil
 			if err := c.save(ctx); err != nil {
 				return err
+			}
+		default:
+			// The first key was refused. Where the new one works, the entered key
+			// follows it; where it does not, the entered one is the only one.
+			if ok, err := c.accepted(ctx, s.Credentials); err != nil {
+				return err
+			} else if !ok {
+				return c.drop(ctx)
 			}
 		}
 	}
 	if s.Back != "" {
-		return c.goBack(ctx)
+		if err := c.goBack(ctx); !errors.Is(err, errTurned) {
+			return err
+		}
 	}
 	steps := map[int]func(context.Context) error{3: c.make, 4: c.probeNew, 5: c.move, 6: c.carried, 7: c.quiet, 8: c.switchOff, 9: c.delete}
 	for s.Step < 10 {
@@ -737,7 +851,10 @@ func (c *ckRun) advance(ctx context.Context) error {
 			return err
 		}
 		if s.Back != "" {
-			return c.goBack(ctx)
+			if err := c.goBack(ctx); !errors.Is(err, errTurned) {
+				return err
+			}
+			continue
 		}
 		s.Step++
 		s.Fails = 0
@@ -831,20 +948,8 @@ func (c *ckRun) make(ctx context.Context) error {
 // probeNew is step 5.
 func (c *ckRun) probeNew(ctx context.Context) error {
 	s := c.saga
-	for end := c.now().Add(2 * time.Minute); ; {
-		ok, err := c.accepts(ctx, s.Credentials)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
-		}
-		if !c.now().Before(end) {
-			break
-		}
-		if err := c.o.clock.Sleep(ctx, 15*time.Second); err != nil {
-			return ops.Transient(err)
-		}
+	if ok, err := c.accepted(ctx, s.Credentials); err != nil || ok {
+		return err
 	}
 	if !s.Owner {
 		return c.wrong(ctx, ops.Transient(errors.New("the cloud does not accept the new key yet; no reader has it")))
@@ -857,6 +962,20 @@ func (c *ckRun) probeNew(ctx context.Context) error {
 		return err
 	}
 	return &ckRest{reason: whyRefused, keyID: id, detail: "the cloud refuses the entered key; nothing was changed"}
+}
+
+// accepted asks for two minutes whether the cloud accepts a key: a key just made
+// may not be known everywhere yet.
+func (c *ckRun) accepted(ctx context.Context, creds map[string]string) (bool, error) {
+	for end := c.now().Add(2 * time.Minute); ; {
+		ok, err := c.accepts(ctx, creds)
+		if err != nil || ok || !c.now().Before(end) {
+			return ok, err
+		}
+		if err := c.o.clock.Sleep(ctx, 15*time.Second); err != nil {
+			return false, ops.Transient(err)
+		}
+	}
 }
 
 // record is a key as the store holds it. A key whose record had no mark gets
@@ -961,7 +1080,8 @@ func (c *ckRun) tidy(ctx context.Context) error {
 
 // goBack is the compensation of steps 4 to 8: the first key back at every
 // reader in every region, read back there, and only then the new key deleted,
-// unless the owner made it.
+// unless the owner made it or marked it as one that something else uses. It ends
+// in errTurned where the cloud refuses the first key.
 func (c *ckRun) goBack(ctx context.Context) error {
 	s := c.saga
 	first, err := c.firstKey(ctx)
@@ -974,12 +1094,7 @@ func (c *ckRun) goBack(ctx context.Context) error {
 			return err
 		}
 		if !ok {
-			why := s.Back
-			s.Back, s.NoBack = "", true
-			if err := c.save(ctx); err != nil {
-				return err
-			}
-			return ops.Transient(fmt.Errorf("the cloud refuses the first key, so the replacement is not taken back and goes on; it stopped at: %s", why))
+			return c.turnRound(ctx)
 		}
 		if err := c.install(ctx, first); err != nil {
 			return err
@@ -1001,8 +1116,21 @@ func (c *ckRun) goBack(ctx context.Context) error {
 			return err
 		}
 	}
+	if len(s.Credentials) > 0 {
+		// The readers may have taken hours. From here on the record's copy of the
+		// new key goes away, so the first key must work now.
+		if ok, err := c.accepts(ctx, first.creds); err != nil {
+			return err
+		} else if !ok {
+			return c.turnRound(ctx)
+		}
+	}
 	if !s.Owner && s.KeyID != "" {
-		if err := c.change(ctx, "own-key-delete", first.creds, s.KeyID); err != nil && ckCode(err) != codeNoKey {
+		err := c.change(ctx, "own-key-delete", first.creds, s.KeyID)
+		if errors.Is(err, errKept) {
+			err = c.leaveKey(ctx, s.KeyID, s.Fingerprint, true)
+		}
+		if err != nil && ckCode(err) != codeNoKey {
 			return err
 		}
 	}
@@ -1013,7 +1141,9 @@ func (c *ckRun) goBack(ctx context.Context) error {
 	}
 	why, owner, id := s.Back, s.Owner, s.KeyID
 	if owner && c.waiting != nil {
-		c.left = append(c.left, ckLeft{Reason: whyStillValid, KeyIDEnd: keyEnd(id), Since: c.stamp()})
+		if err := c.leaveKey(ctx, id, s.Fingerprint, false); err != nil {
+			return err
+		}
 	}
 	if err := c.drop(ctx); err != nil {
 		return err
@@ -1026,6 +1156,41 @@ func (c *ckRun) goBack(ctx context.Context) error {
 		return &ckRest{reason: whyRefused, keyID: id, detail: "the first key is back at every reader: " + why}
 	}
 	return ops.Transient(fmt.Errorf("the replacement was taken back and the first key is in use everywhere: %s", why))
+}
+
+// errTurned ends a way back whose first key the cloud refuses: the replacement
+// goes on to the new key in the same run.
+var errTurned = errors.New("the cloud refuses the first key, so the replacement is not taken back and goes on")
+
+// turnRound leaves the way back. The steps that move the readers are done again,
+// because the way back may have moved any of them to the first key.
+func (c *ckRun) turnRound(ctx context.Context) error {
+	s := c.saga
+	ok, err := c.accepted(ctx, s.Credentials)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Neither key works, so nothing that works can be lost.
+		if c.waiting != nil {
+			if ok, err = c.usable(ctx); err != nil {
+				return err
+			}
+			if ok {
+				return c.drop(ctx)
+			}
+		}
+		return &ckPause{until: c.now(), reason: whyRefused, keyID: s.FirstKeyID, detail: "the cloud refuses the key in use and the new one; no reader can work before another key is entered"}
+	}
+	c.ev = append(c.ev, errTurned.Error()+"; it stopped at: "+s.Back)
+	s.Back, s.NoBack = "", true
+	if s.Step > 5 {
+		s.Step, s.CarriedAt, s.ReplacedAt, s.CountFrom = 5, "", "", ""
+	}
+	if err := c.save(ctx); err != nil {
+		return err
+	}
+	return errTurned
 }
 
 // snapVersion names a key pair of the etcd snapshots for the units that take

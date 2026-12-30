@@ -497,6 +497,9 @@ func (c *ckRun) restOver(ctx context.Context) error {
 			return nil
 		}
 	}
+	if err := c.leaveMarked(ctx); err != nil {
+		return err
+	}
 	return &ckRest{reason: whyStillValid, keyID: s.FirstKeyID, detail: "every reader runs on the new key and the cloud still accepts the old one, which only its owner can delete"}
 }
 
@@ -506,6 +509,9 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	s := c.saga
 	if s.over() {
 		return c.restOver(ctx)
+	}
+	if err := c.leaveMarked(ctx); err != nil {
+		return err
 	}
 	hour := c.now().Add(time.Hour)
 	if err := c.storageView(ctx); err != nil {
@@ -548,7 +554,15 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	from := when(s.CountFrom)
 	late := c.now().Sub(from) >= ckLong
 	used, why := lastUse(i, k, when(s.FirstKeyUsedAt))
+	said := false
 	if why != "" {
+		if said, err = c.isListed(ctx, ckListUnused, s.FirstFingerprint); err != nil {
+			return err
+		}
+	}
+	// The owner's word stands in for a report that cannot be read, and for no
+	// more: a use that is reported counts, and so does every other check.
+	if why != "" && !said {
 		p := &ckPause{until: hour, detail: "the cloud's report of the first key's last use counts as no answer: " + why}
 		if late {
 			p.reason, p.keyID = whyUnread, s.FirstKeyID
@@ -610,7 +624,21 @@ func (c *ckRun) foreign(ctx context.Context, why string) error {
 	return &ckRest{reason: whyStillValid, keyID: c.saga.FirstKeyID, detail: why + "; nothing is switched off, its owner is asked"}
 }
 
-// leaveAlone is the end of steps 9 and 10 for a first key whose marks no longer
+// leaveMarked leaves the first key at once when a mark says by now that something
+// else uses it. A mark that cannot be read changes nothing here: it is judged
+// directly before the calls that end the key.
+func (c *ckRun) leaveMarked(ctx context.Context) error {
+	first, err := c.firstKey(ctx)
+	if err != nil {
+		return err
+	}
+	if m, why := c.markOnce(ctx, first.creds); m == ckShared {
+		return c.leaveAlone(ctx, m, why)
+	}
+	return nil
+}
+
+// leaveAlone is the end of steps 8 to 10 for a first key whose marks no longer
 // say that this Sovereign alone uses it: switched on again if it was off, and
 // left.
 func (c *ckRun) leaveAlone(ctx context.Context, m ckMark, why string) error {
@@ -725,6 +753,10 @@ func (c *ckRun) switchOff(ctx context.Context) error {
 			return ops.Transient(errors.New("the cloud does not list the old key as switched off yet"))
 		}
 	}
+	// The mark may have changed inside the call, or while its answer was lost.
+	if err := c.leaveMarked(ctx); err != nil {
+		return err
+	}
 	s.HealthyAt = c.stamp()
 	return c.tell(ctx, map[string]string{ckKeyDisabledAt: s.DisableIntentAt, ckKeyState: ckDisabled})
 }
@@ -786,6 +818,9 @@ func (c *ckRun) delete(ctx context.Context) error {
 		}
 		return &ckPause{until: c.now(), detail: "the old key was switched on by something else; the time without use counts again"}
 	}
+	if err := c.leaveMarked(ctx); err != nil {
+		return err
+	}
 	if err := c.look(ctx); err != nil {
 		return c.unhealthy(ctx, err)
 	}
@@ -816,18 +851,19 @@ func (c *ckRun) delete(ctx context.Context) error {
 		}
 		return ops.Transient(err)
 	}
+	if i, err = c.inspect(ctx, s.Credentials); err != nil {
+		return noCall(err)
+	}
+	if k, ok = i.key(s.FirstKeyID); !ok || k.Active {
+		return noCall(errors.New("the cloud no longer lists the old key as switched off; it is not deleted"))
+	}
+	// Nothing stands between this reading and the call that nothing undoes.
 	m, why, err := c.markFirst(ctx)
 	if err != nil {
 		return noCall(err)
 	}
 	if m != ckAlone {
 		return c.leaveAlone(ctx, m, why)
-	}
-	if i, err = c.inspect(ctx, s.Credentials); err != nil {
-		return noCall(err)
-	}
-	if k, ok = i.key(s.FirstKeyID); !ok || k.Active {
-		return noCall(errors.New("the cloud no longer lists the old key as switched off; it is not deleted"))
 	}
 	if err := c.change(ctx, "own-key-delete", s.Credentials, s.FirstKeyID); err != nil && ckCode(err) != codeNoKey {
 		if ckCode(err) < codeUnsupported {

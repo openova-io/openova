@@ -165,6 +165,14 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 		}
 		facts[ckKeyNotice] = n
 	}
+	if c.saga != nil && c.saga.Refused != nil {
+		r := c.saga.Refused
+		n, merr := c.noticeJSON(r.Reason, "0000"+r.KeyIDEnd, r.Since, "the entered key is not used; the running replacement was not touched and goes on")
+		if merr != nil {
+			return merr
+		}
+		facts[ckKeyNotice] = n
+	}
 	state := c.end
 	if c.saga != nil {
 		facts[ckKeyStep] = strconv.Itoa(c.saga.Step)

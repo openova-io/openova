@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
@@ -60,12 +61,13 @@ func (p *pivot) print(creds map[string]string) string {
 }
 
 // sharedPath holds the lists of the keys that count as shared for good and of
-// those a replacement ended, by fingerprint. Both are only added to.
+// those a replacement ended, by fingerprint. The lists are only added to.
 func (p *pivot) sharedPath() string { return p.ownKeyPath() + "-shared" }
 
 const (
 	ckListShared   = "fingerprints"
 	ckListReplaced = "replaced"
+	ckListUnused   = "unused" // the owner says that nothing else uses the key
 )
 
 // ckMark is what the marks of a key say. Only ckAlone lets the product end it.
@@ -193,6 +195,32 @@ func (c *ckRun) markOnce(ctx context.Context, creds map[string]string) (ckMark, 
 		return ckAlone, alone + " says that this Sovereign alone uses it"
 	}
 	return ckShared, "nothing says that this Sovereign alone uses it"
+}
+
+// marked tells whether the owner marked a key as one that something else uses.
+// It asks the lasting list and the Sovereign's variables only: they alone speak
+// of a key that no record holds as the key in use or the one before it.
+func (c *ckRun) marked(ctx context.Context, fp string) (bool, error) {
+	shared, err := c.isListed(ctx, ckListShared, fp)
+	if err != nil || shared {
+		return shared, err
+	}
+	vars, err := c.d.cluster.configMap(ctx, "flux-system", "sovereign-variables")
+	if err != nil {
+		return false, ops.Transient(err)
+	}
+	m, ok := says(vars["CLOUD_CREDENTIAL_SHARED"], strings.TrimSpace(vars["CLOUD_CREDENTIAL_FINGERPRINT"]), fp)
+	return ok && m != ckAlone, nil
+}
+
+// isListed tells whether one list of the record at sharedPath holds fp.
+func (c *ckRun) isListed(ctx context.Context, name, fp string) (bool, error) {
+	rec, err := c.kv.get(ctx, c.sharedPath())
+	if err != nil {
+		return false, ops.Transient(fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err))
+	}
+	l, err := list(rec, name)
+	return fp != "" && holds(l, fp), err
 }
 
 // addTo adds fp to one list of the record at sharedPath and leaves everything
