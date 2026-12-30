@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T05:45:06Z` |
+| Last refreshed | `2026-12-30T06:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T06:18 | [#11787](https://github.com/openova-io/openova/pull/11787) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T05:13 | [#11786](https://github.com/openova-io/openova/pull/11786) | #7087 | docs(plan): rows from the first whole run of the acceptance  |
 | 2026-12-30T05:13 | [#11785](https://github.com/openova-io/openova/pull/11785) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T05:13 | [#11784](https://github.com/openova-io/openova/pull/11784) | #7087 | fix(gate): the browser tests run once, stay signed in and ju |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-29T14:36 | [#11758](https://github.com/openova-io/openova/pull/11758) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
 | 2026-12-29T14:25 | [#11757](https://github.com/openova-io/openova/pull/11757) | #7087 | docs(plan): a row for the key store's Pod template and the l |
 | 2026-12-29T13:43 | [#11756](https://github.com/openova-io/openova/pull/11756) | #7087 | fix(bootstrap-kit): the shared databases do not wait on a Co |
-| 2026-12-29T13:43 | [#11755](https://github.com/openova-io/openova/pull/11755) | #7087 | fix(kyverno): a slow first image pull no longer ends the fir |
 
 ---
 
