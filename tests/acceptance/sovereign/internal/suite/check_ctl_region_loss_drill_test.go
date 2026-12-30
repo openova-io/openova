@@ -2,6 +2,8 @@ package suite
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +22,10 @@ const lossRecord = `{"drill":"d1","lostRegion":"region-a","measuredBy":"region-b
 
 const lossDeclared = "declared clusters/sovereign.example/continuum/drill.yaml\n"
 
-func TestRegionLossDrillStep(t *testing.T) {
+func TestRegionLossTimesCheck(t *testing.T) {
+	if _, ok := registry[regionLossTimesID]; !ok || regionLossTimesID != "CTL-G13" {
+		t.Fatalf("check %s is not registered", regionLossTimesID)
+	}
 	change := func(old, new string) string {
 		if !strings.Contains(lossRecord, old) {
 			t.Fatalf("the record holds no %s", old)
@@ -29,43 +34,68 @@ func TestRegionLossDrillStep(t *testing.T) {
 	}
 	good := change("d1", "d1")
 	for name, c := range map[string]struct {
-		a, b string // the answers of region-a and region-b
-		want string // a part of the reason
-		not  string // what the reason must not say
+		a, b   string // the answers of region-a and region-b
+		steps  string // the status of each step
+		want   string // a part of the check's reason
+		status string
 	}{
-		"no drill":                 {"", "", regionLossNoDrill, ""},
-		"declared, never recorded": {lossDeclared, "", "is declared and no region recorded it", ""},
-		"Git within the numbers, the rest not measured": {"", good, regionLossUnmeasured, "drill d1"},
-		"armed":                     {change(`"recovered"`, `"armed"`), "", "d1 is armed and measured nothing", ""},
-		"failed":                    {"", change(`"recovered"`, `"failed","reason":"nothing was lost"`), "d1 is failed and measured nothing: nothing was lost", ""},
-		"the newest record decides": {strings.Replace(change(`"recovered"`, `"expired"`), "10:06:41Z", "11:06:41Z", 1), good, "is expired", ""},
+		"no drill":                 {"", "", "SKIP", regionLossNoDrill, Skip},
+		"declared, never recorded": {lossDeclared, "", "SKIP", "not judged: a loss drill is declared and no region recorded it", Skip},
+		"Git within the numbers, the rest not measured": {"", good, "PASS PASS SKIP SKIP SKIP", regionLossNotMeasured, Skip},
+		"armed":                     {change(`"recovered"`, `"armed"`), "", "SKIP", `d1 is "armed" and measured nothing`, Skip},
+		"failed":                    {"", change(`"recovered"`, `"failed","reason":"nothing was lost"`), "SKIP", `d1 is "failed" and measured nothing: nothing was lost`, Skip},
+		"the newest record decides": {strings.Replace(change(`"recovered"`, `"expired"`), "10:06:41Z", "11:06:41Z", 1), good, "SKIP", `is "expired"`, Skip},
 		"an older copy on the returned region": {strings.Replace(change(`"recovered"`, `"armed"`), "10:06:41Z", "10:00:40Z", 1), good,
-			regionLossUnmeasured, "armed"},
-		"Git too late":                   {"", change("10:06:40Z", "10:10:41Z"), "accepted commits after 10m1s, more than 10m0s", ""},
-		"no commit reached the survivor": {"", change(`"found":{"seq":3,"writtenAt":"2026-12-28T10:00:40Z"`, `"found":{"seq":0,"writtenAt":"0001-01-01T00:00:00Z"`), "the survivor holds none of the drill's commits", ""},
-		"commits lost for 61 s":          {"", change(`"lostAt":"2026-12-28T10:01:00Z"`, `"lostAt":"2026-12-28T10:01:41Z"`), "up to 1m1s of commits are lost, more than 1m0s", ""},
-		"accepted before the loss":       {"", change("10:06:40Z", "10:00:50Z"), "not in the order of a loss", ""},
-		"no confirmed write":             {"", change(`{"seq":3`, `{"seq":0`), "not in the order of a loss", ""},
-		"Git is not measured":            {"", change(`"git"`, `"other"`), "the record holds no times of Git", ""},
-		"the script prints an error":     {"", "fatal: bad object\n", `printed "fatal: bad object", not a drill`, ""},
+			"PASS PASS SKIP SKIP SKIP", regionLossNotMeasured, Skip},
+		"Git at the limit": {"", change("10:06:40Z", "10:10:40Z"), "PASS PASS SKIP SKIP SKIP", regionLossNotMeasured, Skip},
+		"Git too late":     {"", change("10:06:40Z", "10:10:41Z"), "PASS FAIL SKIP SKIP SKIP", "accepted commits after 10m1s, more than 10m0s", Fail},
+		"no commit reached the survivor": {"", change(`"found":{"seq":3,"writtenAt":"2026-12-28T10:00:40Z"`, `"found":{"seq":0,"writtenAt":"0001-01-01T00:00:00Z"`),
+			"PASS FAIL SKIP SKIP SKIP", "the survivor holds none of the drill's commits", Fail},
+		"commits lost for 61 s": {"", change(`"lostAt":"2026-12-28T10:01:00Z"`, `"lostAt":"2026-12-28T10:01:41Z"`),
+			"PASS FAIL SKIP SKIP SKIP", "up to 1m1s of commits are lost, more than 1m0s", Fail},
+		"accepted before the loss":   {"", change("10:06:40Z", "10:00:50Z"), "PASS FAIL SKIP SKIP SKIP", "not in the order of a loss", Fail},
+		"no confirmed write":         {"", change(`{"seq":3`, `{"seq":0`), "PASS FAIL SKIP SKIP SKIP", "not in the order of a loss", Fail},
+		"Git is not measured":        {"", change(`"git"`, `"other"`), "PASS FAIL SKIP SKIP SKIP", "the record holds no times of Git", Fail},
+		"the record does not parse":  {"", "record {\n", "FAIL", "region region-b: a drill's record does not parse", Fail},
+		"the script prints an error": {"", "fatal: bad object\n", "FAIL", `printed "fatal: bad object", not a drill`, Fail},
 	} {
 		f := lossGood()
 		f.drills = map[string]string{"region-a": c.a, "region-b": c.b}
-		ev := Evidence{}
-		err := regionLossCheck{kubectl: f.kubectl}.drilled(context.Background(), []kube.Region{{ID: "region-a"}, {ID: "region-b"}}, ev)
-		if err == nil {
-			t.Errorf("%s: step 7 passes with services no drill measures", name)
-			continue
+		r := runCheck(t, "none", regionLossTimesCheck{kubectl: f.kubectl}, &CheckContext{})
+		steps := []string{}
+		for _, s := range r.run.Steps {
+			steps = append(steps, s.Status)
 		}
-		if !strings.Contains(err.Error(), c.want) || c.not != "" && strings.Contains(err.Error(), c.not) {
-			t.Errorf("%s: want a reason with %q and without %q, got %q", name, c.want, c.not, err)
+		got := r.run.Checks[0]
+		if strings.Join(steps, " ") != c.steps || got.Status != c.status || !strings.Contains(got.Reason, c.want) {
+			t.Errorf("%s: want the steps %s, the check %s and a reason with %q, got %v, %s, %q", name, c.steps, c.status, c.want, steps, got.Status, got.Reason)
+		}
+		if got.Status == Pass {
+			t.Errorf("%s: the check passes with services no drill measures", name)
 		}
 		if name == "Git within the numbers, the rest not measured" {
 			// Computed from the times; the record's own numbers say 1.
-			if g, _ := ev["git"].(Evidence); g["recovery_seconds"] != 360.0 || g["data_loss_seconds"] != 20.0 {
-				t.Errorf("want 360 s and 20 s, got %v", ev["git"])
+			if g, _ := r.run.Steps[1].Evidence["git"].(Evidence); g["recovery_seconds"] != 360.0 || g["data_loss_seconds"] != 20.0 {
+				t.Errorf("want 360 s and 20 s, got %v", r.run.Steps[1].Evidence)
 			}
 		}
+	}
+}
+
+// Without a surviving region there is nothing to judge, and nothing is read; a
+// region that cannot be read fails.
+func TestRegionLossTimesCheckNeedsEveryRegion(t *testing.T) {
+	f := lossGood()
+	_, why, err := regionLossTimesCheck{kubectl: f.kubectl}.newest(context.Background(), []kube.Region{{ID: "region-a"}})
+	if err != nil || !strings.HasPrefix(why, "not judged: the run has 1 region(s)") || len(f.calls) != 0 {
+		t.Errorf("want not judged and no call, got %q, %v and %v", why, err, f.calls)
+	}
+	gone := func(kube.Region, context.Context, io.Reader, ...string) ([]byte, error) {
+		return nil, errors.New("no route")
+	}
+	r := runCheck(t, "none", regionLossTimesCheck{kubectl: gone}, &CheckContext{})
+	if got := r.run.Checks[0]; got.Status != Fail || !strings.Contains(got.Reason, "region region-a: reading the drills") {
+		t.Errorf("want FAIL for a region that cannot be read, got %s %q", got.Status, got.Reason)
 	}
 }
 

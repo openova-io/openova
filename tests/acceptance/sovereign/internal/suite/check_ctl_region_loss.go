@@ -38,16 +38,11 @@ import (
 //     with no such cluster, or a cluster without instance names, has nothing
 //     measured, and fails;
 //  6. OpenBao, recovery takes no time: in every region openbao-0 is
-//     initialised and unsealed, so each region serves its own store;
-//  7. the recovery times (the survivor's Git accepts commits within 10
-//     minutes, the survivor of a database pair is writable within 15 minutes,
-//     the survivor's edge answers the name of an Application within 2
-//     minutes) are measured from a loss of the writer region and the
-//     promotion commit of R4. The check never causes that loss: it judges the
-//     record of a drill the installation's owner declared
-//     (check_ctl_region_loss_drill.go), and without one it fails and says so.
+//     initialised and unsealed, so each region serves its own store.
 //
-// etcd and the domain events have no number of recovery to judge (R1). Every
+// The recovery times need a loss that happened. They are check CTL-G13
+// (check_ctl_region_loss_drill.go, docs/adr/0063-*.md), not a step here. etcd
+// and the domain events have no number of recovery to judge (R1). Every
 // step runs whatever an earlier one gave, except that a Sovereign of one
 // region stops after step 1.
 const (
@@ -121,9 +116,6 @@ func (c regionLossCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	})
 	checkStep(rec, regionLossID, 6, "every region's OpenBao serves its own store", func(ev Evidence) error {
 		return regionLossEach(cc.Regions, ev, func(r kube.Region, ev Evidence) error { return c.ownBao(ctx, r, ev) })
-	})
-	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(ev Evidence) error {
-		return c.drilled(ctx, cc.Regions, ev)
 	})
 	return nil
 }

@@ -132,7 +132,7 @@ func TestRegionLossCheck(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		change func(*lossCluster)
-		step   int    // the step that must fail besides step 7; 0: none
+		step   int    // the step that must fail; 0: none, the check passes
 		want   string // a part of the reason of that step
 	}{
 		"every bound holds": {func(*lossCluster) {}, 0, ""},
@@ -209,22 +209,20 @@ func TestRegionLossCheck(t *testing.T) {
 		c.change(&f)
 		f.reads = map[string]int{}
 		r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
-		want := []string{"CTL-G10.7"}
+		want, status := []string{}, Pass
 		if c.step > 0 {
-			want = []string{fmt.Sprintf("CTL-G10.%d", c.step), "CTL-G10.7"}
+			want, status = []string{fmt.Sprintf("CTL-G10.%d", c.step)}, Fail
 		}
 		got, errs := failedIDs(r), failedSteps(r)
 		switch {
-		case len(r.run.Steps) != 7:
-			t.Errorf("%s: want 7 steps, got %d: %v", name, len(r.run.Steps), errs)
+		case len(r.run.Steps) != 6:
+			t.Errorf("%s: want 6 steps, got %d: %v", name, len(r.run.Steps), errs)
 		case !slices.Equal(got, want):
 			t.Errorf("%s: want the failed steps %v, got %v: %v", name, want, got, errs)
 		case c.step > 0 && !strings.Contains(errs[0], c.want):
 			t.Errorf("%s: want a reason with %q, got %q", name, c.want, errs[0])
-		case errs[len(errs)-1] != regionLossNoDrill:
-			t.Errorf("%s: step 7 does not say that no drill measures the recovery times: %q", name, errs[len(errs)-1])
-		case r.run.Checks[0].Status != Fail:
-			t.Errorf("%s: the check is %s; without the drill it must fail", name, r.run.Checks[0].Status)
+		case r.run.Checks[0].Status != status:
+			t.Errorf("%s: the check is %s, want %s", name, r.run.Checks[0].Status, status)
 		}
 		for _, call := range f.calls {
 			// A call "-n <namespace> <verb> ..." names its verb third.
@@ -240,21 +238,14 @@ func TestRegionLossCheck(t *testing.T) {
 	}
 }
 
-// Step 7 judges the recorded drill: with a good one it no longer says that
-// there is none, and stays red for the services that nothing measures yet.
-func TestRegionLossCheckReadsTheDrill(t *testing.T) {
+// A drill outside the numbers, or none, changes nothing on check CTL-G10.
+func TestRegionLossCheckIgnoresTheDrill(t *testing.T) {
 	f := lossGood()
 	f.reads = map[string]int{}
-	f.drills = map[string]string{"region-b": lossDeclared + "record " + lossRecord + "\n"}
+	f.drills = map[string]string{"region-b": "record " + strings.Replace(lossRecord, "10:06:40Z", "10:59:41Z", 1) + "\n"}
 	r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
-	if got := failedIDs(r); !slices.Equal(got, []string{"CTL-G10.7"}) {
-		t.Fatalf("want only step 7 failed, got %v: %v", got, failedSteps(r))
-	}
-	if why := failedSteps(r)[0]; why == regionLossNoDrill || !strings.Contains(why, regionLossUnmeasured) {
-		t.Errorf("step 7 does not judge the recorded drill: %q", why)
-	}
-	if r.run.Checks[0].Status != Fail {
-		t.Errorf("the check is %s; while a service is unmeasured it must fail", r.run.Checks[0].Status)
+	if r.run.Checks[0].Status != Pass || slices.ContainsFunc(f.calls, func(call string) bool { return strings.HasSuffix(call, regionLossDrills) }) {
+		t.Errorf("want PASS without a read of the drills, got %s: %v", r.run.Checks[0].Status, failedSteps(r))
 	}
 }
 

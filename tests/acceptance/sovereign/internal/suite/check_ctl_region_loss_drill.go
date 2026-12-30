@@ -11,11 +11,24 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Step 7 of check CTL-G10 judges the newest loss drill recorded on the
-// Sovereign's Git servers. The owner declares a drill and takes the writer
-// region down; the surviving region's Continuum measures and records
+// Check CTL-G13, the recovery times after the loss of a region: decision record
+// 0063, with the numbers of decision record 0027 R1. The check never causes a
+// loss. The owner declares a drill and takes the writer region down; the
+// surviving region's Continuum measures and records
 // (core/controllers/continuum/internal/drill, products/continuum/DESIGN.md).
-// The numbers are computed here from the recorded times, never taken over.
+// The check judges the newest record of the Sovereign's Git servers:
+//  1. a drill measured a loss. Without one (nothing declared, no loss in the
+//     declared period, a loss the drill could not time) nothing is judged and
+//     the step is SKIP with the reason, so the check is not PASS. A region or a
+//     record that cannot be read fails;
+//  2. Git: the survivor accepted commits within 10 minutes and at most 60
+//     seconds of commits are lost, computed here from the recorded times and
+//     never taken over from the record;
+//  3. to 5. the database pair, OpenBao and the name of an Application: SKIP,
+//     because the drill does not measure them yet.
+//
+// So the check cannot pass before the drill measures all four.
+const regionLossTimesID = "CTL-G13"
 
 // regionLossDrills prints "declared <path>" for every declared drill and
 // "record <JSON>" for every record of the region repository.
@@ -30,8 +43,8 @@ for d in */sovereign-regions.git; do
   done
 done`
 
-// regionLossNoDrill is the reason of step 7 on a Sovereign without a drill.
-const regionLossNoDrill = "no loss drill measured the recovery times on this Sovereign: its owner declares one in " +
+// regionLossNoDrill is the reason of step 1 on a Sovereign without a drill.
+const regionLossNoDrill = "not judged: no loss drill measured the recovery times on this Sovereign: its owner declares one in " +
 	"clusters/<sovereign>/continuum/drill.yaml of the region repository and takes the writer region down in the declared period"
 
 // The numbers of decision record 0027 R1 for Git.
@@ -40,9 +53,16 @@ const (
 	regionLossGitLoss     = 60 * time.Second
 )
 
-// regionLossUnmeasured are the numbers of R1 that no drill measures yet.
-const regionLossUnmeasured = "the drill does not measure yet: the database pair writable within 15 minutes with nothing lost, " +
-	"OpenBao losing nothing, the survivor's edge answering an Application's name within 2 minutes"
+// regionLossUnmeasured are the numbers of R1 that no drill measures yet: the
+// steps from 3 on.
+var regionLossUnmeasured = []string{
+	"the survivor of a database pair at dataDurability required is writable within 15 minutes and nothing is lost",
+	"no shared OpenBao value whose write to the peer returned is lost",
+	"the survivor's edge answers the name of an Application within 2 minutes",
+}
+
+// regionLossNotMeasured is the reason of those steps.
+const regionLossNotMeasured = "not judged: the loss drill does not measure this yet"
 
 type regionLossMark struct {
 	Seq       int64     `json:"seq"`
@@ -66,13 +86,53 @@ type regionLossRecord struct {
 	} `json:"services"`
 }
 
-func (c regionLossCheck) drilled(ctx context.Context, regions []kube.Region, ev Evidence) error {
+type regionLossTimesCheck struct {
+	kubectl kubectlFunc
+}
+
+func init() { RegisterCheck(regionLossTimesCheck{kubectl: kube.Region.Run}) }
+
+func (regionLossTimesCheck) ID() string { return regionLossTimesID }
+
+func (c regionLossTimesCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
+	const first = "a loss drill measured the loss of the writer region"
+	drill, notJudged, err := c.newest(ctx, cc.Regions)
+	if err == nil && notJudged != "" {
+		rec.Skip(regionLossTimesID+".1", first, notJudged)
+		return nil
+	}
+	if !checkStep(rec, regionLossTimesID, 1, first, func(ev Evidence) error {
+		if err != nil {
+			return err
+		}
+		ev["drill"], ev["lost_region"], ev["measured_by"], ev["recorded_at"] =
+			drill.Drill, drill.LostRegion, drill.MeasuredBy, drill.WrittenAt
+		return nil
+	}) {
+		return nil
+	}
+	checkStep(rec, regionLossTimesID, 2, "the survivor's Git accepts commits within 10 minutes and lost at most 60 seconds of them", func(ev Evidence) error {
+		return drill.git(ev)
+	})
+	for i, name := range regionLossUnmeasured {
+		rec.Skip(fmt.Sprintf("%s.%d", regionLossTimesID, i+3), name, regionLossNotMeasured)
+	}
+	return nil
+}
+
+// newest reads the newest record of a drill on any region's Git server. It
+// returns the record of a drill that measured a loss, or the reason why there
+// is none to judge, or an error when a region or a record cannot be read.
+func (c regionLossTimesCheck) newest(ctx context.Context, regions []kube.Region) (*regionLossRecord, string, error) {
+	if len(regions) < 2 {
+		return nil, fmt.Sprintf("not judged: the run has %d region(s) and a region loss needs a surviving region", len(regions)), nil
+	}
 	var newest *regionLossRecord
 	declared := false
 	for _, r := range regions {
-		pod, out, err := c.inGitPod(ctx, r, regionLossDrills)
+		pod, out, err := regionLossCheck{kubectl: c.kubectl}.inGitPod(ctx, r, regionLossDrills)
 		if err != nil {
-			return fmt.Errorf("region %s: reading the drills: %v", r.ID, err)
+			return nil, "", fmt.Errorf("region %s: reading the drills: %v", r.ID, err)
 		}
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			kind, rest, _ := strings.Cut(line, " ")
@@ -83,33 +143,26 @@ func (c regionLossCheck) drilled(ctx context.Context, regions []kube.Region, ev 
 			case "record":
 				rec := &regionLossRecord{}
 				if err := json.Unmarshal([]byte(rest), rec); err != nil {
-					return fmt.Errorf("region %s: a drill's record does not parse: %v", r.ID, err)
+					return nil, "", fmt.Errorf("region %s: a drill's record does not parse: %v", r.ID, err)
 				}
 				if newest == nil || rec.WrittenAt.After(newest.WrittenAt) {
 					newest = rec
 				}
 			default:
-				return fmt.Errorf("region %s: pod %s printed %q, not a drill", r.ID, pod, line)
+				return nil, "", fmt.Errorf("region %s: pod %s printed %q, not a drill", r.ID, pod, line)
 			}
 		}
 	}
-	ev["declared"] = declared
-	if newest == nil {
-		if declared {
-			return errors.New("a loss drill is declared and no region recorded it: its period has not begun, or the log of the surviving region's Continuum names why it is refused")
-		}
-		return errors.New(regionLossNoDrill)
+	switch {
+	case newest == nil && declared:
+		return nil, "not judged: a loss drill is declared and no region recorded it: its period has not begun, " +
+			"or the log of the surviving region's Continuum names why it is refused", nil
+	case newest == nil:
+		return nil, regionLossNoDrill, nil
+	case newest.Phase != "recovered":
+		return nil, fmt.Sprintf("not judged: the newest loss drill %s is %q and measured nothing: %s", newest.Drill, newest.Phase, newest.Reason), nil
 	}
-	ev["drill"], ev["phase"], ev["lost_region"], ev["measured_by"], ev["recorded_at"] =
-		newest.Drill, newest.Phase, newest.LostRegion, newest.MeasuredBy, newest.WrittenAt
-	if newest.Phase != "recovered" {
-		return fmt.Errorf("the newest loss drill %s is %s and measured nothing: %s", newest.Drill, newest.Phase, newest.Reason)
-	}
-	faults := []string{}
-	if err := newest.git(ev); err != nil {
-		faults = append(faults, fmt.Sprintf("drill %s: %v", newest.Drill, err))
-	}
-	return errors.New(strings.Join(append(faults, regionLossUnmeasured), "; "))
+	return newest, "", nil
 }
 
 // git judges Git from the raw times: the recovery runs from the last write the
