@@ -314,7 +314,9 @@ func TestTLSRepeat_OnlyWhatTheAuthorityDidNotFind(t *testing.T) {
 	})
 }
 
-// TestPostconditions_TLS: an unreadable Certificate is not evidence of absence.
+// TestPostconditions_TLS: an unreadable Certificate is not evidence of absence, and
+// neither is a region that does not have an issued one: a lost region must not
+// turn every Organization not Ready.
 func TestPostconditions_TLS(t *testing.T) {
 	for _, c := range []struct {
 		status, reason        string
@@ -325,7 +327,7 @@ func TestPostconditions_TLS(t *testing.T) {
 		{"Unknown", tlsReasonNotAttempted, 0, 0},
 		{"False", tlsReasonError, 0, 1},
 		{"False", tlsReasonIssuing, 1, 0},
-		{"False", tlsReasonNotServed, 1, 0},
+		{"False", tlsReasonNotServed, 0, 1},
 		{"False", tlsReasonExpired, 1, 0},
 		{"False", tlsReasonNotDelivered, 1, 0},
 	} {
