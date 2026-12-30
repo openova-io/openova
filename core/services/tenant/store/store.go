@@ -125,7 +125,8 @@ type Member struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db *mongo.Database
+	db    *mongo.Database
+	locks recordLocks
 }
 
 // New creates a Store backed by the given database.
@@ -190,12 +191,17 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, erro
 	return &t, nil
 }
 
-// UpdateTenantStatus updates only the status field for a tenant.
-// Used by the provision event consumer to reflect lifecycle state.
+// UpdateTenantStatus updates only the status field for a tenant: an
+// administrator's decision. It records the time of the decision, so an event
+// from before it no longer changes the status or removes the record. Events
+// themselves go through ApplyProvisionStatus.
 func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error {
+	defer s.locks.acquire(id)()
+	now := time.Now().UTC()
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "status", Value: status},
-		{Key: "updated_at", Value: time.Now().UTC()},
+		{Key: statusEventTimeField, Value: eventTime(now)},
+		{Key: "updated_at", Value: now},
 	}}}
 	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
@@ -216,6 +222,7 @@ func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error
 // exactly once even if billing dispatches order.placed more than once (credit +
 // Stripe-retry), so the Org CR / cart-install fire a single time.
 func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to string) (bool, error) {
+	defer s.locks.acquire(id)()
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "status", Value: to},
 		{Key: "updated_at", Value: time.Now().UTC()},
@@ -313,6 +320,7 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 // Stripe-retry, #4956) leaves the record unchanged. A zero Commerce returns
 // nil without a round-trip.
 func (s *Store) SetCommerce(ctx context.Context, id string, c Commerce) error {
+	defer s.locks.acquire(id)()
 	if id == "" || c.IsZero() {
 		return nil
 	}
@@ -329,6 +337,7 @@ func (s *Store) SetCommerce(ctx context.Context, id string, c Commerce) error {
 
 // SetAppState sets AppStates[appID] = state on the given tenant.
 func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) error {
+	defer s.locks.acquire(tenantID)()
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -345,6 +354,7 @@ func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) 
 
 // ClearAppState removes AppStates[appID] from the given tenant.
 func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error {
+	defer s.locks.acquire(tenantID)()
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -361,6 +371,7 @@ func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error
 
 // RemoveAppFromTenant pulls appID from the apps array and clears its AppStates entry.
 func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string) error {
+	defer s.locks.acquire(tenantID)()
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -378,6 +389,7 @@ func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string)
 
 // UpdateTenant updates a tenant by _id, setting updated_at.
 func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
+	defer s.locks.acquire(id)()
 	t.UpdatedAt = time.Now().UTC()
 	update := bson.D{{Key: "$set", Value: t}}
 	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
@@ -400,6 +412,7 @@ func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
 // $addToSet is idempotent so the 'already installed' fast-path in the
 // handler remains correct even if two concurrent callers race past it.
 func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
+	defer s.locks.acquire(id)()
 	setFields := bson.D{{Key: "updated_at", Value: time.Now().UTC()}}
 	for k, v := range appStates {
 		setFields = append(setFields, bson.E{Key: "app_states." + k, Value: v})
@@ -424,6 +437,7 @@ func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []str
 // tenant.apps (idempotent — noop if already removed) and $set writes the
 // target app's app_states entry. Mirrors AtomicAppendApps for day-2 uninstall.
 func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string) error {
+	defer s.locks.acquire(id)()
 	update := bson.D{
 		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
 		{Key: "$set", Value: bson.D{
@@ -497,14 +511,21 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 //     prior successful run: tenant absent → we now treat that as success so
 //     the consumer commits the offset. DeleteMany on an empty set is a
 //     no-op, which is the entire cascade — idempotent by construction.
-func (s *Store) DeleteTenant(ctx context.Context, id string) error {
+//
+// It returns false, and deletes nothing, when the status was set at or after
+// the given time of the removal: an administrator restored the Organization.
+func (s *Store) DeleteTenant(ctx context.Context, id string, at time.Time) (bool, error) {
+	defer s.locks.acquire(id)()
+	if newer, err := s.statusIsNewerThan(ctx, id, at); err != nil || newer {
+		return false, err
+	}
 	if _, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
-		return fmt.Errorf("store: delete members for tenant %s: %w", id, err)
+		return false, fmt.Errorf("store: delete members for tenant %s: %w", id, err)
 	}
 
 	res, err := s.tenants().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
 	if err != nil {
-		return fmt.Errorf("store: delete tenant %s: %w", id, err)
+		return false, fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
 	if res.DeletedCount == 0 {
 		// Idempotent: a redelivered provision.tenant_removed event after a
@@ -512,9 +533,9 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 		// purged above (second DeleteMany is also a no-op). Returning nil
 		// lets the consumer commit the offset rather than re-queuing
 		// forever.
-		return nil
+		return true, nil
 	}
-	return nil
+	return true, nil
 }
 
 // CheckSlugAvailable returns true if no tenant uses the given slug.
@@ -630,16 +651,23 @@ func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error
 // state as soon as a tenant is soft-deleted, so authz checks run against a
 // pre-cleaned members collection for the rest of the teardown window.
 //
-// Idempotent: an already-empty match set returns (0, nil).
-func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+// Idempotent: an already-empty match set returns (0, true, nil).
+//
+// Like DeleteTenant it returns false, and deletes nothing, when the status was
+// set at or after the given time.
+func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string, at time.Time) (int64, bool, error) {
+	defer s.locks.acquire(tenantID)()
 	if tenantID == "" {
-		return 0, nil
+		return 0, false, nil
+	}
+	if newer, err := s.statusIsNewerThan(ctx, tenantID, at); err != nil || newer {
+		return 0, false, err
 	}
 	res, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
-		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
+		return 0, false, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
 	}
-	return res.DeletedCount, nil
+	return res.DeletedCount, true, nil
 }
 
 // GetMemberRole returns the role for a user in a tenant, or empty string if not a member.

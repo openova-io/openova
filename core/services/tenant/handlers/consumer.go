@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -90,9 +91,14 @@ func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, event *event
 	if event.TenantID == "" {
 		return nil
 	}
-	if err := c.Store.UpdateTenantStatus(ctx, event.TenantID, "active"); err != nil {
+	applied, err := c.Store.ApplyProvisionStatus(ctx, event.TenantID, "active", event.Timestamp)
+	if err != nil {
 		slog.Error("failed to mark tenant active", "tenant_id", event.TenantID, "error", err)
 		return err
+	}
+	if !applied {
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
 	}
 	slog.Info("tenant activated", "tenant_id", event.TenantID)
 	return nil
@@ -110,9 +116,14 @@ func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, event *events.E
 	// is logged by unmarshalPayload and we continue with an empty detail.
 	c.unmarshalPayload(event, "provision.failed", &payload)
 
-	if err := c.Store.UpdateTenantStatus(ctx, event.TenantID, "failed"); err != nil {
+	applied, err := c.Store.ApplyProvisionStatus(ctx, event.TenantID, "failed", event.Timestamp)
+	if err != nil {
 		slog.Error("failed to mark tenant failed", "tenant_id", event.TenantID, "error", err)
 		return err
+	}
+	if !applied {
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
 	}
 	slog.Warn("tenant marked as failed", "tenant_id", event.TenantID, "reason", payload.Error)
 	return nil
@@ -157,19 +168,11 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	// user's apps actually depend on. Observed live on tenant emrah5:
 	// mysql + postgres pods running but no database cards in console
 	// because tenant.Apps held only [wordpress, formbricks]. Issue #118.
-	if err := c.Store.AtomicAppendApps(ctx, event.TenantID, ids, nil); err != nil {
-		slog.Warn("failed to append ready app ids to tenant.Apps",
-			"tenant_id", event.TenantID, "ids", ids, "error", err)
-		// Non-fatal: the ClearAppState pass below still runs.
+	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppReady)
+	if applied > 0 {
+		slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
-	for _, id := range ids {
-		if err := c.Store.ClearAppState(ctx, event.TenantID, id); err != nil {
-			slog.Error("failed to clear app state", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
-	}
-	slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
-	return nil
+	return err
 }
 
 // onAppRemoved pulls the app from Apps and clears its AppStates entry so the
@@ -188,14 +191,11 @@ func (c *ConsumerHandler) onAppRemoved(ctx context.Context, event *events.Event)
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	for _, id := range ids {
-		if err := c.Store.RemoveAppFromTenant(ctx, event.TenantID, id); err != nil {
-			slog.Error("failed to remove app", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
+	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppRemoved)
+	if applied > 0 {
+		slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
-	slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
-	return nil
+	return err
 }
 
 // onAppFailed marks the app state as "failed" so the console can surface it.
@@ -216,14 +216,48 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	for _, id := range ids {
-		if err := c.Store.SetAppState(ctx, event.TenantID, id, "failed"); err != nil {
-			slog.Error("failed to set app state=failed", "tenant_id", event.TenantID, "app_id", id, "error", err)
-			return err
-		}
+	applied, err := c.applyToApps(ctx, event, ids, c.Store.ApplyAppFailed)
+	if applied > 0 {
+		slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
 	}
-	slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
-	return nil
+	return err
+}
+
+// applyToApps applies the event to each application it names, one
+// update per id, and returns how many took it. An id that already holds the
+// outcome of an event of the same or a later time is left as it is. A store
+// error is returned so the event is redelivered: the ids that took it the first
+// time are then left alone and only the rest is done.
+func (c *ConsumerHandler) applyToApps(
+	ctx context.Context, event *events.Event, ids []string,
+	apply func(ctx context.Context, tenantID, appID string, at time.Time) (bool, error),
+) (int, error) {
+	applied := 0
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		ok, err := apply(ctx, event.TenantID, id, event.Timestamp)
+		if err != nil {
+			slog.Error("failed to apply app event", "type", event.Type,
+				"tenant_id", event.TenantID, "app_id", id, "event_id", event.ID, "error", err)
+			return applied, err
+		}
+		if !ok {
+			logWithoutEffect(event, event.TenantID, id)
+			continue
+		}
+		applied++
+	}
+	return applied, nil
+}
+
+// logWithoutEffect puts on record an event that changed nothing because the
+// Organization is gone or already holds a newer state.
+func logWithoutEffect(event *events.Event, tenantID, appID string) {
+	slog.Warn("tenant consumer: event left without effect, the state is newer or the Organization is gone",
+		"type", event.Type, "event_id", event.ID, "event_time", event.Timestamp,
+		"tenant_id", tenantID, "app_id", appID)
 }
 
 // onTenantRemoved fires once provisioning has fully torn the tenant down
@@ -233,9 +267,16 @@ func (c *ConsumerHandler) onTenantRemoved(ctx context.Context, event *events.Eve
 	if event.TenantID == "" {
 		return nil
 	}
-	if err := c.Store.DeleteTenant(ctx, event.TenantID); err != nil {
+	// An Organization whose status was set after this event (an administrator
+	// restored it) keeps its record and members.
+	removed, err := c.Store.DeleteTenant(ctx, event.TenantID, event.Timestamp)
+	if err != nil {
 		slog.Error("failed to hard-delete tenant record", "tenant_id", event.TenantID, "error", err)
 		return err
+	}
+	if !removed {
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
 	}
 	slog.Info("tenant record removed", "tenant_id", event.TenantID)
 	return nil
