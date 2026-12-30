@@ -139,4 +139,12 @@ spec:
       ports:
         - port: 8000
           protocol: TCP
+    # The platform's collector reads the metrics of each instance.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opentelemetry
+      ports:
+        - port: 9187
+          protocol: TCP
 {{- end }}

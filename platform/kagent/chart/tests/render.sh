@@ -492,6 +492,9 @@ is "the release with its workers beside it denies nothing" "$(cnp "$O" kagent-co
 is "the database is this Organization's own, of one instance" "$(get "$H" Cluster bp-kagent-postgres '.metadata.namespace + "/" + (.spec.instances | tostring) + "/" + .spec.bootstrap.initdb.database')" "acme/1/kagent"
 is "the database admits two users by certificate and refuses every other login" "$(get "$H" Cluster bp-kagent-postgres '.spec.postgresql.pg_hba | join(";")')" \
   "hostssl kagent kagent_owner_user,kagent_readwrite_user all cert;host all all all reject"
+is "the database's ports are open to its controller, its operator and the platform's collector, each to one" \
+  "$(get "$H" NetworkPolicy bp-kagent-postgres '.spec.ingress[] | (.from[0].podSelector.matchLabels["app.kubernetes.io/component"] // .from[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]) + ":" + ([.ports[].port] | join(","))' | tr '\n' ' ')" \
+  "controller:5432 cnpg-system:8000 opentelemetry:9187 "
 is "the database knows the Organization's own authority alone" \
   "$(get "$H" Cluster bp-kagent-postgres '.spec.certificates.clientCASecret')/$(get "$H" Issuer bp-kagent-postgres-client-ca '.metadata.namespace + "/" + .spec.ca.secretName')" \
   "bp-kagent-postgres-client-ca/acme/bp-kagent-postgres-client-ca"
@@ -577,7 +580,35 @@ for f in sub both; do
   is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
 done
 refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
+
+# The archive of gVisor: from the public store as upstream names it, from the
+# installation's own copy once it consumes its own registry, and never from a
+# copy nobody named.
+gvisor_urls() { get "$1" SandboxConfig gvisor-platform '.spec.versions[].assets[].gvisor.url' | tr '\n' ' '; }
+default_version() { get "$S" SandboxConfig "$1" '.spec.defaultVersion as $d | .spec.versions[] | select(.name == $d) | .name + " " + .assets.amd64.gvisor.url + " " + .assets.amd64.gvisor.sha256 + " " + .assets.arm64.gvisor.url + " " + .assets.arm64.gvisor.sha256'; }
+is "R6 the workers run upstream's default version of gVisor, by its address and its sums" "$(default_version gvisor-platform)" "$(default_version gvisor-default)"
+is "R6 the version of new workers is one of gVisor with an archive for both architectures" "$(get "$S" SandboxConfig gvisor-platform '.spec.sandboxClass + " " + ([.spec.versions[] | .assets | keys | .[]] | join(","))')" "gvisor amd64,arm64"
+is "R6 upstream's configuration stays the class default, the only one" "$(yq -N 'select(.kind == "SandboxConfig" and .metadata.annotations["sandboxconfig.ate.dev/is-class-default"] == "true") | .metadata.name' "$S" | grep -c -x -F gvisor-platform || true)" "0"
+is "R6 the pools of an Organization name that configuration" "$(yq -N 'select(.kind == "WorkerPool") | .spec.sandboxClasses[].configRef.name' "$O" "$H" | sort -u | tr '\n' ' ')" "gvisor-platform "
+OWN=s3://ate-assets/gvisor/releases/release
+SUB=(substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownRegistryHost=registry.example)
+PUBLIC_URLS="$(gvisor_urls "$S")"
+accepts "an own source before the installation serves itself" "${SUB[@]}" --set gvisor.archive.ownSource="$OWN" --set gvisor.archive.registryHost=ghcr.io
+is "R6 before the installation serves itself the archive comes from the public store" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "an own source once the installation serves itself" "${SUB[@]}" --set gvisor.archive.ownSource="$OWN" --set gvisor.archive.registryHost=registry.example
+is "R6 an installation that serves itself fetches the archive from its own store" "$(gvisor_urls "$TMP/accepted.yaml")" "$OWN/20261102.0/x86_64/gvisor.tar.zstd $OWN/20261102.0/aarch64/gvisor.tar.zstd "
+accepts "an installation that serves itself without a copy" "${SUB[@]}" --set gvisor.archive.registryHost=registry.example
+is "R6 without a copy of its own the archive comes from the public store" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "no host known" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownSource="$OWN"
+is "R6 two empty hosts are not an installation that serves itself" "$(gvisor_urls "$TMP/accepted.yaml")" "$PUBLIC_URLS"
+accepts "another store" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.source=s3://mirror/gvisor
+is "R6 the address follows gvisor.archive.source" "$(gvisor_urls "$TMP/accepted.yaml")" "s3://mirror/gvisor/20261102.0/x86_64/gvisor.tar.zstd s3://mirror/gvisor/20261102.0/aarch64/gvisor.tar.zstd "
+refuses "an archive over https" 'gvisor.archive.source must be a gs:// or s3:// address' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.source=https://storage.example/gvisor
+for own in gs://gvisor/releases/release s3://ate-assets/gvisor/ s3://ate-snapshots s3://ate-snapshots/gvisor; do
+  refuses "the own source $own" 'gvisor.archive.ownSource must be empty or an s3:// address' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set gvisor.archive.ownSource="$own"
+done
 for r in org crds atelet; do
+  is "R6 $r: no gVisor configuration" "$(count "$TMP/$r.yaml" SandboxConfig)" "0"
   is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
   is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
 done

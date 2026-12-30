@@ -56,7 +56,8 @@ annotations:
 # tests/render.sh checks it offline. Helm builds every
 # object of a release against the API server before it creates any, so a
 # release that renders the CRDs cannot also render an object of their kinds:
-# the substrate chart renders the cluster-wide gVisor configuration gvisor-default.
+# the release substrate renders the cluster-wide gVisor configurations
+# gvisor-default (upstream's) and gvisor-platform (templates/gvisor-archive.yaml).
 # With cluster true the CRDs and the Substrate render by default (a render, an
 # upgrade of a cluster that has the CRDs); a first install splits them, as
 # bp-model-gateway splits its CRDs from its objects. clusterCRDs is read by

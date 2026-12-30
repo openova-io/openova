@@ -4,8 +4,9 @@ package controller
 // org_agent_runtime.go renders its release): the version and the chart source
 // are read from the installation's own release of the chart, and the
 // Organization's condition AgentRuntimeReady is read back from the
-// Organization's release, never assumed. The runtime does not hold back the
-// Organization's Ready: an Organization without it is a whole Organization that
+// Organization's release and from its workers, never assumed: a release is Ready
+// once its objects are applied, which says of no worker that it runs. The
+// runtime does not hold back the Organization's Ready: an Organization without it is a whole Organization that
 // says it has no agents.
 
 import (
@@ -17,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
@@ -30,6 +32,9 @@ const (
 	kitKagentName      = gitops.AgentRuntimeChart
 )
 
+// workerPoolGVK is the Substrate's kind of the workers the agents run in.
+var workerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "WorkerPool"}
+
 // agentRuntimeCondition is the Organization's condition of its agent runtime,
 // and its reasons.
 const (
@@ -38,6 +43,7 @@ const (
 	agentRuntimeVersionUnknown   = "AgentRuntimeVersionUnknown"
 	agentRuntimeInstalling       = "Installing"
 	agentRuntimeReleaseFailed    = "ReleaseNotReady"
+	agentRuntimeWorkersPending   = "WorkersPending"
 	agentRuntimeReleaseReady     = "ReleaseReady"
 	agentRuntimeReadbackFailed   = "ReadbackFailed"
 	defaultHelmSourceKind        = "HelmRepository"
@@ -63,6 +69,7 @@ func (r *Reconciler) readAgentRuntime(ctx context.Context) (agentRuntime, error)
 	case err != nil:
 		return agentRuntime{}, fmt.Errorf("read the HelmRelease %s: %w", key, err)
 	}
+	r.agentPlatform.mark()
 	in := agentRuntimeSourceOf(hr)
 	if err := in.Validate(); err != nil {
 		return agentRuntime{reason: agentRuntimeVersionUnknown, message: fmt.Sprintf(
@@ -99,9 +106,11 @@ func agentRuntimeSourceOf(obj client.Object) gitops.AgentRuntimeInputs {
 	return in
 }
 
-// agentRuntimeReadyCondition reads the Organization's release back. It is True
-// only when Flux reports the release Ready for the release's current
-// specification and that specification carries the version the installation runs.
+// agentRuntimeReadyCondition reads the Organization's release and its workers
+// back. It is True only when Flux reports the release Ready for the release's
+// current specification, that specification carries the version the installation
+// runs, and the Organization's WorkerPool reports every worker it asks for, at
+// least one, ready. It does not say that an agent answers.
 // A failed read is Unknown and is returned as well, after which the caller
 // writes the status and lets the work queue retry.
 func (r *Reconciler) agentRuntimeReadyCondition(ctx context.Context, slug string, rt agentRuntime) (orgapi.Condition, error) {
@@ -133,7 +142,34 @@ func (r *Reconciler) agentRuntimeReadyCondition(ctx context.Context, slug string
 	case ready.status != "True":
 		return cond("False", agentRuntimeReleaseFailed, fmt.Sprintf("The HelmRelease %s is not Ready: %s: %s", key, ready.reason, ready.message)), nil
 	}
-	return cond("True", agentRuntimeReleaseReady, fmt.Sprintf("The agent runtime %s runs in this Organization (HelmRelease %s).", version, key)), nil
+	workers, running, err := r.agentWorkers(ctx, slug)
+	switch {
+	case err != nil:
+		return cond("Unknown", agentRuntimeReadbackFailed, err.Error()), err
+	case !running:
+		return cond("False", agentRuntimeWorkersPending, fmt.Sprintf(
+			"The agent runtime %s is installed (HelmRelease %s) and its workers do not run yet: %s.", version, key, workers)), nil
+	}
+	return cond("True", agentRuntimeReleaseReady, fmt.Sprintf(
+		"The agent runtime %s runs in this Organization (HelmRelease %s): %s.", version, key, workers)), nil
+}
+
+// agentWorkers reads the Organization's WorkerPool: what it reports, and
+// whether every worker it asks for, at least one, is ready. The read is not
+// cached: a cached read of a kind the API server does not serve yet would hold
+// the reconcile until it does.
+func (r *Reconciler) agentWorkers(ctx context.Context, slug string) (state string, running bool, err error) {
+	var key client.ObjectKey
+	key.Namespace, key.Name = gitops.AgentWorkerPool(slug)
+	pool := watchObject(workerPoolGVK)
+	switch err := r.runtimeReader().Get(ctx, key, pool); {
+	case apierrors.IsNotFound(err) || isNoKindMatch(err):
+		return fmt.Sprintf("the WorkerPool %s does not exist yet", key), false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("read the WorkerPool %s: %w", key, err)
+	}
+	want, have := workersOf(pool)
+	return fmt.Sprintf("the WorkerPool %s reports %d of %d workers ready", key, have, want), want > 0 && have >= want, nil
 }
 
 // releaseReady is the Ready condition of a HelmRelease.

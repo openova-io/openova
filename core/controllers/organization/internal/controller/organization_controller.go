@@ -113,6 +113,11 @@ type Reconciler struct {
 	// cached Client (tests).
 	PodReader client.Reader
 
+	// agentPlatform tells the watch of the WorkerPools that this installation
+	// has the agent platform (agent_workers_watch.go). SetupWithManager sets it;
+	// nil has no watch to tell.
+	agentPlatform *platformSeen
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -474,7 +479,9 @@ type httpDoer interface {
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
 // (offer_source.go, BSS-103). So does a change of the image registry in
-// flux-system/sovereign-variables (image_registry.go).
+// flux-system/sovereign-variables (image_registry.go), and a change of an
+// Organization's agent workers enqueues that Organization
+// (agent_workers_watch.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -489,7 +496,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if b, err = r.watchImageRegistry(mgr, b); err != nil {
 		return err
 	}
-	return b.Complete(r)
+	r.agentPlatform = newPlatformSeen()
+	return b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache())).Complete(r)
 }
 
 // Reconcile is the controller-runtime entry point. It is called for

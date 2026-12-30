@@ -3,7 +3,7 @@
 Where the Organization's agents run: the Harness kagent-default (the kagent
 runtime) on the WorkerPool kagent-default, in the Organization's namespace, as
 the upstream chart writes them. The workers run under gVisor
-(the cluster-wide configuration gvisor-default of the Substrate); the pool's placement labels
+(the cluster-wide configuration gvisor-platform, templates/gvisor-archive.yaml); the pool's placement labels
 name this pool and namespace, so the ActorTemplates of another Organization do
 not select its workers. The workers' Pods carry policy.cilium.io/enforced, so
 the worker network policy below is what admits their traffic.
@@ -49,7 +49,7 @@ spec:
   sandboxClasses:
     - name: gvisor
       configRef:
-        name: gvisor-default
+        name: gvisor-platform
   template:
     labels:
       policy.cilium.io/enforced: "true"
@@ -74,7 +74,7 @@ spec:
   sandboxClasses:
     - name: gvisor
       configRef:
-        name: gvisor-default
+        name: gvisor-platform
   template:
     labels:
       openova.io/organization: {{ .Release.Namespace }}

@@ -229,6 +229,18 @@ spec:
       backup:
         # In the archive's path: each region has its own database.
         region: "${SOVEREIGN_REGION_CANONICAL_LABEL:-}"
+    # gVisor's release archive, which the node agent fetches: a file, so no
+    # registry serves it. After the cutover, when the registry this Sovereign
+    # consumes is its own, ownSource is used in place of the public store. It is
+    # empty until a step of the cutover copies the files of
+    # platform/kagent/chart/values.yaml gvisor.versions into the Substrate's own
+    # object store of each region: an address without the file stops every new
+    # worker, and there is no second one.
+    gvisor:
+      archive:
+        ownSource: ""
+        registryHost: "${REGISTRY_HOST:=ghcr.io}"
+        ownRegistryHost: "${LOCAL_REGISTRY_HOST:=}"
     substrate:
       ateApi:
         authorization:
@@ -945,7 +957,8 @@ subjects:
 ---
 # The Organization controller's rights over an Organization's agent space:
 # the two RoleBindings in each Organization's namespace, and nothing it could
-# bind beyond the two roles named.
+# bind beyond the two roles named. It reads the WorkerPools, to say whether an
+# Organization's workers run, and writes none.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -965,6 +978,9 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

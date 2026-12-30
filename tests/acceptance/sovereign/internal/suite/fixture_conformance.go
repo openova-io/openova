@@ -59,11 +59,13 @@ func conformanceAgents() []string { return append([]string{aipG07Agent}, aipG11A
 type conformanceFixture struct {
 	kubectl kubectlFunc
 	// runtime and agents are the longest waits of steps 2 and 4, every the
-	// pause between two reads.
+	// pause between two reads. An agent was Ready 9 to 19 seconds after it was
+	// applied (docs/ledger/plan/spikes/AIP-030.md); the rest of its minutes is
+	// for a node that fetches the archive of gVisor first.
 	runtime, agents, every time.Duration
 }
 
-var conformancePrepare = conformanceFixture{kubectl: kube.Region.Run, runtime: 20 * time.Minute, agents: 10 * time.Minute, every: 10 * time.Second}
+var conformancePrepare = conformanceFixture{kubectl: kube.Region.Run, runtime: 20 * time.Minute, agents: 5 * time.Minute, every: 10 * time.Second}
 
 // conformanceOnce prepares the Organization conformance when check id needs
 // it and the run has not prepared it yet. Only a run in the cloud has the

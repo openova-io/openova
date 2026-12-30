@@ -43,7 +43,8 @@ package controller
 //     Organization's agent runtime. Its create, its delete, and an update that
 //     changes either enqueue every Organization. The Organization's own
 //     release carries openova.io/organization=<slug>, so AgentRuntimeReady
-//     follows it by the first watch.
+//     follows it by the first watch, and the Organization's workers by the
+//     watch of agent_workers_watch.go.
 //
 //   - HelmRelease <slug>/bp-keycloak: an Organization's own Keycloak release
 //     carries no Organization label; it enqueues the Organization whose slug is
@@ -245,7 +246,7 @@ func isOrgKeycloak(obj client.Object) bool {
 func (r *Reconciler) organizationsWithSlug(ctx context.Context, slug string) []reconcile.Request {
 	var orgs orgapi.OrganizationList
 	if err := r.List(ctx, &orgs); err != nil {
-		r.Log.Error(err, "list organizations for a change of the Keycloak HelmRelease in "+slug)
+		r.Log.Error(err, "list organizations of the slug "+slug+" for a change of an object of theirs")
 		return nil
 	}
 	var out []reconcile.Request

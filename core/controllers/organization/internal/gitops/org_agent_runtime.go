@@ -28,7 +28,24 @@ const (
 	AgentRuntimeDoc = AgentRuntimeChart + ".yaml"
 	// agentSubstrateNamespace is where the shared Substrate and the workers run.
 	agentSubstrateNamespace = "ate-system"
+	// agentWorkerPoolPrefix and the slug name an Organization's WorkerPool there
+	// (platform/kagent/chart/templates/_helpers.tpl, kagent.hostedPool).
+	agentWorkerPoolPrefix = "agents-"
 )
+
+// AgentWorkerPool is the namespace and the name of the WorkerPool that runs an
+// Organization's agents. The pool in the Organization's own namespace is the
+// Harness's entry to it and has no worker by design.
+func AgentWorkerPool(slug string) (namespace, name string) {
+	return agentSubstrateNamespace, agentWorkerPoolPrefix + slug
+}
+
+// AgentWorkerPoolSlug is the slug of the Organization whose agents that
+// WorkerPool runs, and false for every other WorkerPool.
+func AgentWorkerPoolSlug(namespace, name string) (string, bool) {
+	slug, ok := strings.CutPrefix(name, agentWorkerPoolPrefix)
+	return slug, ok && slug != "" && namespace == agentSubstrateNamespace
+}
 
 // AgentRuntimeReleaseName is the Helm release name of an Organization's agent
 // runtime. The release records of every Organization lie in one namespace, that

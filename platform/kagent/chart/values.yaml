@@ -293,6 +293,30 @@ podcertCAPools:
 apiAuthentication:
   issuer: https://kubernetes.default.svc.cluster.local
 
+# The gVisor release the workers run, and where the node agent fetches its archive
+# <address>/<release>/<x86_64|aarch64>/gvisor.tar.zstd
+# (templates/gvisor-archive.yaml). It is a file, no image: no registry serves it.
+gvisor:
+  archive:
+    # Upstream's public store, or a mirror of it (gs:// or s3://).
+    source: gs://gvisor/releases/release
+    # The installation's own copy, s3://<bucket>/<path> in the Substrate's object
+    # store; used once the two hosts below are the same and not empty, that is
+    # once the installation consumes its own registry. Empty: source is used.
+    ownSource: ""
+    # The registry the installation consumes, and its own one.
+    registryHost: ""
+    ownRegistryHost: ""
+  # The last is the one new workers run. It is upstream's default version, which
+  # tests/render.sh holds it to. An agent restores its memory only on the version
+  # its snapshot was taken with: a new release is added, not put in place.
+  versions:
+    - name: v7
+      release: "20261102.0"
+      sha256:
+        amd64: a1439ffbba7d212e0fde32ea79fa9bb51cbc4c5f6c16af1f047260290b861d42
+        arm64: f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a
+
 # Born once in OpenBao by the secrets library (platform/secrets-lib) and written
 # as a Secret, because the object store, its bucket Job and the node agent read
 # the key only from environment variables
