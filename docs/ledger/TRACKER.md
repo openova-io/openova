@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T23:45:03Z` |
+| Last refreshed | `2026-12-30T00:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-29T23:25 | [#11769](https://github.com/openova-io/openova/pull/11769) | #7087 | docs(plan): rows for the gate after a Sovereign has left its |
 | 2026-12-29T23:05 | [#11768](https://github.com/openova-io/openova/pull/11768) | #7087 | fix(cutover): eight faults that the cutover of a two-region  |
 | 2026-12-29T20:45 | [#11767](https://github.com/openova-io/openova/pull/11767) | #7087 | docs(plan): rows for five faults that the cutover of a two-r |
+| 2026-12-30T00:13 | [#11765](https://github.com/openova-io/openova/pull/11765) | #7087 | docs(plan): the tasks merged in the evening of 29 December c |
 | 2026-12-29T19:55 | [#11764](https://github.com/openova-io/openova/pull/11764) | #7087 | fix(dns): only the zone's writer region writes records, and  |
 | 2026-12-29T18:14 | [#11763](https://github.com/openova-io/openova/pull/11763) | #7087 | docs(plan): rows for a state store that holds nothing yet, t |
 | 2026-12-29T17:55 | [#11762](https://github.com/openova-io/openova/pull/11762) | #7087 | fix(cutover): take the registry rules in the type Flux deliv |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
-| 2026-12-28T16:18 | [#11736](https://github.com/openova-io/openova/pull/11736) | #7087 | fix(catalyst-api): a Sovereign that is a parent takes a chil |
 
 ---
 
