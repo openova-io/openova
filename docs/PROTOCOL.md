@@ -505,11 +505,12 @@ A lane is a queue of packages. The plan file assigns each package one lane. Wher
 - **Limits.** The `limits` of the plan file bound the work in progress: executors, open pull requests, packages in progress per lane, and spikes. `python3 scripts/plan.py batch` offers only packages that keep them and that may run together.
 - **Size budgets.** XS: 5 files and 150 changed lines. S: 15 files and 600. M: 60 files and 3,000. A deleted file counts as one line. A package may carry its own `budget`. Larger work is an epic that lists its packages in order.
 - **Locks.** A lock is a named list of paths in the `locks` of the plan file. A package holds a lock when one of its paths matches. Only one open package holds a lock.
-- **Dependencies.** A package of `depends_on` or `after` counts as done when it is merged: its done marker `docs/ledger/plan/done/<ID>.yaml` is on `main` with the `ticket_rev` the plan has now. `python3 scripts/plan.py state`, `ready` and `batch` hold a package back, and rule 4 of `check-pr` refuses it, only while one of them is not merged; whether a gate check that the dependency flips is green is not part of that judgement. `after` stays an order on shared files. `parallel` and `claim-check` keep a package apart from its dependencies as before and read no check. The proof is reported as a second fact: `state` prints a merged package that flips a check as `merged and proven` once each check it flips is green (a cloud check on a pair of gate runs), and as `merged (check not yet green: <checks>)` until then, and `render` writes the same into its table. `state <ID>` prints the state alone on standard output, because a precondition compares that output with `merged`, and the second fact on standard error. What this gives up: a defect the pre-merge checks cannot see is found per candidate, after dependants may have merged.
+- **Dependencies.** A package of `depends_on` or `after` counts as done when it is merged: its done marker `docs/ledger/plan/done/<ID>.yaml` is on `main` with the `ticket_rev` the plan has now, or it has no ticket and a merge on `main` books it (**Repairs** below). `python3 scripts/plan.py state`, `ready` and `batch` hold a package back, and rule 4 of `check-pr` refuses it, only while one of them is not merged; whether a gate check that the dependency flips is green is not part of that judgement. `after` stays an order on shared files. `parallel` and `claim-check` keep a package apart from its dependencies as before and read no check. The proof is reported as a second fact: `state` prints a merged package that flips a check as `merged and proven` once each check it flips is green (a cloud check on a pair of gate runs), and as `merged (check not yet green: <checks>)` until then, and `render` writes the same into its table. `state <ID>` prints the state alone on standard output, because a precondition compares that output with `merged`, and the second fact on standard error. What this gives up: a defect the pre-merge checks cannot see is found per candidate, after dependants may have merged.
 - **Release-owned lines.** No pull request changes a chart `version:`, an `appVersion:`, a slot pin, a catalogue pin or an image tag line. CI writes them.
 - **Files with many writers.** In `docs/ledger/gates.yaml` a package changes only the `state` and `implementation` lines of the checks it flips or implements. `docs/ledger/deleted-paths.txt` only gains lines. `docs/ledger/plan.yaml`, the tickets, `docs/ledger/stability.yaml` and `docs/adr/` are changed by the architect, in a pull request whose body carries `Work-Package: PLAN`, or by a package whose ticket lists that exact file. Until FND-013 adds code owners and a ruleset, this rests on rule of conduct 5 and on the architect's review.
 - **Record files.** Of the files with many writers, `docs/ledger/gates.yaml` keeps two packages apart only when one check is named by both: in `flips` or `implements` of the plan file, or as `delivered_by` or `implemented_by` of the check list. `docs/ledger/deleted-paths.txt` never keeps them apart. The plan file lists further files of this kind in its optional top field `record_files`: files that are written again when a branch is brought up to date, such as the baselines that a `--write-baseline` command writes and the outputs of `scripts/generators`, and lists with one line or entry per chart or object, of which a package changes only its own. `python3 scripts/plan.py parallel`, `ready`, `batch` and `claim-check` follow this rule. Any other file that both packages touch still keeps them apart, and so does a glob or a folder entry that covers a record file. `check-pr` judges a pull request against its merge base alone and never looks at another branch, so it needs no rule for these files.
-- **Repairs.** A repair is work, so it is a task of the plan. The session that finds a fault writes its task into `docs/ledger/plan.yaml` when it finds it: the lines of a package with `ticket_rev: 0`, no ticket file. One fault is one task. The size comes from the change, never from the effort, and is never rounded up: up to 150 added and removed lines XS, up to 600 S, above that M; before the change exists it is estimated, and corrected in the plan before the marker is written. The repair does not wait for the plan change to be merged. Its pull request names the task in a line `Repair-Task: <ID>`, not in a line `Work-Package:`, because the scope fence judges only a package whose entry is on `main`. After the merge its marker is added under the standing package FND-602, the same day: the three lines of every marker and `merged_commit: <40 hexadecimal digits>`, the merge commit of the repair. Its points count on the day of that commit. A marker without the field counts on the day of the commit that added it.
+- **Repairs.** A repair is work, so it is a task of the plan. The session that finds a fault writes its task into `docs/ledger/plan.yaml` when it finds it: the lines of a package with `ticket_rev: 0`, no ticket file. One fault is one task. The size comes from the change, never from the effort, and is never rounded up: up to 150 added and removed lines XS, up to 600 S, above that M; before the change exists it is estimated, and corrected in the plan by the next plan change. The repair does not wait for the plan change to be merged. Its pull request names the task in a line `Repair-Task: <ID>`, not in a line `Work-Package:`, because the scope fence judges only a package whose entry is on `main`.
+- **The merge books the repair.** No second pull request and no file is written for it. The line `Repair-Task: <ID>` stands in the message of the commit on `main`, one line for each task and nothing else on it; a line that stands only in the text of the pull request books nothing unless the merge writes that text into the message. `scripts/plan.py` reads every commit of `main`, so it needs a checkout with the whole history and refuses a shallow one. The oldest merge that names a task and stands books it, and its points count on the UTC day of that commit; `python3 scripts/plan.py booked` prints task, commit and time, and names each task that a merge names and does not book: it is not in the plan, it is dropped, it is kept open, or it has a ticket and therefore brings its marker in its own pull request. It names also each line that only looks like a task line. A merge that is reverted books nothing, until the revert is reverted, and the revert does not book a task of the merge it takes back. A pull request that does not finish its task carries the line `Plan-Booking: none` in the same message; one with several tasks names those it does not finish, `Plan-Booking: none <ID> <ID>`, because without them none of its tasks is booked; for a merge that is already on `main` without that line, a plan change adds the task and the full commit id to `docs/ledger/plan/unbooked.yaml`, which `validate` checks, and the task stays open until another merge names it. A marker that is on `main` stays valid and wins. A marker under the standing package FND-602 is written only as a correction, for a repair whose commit does not name its task: the three lines of every marker and `merged_commit: <40 hexadecimal digits>`, the merge commit of the repair, on whose day the points count; without that field they count on the day of the commit that added the marker.
 
 ### 11.5 A ticket that is wrong
 
@@ -550,3 +551,108 @@ Every ticket carries these lines at its head, word for word.
 23. Never open, search or quote any repository other than the platform repository.
 24. Never wait with `sleep`. The finish step "checks" has the one command that waits. While your pull request waits for its checks, do no other work.
 25. Do not open a pull request with the trailer `Work-Package: PLAN`. Only the architect does.
+
+## 12. How a task is delivered: from an issue to a validated installation
+
+### 12.0 The process in one page
+
+The summary for a person is its own page, with diagrams: [`PROTOCOL-SUMMARY.md`](PROTOCOL-SUMMARY.md). It holds the point, the circle the old way was in, the line a change travels now, when a second reader looks, what was stopped and what stays strict, the three numbers the process is judged by, and where each step stands.
+
+Everything below this line is the detail for the sessions that do the work.
+
+Agreed on 30 December 2026 between the session that runs this repository's pipeline and a second session that measured it from outside and read how others build with many agents. The founder ordered both: "this is our factory pipeline". This section is for every repository of the portfolio, not only this one; section 12.7 says what another repository takes from it. Where this section and section 11 differ, this section holds: the marker file of 11.3 step 6 is replaced by 12.2 step 6, and the merge of 11.3 step 8 by 12.2 step 4.
+
+### 12.1 What was measured
+
+Counted over the 48 hours to 30 December 2026, 15:00 (UTC+4), in this repository.
+
+| Fact | Number |
+|---|---|
+| Pull requests merged | 83, of them 33 that only booked work or changed the plan |
+| Opened to merged | median 1.6 hours, 90 % within 6.1 hours |
+| Open pull requests | 310 |
+| Check jobs of the merged pull requests' last heads | 3,891 jobs, 354 job hours from first pending to end (waiting in line included, earlier rounds not counted), over 81 of the merged pull requests; a round took 46 minutes in the middle |
+| The largest single job | the tree guards: 26 minutes, run whole for every change |
+| The long install tests before every merge | 45 to 49 minutes and 21 minutes |
+| Check machines | one at load 55 on 16 cores while another stood 82 % idle: a round was bound to one machine |
+| Tokens of one session and its agents, by kind of work | 3,273 million in all; writing code 693 million; joining finished work with a moved main 602 million; second reads 363 million. All tokens are counted (written, new input and re-read context, which is most of the sum), sorted by the words of each agent's short title |
+| Second reads that named a must-fix | 57 of 80 result files, also four of five reads of joined ordinary batches. This row covers a longer time (since 27 December) and is a rough count by the words of the files, made by the session that runs the pipeline |
+| Points not validated on an installation | 4,943 of 4,959: nothing was deployed after a merge |
+
+The conclusion both sessions share: work waited, waiting made joining, and joining cost almost as much as writing. Checks were added one by one and the whole path was never measured.
+
+### 12.2 The steps
+
+| # | Step | The rule |
+|---|---|---|
+| 1 | **A task begins as an issue.** | One issue is one task is one pull request. A program makes the plan row from the issue (identifier, points, order); nobody writes a row by hand or by a pull request. What a public issue may not say stands in an issue of the private repository. The rows that stand are not moved. |
+| 2 | **Before a push: two minutes.** | Format, lint and tests of the changed module, and the guard against names. That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
+| 3 | **One round.** | The checks the change affects, each on any check machine that has room. No check runs twice and none is lost. The long install tests are not part of it. |
+| 4 | **Merge at the minute of green.** | The runner merges, not a person. A change is tested on the main it lands on, so two changes that are green alone cannot turn main red together. At most two rounds per task; a third means the task is cut smaller. A hold exists only while a second reader is at work. |
+| 5 | **A second reader only where a mistake is costly.** | Keys, access, data, money, and what cannot be undone: every change is read by an independent reader who tries to refute it. Ordinary work: one read per joined batch, none per single change. A reader reads at most twice; a third read means the task is cut smaller. Nothing merges with a must-fix open. |
+| 6 | **The merge books the task.** | The merge commit carries `Work-Package: <ID>` or `Repair-Task: <ID>`. A program books the row from it. There is no second pull request for the booking. |
+| 7 | **After the merge: built and deployed.** | The images of the changed parts are built and signed on the one release machine, per batch of merges, without a hand. One standing installation takes each release in place through its own mirror, which is the path a customer's installation takes. |
+| 8 | **The task closes on the installation.** | The issue closes when the automatic user walk for it passes on the standing installation. "Done" means that, never "merged". |
+| 9 | **Every night: from zero.** | One fresh installation, with its cutover, runs every test. A test red there that the pull request's round had left out is counted by name. The long install tests run on main after each batch; a red one names its culprit, the runner reverts it, and no release is cut from a red main. |
+| 10 | **The pipeline learns in both directions.** | A mistake seen twice becomes an automatic check with the repair in its error text, and the rule text is cut by as much. A check that was red without a fault twice is repaired or removed the same day. No check goes away unless another catches the same fault. |
+
+### 12.3 What stays in front of the merge, and why
+
+- **The guard against names** (`installation-literals`), before every push: the repository is public under a confidentiality agreement.
+- **Release-owned lines** (11.4): no pull request changes a chart `version:`, a pin or an image tag line. A change that raises a product's `appVersion` is the one case a check must allow: the image is built after the merge.
+- **The guards that stand where a human reviewer would**: no NodePort, no new polling, no moving tag, no baseline raised, the shape of the API. The authors are agents, many at once, and they write plausible code fast.
+- **Agents write; the runner merges.** Pull-request code never runs where the merge right or the signing key is held.
+
+### 12.4 What was dropped on 30 December
+
+| Dropped | Because |
+|---|---|
+| A pull request that only books merged work | The merge commit already says it (step 6). It was 40 % of all merges, each with a round of its own (about 14 checks, the 26-minute tree guards among them); its cost was the number of merges and the main it moved under every waiting change. |
+| The long run before a push for ordinary work | It repeated the round and cost 35 to 50 minutes per push. |
+| A fixed limit of check rounds at once | The machines' load decides, not a number. |
+| One merge at a time, each after a hand look at a shared machine | Nothing of this repository's main is applied there. |
+| A round bound to one machine | It left machines idle beside a full one. |
+| The long install tests before every merge | Once per batch on main finds the same fault and names the culprit (step 9). |
+| A baseline that must be rewritten exactly by every change that shrinks a count | Two such changes always conflicted in one number. A lower count passes; main lowers the baseline. |
+| A second reader for every single ordinary change | See step 5; whether that was right is measured (12.5). |
+
+Not taken now: a new cluster for builds. Sixteen machines stood partly idle; the queue was the limit, not the count. It is reopened only by the waiting-time number in 12.5.
+
+### 12.5 The measures
+
+The same two scripts that gave 12.1 are run again on 6 January 2027 and after every later change of this section. Both numbers are shown, before and after, also when they are bad. The week before 6 January holds a holiday: the comparison is per merged pull request, never by totals.
+
+| Measure | 30 December | The step has failed if, a week after it is in |
+|---|---|---|
+| Tokens per merged pull request that carries code | 65 million (3,273 million over 50) | it is still over 50 million |
+| Share of the agents' tokens spent on joining with a moved main, always shown with the number of finished, unmerged pull requests of that day (a smaller pile lowers this share by itself) | 18 % (602 of 3,273 million), 310 open | it is still over 10 % |
+| Opened to merged, median | 1.6 hours | it is still over one hour |
+| Faults found after the merge, per 50 merged pull requests | being counted this week | it is higher than before |
+| Tests the selection left out that were red in the nightly run | being counted this week | any such test is not added to the selection the same day |
+| A check's wait from ready to started | not yet measured | median over 2 minutes or 90 % over 10 minutes: with idle machines the queue is wrong, with busy machines they must grow |
+
+### 12.6 What is in force and what is being built
+
+| Step | State on 30 December 2026 | Plan row |
+|---|---|---|
+| 1 issue first, row by a program | being built; until then a row is added by a plan change | FND-668 |
+| 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
+| 3 any free machine | being built | FND-662 |
+| 4 merge at green | in force by a loop that watches one head; the runner's own queue being built | FND-666 |
+| 5 second reader | in force | |
+| 6 the merge books | being built; until then one booking pull request a day | FND-665 |
+| 7 built and deployed after the merge | being built; image builds return when the registry's store has moved | FND-669, FND-670 |
+| 8 the walk closes the task | being built | FND-670 |
+| 9 nightly from zero; long tests on main | being built | FND-663, FND-671 |
+| 10 learning | in force; first cases: FND-664, FND-672, FND-673 | |
+
+### 12.7 For another repository of the portfolio
+
+A product's session takes the steps that do not need this repository's runner, and measures itself the same way:
+
+1. An issue per task; the pull request names it; the issue closes when a user walk passes on what the product's user runs (its running environment, or for an app the installed app on a phone), not at the merge.
+2. Two minutes before a push; one round on the product's own pipeline; merge at green without a person in between.
+3. A second reader only for keys, access, data, money and what cannot be undone.
+4. No pull request whose only content is a record of another pull request.
+5. A mistake seen twice becomes a check; a check red without a fault twice is repaired or removed.
+6. Count three numbers once a week and show them also when they are bad: opened to merged, tokens per merged pull request that carries code, faults found after the merge. The two measuring scripts take any repository and any session's records; where they lie is named in the sessions' shared notes.

@@ -48,6 +48,17 @@ description: |
 type: application
 annotations:
   catalyst.openova.io/smoke-render-mode: "default-off"
+  # The images of values.yaml with their registry: the default render starts
+  # none, and values.yaml names them without one. The release's list takes them
+  # from here; it is red when these two differ (core/cmd/sovereign-ops,
+  # TestTheReleaseListsEveryImageAnInstallationCanPull).
+  artifacthub.io/images: |
+    - name: management
+      image: docker.io/netbirdio/management:0.34.0
+    - name: signal
+      image: docker.io/netbirdio/signal:0.34.0
+    - name: coturn
+      image: docker.io/coturn/coturn:4.6.2
 keywords: [catalyst, blueprint, netbird, wireguard, mesh, vpn, oidc, remote-access]
 maintainers:
   - name: OpenOva Catalyst
