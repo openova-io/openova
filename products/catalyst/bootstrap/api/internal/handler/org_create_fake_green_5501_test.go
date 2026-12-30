@@ -84,7 +84,7 @@ func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructure
 // that predates the every-plan boundary reconciled onto the host namespace
 // (customer + plan s — what the walked hw291 Org actually was): boundary
 // reported READY via the top-level Ready condition and NO `status.vcluster`
-// block (#5489). boundaryPhaseFromCR covers that shape, and a same-slug
+// block (#5489). orgboundary.PhaseFromCR covers that shape, and a same-slug
 // re-provision leaves the controller-owned status untouched, so the pipeline
 // under test reads exactly this object.
 func orgCRHostNsReady(slug string) *unstructured.Unstructured {

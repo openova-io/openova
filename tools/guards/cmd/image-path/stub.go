@@ -11,6 +11,10 @@ package main
 //	*/filling/app      the layers answer 404 to HEAD until -fill-after has
 //	                   passed since the first request of a manifest of the repo
 //	*/neverfill/app    the layers never fill
+//	*/slowfill/app     the first layer is fetched while the request for it is
+//	                   held: answered after -fill-after, and stored only when
+//	                   the reader waited that long
+//	*/neveranswer/app  the request for the first layer is never answered
 //	*/getfill/app      one manifest, config and two layers; the second layer
 //	                   (67 bytes) answers HEAD with 404 until it was fetched
 //	                   by GET once, the way the origin answers for a proxied
@@ -268,7 +272,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "manifests":
 		s.manifest(w, repo, ref)
 	case "blobs":
-		s.blob(w, r.Method, repo, ref)
+		s.blob(w, r, repo, ref)
 	default:
 		s.unknown(w, "NAME_UNKNOWN")
 	}
@@ -299,7 +303,7 @@ func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 	}
 	s.asked(repo)
 	indexed := false
-	for _, k := range []string{"healthy/app", "damaged/app", "filling/app", "neverfill/app"} {
+	for _, k := range []string{"healthy/app", "damaged/app", "filling/app", "neverfill/app", "slowfill/app", "neveranswer/app"} {
 		indexed = indexed || strings.HasSuffix(repo, k)
 	}
 	switch {
@@ -322,7 +326,8 @@ func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 	}
 }
 
-func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
+func (s *stub) blob(w http.ResponseWriter, r *http.Request, repo, digest string) {
+	method := r.Method
 	if getOnly(repo, digest) {
 		// The origin fetches a proxied blob it lacks when, and only when, it is
 		// asked for it by GET; a HEAD of it answers 404 until then.
@@ -374,6 +379,24 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 		present = false
 	case strings.HasSuffix(repo, "filling/app"):
 		present = present && s.filled(repo)
+	case digest == stubLayer1 && strings.HasSuffix(repo, "neveranswer/app"):
+		<-r.Context().Done()
+		return
+	case digest == stubLayer1 && strings.HasSuffix(repo, "slowfill/app"):
+		key := repo + "@" + digest
+		s.mu.Lock()
+		stored := s.fetched[key]
+		s.mu.Unlock()
+		if !stored {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(s.opt.fillAfter):
+			}
+			s.mu.Lock()
+			s.fetched[key] = true
+			s.mu.Unlock()
+		}
 	}
 	if !present {
 		s.unknown(w, "BLOB_UNKNOWN")

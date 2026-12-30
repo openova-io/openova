@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgboundary"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -299,7 +300,7 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 		// #5501 — carry the OBSERVED boundary phase straight off the CR, so a
 		// CR-derived row's substrate-side steps report what the org-controller
 		// reports instead of whatever the state ladder implies.
-		BoundaryPhase: boundaryPhaseFromCR(obj),
+		BoundaryPhase: orgboundary.PhaseFromCR(obj),
 		CreatedAt:     obj.GetCreationTimestamp().Time,
 		UpdatedAt:     obj.GetCreationTimestamp().Time,
 	}
@@ -315,7 +316,7 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 // function existed every producer of the field answered from intent: the BSS
 // door persisted the request's declaration (organization_provisioning.go
 // resolveOrgShape) and the CR read path mirrored the then-current plan-keyed
-// tier gate. That once produced `Isolation: Vcluster` for `g7freea`, an
+// tier gate. On a live cluster that produced `Isolation: Vcluster` for `g7freea`, an
 // Organization whose bp-keycloak/bp-agenity StatefulSets ran in the host
 // namespace with no vCluster anywhere on the cluster.
 //
@@ -406,7 +407,7 @@ func orgStateFromCR(obj *unstructured.Unstructured) store.OrganizationProvisionS
 // #6145 (UAT row 101) — "local wins" is right for the provisioning TIMELINE
 // and wrong for the boundary. The store record's `isolation` is whatever the
 // create door persisted at t=0; the CR's status is what the org-controller
-// authored. Once the g7freea record said `isolation:"vcluster"` beside
+// authored. On a live cluster the g7freea record said `isolation:"vcluster"` beside
 // `plan_slug:"s"` and won the collision, so the console reported a vCluster
 // for an Organization backed by the host namespace. A local row that collides
 // with an OBSERVED CR therefore adopts that observation before it wins.

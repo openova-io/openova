@@ -870,6 +870,51 @@ func TestPipeline_CommitsTheInitialApplicationsOfThePlan(t *testing.T) {
 	}
 }
 
+// TestPipeline_TheApplicationsDoNotWaitForTheCertificate — NET-632: while the
+// vCluster is up and the certificate of the Organization's hosts is not issued
+// (Ready=False ProvisioningIncomplete) the initial Applications are committed
+// and the record is not done; it is done once the boundary is Ready.
+func TestPipeline_TheApplicationsDoNotWaitForTheCertificate(t *testing.T) {
+	f := newIntakeFixture(t)
+	orgStore, err := store.NewOrganizationProvisionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.SetOrganizationDeps(OrganizationDeps{Store: orgStore, GitOps: DefaultOrganizationGitOpsWriter{}, OTECHFQDN: "t01.omani.works"})
+	f.h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: f.dyn}, nil })
+	setStatus := func(phase, ready, reason string) {
+		t.Helper()
+		orgs := f.dyn.Resource(organizationGVR())
+		cr, err := orgs.Get(context.Background(), "acme", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cr.Object["status"] = map[string]any{"vcluster": map[string]any{"phase": phase},
+			"conditions": []any{map[string]any{"type": "Ready", "status": ready, "reason": reason}}}
+		if _, err := orgs.Update(context.Background(), cr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes", AdminEmail: "a@acme.test",
+		DomainMode: store.OrganizationDomainFreeSubdomain, OTECHFQDN: "t01.omani.works", TenantNamespace: "acme",
+		State: store.STSTenantRegistered, PlanSlug: "m"}
+	if err := orgStore.Save(&rec); err != nil {
+		t.Fatal(err)
+	}
+	setStatus("Pending", "False", "VClusterPending")
+	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSTenantRegistered || f.appCommits("acme") != 0 {
+		t.Fatalf("vCluster pending: state %q, %d Application commits; want held and none", got.State, f.appCommits("acme"))
+	}
+	setStatus("Provisioning", "False", "ProvisioningIncomplete")
+	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSTenantRegistered || f.appCommits("acme") != len(initialNames) {
+		t.Fatalf("no certificate: state %q, %d Application commits; want held and %d", got.State, f.appCommits("acme"), len(initialNames))
+	}
+	setStatus("Ready", "True", "Reconciled")
+	if got := f.h.runOrganizationPipeline(context.Background(), rec); got.State != store.STSDone || f.appCommits("acme") != len(initialNames) {
+		t.Fatalf("Ready: state %q, %d Application commits; want done and still %d", got.State, f.appCommits("acme"), len(initialNames))
+	}
+}
+
 // TestPipeline_HoldsWhileAnInitialApplicationWaits — a Ready boundary whose
 // Organization has no Environment and no namespace yet: the initial
 // Applications wait, nothing is committed, and the record is not done.
