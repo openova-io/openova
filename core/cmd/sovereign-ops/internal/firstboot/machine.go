@@ -26,18 +26,19 @@ import (
 )
 
 // A given machine is one server its owner has already: no cloud made it and
-// nothing says what is on it. Three actions carry the first boot onto it (the plan
-// and the findings are the contract given-machine.schema.json):
+// nothing says what is on it. Three actions carry the first boot onto it and
+// off it again (docs/RUNBOOKS.md section 16; the plan and the findings are the
+// contract given-machine.schema.json):
 //
 //	machine-check    looks, changes nothing, and returns every finding
 //	machine-prepare  looks, and only when nothing is refused makes the machine fit
 //	machine-content  lays the node content onto a machine that is ready
+//	machine-remove   takes away what was put there, from the record of it
 //
 // Every change is written to the record before it is made. So a run that broke
-// off is finished by the next one, and machine-remove, which takes away what was put
-// there, will undo also a half-made change.
+// off is finished by the next one, and a removal undoes also a half-made change.
 
-const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum>"
+const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--installation <id>] [--erase-data]"
 
 const (
 	// machineRecord is what the program changed on the machine.
@@ -538,6 +539,19 @@ func (m *machine) rewrite(p, text string) error {
 	return replaceFile(m.path(p), []byte(text), mode)
 }
 
+// dropLines takes lines out of a file of the owner and leaves the rest alone.
+func (m *machine) dropLines(p string, drop func(line string) bool) error {
+	old, err := m.read(p)
+	if err != nil {
+		return err
+	}
+	next := strings.Join(slices.DeleteFunc(strings.SplitAfter(old, "\n"), drop), "")
+	if next == old {
+		return nil
+	}
+	return m.rewrite(p, next)
+}
+
 // keepCopy lays a file beside itself as it is now, once, before the program
 // writes it for the first time.
 func (m *machine) keepCopy(rec *record, p string) error {
@@ -623,25 +637,30 @@ func newUUID() (string, error) {
 	return strings.TrimSpace(string(data)), err
 }
 
-// machineMain runs one of the three actions.
+// machineMain runs one of the four actions.
 func machineMain(ctx context.Context, action string, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("firstboot "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", "/", "the root folder of the machine")
 	plan := fs.String("plan", "", "the plan: what the owner says about the machine; - reads it from the standard input")
+	erase := fs.Bool("erase-data", false, "machine-remove: write the data disks with zeros too")
+	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's")
 	want := fs.String("want", "", "machine-content: the version of the node content")
 	layerSum := fs.String("layer-sha256", "", "machine-content: the sum of the content's layer, which comes on the standard input")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return nil, errors.New(machineUsage)
 	}
-	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent}, action) {
+	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent, "machine-remove"}, action) {
 		return nil, errors.New(machineUsage)
 	}
 	ctx, stop := hangUp(ctx)
 	defer stop()
 	m := newMachine(*root, stderr)
+	if *owner != "" && action != "machine-remove" {
+		return nil, errors.New(machineUsage)
+	}
 	if action == machineContent {
-		if *plan != "" {
+		if *plan != "" || *erase {
 			return nil, errors.New(machineUsage)
 		}
 		return m.content(ctx, os.Stdin, *want, *layerSum)
@@ -649,7 +668,13 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	if *want != "" || *layerSum != "" {
 		return nil, errors.New(machineUsage)
 	}
-	if *plan == "" {
+	if action == "machine-remove" {
+		if *plan != "" {
+			return nil, errors.New(machineUsage)
+		}
+		return m.removeOf(ctx, *owner, *erase)
+	}
+	if *plan == "" || *erase {
 		return nil, errors.New(machineUsage)
 	}
 	var data []byte

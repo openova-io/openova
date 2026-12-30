@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const mountPoint = kubeletDir + "/pods/one/volumes/pvc-one"
+
 // useMenu makes text the menu of a machine with control groups version 1.
 func (s *standIn) useMenu(text string) {
 	s.versionOne()
@@ -112,6 +114,70 @@ func TestTheDefaultEntryIsFound(t *testing.T) {
 	}
 }
 
+func TestTheOldMenuAndTheMountTableAreKeptBesideTheNew(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	fstab := s.read("/etc/fstab")
+	s.put("/etc/fstab.before-kube", "of somebody else")
+	before := s.state("/proc", "/sys", "/usr/local")
+	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err != nil {
+		t.Fatal(err)
+	}
+	if s.read(testMenu+".before-kube") != oldMenu {
+		t.Error("the old menu is not kept")
+	}
+	if s.read("/etc/fstab.before-kube-2") != fstab || s.read("/etc/fstab.before-kube") != "of somebody else" {
+		t.Error("the old mount table is not kept, or somebody's copy was written over")
+	}
+	s.restart()
+	s.ready(testPlan(diskA))
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+		t.Errorf("this is left: %v", d)
+	}
+}
+
+func TestTheKeyOfTheSecretStoreIsKeptWithTheData(t *testing.T) {
+	const key = catalystDir + "/seal/openbao-seal-1.key"
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	s.put(key, "key")
+	out, err := s.m.remove(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.m.exists(key) || !strings.Contains(strings.Join(out, "\n"), catalystDir+"/seal") {
+		t.Errorf("the key is gone, or the owner is not told: %v", out)
+	}
+	if s.m.exists(catalystDir + "/variables.env") {
+		t.Error("the installation's variables are left")
+	}
+	out, err = s.m.remove(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.m.exists(catalystDir) || !strings.Contains(strings.Join(out, "\n"), "deleted with the data") {
+		t.Errorf("the key is left, or the owner is not told: %v", out)
+	}
+}
+
+func TestTheClustersLineLeavesTheHostsFile(t *testing.T) {
+	s := newStandIn(t)
+	const own = "127.0.0.1 localhost\n192.0.2.5 printer # of the owner\n"
+	s.ready(testPlan(diskA))
+	s.install()
+	s.put("/etc/hosts", own+"192.0.2.77 registry.example.test # managed by bp-self-sovereign-cutover registry-pivot (#5007) — DO NOT EDIT\n")
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.read("/etc/hosts"); got != own {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestAMountTableThatCannotBeReadIsNeverWritten(t *testing.T) {
 	s := newStandIn(t)
 	old := s.read("/etc/fstab")
@@ -147,6 +213,26 @@ func TestADiskThatIsBusyForAMomentIsReadAgain(t *testing.T) {
 	s.ready(testPlan(diskA))
 }
 
+func TestTheRemovalEndsAfterTheOwnerEditedTheKernelLine(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	p := testPlan(diskA)
+	_, err := s.m.prepare(context.Background(), p)
+	s.must(err)
+	s.restart()
+	s.ready(p)
+	s.put("/etc/default/grub", strings.Replace(s.read("/etc/default/grub"), kernelWord, kernelWord+" quiet", 1))
+	if _, err = s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.read("/etc/default/grub"); strings.Contains(got, kernelWord) || !strings.Contains(got, `"console=tty0 quiet"`) {
+		t.Errorf("%q", got)
+	}
+	if got := s.read(testMenu); strings.Contains(got, kernelWord) || !strings.Contains(got, "quiet") {
+		t.Errorf("%q", got)
+	}
+}
+
 // controlGroups is the one finding of the check about control groups.
 func (s *standIn) controlGroups() finding {
 	s.t.Helper()
@@ -156,6 +242,54 @@ func (s *standIn) controlGroups() finding {
 		s.t.Fatal("no finding about control groups")
 	}
 	return f[i]
+}
+
+// restartsOnVersionTwo starts the machine again; only its menu can give it
+// version 2.
+func (s *standIn) restartsOnVersionTwo() {
+	s.t.Helper()
+	s.versionOne()
+	s.restart()
+	if !s.m.exists("/sys/fs/cgroup/cgroup.controllers") {
+		s.t.Fatal("the machine that was ready came back with version 1")
+	}
+}
+
+// A removal took the word out of the menu, and the machine was not restarted:
+// it still runs version 2, and its next start would bring version 1.
+func TestAMachineThatLosesVersionTwoWithItsNextStartIsNotReady(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	p := testPlan(diskA)
+	before := s.state("/proc", "/sys", "/usr/local")
+	_, err := s.m.prepare(context.Background(), p)
+	s.must(err)
+	s.restart()
+	s.ready(p)
+	_, err = s.m.remove(context.Background(), true)
+	s.must(err)
+
+	if x := s.controlGroups(); x.State != findingChange || !strings.Contains(x.Reason, "lacks") {
+		t.Errorf("%+v", x)
+	}
+	s.ready(p) // in this one run, without a restart
+	if !strings.Contains(s.read(testMenu), kernelWord) || !strings.Contains(s.read("/etc/default/grub"), kernelWord) {
+		t.Error("the word is not in the menu and its source")
+	}
+	if s.read(testMenu+".before-kube") != oldMenu {
+		t.Error("the old menu is not kept")
+	}
+	if x := s.controlGroups(); x.State != findingOK {
+		t.Errorf("%+v", x)
+	}
+	s.restartsOnVersionTwo()
+	s.ready(p)
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+		t.Errorf("this is left: %v", d)
+	}
 }
 
 // oneStart makes it a machine whose word was typed at the boot prompt.
@@ -189,6 +323,28 @@ func TestTheWordOfOneStartIsNotWrittenIntoAMenuThatDiffers(t *testing.T) {
 				t.Errorf("the machine was changed: %v", d)
 			}
 		})
+	}
+}
+
+func TestARunThatBrokeOffBeforeTheMenuIsFinishedOnVersionTwo(t *testing.T) {
+	for n := 0; ; n++ {
+		s := newStandIn(t)
+		s.oneStart()
+		before := s.state("/proc", "/sys", "/usr/local")
+		s.stopAt = n
+		_, err := s.m.prepare(context.Background(), testPlan(diskA))
+		if err == nil {
+			break
+		}
+		s.stopAt = -1
+		s.ready(testPlan(diskA))
+		s.restartsOnVersionTwo()
+		if _, err := s.m.remove(context.Background(), true); err != nil {
+			t.Fatal(err)
+		}
+		if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+			t.Fatalf("broken off at %d, this is left: %v", n, d)
+		}
 	}
 }
 
@@ -247,6 +403,30 @@ func TestAMenuThatAsksForVersionOneIsRefused(t *testing.T) {
 	}
 }
 
+// A kernel before 5.14 has no cgroup.kill.
+func TestTheContainersAreEndedOnEveryKernel(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	const procs = "/sys/fs/cgroup/kubepods.slice/pod-one/box/cgroup.procs"
+	s.put(procs, "4711\n4712\n")
+	s.broken["umount "+mountPoint] = true // while a container holds it
+	var killed []int
+	s.m.kill = func(pid int) error {
+		if killed = append(killed, pid); len(killed) == 2 {
+			s.put(procs, "")
+			delete(s.broken, "umount "+mountPoint)
+		}
+		return nil
+	}
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(killed, []int{4711, 4712}) {
+		t.Errorf("ended: %v", killed)
+	}
+}
+
 func TestTheNetworksRefusedNameOthersThatAreFree(t *testing.T) {
 	s := newStandIn(t)
 	old := s.m.addrs
@@ -263,5 +443,70 @@ func TestTheNetworksRefusedNameOthersThatAreFree(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q is missing: %v", want, err)
 		}
+	}
+}
+
+func TestTwoRunsAtOnceDoNotMix(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	other, err := os.Open(s.root)
+	s.must(err)
+	defer func() { _ = other.Close() }()
+	s.must(flock(other))
+	before := s.state()
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "another run") {
+		t.Errorf("prepare: %v", err)
+	}
+	if _, err := s.m.remove(context.Background(), true); err == nil || !strings.Contains(err.Error(), "another run") {
+		t.Errorf("remove: %v", err)
+	}
+	if d := diff(before, s.state()); d != nil {
+		t.Errorf("changed: %v", d)
+	}
+}
+
+func TestTheRecordGoesLast(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	s.addMount("8:9", "/usr/local/bin/sovereign-ops", "/dev/other") // the last step but one fails
+	if _, err := s.m.remove(context.Background(), true); err == nil {
+		t.Fatal("no error")
+	}
+	if !s.m.exists(machineRecord) || s.m.exists(catalystDir+"/variables.env") {
+		t.Error("the record went before the rest")
+	}
+	s.must(s.umount("/usr/local/bin/sovereign-ops"))
+	if _, err := s.m.remove(context.Background(), true); err != nil || s.m.exists(catalystDir) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestTheNetworksProgramsLeaveTheMachinesCard(t *testing.T) {
+	s := newStandIn(t)
+	s.must(os.WriteFile(filepath.Join(s.root, "/usr/bin/tc"), nil, 0o700)) // #nosec G306 -- a program has to be one that can run
+	s.ready(testPlan(diskA))
+	s.install()
+	s.filters = []string{
+		"filter protocol all pref 1 bpf chain 0 handle 0x1 cil_from_netdev-eth0 direct-action not_in_hw id 9",
+		"filter protocol all pref 7 bpf chain 0 handle 0x1 of_the_owner direct-action not_in_hw id 10",
+	}
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.filters) != 1 || !strings.Contains(s.filters[0], "of_the_owner") {
+		t.Errorf("%v", s.filters)
+	}
+}
+
+func TestTheMachinesOwnFirstLogStays(t *testing.T) {
+	s := newStandIn(t)
+	s.put(nodeLog, "of the owner\n")
+	s.ready(testPlan(diskA))
+	if out, err := s.m.remove(context.Background(), true); err != nil || strings.Contains(strings.Join(out, "\n"), nodeLog) {
+		t.Fatalf("%v, %v", out, err)
+	}
+	if s.read(nodeLog) != "of the owner\n" {
+		t.Error("the owner's log is gone")
 	}
 }

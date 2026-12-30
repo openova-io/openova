@@ -65,6 +65,46 @@ func packed(t *testing.T, files []layerFile) (string, string) {
 	return b.String(), sumOf(b.String())
 }
 
+func TestTheNodeContentIsLaidOnAPreparedMachineOnly(t *testing.T) {
+	s := newStandIn(t)
+	layer, sum := packed(t, goodLayer())
+	before := s.state()
+	if _, err := s.m.content(context.Background(), strings.NewReader(layer), "v9-k3s1-1", sum); err == nil || !strings.Contains(err.Error(), "not prepared") {
+		t.Fatalf("a machine that is not prepared: %v", err)
+	}
+	if d := diff(before, s.state()); len(d) > 0 {
+		t.Fatalf("changed: %v", d)
+	}
+	s.ready(testPlan(diskA, diskB))
+	out, err := s.m.content(context.Background(), strings.NewReader(layer), "v9-k3s1-1", sum)
+	if err != nil || len(out) != 1 || !strings.HasPrefix(out[0], contentReady) {
+		t.Fatalf("%v, %v", out, err)
+	}
+	if s.read(contentVersion) != "v9-k3s1-1\n" || s.read("/usr/local/bin/k3s") != "the engine" {
+		t.Fatal("the content is not there")
+	}
+	// Again, with the cluster running: nothing is written.
+	s.units["k3s"] = true
+	s.put("/usr/local/bin/k3s", "as it runs")
+	if _, err := s.m.content(context.Background(), strings.NewReader(layer), "v9-k3s1-1", sum); err != nil || s.read("/usr/local/bin/k3s") != "as it runs" {
+		t.Fatalf("a second run wrote the content again: %v", err)
+	}
+	if _, err := s.m.content(context.Background(), strings.NewReader(layer), "v10-k3s1-1", sum); err == nil || s.read(contentVersion) != "v9-k3s1-1\n" {
+		t.Fatalf("a running cluster got other content: %v", err)
+	}
+	// The preparation finds its own content and a removal takes it away.
+	s.units["k3s"] = false
+	s.ready(testPlan(diskA, diskB))
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range goodLayer() {
+		if s.m.exists("/" + f.path) {
+			t.Errorf("%s is left", f.path)
+		}
+	}
+}
+
 func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 	good := goodLayer()
 	other := slices.Clone(good)
@@ -111,6 +151,30 @@ func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 				t.Fatalf("the next run did not finish it: %v", err)
 			}
 		})
+	}
+}
+
+func TestAMachineOfAnotherInstallationIsLeftAlone(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA, diskB)
+	p.Installation = "one"
+	s.ready(p)
+	before := s.state()
+	p.Installation = "two"
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "another installation") {
+		t.Fatalf("prepare: %v", err)
+	}
+	if _, err := Main(context.Background(), []string{"machine-remove", "--installation=two", "--erase-data", "--root=" + s.root}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "nothing was removed") {
+		t.Fatalf("remove: %v", err)
+	}
+	if d := diff(before, s.state()); len(d) > 0 {
+		t.Fatalf("changed: %v", d)
+	}
+	if _, err := s.m.remove(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := s.m.loadRecord(); err != nil || rec == nil || rec.Installation != "one" {
+		t.Fatalf("the kept data has no owner: %+v, %v", rec, err)
 	}
 }
 
