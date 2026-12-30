@@ -36,20 +36,24 @@ resourceName. The ServiceAccount, Role, RoleBinding and Job are hooks with
 before-hook-creation,hook-succeeded: Helm deletes all four once the hook
 phase succeeds. Weights order the RBAC before the Job (-20, -15, -10, as the
 k8s-ws-proxy hmac-bootstrap-job precedent). It is post-upgrade, not
-pre-upgrade: it runs only after the upgrade applied, so a failed apply that
-Flux rolls back keeps the earlier chart's CronJob with its database.
+pre-upgrade: it runs only after the upgrade applied, so a failed apply keeps
+the earlier chart's CronJob with its database.
 
 No retirement hook under the same names (the #7933 shape) is possible here:
 access guard ACC-GD1 refuses a CronJob in this chart and secret guard G3 a new
 Secret manifest. The labels are a dict of this file, not the common helper:
 the helper stamps managed-by=Helm, and the kyverno flux-managed policy denies
 a Job without managed-by=flux. The image is the kit's kubectl image through
-the Harbor proxy, as the other kubectl hooks of the kit. The namespace's
+the Harbor proxy, as the other kubectl hooks of the kit; the hook of
+recording-binding-wait.yaml takes the same one from here. The namespace's
 guacamole-allow-apiserver-egress policy (bp-plane-isolation) admits its call.
 
 The Job can leave the chart once every Sovereign has upgraded past it.
 platform/guacamole/chart/tests/upgrade-cleanup-render.sh holds this file.
 */ -}}
+{{- define "bp-guacamole.kubectlImage" -}}
+harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+{{- end -}}
 {{- if .Release.IsUpgrade }}
 {{- $fullname := include "bp-guacamole.fullname" . -}}
 {{- $enroll := printf "%s-admin-enroll" $fullname | trunc 63 | trimSuffix "-" -}}
@@ -144,7 +148,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: cleanup
-          image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
+          image: {{ include "bp-guacamole.kubectlImage" . | quote }}
           imagePullPolicy: IfNotPresent
           securityContext:
             runAsNonRoot: true
