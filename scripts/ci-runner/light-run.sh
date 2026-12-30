@@ -19,14 +19,16 @@
 #   78  the machine did not answer, stopped answering (light-remote.sh), or cannot run it now (a secret file is
 #       missing, another workflow holds the service containers, kind or a port; run-workflow.sh): it is not
 #       asked for this workflow again. What it may still do there ends by its lease, its results are
-#       not fetched, and a status it still posts is older than the next try's (ownci ledger).
+#       not fetched, and a status it still posts belongs to an earlier start than the next try's (ownci
+#       ledger, by the clock of each machine).
 # After OWNCI_TURN_MOVES (20) of these, the workflow goes its round's own way.
 #
 # The round's own way is what every workflow did before: the machine with the lowest load now
 # (pick-light.sh), and the queue there however long it takes, for at most OWNCI_PARALLEL (10)
 # workflows of a round at once. It is taken when the common line cannot be asked twice in a row
 # or no machine answers it (away), when this machine takes no part (off: $QD/any-machine on the home machine
-# lists the ones that do) and when no machine is left for this workflow (none).
+# lists the ones that do) and when no machine is left for this workflow (none). One that waits for such
+# a place has left this machine's line: the workflows behind it ask for a machine meanwhile.
 set -u
 run="$1"
 wf="$2"
@@ -125,7 +127,8 @@ keep_length() {
 }
 
 # next_place waits in the lines until this workflow has a place: target and turn; target is empty
-# when it goes its round's own way.
+# when it goes its round's own way. While own is set it keeps its place in the round's line alone: the rest
+# of the round takes the round's own places after it, the longest first.
 next_place() {
   target=""
   turn=""
@@ -133,7 +136,7 @@ next_place() {
   line="$kind${not:+-again}"
   mkdir -p "$QD/any/$line"
   line_up
-  : > "$QD/any/$line/$ticket"
+  [ -n "$own" ] || : > "$QD/any/$line/$ticket"
   while :; do
     # The common line is away or not for this machine: nobody here asks it for a minute.
     if [ -n "$own" ] || [ -n "$(find "$away" -newermt "${OWNCI_TURN_AWAY:-60} seconds ago" 2> /dev/null)" ]; then
@@ -156,7 +159,10 @@ next_place() {
         break
         ;;
       wait) bad=0 ;;
-      none) own="no machine is left for it in the common line" ;;
+      none)
+        own="no machine is left for it in the common line"
+        rm -f "$QD/any/$line/$ticket"
+        ;;
       off | away) echo "$answer" > "$away" ;;
       *)
         bad=$((bad + 1))

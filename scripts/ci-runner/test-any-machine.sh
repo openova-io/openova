@@ -22,7 +22,10 @@
 #  14. a round starts with its longest workflow, in the common line and in its own way.
 #  15. a workflow that needs what another one holds on a machine (service containers, kind, a container
 #      name) keeps no place there: it runs on another one, or waits when no other is left.
-# Prints each case; exits 1 on any failure. Takes about five minutes (it needs flock, setsid and GNU
+#  16. a workflow that waits for one of its round's own places holds no other round back.
+#  17. a workflow that ends with 77 or 78 by itself has failed; and after a machine was given up, the round's own
+#      way is the round's machine.
+# Prints each case; exits 1 on any failure. Takes about six minutes (it needs flock, setsid and GNU
 # date). test-any-machine.sh <number>... runs only those cases.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -115,7 +118,12 @@ verb="$1"
 shift
 case "$verb" in
   turn)
-    [ "$1" = -here ] || echo "$OWNCI_ME $2" >> "$LAB/asked"
+    if [ "$1" != -here ]; then
+      echo "$OWNCI_ME $2" >> "$LAB/asked"
+      # late-<pull request>: its workflows have waited five minutes in the line.
+      pr="${2#*_}"
+      [ ! -e "$LAB/work/late-${pr%%_*}" ] || set -- "$@" -waited 300
+    fi
     exec "$OWNCI_BIN" turn -me "$OWNCI_ME" -ci "$OWNCI_CI" -machines "$LAB/machines" -key "$LAB/key" -src "$LAB/src" "$@"
     ;;
   secrets)
@@ -139,7 +147,7 @@ sed -e "s#/root/.ssh/ownci_workers#$LAB/key#" -e "s#/etc/ownci/machines#$LAB/mac
   -e 's/^  sleep 15$/  sleep 1/' -e 's/lost + 15/lost + 1/' "$here/light-remote.sh" > "$LAB/src/light-remote.sh"
 # run-workflow.sh: its own code from the secrets to the admission, its locks and its end; the workflow
 # is a sleep of the seconds in $LAB/work/<pull request>-<workflow> (1), or lasts until $LAB/work/go is
-# there ("hold"), or fails ("red"), and writes a result.
+# there ("hold"), or fails ("red", or with the code 77 or 78), and writes a result.
 {
   cat << 'EOF'
 #!/bin/sh
@@ -173,6 +181,7 @@ rc=0
 case "$work" in
   hold) until [ -e "$LAB/work/go" ]; do sleep 0.5; done ;;
   red) rc=1 ;;
+  77 | 78) rc="$work" ;;
   *)
     sleep "$work" &
     wait $!
@@ -642,7 +651,63 @@ case_15() {
   verdict "... and runs there after the first" $?
 }
 
-[ $# -gt 0 ] || set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+case_16() {
+  export OWNCI_PARALLEL=1
+  # c takes no part, so a workflow that waited five minutes goes its round's own way (turnMixed).
+  fresh 1 1 1
+  printf 'a\nb\n' > "$LAB/a/ci/queue/any-machine"
+  : > "$LAB/work/late-0000121"
+  for w in x y; do echo hold > "$LAB/work/121-$w"; done
+  round a 121 1.1 x.yaml y.yaml
+  until_ 60 started ' start 121 x.yaml ' && until_ 60 grep -q '_0000121_.*_y$' "$LAB/asked"
+  sleep 3
+  round a 122 1.2 z.yaml
+  until_ 60 gated 122 && ! started ' start 121 y.yaml '
+  verdict "a workflow waited too long and waits for its round's one own place: a younger round goes on" $?
+  : > "$LAB/work/go"
+  until_ 60 gated 121 && once 3
+  verdict "... and it runs after the first of its round" $?
+
+  # b says that it has room, and admits nothing that comes from the common line.
+  fresh 0 2 0
+  # shellcheck disable=SC2016 # the machine's own file
+  echo 'case "$0" in *run-workflow.sh) OWNCI_MAX_LIGHT=0 ;; esac' >> "$LAB/b/machine.env"
+  export OWNCI_TURN_WAIT=3 OWNCI_TURN_MOVES=1
+  round a 123 1.1 x.yaml y.yaml
+  moved() { [ "$(cat "$LAB/a/runs/123/run-1/"out-*.txt 2> /dev/null | grep -c '(move 1)$')" -eq 2 ]; }
+  until_ 90 moved
+  sleep 3
+  # The first of them stands in the queue of one of the three.
+  for m in a b c; do places "$m" 1; done
+  round a 124 1.2 z.yaml
+  until_ 60 gated 124 && ! started ' start 123 y.yaml '
+  verdict "the same after OWNCI_TURN_MOVES moves" $?
+  unset OWNCI_PARALLEL OWNCI_TURN_WAIT OWNCI_TURN_MOVES
+}
+
+case_17() {
+  fresh 1 1 1
+  echo 77 > "$LAB/work/125-x"
+  echo 78 > "$LAB/work/125-y"
+  round a 125 1.1 x.yaml y.yaml
+  until_ 90 gated 125 && once 2 && [ "$(grep -c 'end   .* failed$' "$LAB/a/runs/125/run-1/round.txt")" -eq 2 ]
+  verdict "a workflow that ends with 77 or 78 by itself runs once and has failed" $?
+
+  # a takes nothing for a while, so any other machine is the better one for pick-light.sh.
+  fresh 1 1 1
+  : > "$LAB/a/ci/queue/drain"
+  : > "$LAB/b/ci/lacks-x.yaml"
+  : > "$LAB/c/ci/lacks-x.yaml"
+  export OWNCI_TURN_MOVES=1
+  round a 126 1.1 x.yaml
+  until_ 60 grep -q -s "its round's own way" "$LAB/a/runs/126/run-1/out-x.txt"
+  rm "$LAB/a/ci/queue/drain"
+  until_ 60 gated 126 && once 1 && [ "$(results 126)" = "a " ]
+  verdict "a machine was given up: the round's own way is the round's machine: $(results 126)" $?
+  unset OWNCI_TURN_MOVES
+}
+
+[ $# -gt 0 ] || set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17
 for n in "$@"; do "case_$n"; done
 [ "$rc" -eq 0 ] && echo "test-any-machine: all as it must be" || echo "test-any-machine: FAILED"
 exit "$rc"

@@ -8,20 +8,21 @@ package main
 // machine: on 30 December a round waited more than 13 minutes with 14 of its 16 checks queued while
 // one machine stood at load 55 on 16 cores and another was 82 % idle.
 //
-// The pattern is a work queue with a lease and a fencing token. The queue lives on ONE machine, the
+// The pattern is a work queue with one owner per workflow and a lease. The queue lives on ONE machine, the
 // home machine (the first of /etc/ownci/machines), like the claims (claim.go) and the ledger; its
 // state is one file, changed only under one lock. Each question comes from the one process that
 // owns the workflow from its waiting to its end (light-run.sh on the machine of the round), and
 // only that process acts on the answer:
 //
-//	go <machine> <number>  start it there. The number only ever grows.
+//	go <machine> <number>  start it there. The number only ever grows; it stands for the place alone.
 //	wait                   not now: ask again
 //	none                   no machine is left for this workflow: it goes its round's own way
 //	off                    this machine takes no part: every workflow of it goes its round's own way
 //	away                   no machine tells its room: the same
 //
 // So a workflow is never given to two owners, and an answer that got lost on its way costs a place
-// for turnLease at most, never a second start.
+// for turnLease at most, never a second start. Results are safe by the owner, which fetches them only from
+// the machine it chose last; the number says nothing about them.
 //
 // The order is the one of queue.sh: the priority file of the home machine, then the ticket's own
 // priority, then the pull request. Only the first of each of a machine's lines asks (light-run.sh:

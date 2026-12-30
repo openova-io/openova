@@ -587,5 +587,6 @@ fi
 # For the order of the next rounds (light-run.sh, keep_length): the time of a green run alone, a red one may
 # have ended early.
 [ "$rc" -ne 0 ] || echo "run-workflow: $wf ran for $(($(date +%s) - admitted_s))s"
+# 77 and 78 tell light-run.sh that nothing of the workflow ran; one that ran has failed.
 case "$rc" in 77 | 78) rc=1 ;; esac
 exit "$rc"

@@ -103,14 +103,15 @@ that systemd has unloaded answers with status 0.
 
 **One line for all machines (`light-run.sh`, `ownci turn`).** A light workflow of a pull request is bound
 to a machine only when that machine has room for it, not when its round begins: any machine with room
-takes the next one of any round. It is a work queue with a lease and a fencing token, at-least-once
+takes the next one of any round. It is a work queue with one owner per workflow and a lease, at-least-once
 start and one result that counts:
 
 - `run-pr.sh` starts one `light-run.sh` for each light workflow and waits for all of them before the
   gate, wherever they run. That process owns its workflow until the end; nobody else acts on an answer.
 - The queue is on the first machine, as the claims and the ledger are: `ownci turn`, one state file under one
   lock (`/var/lib/ci/queue/turn/`). It answers `go <machine> <number>` or `wait`. Only the first
-  workflow of each machine's line (`queue/any/`) asks, about every two seconds.
+  workflow of each machine's line (`queue/any/`) asks, about every two seconds. The number stands for the
+  place alone: the machine names the ones that arrived, and one that did not arrive in two minutes holds none.
 - The order is the one above: the priority file, `fix/`, then age; inside a round the longest goes first (below).
   Each answer brings the priority file's content to the asking machine (`queue/any.priority`).
 - A machine says itself how many it would admit now (`pick-light.sh -probe`, by the rule of its own queue,
@@ -123,10 +124,21 @@ start and one result that counts:
   containers, kind, a fixed port or a container name that the workflow needs, it gives its place up before anything of
   it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine.
 - A machine that does not answer, stops answering or lacks a secret file of the workflow is given up for this
-  workflow (exit 78). What still runs there ends by its lease, its results are not fetched, and a status it
-  still posts is older than the next try's, so it does not count (the ledger, below).
+  workflow (exit 78). What still runs there ends by its lease. Its results do not count, because the owner
+  fetches them only from the machine it chose last; a status it still posts does not count, because its try began
+  earlier (the ledger, below). That beginning is read on each machine's own clock: the clocks must agree far
+  better than the `OWNCI_LIGHT_LOST` (180) seconds between two tries.
 - When the first machine cannot be asked, the round goes on in its own way for a minute at a time: the
-  machine with the lowest load at that moment, at most `OWNCI_PARALLEL` (10) at once.
+  machine with the lowest load at that moment, at most `OWNCI_PARALLEL` (10) at once. A workflow that waits for
+  one of these ten places leaves its machine's line, so it holds no other round back.
+- Known: when the answer of a start on another machine is lost, two tries of a workflow may wait at once, and the one
+  that ends without a result can leave the newest pending entry in the ledger: `ci-gate` then stays pending until the head
+  is run again or `ownci settle` ends the wait after 12 hours (it was so before this line too). And while a check waits
+  that found no room on a machine, every start in host mode waits there (an install, a job of a release chain),
+  `OWNCI_HOST_MAX_WAIT` (20 minutes) at most.
+
+Before the switch, look at every machine: each one reaches each other one with the runner's key, and their clocks agree
+to within a few seconds.
 
 `/var/lib/ci/queue/any-machine` on the first machine switches it: the names of the machines that take part,
 one per line, or `all`. Without the file, or for a machine it does not name, every round goes its own way; a
