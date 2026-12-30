@@ -69,7 +69,7 @@ func heldNames(mark string, names []string, items itemNames, held zoneSets) (for
 			case !stands:
 			case set.owner != "" && set.owner != mark:
 				foreign = append(foreign, set.label(mark))
-			case set.failover() && !items.claimedBy(mark, name) && !(set.owner == mark && items.released[canonicalName(name)]):
+			case set.failover() && !items.claimedBy(mark, name) && (set.owner != mark || !items.released[canonicalName(name)]):
 				unclaimed = append(unclaimed, set.label(mark))
 			}
 			own = own || stands && set.owner == mark
