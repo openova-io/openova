@@ -1,0 +1,36 @@
+# Which host a route of the Organization acme may name (SEC-648). One table for:
+#   the policy   platform/kyverno-policies/chart/tests/route-host-ownership-table.sh
+#   the API      products/catalyst/bootstrap/api/internal/routehosts/table_test.go
+#   the charts   tests/console-host-refused.sh of bp-wordpress-tenant and bp-librechat
+# The Sovereign is cloud.example with the parent zone orgs.example. acme has the
+# namespace acme and the zone acme.orgs.example, beta beta.orgs.example, and the
+# namespace gamma shop.orgs.example (cluster-resources.yaml).
+# Columns, one tab apart: the host; owner: what the policy and the API say;
+# chart: what a chart says, which does not know the zones; the word the API's
+# refusal holds, - for none.
+# host	owner	chart	word
+blog.acme.orgs.example	admit	admit	-
+a.blog.acme.orgs.example	admit	admit	-
+consoles.acme.orgs.example	admit	admit	-
+blog.example.org	admit	admit	-
+console.acme.orgs.example	refuse	refuse	console
+console.beta.orgs.example	refuse	refuse	console
+console.cloud.example	refuse	refuse	console
+console.example.org	refuse	refuse	console
+*.console.acme.orgs.example	refuse	refuse	console
+*.acme.orgs.example	refuse	refuse	wildcard
+*.blog.acme.orgs.example	refuse	refuse	wildcard
+*.orgs.example	refuse	refuse	wildcard
+*.example.org	refuse	refuse	wildcard
+*	refuse	refuse	wildcard
+Blog.acme.orgs.example	refuse	refuse	lower case
+blog.acme.orgs.example.	refuse	refuse	lower case
+blog_1.acme.orgs.example	refuse	refuse	lower case
+blog.beta.orgs.example	refuse	admit	another Organization
+blog.shop.orgs.example	refuse	admit	another Organization
+acme.orgs.example	refuse	admit	platform
+other.orgs.example	refuse	admit	platform
+blog.fresh.orgs.example	refuse	admit	platform
+auth.cloud.example	refuse	admit	platform
+acme.cloud.example	refuse	admit	platform
+cloud.example	refuse	admit	platform

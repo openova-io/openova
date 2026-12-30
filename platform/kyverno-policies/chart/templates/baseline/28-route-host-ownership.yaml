@@ -17,6 +17,12 @@ listeners, which only the platform writes and which stand in every region:
     ownership is stated once. Inside the zone console.<zone> stays the
     platform's: the Sovereign serves the Organization's console there.
 
+THE PLATFORM'S NAMES COME FIRST. A listener console-https-<label> whose zone is,
+or holds, a host of a fixed listener names no Organization's zone: the
+Sovereign's own name and every host below it stay the platform's, whatever an
+Organization is called. The creation of an Organization refuses such a slug too
+(core/services/shared/orgslug).
+
 A listener's allowedRoutes already says which namespaces and which kinds of
 route attach to it. The Gateway API has no field for the host names a namespace
 may use, so this policy holds that half, for each kind that can attach.
@@ -25,12 +31,16 @@ A ROUTE OF ANY OTHER NAMESPACE than platformNamespaces is refused when it has a
 parent that is no Service and
   - it names no host (it would answer for every host of the listener; TCPRoute
     and UDPRoute have no host names, so they are always refused);
-  - a host is console.<anything>, or a wildcard over such a name. The label
-    belongs to the platform in every zone, so the console host of an
-    Organization is safe also before its listener stands, and so is the one of
-    an Organization that brings its own domain;
-  - a host is a wildcard that is not strictly below the Organization's zone;
+  - a host is console.<anything>. The label belongs to the platform in every
+    zone, so the console host of an Organization is safe also before its
+    listener stands, and so is the one of an Organization that brings its own
+    domain;
+  - a host is a wildcard: it covers hosts that are not this route's alone;
   - a host is carried by a listener that is not the Organization's.
+The API refuses the same hosts before it writes anything
+(products/catalyst/bootstrap/api/internal/routehosts), and the charts refuse at
+render what they can tell without the zones; tests/route-host-ownership/hosts.tsv
+is the one table of cases that the three are tested with.
 A host that no listener carries is admitted: it is served by nothing (the
 Application hosts of an Organization that brings its own domain are such
 hosts). So is a host directly under <namespace>.<parent> while the listener of
@@ -41,7 +51,21 @@ Without any Gateway to read the policy refuses: it cannot tell an owner.
 A ROUTE OF THE PLATFORM'S NAMESPACES names at least one host. Under the zone of
 an Organization consoleRouteNamespace names console.<zone> alone,
 gatewayNamespace writes the redirect to https, and every other namespace of the
-platform names nothing.
+platform names nothing. One route may name no host: an HTTPRoute of
+gatewayNamespace that only redirects to https, on a port of the Gateway where
+every listener is plain HTTP.
+
+THE FORM OF A HOST is the one of the Gateway API: lower case, no trailing dot,
+not empty. The policy holds it itself, so that two spellings of one name never
+have two owners.
+
+WHEN THE GATEWAYS CANNOT BE READ. Without any Gateway a route of an Organization
+is refused and one of the platform is admitted. When the lookup itself fails,
+the policy gives an error and the request is refused, also one of the platform:
+CEL cannot tell a failed read from an empty one, and an owner that is not known
+is never guessed. Two routes need no lookup and pass: a console.<anything> route
+of consoleRouteNamespace, and a route of gatewayNamespace that names its hosts.
+Flux and the controllers send the others again.
 
 A GATEWAY OR A LISTENERSET is an object of the platform's namespaces: a listener
 says who owns a host, so an Organization does not write one.
@@ -56,10 +80,14 @@ other; platformNamespaces equals routeNamespaces of platform/sovereign-tls-vars
 (tests/route-host-ownership-namespaces.sh).
 
 A ROUTE THAT STANDS ALREADY is not removed. The background scan reports it as a
-failed result of this policy, and its next change is refused. An object that is
+failed result of this policy, and its next change is refused, also one of a
+label alone: docs/RUNBOOKS.md, "Before an upgrade that brings route-host-ownership",
+finds such routes first. An object that is
 being deleted is not judged, so its finalizers can go.
 
-tests/route-host-ownership holds the suite. Reading the Gateways needs
+tests/route-host-ownership holds the suite, and
+tests/route-host-ownership-sovereign-name the one of an Organization named like
+the Sovereign. Reading the Gateways needs
 templates/rbac-gateway-read.yaml.
 */}}
 {{- if .Values.compliancePolicies.routeHostOwnership.enabled -}}
@@ -131,22 +159,33 @@ spec:
     - name: gateways
       expression: >-
         dyn(resource.List("gateway.networking.k8s.io/v1", "gateways", "{{ .gatewayNamespace }}").items)
+    # The hosts of the platform's own listeners, one list for each Gateway.
+    - name: platformHosts
+      expression: >-
+        variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+        !l.name.startsWith('console-https-') && !l.name.startsWith('console-http-') && !l.name.startsWith('console-tls-'))
+        .map(l, l.?hostname.orValue('')))
+    # The listeners of the Organizations' zones, one list for each Gateway. A
+    # zone that is, or holds, a host of the platform is no Organization's.
+    - name: organizationListeners
+      expression: >-
+        variables.gateways.map(g, g.spec.?listeners.orValue([]).filter(l,
+        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
+        !variables.platformHosts.exists(hosts, hosts.exists(p, p == l.hostname || p.endsWith(l.hostname.substring(1))))))
     # The hosts under the zone of the Organization of this namespace: strictly
     # below *.<zone> of a listener that admits the namespace.
     - name: ownHosts
       expression: >-
-        variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
-        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
-        h.replace('*.', '').endsWith(l.hostname.substring(1)) &&
+        variables.hosts.filter(h, variables.organizationListeners.exists(ls, ls.exists(l,
+        h.endsWith(l.hostname.substring(1)) &&
         l.?allowedRoutes.?namespaces.?selector.?matchExpressions.orValue([]).exists(e,
         e.operator == 'In' && variables.ns in e.?values.orValue([])))))
     # The hosts under the zone of any Organization, and the wildcards over one.
     - name: organizationHosts
       expression: >-
-        variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
-        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
-        (h.replace('*.', '').endsWith(l.hostname.substring(1)) ||
-        (h.startsWith('*.') && ('.' + l.hostname.substring(2)).endsWith(h.substring(1)))))))
+        variables.hosts.filter(h, variables.organizationListeners.exists(ls, ls.exists(l,
+        h.endsWith(l.hostname.substring(1)) || h == l.hostname ||
+        (h.startsWith('*.') && ('.' + l.hostname.substring(2)).endsWith(h.substring(1))))))
     # The hosts a listener carries; one without a host name carries all.
     - name: carriedHosts
       expression: >-
@@ -164,22 +203,42 @@ spec:
     - name: refusedHosts
       expression: >-
         variables.platform ?
-        (variables.ns == '{{ .gatewayNamespace }}' ? [] :
-        variables.organizationHosts.filter(h, variables.ns != '{{ .consoleRouteNamespace }}' || !h.startsWith('console.'))) :
-        variables.hosts.filter(h, h.replace('*.', '').startsWith('console.') ||
-        (!(h in variables.ownHosts) && (h.startsWith('*.') ||
-        (h in variables.carriedHosts && !(h in variables.comingHosts)))))
+        variables.hosts.filter(h, variables.ns != '{{ .gatewayNamespace }}' &&
+        !(variables.ns == '{{ .consoleRouteNamespace }}' && h.startsWith('console.')) &&
+        h in variables.organizationHosts) :
+        variables.hosts.filter(h, h.startsWith('console.') || h.startsWith('*.') ||
+        (!(h in variables.ownHosts) && h in variables.carriedHosts && !(h in variables.comingHosts)))
+    # A redirect to https and nothing else, on ports that are plain HTTP alone.
+    - name: redirectsToHttpsOnly
+      expression: >-
+        object.kind == 'HTTPRoute' && variables.ns == '{{ .gatewayNamespace }}' &&
+        size(object.spec.?rules.orValue([])) > 0 &&
+        object.spec.rules.all(r, size(r.?backendRefs.orValue([])) == 0 && size(r.?filters.orValue([])) > 0 &&
+        r.filters.all(f, f.type == 'RequestRedirect' && f.?requestRedirect.?scheme.orValue('') == 'https')) &&
+        object.spec.parentRefs.all(p, variables.gateways.exists(g, g.metadata.name == p.name &&
+        g.spec.?listeners.orValue([]).exists(l, l.port == p.?port.orValue(0)) &&
+        g.spec.?listeners.orValue([]).all(l, l.port != p.?port.orValue(0) || l.protocol == 'HTTP')))
+    # The hosts that are not written as the Gateway API asks.
+    - name: malformedHosts
+      expression: >-
+        variables.hosts.filter(h, !h.matches(r'^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
   validations:
     - expression: "variables.isRoute || variables.platform"
       messageExpression: >-
         object.kind + ' ' + variables.ns + '/' + object.metadata.name +
         ' is refused: only the platform writes Gateways and listeners. Attach a route to the Gateway {{ .gatewayNamespace }}/cilium-gateway-console instead.'
       message: Only the platform writes Gateways and listeners.
-    - expression: "!variables.isRoute || size(variables.hosts) > 0"
+    - expression: "!variables.isRoute || size(variables.hosts) > 0 || variables.redirectsToHttpsOnly"
       messageExpression: >-
         object.kind + ' ' + variables.ns + '/' + object.metadata.name +
         ' is refused: it names no host, so it would answer for every host of the Gateway. Name the hosts it serves in spec.hostnames of an HTTPRoute, a GRPCRoute or a TLSRoute.'
       message: A route of the platform's Gateways names the hosts it serves.
+    - expression: "!variables.isRoute || size(variables.malformedHosts) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: a host is not written as the Gateway API asks, in lower case, without a trailing dot and not empty: "' +
+        variables.malformedHosts.join('", "') + '".'
+      message: A host of a route is written in lower case, without a trailing dot, and is not empty.
     - expression: "!variables.isRoute || variables.platform || size(variables.gateways) > 0"
       message: >-
         The route is refused: the platform's Gateways could not be found, so the
@@ -187,7 +246,12 @@ spec:
     - expression: "!variables.isRoute || size(variables.refusedHosts) == 0"
       messageExpression: >-
         object.kind + ' ' + variables.ns + '/' + object.metadata.name +
-        ' is refused: the namespace ' + variables.ns + ' does not own the host ' + variables.refusedHosts.join(', ') +
+        ' is refused: the namespace ' + variables.ns + ' does not own ' + variables.refusedHosts.map(h, h +
+        (h.startsWith('*.') ? ' (a wildcard covers hosts of more than one owner)' :
+        h.startsWith('console.') ? ' (the owner is the console of the platform)' :
+        h in variables.organizationHosts ? ' (the owner is the Organization of the listener ' +
+        variables.organizationListeners.map(ls, ls.filter(l, h.endsWith(l.hostname.substring(1))).map(l, l.name).join(' ')).join('') + ')' :
+        ' (the owner is the platform)')).join(', ') +
         '. An Organization serves its Applications under its own zone, as <name>.<zone>; console.<zone> and the hosts of the platform are served by the platform alone.'
       message: The namespace of the route does not own a host it names.
 {{- end -}}

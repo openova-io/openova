@@ -42,6 +42,21 @@ results:
       - gamma/console-label-is-not-the-namespace
       - acme/no-host
       - catalyst-system/platform-no-host
+      - acme/wildcard-below-own-zone
+      - acme/host-upper-case
+      - acme/host-trailing-dot
+      - acme/host-of-beta-trailing-dot
+      - acme/host-empty
+      - acme/host-star
+      - catalyst-system/platform-host-upper-case
+      - kube-system/no-host-and-a-backend
+      - kube-system/no-host-and-a-second-rule
+      - kube-system/no-host-and-another-filter
+      - kube-system/no-host-and-another-scheme
+      - kube-system/no-host-on-the-tls-port
+      - kube-system/no-host-and-no-port
+      - catalyst-system/no-host-redirect-elsewhere
+      - acme/no-host-redirect-of-an-organization
       - acme/wildcard-own-zone
       - acme/wildcard-one-up
       - acme/wildcard-two-up
@@ -99,13 +114,13 @@ results:
     resources:
       - acme/own-host
       - acme/own-host-two-labels
-      - acme/own-wildcard-below
       - gamma/label-is-not-the-namespace
       - acme/own-domain
       - fresh/before-its-listener
       - catalyst-system/sovereign-console
       - catalyst-system/acme-console
       - kube-system/acme-redirect
+      - kube-system/redirect-without-a-host
       - keycloak/sign-in
     result: pass
   - policy: route-host-ownership

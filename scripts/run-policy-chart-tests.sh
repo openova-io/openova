@@ -39,6 +39,7 @@ SHELL_TESTS=(
   job-stamped-at-create.sh
   base-workspace-window-now.sh
   route-host-ownership-namespaces.sh
+  route-host-ownership-table.sh
 )
 
 # step <label> <command...>

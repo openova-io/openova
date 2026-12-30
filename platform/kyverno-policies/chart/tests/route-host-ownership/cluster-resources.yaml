@@ -26,6 +26,11 @@ spec:
       spec:
         gatewayClassName: cilium
         listeners:
+          - name: http
+            hostname: "*.orgs.example"
+            port: 80
+            protocol: HTTP
+            allowedRoutes: {namespaces: {from: Same}}
           - name: https
             hostname: "*.orgs.example"
             port: 443
