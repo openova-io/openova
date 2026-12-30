@@ -203,6 +203,8 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	git := fake.New()
 	t.Cleanup(git.Close)
+	// Every Sovereign's repository holds the Sovereign's own folder.
+	git.Put(testRep, "clusters/"+testFQDN+"/regions/a/kustomization.yaml", []byte("kind: Kustomization\n"))
 	h := &harness{git: git, vault: &vault{values: map[string]map[string]string{}}, log: &bytes.Buffer{}}
 	deps := intent.Deps{Git: git, Cache: cache{}, ClusterID: "c1", FQDN: testFQDN, SyncWait: time.Millisecond}
 	h.route = &Route{Log: slog.New(slog.NewTextHandler(h.log, nil)), Intent: func() (intent.Deps, error) { return deps, nil },
@@ -1065,21 +1067,15 @@ func TestRevokeAndCheck(t *testing.T) {
 
 // TestWipeAfterTheOfferWentOff: with the route's own issuer, revoker and
 // checker, a child that is wiped while the offer is off (AIP-623) leaves no
-// registered key, as its variables file says that it was given one, and a
-// parent without a registry says so.
+// registered key, and a Sovereign whose registry is not ready says so.
 func TestWipeAfterTheOfferWentOff(t *testing.T) {
 	ctx := context.Background()
 	const id = "0123456789abcdef"
 	h := newHarness(t)
 	provisioner.SetModelKeyRevoker(h.route.Revoke)
 	t.Cleanup(func() { provisioner.SetModelKeyRevoker(nil) })
-	work := t.TempDir()
-	t.Setenv("CATALYST_TOFU_WORKDIR", work)
 	key, err := h.route.Issue(ctx, childFQDN, id)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(os.Mkdir(filepath.Join(work, id), 0o700), os.WriteFile(filepath.Join(work, id, "tofu.auto.tfvars.json"), []byte(`{"model_upstream_key":"ovk_child"}`), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")

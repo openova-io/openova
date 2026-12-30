@@ -306,7 +306,10 @@ func New(cfg Config) (*Client, error) {
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
 	}
-	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport}, shared: oneToken(cfg.Tokens)}, nil
+	// A redirect is the answer, an error: what another place says about a path is
+	// not what the repository named holds, and a redirected write is sent as a GET.
+	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport, CheckRedirect: stay}, shared: oneToken(cfg.Tokens)}, nil
 }
 
 // crockford is the alphabet of a ULID.

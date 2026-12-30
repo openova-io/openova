@@ -339,7 +339,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	// A kept wiped record whose name another deployment runs under now would take that one's DNS records and allocation.
 	if other := provisioner.NameHolder(holdersBeside(h, id), depFQDN); depStatus == "wiped" && other != "" {
-		http.Error(w, "this deployment is wiped and its name "+depFQDN+" belongs to deployment "+other+" now: nothing is destroyed; what its record still names is retried by itself, or delete the record", http.StatusConflict)
+		http.Error(w, "this deployment is wiped and its name "+depFQDN+" belongs to deployment "+other+" now: nothing is destroyed; what its record still names is retried by itself", http.StatusConflict)
 		return
 	}
 

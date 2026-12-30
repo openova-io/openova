@@ -27,9 +27,7 @@ func SetModelKeyEndBounds(b ModelKeyEndBounds) *ModelKeyEndBounds { return model
 // deployment: before its cloud is destroyed, and before its record is reaped
 // (AIP-623). It is best effort within a bound: it tries RevokeModelKey with
 // backoff for at most ModelKeyEndBounds.Total and never waits longer, so
-// neither a wipe nor the janitor hangs on the gateway or its registry. While
-// the offer is off and nothing says that a key was given (modelKeyGiven), no
-// revoke is tried.
+// neither a wipe nor the janitor hangs on the gateway or its registry.
 //
 // It returns "" when no key stands any more, else one sentence that names the
 // key's id (never its value) and what a person does. The sentence is kept in

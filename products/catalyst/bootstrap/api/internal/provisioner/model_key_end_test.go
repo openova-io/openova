@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// AIP-623: EndModelKey asks for a revoke only where a key can stand, tries
-// again within its bound, and names a key it could not end by its id.
+// AIP-623: EndModelKey asks for a revoke whether or not the gateway is
+// published, tries again within its bound, and names a key it could not end by
+// its id.
 func TestEndModelKey(t *testing.T) {
 	const id = "0123456789ABcdef"
 	const published = "https://models.t1.example.org"
@@ -22,7 +23,6 @@ func TestEndModelKey(t *testing.T) {
 	gone := errors.New("dial tcp: connection refused")
 	for _, tc := range []struct {
 		name, address string
-		recorded      bool
 		before        string
 		// answer is the revoker's answer to its n-th call, from 1.
 		answer    func(ctx context.Context, n int32) error
@@ -31,42 +31,31 @@ func TestEndModelKey(t *testing.T) {
 		saved     int
 		wantCause string
 	}{
-		{name: "offer off, no key given: nothing is asked", answer: func(context.Context, int32) error { return gone }},
-		{name: "offer off, key recorded: revoked", recorded: true, answer: func(context.Context, int32) error { return nil }, calls: 1},
-		{name: "key recorded, gateway gone", recorded: true, answer: func(context.Context, int32) error { return gone }, calls: -2, stands: true, saved: 1, wantCause: gone.Error()},
+		{name: "offer off: asked all the same", answer: func(context.Context, int32) error { return nil }, calls: 1},
+		{name: "offer off, gateway gone", answer: func(context.Context, int32) error { return gone }, calls: -2, stands: true, saved: 1, wantCause: gone.Error()},
 		{name: "offer on, two failures and then an answer", address: published, answer: func(_ context.Context, n int32) error {
 			if n < 3 {
 				return errors.New("HTTP 503")
 			}
 			return nil
 		}, calls: 3},
-		{name: "a try that hangs leaves room for the next", recorded: true, answer: func(ctx context.Context, n int32) error {
+		{name: "a try that hangs leaves room for the next", answer: func(ctx context.Context, n int32) error {
 			if n == 1 {
 				<-ctx.Done()
 				return ctx.Err()
 			}
 			return nil
 		}, calls: 2},
-		{name: "a revoker that ignores its context holds nothing up", recorded: true, answer: func(context.Context, int32) error {
+		{name: "a revoker that ignores its context holds nothing up", answer: func(context.Context, int32) error {
 			time.Sleep(3 * time.Second)
 			return nil
 		}, calls: 1, stands: true, saved: 1, wantCause: "no try was answered"},
-		{name: "an earlier note, the directories gone: tried again and cleared", before: "stands", answer: func(context.Context, int32) error { return nil }, calls: 1, saved: 1},
+		{name: "an earlier note: tried again and cleared", before: "stands", answer: func(context.Context, int32) error { return nil }, calls: 1, saved: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keepModelKeys(t)
-			work := t.TempDir()
-			t.Setenv("CATALYST_TOFU_WORKDIR", work)
 			t.Setenv("CATALYST_MODEL_GATEWAY_URL", tc.address)
 			req := Request{SovereignFQDN: "child.t1.example.org", DeploymentID: id, ModelKeyStanding: tc.before}
-			if tc.recorded {
-				if err := os.MkdirAll(filepath.Join(work, req.workdirKey()), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(work, req.workdirKey(), "tofu.auto.tfvars.json"), []byte(`{"model_upstream_key":"ovk_child"}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
 			// A revoker that outlives its bound holds the key's lock until it returns.
 			t.Cleanup(func() { lockModelKey(req)() })
 			var calls atomic.Int32
@@ -98,6 +87,60 @@ func TestEndModelKey(t *testing.T) {
 			}
 			if strings.Contains(note, "ovk_") || len(told) != 1 || told[0] != "error: "+note {
 				t.Errorf("told %q, want the note once as an error, without the key's value", told)
+			}
+		})
+	}
+}
+
+// AIP-623: a run gives the Sovereign a key; the offer goes off; a later run of
+// the same deployment writes its variables file without one. The end of the
+// deployment ends the key all the same, also when the first run ended before
+// its variables file was written.
+func TestEndModelKeyAfterALaterRunWithoutTheOffer(t *testing.T) {
+	bounds := SetModelKeyEndBounds(ModelKeyEndBounds{Total: 300 * time.Millisecond, First: 5 * time.Millisecond})
+	t.Cleanup(func() { SetModelKeyEndBounds(*bounds) })
+	for name, written := range map[string]bool{"the first run wrote its file": true, "the first run ended before its file": false} {
+		t.Run(name, func(t *testing.T) {
+			keepModelKeys(t)
+			registered := map[string]bool{}
+			SetModelKeyIssuer(func(_ context.Context, fqdn, id string) (string, error) {
+				registered[fqdn+" "+id] = true
+				return "ovk_child", nil
+			})
+			SetModelKeyRevoker(func(_ context.Context, fqdn, id string) error {
+				delete(registered, fqdn+" "+id)
+				return nil
+			})
+			work := t.TempDir()
+			t.Setenv("CATALYST_TOFU_WORKDIR", work)
+			req := validBase()
+			req.Region, req.DeploymentID = "fsn1", "0123456789abcdef"
+			dir := filepath.Join(work, req.workdirKey())
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// The address is the environment of the process, so each run is one of its own.
+			run := func(address string, write bool) {
+				t.Setenv("CATALYST_MODEL_GATEWAY_URL", address)
+				modelKeyMemo.Clear()
+				r := req
+				var err error
+				if r.ModelUpstreamKey, err = modelUpstreamKey(context.Background(), dir, r); err == nil && write {
+					err = writeTfvars(dir, r)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			run("https://models.t1.example.org", written)
+			if len(registered) != 1 {
+				t.Fatalf("registered %v after the first run, want one key", registered)
+			}
+			run("", true)
+			modelKeyMemo.Clear()
+			note := EndModelKey(&sync.Mutex{}, &req, req.DeploymentID, func(string, string, string) {}, func() {})
+			if note != "" || len(registered) != 0 {
+				t.Errorf("after the end of the deployment: note %q, registered %v; want neither", note, registered)
 			}
 		})
 	}

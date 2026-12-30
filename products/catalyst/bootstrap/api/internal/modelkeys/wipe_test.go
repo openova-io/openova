@@ -25,7 +25,8 @@ func (refusing) Read(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]
 
 // AIP-623: in the order of a wipe (EndModelKey, then the provider's wipe with
 // its real adapter and the engine's real Destroy) the destroy runs whatever
-// Git answers, and only a key that was given and could not be ended is named.
+// Git answers, the registry is asked whatever the offer is, and a key is named
+// unless the registry showed that it is not registered.
 func TestWipeDestroysWhateverTheRegistryAnswers(t *testing.T) {
 	saved := provisioner.OwnVariables
 	provisioner.OwnVariables = func(context.Context) (upstream.Variables, bool, error) { return upstream.Variables{}, false, nil }
@@ -42,16 +43,21 @@ func TestWipeDestroysWhateverTheRegistryAnswers(t *testing.T) {
 		d.Git = refusing{h.git}
 		h.route.Intent = func() (intent.Deps, error) { return d, nil }
 	}
+	none := func(h *harness) {
+		h.route.Intent = func() (intent.Deps, error) { return intent.Deps{}, ErrNoRegistry }
+	}
 	for _, c := range []struct {
 		name, address string
 		issued        bool
 		setup         func(h *harness)
 		asked, stands bool
 	}{
-		{"offer off, no key given, registry readable", "", false, nil, false, false},
-		{"offer off, no key given, Git down", "", false, down, false, false},
-		{"offer off, no key given, Git refuses", "", false, refuse, false, false},
-		{"offer on, no registry file (404)", published, false, nil, true, false},
+		{"offer off, not registered", "", false, nil, true, false},
+		{"offer off, key given, registry readable", "", true, nil, true, false},
+		{"offer off, Git down", "", false, down, true, true},
+		{"offer off, Git refuses", "", false, refuse, true, true},
+		{"offer off, no Sovereign and so no registry", "", false, none, true, false},
+		{"offer on, not registered", published, false, nil, true, false},
 		{"offer on, key given, registry readable", published, true, nil, true, false},
 		{"offer on, key given, Git down", published, true, down, true, true},
 		{"offer on, key given, Git refuses", published, true, refuse, true, true},

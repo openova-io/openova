@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
 // jsonMarshal is a tiny helper so the GHCR-token serialization-leak test
@@ -1273,8 +1272,8 @@ func TestModelUpstreamKeyConcurrent(t *testing.T) {
 
 // AIP-321: RevokeModelKey asks the revoker for the child's FQDN and
 // deployment id and forgets the key the runs took, so the next run issues a
-// new key; while the gateway is not published and nothing says that a key was
-// given it asks for nothing (AIP-623); no revoker and a failing revoker are errors.
+// new key; it asks also while the gateway is not published (AIP-623); no
+// revoker and a failing revoker are errors.
 func TestRevokeModelKey(t *testing.T) {
 	keepModelKeys(t)
 	req := Request{SovereignFQDN: "t31.omani.works", DeploymentID: "0123456789abcdef"}
@@ -1285,9 +1284,10 @@ func TestRevokeModelKey(t *testing.T) {
 		return revokeErr
 	})
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
-	if err := RevokeModelKey(context.Background(), req); err != nil || len(revoked) != 0 {
-		t.Fatalf("without a published gateway and a key: %v, revoker called %d times; want nil and none", err, len(revoked))
+	if err := RevokeModelKey(context.Background(), req); err != nil || len(revoked) != 1 {
+		t.Fatalf("without a published gateway: %v, revoker called %d times; want nil and once", err, len(revoked))
 	}
+	revoked = nil
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.openova.io")
 	modelKeyMemo.Store(modelKeyID(req), "ovk_old")
 	if err := RevokeModelKey(context.Background(), req); err != nil {
@@ -1357,37 +1357,27 @@ func TestWipeRevokesAKeyGivenBeforeTheOfferWentOff(t *testing.T) {
 	}
 }
 
-// AIP-623: while the gateway is not published, a child is asked no key back
-// unless a run took one or the deployment's variables file holds one: then a
-// failure of the revoke is returned.
-func TestRevokeModelKeyWithoutARegistry(t *testing.T) {
+// AIP-623: while the gateway is not published, only the revoker's answer says
+// that no key stands: whatever the variables file holds, a failure and a
+// missing revoker are returned.
+func TestRevokeModelKeyWhileNotPublished(t *testing.T) {
 	req := Request{SovereignFQDN: "child.t1.example.org", DeploymentID: "0123456789abcdef"}
-	recorded := req
-	recorded.Recorded = &providers.RecordedPlace{Workdir: "recorded"}
-	noRegistry := errors.New("no registry of virtual keys can be written: the informer cache is not started")
 	revokes := func(err error) ModelKeyRevoker {
 		return func(context.Context, string, string) error { return err }
 	}
-	const none, reported = "", "for child.t1.example.org: "
+	const empty, held = `{"model_upstream_key":""}`, `{"model_upstream_key":"ovk_child"}`
 	for _, tc := range []struct {
 		name    string
-		req     Request
 		revoker ModelKeyRevoker
-		memo    bool
-		dir     string
 		file    string
 		want    string
 	}{
-		{"no revoker, no key given", req, nil, false, "", "", none},
-		{"no registry, no key given", req, revokes(noRegistry), false, "", "", none},
-		{"no registry, the file holds an empty key", req, revokes(noRegistry), false, req.workdirKey(), `{"model_upstream_key":""}`, none},
-		{"no registry, a run took a key", req, revokes(noRegistry), true, "", "", reported + noRegistry.Error()},
-		{"no registry, the file holds a key", req, revokes(noRegistry), false, req.workdirKey(), `{"model_upstream_key":"ovk_child"}`, reported + noRegistry.Error()},
-		{"no registry, the recorded directory's file holds a key", recorded, revokes(noRegistry), false, "recorded", `{"model_upstream_key":"ovk_child"}`, reported + noRegistry.Error()},
-		{"no registry, an unreadable file", req, revokes(noRegistry), false, req.workdirKey(), `{`, reported + noRegistry.Error()},
-		{"no revoker, the file holds a key", req, nil, false, req.workdirKey(), `{"model_upstream_key":"ovk_child"}`, "no revoker of the virtual keys of the model gateway that is not published now is registered, so the key of child.t1.example.org cannot be revoked"},
-		{"another failure, no key known", req, revokes(errors.New("registry moved")), false, "", "", none},
-		{"another failure, a run took a key", req, revokes(errors.New("registry moved")), true, "", "", reported + "registry moved"},
+		{"revoked, no file", revokes(nil), "", ""},
+		{"revoked, an unreadable file", revokes(nil), "{", ""},
+		{"no revoker, no file", nil, "", "no revoker of the virtual keys of the model gateway that is not published now is registered, so the key of child.t1.example.org cannot be revoked"},
+		{"a failure, no file", revokes(errors.New("registry moved")), "", "for child.t1.example.org: registry moved"},
+		{"a failure, the file holds an empty key", revokes(errors.New("registry moved")), empty, "for child.t1.example.org: registry moved"},
+		{"a failure, the file holds a key", revokes(errors.New("registry moved")), held, "for child.t1.example.org: registry moved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keepModelKeys(t)
@@ -1395,22 +1385,17 @@ func TestRevokeModelKeyWithoutARegistry(t *testing.T) {
 			t.Setenv("CATALYST_TOFU_WORKDIR", work)
 			t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
 			SetModelKeyRevoker(tc.revoker)
-			if tc.memo {
-				modelKeyMemo.Store(modelKeyID(tc.req), "ovk_child")
-			}
-			if tc.dir != "" {
-				if err := os.MkdirAll(filepath.Join(work, tc.dir), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(work, tc.dir, "tofu.auto.tfvars.json"), []byte(tc.file), 0o600); err != nil {
+			if tc.file != "" {
+				dir := filepath.Join(work, req.workdirKey())
+				if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "tofu.auto.tfvars.json"), []byte(tc.file), 0o600)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			err := RevokeModelKey(context.Background(), tc.req)
-			if tc.want == none && err != nil {
+			err := RevokeModelKey(context.Background(), req)
+			if tc.want == "" && err != nil {
 				t.Fatalf("= %v, want nil", err)
 			}
-			if tc.want != none && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "ovk_child") || strings.Contains(err.Error(), " at  ")) {
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "ovk_child")) {
 				t.Fatalf("= %v, want %q and no key in it", err, tc.want)
 			}
 		})

@@ -5681,17 +5681,15 @@ func lockModelKey(req Request) func() {
 // cloud depends on no registry. A child that is handed over keeps its key:
 // hand-over does not call it.
 //
-// A key that was given is revoked whether or not the gateway is published now:
-// the offer can be switched off after the key was issued, and the key would be
-// valid again when it is switched on (AIP-623). While the gateway is not
-// published and nothing says that the child was given a key (modelKeyGiven),
-// there is nothing to revoke and nothing is asked.
+// The registry is asked every time, whether or not the gateway is published now
+// and whatever the variables file holds: the key's name follows from the
+// deployment's id, and only the registry knows whether it stands. A variables
+// file written after the offer was switched off holds no key, and a run that
+// ended between the issue and the file wrote none (AIP-623).
 func RevokeModelKey(ctx context.Context, req Request) error {
-	address, at := parentModelURL(), "that is not published now"
-	if address != "" {
+	at := "that is not published now"
+	if address := parentModelURL(); address != "" {
 		at = "at " + address
-	} else if !modelKeyGiven(req, env("CATALYST_TOFU_WORKDIR", "/var/lib/catalyst/tofu")) {
-		return nil
 	}
 	defer lockModelKey(req)()
 	revoke := modelKeyRevoker.Load()
@@ -5703,36 +5701,6 @@ func RevokeModelKey(ctx context.Context, req Request) error {
 	}
 	modelKeyMemo.Delete(modelKeyID(req))
 	return nil
-}
-
-// modelKeyGiven reports whether something here says that the Sovereign of req
-// was given a virtual key: a run of this process took one, an earlier end of
-// the deployment left it standing, or a variables file of the deployment holds
-// one. A file that cannot be read counts as one that does.
-func modelKeyGiven(req Request, workRoot string) bool {
-	if _, ok := modelKeyMemo.Load(modelKeyID(req)); ok || req.ModelKeyStanding != "" {
-		return true
-	}
-	recorded, _ := req.recordedDir()
-	dirs := []string{req.workdirKey(), recorded}
-	for _, g := range ProviderGroups(&req) {
-		dirs = append(dirs, req.GroupWorkdirKey(g))
-	}
-	for _, dir := range dirs {
-		values, err := tfvarsValues(filepath.Join(workRoot, dir, "tofu.auto.tfvars.json"))
-		if err != nil {
-			return true
-		}
-		raw, ok := values["model_upstream_key"]
-		if !ok {
-			continue
-		}
-		var key string
-		if json.Unmarshal(raw, &key) != nil || key != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // modelUpstreamKey returns the virtual key of this Sovereign's model gateway
