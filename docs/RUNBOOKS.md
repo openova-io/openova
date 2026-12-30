@@ -1593,7 +1593,7 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 
   ```
   kubectl -n catalyst get configmap cutover-step-07-parent-release -o jsonpath='{.data.podSpec}' \
-    | yq '{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "parent-release-again", "namespace": "catalyst"}, "spec": {"backoffLimit": 1, "template": {"spec": .}}}' \
+    | yq '{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "parent-release-again", "namespace": "catalyst"}, "spec": {"backoffLimit": 1, "template": {"metadata": {"labels": {"cutover.openova.io/step": "parent-release"}}, "spec": .}}}' \
     | kubectl create -f -
   kubectl -n catalyst logs -f job/parent-release-again
   ```
