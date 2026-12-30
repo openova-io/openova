@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -197,17 +198,37 @@ func runSupersede(args []string) error {
 	if err != nil {
 		return err
 	}
-	short := *by
-	if len(short) > 12 {
-		short = short[:12]
+	supersede(p, all, *by)
+	return nil
+}
+
+// supersedeWriters is how many statuses of an old head are written at a time. GitHub limits the
+// writes that go on at once (its secondary rate limit), so this stays small.
+const supersedeWriters = 6
+
+// supersede marks the pending statuses among all as superseded by the head by.
+func supersede(p *poster, all []commitStatus, by string) {
+	if len(by) > 12 {
+		by = by[:12]
+	}
+	contexts := make(chan string)
+	var writers sync.WaitGroup
+	for range supersedeWriters {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for c := range contexts {
+				if err := p.post(c, "error", "superseded by the new head "+by+": this run was cancelled", ""); err != nil {
+					fmt.Fprintln(os.Stderr, "ownci:", err)
+				}
+			}
+		}()
 	}
 	for _, s := range all {
-		if s.State != "pending" {
-			continue
-		}
-		if err := p.post(s.Context, "error", "superseded by the new head "+short+": this run was cancelled", ""); err != nil {
-			fmt.Fprintln(os.Stderr, "ownci:", err)
+		if s.State == "pending" {
+			contexts <- s.Context
 		}
 	}
-	return nil
+	close(contexts)
+	writers.Wait()
 }

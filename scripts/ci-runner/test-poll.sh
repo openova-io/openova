@@ -1,0 +1,168 @@
+#!/bin/sh
+# test-poll.sh: what poll.sh does, and in which order, when pull requests get a new head. The real poll.sh, with
+# its folders in a scratch folder, on one machine; stand-ins for GitHub (curl, git), systemd and ownci
+# write what they are asked to do into one list.
+#   1. two pull requests with a new head: first the old runs stop, then the new ones start, then the
+#      statuses of the old heads are marked, in the order of the queue; the next poll marks nothing.
+#   2. a poll that is ended while it marks: the next one marks that head, though its unit is long gone.
+#   3. the same when the pull request was closed in between.
+#   4. a poll that has marked for OWNCI_MARK_SECONDS leaves the other heads to the next one.
+#   5. an old head whose install was held, with no unit left, is marked, once.
+#   6. a head that is the pull request's present one again is not marked.
+#   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
+# Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+LAB="$(mktemp -d)"
+trap 'rm -rf "$LAB"' EXIT
+export LAB
+rc=0
+mkdir -p "$LAB/bin" "$LAB/src" "$LAB/tmp" "$LAB/etc"
+echo "Authorization: none" > "$LAB/etc/auth.header"
+sed -e "s#/var/lib/ci#$LAB/ci#g" -e "s#/etc/ownci/#$LAB/etc/#g" -e "s#/root/.config/ownci/#$LAB/etc/#g" \
+  "$here/poll.sh" > "$LAB/src/poll.sh"
+
+cat > "$LAB/bin/curl" << 'EOF'
+#!/bin/sh
+cat "$LAB/pulls.json"
+EOF
+printf '#!/bin/sh\n' > "$LAB/bin/git"
+printf '#!/bin/sh\necho m1\n' > "$LAB/bin/hostname"
+printf '#!/bin/sh\necho 100\n' > "$LAB/bin/df"
+# systemctl: the active units are the lines of $LAB/units.
+cat > "$LAB/bin/systemctl" << 'EOF'
+#!/bin/sh
+case "$1" in
+  list-units) case "$2" in ownci-run-*) sed 's/$/.service loaded active running x/' "$LAB/units" ;; esac ;;
+  is-active) grep -q -x -F "$3" "$LAB/units" ;;
+  stop)
+    echo "stop $2" >> "$LAB/list"
+    grep -v -x -F "$2" "$LAB/units" > "$LAB/units.new"
+    mv "$LAB/units.new" "$LAB/units"
+    ;;
+esac
+EOF
+cat > "$LAB/bin/systemd-run" << 'EOF'
+#!/bin/sh
+for a; do case "$a" in --unit=*) echo "start ${a#--unit=}" >> "$LAB/list"; echo "${a#--unit=}" >> "$LAB/units" ;; esac; done
+EOF
+# ownci supersede -repo <r> -sha <old> -by <new>; with $LAB/end the poll that asks is ended there.
+cat > "$LAB/bin/ownci" << 'EOF'
+#!/bin/sh
+[ "$1" = supersede ] || exit 0
+if [ -e "$LAB/end" ]; then
+  rm "$LAB/end"
+  kill -KILL "$PPID"
+  exit 1
+fi
+[ ! -e "$LAB/slow" ] || sleep 2
+echo "mark $5 by $7" >> "$LAB/list"
+EOF
+chmod +x "$LAB/bin/"*
+
+verdict() { # <what> <0 = as expected>
+  if [ "$2" -eq 0 ]; then echo "ok    $1"; else
+    echo "FAIL  $1"
+    sed 's/^/        /' "$LAB/list" "$LAB/out"
+    rc=1
+  fi
+}
+poll() {
+  : > "$LAB/list"
+  env -u OWNCI_REPO -u OWNCI_MAX_ACTIVE PATH="$LAB/bin:$PATH" TMPDIR="$LAB/tmp" "$@" sh "$LAB/src/poll.sh" > "$LAB/out" 2>&1
+}
+# pulls "<number> <head> <branch>"...: the open pull requests; the lower number is the older one.
+pulls() {
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s\n' "$@" | jq -R --arg now "$now" 'split(" ") | {number: (.[0] | tonumber), title: "x", draft: false, labels: [],
+    created_at: ("2026-01-01T00:00:" + (.[0] | .[-2:]) + "Z"), updated_at: $now,
+    head: {sha: .[1], ref: .[2], repo: {full_name: "openova-io/openova"}}}' | jq -s . > "$LAB/pulls.json"
+}
+# old <pull request> <head>: a head whose run goes on here.
+old() {
+  mkdir -p "$LAB/ci/$1/$2"
+  echo m1 > "$LAB/ci/$1/$2/.machine"
+  : > "$LAB/ci/$1/$2/.started"
+  echo "ownci-run-$1-$2" >> "$LAB/units"
+}
+fresh() {
+  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow"
+  mkdir -p "$LAB/ci/queue"
+  : > "$LAB/units"
+}
+marked() { [ -f "$LAB/ci/$1/.superseded" ] && [ ! -f "$LAB/ci/$1/.supersede-owed" ]; }
+list() { [ "$(tr '\n' ';' < "$LAB/list")" = "$1" ]; }
+two() { # 11 is the older one, 12 is a repair and goes first
+  fresh
+  old 11 aaaaaaaaaaa1
+  old 12 aaaaaaaaaaa2
+  pulls "11 bbbbbbbbbbb1 wp/X-1" "12 bbbbbbbbbbb2 fix/x"
+}
+
+two
+poll
+list "stop ownci-run-11-aaaaaaaaaaa1;stop ownci-run-12-aaaaaaaaaaa2;start ownci-run-12-bbbbbbbbbbb2;start ownci-run-11-bbbbbbbbbbb1;mark aaaaaaaaaaa2 by bbbbbbbbbbb2;mark aaaaaaaaaaa1 by bbbbbbbbbbb1;"
+verdict "1 stops, then starts, then marks in the order of the queue" $?
+marked 11/aaaaaaaaaaa1 && marked 12/aaaaaaaaaaa2
+verdict "1 both old heads are noted as marked" $?
+poll
+list ""
+verdict "1 the next poll has nothing to do" $?
+
+two
+: > "$LAB/end"
+poll
+[ "$(grep -c '^start' "$LAB/list")" -eq 2 ] && ! grep -q '^mark' "$LAB/list" && [ ! -e "$LAB/ci/12/aaaaaaaaaaa2/.superseded" ]
+verdict "2 a poll that is ended at its first mark has started both runs and notes no head as marked" $?
+poll
+list "mark aaaaaaaaaaa2 by bbbbbbbbbbb2;mark aaaaaaaaaaa1 by bbbbbbbbbbb1;" && marked 11/aaaaaaaaaaa1 && marked 12/aaaaaaaaaaa2
+verdict "2 the next poll marks both, without a unit of theirs" $?
+
+two
+: > "$LAB/end"
+poll
+pulls "11 bbbbbbbbbbb1 wp/X-1"
+poll
+[ "$(grep '^mark' "$LAB/list" | tr '\n' ';')" = "mark aaaaaaaaaaa1 by bbbbbbbbbbb1;mark aaaaaaaaaaa2 by bbbbbbbbbbb2;" ]
+verdict "3 the old head of a pull request that was closed in between is marked, after the open ones" $?
+
+two
+: > "$LAB/slow"
+poll OWNCI_MARK_SECONDS=0
+[ "$(grep -c '^mark' "$LAB/list")" -eq 1 ] && marked 12/aaaaaaaaaaa2 && ! marked 11/aaaaaaaaaaa1
+verdict "4 a poll whose time to mark is over leaves the other head" $?
+poll OWNCI_MARK_SECONDS=0
+list "mark aaaaaaaaaaa1 by bbbbbbbbbbb1;"
+verdict "4 the next poll marks it" $?
+
+fresh
+old 11 aaaaaaaaaaa1
+: > "$LAB/units"
+echo conformance-local.yaml > "$LAB/ci/11/aaaaaaaaaaa1/.install-held"
+pulls "11 bbbbbbbbbbb1 wp/X-1"
+poll
+list "start ownci-run-11-bbbbbbbbbbb1;mark aaaaaaaaaaa1 by bbbbbbbbbbb1;"
+verdict "5 an old head whose install was held is marked after the start" $?
+poll
+list ""
+verdict "5 ... once" $?
+
+two
+: > "$LAB/end"
+poll
+pulls "11 bbbbbbbbbbb1 wp/X-1" "12 aaaaaaaaaaa2 fix/x"
+poll
+! grep -q '^mark aaaaaaaaaaa2' "$LAB/list" && grep -q '^mark aaaaaaaaaaa1' "$LAB/list"
+verdict "6 a head that is the present one again is not marked" $?
+
+two
+poll OWNCI_POLL_DRY=1
+list "" && [ -z "$(find "$LAB/ci" -name '.supersede*')" ] && [ ! -e "$LAB/ci/11/bbbbbbbbbbb1" ] && [ "$(grep -c 'would start' "$LAB/out")" -eq 2 ]
+verdict "7 the dry mode says what it would start and does nothing" $?
+: > "$LAB/ci/11/aaaaaaaaaaa1/.supersede-owed"
+poll OWNCI_POLL_DRY=1
+list "" && [ -e "$LAB/ci/11/aaaaaaaaaaa1/.supersede-owed" ]
+verdict "7 ... also not the marks that are owed" $?
+
+[ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
+exit "$rc"

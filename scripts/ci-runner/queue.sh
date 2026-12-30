@@ -65,9 +65,11 @@ room() {
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
   # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
   # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
-  # ci-runner-1 at load 29 on 16 cores with 10 places).
-  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
+  # Without an install, no new light workflow at a 1-minute load of twice the machine's cores or more:
+  # one number for all machines (32) let the load of one with 8 cores reach 35, and Go's 15-minute limit ended
+  # the race suite of the acceptance tests there. OWNCI_MAX_LOAD (/etc/ownci/machine.env) wins. The common
+  # line judges a machine by this same line (pick-light.sh -probe).
+  max_load="${OWNCI_MAX_LOAD:-$((2 * $(nproc)))}"
   max_light="${OWNCI_MAX_LIGHT:-10}"
   exec 4> "$HOST_LOCK"
   if ! flock -n 4; then

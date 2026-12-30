@@ -8,7 +8,9 @@
 # (1200) seconds starts while light tickets wait, a younger one does not; (b) while a heavy
 # workflow (heavy-workflows.txt) runs, a light workflow starts though a ticket of a heavy workflow
 # waits before it; and (c) an install waits in the same way for a light workflow of the common line of
-# all machines that found no room here in the last 30 seconds. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
+# all machines that found no room here in the last 30 seconds. And (d) the load limit is twice the
+# machine's cores unless its machine.env names one, for its own queue and for its answer to the common line
+# (pick-light.sh -probe) alike. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
 # gap is 3 s (at the runners' 10 s it took over 200 s and was taken for a hang under a 120 s
 # limit), and the askers have 30 gaps, so an asker the queue never admits fails the test
 # instead of hanging it. Run it on a machine of the runner (it needs flock and GNU date).
@@ -44,6 +46,20 @@ if [ "${1:-}" = host ]; then
   q="$QD/host"
   ticket="$q/1.0_0000001_$$_h"
   touch -d "@$(($(date +%s) - $3))" "$ticket"
+  # shellcheck source=queue.sh
+  . "$here/queue.sh"
+  if admit; then exit 0; fi
+  exit 1
+fi
+if [ "${1:-}" = light ]; then
+  # One light asker on a machine of its own files, as run-workflow.sh reads them: exits 0 when admitted.
+  QD="$OWNCI_CI/queue"
+  # shellcheck disable=SC2034 # queue.sh reads them
+  HOST_LOCK="$OWNCI_CI/host.lock"
+  # shellcheck disable=SC2034
+  mode=light PR=1 wf=l.yaml EVENT=pull_request heavy_others="" q="$QD/light" ticket=""
+  # shellcheck source=/dev/null
+  . "$OWNCI_MACHINE_ENV"
   # shellcheck source=queue.sh
   . "$here/queue.sh"
   if admit; then exit 0; fi
@@ -137,5 +153,51 @@ else
   rc=1
 fi
 rm -rf "$QD"
-[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host and heavy admission as above" || echo "test-queue: FAILED"
+
+# (d) The load limit, on a machine whose cores and 1-minute load are $CORES and $LOAD (stand-ins for nproc and
+# for awk on /proc/loadavg): the machine's own queue and its answer to the common line say the same.
+OWNCI_CI="$(mktemp -d)"
+OWNCI_MACHINE_ENV="$OWNCI_CI/machine.env"
+mkdir -p "$OWNCI_CI/bin" "$OWNCI_CI/queue/light" "$OWNCI_CI/queue/running" "$OWNCI_CI/queue/heavy"
+: > "$OWNCI_CI/.installed"
+REAL_AWK="$(command -v awk)"
+export OWNCI_CI OWNCI_MACHINE_ENV REAL_AWK
+cat > "$OWNCI_CI/bin/awk" << 'EOF'
+#!/bin/sh
+for last; do :; done
+if [ "$last" = /proc/loadavg ]; then
+  echo "$LOAD.00 0 0 1/1 1" > "$OWNCI_CI/loadavg"
+  n=$#
+  while [ "$n" -gt 1 ]; do
+    set -- "$@" "$1"
+    shift
+    n=$((n - 1))
+  done
+  shift
+  exec "$REAL_AWK" "$@" "$OWNCI_CI/loadavg"
+fi
+exec "$REAL_AWK" "$@"
+EOF
+printf '#!/bin/sh\necho "$CORES"\n' > "$OWNCI_CI/bin/nproc"
+printf '#!/bin/sh\n' > "$OWNCI_CI/bin/docker"
+chmod +x "$OWNCI_CI/bin/"*
+# at <cores> <load> <yes|no> [limit of machine.env]
+at() {
+  printf 'OWNCI_MIN_DISK_GB=0\n%s\n' "${4:+OWNCI_MAX_LOAD=$4}" > "$OWNCI_MACHINE_ENV"
+  rm -f "$OWNCI_CI/queue/light.last" "$OWNCI_CI/queue/running/"*
+  line="$(env -u OWNCI_MAX_LOAD CORES="$1" LOAD="$2" PATH="$OWNCI_CI/bin:$PATH" sh "$here/pick-light.sh" -probe | cut -d' ' -f2)"
+  [ "${line:-0}" -gt 0 ] && line=yes || line=no
+  own=no
+  env -u OWNCI_MAX_LOAD CORES="$1" LOAD="$2" PATH="$OWNCI_CI/bin:$PATH" sh "$0" light && own=yes
+  echo "load: $1 cores, load $2, limit of machine.env ${4:-none}: the queue starts one: $own; the common line sees room: $line"
+  [ "$own" = "$3" ] && [ "$line" = "$3" ] || { echo "  expected $3 of both"; rc=1; }
+}
+at 8 15 yes
+at 8 16 no
+at 16 31 yes
+at 16 32 no
+at 8 39 yes 40
+at 16 20 no 20
+rm -rf "$OWNCI_CI"
+[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host, heavy and load admission as above" || echo "test-queue: FAILED"
 exit "$rc"

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -110,16 +111,25 @@ func (p *poster) post(context, state, description, targetURL string) error {
 				return nil
 			}
 			last = fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
-			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && !secondaryLimit(resp, msg) {
 				break
 			}
 		} else {
 			last = err
 		}
-		time.Sleep(time.Duration(attempt*attempt) * time.Second)
+		// Up to half as long again, so that writers refused together do not come back together.
+		wait := time.Duration(attempt*attempt) * time.Second
+		time.Sleep(wait + rand.N(wait/2)) //nolint:gosec // G404: a spread of retries, no secret
 	}
 	p.refused.Add(1)
 	return fmt.Errorf("status %s %s: %w", context, state, last)
+}
+
+// secondaryLimit says whether GitHub refused a write because too many came at once: a 403 that names
+// its secondary rate limit or when to come back. Every other 403 is final.
+func secondaryLimit(resp *http.Response, msg []byte) bool {
+	return resp.StatusCode == http.StatusForbidden &&
+		(resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(string(msg)), "secondary rate limit"))
 }
 
 func runStatus(args []string) error {
