@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { forgetVoucherCodes } from './checkoutAttempt';
 
 const API_BASE = '/api';
 
@@ -76,6 +77,7 @@ export function setActiveOrgConsoleHost(host: string): void {
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const token = localStorage.getItem('org-token');
   const headers: Record<string, string> = {
+    ...(opts?.headers as Record<string, string> | undefined),
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
@@ -86,7 +88,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
-        'Content-Type': 'application/json',
+        ...headers,
         Authorization: `Bearer ${newToken}`,
       };
       const retry = await fetch(`${API_BASE}${path}`, { ...opts, headers: retryHeaders });
@@ -247,6 +249,7 @@ function isAuthRejection(status: number): boolean {
 function clearAuthTokens(): void {
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
+  forgetVoucherCodes(); // the session is over, as at sign-out
   notifyAuthChanged();
 }
 
@@ -264,7 +267,10 @@ export function refreshSession(): Promise<void> {
 
 async function tryRefresh(): Promise<void> {
   const rt = localStorage.getItem('org-refresh-token');
-  if (!rt) return;
+  if (!rt) {
+    forgetVoucherCodes(); // refused and nothing to renew it with: over as well
+    return;
+  }
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
@@ -381,6 +387,10 @@ export async function logout(): Promise<void> {
   localStorage.removeItem('org-cart');
   localStorage.removeItem('org-checkout-tenant');
   localStorage.removeItem('org-checkout-tenant-slug');
+  // An order without an answer stays (lib/checkoutAttempt.ts, kept per customer):
+  // forgotten here, the same customer would pay it again after signing in. A
+  // voucher code does not stay.
+  forgetVoucherCodes();
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && k.startsWith('org-tenant:')) localStorage.removeItem(k);
@@ -411,14 +421,47 @@ export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
+export type NameAnswer = 'available' | 'yours' | 'taken';
+
+/**
+ * What a name is to the customer who types it. The public check says only free
+ * or taken, to everybody. A signed-in customer also asks for his own
+ * Organizations: 'yours' is one that he created and that nobody has paid, which
+ * the Organization service gives him again (`freeForItsOwner` in
+ * core/services/tenant). Whatever cannot be read leaves the answer 'taken'.
+ */
+export async function checkName(slug: string): Promise<NameAnswer> {
+  if ((await checkSlug(slug)).available) return 'available';
+  if (!localStorage.getItem('org-token')) return 'taken';
+  try {
+    const [me, orgs] = await Promise.all([getMe(), getMyOrgs()]);
+    const own = orgs.some((o) => o.slug === slug && o.status === 'pending_payment' && !!me.id && o.owner_id === me.id);
+    return own ? 'yours' : 'taken';
+  } catch {
+    return 'taken';
+  }
+}
+
 // Billing
-export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {
+// `idempotencyKey` names the checkout attempt (lib/checkoutAttempt.ts): billing
+// pays a request once per key and gives a repeat the first one's answer.
+export const createCheckout = async (data: CheckoutRequest, idempotencyKey?: string): Promise<CheckoutResponse> => {
   if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
   return request<CheckoutResponse>('/billing/checkout', {
     method: 'POST',
+    ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
     body: JSON.stringify(data),
   });
 };
+
+// Asks whether this customer already ordered this purchase, from any tab or
+// device, and writes nothing. "Yes" rejects like the order itself would
+// (alreadyOrdered in lib/checkoutAttempt.ts).
+export const askWhetherOrdered = (purchase: PurchaseContent) =>
+  request<{ already_ordered: false }>('/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ ...purchase, asks_only: true }),
+  });
 
 // #6971 — price a cart WITHOUT creating an order. Public (no session): the
 // /review and /checkout pages render every figure in their totals from this
@@ -697,6 +740,7 @@ export interface Tenant {
   plan_id: string;
   apps: string[];
   status: string;
+  owner_id?: string;
   // #4176 — server-authoritative console host: `console.<slug>.<parentDomain>`
   // (e.g. console.demo.omani.works). Derived server-side from the Org's chosen
   // pool parent domain; the client MUST use this for the post-checkout redirect
@@ -725,7 +769,15 @@ export interface CheckoutRequest {
   overage_mode?: 'capped' | 'grow';
   grow_ceiling?: GrowCeilingBody;
   spend_limit_month?: string;
+  // Asks what became of the Idempotency-Key and never pays.
+  asks_only?: boolean;
+  // The customer's own order of this same purchase that he was shown and wants
+  // one more beside. Without it billing refuses the purchase as already ordered.
+  besides_order?: string;
 }
+
+/** What is bought, without the Organization it is bought for. */
+export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code'>;
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
 export interface GrowCeilingBody {

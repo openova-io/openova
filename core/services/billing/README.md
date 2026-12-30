@@ -7,6 +7,90 @@ the order row and the subscription, and emits `order.placed`. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
+A checkout is only for an Organization the caller is owner or admin of:
+billing asks the tenant service with the caller's own bearer before it
+prices or writes anything (`handlers/caller.go`). A foreign and a nonexistent
+Organization both answer 403; an unreachable tenant service answers 502.
+
+### A repeated checkout is paid once
+
+A client delivers a checkout at least once: a double click, or a repeat after
+an answer that never arrived. Billing is the idempotent receiver. The client
+names the attempt in the header `Idempotency-Key` (1 to 255 visible ASCII
+characters; the storefront makes one per purchase,
+`core/marketplace/src/lib/checkoutAttempt.ts`), and the table `checkout_keys`
+keeps the key, a fingerprint of the content and the answer, written in the same
+PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
+
+- **Same key, same content:** 200 with the first answer, byte for byte. No
+  second order, debit, redemption, event or launch. Two at the same moment are
+  judged one after the other under the customer's row lock.
+- **Same key, other content:** 422 with the code `idempotency-key-reused`,
+  nothing is written. This answer means that the key has paid an order.
+- **A question** (`"asks_only": true` in the body, with the key): never pays. 422
+  as above when the key has paid. Otherwise the key is closed and the answer is
+  409 with the code `order-not-placed`, and every later request under it gets
+  the same, also the first one when it arrives late. A question that comes
+  while the first request runs waits for it under the customer's row lock. So
+  "not placed" is final and the customer can order anew without paying twice. The
+  question is about the caller's own key, so it is answered also when the
+  Organization is gone. The storefront asks it whenever a repeat is refused.
+- **A refused or failed attempt** leaves no key: the same key may run again.
+- **Another key, the same purchase:** a second tab, a second device or a browser
+  whose storage was cleared has a key of its own, so the key alone does not
+  recognise the repeat. Under the same customer row lock billing compares the
+  request with the customer's paid orders (`store/same_purchase.go`). The same
+  plan, package, applications, add-ons, topology and overage answer is the same
+  purchase, whatever the Organization, the order of the lists or the voucher;
+  and one Organization is ordered once, whoever of its people orders: checkouts for
+  one Organization wait for each other, and the second member is shown the first
+  one's order. Nothing else that person bought is read or named. The answer is 409 with the code
+  `already-ordered`, `order_id` and `tenant_id` of the newest such order the
+  customer still has, and nothing is written. An order whose Organization is
+  deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
+  still has, so an older one that lives is named instead; with none left the
+  purchase is a new one. `older` lists the other such orders, newest first, for a
+  client that knows of a deletion before billing does.
+- **One more on purpose:** the customer who was shown that order and wants another
+  one sends its id as `besides_order`. Only the order named in `order_id` counts,
+  so two such requests at once are one order more, not two. It is an order for another
+  Organization: one that has its order gets no second one, also not this way.
+- **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
+  already ordered this purchase: 409 `already-ordered` as above, or 200
+  `{"already_ordered": false}`. It needs no key, writes nothing and does not count
+  as a checkout attempt. The storefront asks it before every order, also for an
+  Organization that exists, and orders nothing without an answer. A repeat from a
+  second device so leaves no unpaid Organization behind.
+- **No roll-out order between billing and the storefront.** The storefront learns
+  from the answer to that question what billing can do, before every sending. A
+  billing that does not know the question refuses it with 400 `plan_id and
+  tenant_id are required`: these words are contract, held by a test on both
+  sides. The storefront then orders the older way, one checkout per order, and
+  repeats an order without an answer only when its Organization still waits for a
+  payment and the credit ledger (`GET /billing/balance`, reason `order-payment`)
+  shows no payment since. An empty ledger proves nothing: billing also answers
+  with one when it could not read it. An older storefront sends no key and asks nothing; its
+  repeat for the same Organization gets the first answer or is refused as above.
+- A client keeps what it sent, with its key, and repeats exactly that until it
+  has an answer; it never builds the order again. The storefront does so, also over a reload
+  and a sign-out. At sign-out it drops the content of a voucher order, because a
+  code is a bearer value, and sends a question instead.
+- **Scope:** a key belongs to one customer and one Organization; the ownership
+  check runs first, also for a repeat. The comparison of purchases covers all
+  orders of the customer and every order of the Organization, and holds for a
+  checkout without a key too.
+- **What a row holds:** the customer id, the Organization id, the key, the
+  fingerprint, the order id and the answer (the priced purchase and the credit
+  left). No mail address and no voucher code.
+- **Keeping time:** 365 days, one row per paid or closed key. The customer's next
+  paid or closed key removes that customer's expired rows, and a row goes at
+  once with its order or its customer (`ON DELETE CASCADE`). A request
+  without the header is a repeat when the same customer sent the same content
+  without a header in the last 2 minutes; a client that wants two equal orders
+  at once sends two keys.
+
+A repeat counts against the checkout rate limit like any other request.
+
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
 committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`

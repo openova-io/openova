@@ -547,7 +547,9 @@ describe('wizard markup contract', () => {
     expect(checkout).toMatch(/const order = cartForOrder\(doc\);\s*cart = order\.cart;\s*if \(!order\.ok\) \{\s*provisionError = order\.message;/);
     // Every order body carries the sku and the plan id from the same order.
     expect(checkout.match(/package_sku: order\.packageSku/g)).toHaveLength(2);
-    expect(checkout.match(/plan_id: order\.planId/g)).toHaveLength(3);
+    // The start of the Organization takes the plan from the order as it was sent.
+    expect(checkout.match(/plan_id: order\.planId/g)).toHaveLength(2);
+    expect(checkout.match(/plan_id: attempt\.purchase\.plan_id/g)).toHaveLength(1);
     expect(checkout).not.toMatch(/plan_id: cart\.plan\b|package_sku: cart\.packageSku/);
     // The button cannot be pressed without a package.
     expect(checkout).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\|/);

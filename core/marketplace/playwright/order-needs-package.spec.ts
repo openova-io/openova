@@ -17,7 +17,7 @@
 //
 // Hermetic: every /api/* call the steps make is answered here.
 
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type Request } from '@playwright/test'
 import { failOffer, recordCatalogReads, stubOffer } from './offer-stub'
 
 const NO_PACKAGE = 'No package is chosen. Please choose a package before you order.'
@@ -46,10 +46,14 @@ function withoutPackage(sent: Sent[]): Sent[] {
   return sent.filter((s) => typeof s.body.package_sku !== 'string' || s.body.package_sku === '')
 }
 
-/** The Organization create and checkout requests (the order itself). */
+/** The Organization create and checkout requests (the order itself), without
+ *  the question before them whether this purchase was ordered already. */
 function orders(sent: Sent[]): Sent[] {
-  return sent.filter((s) => s.path !== '/api/billing/quote')
+  return sent.filter((s) => s.path !== '/api/billing/quote' && !s.body.asks_only)
 }
+
+const isOrder = (req: Request) =>
+  new URL(req.url()).pathname === '/api/billing/checkout' && !req.postDataJSON()?.asks_only
 
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -190,7 +194,7 @@ test('the back button: the package chosen on /plans is still chosen and in the c
   await page.waitForURL('**/apps')
   await page.goto('/checkout')
   await expect(purchaseButton(page)).toBeEnabled({ timeout: 10_000 })
-  await Promise.all([page.waitForRequest('**/api/billing/checkout'), purchaseButton(page).click()])
+  await Promise.all([page.waitForRequest(isOrder), purchaseButton(page).click()])
 
   expect(withoutPackage(sent)).toEqual([])
   expect(orders(sent).map((s) => [s.path, s.body.package_sku, s.body.plan_id])).toEqual([
@@ -210,7 +214,7 @@ test('a cart stored before the upgrade (plan m, no package) is re-priced to plan
   await expect(purchaseButton(page)).toBeEnabled({ timeout: 10_000 })
   await expect(page.getByTestId('checkout-plan-notice')).toHaveCount(0)
   expect(await storedCart(page)).toMatchObject({ plan: 'm', planName: 'M', packageSku: 'plan.m' })
-  await Promise.all([page.waitForRequest('**/api/billing/checkout'), purchaseButton(page).click()])
+  await Promise.all([page.waitForRequest(isOrder), purchaseButton(page).click()])
 
   // The quote is asked again whenever the cart is written, so the number of
   // quotes is not fixed; each one names plan.m.

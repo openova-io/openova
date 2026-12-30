@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,33 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	now := time.Now().UTC()
 	t.CreatedAt = now
 	t.UpdatedAt = now
+	noNilLists(t)
+	_, err := s.tenants().InsertOne(ctx, t)
+	if err != nil {
+		return fmt.Errorf("store: create tenant: %w", err)
+	}
+	return nil
+}
+
+// ReplaceUnpaidTenant writes t over the record with its id, if that record is
+// still the same customer's and still unpaid. It returns false when it is not:
+// a launch that won the transition out of pending_payment is never overwritten.
+func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant) (bool, error) {
+	t.UpdatedAt = time.Now().UTC()
+	noNilLists(t)
+	res, err := s.tenants().ReplaceOne(ctx, bson.D{
+		{Key: "_id", Value: t.ID},
+		{Key: "owner_id", Value: t.OwnerID},
+		{Key: "status", Value: t.Status},
+	}, t)
+	if err != nil {
+		return false, fmt.Errorf("store: replace unpaid tenant %s: %w", t.ID, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// noNilLists stores a list nobody filled as empty, not as null.
+func noNilLists(t *Tenant) {
 	if t.Apps == nil {
 		t.Apps = []string{}
 	}
@@ -157,11 +185,6 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	if t.CustomDomains == nil {
 		t.CustomDomains = []string{}
 	}
-	_, err := s.tenants().InsertOne(ctx, t)
-	if err != nil {
-		return fmt.Errorf("store: create tenant: %w", err)
-	}
-	return nil
 }
 
 // GetTenant returns a single tenant by ID.
@@ -231,7 +254,7 @@ func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to stri
 // Commerce is the purchase billing hands this service at settlement
 // (#6971 item 8): the fields SetCommerce writes onto a Tenant record. Empty scalars
 // are left untouched (never cleared); Addons are ADDED to the cart list, never
-// removed, so a re-delivered settlement is a no-op.
+// removed (the paid order's cart, below, replaces it), so a re-delivered settlement is a no-op.
 type Commerce struct {
 	PackageSKU  string
 	PriceSource string
@@ -246,13 +269,19 @@ type Commerce struct {
 	ClearGrow       bool
 	// PrepaidAmount is $set when non-empty.
 	PrepaidAmount string
+	// PlanID, Apps and CartAddOns are the paid order's cart. A list replaces the
+	// record's when it is not nil, also by none; Addons are then added to
+	// CartAddOns, because one update cannot set and extend the same list.
+	PlanID     string
+	Apps       []string
+	CartAddOns []string
 }
 
 // IsZero reports whether the Commerce carries nothing to write.
 func (c Commerce) IsZero() bool {
 	return c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
 		c.OverageMode == "" && c.GrowCeiling.IsZero() && c.SpendLimitMonth == "" && !c.ClearGrow &&
-		c.PrepaidAmount == ""
+		c.PrepaidAmount == "" && c.PlanID == "" && c.Apps == nil && c.CartAddOns == nil
 }
 
 // commerceUpdate is the targeted update SetCommerce sends. Pure, so the
@@ -279,6 +308,16 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 	}
 	if c.PrepaidAmount != "" {
 		setFields = append(setFields, bson.E{Key: "prepaid_amount", Value: c.PrepaidAmount})
+	}
+	if c.PlanID != "" {
+		setFields = append(setFields, bson.E{Key: "plan_id", Value: c.PlanID})
+	}
+	if c.Apps != nil {
+		setFields = append(setFields, bson.E{Key: "apps", Value: c.Apps})
+	}
+	if c.CartAddOns != nil {
+		setFields = append(setFields, bson.E{Key: "addons", Value: slices.Concat(c.CartAddOns, c.Addons)})
+		c.Addons = nil
 	}
 	update := bson.D{{Key: "$set", Value: setFields}}
 	if c.ClearGrow {

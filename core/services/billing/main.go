@@ -24,7 +24,7 @@ func main() {
 	jwtSecret := []byte(getEnv("JWT_SECRET", ""))
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
-	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
+	tenantURL := getEnv("TENANT_URL", handlers.DefaultTenantURL)
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.

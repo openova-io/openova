@@ -25,12 +25,12 @@ func mkTenantDeletedEvent(tenantID, slug string) *events.Event {
 	}
 }
 
-// TestHandleTenantDeleted_MarksTheCreditLedgerOnly is the regression test of
-// the tenant.deleted cascade: the one write is the credit-ledger marker for
-// the deleted tenant. There is no subscription to cancel and no invoice to
+// TestHandleTenantDeleted_RecordsItAndMarksTheCreditLedger is the regression
+// test of the tenant.deleted cascade: the two writes are the record of the
+// deletion and the credit-ledger marker for the deleted tenant. There is no subscription to cancel and no invoice to
 // void any more; sqlmock fails the test on any statement it was not told to
 // expect, so a write to either table would turn it red.
-func TestHandleTenantDeleted_MarksTheCreditLedgerOnly(t *testing.T) {
+func TestHandleTenantDeleted_RecordsItAndMarksTheCreditLedger(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock: %v", err)
@@ -38,6 +38,9 @@ func TestHandleTenantDeleted_MarksTheCreditLedgerOnly(t *testing.T) {
 	defer db.Close()
 
 	c := &TenantConsumer{Store: store.New(db)}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO deleted_organizations")).
+		WithArgs("tenant-42").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE credit_ledger\n\t\t SET status = 'tenant_deleted'")).
 		WithArgs("tenant-42").
 		WillReturnResult(sqlmock.NewResult(0, 2))
@@ -61,6 +64,9 @@ func TestHandleTenantDeleted_IdempotentWhenAlreadyMarked(t *testing.T) {
 	defer db.Close()
 
 	c := &TenantConsumer{Store: store.New(db)}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO deleted_organizations")).
+		WithArgs("tenant-42").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE credit_ledger")).
 		WithArgs("tenant-42").
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -83,6 +89,9 @@ func TestHandleTenantDeleted_MarkerFailurePropagates(t *testing.T) {
 	defer db.Close()
 
 	c := &TenantConsumer{Store: store.New(db)}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO deleted_organizations")).
+		WithArgs("tenant-42").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE credit_ledger")).
 		WithArgs("tenant-42").
 		WillReturnError(fmt.Errorf("connection reset"))
@@ -110,5 +119,29 @@ func TestHandleTenantDeleted_MalformedPayloadCommits(t *testing.T) {
 	}
 	if err := c.handleTenantDeleted(context.Background(), evt); err != nil {
 		t.Fatalf("malformed payload should return nil, got %v", err)
+	}
+}
+
+// TestHandleTenantDeleted_RecordFailurePropagates: a deletion that was not
+// recorded is delivered again, before anything else is written.
+func TestHandleTenantDeleted_RecordFailurePropagates(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	c := &TenantConsumer{Store: store.New(db)}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO deleted_organizations")).
+		WithArgs("tenant-42").
+		WillReturnError(fmt.Errorf("connection reset"))
+
+	err = c.handleTenantDeleted(context.Background(), mkTenantDeletedEvent("tenant-42", "acme"))
+	want := "store: record deleted organization tenant-42: connection reset"
+	if err == nil || err.Error() != want {
+		t.Fatalf("want error %q, got %v", want, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations: %v", err)
 	}
 }

@@ -68,6 +68,7 @@ func postCheckout(t *testing.T, h *Handler, req checkoutRequest, userID string) 
 	r := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r = withCustomerClaims(r, userID, "ops@t99.omani.works")
+	ownsTenant(t, h, r, userID, req.TenantID)
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, r)
 	return rec
@@ -87,7 +88,28 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectNewCheckoutKey(mock)
 	expectBalance(mock, custID, micro)
+}
+
+// expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
+// earlier order was paid under it. The Organization is locked and the paid orders
+// are read next, and there are none, so the purchase is a first one.
+func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
+		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock(")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, tenant_id, plan_id, COALESCE(package_sku, '')")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "plan_id", "package_sku", "apps",
+			"addons", "topology", "overage_mode", "grow_ceiling", "spend_limit_month"}))
+}
+
+// expectKeyKeptAndCommit closes a paid checkout: the key and the answer are
+// written in the order's transaction, which then commits.
+func expectKeyKeptAndCommit(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM checkout_keys")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO checkout_keys")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 }
 
 // Plan M + optional backup → 4.490 + 1.500 = 5.990, from one document.
@@ -295,7 +317,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-bss", Addons: []string{"addon.backup"},
@@ -386,7 +408,7 @@ func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-exact", Addons: []string{"addon.backup"},

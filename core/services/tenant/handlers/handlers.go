@@ -341,13 +341,16 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check slug uniqueness.
-	available, err := h.Store.CheckSlugAvailable(r.Context(), body.Slug)
+	// Check slug uniqueness. The lock spans the check and the write, so of two
+	// creations at once the second one sees the first one's Organization.
+	release := h.DayTwoLocks.acquire("slug:" + body.Slug)
+	defer release()
+	unpaid, err := h.Store.GetTenantBySlug(r.Context(), body.Slug)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
 		return
 	}
-	if !available {
+	if unpaid != nil && !freeForItsOwner(unpaid, userID, body.DeferLaunch) {
 		respond.Error(w, http.StatusConflict, "slug is already taken")
 		return
 	}
@@ -418,21 +421,46 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		PrepaidAmount:   strings.TrimSpace(body.PrepaidAmount),
 	}
 
-	if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
+	if unpaid != nil {
+		// The same Organization with what the customer asks for now. Its id stays:
+		// a checkout that already names it still pays for it, and the launch then
+		// takes the cart from the paid order.
+		tenant.ID, tenant.CreatedAt = unpaid.ID, unpaid.CreatedAt
+		tenant.AppConfigs = mergeAppConfigs(unpaid.AppConfigs, tenant.AppConfigs)
+		replaced, err := h.Store.ReplaceUnpaidTenant(r.Context(), tenant)
+		if err != nil {
+			respond.Error(w, http.StatusInternalServerError, "failed to create organization")
+			return
+		}
+		if !replaced {
+			// Paid in the meantime: it is launched and its name is taken.
+			respond.Error(w, http.StatusConflict, "slug is already taken")
+			return
+		}
+	} else if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to create organization")
 		return
 	}
 
-	// Add the creator as owner member.
-	member := &store.Member{
-		TenantID: tenant.ID,
-		UserID:   userID,
-		Role:     "owner",
-		JoinedAt: time.Now().UTC(),
+	// Add the creator as owner member, once.
+	role := ""
+	if unpaid != nil {
+		if role, err = h.Store.GetMemberRole(r.Context(), tenant.ID, userID); err != nil {
+			respond.Error(w, http.StatusInternalServerError, "failed to check membership")
+			return
+		}
 	}
-	if err := h.Store.AddMember(r.Context(), member); err != nil {
-		slog.Error("failed to add owner as member", "tenant_id", tenant.ID, "error", err)
-		// Tenant was created; don't fail the response, but log the error.
+	if role == "" {
+		member := &store.Member{
+			TenantID: tenant.ID,
+			UserID:   userID,
+			Role:     "owner",
+			JoinedAt: time.Now().UTC(),
+		}
+		if err := h.Store.AddMember(r.Context(), member); err != nil {
+			slog.Error("failed to add owner as member", "tenant_id", tenant.ID, "error", err)
+			// Tenant was created; don't fail the response, but log the error.
+		}
 	}
 
 	// #4956 — fire the provisioning triggers (tenant.created → Organization CR,
@@ -460,6 +488,31 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		Tenant:      tenant,
 		ConsoleHost: deriveTenantConsoleHost(tenant),
 	})
+}
+
+// freeForItsOwner reports whether the name of an existing Organization is free
+// for this request: the same customer asks for it again at the storefront, and
+// nobody has paid for the first one. That is the repeat after an answer that was
+// lost, a second tab or a second device; each of them gets the one Organization.
+// For everybody else, and once it is paid, the name is taken.
+func freeForItsOwner(t *store.Tenant, userID string, deferLaunch bool) bool {
+	return deferLaunch && t.OwnerID == userID && t.Status == statusPendingPayment
+}
+
+// mergeAppConfigs lays the settings of this request over the earlier ones. The
+// earlier ones stay, because the cart that is paid may be the earlier one.
+func mergeAppConfigs(was, now map[string]map[string]any) map[string]map[string]any {
+	if len(was) == 0 {
+		return now
+	}
+	merged := make(map[string]map[string]any, len(was)+len(now))
+	for app, config := range was {
+		merged[app] = config
+	}
+	for app, config := range now {
+		merged[app] = config
+	}
+	return merged
 }
 
 // dispatchFunnelCartInstall renders the customer's selected cart apps into the
@@ -702,6 +755,14 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Until the transition a repeated creation may have replaced the unpaid
+	// record (CreateOrg); after it nothing does. Launch what stands now.
+	if now, err := h.Store.GetTenant(r.Context(), id); err != nil || now == nil {
+		slog.Error("internal launch: reading the Organization again failed, launching it as first read",
+			"tenant_id", id, "error", err)
+	} else {
+		t = now
+	}
 
 	// Stamp the order's purchase onto the record first, so the launch below
 	// emits it. A persist failure is logged loud and does NOT stop the launch —
@@ -743,6 +804,17 @@ type launchRequest struct {
 	// BSS add-on lines ("5.990"), on a package order; BSS credits it on the
 	// Organization's first statement.
 	PrepaidAmount string `json:"prepaid_amount"`
+	// Cart is what the order was paid for. The record may hold another cart: the
+	// customer sent the unpaid Organization again with other content.
+	Cart *launchCart `json:"cart"`
+}
+
+// launchCart is the paid order's plan and lists. A list that is null is not said
+// by the order; an empty one says none.
+type launchCart struct {
+	PlanID string   `json:"plan_id"`
+	Apps   []string `json:"apps"`
+	AddOns []string `json:"addons"`
 }
 
 // nonZeroCeiling copies a ceiling that sets at least one dimension; nil else.
@@ -776,9 +848,9 @@ func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
 
 // applyLaunchCommerce stamps the settled order's purchase onto the in-memory
 // store.Tenant and returns the delta SetCommerce must persist. The order is the
-// source, so a non-empty body value REPLACES the create-time value; an empty
-// body value leaves the record's value alone (a legacy call changes
-// nothing). Add-on SKUs are normalised through events.BSSAddonSKUs and MERGED
+// source, so a non-empty body value REPLACES the create-time value, the cart's
+// plan and lists included; an empty body value leaves the record's value alone
+// (a legacy call changes nothing). Add-on SKUs are normalised through events.BSSAddonSKUs and MERGED
 // into the cart list — the storefront's catalog ids stay, the priced
 // `addon.*` SKUs are added once. Pure: no I/O, so the decode→apply contract
 // is unit-tested without a store.
@@ -786,6 +858,17 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 	var delta store.Commerce
 	if t == nil {
 		return delta
+	}
+	if c := req.Cart; c != nil {
+		if plan := planSlug(c.PlanID); plan != "" {
+			t.PlanID, delta.PlanID = plan, plan
+		}
+		if c.Apps != nil {
+			t.Apps, delta.Apps = c.Apps, c.Apps
+		}
+		if c.AddOns != nil {
+			t.AddOns, delta.CartAddOns = c.AddOns, c.AddOns
+		}
 	}
 	if sku := strings.ToLower(strings.TrimSpace(req.PackageSKU)); sku != "" {
 		t.PackageSKU, delta.PackageSKU = sku, sku
