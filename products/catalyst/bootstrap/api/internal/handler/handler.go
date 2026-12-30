@@ -27,6 +27,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -482,9 +483,9 @@ type Handler struct {
 	pinStore *pinStore
 
 	// ── Self-Sovereignty Cutover (issue #792) ───────────────────────────────
-	// cutoverBus — in-process broadcaster that fans cutover state-change
-	// events to every active SSE subscriber. Lazy-wired in cutoverBusFor();
-	// tests inject a deterministic instance via SetCutoverBroadcaster.
+	parentAccess parentaccess.Cache // the parent's access, as GET /status tells it
+	// cutoverBus fans cutover state changes out to the SSE subscribers: lazy in
+	// cutoverBusFor(); tests inject one via SetCutoverBroadcaster.
 	cutoverBus     *cutoverBroadcaster
 	cutoverBusOnce sync.Once
 	// cutoverEngineCtx/Cancel — #6289: the context every engine run derives

@@ -133,6 +133,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
@@ -2763,6 +2764,8 @@ type cutoverStatusResponse struct {
 	ownerkey.View
 	// ReleaseHold is the hold before the parent lets go (ADR-0061); absent where none was recorded.
 	ReleaseHold *releasehold.View `json:"releaseHold,omitempty"`
+	// ParentAccess: GET /status only (docs/contracts/sovereign-parent-access.schema.json).
+	ParentAccess *parentaccess.Report `json:"parentAccess,omitempty"`
 	// SettledRollOverrides (#5391) — the audit record step-03 Phase A0
 	// writes when the settled-roll gate passed WITH NAMED operator overrides:
 	// newline-joined "<ns>/<name>=<reason>"; empty without an override.
@@ -2911,9 +2914,7 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 	}
 	go h.runCutoverWith(context.Background(), deps, steps, cutoverRunOpts{operatorRetry: true, remirror: remirror})
 
-	// Re-read status so the response reflects the freshly-patched
-	// `cutoverStartedAt` from the engine — the goroutine has likely
-	// already written it.
+	// Re-read: the engine's goroutine has likely written `cutoverStartedAt` by now.
 	freshStatus, _ := readCutoverStatus(r.Context(), deps)
 	stepNames := make([]string, 0, len(steps))
 	for _, s := range steps {
@@ -2980,12 +2981,9 @@ func (h *Handler) HandleCutoverStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Pull step names from the status ConfigMap keys; the chart's
-	// step ConfigMaps may be deleted post-cutover, so /status MUST
-	// reconstruct from the durable status keys.
+	// The step ConfigMaps may be deleted post-cutover: the durable status keys name the steps.
 	stepNames := listStepNamesFromStatus(status)
-	// Fall back to live discovery if the status has no per-step keys
-	// yet (cutover never started).
+	// Live discovery where the status has no per-step keys yet (cutover never started).
 	if len(stepNames) == 0 {
 		if steps, err := listCutoverSteps(r.Context(), deps); err == nil {
 			for _, s := range steps {
@@ -2994,6 +2992,7 @@ func (h *Handler) HandleCutoverStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := buildCutoverStatusResponseFromMap(status, stepNames)
+	resp.ParentAccess = h.parentAccess.Report(r.Context(), status, parentaccess.SourcesOf(pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)), parentaccess.NodesOf(h.k8sCache))
 	writeJSON(w, http.StatusOK, resp)
 }
 

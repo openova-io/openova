@@ -1,0 +1,338 @@
+package parentaccess
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+)
+
+var testNow = time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC)
+
+// cluster is a stand-in API server of one region.
+type cluster struct {
+	t       *testing.T
+	mu      sync.Mutex
+	account bool
+	vars    map[string]string
+	units   map[string]string // ConfigMap name -> its inputs
+	secret  map[string]any    // metadata of the pull Secret; nil without one
+	node    time.Time         // the time on its node's state
+	log     string
+	noPod   bool
+	status  int           // an answer for everything
+	hang    chan struct{} // answers wait for it
+	calls   int
+}
+
+func quietLog(from time.Time, minutes int, extra ...string) string {
+	var b strings.Builder
+	for m := range minutes + 1 {
+		at := from.Add(time.Duration(m) * time.Minute)
+		fmt.Fprintf(&b, "%s %s INFO http method=GET path=/healthz proto=HTTP/1.1 status=200 bytes=2\n", at.Format(time.RFC3339Nano), at.Format("2006/01/02 15:04:05"))
+	}
+	return b.String() + strings.Join(extra, "")
+}
+
+func call(at time.Time, path string, status int) string {
+	return fmt.Sprintf("%s %s INFO http method=POST path=%s proto=HTTP/1.1 status=%d bytes=30\n", at.Format(time.RFC3339Nano), at.Format("2006/01/02 15:04:05"), path, status)
+}
+
+func dropped(at, written time.Time) map[string]any {
+	return map[string]any{"name": "pull", "annotations": map[string]any{DroppedAnnotation: stamp(at)},
+		"managedFields": []any{
+			map[string]any{"manager": "first", "time": stamp(at.Add(-time.Hour)), "fieldsV1": map[string]any{"f:data": map[string]any{}}},
+			map[string]any{"manager": "last", "time": stamp(written), "fieldsV1": map[string]any{"f:data": map[string]any{}}},
+			map[string]any{"manager": "other", "time": stamp(testNow), "fieldsV1": map[string]any{"f:metadata": map[string]any{}}}}}
+}
+
+func released(t *testing.T, key string) *cluster {
+	return &cluster{t: t, node: testNow.Add(-2 * time.Minute),
+		vars:   map[string]string{"SOVEREIGN_REGION_KEY": key, "ORIGIN_REGISTRY_HOST": "origin.test", "REGISTRY_PULL_SECRET": "pull", "HANDOVER_HOLD_SECONDS": "900"},
+		units:  map[string]string{"provisioner-access-inputs": `{"provisioner_cidrs":[]}`},
+		secret: dropped(testNow.Add(-10*time.Minute), testNow.Add(-10*time.Minute)),
+		log:    quietLog(testNow.Add(-29*time.Minute), 28)}
+}
+
+func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	c.calls++
+	hang := c.hang
+	c.mu.Unlock()
+	if hang != nil {
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	answer := func(code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	refuse := func(code int, reason string) {
+		answer(code, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "code": code, "message": "at 192.0.2.9"})
+	}
+	if c.status != 0 {
+		refuse(c.status, "Forbidden")
+		return
+	}
+	object := func(kind string, there bool, rest map[string]any) {
+		if !there {
+			refuse(http.StatusNotFound, "NotFound")
+			return
+		}
+		rest["kind"], rest["apiVersion"] = kind, "v1"
+		answer(http.StatusOK, rest)
+	}
+	switch p := strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"); {
+	case p == "/api/v1/nodes":
+		answer(http.StatusOK, map[string]any{"kind": "NodeList", "apiVersion": "v1", "items": []any{map[string]any{
+			"metadata": map[string]any{"name": "n", "uid": "node-" + c.vars["SOVEREIGN_REGION_KEY"], "creationTimestamp": stamp(testNow.Add(-24 * time.Hour))},
+			"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastHeartbeatTime": stamp(c.node)}}}}}})
+	case p == "kube-system/serviceaccounts/parent-bootstrap":
+		object("ServiceAccount", c.account, map[string]any{})
+	case p == "flux-system/configmaps/sovereign-variables":
+		object("ConfigMap", c.vars != nil, map[string]any{"data": c.vars})
+	case strings.HasPrefix(p, "catalyst-infra/configmaps/"):
+		in, ok := c.units[strings.TrimPrefix(p, "catalyst-infra/configmaps/")]
+		object("ConfigMap", ok, map[string]any{"data": map[string]string{unitKey: in}})
+	case strings.HasPrefix(p, "flux-system/secrets/"):
+		if r.Header.Get("Accept") != metadataOnly || p != "flux-system/secrets/pull" {
+			c.t.Errorf("a Secret was asked for with its data, or another one: %s, Accept %q", p, r.Header.Get("Accept"))
+		}
+		object("PartialObjectMetadata", c.secret != nil, map[string]any{"metadata": c.secret})
+	case p == "catalyst-system/pods":
+		items := []any{}
+		if !c.noPod {
+			items = append(items, map[string]any{"metadata": map[string]any{"name": "old", "creationTimestamp": stamp(testNow.Add(-time.Hour))}, "status": map[string]any{"phase": "Succeeded"}},
+				map[string]any{"metadata": map[string]any{"name": "api-1", "creationTimestamp": stamp(testNow.Add(-2 * time.Hour))}, "status": map[string]any{"phase": "Running"}})
+		}
+		answer(http.StatusOK, map[string]any{"kind": "PodList", "apiVersion": "v1", "items": items})
+	case p == "catalyst-system/pods/api-1/log":
+		if q := r.URL.Query(); q.Get("container") != "catalyst-api" || q.Get("timestamps") != "true" || q.Get("sinceTime") == "" {
+			c.t.Errorf("the log was asked for with %s", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(c.log))
+	default:
+		c.t.Errorf("unexpected read: %s %s", r.Method, r.URL.Path)
+		refuse(http.StatusNotFound, "NotFound")
+	}
+}
+
+func (c *cluster) source(name string) Source {
+	srv := httptest.NewServer(c)
+	c.t.Cleanup(srv.Close)
+	return Source{Name: name, Core: kubernetes.NewForConfigOrDie(&rest.Config{Host: srv.URL, QPS: -1})}
+}
+
+func releasedStatus() map[string]string {
+	return map[string]string{"cutoverStartedAt": stamp(testNow.Add(-3 * time.Hour)), unitsKey: `["provisioner-access"]`,
+		"step.parent-release.result": "success", "step.parent-release.finishedAt": stamp(testNow.Add(-30 * time.Minute))}
+}
+
+type world struct {
+	a, b    *cluster
+	status  map[string]string
+	missing []string
+	copied  map[types.UID]time.Time // the API's copy of the nodes
+}
+
+func (w *world) report(t *testing.T) *Report {
+	t.Helper()
+	srcs := []Source{w.a.source("primary"), w.b.source("rb-file")}
+	c := &Cache{now: func() time.Time { return testNow }}
+	return c.Report(context.Background(), w.status, func(context.Context) ([]Source, []string) { return srcs, w.missing }, func() map[types.UID]time.Time { return w.copied })
+}
+
+func TestReport(t *testing.T) {
+	at := func(min int) time.Time { return testNow.Add(time.Duration(min) * time.Minute) }
+	for _, c := range []struct {
+		name   string
+		change func(*world)
+		state  string
+		look   func(*Report) (got, want any)
+	}{
+		{"released everywhere", func(*world) {}, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[0].Region, r.Regions[1].Region, r.Regions[0].Primary, r.Regions[1].Primary, r.Regions[1].Addresses == nil, r.EgressHold.Seconds, r.ReadAt, r.AgeSeconds),
+				fmt.Sprint("ra", "rb", true, false, true, 900, "2026-12-06T13:00:00Z", 0)
+		}},
+		{"the parent's account is there in the second region", func(w *world) { w.b.account = true }, In, func(r *Report) (any, any) {
+			return r.Regions[1].Account.State + r.Regions[0].Account.State, In + Out
+		}},
+		{"a unit still lets an address in", func(w *world) {
+			w.a.units["provisioner-access-inputs"] = `{"provisioner_cidrs":["192.0.2.1/32"]}`
+		}, In, func(r *Report) (any, any) { return r.Regions[0].Addresses.Units["provisioner-access"], 1 }},
+		{"a unit has no list", func(w *world) { w.a.units["provisioner-access-inputs"] = `{}` }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[0].Addresses.Why, "the address list of the unit provisioner-access could not be read: its content is not the expected one"
+		}},
+		{"a unit's settings are gone", func(w *world) { w.a.units = nil }, NotRead, nil},
+		{"an unknown unit", func(w *world) { w.status[unitsKey] = `["another"]` }, NotRead, nil},
+		{"no list of units is recorded", func(w *world) { delete(w.status, unitsKey) }, NotRead, nil},
+		{"no removal is recorded on the pull Secret", func(w *world) { w.b.secret = map[string]any{"name": "pull"} }, In, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].PullSecrets.Count, r.Regions[1].PullSecrets.Names), "1 [pull]"
+		}},
+		{"the pull Secret was written after the removal", func(w *world) { w.b.secret = dropped(at(-10), at(-5)) }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[1].PullSecrets.Why, "the pull Secret pull was written again at 2026-12-06T12:55:00Z, after the login of the parent's registry was removed"
+		}},
+		{"nothing dates the pull Secret's data", func(w *world) { delete(w.b.secret, "managedFields") }, NotRead, nil},
+		{"the record on the pull Secret is no time", func(w *world) {
+			w.b.secret["annotations"] = map[string]any{DroppedAnnotation: "yes"}
+		}, NotRead, nil},
+		{"no pull Secret", func(w *world) { w.b.secret = nil }, Out, nil},
+		{"an installation without an origin", func(w *world) {
+			w.b.vars["ORIGIN_REGISTRY_HOST"], w.b.vars["SOVEREIGN_CONSUME"], w.b.secret = "", "local", map[string]any{"name": "pull"}
+		}, Out, nil},
+		{"nothing names the origin", func(w *world) { delete(w.b.vars, "ORIGIN_REGISTRY_HOST") }, NotRead, nil},
+		{"the parent called after the release", func(w *world) { w.b.log += call(at(-1), Routes[1], 201) }, In, func(r *Report) (any, any) {
+			q := r.Regions[1].Requests
+			return fmt.Sprint(q.Count, q.Accepted, " ", q.Last, " ", q.Released), "1 1 2026-12-06T12:59:00Z true"
+		}},
+		{"a failed call of the parent is a call", func(w *world) { w.b.log += call(at(-1), Routes[0], 500) }, In, nil},
+		{"a refused call is counted and lets nobody in", func(w *world) { w.b.log += call(at(-1), Routes[3], 401) }, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].Requests.Count, r.Regions[1].Requests.Accepted), "1 0"
+		}},
+		{"a call before the release is not counted", func(w *world) { w.b.log = call(at(-31), Routes[0], 201) + w.b.log }, Out, nil},
+		{"a line longer than the buffer is passed over", func(w *world) { w.b.log = strings.Repeat("x", 200_000) + "\n" + w.b.log }, Out, nil},
+		{"the log covers too little", func(w *world) { w.b.log = quietLog(at(-9), 8) }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[1].Requests.Why, "the log covers 8m0s since the release, less than 10m0s"
+		}},
+		{"the log is empty", func(w *world) { w.b.log = "" }, NotRead, nil},
+		{"no API in the second region", func(w *world) { w.b.noPod = true }, NotRead, nil},
+		{"the parent is not released yet", func(w *world) { delete(w.status, "step.parent-release.result") }, In, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[0].Requests.Since, " ", r.Regions[0].Requests.Released), "2026-12-06T10:00:00Z false"
+		}},
+		{"a region refuses every read", func(w *world) { w.b.status = http.StatusForbidden }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[1].Account.Why, "the account that the parent signs in with could not be read: the region refused the read"
+		}},
+		{"a region is not listed", func(w *world) { w.missing = []string{"followers: 2 declared, 1 named"} }, NotRead, func(r *Report) (any, any) {
+			return r.NotRead[0], "followers: 2 declared, 1 named"
+		}},
+		{"the console's lists follow both regions", func(*world) {}, Out, func(r *Report) (any, any) {
+			return []any{r.Regions[0].Rows.State, r.Regions[1].Rows.State, r.Regions[1].Rows.Newest}, []any{Current, Current, stamp(at(-7))}
+		}},
+		{"the console's lists have lost a region", func(w *world) { w.copied["node-rb"] = at(-362) }, Out, func(r *Report) (any, any) {
+			return []any{r.Regions[0].Rows.State, r.Regions[1].Rows.State, r.Regions[1].Rows.Why}, []any{Current, Behind, "the console's lists of this region are 6h0m0s behind it"}
+		}},
+		{"the console has no list of a region", func(w *world) { delete(w.copied, "node-rb") }, Out, func(r *Report) (any, any) {
+			return r.Regions[1].Rows.State, NotRead
+		}},
+		{"an error's text stays inside", func(w *world) {
+			w.missing = []string{"followers: 1 declared, the kubeconfig Secret a/b cannot be read: dial tcp 192.0.2.7:6443"}
+		}, NotRead, func(r *Report) (any, any) {
+			return r.NotRead[0], "followers: 1 declared, the kubeconfig Secret a/b cannot be read"
+		}},
+		{"in is said before not read", func(w *world) { w.b.status, w.a.account = http.StatusForbidden, true }, In, nil},
+		{"the hold is no number", func(w *world) { w.a.vars["HANDOVER_HOLD_SECONDS"] = "long" }, Out, func(r *Report) (any, any) {
+			return r.EgressHold.NotRead, "HANDOVER_HOLD_SECONDS is not a number of seconds"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := &world{a: released(t, "ra"), b: released(t, "rb"), status: releasedStatus(),
+				copied: map[types.UID]time.Time{"node-ra": testNow.Add(-2 * time.Minute), "node-rb": testNow.Add(-7 * time.Minute)}}
+			c.change(w)
+			rep := w.report(t)
+			text, _ := json.Marshal(rep)
+			if rep.State != c.state {
+				t.Errorf("state %q, want %q: %s", rep.State, c.state, text)
+			}
+			if strings.Contains(string(text), "192.0.2.") {
+				t.Errorf("the report names an address: %s", text)
+			}
+			if c.look != nil {
+				if got, want := c.look(rep); fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Errorf("got %v, want %v", got, want)
+				}
+			}
+			// Whatever is not Out says why.
+			for _, r := range rep.Regions {
+				facts := []Fact{r.Account, r.PullSecrets.Fact, r.Requests.Fact}
+				if r.Addresses != nil {
+					facts = append(facts, r.Addresses.Fact)
+				}
+				for _, f := range facts {
+					if f.ReadAt == "" || (f.State != Out) != (f.Why != "") {
+						t.Errorf("a fact without its time or its reason: %+v", f)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestReportWithoutACutover(t *testing.T) {
+	if rep := new(Cache).Report(context.Background(), map[string]string{}, nil, nil); rep != nil {
+		t.Errorf("a report without a cutover: %+v", rep)
+	}
+}
+
+func TestCacheAgesAndRenews(t *testing.T) {
+	a := released(t, "ra")
+	src := a.source("primary")
+	var mu sync.Mutex
+	now := testNow
+	c := &Cache{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}
+	report := func(later time.Duration) *Report {
+		mu.Lock()
+		now = now.Add(later)
+		mu.Unlock()
+		return c.Report(context.Background(), releasedStatus(), func(context.Context) ([]Source, []string) { return []Source{src}, nil }, nil)
+	}
+	report(0)
+	a.mu.Lock()
+	first := a.calls
+	a.mu.Unlock()
+	if rep := report(40 * time.Second); rep.AgeSeconds != 40 || rep.ReadAt != stamp(testNow) {
+		t.Errorf("a young reading was renewed or lost its age: %+v", rep)
+	}
+	a.mu.Lock()
+	if a.calls != first {
+		t.Errorf("%d reads more for a young reading", a.calls-first)
+	}
+	a.mu.Unlock()
+	if rep := report(30 * time.Second); rep.AgeSeconds != 0 || rep.ReadAt != stamp(testNow.Add(70*time.Second)) {
+		t.Errorf("an old reading was not renewed: %+v", rep)
+	}
+}
+
+func TestAHangingRegionIsNotRead(t *testing.T) {
+	a := released(t, "ra")
+	a.hang = make(chan struct{})
+	src := a.source("primary")
+	c := &Cache{now: func() time.Time { return testNow }}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	rep := c.Report(ctx, releasedStatus(), func(context.Context) ([]Source, []string) { return []Source{src}, nil }, nil)
+	close(a.hang)
+	if rep.State != NotRead || len(rep.NotRead) != 1 || rep.EgressHold.NotRead == "" {
+		t.Errorf("a reading that has not ended says %+v", rep)
+	}
+}
+
+// The routes of the report are the ones that parentcall guards.
+func TestRoutesAreTheParentsCalls(t *testing.T) {
+	for _, p := range []parentcall.Purpose{parentcall.TofuArchive, parentcall.DeploymentsImport, parentcall.JobsImport, parentcall.SecondaryKubeconfig} {
+		words := strings.Split(strings.TrimPrefix(string(p), "handover-"), "-")
+		if !slices.ContainsFunc(Routes, func(route string) bool {
+			return strings.Contains(route, words[0]) && strings.Contains(route, words[1])
+		}) {
+			t.Errorf("no route of the report is the parent's call %s", p)
+		}
+	}
+	if len(Routes) != 4 {
+		t.Errorf("%d routes for 4 calls", len(Routes))
+	}
+}
