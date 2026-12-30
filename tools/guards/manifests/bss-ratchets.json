@@ -1,0 +1,25 @@
+{
+  "holds": "The ratchets of the billing area hold",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-bss-ratchets.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-bss-ratchets.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

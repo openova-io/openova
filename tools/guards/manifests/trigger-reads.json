@@ -1,0 +1,11 @@
+{
+  "holds": "A pull-request check starts when a file it reads changes: every path a workflow with a pull_request path filter reads (in its run: lines, one level down in the scripts and Go packages they run, or declared in tools/guards/cmd/trigger-reads/reads.yaml) is in its paths, or accepted in reads.yaml with a reason",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "trigger-reads"
+      ]
+    }
+  ]
+}

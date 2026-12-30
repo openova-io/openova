@@ -1,0 +1,20 @@
+{
+  "holds": "No plain address of OpenBao is left outside the one listenerAddress helper of each chart family and the register of the pinned charts, the helpers are alike, and the default stage waits for an empty register",
+  "steps": [
+    {
+      "name": "No plain address of OpenBao is left outside the one listenerAddress helper of each chart family and the register of the pinned charts, the helpers are alike, and the default stage waits for an empty register",
+      "run": [
+        "openbao-plain-address"
+      ]
+    },
+    {
+      "name": "Every store client of the kit render dials what the kit default stage serves (https with the listener CA once it moves past both-clients-plain); no client of OpenBao skips verify or is insecure",
+      "run": [
+        "openbao-plain-address -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}

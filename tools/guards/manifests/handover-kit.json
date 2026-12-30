@@ -1,0 +1,17 @@
+{
+  "holds": "The reduced kit of the hand-over scenario is the closure of its roots over the shared kit (cd tools/guards && go run ./cmd/handover-kit writes it)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "handover-kit -check"
+      ]
+    },
+    {
+      "name": "self-test",
+      "run": [
+        "make -C \"$GITHUB_WORKSPACE/tests/hermetic/handover\" self-test"
+      ]
+    }
+  ]
+}

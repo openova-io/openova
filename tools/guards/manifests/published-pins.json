@@ -1,0 +1,11 @@
+{
+  "holds": "Every build that publishes an image a chart, slot or kustomization pins holds that pin with deploy-bump, in the publishing job or in a job that waits on nothing else, and every build of an image of the bootstrap kit ends with its copy in the parent registry",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "published-pins"
+      ]
+    }
+  ]
+}

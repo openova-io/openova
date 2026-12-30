@@ -1,0 +1,646 @@
+// Command run-all runs every guard of the tree, many at a time (FND-673). It is the
+// one step of the job tree-guards (.github/workflows/tree-guards.yaml) that judges.
+//
+// The guards are found from the tree, so a new guard touches no line another change
+// touches. One file describes one guard, tools/guards/manifests/<name>.json. The steps of
+// a guard whose name is a folder of cmd/ run in tools/guards; those of any other, a guard
+// of scripts/ or of another module, run in the root of the checkout. The built commands
+// are on PATH.
+//
+// Every folder of cmd/ has a manifest. One whose command does not run here says
+// why in "elsewhere" instead of steps. The tests need no entry: every folder of cmd/
+// and internal/ with a _test.go file gets one `go test -count=1`. The fields:
+//
+//	holds   what the guard holds, one sentence
+//	steps   name   what the step shows, unique within the guard
+//	        run    the lines of a script, run by `bash -e`
+//	        env    variables of the step ($NAME in a value is replaced)
+//	        events the events the step runs on (default: pull_request, merge_group, push)
+//	        after  steps ("<guard> | <name>") that must have ended, green or red
+//	        tree   the name of a private copy of the checkout, see below
+//	test    env, after and tree for the `go test` of the folder
+//
+// The order. Steps run at the same time, as many as there are processors, and nothing
+// may write into the checkout. A step that does (a build of chart dependencies fills
+// charts/, a probe changes a template) names a tree: run-all copies the checkout once
+// for each name, and the steps that name it work in that copy. A step that needs what
+// another one writes names it in after. That is the whole serial part of the round.
+//
+// It builds the commands of the module once and prints a line for each step that ends,
+// then the whole output of each red step, then one line `RED: <guard> | <guard>`. In a
+// workflow it writes that line to the output `verdict`, which names the last step of the job.
+//
+// Usage: cd tools/guards && go run ./cmd/run-all [-list] [-only <guard>,...] [-jobs N]
+// Exit codes: 0 every step is green, 1 one is red, 2 a manifest is wrong or nothing runs.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	module      = "tools/guards"
+	manifestDir = module + "/manifests"
+	// buildName is the guard a command that does not compile is reported under.
+	buildName = "go-build"
+)
+
+var (
+	events       = []string{"pull_request", "merge_group", "push", "workflow_dispatch"}
+	normalEvents = events[:3]
+	nameRe       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+)
+
+// place is what a step and the tests of a folder share.
+type place struct {
+	Env   map[string]string `json:"env"`
+	After []string          `json:"after"`
+	Tree  string            `json:"tree"`
+}
+
+type stepFile struct {
+	place
+	Name   string   `json:"name"`
+	Run    []string `json:"run"`
+	Events []string `json:"events"`
+}
+
+type manifest struct {
+	Holds     string     `json:"holds"`
+	Elsewhere string     `json:"elsewhere"`
+	Steps     []stepFile `json:"steps"`
+	Test      *place     `json:"test"`
+}
+
+// step is one command of the round.
+type step struct {
+	place
+	guard, name string
+	dir         string // under the root of its tree
+	script      string
+	events      []string
+	order       int
+
+	started bool
+	ended   chan struct{}
+	red     bool
+	took    time.Duration
+	log     string
+}
+
+func (s *step) id() string { return s.guard + " | " + s.name }
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+
+func run(ctx context.Context, args []string, out, errw io.Writer) int {
+	flags := flag.NewFlagSet("run-all", flag.ContinueOnError)
+	flags.SetOutput(errw)
+	root := flags.String("root", "", "the root of the checkout (default: the top of the Git tree of the working folder)")
+	list := flags.Bool("list", false, "print each guard and what it holds, run nothing")
+	only := flags.String("only", "", "run only these guards (and what they wait for), separated by commas")
+	jobs := flags.Int("jobs", runtime.NumCPU(), "how many steps run at the same time")
+	limit := flags.Duration("limit", 15*time.Minute, "a step that takes longer is ended and red")
+	event := flags.String("event", os.Getenv("GITHUB_EVENT_NAME"), "the event of the round (default: $GITHUB_EVENT_NAME, else pull_request)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 || *jobs < 1 {
+		say(errw, "run-all: usage: run-all [-list] [-only <guard>,...] [-jobs N]\n")
+		return 2
+	}
+	if *event == "" {
+		*event = "pull_request"
+	}
+	if *root == "" {
+		git := exec.Command("git", "rev-parse", "--show-toplevel")
+		git.Stderr = errw
+		top, err := git.Output()
+		if err != nil {
+			say(errw, "run-all: cannot find the root of the checkout: %v\n", err)
+			return 2
+		}
+		*root = strings.TrimSpace(string(top))
+	}
+	steps, holds, err := load(*root)
+	if err == nil && *only != "" {
+		steps, err = choose(steps, strings.Split(*only, ","))
+	}
+	if err != nil {
+		say(errw, "run-all: %v\n", err)
+		return 2
+	}
+	if *list {
+		for _, name := range sortedKeys(holds) {
+			say(out, "%s: %s\n", name, holds[name])
+		}
+		return 0
+	}
+	steps = onEvent(steps, *event)
+	if len(steps) == 0 {
+		say(errw, "run-all: no step runs on the event %q\n", *event)
+		return 2
+	}
+	r := round{root: *root, limit: *limit, out: out}
+	red, err := r.run(ctx, steps, *jobs)
+	if err != nil {
+		say(errw, "run-all: %v\n", err)
+		return 2
+	}
+	verdict := "every guard is green"
+	if len(red) > 0 {
+		verdict = "RED: " + strings.Join(red, " | ")
+	}
+	say(out, "%s\n", verdict)
+	if f := os.Getenv("GITHUB_OUTPUT"); f != "" {
+		if err := appendLine(f, "verdict="+verdict); err != nil {
+			say(errw, "run-all: %v\n", err)
+			return 2
+		}
+	}
+	if len(red) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func appendLine(file, line string) error {
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- the file the runner names
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line + "\n")
+	return errors.Join(err, f.Close())
+}
+
+// ---- the manifests
+
+// load reads every manifest of the tree and returns the steps, the tests first, and
+// what each guard holds. Every fault of every manifest is in the error.
+func load(root string) ([]*step, map[string]string, error) {
+	var steps []*step
+	var errs []error
+	holds := map[string]string{}
+	add := func(name, dir string, p place, stepName, script string, on []string) {
+		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on})
+	}
+
+	manifests := map[string]manifest{}
+	seen := map[string]bool{} // the folders of cmd/
+	read := func(name string) {
+		file := manifestDir + "/" + name + ".json"
+		m, err := readManifest(filepath.Join(root, file))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", file, err))
+			return
+		}
+		if !nameRe.MatchString(name) || name == buildName {
+			errs = append(errs, fmt.Errorf("%s: %q is no name of a guard (a-z, 0-9 and single -)", file, name))
+		}
+		manifests[name] = m
+		holds[name] = m.Holds
+		if m.Elsewhere != "" {
+			holds[name] = strings.TrimSpace(m.Holds + " (does not run here: " + m.Elsewhere + ")")
+		}
+	}
+	for _, group := range []string{"cmd", "internal"} {
+		dirs, err := os.ReadDir(filepath.Join(root, module, group))
+		if err != nil && group == "cmd" {
+			return nil, nil, err
+		}
+		for _, d := range dirs {
+			folder := module + "/" + group + "/" + d.Name()
+			if !d.IsDir() {
+				continue
+			}
+			name, test := group+"/"+d.Name(), place{}
+			if group == "cmd" {
+				name = d.Name()
+				seen[name] = true
+				read(name)
+				if t := manifests[name].Test; t != nil {
+					test = *t
+				}
+			}
+			if hasTests(filepath.Join(root, folder)) {
+				add(name, module, test, "tests", "go test -count=1 ./"+group+"/"+d.Name()+"/...\n", normalEvents)
+			} else if manifests[name].Test != nil {
+				errs = append(errs, fmt.Errorf("%s/%s.json: test is given and %s has no _test.go file", manifestDir, name, folder))
+			}
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(root, manifestDir, "*"))
+	for _, f := range files {
+		base := filepath.Base(f)
+		name, isJSON := strings.CutSuffix(base, ".json")
+		if !isJSON {
+			errs = append(errs, fmt.Errorf("%s/%s: not a .json file", manifestDir, base))
+			continue
+		}
+		if _, command := seen[name]; command {
+			continue
+		}
+		read(name)
+		if m := manifests[name]; m.Test != nil || m.Elsewhere != "" {
+			errs = append(errs, fmt.Errorf("%s/%s: test and elsewhere belong to a guard with a folder in cmd/", manifestDir, base))
+		}
+	}
+	for _, name := range sortedKeys(manifests) {
+		dir := "."
+		if seen[name] {
+			dir = module
+		}
+		for _, s := range manifests[name].Steps {
+			on := s.Events
+			if len(on) == 0 {
+				on = normalEvents
+			}
+			add(name, dir, s.place, s.Name, strings.Join(s.Run, "\n")+"\n", on)
+		}
+	}
+	for i, s := range steps {
+		s.order, s.ended = i, make(chan struct{})
+	}
+	errs = append(errs, checkSteps(steps)...)
+	return steps, holds, errors.Join(errs...)
+}
+
+// hasTests also sees the tests of a folder below, and not the fixtures of testdata.
+func hasTests(folder string) bool {
+	found := false
+	_ = filepath.WalkDir(folder, func(p string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return filepath.SkipAll
+		}
+		if d.IsDir() && d.Name() == "testdata" {
+			return filepath.SkipDir
+		}
+		found = strings.HasSuffix(p, "_test.go")
+		return nil
+	})
+	return found
+}
+
+func readManifest(file string) (manifest, error) {
+	var m manifest
+	b, err := os.ReadFile(file) // #nosec G304 -- a manifest of the tree
+	if errors.Is(err, os.ErrNotExist) {
+		return m, errors.New(`missing: describe the guard there ({"holds": "...", "steps": [{"name": "...", "run": ["<command>"]}]}), or say why its command does not run here ({"elsewhere": "..."})`)
+	}
+	if err != nil {
+		return m, err
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&m); err != nil {
+		return m, err
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return m, errors.New("text after the manifest")
+	}
+	switch {
+	case len(m.Steps) == 0 && m.Elsewhere == "":
+		return m, errors.New("no steps, and no reason in elsewhere")
+	case len(m.Steps) > 0 && m.Elsewhere != "":
+		return m, errors.New("steps and elsewhere exclude each other")
+	case len(m.Steps) > 0 && m.Holds == "":
+		return m, errors.New("holds is empty")
+	}
+	return m, nil
+}
+
+// checkSteps holds the rules between steps: unique names, known events, and an after
+// that names a step which runs on every event this one runs on, without a circle.
+func checkSteps(steps []*step) []error {
+	var errs []error
+	byID := map[string]*step{}
+	for _, s := range steps {
+		if byID[s.id()] != nil {
+			errs = append(errs, fmt.Errorf("two steps are named %q", s.id()))
+		}
+		byID[s.id()] = s
+		if s.name == "" || strings.ContainsAny(s.name, "\n") || strings.TrimSpace(s.script) == "" {
+			errs = append(errs, fmt.Errorf("%s: a step needs a name of one line and a run", s.guard))
+		}
+		for _, e := range s.events {
+			if !slices.Contains(events, e) {
+				errs = append(errs, fmt.Errorf("%s: unknown event %q", s.id(), e))
+			}
+		}
+		if s.Tree != "" && !nameRe.MatchString(s.Tree) {
+			errs = append(errs, fmt.Errorf("%s: %q is no name of a tree", s.id(), s.Tree))
+		}
+	}
+	for _, s := range steps {
+		for _, a := range s.After {
+			first := byID[a]
+			if first == nil {
+				errs = append(errs, fmt.Errorf("%s: after names no step: %q", s.id(), a))
+				continue
+			}
+			for _, e := range s.events {
+				if !slices.Contains(first.events, e) {
+					errs = append(errs, fmt.Errorf("%s: runs on %s, and %q, which it waits for, does not", s.id(), e, a))
+				}
+			}
+		}
+	}
+	state := map[*step]int{}
+	var visit func(s *step) bool
+	visit = func(s *step) bool {
+		if s == nil || state[s] == 2 {
+			return true
+		}
+		if state[s] == 1 {
+			return false
+		}
+		state[s] = 1
+		for _, a := range s.After {
+			if !visit(byID[a]) {
+				return false
+			}
+		}
+		state[s] = 2
+		return true
+	}
+	for _, s := range steps {
+		if !visit(s) {
+			return append(errs, fmt.Errorf("%s: waits for itself", s.id()))
+		}
+	}
+	return errs
+}
+
+func onEvent(steps []*step, event string) []*step {
+	var out []*step
+	for _, s := range steps {
+		if slices.Contains(s.events, event) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// choose keeps the steps of the named guards and those they wait for.
+func choose(steps []*step, names []string) ([]*step, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		if !slices.ContainsFunc(steps, func(s *step) bool { return s.guard == n }) {
+			return nil, fmt.Errorf("-only: no guard %q", n)
+		}
+		for _, s := range steps {
+			if s.guard == n {
+				want[s.id()] = true
+			}
+		}
+	}
+	for grown := true; grown; {
+		grown = false
+		for _, s := range steps {
+			for _, a := range s.After {
+				if want[s.id()] && !want[a] {
+					want[a], grown = true, true
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(steps, func(s *step) bool { return !want[s.id()] }), nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ---- the round
+
+type round struct {
+	root  string
+	limit time.Duration
+	out   io.Writer
+	work  string            // the folder of this round
+	bin   string            // the built commands
+	temp  string            // $RUNNER_TEMP of the steps
+	trees map[string]string // each named copy of the checkout
+}
+
+// run builds the commands, copies the trees, runs the steps and returns the names of
+// the red guards, in order.
+func (r *round) run(ctx context.Context, steps []*step, jobs int) (red []string, err error) {
+	t0 := time.Now()
+	if r.work, err = os.MkdirTemp("", "guards-"); err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, removeAll(r.work)) }()
+	r.bin = filepath.Join(r.work, "bin")
+	r.trees = map[string]string{}
+	if err := os.Mkdir(r.bin, 0o700); err != nil {
+		return nil, err
+	}
+	if r.temp = os.Getenv("RUNNER_TEMP"); r.temp == "" { // a run by hand
+		r.temp = filepath.Join(r.work, "temp")
+		if err := os.Mkdir(r.temp, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range steps {
+		if s.Tree == "" || r.trees[s.Tree] != "" {
+			continue
+		}
+		to := filepath.Join(r.work, "tree-"+s.Tree)
+		copyTree := exec.CommandContext(ctx, "cp", "-a", r.root, to) // #nosec G204 -- two folders
+		if b, err := copyTree.CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("copy the checkout: %w\n%s", err, b)
+		}
+		r.trees[s.Tree] = to
+	}
+	// A command that does not compile leaves no program: its guard is red too, and the
+	// others run.
+	build := exec.CommandContext(ctx, "go", "build", "-o", r.bin+"/", "./cmd/...") // #nosec G204 -- a folder of this run
+	build.Dir = filepath.Join(r.root, module)
+	broken, berr := build.CombinedOutput()
+	say(r.out, "built the commands of %s in %.0f s; %d steps, %d at a time\n", module, time.Since(t0).Seconds(), len(steps), jobs)
+
+	r.pool(ctx, steps, jobs)
+
+	names := map[string]bool{}
+	if berr != nil {
+		names[buildName] = true
+		say(r.out, "\n==== RED %s: %v\n%s\n", buildName, berr, broken)
+	}
+	var sum time.Duration
+	for _, s := range steps {
+		sum += s.took
+		if !s.red {
+			continue
+		}
+		names[s.guard] = true
+		say(r.out, "\n==== RED %s (%.1f s)\n%s==== end of %s\n", s.id(), s.took.Seconds(), s.log, s.id())
+	}
+	slowest := slices.Clone(steps)
+	sort.SliceStable(slowest, func(i, j int) bool { return slowest[i].took > slowest[j].took })
+	say(r.out, "\nThe slowest steps:\n")
+	for _, s := range slowest[:min(10, len(slowest))] {
+		say(r.out, "%7.1f s  %s\n", s.took.Seconds(), s.id())
+	}
+	say(r.out, "%d steps in %.0f s (%.0f s one after another)\n", len(steps), time.Since(t0).Seconds(), sum.Seconds())
+	return sortedKeys(names), ctx.Err()
+}
+
+// pool runs the steps, jobs at a time. A step starts once those it waits for have
+// ended; among the ready ones a step that others wait for goes first.
+func (r *round) pool(ctx context.Context, steps []*step, jobs int) {
+	byID, waited := map[string]*step{}, map[string]bool{}
+	for _, s := range steps {
+		byID[s.id()] = s
+	}
+	for _, s := range steps {
+		for _, a := range s.After {
+			waited[a] = true
+		}
+	}
+	queue := slices.Clone(steps)
+	sort.SliceStable(queue, func(i, j int) bool { return waited[queue[i].id()] && !waited[queue[j].id()] })
+	ready := func(s *step) bool {
+		for _, a := range s.After {
+			if b := byID[a]; b != nil {
+				select {
+				case <-b.ended:
+				default:
+					return false
+				}
+			}
+		}
+		return true
+	}
+	var mu sync.Mutex
+	change := sync.NewCond(&mu)
+	left := len(queue)
+	next := func() *step {
+		mu.Lock()
+		defer mu.Unlock()
+		for left > 0 {
+			for _, s := range queue {
+				if !s.started && ready(s) {
+					s.started = true
+					left--
+					return s
+				}
+			}
+			change.Wait()
+		}
+		return nil
+	}
+	var wg sync.WaitGroup
+	for range min(jobs, len(steps)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for s := next(); s != nil; s = next() {
+				r.exec(ctx, s)
+				mu.Lock()
+				close(s.ended)
+				word := "ok "
+				if s.red {
+					word = "RED"
+				}
+				say(r.out, "%s %6.1f s  %s\n", word, s.took.Seconds(), s.id())
+				change.Broadcast()
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// exec runs one step in its tree with its own log.
+func (r *round) exec(ctx context.Context, s *step) {
+	t0 := time.Now()
+	fail := func(why string) { s.red, s.log = true, s.log+"run-all: "+why+"\n" }
+	defer func() { s.took = time.Since(t0) }()
+	script := filepath.Join(r.work, fmt.Sprintf("step-%d.sh", s.order))
+	if err := os.WriteFile(script, []byte(s.script), 0o600); err != nil {
+		fail(err.Error())
+		return
+	}
+	root := r.root
+	if s.Tree != "" {
+		root = r.trees[s.Tree]
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.limit)
+	defer cancel()
+	c := exec.CommandContext(ctx, "bash", "-e", script) // #nosec G204 -- the script of a manifest of the tree
+	c.Dir = filepath.Join(root, s.dir)
+	c.Env = append(os.Environ(), "GITHUB_WORKSPACE="+root, "PWD="+c.Dir, "RUNNER_TEMP="+r.temp, "PATH="+r.bin+":"+os.Getenv("PATH"))
+	base := func(name string) string {
+		switch name {
+		case "PATH":
+			return r.bin + ":" + os.Getenv("PATH")
+		case "RUNNER_TEMP":
+			return r.temp
+		}
+		return os.Getenv(name)
+	}
+	for _, k := range sortedKeys(s.Env) {
+		c.Env = append(c.Env, k+"="+os.Expand(s.Env[k], base))
+	}
+	// A step ends with everything it started: its own process group.
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	c.WaitDelay = 10 * time.Second
+	var log bytes.Buffer
+	c.Stdout, c.Stderr = &log, &log
+	err := c.Run()
+	s.log = log.String()
+	if s.log != "" && !strings.HasSuffix(s.log, "\n") {
+		s.log += "\n"
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		fail(fmt.Sprintf("the step did not end within %s", r.limit))
+	case err != nil:
+		fail(err.Error())
+	}
+}
+
+// removeAll also removes what a step left without the right to write (a module cache).
+func removeAll(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700) // #nosec G302 -- a folder of this run, about to be removed
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
+}

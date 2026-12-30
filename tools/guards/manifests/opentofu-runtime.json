@@ -1,0 +1,11 @@
+{
+  "holds": "The Workspace controller has the workers, CPU and memory measured for it and a liveness probe that ends a held reconcile",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "opentofu-runtime"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "holds": "Every route that changes something has its entry in docs/contracts/C9-mutating-routes.yaml with the class of what it writes, no route writes the cluster outside Git beyond the baseline, and a folder with an HTTP server that the guard does not know is red",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "mutating-routes -check"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "holds": "No provider detail is outside its folder beyond the baseline, and the scanner reproduces the totals of a fixed commit",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-provider-leaks.py --self-test"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-provider-leaks.py --check"
+      ]
+    },
+    {
+      "name": "known-answer: the scanner reproduces the totals of the fixed commit",
+      "run": [
+        "python3 scripts/check-provider-leaks.py --report --repo \"$RUNNER_TEMP/known-answer\" > \"$RUNNER_TEMP/report.txt\"",
+        "want='shared_lines=2083 shared_files=338 legacy_lines=157 legacy_files=18 allow_lines=1225 allow_files=82 shared_comment_lines=3105'",
+        "got=\"$(head -n 1 \"$RUNNER_TEMP/report.txt\")\"",
+        "echo \"want: $want\"; echo \"got:  $got\"",
+        "test \"$got\" = \"$want\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "holds": "The MTU every provider pack, the kit and the chart give Cilium is the node interface MTU of the provider, never a subtraction",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "cilium-mtu"
+      ]
+    }
+  ]
+}

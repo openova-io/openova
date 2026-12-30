@@ -12,8 +12,15 @@ tooling is written here, in Go, never as a new Python file (docs/PRINCIPLES.md I
   cd tools/guards && go run ./cmd/<name> [flags]
   ```
 
-- A guard is wired as steps of `.github/workflows/tree-guards.yaml`: one step that runs the
-  tests, one that runs the command. The Go of the job is set up from this `go.mod`.
+- A guard has one file, `manifests/<name>.json`: what it holds, and the steps that run it.
+  `cmd/run-all`, the one step of `.github/workflows/tree-guards.yaml` that judges, finds the
+  guards from the tree, builds the commands once and runs all steps at the same time, with the
+  tests of every folder that has some; a command without its file stops it. The head of
+  `cmd/run-all/main.go` tells the fields. A command that does not run there says why in
+  `elsewhere`. A guard that is a script has its file there too.
+- A new guard changes no file that another one changes: not the workflow, and it adds no row
+  below. `go run ./cmd/run-all -list` prints every guard with what it holds, and
+  `go run ./cmd/run-all -only <name>` runs one with its tests, its environment and what it needs.
 - A baseline of a guard lives in `scripts/baselines/<name>.json` and only falls.
 
 ## Commands
