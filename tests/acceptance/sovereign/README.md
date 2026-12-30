@@ -170,7 +170,7 @@ cluster shows, and it is the installation's own word. So it is checked in part o
   than five minutes. The installation reads its facts anew at each call that finds them over a minute old, so at
   five minutes it no longer does. Part two reads it again for up to 15 minutes until every fact can be judged.
 
-Three facts of the report say less, or more, than their name:
+Four facts of the report say less, or more, than their name:
 
 - **The requests.** The log of a container ends with the container. So the installation writes the silence into the
   cutover's record once, when it is proven: a log that begins at or before the release and reaches ten minutes past it
@@ -182,6 +182,8 @@ Three facts of the report say less, or more, than their name:
   checks from outside (NET-G02) answer for it.
 - **The hand-over account** of a further region (`kube-system/handover-peer`) is `in` while the Secret of its first
   login exists. The parent had that login too. It is read by name, never its data.
+- **The pull Secret** may have lost the login of the origin registry before part one runs. Part one then sees that fact
+  only as `out`, and a report that always says `out` about it would pass. This one fact rests on the installation's word.
 
 Give the three checks `part: both`. A run without `--part` judges them in the clusters alone, as before.
 
