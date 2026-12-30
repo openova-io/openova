@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/holdkeys"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
 // The step itself refuses while the hold stands, whoever made its Job: nothing
@@ -17,7 +19,7 @@ func TestReleaseRefusesWhileTheHoldStands(t *testing.T) {
 	now := *newFixture(t, "minted").own.clock
 	at := func(h int) string { return now.Add(time.Duration(h) * time.Hour).Format(time.RFC3339) }
 	hold := func(start, until, hours string) map[string]string {
-		return map[string]string{holdStarted: start, holdUntil: until, holdHours: hours}
+		return map[string]string{holdkeys.Started: start, holdkeys.Until: until, holdkeys.Hours: hours}
 	}
 	for _, c := range []struct {
 		name      string
@@ -35,15 +37,15 @@ func TestReleaseRefusesWhileTheHoldStands(t *testing.T) {
 		{name: "hours nobody can read and no record", asked: "soon", refused: "records no hold"},
 		{name: "a record nobody can read", asked: "6", status: hold("x", at(-1), "6"), refused: "cannot be read"},
 		{name: "a start ahead of the clock and no pivot's end", asked: "6", status: hold(at(3), at(9), "6"), refused: "cannot be read"},
-		{name: "a lost start counts from the pivot", asked: "6", status: map[string]string{holdStarted: "x", holdUntil: "x", holdHours: "6", pivotEnded: at(-1)}, refused: "stands until " + at(5), transient: true},
-		{name: "a damaged end of the pivot does not end a healthy hold", asked: "6", status: map[string]string{holdStarted: at(-1), holdUntil: at(5), holdHours: "6", pivotEnded: "2020-01-01T00:00:00Z"}, refused: "stands until", transient: true},
+		{name: "a lost start counts from the pivot", asked: "6", status: map[string]string{holdkeys.Started: "x", holdkeys.Until: "x", holdkeys.Hours: "6", holdkeys.PivotEnded: at(-1)}, refused: "stands until " + at(5), transient: true},
+		{name: "a damaged end of the pivot does not end a healthy hold", asked: "6", status: map[string]string{holdkeys.Started: at(-1), holdkeys.Until: at(5), holdkeys.Hours: "6", holdkeys.PivotEnded: "2020-01-01T00:00:00Z"}, refused: "stands until", transient: true},
 		{name: "a lost end without hours is the longest", asked: "6", status: hold(at(-23), "x", "x"), refused: "stands until " + at(1), transient: true},
 		{name: "an end beyond the longest hold is cut, as the engine cuts it", asked: "6", status: hold(at(-24), at(900), "6")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, "minted")
 			if c.asked != "" {
-				f.own.cms["flux-system/sovereign-variables"][hoursVariable] = c.asked
+				f.own.cms["flux-system/sovereign-variables"][upstream.ParentReleaseAfterHoursKey] = c.asked
 			}
 			maps.Copy(f.status(), c.status)
 			before := maps.Clone(f.status())

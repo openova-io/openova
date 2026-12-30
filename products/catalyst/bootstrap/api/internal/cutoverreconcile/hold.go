@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/pkg/holdkeys"
 )
 
 // The hold before the parent lets go (ADR-0061). A create may ask that the
@@ -14,12 +16,12 @@ import (
 // at HoldUntilKey. The record alone counts from then on: neither a restart, a
 // second replica nor a changed setting moves it.
 const (
-	HoldStartedKey = "releaseHold.startedAt"
-	HoldUntilKey   = "releaseHold.until"
-	HoldHoursKey   = "releaseHold.requestedHours"
+	HoldStartedKey = holdkeys.Started
+	HoldUntilKey   = holdkeys.Until
+	HoldHoursKey   = holdkeys.Hours
 
-	PivotStep   = "ownership-pivot" // the last step that keeps the parent's access
-	ReleaseStep = "parent-release"  // the step that ends it
+	PivotStep   = holdkeys.Pivot   // the last step that keeps the parent's access
+	ReleaseStep = "parent-release" // the step that ends it
 )
 
 // maxHoldHours bounds a hold whatever its record says: no hold lasts longer.

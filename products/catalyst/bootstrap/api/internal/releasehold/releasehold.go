@@ -198,7 +198,10 @@ func due(ctx context.Context, ops cutoverreconcile.Ops) bool {
 		hours = 0 // the engine has failed its step with this reason; a recorded hold is judged without it
 	}
 	hold, err := cutoverreconcile.HoldOf(status, hours, Now())
+	if err != nil {
+		return true
+	}
 	standing := hold.State == cutoverreconcile.HoldStanding && hold.Record == nil
 	none := hold.State == cutoverreconcile.NoHold && !cutoverreconcile.HoldRecorded(status)
-	return err != nil || !(standing || none)
+	return !standing && !none
 }
