@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 62
+adr_next: 64
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -61522,7 +61522,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 63
   due: null
   budget: null
   repeatable: false
@@ -70939,3 +70939,203 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A move that began because a region was lost never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. When done Continuum checks before each promotion without a token that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and a random run over many orders of loss and return for two and three regions in which no promotion without a token happens beside a primary that answers."
+- id: ACC-660
+  title: "A person's access session starts also on an installation that uses its own registry"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/access/**
+  - platform/guacamole/chart/**
+  - tests/acceptance/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An access session starts on every installation, also after its cutover. Before, shown by the acceptance suite on an install of two regions after its cutover: the Pod of a session stayed waiting for its image; the Pod that the access controller makes names its service account and no pull secret, and no service account of that namespace carries one, while the controller's own Pods name the namespace's pull secret and run. When done the session Pod names the pull secret of its namespace, the name comes from the chart with the present name as its default, and the fixture of the suite's check carries it. Proof: the unit test of the Pod the controller makes, the chart's render test with another name, and on an installation the check of a recorded session, which starts its session Pod and passes its first step."
+- id: SEC-649
+  title: "The check of a dynamic database user logs in while the user's lease still runs"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check that proves a dynamic database user judges the product and not its own order of steps. Before, shown by the acceptance suite on an install of two regions: the check's login as the issued user was refused; the check gives its own store token back before it logs in as the user that this token issued, and the store ends what a token issued when the token is given back. When done the check keeps its token until it has logged in, lets the token end by its own time, and the later wait for the user to disappear measures the lease. The fake store of the test drops a user at a revocation, so that the old order fails in the test. Proof: the suite's unit tests, and on an installation the check alone, which passes its login step. No product code changes."
+- id: SVC-666
+  title: "A shared database and a shared bucket of an Organization are bound before the Application that names them starts"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/**
+  - infra/providers/**
+  - platform/object-bucket/**
+  - platform/postgres-managed/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Application that names a shared database or a shared bucket of its Organization finds its binding when it starts. Before, shown twice by the acceptance suite on an install of two regions: the Pod of the probe waited for a mounted file whose entry in the secret store did not exist. For the shared database, the claim was composed and its unit had made the server at the cloud, and the unit was not yet ready when the check ended after twenty minutes; in a run of the check alone no claim was rendered at all. For the shared bucket the Job that writes the binding was not read. When done the cause of each is read during a run and repaired where it lies, the claim is rendered in a single run as in a whole one, and the probe's Application is not reported ready before its binding exists. Proof: the tests of the changed path, and on an installation the two checks of the shared database and the shared bucket, each alone and in a whole run, with no managed server left at the cloud afterwards."
+- id: SVC-667
+  title: "The removal and the install of an Organization act on the Organization that the caller's own record made"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-665]
+  touches:
+  - core/services/provisioning/**
+  - core/services/tenant/**
+  - docs/contracts/**
+  - products/catalyst/bootstrap/api/internal/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A removal and an install reach only the Organization that the caller's own record made, and nobody pays for a name that is taken. Before, read while the repair of the paid order was read: the routes of the control plane that remove an Organization or install into it identify it by its name, and the service that stores an order does not ask the control plane whether the name is free. When done the provisioning service sends the id of the caller's record with each removal and install, the routes compare it with the label that both makers of an Organization write and answer 409 when it names another record, an older control plane ignores the new parameter, and an order for a name that an Organization holds is refused before it is stored. The unique index of the records themselves stays with SVC-633. Proof: handler tests for a removal and an install with a foreign id, a test of an order for a name that is taken, and the counts of older records whose name and address differ, read before the roll."
+- id: CTL-640
+  title: "The check of a lost region accepts a second copy in the other region beside one in the own region"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check of a lost region judges the second copy of a shared database as the product delivers it. Before, shown by the acceptance suite on an install of two regions: the clause on the shared databases failed, and a read of the check showed that it asks for every declared synchronous copy in the other region, so that a database with one copy in its own region and one in the other can never pass. When done the clause passes when at least one synchronous copy follows in another region and names the copies that follow in the own region; no copy in another region still fails. Proof: the suite's unit tests with one copy in each region, with two in the own region and with none anywhere. No product code changes; the product's part is CTL-624."
+- id: CTL-641
+  title: "The gate judges the recovery times after the loss of a region in a check of their own"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [CTL-640]
+  touches:
+  - docs/adr/**
+  - docs/ledger/gates.yaml
+  - tests/acceptance/sovereign/README.md
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 62
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pair can pass the required check of a lost region, and the recovery times are judged where they can be measured. Before, shown by the acceptance suite on an install of two regions and read in the check: the clause on the recovery times ends in an error on every path of its function, because the drill that would measure them is not built, and the clause belongs to a required check, so that no install can pass the gate. When done a decision record moves the clause into a check of its own, which enters the gate's list as expected-fail and names the drill it waits for; the required check keeps its other clauses. By decision record 0022 a clause leaves a required check only by such a record. Proof: the suite's unit tests for both checks, the guard of the gate's list, and the record itself."
+- id: SEC-650
+  title: "An Application's parameters reach its chart as its schema names them, and its release writes into its own namespaces"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: [SEC-648]
+  touches:
+  - core/controllers/application/**
+  - core/controllers/pkg/**
+  - docs/adr/**
+  - platform/flux/chart/**
+  - platform/plane-isolation/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What an Organization installs is what its Blueprint's schema describes, in the Organization's own namespaces. Before, read by the independent reader of the repair of the agent workspace and shown by a render: parameters of an Application that its Blueprint's schema does not name reach the chart unchanged, the release of an Application names no account of its own, and the admission rules on hosts speak of one route kind. When done a schema refuses fields it does not name, the install route of an Organization takes the Blueprints listed for Organizations alone, the release of an Application runs with an account that may write into the Organization's namespaces only, and the rule on hosts covers every route kind and the Gateway. A decision record says how an older Application gets its account. Proof: a render per part that is refused, the controller's tests of the release account in every region, and a check in the acceptance suite that installs with a field the schema does not name and reads the refusal."
