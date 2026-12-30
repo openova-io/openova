@@ -251,7 +251,9 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   Applications that carry the mark, with the tool `update_application`. An
   Application without the mark, or with another project's, is refused and stays
   as it is; so is a second workspace. The agent installs only a listed
-  Blueprint that says so (`spec.agentInstallable: true`). Of the parameters the agent sets only the
+  Blueprint that says so (`spec.agentInstallable: true`), and only the version
+  that the Blueprint in the cluster has; to that one it also moves an
+  Application. Of the parameters the agent sets only the
   numbers, booleans and fixed choices that the Blueprint's `configSchema`
   declares, never `enabled`, and what the schema marks
   `x-catalyst-agent-settable`; a name, a

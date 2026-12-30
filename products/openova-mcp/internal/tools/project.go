@@ -57,7 +57,7 @@ func describedFor(t Tool, id *identity.Identity) Tool {
 		t.Description += fmt.Sprintf(" LIMIT OF THIS AGENT: it works for the project %q alone. What it creates belongs to that project, and it can change no Application that does not; such a request is refused and changes nothing."+
 			" Of the parameters it may set, change or remove only those that the Blueprint's configSchema declares as a number, a boolean or one of a list of values, or marks x-catalyst-agent-settable, and never one called enabled. A name, a host, a reference, a list and any other text are a person's to set: leave them out. A refusal names the parameter and lists those the agent may set.", id.Project)
 		if t.Name == "create_application" {
-			t.Description += " It installs only a listed Blueprint that says an agent may install it (spec.agentInstallable); a refusal names those, and a person installs any other. The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor a name in use outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused. A Blueprint that does not declare multiInstance runs once in an Organization: a second Application of it is refused under any name."
+			t.Description += " It installs only a listed Blueprint that says an agent may install it (spec.agentInstallable), at the one version the catalog of the cluster has; a refusal names those, and a person installs any other. The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor a name in use outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused. A Blueprint that does not declare multiInstance runs once in an Organization: a second Application of it is refused under any name."
 		}
 	}
 	return t
@@ -80,7 +80,7 @@ func updateApplicationTool() Tool {
 			"required":             []string{"name"},
 			"properties": map[string]any{
 				"name":       map[string]any{"type": "string", "description": "Name of the Application (metadata.name), as list_applications gives it."},
-				"version":    map[string]any{"type": "string", "description": "The Blueprint version to move to, e.g. 1.2.4; list_blueprints shows the versions. Optional: left out, the version stays."},
+				"version":    map[string]any{"type": "string", "description": "The Blueprint version to move to, e.g. 1.2.4. Only the one that the catalog of the cluster has now, which list_blueprints shows as version; a refusal names it. Optional: left out, the version stays."},
 				"parameters": map[string]any{"type": "object", "description": "The Blueprint parameters to change, merged into the Application's own; the result is validated against the Blueprint's configSchema by the catalyst-api. Optional: left out, the parameters stay.", "additionalProperties": true},
 			},
 		},

@@ -75,15 +75,44 @@ func TestANameAPersonGaveIsTaken(t *testing.T) {
 	}
 }
 
+// TestANameTheBlueprintGivesIsTaken: the values a Blueprint gives its chart
+// (spec.manifests.values) name objects as a person's parameters do, and a
+// parameter that replaces one replaces its name.
+func TestANameTheBlueprintGivesIsTaken(t *testing.T) {
+	for _, c := range []struct {
+		parameters map[string]any // the sibling's
+		take       string
+		want       int
+	}{
+		{nil, "sessions", http.StatusForbidden},
+		{nil, "sessions-store", http.StatusForbidden},
+		{nil, "orders", http.StatusOK},
+		{map[string]any{"cache": map[string]any{"name": "orders"}}, "sessions", http.StatusOK},
+		{map[string]any{"cache": map[string]any{"name": "orders"}}, "orders", http.StatusForbidden},
+	} {
+		r := newRig(t)
+		_ = unstructured.SetNestedField(r.live["blueprint//bp-wordpress"].Object, map[string]any{"cache": map[string]any{"name": "sessions"}}, "spec", "manifests", "values")
+		wiki := app("wiki", "bp-wordpress", wikiMark, c.parameters)
+		r.put(t, wiki, wiki)
+		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf("bp-wordpress", c.take, "")); code != c.want || code == http.StatusForbidden && out["error"] != "name-refused" {
+			t.Errorf("%q beside a sibling with %v: %d %v, want %d", c.take, c.parameters, code, out, c.want)
+		}
+	}
+}
+
 // TestWhatCannotBeReadIsTaken: beside an Application whose objects nothing
 // tells, an agent installs and changes nothing.
 func TestWhatCannotBeReadIsTaken(t *testing.T) {
 	bare := release("wiki-rtz-a", "wiki")
 	unstructured.RemoveNestedField(bare.Object, "status")
-	other := app("wiki", "bp-wordpress", wikiMark, nil)
-	_ = unstructured.SetNestedField(other.Object, "0.9.0", "spec", "blueprintRef", "version")
+	at := func(app *unstructured.Unstructured, version string) *unstructured.Unstructured {
+		_ = unstructured.SetNestedField(app.Object, version, "spec", "blueprintRef", "version")
+		return app
+	}
+	other := at(app("wiki", "bp-wordpress", wikiMark, nil), "0.9.0")
 	for name, c := range map[string]struct {
 		sibling  *unstructured.Unstructured // of bp-plain, which carries no mark
+		file     *unstructured.Unstructured // what Git has of it, when that is not the same
 		releases []*unstructured.Unstructured
 		b        []*unstructured.Unstructured // the releases of the other region
 		want     string                       // part of the refusal, "" when it passes
@@ -95,9 +124,10 @@ func TestWhatCannotBeReadIsTaken(t *testing.T) {
 		"a release that is not there":             {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), want: `"wiki-rtz-a" has no inventory`},
 		"a release without an inventory":          {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), releases: []*unstructured.Unstructured{bare}, want: `"wiki-rtz-a" has no inventory`},
 		"a release with one":                      {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), releases: []*unstructured.Unstructured{release("wiki-rtz-a", "wiki", "x")}},
-		"the other region is not read":            {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a", "wiki-rtz-b"), releases: []*unstructured.Unstructured{release("wiki-rtz-a", "wiki", "x")}, want: `"wiki-rtz-b" has no inventory`},
+		"the other region does not show it":       {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a", "wiki-rtz-b"), releases: []*unstructured.Unstructured{release("wiki-rtz-a", "wiki", "x")}, want: `"wiki-rtz-b" has no inventory`},
 		"the other region is read":                {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-b"), b: []*unstructured.Unstructured{release("wiki-rtz-b", "wiki", "x")}},
 		"the other region holds the name":         {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-b"), b: []*unstructured.Unstructured{release("wiki-rtz-b", "wiki", "web")}, want: `"web"`},
+		"between two versions":                    {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), file: at(app("wiki", "bp-plain", wikiMark, nil), "2.0.0"), releases: []*unstructured.Unstructured{release("wiki-rtz-a", "wiki", "x")}, want: "between two versions: 1.0.0 and 2.0.0"},
 		"the platform's release has no inventory": {sibling: app("wiki", "bp-wordpress", wikiMark, nil), releases: []*unstructured.Unstructured{func() *unstructured.Unstructured { r := bare.DeepCopy(); r.SetName("gate"); r.SetLabels(nil); return r }()}, want: `release "gate"`},
 	} {
 		for method, call := range map[string][2]string{
@@ -116,7 +146,10 @@ func TestWhatCannotBeReadIsTaken(t *testing.T) {
 			r.as = func(home cache) intent.ObjectCache { return regional{home, b} }
 			mine := app("web", "bp-wordpress", shopMark, nil)
 			r.put(t, mine, mine)
-			r.put(t, c.sibling, c.sibling)
+			if c.file == nil {
+				c.file = c.sibling
+			}
+			r.put(t, c.sibling, c.file)
 			for _, obj := range c.releases {
 				r.live["helmrelease/acme/"+obj.GetName()] = obj
 			}
@@ -147,7 +180,7 @@ func TestANameTakenInAdvanceIsCheckedOnAChange(t *testing.T) {
 		"a server name given by a person":    {app("orders", "bp-postgres", shopMark, map[string]any{"instance": map[string]any{"name": "ledger"}}), app("wiki", "bp-postgres", nil, map[string]any{"instance": map[string]any{"name": "ledger"}}), nil},
 		"an object of my own release":        {app("orders", "bp-postgres", shopMark, nil), app("wiki", "bp-postgres", nil, nil), release("wiki-rtz-a", "wiki", "sessions")},
 	} {
-		for _, body := range []string{`{"version":"1.0.1"}`, `{"parameters":{"topology":{"instances":2}}}`} {
+		for _, body := range []string{`{"version":"1.0.0"}`, `{"parameters":{"topology":{"instances":2}}}`} {
 			r := newRig(t)
 			for _, dir := range []string{"postgres", "temporal", "wordpress-tenant"} {
 				r.offer(published(t, platformFile(dir)))

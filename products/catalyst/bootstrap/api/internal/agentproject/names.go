@@ -157,8 +157,9 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 }
 
 // running is what org runs: its Applications by name, the file in Git, the
-// live object or both, and its releases in every region that the cache reads.
-// A region that cannot be read adds none: givenNames misses them.
+// live object or both, and its releases in every region that the cache reads. A
+// region whose releases it has not read yet can hold one without an Application
+// that nothing else tells of, so then there is no answer (intent.ErrNotReady).
 func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]*unstructured.Unstructured, releases []*unstructured.Unstructured, err error) {
 	lister, ok := d.Cache.(Lister)
 	if !ok {
@@ -174,7 +175,10 @@ func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]
 		return nil, nil, fmt.Errorf("%w: %v", intent.ErrNotReady, err)
 	}
 	for _, region := range lister.Regions(d.ClusterID) {
-		more, _ := lister.List(region, "helmrelease", org)
+		more, err := lister.List(region, "helmrelease", org)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: the releases of region %s are not read: %v", intent.ErrNotReady, region, err)
+		}
 		releases = append(releases, more...)
 	}
 	apps = map[string][]*unstructured.Unstructured{}
@@ -188,10 +192,12 @@ func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]
 // made of its own: the texts of its parameters, and its databases. unread says
 // why not all its names can be told: its Blueprint is not there or cannot be
 // read; or the Blueprint, at the version the Application has, is not proven to
-// call every object after the Application (markedInstallable), and a release
-// of the Application has no inventory in the cache.
+// call every object after the Application (markedInstallable), and a release of
+// the Application has no inventory in the cache, or one of another version than
+// its file in Git names.
 func givenNames(d intent.Deps, copies, releases []*unstructured.Unstructured) (given, databases []string, unread string) {
 	proven := true
+	versions := map[string]bool{}
 	var expected []any
 	for _, app := range copies {
 		blueprint, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
@@ -219,13 +225,16 @@ func givenNames(d intent.Deps, copies, releases []*unstructured.Unstructured) (g
 		}
 		databases = append(databases, declared...)
 		has, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "version")
-		now, _, _ := unstructured.NestedString(bp.Object, "spec", "version")
-		proven = proven && markedInstallable(bp) && has == now
+		versions[has] = true
+		proven = proven && markedInstallable(bp) && has == versionOf(bp)
 		legs, _, _ := unstructured.NestedSlice(app.Object, "status", "perCluster")
 		expected = append(expected, legs...)
 	}
 	if proven {
 		return given, databases, ""
+	}
+	if len(versions) > 1 {
+		return nil, nil, "it is between two versions: " + strings.Join(slices.Sorted(maps.Keys(versions)), " and ")
 	}
 	if len(expected) == 0 { // not installed yet, or by a Blueprint without a topology, whose release has its name
 		expected = []any{map[string]any{"hr": copies[0].GetName()}}

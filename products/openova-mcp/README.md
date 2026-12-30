@@ -127,7 +127,8 @@ acts for a person of tier admin), each naming the project in its description,
 and neither `propose_change` nor `request_machine_test`. A claim that names no
 project leaves the read tools. The catalyst-api holds the limit whatever this
 server offers: it installs only a listed Blueprint with
-`spec.agentInstallable: true`, and a refusal names those.
+`spec.agentInstallable: true`, at the version the Blueprint in the cluster has,
+and a refusal names those.
 
 ## Tool answers are fitted and inert
 

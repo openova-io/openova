@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,19 +55,26 @@ func intentTestDynamic(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 // holding the Application "seeded" and c2 empty.
 func intentTestFactory(t *testing.T) (*k8scache.Factory, *dynamicfake.FakeDynamicClient, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	c1 := intentTestDynamic(intentTestApp("seeded", "01JCDZ7K9M3Q4T5V6W7X8Y9Z0A"))
+	c2 := intentTestDynamic()
+	return intentTestFactoryOf(t, map[string]*dynamicfake.FakeDynamicClient{"c1": c1, "c2": c2}), c1, c2
+}
+
+// intentTestFactoryOf starts an informer cache over the fake clusters.
+func intentTestFactoryOf(t *testing.T, clusters map[string]*dynamicfake.FakeDynamicClient) *k8scache.Factory {
+	t.Helper()
 	r := k8scache.NewRegistry()
 	if err := r.Add(k8scache.Kind{Name: "application", GVR: intentTestGVR, Namespaced: true}); err != nil {
 		t.Fatal(err)
 	}
-	c1 := intentTestDynamic(intentTestApp("seeded", "01JCDZ7K9M3Q4T5V6W7X8Y9Z0A"))
-	c2 := intentTestDynamic()
+	var refs []k8scache.ClusterRef
+	for id, client := range clusters {
+		refs = append(refs, k8scache.ClusterRef{ID: id, DynamicClient: client, CoreClient: kfake.NewSimpleClientset()})
+	}
 	f, err := k8scache.NewFactory(k8scache.Config{
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Registry: r,
-		Clusters: []k8scache.ClusterRef{
-			{ID: "c1", DynamicClient: c1, CoreClient: kfake.NewSimpleClientset()},
-			{ID: "c2", DynamicClient: c2, CoreClient: kfake.NewSimpleClientset()},
-		},
+		Clusters: refs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +83,37 @@ func intentTestFactory(t *testing.T) (*k8scache.Factory, *dynamicfake.FakeDynami
 	if err := f.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return f, c1, c2
+	return f
+}
+
+// TestIntentCacheRegions: the other regions of an installation are the clusters
+// the cache reads under its name, a hyphen and the region's; the names an agent
+// may not take are read in each of them. A region without an answer is an error.
+func TestIntentCacheRegions(t *testing.T) {
+	clusters := map[string]*dynamicfake.FakeDynamicClient{}
+	for _, id := range []string{"dep", "dep-b", "dep-c", "depot", "other-dep-b"} {
+		clusters[id] = intentTestDynamic(intentTestApp("in-"+id, ""))
+	}
+	f := intentTestFactoryOf(t, clusters)
+	c := newIntentCache(f)
+	for of, want := range map[string][]string{"dep": {"dep-b", "dep-c"}, "dep-b": nil, "depot": nil, "none": nil} {
+		if got := c.Regions(of); !slices.Equal(got, want) {
+			t.Errorf("the other regions of %s: %v, want %v", of, got, want)
+		}
+	}
+	for _, region := range c.Regions("dep") {
+		for deadline := time.Now().Add(5 * time.Second); !f.Synced()[region]["application"]; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the Applications of %s never synced", region)
+			}
+		}
+		if got, err := c.List(region, "application", "acme"); err != nil || len(got) != 1 || got[0].GetName() != "in-"+region {
+			t.Errorf("what region %s runs: %v, %v; want its own Application", region, got, err)
+		}
+		if _, err := c.List(region, "helmrelease", "acme"); err == nil {
+			t.Errorf("the releases of region %s, which no informer has read, are not an error", region)
+		}
+	}
 }
 
 func TestIntentCacheGetAndWatch(t *testing.T) {

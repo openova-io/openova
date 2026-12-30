@@ -24,7 +24,10 @@
 //	                          settings say what its agents may do
 //	403 blueprint-refused     the Blueprint of a new Application is not an
 //	                          agent's to install (blueprintRefusal): it does
-//	                          not say so, is not listed, or is the platform's
+//	                          not say so, is not listed, or is the platform's;
+//	                          or the version asked for, new or changed, is not
+//	                          that of the Blueprint in the cluster
+//	                          (versionRefusal)
 //	403 parameter-refused     a parameter is not an agent's to set
 //	                          (parameterRefusal): Flux gives a release every
 //	                          live object of the name it renders, also a
@@ -48,7 +51,8 @@
 //
 // From its checks to its commit a change has the Application files of its
 // Organization alone (intent.Exclusive), so what was checked still stands when
-// it lands, also when a person installs at the same moment.
+// it lands, also when a person installs, changes or removes something at the
+// same moment. Nobody waits longer than to that commit.
 package agentproject
 
 import (
@@ -199,7 +203,7 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 				intent.WriteRefusal(w, err)
 				return
 			}
-			if refused := blueprintRefusal(d, body.BlueprintRef.Name); refused != "" {
+			if refused := blueprintRefusal(d, body.BlueprintRef.Name, body.BlueprintRef.Version); refused != "" {
 				g.refuse(w, claims, body.Name, "blueprint-refused", refused)
 				return
 			}
@@ -207,7 +211,7 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
 			}
-			ctx, release := intent.Exclusive(r.Context(), org)
+			ctx, release := intent.Exclusive(r.Context(), org, body.Name)
 			defer release()
 			r = r.WithContext(ctx)
 			code, refused, err := nameRefusal(ctx, d, org, claims.Project.Name, body.BlueprintRef.Name, body.Name)
@@ -247,7 +251,7 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			intent.WriteRefusal(w, err)
 			return
 		}
-		ctx, release := intent.Exclusive(r.Context(), org)
+		ctx, release := intent.Exclusive(r.Context(), org, name)
 		defer release()
 		r = r.WithContext(ctx)
 		live := d.Cache.Get(d.ClusterID, "application", org, name)
@@ -269,6 +273,12 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 		if workspacegate.IsWorkspace(blueprint) {
 			g.refuse(w, claims, name, "workspace-refused", "an agent does not change an agent workspace: its settings say what its agents may do")
 			return
+		}
+		if has, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "version"); body.Version != "" && body.Version != has {
+			if refused := versionRefusal(blueprint, d.Cache.Get(d.ClusterID, "blueprint", "", blueprint), body.Version); refused != "" {
+				g.refuse(w, claims, name, "blueprint-refused", refused+". Nothing was changed.")
+				return
+			}
 		}
 		if body.Parameters != nil {
 			stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")

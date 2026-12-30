@@ -35,8 +35,13 @@ func publishedAll(t *testing.T) map[string]*unstructured.Unstructured {
 	return out
 }
 
+// installOf is an install at the version a rig offers, installAt at another.
 func installOf(blueprint, name, extra string) string {
-	return `{"blueprintRef":{"name":"` + blueprint + `","version":"1.0.0"},"name":"` + name + `"` + extra + `}`
+	return installAt(blueprint, "1.0.0", name, extra)
+}
+
+func installAt(blueprint, version, name, extra string) string {
+	return `{"blueprintRef":{"name":"` + blueprint + `","version":"` + version + `"},"name":"` + name + `"` + extra + `}`
 }
 
 // TestAnAgentInstallsOnlyWhatSaysSo: of the published Blueprints a limited
@@ -51,7 +56,7 @@ func TestAnAgentInstallsOnlyWhatSaysSo(t *testing.T) {
 		seen[bp.GetName()] = true
 		r := newRig(t)
 		r.live["blueprint//"+bp.GetName()] = bp
-		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf(bp.GetName(), "tool", ""))
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installAt(bp.GetName(), versionOf(bp), "tool", ""))
 		switch {
 		case bp.GetName() == "bp-postgres":
 			if code != http.StatusOK || r.calls != 1 {
@@ -97,8 +102,55 @@ func TestBlueprintRefusal(t *testing.T) {
 		}
 		r.live["blueprint//bp-other"] = bp
 		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf("bp-other", "web", ""))
-		if code != http.StatusForbidden || out["error"] != "blueprint-refused" || !strings.Contains(out["detail"], c.want) || !strings.Contains(out["detail"], "installs only bp-wordpress;") || r.calls != 0 {
+		if code != http.StatusForbidden || out["error"] != "blueprint-refused" || !strings.Contains(out["detail"], c.want) || !strings.Contains(out["detail"], "installs only bp-wordpress 1.0.0;") || r.calls != 0 {
 			t.Errorf("%s: %d %v, %d runs", c.name, code, out, r.calls)
+		}
+	}
+}
+
+// TestVersionOfTheBlueprintInTheCluster: the catalog serves other versions of a
+// Blueprint, each with a chart of its own; the mark, the schema and the
+// databases that were read are those of the one version in the cluster. So an
+// agent installs that one and moves to that one, and a refusal names it. A
+// version that stands in the file is no change.
+func TestVersionOfTheBlueprintInTheCluster(t *testing.T) {
+	for _, version := range []string{"0.2.31", "2.0.0", "v1.0.0", " 1.0.0", "latest", ""} {
+		r := newRig(t)
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installAt("bp-wordpress", version, "web", ""))
+		if code != http.StatusForbidden || out["error"] != "blueprint-refused" || !strings.Contains(out["detail"], `which is "1.0.0"`) || !strings.Contains(out["detail"], "installs only bp-wordpress 1.0.0;") || r.calls != 0 {
+			t.Errorf("install at %q: %d %v, the route ran %d times; want 403 blueprint-refused with 1.0.0", version, code, out, r.calls)
+		}
+	}
+	for _, c := range []struct {
+		name, blueprint, body, want string // want is part of the refusal, "" when it passes
+	}{
+		{"to an older version", "bp-wordpress", `{"version":"0.9.0"}`, `which is "1.1.0"`},
+		{"to a newer one", "bp-wordpress", `{"version":"2.0.0","parameters":{"replicas":2}}`, `which is "1.1.0"`},
+		{"to that of the cluster", "bp-wordpress", `{"version":"1.1.0"}`, ""},
+		{"to the one it has", "bp-wordpress", `{"version":"1.0.0","parameters":{"replicas":2}}`, ""},
+		{"no version", "bp-wordpress", `{"parameters":{"replicas":2}}`, ""},
+		// A person gave the project an Application whose Blueprint has no mark.
+		{"an unmarked one to another version", "bp-plain", `{"version":"1.2.0"}`, `which is "1.1.0"`},
+		{"an unmarked one to that of the cluster", "bp-plain", `{"version":"1.1.0"}`, ""},
+		{"one whose Blueprint is gone", "bp-none", `{"version":"1.1.0"}`, `"bp-none" is not in the catalog`},
+	} {
+		r := newRig(t)
+		now := r.live["blueprint//bp-wordpress"]
+		_ = unstructured.SetNestedField(now.Object, "1.1.0", "spec", "version")
+		plain := now.DeepCopy()
+		plain.SetName("bp-plain")
+		unstructured.RemoveNestedField(plain.Object, "spec", InstallableField)
+		r.live["blueprint//bp-plain"] = plain
+		mine := app("web", c.blueprint, shopMark, nil) // at 1.0.0
+		r.put(t, mine, mine)
+		r.live["helmrelease/acme/web"] = release("web", "web", "web")
+		code, out := r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", c.body)
+		if c.want == "" {
+			if code != http.StatusOK || r.calls != 1 {
+				t.Errorf("a change %s: %d %v, want it to reach the route", c.name, code, out)
+			}
+		} else if code != http.StatusForbidden || out["error"] != "blueprint-refused" || !strings.Contains(out["detail"], c.want) || r.calls != 0 {
+			t.Errorf("a change %s: %d %v, the route ran %d times; want 403 blueprint-refused with %s", c.name, code, out, r.calls, c.want)
 		}
 	}
 }
@@ -166,9 +218,10 @@ func TestNoPublishedParameterIsAnAddress(t *testing.T) {
 		}
 	}
 	r := newRig(t)
-	r.live["blueprint//bp-postgres"] = published(t, platformFile("postgres"))
+	postgres := published(t, platformFile("postgres"))
+	r.live["blueprint//bp-postgres"] = postgres
 	for _, parameters := range []string{`{"host":"mail.acme.example"}`, `{"gateway":{"host":"console.acme.example"}}`, `{"ingress":{"hosts":["mail"]}}`} {
-		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installOf("bp-postgres", "web", `,"parameters":`+parameters)); code != http.StatusForbidden || out["error"] != "parameter-refused" {
+		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, installAt("bp-postgres", versionOf(postgres), "web", `,"parameters":`+parameters)); code != http.StatusForbidden || out["error"] != "parameter-refused" {
 			t.Errorf("%s: %d %v", parameters, code, out)
 		}
 	}

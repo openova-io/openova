@@ -420,7 +420,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
 	change.Files = append(change.Files, extra...)
-	res, err := commitApplications(ctx, d, org, change)
+	res, err := commitApplications(ctx, d.Git, org, change)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -450,7 +450,6 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 	if d.Git == nil || d.Cache == nil || mutate == nil {
 		return Outcome{}, fmt.Errorf("%w: UpdateApplication needs Git, Cache and mutate", ErrInvalid)
 	}
-	scope, repo := gitwrite.OrgIntent(org), TenantRepo(org)
 	for try := 0; ; try++ {
 		ep, readErr := readEpochs(ctx, d, org)
 		var before []pathUse
@@ -476,7 +475,7 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		}
 		var out Outcome
 		if mark == nil {
-			out, err = Submit(ctx, d, scope, repo, []*unstructured.Unstructured{obj}, nil, applicationPathOf, summary("Update", name), author, via, want, nil)
+			out, err = submitApplications(ctx, d, org, []*unstructured.Unstructured{obj}, nil, summary("Update", name), author, via, want)
 		} else {
 			markFile := *mark
 			out, err = commitFiles(ctx, d, org, []appFile{{obj, want}}, summary("Update", name), author, via, true, markFile)
@@ -570,7 +569,7 @@ func parametersOf(obj *unstructured.Unstructured) map[string]any {
 func DeleteApplication(ctx context.Context, d Deps, org, name string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	target := Target{APIVersion: "apps.openova.io/v1", Kind: "Application", Namespace: org, Name: name, Path: ApplicationPath(name)}
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, gitwrite.OrgIntent(org), TenantRepo(org), nil, []Target{target}, nil, summary("Delete", name), author, via, "", nil)
+	return submitApplications(ctx, d, org, nil, []Target{target}, summary("Delete", name), author, via, "")
 }
 
 // deleting is a cache in which an object marked for deletion is gone.

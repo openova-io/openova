@@ -20,8 +20,12 @@
 #   - without a hand in another namespace or in the cluster's roles: no Secret
 #     that reflector copies out, no RoleBinding to a ClusterRole, no account of
 #     another namespace in a RoleBinding;
-#   - without a Pod that uses the network, the processes or the files of its
-#     host, and without an address that is not the Application's own.
+#   - without a Pod that uses the network, a port, the processes or the files of
+#     its host;
+#   - without a Service that is reached past the gateway: no NodePort, no
+#     LoadBalancer, no external address;
+#   - without an address that is not the Application's own. A route that names no
+#     host takes every host of its gateway.
 #
 # A chart renders the rest of its objects only where their APIs exist, so every
 # API the templates ask for is declared. The arguments after the folder are
@@ -39,6 +43,7 @@ set -euo pipefail
 chart="${1:?usage: check-agent-installable.sh <chart folder> [helm arguments]}"
 shift
 chart="$(cd "$chart" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 blueprint="$chart/../blueprint.yaml"
 app=zzagent
 org=zzorg
@@ -60,7 +65,7 @@ trap 'rm -rf "$work"' EXIT
 
 if grep -q '^dependencies:' "$chart/Chart.yaml"; then
   if [ ! -d "$chart/charts" ]; then
-    helm dependency build "$chart" >"$work/dependencies" 2>&1 || { cat "$work/dependencies"; echo "FAIL: the dependencies of $chart cannot be built"; exit 1; }
+    bash "$here/helm-dep.sh" build "$chart" >"$work/dependencies" 2>&1 || { cat "$work/dependencies"; echo "FAIL: the dependencies of $chart cannot be built"; exit 1; }
   fi
 fi
 
@@ -73,10 +78,27 @@ objects=0
 say() { echo "FAIL [$shape] $*"; failed=1; }
 own() { case "$1" in "$app" | "$app"-*) return 0 ;; esac; return 1; }
 
-# judge <manifest>: every object of one render.
+# The facts of one object, a line of eleven fields: see judge.
+facts='select(.kind != null) | [
+  .apiVersion, .kind, (.metadata.namespace // ""), .metadata.name,
+  (select(.kind == "ExternalSecret") | .spec.target.name) // (select(.kind == "Certificate") | .spec.secretName) // "",
+  (.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"] // .metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces"] // ""),
+  (select(.kind == "RoleBinding" and .roleRef.kind != "Role") | .roleRef.kind + " " + .roleRef.name) // (select(.kind == "RoleBinding") | [.subjects[] | select((.namespace // "'"$org"'") != "'"$org"'") | .namespace + "/" + .name] | join(" ")) // "",
+  ([.. | select(tag == "!!map") | select(.hostNetwork == true or .hostPID == true or .hostIPC == true or has("hostPath") or .privileged == true or (.hostPort // 0) != 0)] | length > 0),
+  ([.. | select(tag == "!!map") | select(.type == "NodePort" or .type == "LoadBalancer" or (.nodePort // 0) != 0 or has("externalIPs"))] | length > 0),
+  (((.kind == "HTTPRoute") and (((.spec.hostnames // []) | length) == 0)) or ((.kind == "Ingress") and (([(.spec.rules // [{}])[] | select(has("host") | not)] | length) > 0))),
+  ([(.spec.hostnames // [])[], ((.spec.rules // [])[] | select(tag == "!!map" and has("host")) | .host)] | map(select(test("^'"$app"'\\.") | not)) | join(" "))
+] | join("|")'
+
+# judge <manifest>: every object of one render. The whole answer of yq is read
+# before the first object is judged: one that breaks off has said nothing.
 judge() {
-  local api kind ns name writes reflects binds host address line
-  while IFS='|' read -r api kind ns name writes reflects binds host address; do
+  local api kind ns name writes reflects binds host exposed everywhere address line
+  if ! yq -r "$facts" "$1" >"$work/facts" 2>"$work/err"; then
+    say "the objects of the render cannot be read: $(tail -n 3 "$work/err")"
+    return
+  fi
+  while IFS='|' read -r api kind ns name writes reflects binds host exposed everywhere address; do
     [ -n "$kind" ] || continue
     objects=$((objects + 1))
     line="$kind ${ns:-<the release>}/$name"
@@ -87,15 +109,10 @@ judge() {
     [ -z "$reflects" ] || say "$line: is copied into other namespaces ($reflects)"
     [ -z "$binds" ] || say "$line: binds $binds"
     [ "$host" = false ] || say "$line: a Pod of it reaches the host"
+    [ "$exposed" = false ] || say "$line: a Service of it is reached past the gateway (NodePort, LoadBalancer or an external address)"
+    [ "$everywhere" = false ] || say "$line: names no host, so it answers at every address of its gateway"
     [ -z "$address" ] || say "$line: answers at $address, not the Application's own address"
-  done < <(yq -r 'select(.kind != null) | [
-      .apiVersion, .kind, (.metadata.namespace // ""), .metadata.name,
-      (select(.kind == "ExternalSecret") | .spec.target.name) // (select(.kind == "Certificate") | .spec.secretName) // "",
-      (.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"] // .metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces"] // ""),
-      (select(.kind == "RoleBinding" and .roleRef.kind != "Role") | .roleRef.kind + " " + .roleRef.name) // (select(.kind == "RoleBinding") | [.subjects[] | select((.namespace // "'"$org"'") != "'"$org"'") | .namespace + "/" + .name] | join(" ")) // "",
-      ([.. | select(tag == "!!map") | select(.hostNetwork == true or .hostPID == true or .hostIPC == true or has("hostPath") or .privileged == true)] | length > 0),
-      ([(.spec.hostnames // [])[], ((.spec.rules // [])[] | select(tag == "!!map" and has("host")) | .host)] | map(select(test("^'"$app"'\\.") | not)) | join(" "))
-    ] | join("|")' "$1" | grep -v '^---$')
+  done <"$work/facts"
 }
 
 # render <topology> <this region> [the other region]

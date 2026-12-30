@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -398,46 +398,130 @@ func TestAgentInstallsNoPlatformComponent(t *testing.T) {
 	}
 }
 
-// TestTwoInstallsAtOneMoment: while an agent's install is between its checks
-// and its commit, another agent's install of a name that would clash waits, and
-// is then refused; a person's install, which has no check of names, commits
-// after it.
-func TestTwoInstallsAtOneMoment(t *testing.T) {
-	const moment = 300 * time.Millisecond
-	person := agentOf("acme", "shop")
-	person.Project = auth.ProjectLimit{}
-	for name, c := range map[string]struct {
-		claims *auth.Claims
-		status int
-	}{
-		"another project's agent":  {agentOf("acme", "wiki"), http.StatusForbidden},
-		"an install with no limit": {person, http.StatusCreated},
+// TestAgentInstallsTheProvenVersionOnly: the Blueprint in the cluster carries the
+// mark at one version and the catalog serves another one too: the whole way of
+// an install and of a change refuses the other one, and Git stays as it was.
+func TestAgentInstallsTheProvenVersionOnly(t *testing.T) {
+	rig := newProjectRig(t)
+	shop := agentOf("acme", "shop")
+	if code, out := rig.call(shop, http.MethodPost, orgApps, installBody("web", "")); code != http.StatusCreated { // at 1.2.3
+		t.Fatalf("create: %d %v", code, out)
+	}
+	bps := rig.sim.cluster().Resource(blueprintCRGVR())
+	bp, err := bps.Get(context.Background(), "bp-wordpress", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(bp.Object, "2.0.0", "spec", "version")
+	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(rig.sim.Commits())
+	for name, c := range map[string][3]string{
+		"an install": {http.MethodPost, orgApps, installBody("web2", "")},
+		"a change":   {http.MethodPut, orgApps + "/web", `{"version":"1.2.2"}`},
 	} {
-		rig := newProjectRig(t)
-		type answer struct {
-			code int
-			out  map[string]any
+		if code, out := rig.call(shop, c[0], c[1], c[2]); code != http.StatusForbidden || out["error"] != "blueprint-refused" || len(rig.sim.Commits()) != before {
+			t.Errorf("%s: %d %v, %d new commits; want 403 blueprint-refused and none", name, code, out, len(rig.sim.Commits())-before)
 		}
-		second := make(chan answer, 1)
-		var once sync.Once
-		rig.between = func() {
-			once.Do(func() {
+	}
+}
+
+// TestNobodyCommitsBetweenAnAgentsCheckAndItsCommit: an agent's install or
+// change stands between its checks and its commit; whatever another session
+// writes into the Organization's Application files at that moment waits. An
+// agent of another project is then checked against what has landed, and a write
+// without a check of names lands after it.
+func TestNobodyCommitsBetweenAnAgentsCheckAndItsCommit(t *testing.T) {
+	const moment = 200 * time.Millisecond
+	person := &auth.Claims{Tier: orgScopedTier, Org: "acme", Sub: "ana"}
+	free := agentOf("acme", "shop")
+	free.Project = auth.ProjectLimit{}
+	type request struct {
+		claims             *auth.Claims
+		method, path, body string
+	}
+	for agents, first := range map[string]request{
+		"an install": {agentOf("acme", "shop"), http.MethodPost, orgApps, installBody("crm", "")},
+		"a change":   {agentOf("acme", "shop"), http.MethodPut, orgApps + "/web", `{"parameters":{"domain":"b.acme.com","replicas":2}}`},
+	} {
+		for others, second := range map[string]request{
+			"another project's agent":  {agentOf("acme", "wiki"), http.MethodPost, orgApps, installBody("crm-rtz-a", "")},
+			"an install with no limit": {free, http.MethodPost, orgApps, installBody("crm-rtz-a", "")},
+			"a person's update":        {person, http.MethodPut, orgApps + "/wp-prod", `{"parameters":{"domain":"crm"}}`},
+			"a person's delete":        {person, http.MethodDelete, orgApps + "/wp-prod", ""},
+		} {
+			rig := newProjectRig(t)
+			if code, out := rig.call(first.claims, http.MethodPost, orgApps, installBody("web", "")); code != http.StatusCreated {
+				t.Fatalf("create: %d %v", code, out)
+			}
+			type answer struct {
+				code int
+				out  map[string]any
+			}
+			ended := make(chan answer, 1)
+			// The second request passes the same hook, so only the first one runs it.
+			var fired atomic.Bool
+			rig.between = func() {
+				if !fired.CompareAndSwap(false, true) {
+					return
+				}
 				before := len(rig.sim.Commits())
 				go func() {
-					code, out := rig.call(c.claims, http.MethodPost, orgApps, installBody("crm-rtz-a", ""))
-					second <- answer{code, out}
+					code, out := rig.call(second.claims, second.method, second.path, second.body)
+					ended <- answer{code, out}
 				}()
 				time.Sleep(moment)
-				if n := len(rig.sim.Commits()) - before; n != 0 || len(second) != 0 {
-					t.Errorf("%s: it did not wait: %d commits", name, n)
+				if n := len(rig.sim.Commits()) - before; n != 0 || len(ended) != 0 {
+					t.Errorf("%s, %s: it did not wait: %d commits", agents, others, n)
 				}
-			})
+			}
+			if code, out := rig.call(first.claims, first.method, first.path, first.body); code >= http.StatusMultipleChoices {
+				t.Errorf("%s, %s: the first request: %d %v", agents, others, code, out)
+			}
+			got := <-ended
+			if agents == "an install" && others == "another project's agent" {
+				if got.code != http.StatusForbidden || got.out["error"] != "name-refused" {
+					t.Errorf("%s, %s: %d %v, want 403 name-refused", agents, others, got.code, got.out)
+				}
+			} else if got.code >= http.StatusMultipleChoices {
+				t.Errorf("%s, %s: the second request: %d %v", agents, others, got.code, got.out)
+			}
 		}
-		if code, out := rig.call(agentOf("acme", "shop"), http.MethodPost, orgApps, installBody("crm", "")); code != http.StatusCreated {
-			t.Errorf("%s: the first install: %d %v", name, code, out)
+	}
+}
+
+// TestAPersonDoesNotWaitForAnAgentsSync: Flux has not applied an agent's install
+// yet, and its request waits for that; a person's change is committed meanwhile.
+func TestAPersonDoesNotWaitForAnAgentsSync(t *testing.T) {
+	rig := newProjectRig(t)
+	person := &auth.Claims{Tier: orgScopedTier, Org: "acme", Sub: "ana"}
+	const sync = 3 * time.Second
+	rig.sim.off, rig.sim.wait = true, sync
+	before := len(rig.sim.Commits())
+	agent := make(chan int, 1)
+	go func() {
+		code, _ := rig.call(agentOf("acme", "shop"), http.MethodPost, orgApps, installBody("crm", ""))
+		agent <- code
+	}()
+	for until := time.Now().Add(10 * time.Second); len(rig.sim.Commits()) == before; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the agent's install never committed")
 		}
-		if got := <-second; got.code != c.status || c.status == http.StatusForbidden && got.out["error"] != "name-refused" {
-			t.Errorf("%s: the second install: %d %v, want %d", name, got.code, got.out, c.status)
-		}
+	}
+	landed := time.Now()
+	personal := make(chan int, 1)
+	go func() {
+		code, _ := rig.call(person, http.MethodPut, orgApps+"/wp-prod", `{"parameters":{"domain":"b.acme.com"}}`)
+		personal <- code
+	}()
+	for len(rig.sim.Commits()) == before+1 && len(personal) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if waited := time.Since(landed); waited > sync/2 || len(agent) != 0 {
+		t.Errorf("the person's change was committed after %v: it waited for the agent's sync of %v", waited, sync)
+	}
+	if a, p := <-agent, <-personal; a != http.StatusAccepted || p != http.StatusAccepted {
+		t.Errorf("the agent is answered %d and the person %d, want 202 twice: nothing is applied", a, p)
 	}
 }

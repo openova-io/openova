@@ -147,12 +147,26 @@ func (unsynced) List(string, string, string) ([]*unstructured.Unstructured, erro
 	return nil, errors.New("not synced")
 }
 
-// TestNamesNeedAWholeAnswer: when the cache cannot say what runs, nothing is
-// installed.
+// halfRead is a cache that has read the releases of the home cluster and not
+// those of the other region, c-b.
+type halfRead struct{ cache }
+
+func (halfRead) Regions(string) []string { return []string{"c-b"} }
+
+func (h halfRead) List(cluster, kind, ns string) ([]*unstructured.Unstructured, error) {
+	if cluster == "c-b" {
+		return unsynced(h).List(cluster, kind, ns)
+	}
+	return h.cache.List(cluster, kind, ns)
+}
+
+// TestNamesNeedAWholeAnswer: when the cache cannot say what runs, in this
+// cluster or in another region, nothing is installed and nothing is changed.
 func TestNamesNeedAWholeAnswer(t *testing.T) {
 	for name, c := range map[string]func(cache) intent.ObjectCache{
 		"cannot list": func(c cache) intent.ObjectCache { return noList{c} },
 		"not synced":  func(c cache) intent.ObjectCache { return unsynced{c} },
+		"a region":    func(c cache) intent.ObjectCache { return halfRead{c} },
 	} {
 		r := newRig(t)
 		r.as = c
@@ -162,7 +176,7 @@ func TestNamesNeedAWholeAnswer(t *testing.T) {
 		}
 		mine := app("web", "bp-wordpress", shopMark, nil)
 		r.put(t, mine, mine)
-		if code, out = r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"version":"1.0.1"}`); code != http.StatusServiceUnavailable || r.calls != 0 {
+		if code, out = r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"version":"1.0.0"}`); code != http.StatusServiceUnavailable || r.calls != 0 {
 			t.Errorf("%s, on a change: %d %v, %d runs; want 503 and none", name, code, out, r.calls)
 		}
 	}
