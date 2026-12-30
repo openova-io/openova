@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
@@ -581,8 +582,8 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// CTL-162 — the edit is committed to the Application's file (a live one with none is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
 		// SEC-648 — the hosts of the edit, before anything is written.
-		if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(cur.GetNamespace())); msg != "" {
-			writeApplicationInstallSoftError(w, codeConsoleHostReserved, http.StatusBadRequest, msg)
+		if msg := routehosts.Refusal(body.Parameters, h.orgConsoleHostFor(cur.GetNamespace())); msg != "" {
+			writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 			return
 		}
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)

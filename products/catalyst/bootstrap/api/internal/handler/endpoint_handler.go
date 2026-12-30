@@ -65,6 +65,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
@@ -639,8 +640,8 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rej.Status, Code: rej.Code, Field: "blueprint", Message: rej.Message}
 	}
 
-	if rerr := routeHostRefError(body.Values, h.orgConsoleHostFor(body.Org)); rerr != nil { // SEC-648
-		return nil, "", rerr
+	if msg := routehosts.Refusal(body.Values, h.orgConsoleHostFor(body.Org)); msg != "" { // SEC-648
+		return nil, "", &refError{Status: http.StatusBadRequest, Code: routehosts.RefusalCode, Field: "values", Message: msg}
 	}
 
 	// Topology gating per locked decision #1+#7.

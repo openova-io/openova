@@ -3,6 +3,7 @@ package handler
 import (
 	"strings"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
@@ -362,16 +363,6 @@ func stampAgenityGateHost(params map[string]interface{}, orgConsoleHost string) 
 	params["httpRoute"] = hr
 }
 
-// openovaMCPOrgHTTPRouteParentRef is the console-facing Cilium Gateway a
-// per-Org bp-openova-mcp install must parent its HTTPRoute to (#4054 console
-// isolation) — the SAME gateway bp-agenity's own chart hardcodes as ITS
-// default (products/agenity/chart/values.yaml). bp-openova-mcp cannot bake
-// this into its own chart defaults because ONE chart serves both the
-// bootstrap-kit sovereign-mode slot 13d (kube-system/cilium-gateway is
-// correct there) and a per-Org install — so the org-mode gateway override
-// must come from this install-time stamp, not the chart.
-const openovaMCPOrgHTTPRouteParentRef = "cilium-gateway-console"
-
 // stampOpenovaMCPOrgParameters wires a per-Org bp-openova-mcp install
 // (#5206 gap 2 — the Pillar-4 north-star Org→MCP surface) through the SAME
 // per-Org Application-CR install door bp-agenity's embedded stdio child
@@ -412,7 +403,7 @@ func stampOpenovaMCPOrgParameters(params map[string]interface{}, sovereignFQDN, 
 	setIfAbsentString(params, "mode", "organization")
 	stampOpenovaMCPSovereignFqdn(params, sovereignFQDN)
 	stampOpenovaMCPTenantHost(params, orgConsoleHost)
-	stampOpenovaMCPGateHost(params, orgConsoleHost)
+	routehosts.StampMCP(params, orgConsoleHost)
 }
 
 // stampOpenovaMCPSovereignFqdn sets `parameters.sovereignFqdn` — see
@@ -440,43 +431,6 @@ func stampOpenovaMCPTenantHost(params map[string]interface{}, orgConsoleHost str
 	}
 	setIfAbsentString(org, "tenantHost", host)
 	params["organization"] = org
-}
-
-// stampOpenovaMCPGateHost sets `parameters.httpRoute.hostnames[0]` to the
-// Org's public MCP host (mcp.<slug>.<pool>, the exact inverse derivation of
-// stampAgenityGateHost's agenity.<slug>.<pool>) and
-// `parameters.httpRoute.parentRef.name` to the console gateway — see
-// stampOpenovaMCPOrgParameters. The parentRef stamp is independent of the
-// hostnames deference: even a caller who pinned their own hostnames still
-// needs the console-gateway parentRef corrected (the chart default parents
-// the Sovereign-wide gateway, which has no listener path a per-Org install
-// can rely on being routed the same way). No-op (whole function) when
-// orgConsoleHost is empty (mothership / unregistered tenant — fail-closed,
-// chart defaults hold).
-func stampOpenovaMCPGateHost(params map[string]interface{}, orgConsoleHost string) {
-	host := strings.ToLower(strings.TrimSpace(orgConsoleHost))
-	if host == "" {
-		return
-	}
-	// console.<slug>.<pool> → <slug>.<pool>; require a dotted host so a bare
-	// label can't produce a zone-less "mcp." host.
-	parts := strings.SplitN(host, ".", 2)
-	if len(parts) != 2 || parts[1] == "" {
-		return
-	}
-	gateHost := "mcp." + parts[1]
-
-	hr, _ := params["httpRoute"].(map[string]interface{})
-	if hr == nil {
-		hr = map[string]interface{}{}
-	}
-	if existing, ok := hr["hostnames"].([]interface{}); !ok || len(existing) == 0 {
-		hr["hostnames"] = []interface{}{gateHost}
-	}
-	setIfAbsentMap(hr, "parentRef", map[string]interface{}{
-		"name": openovaMCPOrgHTTPRouteParentRef,
-	})
-	params["httpRoute"] = hr
 }
 
 // orgConsoleHostFor resolves the Org's public console host

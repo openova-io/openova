@@ -74,6 +74,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/render"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 )
 
 // ── Wire shapes ──────────────────────────────────────────────────────
@@ -311,8 +312,8 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": codeConsoleHostReserved, "detail": msg})
+	if msg := routehosts.Refusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": routehosts.RefusalCode, "detail": msg})
 		return
 	}
 
@@ -433,8 +434,8 @@ func (h *Handler) renderApplicationPreview(
 			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
 		}
 	}
-	if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
-		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{"error": codeConsoleHostReserved, "detail": msg}
+	if msg := routehosts.Refusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{"error": routehosts.RefusalCode, "detail": msg}
 	}
 
 	appName := strings.TrimSpace(body.Name)
