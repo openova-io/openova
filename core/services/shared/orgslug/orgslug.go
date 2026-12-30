@@ -57,6 +57,11 @@ var hostLabels = map[string]bool{
 // Reserved says that slug is a word of the platform, on every Sovereign.
 func Reserved(slug string) bool { return reservedSlugs[slug] || hostLabels[slug] }
 
+// PlatformNamespace says that no Organization of any age has slug: the kind
+// refuses the word, and every namespace of the platform is one. A word that is
+// refused to a new Organization only (hostLabels) is not.
+func PlatformNamespace(slug string) bool { return reservedSlugs[slug] }
+
 // Words returns every word Reserved refuses, for the tests of the doors.
 func Words() []string {
 	out := make([]string, 0, len(reservedSlugs)+len(hostLabels))
@@ -72,21 +77,28 @@ func Words() []string {
 // Refusal returns the plain line that refuses slug to a new Organization, or
 // "". parentDomain is the domain the Organization gets its zone in, "" when it
 // brings its own; sovereign is the Sovereign's own name, "" where the caller
-// serves none. A slug is refused when it is a word of the platform, the first
-// label of the Sovereign's name, or when <slug>.<parentDomain> is or holds the
-// Sovereign's name: the hosts there are the platform's alone.
-func Refusal(slug, parentDomain, sovereign string) string {
+// serves none; domains are the parent domains the Sovereign serves
+// Organizations under. A slug is refused when it is a word of the platform, the
+// first label of the Sovereign's name, or when <slug>.<parentDomain> is or holds
+// the Sovereign's name or one of the domains: the hosts there are the platform's
+// or those of the Organizations of that domain.
+func Refusal(slug, parentDomain, sovereign string, domains ...string) string {
 	slug, parentDomain, sovereign = normal(slug), normal(parentDomain), normal(sovereign)
 	if Reserved(slug) {
 		return fmt.Sprintf("the name %q is reserved for the platform. Choose another name.", slug)
 	}
-	if sovereign == "" {
-		return ""
-	}
 	label, _, _ := strings.Cut(sovereign, ".")
 	zone := slug + "." + parentDomain
-	if slug == label || sovereign == zone || strings.HasSuffix(sovereign, "."+zone) {
+	holds := func(name string) bool {
+		return parentDomain != "" && (name == zone || strings.HasSuffix(name, "."+zone))
+	}
+	if sovereign != "" && slug == label || holds(sovereign) {
 		return fmt.Sprintf("the name %q is the name of this Sovereign: every host under it belongs to the platform. Choose another name.", slug)
+	}
+	for _, d := range domains {
+		if d = normal(d); holds(d) {
+			return fmt.Sprintf("the name %q is taken by %s, a domain this Sovereign serves other Organizations under. Choose another name.", slug, d)
+		}
 	}
 	return ""
 }

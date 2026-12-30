@@ -176,12 +176,16 @@ func TestNewIntentDeps(t *testing.T) {
 	f, _, _ := intentTestFactory(t)
 	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200", "SOVEREIGN_FQDN": "t1.example.invalid"}
 	getenv := func(k string) string { return env[k] }
+	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "orgs.example:primary,west.orgs.example")
 	d, err := newIntentDeps(f, "c1", getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Git == nil || d.Cache == nil || d.ClusterID != "c1" || d.FQDN != "t1.example.invalid" || d.SyncWait != 15*time.Second {
 		t.Fatalf("deps %+v", d)
+	}
+	if got := strings.Join(d.ParentDomains, " "); got != "orgs.example west.orgs.example" {
+		t.Errorf("the parent domains %q, want both of the Sovereign", got)
 	}
 	env["CATALYST_INTENT_SYNC_WAIT"] = "2s"
 	if d, err = newIntentDeps(f, "c1", getenv); err != nil || d.SyncWait != 2*time.Second {

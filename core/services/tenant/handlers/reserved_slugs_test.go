@@ -90,6 +90,25 @@ func TestCreateOrg_RefusesTheNameOfTheSovereign(t *testing.T) {
 	}
 }
 
+// TestCreateOrg_RefusesTheNameOfAnotherPoolDomain: a slug whose zone is or holds
+// another domain the Sovereign serves is refused by both doors, also where the
+// service knows no name of the Sovereign.
+func TestCreateOrg_RefusesTheNameOfAnotherPoolDomain(t *testing.T) {
+	h := &Handler{AppsParentDomain: "orgs.example", PoolDomains: []string{"orgs.example", "eu.west.orgs.example"}}
+	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"west","name":"West"}`))
+	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
+	rec := httptest.NewRecorder()
+	h.CreateOrg(rec, req)
+	assertReserved(t, "west", rec)
+	check := httptest.NewRequest(http.MethodGet, "/tenant/check-slug/west", nil)
+	check.SetPathValue("slug", "west")
+	rec = httptest.NewRecorder()
+	h.CheckSlug(rec, check)
+	if !strings.Contains(rec.Body.String(), `"available":false`) {
+		t.Errorf("check-slug: %s; want available false", rec.Body.String())
+	}
+}
+
 // TestCheckSlug_SaysAReservedSlugIsNotAvailable: the sign-up form learns it
 // before it is sent; the store is not asked.
 func TestCheckSlug_SaysAReservedSlugIsNotAvailable(t *testing.T) {

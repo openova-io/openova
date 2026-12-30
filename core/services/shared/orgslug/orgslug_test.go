@@ -27,6 +27,28 @@ func TestRefusal(t *testing.T) {
 	}
 }
 
+// TestRefusalOfAnotherParentDomain: no Organization takes a name whose zone is or
+// holds another domain the Sovereign serves.
+func TestRefusalOfAnotherParentDomain(t *testing.T) {
+	for _, c := range []struct {
+		slug, parent, sovereign string
+		refused                 bool
+	}{
+		{"west", "orgs.example", "cloud.example", true},
+		{"west", "orgs.example", "", true},
+		{"east", "orgs.example", "cloud.example", true}, // north.east.orgs.example
+		{"west", "west.orgs.example", "cloud.example", false},
+		{"west", "", "cloud.example", false},
+		{"est", "orgs.example", "cloud.example", false},
+		{"acme", "orgs.example", "cloud.example", false},
+	} {
+		msg := Refusal(c.slug, c.parent, c.sovereign, "orgs.example", "", "West.orgs.example.", "north.east.orgs.example")
+		if (msg != "") != c.refused {
+			t.Errorf("Refusal(%q, %q, %q) = %q; refused should be %v", c.slug, c.parent, c.sovereign, msg, c.refused)
+		}
+	}
+}
+
 // TestWords: every host label the bootstrap kit serves under the Sovereign's
 // name is a word of the platform.
 func TestWords(t *testing.T) {

@@ -169,6 +169,24 @@ func TestCreateOrganizationRefusesASpecItsSchemaRefuses(t *testing.T) {
 	}
 }
 
+// A name whose zone is another domain of the Sovereign is refused before the commit.
+func TestCreateOrganizationRefusesTheNameOfAnotherParentDomain(t *testing.T) {
+	f, _, d := newTest(t)
+	d.ParentDomains = []string{"orgs.example", "west.orgs.example"}
+	obj := organization("west")
+	if err := unstructured.SetNestedField(obj.Object, "orgs.example", "spec", "tenantPublic", "parentDomain"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := CreateOrganization(context.Background(), d, obj, testUser, gitwrite.ViaAPI)
+	var schema *SchemaError
+	if !errors.As(err, &schema) || !strings.Contains(err.Error(), "west.orgs.example") {
+		t.Fatalf("err %v; want a refusal that names the domain", err)
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Fatalf("%d commits; want none", n)
+	}
+}
+
 func TestUpdateOrganizationEditsTheFileAndHonoursIfMatch(t *testing.T) {
 	f, c, d := newTest(t)
 	if _, err := CreateOrganization(context.Background(), d, organization("acme"), testUser, gitwrite.ViaAPI); err != nil {

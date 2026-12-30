@@ -122,7 +122,7 @@ func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructu
 		}
 	}
 	parent, _, _ := unstructured.NestedString(obj.Object, "spec", "tenantPublic", "parentDomain")
-	if msg := orgslug.Refusal(slug, parent, d.FQDN); msg != "" {
+	if msg := orgslug.Refusal(slug, parent, d.FQDN, d.ParentDomains...); msg != "" {
 		if _, _, err := d.Git.Read(ctx, scope, OfferRepo, OrganizationPath(d.FQDN, slug)); errors.Is(err, gitwrite.ErrNotFound) {
 			return Outcome{}, &SchemaError{Kind: "Organization", Name: slug, Errors: field.ErrorList{field.Invalid(field.NewPath("spec", "slug"), slug, msg)}}
 		}

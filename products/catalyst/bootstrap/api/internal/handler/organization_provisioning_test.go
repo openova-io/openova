@@ -318,6 +318,19 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 	}
 }
 
+// A name whose zone is another parent domain of the Sovereign is refused.
+func TestCreateOrganization_NameOfAnotherParentDomain(t *testing.T) {
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h.orgTenantDeps.ParentDomains = []OrganizationParentDomain{
+		{Name: "orgs.example", Role: "org-pool", NSFlipReady: true}, {Name: "west.orgs.example", Role: "org-pool", NSFlipReady: true}}
+	w := httptest.NewRecorder()
+	h.HandleCreateOrganization(w, httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"west","admin_email":"a@b.test","parent_domain":"orgs.example"}`)))
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "west.orgs.example") {
+		t.Errorf("status %d body %s; want 422 that names the domain", w.Code, w.Body.String())
+	}
+}
+
 func TestCreateOrganization_NoStoreReturns503(t *testing.T) {
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetOrganizationDeps(OrganizationDeps{}) // empty -> no store

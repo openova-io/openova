@@ -298,7 +298,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A slug that names something of the platform is refused (orgslug).
-	if msg := orgslug.Refusal(body.Slug, resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, body.ParentDomain), h.SovereignFQDN); msg != "" {
+	if msg := orgslug.Refusal(body.Slug, resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, body.ParentDomain), h.SovereignFQDN, h.PoolDomains...); msg != "" {
 		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved: "+msg)
 		return
 	}
@@ -1184,7 +1184,7 @@ func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
 		return
 	}
-	if orgslug.Refusal(slug, h.AppsParentDomain, h.SovereignFQDN) != "" {
+	if orgslug.Refusal(slug, h.AppsParentDomain, h.SovereignFQDN, h.PoolDomains...) != "" {
 		respond.OK(w, map[string]bool{"available": false})
 		return
 	}
