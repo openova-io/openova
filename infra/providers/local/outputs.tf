@@ -48,12 +48,13 @@ output "seal_kind" {
 output "day2_facts" {
   description = "Facts of the unit modules: machine network, region subnet and k3s server address per region code, empty security groups, no key pair, the machine image and the prefix of resource names."
   value = {
-    network_ids_json        = jsonencode({ for r in var.regions : r.code => docker_network.machines.id })
-    subnet_ids_json         = jsonencode(local.region_node_cidr)
-    security_group_ids_json = jsonencode({ for r in var.regions : r.code => "" })
-    keypair_name            = ""
-    image_ref               = local.machine_image
-    k3s_server_url          = jsonencode({ for r in var.regions : r.code => "https://${local.control_plane_ip[r.code]}:6443" })
-    name_prefix             = local.name_prefix
+    network_ids_json              = jsonencode({ for r in var.regions : r.code => docker_network.machines.id })
+    subnet_ids_json               = jsonencode(local.region_node_cidr)
+    security_group_ids_json       = jsonencode({ for r in var.regions : r.code => "" })
+    keypair_name                  = ""
+    image_ref                     = local.machine_image
+    control_plane_public_ips_json = jsonencode({ for r in var.regions : r.code => local.control_plane_ip[r.code] })
+    k3s_server_url                = jsonencode({ for r in var.regions : r.code => "https://${local.control_plane_ip[r.code]}:6443" })
+    name_prefix                   = local.name_prefix
   }
 }

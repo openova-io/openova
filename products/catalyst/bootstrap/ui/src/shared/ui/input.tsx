@@ -55,7 +55,8 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
                 : '1.5px solid var(--color-surface-border)',
               background: 'var(--color-surface-1)',
               color: 'var(--color-text-primary)',
-              fontSize: 14,
+              // Below 16 px a phone's browser zooms into the field on focus.
+              fontSize: 16,
               paddingLeft: prefix ? 38 : 12,
               paddingRight: suffix ? 38 : 12,
               outline: 'none',

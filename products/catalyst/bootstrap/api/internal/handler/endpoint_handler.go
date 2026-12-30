@@ -473,7 +473,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 			"app", appName, "org", org, "blueprint", bp, "endpoint", ep.Name,
 			"hostnameTemplate", ep.HostnameTemplate, "error", hostErr.Error())
 		writeJSON(w, http.StatusConflict, map[string]string{
-			"code": "hostname-unresolved",
+			"code": launchapp.UnresolvedCode(ep.HostnameTemplate, org),
 			"message": fmt.Sprintf("endpoint %q hostnameTemplate %q could not be resolved: %v",
 				ep.Name, ep.HostnameTemplate, hostErr),
 		})

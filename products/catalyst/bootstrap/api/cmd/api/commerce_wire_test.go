@@ -4,14 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -352,19 +349,8 @@ func TestStartCommerceNeedsTheGitConfiguration(t *testing.T) {
 // registered on CATALYST_ORG and takes a published offer, which it does not
 // acknowledge while Git cannot be reached.
 func TestBuildRouter_StartsTheOfferConsumer(t *testing.T) {
-	bin := natstest.Binary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
-	srv := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir()}}
-	if err := srv.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
-	nc, err := nats.Connect(url, nats.RetryOnFailedConnect(true))
+	url := natstest.Start(t, t.TempDir()).URL
+	nc, err := nats.Connect(url)
 	if err != nil {
 		t.Fatal(err)
 	}

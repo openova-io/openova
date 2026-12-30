@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render check of the function test of bp-continuum (templates/tests/function-test.yaml),
-# and (case 6) of the restart of the controller when its Gitea token is written.
+# and (case 6) of the file the controller reads its Gitea token from.
 # The contract is docs/RUNBOOKS.md section 4.5; scripts/check-function-test.py checks it.
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
 set -euo pipefail
@@ -52,18 +52,30 @@ yq -e "$DEP | .volumes[] | select(.name == \"witness\" and .csi.driver == \"secr
 yq -e "$DEP | .containers[0].volumeMounts[] | select(.name == \"witness\" and .mountPath == \"/var/run/continuum/witness\" and .readOnly == true)" "$TMP/lease.yaml" > /dev/null || fail "the controller does not mount the volume witness read-only at /var/run/continuum/witness"
 yq -e "$DEP | .containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and .value == \"/var/run/continuum/witness/bearer\")" "$TMP/lease.yaml" > /dev/null || fail "WITNESS_BEARER_PATH is not the mounted file /var/run/continuum/witness/bearer"
 [ "$(yq ea '[select(.kind == "Secret")] | length' "$TMP/lease.yaml")" = 0 ] || fail "the chart renders a Secret"
-[ "$(yq ea "[$DEP | .volumes[] | select(has(\"secret\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "the controller has a volume of kind secret"
+[ "$(yq ea "[$DEP | .volumes[] | select(has(\"secret\")) | .name] | join(\",\")" "$TMP/lease.yaml")" = git-token ] || fail "the controller has a volume of kind secret besides the Gitea token of case 6"
 [ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null and ((.name | test(\"WITNESS|BEARER\")) or .valueFrom.secretKeyRef.name == \"continuum-witness\" or .valueFrom.secretKeyRef.key == \"bearer\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "a secretKeyRef holds the witness bearer"
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test --set continuum.writer.witnessBearer.secretPath=mounted/data/dr/sa/continuum-controller/witness-bearer/e2 > "$TMP/lease-dr.yaml"
 yq -e "$SPC | select(.metadata.namespace == \"dr\") | .spec.parameters.objects | from_yaml | .[] | select(.secretPath == \"mounted/data/dr/sa/continuum-controller/witness-bearer/e2\")" "$TMP/lease-dr.yaml" > /dev/null || fail "continuum.writer.witnessBearer.secretPath and the namespace are not followed"
 
-echo "[function-test] Case 6: the controller restarts when the Secret of its Gitea token changes"
-# GITEA_TOKEN is read once at start (core/controllers/continuum/cmd/main.go). On a fresh
-# install slot 13 creates catalyst-gitea-token empty and its mint Job patches the token in
-# later; Reloader (slot 28, reloadStrategy annotations) rolls only what names the Secret.
-RELOAD='select(.kind == "Deployment" and .metadata.name == "continuum-controller") | .metadata.annotations["secret.reloader.stakater.com/reload"]'
-[ "$(yq "$RELOAD" "$TMP/on.yaml")" = catalyst-gitea-token ] || fail "the Deployment continuum-controller does not ask Reloader to restart it when catalyst-gitea-token changes"
-yq -e 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "GITEA_TOKEN" and .valueFrom.secretKeyRef.name == "catalyst-gitea-token")' "$TMP/on.yaml" > /dev/null || fail "GITEA_TOKEN is not read from catalyst-gitea-token, the Secret Reloader watches"
+echo "[function-test] Case 6: the Gitea token is a file of the optional Secret, so a token written after the start is used without a restart"
+# A follower region gets the Secret only after the controller runs there, and Reloader
+# restarts nothing for a Secret that is created (reloadOnCreate false). A variable read
+# once at start stayed empty for good (core/controllers/continuum/cmd/main.go, gitToken).
+[ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null)] | length" "$TMP/on.yaml")" = 0 ] || fail "a variable of the controller is read from a Secret at start"
+yq -e "$DEP | .containers[0].env[] | select(.name == \"GITEA_TOKEN_FILE\" and .value == \"/var/run/continuum/git/token\")" "$TMP/on.yaml" > /dev/null || fail "GITEA_TOKEN_FILE is not /var/run/continuum/git/token"
+yq -e "$DEP | .containers[0].volumeMounts[] | select(.name == \"git-token\" and .mountPath == \"/var/run/continuum/git\" and .readOnly == true and (has(\"subPath\") | not))" "$TMP/on.yaml" > /dev/null || fail "the controller does not mount the volume git-token read-only and whole (a subPath is never updated)"
+yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"catalyst-gitea-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"token\" and .secret.items[0].path == \"token\")" "$TMP/on.yaml" > /dev/null || fail "the volume git-token is not the key token alone of the optional Secret catalyst-gitea-token"
 helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.git.tokenSecret.name=other-token > "$TMP/token.yaml"
-[ "$(yq "$RELOAD" "$TMP/token.yaml")" = other-token ] || fail "the reload annotation does not follow continuum.git.tokenSecret.name"
+yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"other-token\")" "$TMP/token.yaml" > /dev/null || fail "the volume git-token does not follow continuum.git.tokenSecret.name"
+
+echo "[function-test] Case 7: the writer region reads its own token, every other region the copy of the writer's, whichever region the chart is told is the writer"
+# The platform chart keeps any catalyst-gitea-token it finds and mints only without one,
+# and a Git server refuses another region's token: the two must never share a name.
+A=xx-one-rtz-prod B=xx-two-rtz-prod
+for c in "$A $A catalyst-gitea-token" "$A $B continuum-writer-gitea-token" "$B $B catalyst-gitea-token" "$B $A continuum-writer-gitea-token"; do
+  read -r writer own want <<< "$c"
+  helm template continuum . --namespace catalyst-system --set continuum.enabled=true --set "continuum.region=$own" --set "continuum.git.writerRegionID=$writer" > "$TMP/role.yaml"
+  got="$(yq ea "[$DEP | .volumes[] | select(.name == \"git-token\" and .secret.optional == true and (.secret.items | length) == 1 and .secret.items[0].key == \"token\") | .secret.secretName] | join(\",\")" "$TMP/role.yaml")"
+  [ "$got" = "$want" ] || fail "writer $writer, own region $own: the token comes from the Secret '$got', want $want"
+done
 echo "function-test-render: all cases passed"

@@ -210,7 +210,7 @@ powerdns:
   # sets PGHOST here with it.
   initContainers:
     - name: wait-for-database
-      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16
+      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
       imagePullPolicy: IfNotPresent
       env:
         - name: PGHOST
@@ -458,13 +458,17 @@ powerdns:
       trusted-notification-proxy=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
       # ── Performance tuning ───────────────────────────────────────────
-      # `query-cache-ttl=20` smooths bursts (normal default) without
-      # sacrificing rapid record-update propagation. `cache-ttl=20` caps
-      # the packet cache. Both align with the dnsdist companion's
-      # rate-limiting posture — bursts that survive dnsdist hit a warm
-      # cache.
-      query-cache-ttl=20
-      cache-ttl=20
+      # No answer is kept: every Pod has caches of its own, and a change
+      # empties only those of the Pod that took it. Another Pod then went on
+      # giving the old serial (up to 20 s) and the old "no such record" (60 s
+      # by default): a copy that was told of a change asked for the serial,
+      # read the old one and did not transfer the zone, and its next look is
+      # hours later (the zone's SOA refresh). `cache-ttl` is the packet cache,
+      # the other two are those of database answers with and without a record.
+      # The dnsdist companion limits the queries of one source.
+      cache-ttl=0
+      query-cache-ttl=0
+      negquery-cache-ttl=0
 
       # ── REST API CORS ────────────────────────────────────────────────
       # The Catalyst console posts to /api/v1 from console.openova.io;
@@ -523,7 +527,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     database: pdns
     owner: pdns
     resources:
@@ -810,10 +814,18 @@ zones: []
 # decision existed) renders nothing of this: the zone stays on the central
 # path. With two or more regions the zone is replicated (`regions` below).
 # At creation the zone gets its SOA,
-# whose negative TTL is `ttl`, and its front doors: the apex and *.<name> at
+# whose negative TTL is `negativeTtl`, and its front doors: the apex and *.<name> at
 # `lbIP`, and console, api and marketplace at `consoleLBIP` when that is set,
 # as the parent wrote them into its own zone before the delegation. A zone
-# that exists keeps its records; only its NS set is written again.
+# that exists keeps its records; only its NS set and its SOA, the latter with
+# the serial the zone has, are written again.
+#
+# `negativeTtl` is how long a resolver keeps the answer "no such record" (RFC
+# 2308: the smaller of the SOA's own TTL and its last field, so both are set).
+# The console certificate of a new Organization waits for it: cert-manager asks
+# public resolvers for the challenge record, asks once before the record can be
+# there, and a resolver then repeats that first answer until it expires. Every
+# other record keeps `ttl`.
 #
 # Then the Job reads the referral for the zone from the name servers of the
 # closest zone above it, without recursion, and writes the glue the referral
@@ -841,6 +853,7 @@ delegatedZone:
   # SOVEREIGN_REGISTRY_PER_REGION; false writes no such record.
   registryPerRegion: false
   ttl: 300
+  negativeTtl: 60
 
 # ─── Regions: every zone the same in every region (NET-200) ──────────────
 # Read only when the own zone is delegated (delegatedZone above) and `json`

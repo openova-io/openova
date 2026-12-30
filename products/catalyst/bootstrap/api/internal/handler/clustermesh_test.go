@@ -411,6 +411,9 @@ func newTestFixture(t *testing.T, declaresPeers []bool) *testFixture {
 
 // ── ClusterMesh-gated cnpg-pair enable (#3236) — test helpers ───────
 
+// fluxReconcileRequestedAtAnnotation asks Flux to reconcile now.
+const fluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
+
 // Canonical region labels matching the shape cloud-init stamps into the
 // bootstrap-kit substitute map on a 2-region prov (tftpl
 // primary_region_canonical_label / replica_region_canonical_label).
@@ -2595,8 +2598,8 @@ func TestPatchSecondaryCrossRegionHosts(t *testing.T) {
 	primaryPath := "/kc/primary.yaml"
 	secondaryPath := "/kc/secondary.yaml"
 	slots := []regionSlot{
-		{key: "", kubeconfigPath: primaryPath},
-		{key: testReplicaRegionLabel, kubeconfigPath: secondaryPath},
+		{key: "", kubeconfigPath: primaryPath, clientset: kfake.NewSimpleClientset()},
+		{key: testReplicaRegionLabel, kubeconfigPath: secondaryPath, clientset: kfake.NewSimpleClientset()},
 	}
 	meshHost := clusterMeshSharedPGMeshRWHost
 

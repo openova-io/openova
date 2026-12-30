@@ -93,6 +93,26 @@ func TestCanonical_HetznerBareRegion(t *testing.T) {
 	}
 }
 
+// The region key of first boot and of the hand-over, also of a cloud whose
+// region names end in a number themselves.
+func TestCanonical_RegionKey(t *testing.T) {
+	const aws = "aws-eu-central-1-rtz-prod"
+	r := New(idA, aws)
+	for in, want := range map[string]string{bareRegionOf(idA) + "-0": idA, "eu-central-1-1": aws, "eu-central-1": aws} {
+		if got, err := r.Canonical(in); err != nil || got != want {
+			t.Errorf("Canonical(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"eu-central", "eu-central-1-", "eu-central-1-x", "eu-central-1-1-1", "eu-central-2-1", "-1", "1"} {
+		if got, err := r.Canonical(bad); err == nil {
+			t.Errorf("Canonical(%q) = %q, want error", bad, got)
+		}
+	}
+	if got, err := New(idA, "aws-"+bareRegionOf(idA)+"-rtz-prod").Canonical(bareRegionOf(idA) + "-1"); err == nil {
+		t.Errorf("a key of two regions was read as %q", got)
+	}
+}
+
 func TestPeers(t *testing.T) {
 	if got := Peers(idA, []string{idA, idB}); !reflect.DeepEqual(got, []string{idB}) {
 		t.Fatalf("Peers = %v", got)

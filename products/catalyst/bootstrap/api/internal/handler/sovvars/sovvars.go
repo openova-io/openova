@@ -13,6 +13,11 @@
 //	MAIL_RELAY_HOST       required when MAIL_MODE=relay   a host name                            invalid in relay mode; not read otherwise
 //	MAIL_RELAY_PORT       optional, read in relay mode    a number from 1 to 65535               587, the contract default
 //
+// ImageRegistry reads four more keys (SOVEREIGN_CONSUME, LOCAL_REGISTRY_HOST,
+// ORIGIN_REGISTRY_HOST, ORIGIN_PROXY_ENDPOINTS_JSON). They are judged when it
+// is called, by upstream.ImageRegistryOf, so a fault in one of them refuses
+// the image registry alone.
+//
 // A read of the document has three answers, and they are three different
 // things:
 //   - read: a document that holds every required key with an allowed value;
@@ -207,6 +212,12 @@ func MailRelay() (Relay, bool, error) {
 	return process.MailRelay()
 }
 
+// ImageRegistry returns the image registry of the cluster the process runs
+// in, read by the same reader as Value.
+func ImageRegistry(configured string) (upstream.ImageRegistry, error) {
+	return process.ImageRegistry(configured)
+}
+
 // Relay is the host and the port of a mail relay. The zero Relay is none.
 type Relay struct {
 	Host string
@@ -317,6 +328,19 @@ func (r *Reader) ChartBase() (string, bool, error) {
 	host, _ := value(data, "REGISTRY_HOST")
 	path, _ := value(data, "REGISTRY_PATH_CHARTS")
 	return host + "/" + path + "/", true, nil
+}
+
+// ImageRegistry returns the registry the releases of an Organization name
+// (upstream.ImageRegistryOf): configured until the cutover has switched this
+// region to the Sovereign's own registry, LOCAL_REGISTRY_HOST afterwards. The
+// error is ErrUnknown when the document could not be read and no earlier
+// answer is kept, or says what the document lacks.
+func (r *Reader) ImageRegistry(configured string) (upstream.ImageRegistry, error) {
+	data, err := r.document()
+	if err != nil {
+		return upstream.ImageRegistry{}, err
+	}
+	return upstream.ImageRegistryOf(data, configured)
 }
 
 // document returns the last good answer at once, and starts a refresh when

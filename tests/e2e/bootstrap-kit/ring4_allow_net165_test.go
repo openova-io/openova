@@ -122,6 +122,8 @@ var n165Edges = []n164Edge{
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "entity:host", port: 443},
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "entity:remote-node", port: 443},
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "dns:registry." + n164FQDN, port: 443},
+	// The module of a Workspace of source Remote (SOV-716).
+	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "gitea", port: 3000},
 	// external-secrets-system: the webhook, the stores of both regions.
 	{from: "entity:kube-apiserver", to: "external-secrets-system", port: 10250},
 	{from: "entity:remote-node", to: "external-secrets-system", port: 10250},
@@ -280,6 +282,8 @@ var n165Unconfigured = []n164Edge{
 	{from: "org", to: "flux-system", port: 9292},
 	{from: "crossplane-system", to: "dns:xpkg.upbound.io", port: 443},
 	{from: "crossplane-system", to: "dns:ghcr.io", port: 443},
+	{from: "crossplane-system", to: "gitea", port: 3000},
+	{from: "crossplane-system/app=crossplane", to: "gitea", port: 3000},
 	{from: "crossplane-system", to: "entity:ingress", port: 443},
 	{from: "crossplane-system", to: "dns:" + n165CloudHost, port: 443},
 	{from: "crossplane-system/app=crossplane", to: "dns:" + n165CloudHost, port: 443},

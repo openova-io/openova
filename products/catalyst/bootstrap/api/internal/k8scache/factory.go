@@ -230,6 +230,7 @@ type Factory struct {
 	// /healthz handler reads.
 	mu       sync.RWMutex
 	clusters map[string]*clusterState
+	children func() []string // SetChildren (children.go); guarded by mu
 
 	// terminated — the set of DEPLOYMENT ids whose watch reflectors were
 	// torn down at a terminal-FAILED conclusion and must NOT be
@@ -370,12 +371,15 @@ type clusterState struct {
 	stopOnce sync.Once
 }
 
-// subscriber — one SSE consumer.
+// subscriber — one consumer of the fanout: ch of Subscribe, or latest of
+// SubscribeLatest.
 type subscriber struct {
 	id    int64
 	kinds map[string]struct{} // canonical names; empty == all
 	user  string              // for SAR gating; empty == anonymous
 	ch    chan Event
+
+	latest *latestQueue // set by SubscribeLatest, then ch is nil
 }
 
 // LoadRegistry consults the optional ConfigMap referenced by
@@ -1802,15 +1806,16 @@ func (f *Factory) dispatch(cs *clusterState, k Kind, t EventType, obj any) {
 // payloads (the producer owns them).
 //
 // Concurrency: safe for concurrent callers; the underlying fanout
-// holds subMu while it sends, non-blocking, with the same drop-oldest
-// backpressure as informer events.
+// holds subMu while it sends, non-blocking, as for informer events.
 func (f *Factory) Publish(ev Event) {
 	f.fanout(ev)
 }
 
 // fanout — non-blocking send to each subscriber. On full channel we
 // drop the OLDEST event (drain one then push) so the consumer
-// catches up automatically without the producer waiting.
+// catches up automatically without the producer waiting. A consumer that
+// must miss no subject subscribes with SubscribeLatest: nothing is dropped
+// for it.
 //
 // CMP-024: subMu is held over the sends. An unsubscribe deletes its
 // subscriber and closes the channel under the same lock, so a fanout
@@ -1824,6 +1829,10 @@ func (f *Factory) fanout(ev Event) {
 	for _, s := range f.subscribers {
 		// Filter on subscribed kinds. Empty kinds map == all kinds.
 		if _, ok := s.kinds[ev.Kind]; len(s.kinds) != 0 && !ok {
+			continue
+		}
+		if s.latest != nil {
+			s.latest.put(ev)
 			continue
 		}
 		select {
@@ -1849,8 +1858,7 @@ func (f *Factory) fanout(ev Event) {
 
 // Dropped returns how many events the fanout dropped, since the factory was
 // made, for the subscribers of user: each an event a full buffer pushed out.
-// A consumer that keeps state from its events reads it to learn it lost some;
-// a producer that sends only what changed reads it to know what to send again.
+// It stays 0 for a consumer of SubscribeLatest.
 func (f *Factory) Dropped(user string) uint64 {
 	f.subMu.Lock()
 	defer f.subMu.Unlock()

@@ -4,9 +4,10 @@ makes sure each project exists in this region's Harbor as a hosted project (no
 registry_id). An existing project is left as it is; the Job fails, after every
 project, when one is a pull-through project. Projects (values registryProjects,
 filled by bootstrap-kit slot 19 from contract C5): public = each distinct path
-of REGISTRY_PROXY_PROJECTS_JSON; private = the first path segment of the five
-REGISTRY_PATH_* keys of paths. The REGISTRY_PATH_XPKG project is left out while
-createXpkgProject is false: the cutover's prewarm still pulls through it.
+of REGISTRY_PROXY_PROJECTS_JSON, the REGISTRY_PATH_XPKG project (also where the
+map serves xpkg.upbound.io at the root) and the projects of releasePaths;
+private = the first path segment of the five REGISTRY_PATH_* keys of paths.
+`sovereign-ops closure-copy` pushes into all of them and creates none.
 SOV-336: one project is pull-through by design, the project of the
 vulnerability database (the first path segment of REGISTRY_PATH_VULN_DB,
 value vulnDBPath). The Job makes sure the registry endpoint
@@ -34,18 +35,25 @@ bp-harbor.adminPasswordClass), not from Secret harbor-admin.
 {{- fail "registryProjects.proxyProjectsJSON is not a JSON object" }}
 {{- end }}
 {{- end }}
-{{- $xpkg := first (splitList "/" (toString ($rp.xpkgPath | default ""))) }}
+{{- $own := list }}
+{{- range $key := list "charts" "release" "providerPacks" "tofuProviders" "nodeArtifacts" }}
+{{- $own = append $own (first (splitList "/" (toString ((index $rp.paths $key) | default "")))) }}
+{{- end }}
 {{- $public := list }}
 {{- range $name, $path := $map }}
-{{- $p := first (splitList "/" (toString ($path | default ""))) }}
-{{- if and $p (or $rp.createXpkgProject (ne $p $xpkg)) }}
+{{- with first (splitList "/" (toString ($path | default ""))) }}
+{{- $public = append $public . }}
+{{- end }}
+{{- end }}
+{{- range $path := prepend ($rp.releasePaths | default list) ($rp.xpkgPath | default "") }}
+{{- $p := first (splitList "/" (toString $path)) }}
+{{- if and $p (not (has $p $own)) }}
 {{- $public = append $public $p }}
 {{- end }}
 {{- end }}
 {{- $public = $public | uniq | sortAlpha }}
 {{- $private := list }}
-{{- range $key := list "charts" "release" "providerPacks" "tofuProviders" "nodeArtifacts" }}
-{{- $p := first (splitList "/" (toString ((index $rp.paths $key) | default ""))) }}
+{{- range $p := $own }}
 {{- if and $p (not (has $p $public)) }}
 {{- $private = append $private $p }}
 {{- end }}

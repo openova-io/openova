@@ -12,9 +12,12 @@
  * For each theme, at rest, under the pointer and pressed:
  *   - the primary button's background is not transparent;
  *   - its text has at least 4.5:1 against it (WCAG 2.2 AA, 1.4.3).
+ *
+ * The filled buttons of the resource list and of the apply page do not use the
+ * shared button component, so they are held to the same contract here.
  */
 
-import { test, expect, type Locator } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 
 interface Painted {
   /** Alpha of the background, 0 to 1. */
@@ -58,6 +61,49 @@ async function expectReadableFill(button: Locator, state: string) {
   expect(contrast, `${state}: text against the fill`).toBeGreaterThanOrEqual(4.5)
 }
 
+/** Rest, pointer and press of one button that changes its fill for each. */
+async function expectReadableInEveryState(page: Page, button: Locator) {
+  await expectReadableFill(button, 'at rest')
+  const rest = await button.evaluate((el) => getComputedStyle(el).backgroundColor)
+
+  await button.hover()
+  await expectReadableFill(button, 'under the pointer')
+  expect(
+    await button.evaluate((el) => getComputedStyle(el).backgroundColor),
+    'the pointer changes the fill',
+  ).not.toBe(rest)
+  // An opacity would blend text and fill with the ground behind the button.
+  await expect(button).toHaveCSS('opacity', '1')
+
+  await page.mouse.down()
+  await expectReadableFill(button, 'pressed')
+  // Leave the button before the release, so that it is not clicked.
+  await page.mouse.move(0, 0)
+  await page.mouse.up()
+}
+
+/**
+ * Opens a resource page in one theme, with an empty answer for every call.
+ * The router mounts these pages in the catalyst-zero mode only, and the check
+ * starts the dev server in the sovereign mode, so the mode is replaced in the
+ * one module that reads it.
+ */
+async function openResourcePage(page: Page, theme: string, path: string) {
+  await page.addInitScript((t) => localStorage.setItem('oo-theme', t), theme)
+  await page.route(/\/src\/shared\/constants\/env\.ts/, async (route) => {
+    const response = await route.fetch()
+    const body = (await response.text()).replace(
+      /("VITE_CATALYST_MODE":\s*)"sovereign"/,
+      '$1"catalyst-zero"',
+    )
+    await route.fulfill({ response, body })
+  })
+  await page.route(/\/api\/v1\//, (route) => route.fulfill({ json: { items: [] } }))
+  await page.goto(path)
+  await page.addStyleTag({ content: '* { transition: none !important }' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+}
+
 for (const theme of ['dark', 'light'] as const) {
   test(`the primary button is filled and readable in the ${theme} theme`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem('oo-theme', t), theme)
@@ -70,20 +116,28 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(button).toBeEnabled()
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
 
-    await expectReadableFill(button, 'at rest')
-    const rest = await button.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await expectReadableInEveryState(page, button)
+  })
 
-    await button.hover()
-    await expectReadableFill(button, 'under the pointer')
-    expect(
-      await button.evaluate((el) => getComputedStyle(el).backgroundColor),
-      'the pointer changes the fill',
-    ).not.toBe(rest)
+  test(`the active kind of the resource list is readable in the ${theme} theme`, async ({ page }) => {
+    await openResourcePage(page, theme, '/app/example/resources')
+    const tab = page.getByTestId('resources-kind-tab-pods')
+    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    await expectReadableFill(tab, 'at rest')
+    await tab.hover()
+    await expectReadableFill(tab, 'under the pointer')
+  })
 
-    await page.mouse.down()
-    await expectReadableFill(button, 'pressed')
-    // Leave the button before the release, so that no code is asked for.
-    await page.mouse.move(0, 0)
-    await page.mouse.up()
+  test(`"Apply YAML" of the resource list is readable in the ${theme} theme`, async ({ page }) => {
+    await openResourcePage(page, theme, '/app/example/resources')
+    await expectReadableInEveryState(page, page.getByTestId('resources-apply-cta'))
+  })
+
+  test(`"Apply" of the apply page is readable in the ${theme} theme`, async ({ page }) => {
+    await openResourcePage(page, theme, '/app/example/resources/apply')
+    await page.getByTestId('apply-yaml-editor').fill('kind: ConfigMap')
+    const button = page.getByTestId('apply-submit')
+    await expect(button).toBeEnabled()
+    await expectReadableInEveryState(page, button)
   })
 }

@@ -23,6 +23,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 )
 
 const (
@@ -160,9 +162,10 @@ func findTofu(t *testing.T) string {
 	return tofu
 }
 
-// packModule is the pack's module at v1.4.0, the bootstrap run's, which reads
-// a file of its sibling folder _shared as the packs do; each other tag of
-// packTags changes it in one way.
+// packModule is the source of the pack's module at v1.4.0, the bootstrap run's,
+// which reads a file of its sibling folder _shared as the packs do; each other
+// tag of packTags changes it in one way. The pack repository holds each as the
+// release builder packs it, and nothing beside the pack, as pack-push writes it.
 const packModule = `variable "huawei_access_key" { sensitive = true }
 variable "huawei_secret_key" { sensitive = true }
 variable "huawei_project_id" {}
@@ -184,6 +187,7 @@ var packTags = []struct{ tag, from, to string }{
 	{"replace", "generation-1", "generation-2"},
 	{"create", `"address" { input = "a" }`, `"address" { input = "a" }` + "\n" + `resource "terraform_data" "extra" { input = "b" }`},
 	{"broken", `"three"`, "var.no_such_variable"},
+	{"provider", "locals {", "terraform {\n  required_providers {\n    random = { source = \"hashicorp/random\" }\n  }\n}\nlocals {"},
 }
 
 func runProgram(t *testing.T, dir string, env []string, bin string, args ...string) {
@@ -205,20 +209,23 @@ func newRealRig(t *testing.T) *realRig {
 	must(t, os.WriteFile(r.tofurc, nil, 0o600))
 	must(t, os.WriteFile(r.jwt, []byte(saJWT+"\n"), 0o600))
 	must(t, os.MkdirAll(filepath.Dir(r.bucket), 0o700))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei"), 0o700))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/_shared"), 0o700))
-	must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei/workspaces"), 0o700))
+	source, pack := filepath.Join(root, "source/infra/providers"), filepath.Join(r.repo, "infra/providers/huawei")
+	must(t, os.MkdirAll(filepath.Dir(pack), 0o700))
+	must(t, os.MkdirAll(filepath.Join(source, "_shared"), 0o700))
+	must(t, os.WriteFile(filepath.Join(source, "_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(source, "huawei/workspaces"), 0o700))
 	for name, body := range map[string]string{"seed.tf": "variable \"admin_seed\" {\n  sensitive = true\n}\n",
 		"workspaces/base.yaml": baseFix, "workspaces/cloud-values.yaml": valuesFix} {
-		must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/huawei", name), []byte(body), 0o600))
+		must(t, os.WriteFile(filepath.Join(source, "huawei", name), []byte(body), 0o600))
 	}
 	// The pack repository, one commit and tag per case.
 	genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test"}
 	runProgram(t, r.repo, genv, "git", "init", "-q")
 	for _, p := range packTags {
-		must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/huawei/main.tf"), []byte(strings.Replace(packModule, p.from, p.to, 1)), 0o600))
+		must(t, os.WriteFile(filepath.Join(source, "huawei/main.tf"), []byte(strings.Replace(packModule, p.from, p.to, 1)), 0o600))
+		must(t, os.RemoveAll(pack))
+		must(t, releasebuild.PackTree(filepath.Join(source, "huawei"), pack))
 		runProgram(t, r.repo, genv, "git", "add", "-A")
 		runProgram(t, r.repo, genv, "git", "commit", "-q", "--no-gpg-sign", "-m", p.tag)
 		runProgram(t, r.repo, genv, "git", "tag", p.tag)
@@ -266,7 +273,7 @@ func (c recorder) run(ctx context.Context, dir string, env []string, stdin []byt
 	c.r.w.tofuArgs = append(c.r.w.tofuArgs, args)
 	c.r.w.envs = append(c.r.w.envs, env)
 	if args[0] == "show" {
-		c.r.plan, _ = os.ReadFile(filepath.Join(dir, args[len(args)-1])) // #nosec G304 -- the plan file of the test run
+		c.r.plan, _ = os.ReadFile(args[len(args)-1]) // #nosec G304 -- the plan file of the test run
 	}
 	return c.inner.run(ctx, dir, env, stdin, args...)
 }
@@ -277,7 +284,7 @@ func (r *realRig) run(t *testing.T) ([]string, error) {
 		tofu: recorder{r, execRunner{bin: r.tofu, cliConfig: r.tofurc}},
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, &http.Client{Timeout: 10 * time.Second}, r.w.cfg.baoAddr, "sovereign-ops", r.jwt)
-		}, git: r.w.git, peer: r.w.peerLogin})
+		}, git: r.w.git, peer: r.w.peerLogin, bringUp: r.w.upRegions(&r.w.upLog)})
 }
 
 func (r *realRig) object(t *testing.T) []byte {

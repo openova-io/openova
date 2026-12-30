@@ -202,18 +202,19 @@ echo "[fresh-install] D16: the hold lets in-mesh traffic through in every region
 S08="${TMP}/two/egress-block-test.sh"
 # The default-deny manifest writer and the secondary extension, as rendered.
 awk '/^    \{$/ && !d {f=1} f {print} f && /^    \} >\/work\/egress-deny\.yaml$/ {d=1; exit}' "${S08}" >"${TMP}/hold.sh"
-awk '/^  cp \/work\/egress-deny\.yaml \/work\/egress-deny-secondary\.yaml$/ {f=1} f {print} f && /^  fi$/ {exit}' "${S08}" >"${TMP}/hold-sec.sh"
+awk '/^  cp \/work\/egress-deny-common\.yaml \/work\/egress-deny-secondary\.yaml$/ {f=1} f {print} f && /^  fi$/ {exit}' "${S08}" >"${TMP}/hold-sec.sh"
 grep -q 'kind: CiliumClusterwideNetworkPolicy' "${TMP}/hold.sh" || fail "could not slice the hold manifest writer out of the rendered step-08 script"
 grep -q 'egress-deny-secondary.yaml' "${TMP}/hold-sec.sh" || fail "could not slice the secondary hold extension out of the rendered step-08 script"
 mkdir -p "${TMP}/work"
 (
   set -eu
-  ALLOW_CIDRS="10.42.0.0/16 10.96.0.0/12"; PROVIDER_API_CIDRS=""; SECONDARY_EXTRA_ALLOW_CIDRS=""
+  ALLOW_CIDRS="10.42.0.0/16 10.96.0.0/12"; SECONDARY_EXTRA_ALLOW_CIDRS=""
   DEFAULT_DENY_EGRESS=true; SOVEREIGN_FQDN="${FQDN}"; LOCAL_REGISTRY_HOST="registry.${FQDN}"
   FRONT_DOOR_HOSTS="console"
   getent() { case "$2" in "console.${FQDN}") echo "203.0.113.3 STREAM x" ;; "registry.${FQDN}"|"gitea.${FQDN}") echo "203.0.113.59 STREAM x" ;; esac; }
   # shellcheck source=/dev/null
   . <(sed "s#/work/#${TMP}/work/#g" "${TMP}/hold.sh")
+  cp "${TMP}/work/egress-deny.yaml" "${TMP}/work/egress-deny-common.yaml"
   # shellcheck source=/dev/null
   . <(sed "s#/work/#${TMP}/work/#g" "${TMP}/hold-sec.sh")
 ) >"${TMP}/hold.out" 2>&1 || fail "the hold manifest writer failed: $(tail -3 "${TMP}/hold.out")"

@@ -83,14 +83,7 @@ func LogoutURL(r *http.Request, host string) string {
 	if kcBase == "" {
 		return ""
 	}
-	realm := os.Getenv("CATALYST_KC_REALM")
-	if realm == "" {
-		if onSovereign {
-			realm = "sovereign"
-		} else {
-			realm = "openova"
-		}
-	}
+	realm := configuredRealm()
 	clientID := ConsoleClientID()
 	scheme := "https"
 	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
@@ -104,6 +97,29 @@ func LogoutURL(r *http.Request, host string) string {
 	q.Set("client_id", clientID)
 	q.Set("post_logout_redirect_uri", postLogout)
 	return kcBase + "/realms/" + realm + "/protocol/openid-connect/logout?" + q.Encode()
+}
+
+// configuredRealm is the realm people sign in to: CATALYST_KC_REALM, else
+// sovereign on a Sovereign and openova on a parent.
+func configuredRealm() string {
+	if realm := os.Getenv("CATALYST_KC_REALM"); realm != "" {
+		return realm
+	}
+	if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
+		return "sovereign"
+	}
+	return "openova"
+}
+
+// BrokerRedirectURI is the address at which the configured realm takes back a
+// browser from its identity provider alias: the redirect_uri Keycloak sends to
+// that provider, and the only one the provider accepts. "" without a Keycloak.
+func BrokerRedirectURI(alias string) string {
+	base := keycloakPublicBaseURL()
+	if base == "" || alias == "" {
+		return ""
+	}
+	return base + "/realms/" + configuredRealm() + "/broker/" + alias + "/endpoint"
 }
 
 // sovereignConsoleClientID is the sovereign realm's public PKCE client the

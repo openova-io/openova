@@ -99,10 +99,8 @@ func TestDeploymentScopedClusterIDs_ExcludesSiblingAndWipedDeployments(t *testin
 // defect this issue reports (hw291 NetworkPolicies/CiliumNetworkPolicies
 // streams returning exactly one region's count).
 //
-// Chroot mode carries none of #3987's cross-deployment leak risk (a
-// chroot's k8sCache is only ever populated by this ONE Sovereign's own
-// self-registration + its own posted-back secondaries), so scoping to
-// "every registered cluster" is correct by construction there.
+// So the scope there is every registered cluster but those of the children of
+// a Sovereign that is itself a parent (TestAParentsPagesShowItsOwnClusters).
 func TestDeploymentScopedClusterIDs_ChrootAliasMismatchStillIncludesSecondary(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
 
