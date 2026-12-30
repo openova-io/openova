@@ -60,10 +60,10 @@ rules:
     resources: ["replicasets"]   # step 08 (#3647) maps the freshly-created Pod back to its owning Deployment for the fresh-pull-under-deny-egress proof
     verbs: ["get", "list", "watch"]
   - apiGroups: ["batch"]
-    resources: ["jobs", "cronjobs"]
+    resources: ["jobs"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["", "apiextensions.k8s.io", "serving.knative.dev", "serving.kserve.io"]   # step 03 reads the images of what has no Pod now
-    resources: ["replicationcontrollers", "podtemplates", "customresourcedefinitions", "revisions", "servingruntimes", "clusterservingruntimes", "inferenceservices"]
+  - apiGroups: ["", "batch", "apiextensions.k8s.io", "serving.knative.dev", "serving.kserve.io"]   # step 03 reads the images of what has no Pod now
+    resources: ["replicationcontrollers", "podtemplates", "cronjobs", "customresourcedefinitions", "revisions", "servingruntimes", "clusterservingruntimes", "inferenceservices"]
     verbs: ["list"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories", "helmrepositories", "ocirepositories"]
