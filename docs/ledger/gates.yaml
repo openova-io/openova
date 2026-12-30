@@ -1378,6 +1378,7 @@ checks:
   destructive: false
   needs: []
   proof: running
+  part: both
   asserts: Every HelmRelease is Ready, none stalled. No pod in the platform namespaces is in CrashLoopBackOff. No container has more than 3 restarts.
   implementation: tests/acceptance/sovereign/internal/suite/check_releases.go
   implemented_by: FND-033
@@ -1402,6 +1403,7 @@ checks:
   destructive: false
   needs: []
   proof: running
+  part: both
   asserts: Each public host answers 200 or a redirect with a publicly trusted certificate, four samples per host. A 404 fails. A host that must refuse anonymous access answers 401 or 403 and is listed as such.
   implementation: tests/acceptance/sovereign/internal/suite/check_front_doors.go
   implemented_by: FND-034
@@ -2444,6 +2446,7 @@ checks:
   destructive: false
   needs: []
   proof: fresh
+  part: two
   asserts: Zero-touch hand-over
   implementation: tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
   delivered_by: SOV-610
@@ -2477,6 +2480,7 @@ checks:
   destructive: false
   needs: []
   proof: running
+  part: both
   asserts: Parent holds nothing
   implementation: tests/acceptance/sovereign/internal/suite/check_parent_holds_nothing.go
   delivered_by: SOV-435
@@ -2499,6 +2503,7 @@ checks:
   destructive: false
   needs: []
   proof: running
+  part: both
   asserts: Independence proof
   implementation: tests/acceptance/sovereign/internal/suite/check_independence_proof.go
   delivered_by: SOV-270
@@ -2510,6 +2515,7 @@ checks:
   destructive: false
   needs: []
   proof: running
+  part: both
   asserts: Parent silent
   implementation: tests/acceptance/sovereign/internal/suite/check_parent_silent.go
   delivered_by: SOV-435
