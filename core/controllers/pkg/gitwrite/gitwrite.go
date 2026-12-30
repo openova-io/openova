@@ -75,6 +75,11 @@ const (
 	// opens a pull request from it into main. Nothing is committed to
 	// main: a person merges the pull request, or nobody does.
 	ModePullRequest Mode = "pull-request"
+	// ModeOwnBranch commits to the branch of Repo, which must be named and
+	// not main, and creates it from main when it does not exist. It is for
+	// state that is not intent: no Flux source follows such a branch, so a
+	// commit there is no revision that anything has to apply.
+	ModeOwnBranch Mode = "own-branch"
 )
 
 // Change is one atomic commit.
@@ -87,7 +92,7 @@ type Change struct {
 	ChangeID string            // required; from NewChangeID
 	Via      Via               // required
 	Trailers map[string]string // extra trailers; keys match ^[A-Z][A-Za-z-]*$; default nil
-	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest: see Mode
+	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest, ModeOwnBranch: see Mode
 }
 
 // FileResult is the state of one file after Commit.
