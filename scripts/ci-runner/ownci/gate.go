@@ -22,13 +22,15 @@ type commitStatus struct {
 }
 
 // latest reads the combined status of the poster's commit, every page: the newest status of
-// each context.
+// each context. A read refused because GitHub's budget is spent waits for the reset (budgetWait),
+// which is none of the four tries.
 func (p *poster) latest() ([]commitStatus, error) {
 	tok, err := os.ReadFile(p.tokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("token: %w", err)
 	}
 	var all []commitStatus
+	var waited time.Duration
 	for page := 1; page <= 20; page++ {
 		url := fmt.Sprintf("https://api.github.com/repos/%s/commits/%s/status?per_page=100&page=%d", p.repo, p.sha, page)
 		req, _ := http.NewRequest(http.MethodGet, url, nil)
@@ -41,13 +43,14 @@ func (p *poster) latest() ([]commitStatus, error) {
 			Statuses   []commitStatus `json:"statuses"`
 		}
 		var last error
-		for attempt := 1; attempt <= 4; attempt++ {
+		for attempt := 1; attempt <= 4; {
 			resp, err := p.client.Do(req)
 			if err != nil {
 				last = err
 			} else {
 				b, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
+				rememberBudget(resp.Header)
 				if resp.StatusCode == http.StatusOK {
 					last = json.Unmarshal(b, &body)
 					if last == nil {
@@ -55,9 +58,16 @@ func (p *poster) latest() ([]commitStatus, error) {
 					}
 				} else {
 					last = fmt.Errorf("HTTP %d", resp.StatusCode)
+					if p.budgetWait(resp, "the read of the statuses of "+p.sha, &waited) {
+						if p.cancelled.Load() {
+							return nil, fmt.Errorf("combined status of %s: the run was told to stop", p.sha)
+						}
+						continue
+					}
 				}
 			}
 			time.Sleep(time.Duration(attempt*attempt) * time.Second)
+			attempt++
 		}
 		if last != nil {
 			return nil, fmt.Errorf("combined status of %s: %w", p.sha, last)
