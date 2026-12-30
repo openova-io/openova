@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,10 @@ type pgFake struct {
 	removed int
 	// path is the binding path the install route gives a consumer.
 	path func(app string) string
+	// jobs are the function-test Jobs by Application; jobsRead changes them
+	// before each read.
+	jobs     map[string]obj
+	jobsRead func(f *pgFake)
 	// after changes the Organization once an install is done.
 	after func(f *pgFake, app string)
 }
@@ -35,7 +41,7 @@ func pgOwnPath(app string) string {
 func pgOnePath(string) string { return "mounted/data/gate-svc-g04/shared/binding-database/e1" }
 
 func newPGFake() *pgFake {
-	return &pgFake{hrs: map[string][]obj{}, backing: map[string][]map[string]any{}, path: pgOwnPath}
+	return &pgFake{hrs: map[string][]obj{}, jobs: map[string]obj{}, backing: map[string][]map[string]any{}, path: pgOwnPath}
 }
 
 func (f *pgFake) app(name string) obj {
@@ -55,6 +61,10 @@ func pgHR(app, phase string) obj {
 	return proofsHR(svcPGOrg, app, "bp-capability-probe", map[string]string{app + "-function-test": phase})
 }
 
+func pgJob(app, condition string) obj {
+	return proofsJobOf(svcPGOrg, app+"-function-test", condition)
+}
+
 // install does what the install route and Flux do: the consumer with its
 // binding, a Context on the provider (created on the first install), and a
 // HelmRelease whose function test passed.
@@ -72,6 +82,7 @@ func (f *pgFake) install(_ context.Context, _ *CheckContext, org, bp, name strin
 	params := f.app(svcPGProvider)["spec"].(obj)["parameters"].(obj)
 	params["databases"] = append(params["databases"].([]any), obj{"name": name, "capability": "postgres", "contract": "v1", "alias": "database", "binding": obj{"path": path}})
 	f.hrs[name] = []obj{pgHR(name, "Succeeded")}
+	f.jobs[name] = pgJob(name, "Complete")
 	if f.after != nil {
 		f.after(f, name)
 	}
@@ -86,6 +97,11 @@ func (f *pgFake) kubectl(_ kube.Region, _ context.Context, _ io.Reader, args ...
 	case strings.Contains(line, "get helmreleases.helm.toolkit.fluxcd.io -l "+secAppAppLabel+"="):
 		app := line[strings.LastIndex(line, "=")+1 : strings.LastIndex(line, " -o json")]
 		return json.Marshal(obj{"items": f.hrs[app]})
+	case line == "-A get jobs.batch -l "+functionTestLabel+"=true -o json":
+		if f.jobsRead != nil {
+			f.jobsRead(f)
+		}
+		return json.Marshal(obj{"items": slices.Collect(maps.Values(f.jobs))})
 	}
 	return nil, errors.New("unexpected kubectl " + line)
 }
@@ -152,13 +168,16 @@ func TestSvcPGFailures(t *testing.T) {
 		want  string
 	}{
 		{name: "both consumers on one path", path: pgOnePath, steps: []string{Pass, Pass, Pass, Fail, Pass}, want: "svc-g04-new and svc-g04-reuse are bound to one path mounted/data/gate-svc-g04/shared/binding-database/e1"},
-		{name: "function test failed", after: func(f *pgFake, app string) { f.hrs[app] = []obj{pgHR(app, "Failed")} }, steps: []string{Pass, Fail, Pass}, want: "the function test of svc-g04-new is fail"},
+		{name: "function test failed", after: func(f *pgFake, app string) { f.jobs[app] = pgJob(app, "Failed") }, steps: []string{Pass, Fail, Pass}, want: "the function test of svc-g04-new is fail"},
 		{name: "function test of the reuse failed", after: func(f *pgFake, app string) {
 			if app == svcPGReuse {
-				f.hrs[app] = []obj{pgHR(app, "Failed")}
+				f.jobs[app] = pgJob(app, "Failed")
 			}
 		}, steps: []string{Pass, Pass, Pass, Fail, Pass}, want: "the function test of svc-g04-reuse is fail"},
 		{name: "no HelmRelease", after: func(f *pgFake, app string) { delete(f.hrs, app) }, steps: []string{Pass, Fail, Pass}, want: "no HelmRelease labelled catalyst.openova.io/app=svc-g04-new"},
+		{name: "function test still fails after Flux gave up", after: func(f *pgFake, app string) {
+			f.hrs[app], f.jobs[app] = []obj{pgHR(app, "Failed")}, pgJob(app, "")
+		}, steps: []string{Pass, Fail, Pass}, want: "svc-g04-new-function-test is not complete (active 1, failed 0, succeeded 0)"},
 		{name: "function test never settles", after: func(f *pgFake, app string) {
 			f.hrs[app][0]["status"].(obj)["observedGeneration"] = 1
 		}, steps: []string{Pass, Fail, Pass}, want: "timed out after 50ms; last observed: svc-g04-new: status.observedGeneration 1"},
@@ -241,5 +260,25 @@ func TestSvcPGInstallFails(t *testing.T) {
 	}
 	if err := (svcPGCheck{}).Run(context.Background(), &CheckContext{}, nil); err == nil || !strings.Contains(err.Error(), "no region") {
 		t.Errorf("no region: %v", err)
+	}
+}
+
+// TestSvcPGLatePass: Flux gave up on both function tests and recorded Failed;
+// their Jobs passed later, so the check is green.
+func TestSvcPGLatePass(t *testing.T) {
+	f, reads := newPGFake(), 0
+	f.after = func(f *pgFake, app string) {
+		f.hrs[app], f.jobs[app] = []obj{pgHR(app, "Failed")}, pgJob(app, "")
+	}
+	f.jobsRead = func(f *pgFake) {
+		if reads++; reads%3 != 0 {
+			return
+		}
+		for app := range f.jobs {
+			f.jobs[app] = pgJob(app, "Complete")
+		}
+	}
+	if failed := failedSteps(runCheck(t, "svc-pg", pgCheck(f), &CheckContext{})); len(failed) != 0 {
+		t.Fatalf("failed %q", failed)
 	}
 }

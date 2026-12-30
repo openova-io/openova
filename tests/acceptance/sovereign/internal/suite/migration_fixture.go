@@ -262,30 +262,50 @@ func (e migrationEnv) release(ctx context.Context, cc *CheckContext, f *migratio
 	}); err != nil {
 		return err
 	}
-	hr, _, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
-	if err != nil {
+	if err := e.functionTest(ctx, r, ev); err != nil {
 		return err
-	}
-	passed, state := condition(hr, "TestSuccess")
-	ev["function_test"] = state
-	if !passed {
-		return fmt.Errorf("the function test of the release did not pass: %s", state)
-	}
-	// TestSuccess is also True for a release whose chart has no test at all:
-	// the latest release must record the function test hook itself.
-	hook := hr.Objects("status", "history")
-	phase := ""
-	if len(hook) > 0 {
-		phase = hook[0].Str("testHooks", migrationFunctionTest, "phase")
-	}
-	ev["function_test_hook"] = phase
-	if phase != "Succeeded" {
-		return fmt.Errorf("the latest release records the test hook %s as %q, want Succeeded", migrationFunctionTest, phase)
 	}
 	if err := e.workerOf(ctx, f, ev); err != nil {
 		return err
 	}
 	return e.pool(ctx, f, ev, check)
+}
+
+// functionTest waits until the function test of the release has passed. Its Job
+// decides, as in the other checks (proofsAwaited): Flux writes the condition
+// TestSuccess and the phase of the hook once, and both stay failed when the Job
+// passes later. TestSuccess is also True for a chart that has no test at all, so
+// the latest release must record the function test itself.
+func (e migrationEnv) functionTest(ctx context.Context, r kube.Region, ev Evidence) error {
+	return e.waitFor(ctx, migrationReleaseWait, "the function test of HelmRelease "+migrationReleaseNS+"/"+migrationRelease, func() (bool, string, error) {
+		hr, ok, err := e.get(ctx, r, migrationReleaseNS, resHelmRelease, migrationRelease)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok {
+			return false, "absent", nil
+		}
+		job, ok, err := e.get(ctx, r, migrationNS, "jobs.batch", migrationFunctionTest)
+		if err != nil {
+			return false, "", err
+		}
+		jobs := map[string]kube.Object{}
+		if ok {
+			jobs[migrationNS+"/"+migrationFunctionTest] = job
+		}
+		result, why := proofsAwaited(hr, jobs, e.now())
+		ev["function_test"] = nonEmpty(why, result)
+		switch result {
+		case proofPending:
+			return false, why, nil
+		case proofPass:
+			if hr.Objects("status", "history")[0].Get("testHooks", migrationFunctionTest) == nil {
+				return false, "", fmt.Errorf("the latest release does not record the test hook %s", migrationFunctionTest)
+			}
+			return true, "", nil
+		}
+		return false, "", fmt.Errorf("it is %s: %s", result, why)
+	})
 }
 
 // migrationReleaseOfChart is the release with the version of the chart in this

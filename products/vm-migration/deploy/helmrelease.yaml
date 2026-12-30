@@ -40,7 +40,8 @@ spec:
       retries: 3
   # The chart's function test creates a source provider of type image and
   # waits for the controller to mark it Ready; the suite reads the result
-  # from condition TestSuccess.
+  # from its Job, vm-migration-function-test, which may pass after Flux
+  # has written condition TestSuccess.
   test:
     enable: true
     ignoreFailures: true

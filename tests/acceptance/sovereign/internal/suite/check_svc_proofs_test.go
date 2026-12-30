@@ -399,7 +399,7 @@ func TestProofsResult(t *testing.T) {
 		"not settled":                             {func(o obj) { o["metadata"].(obj)["generation"] = 3 }, proofPending, "status.observedGeneration 2 is not metadata.generation 3"},
 		"still reconciling":                       {func(o obj) { proofsStatus(o)["conditions"] = kubeConditions("Reconciling", "True") }, proofPending, "the release has a Reconciling condition"},
 	} {
-		if result, why := proofOf(cilium(c.change)); result != c.result || why != c.why {
+		if result, why := proofWith(cilium(c.change), nil); result != c.result || why != c.why {
 			t.Errorf("%s: got %s %q, want %s %q", name, result, why, c.result, c.why)
 		}
 	}
@@ -427,7 +427,7 @@ func TestProofsNoneOnlyFromFluxMessage(t *testing.T) {
 		var o kube.Object
 		b, _ := json.Marshal(proofsWith(proofsCilium, proofsNoHooks(c.status, c.message)))
 		_ = json.Unmarshal(b, &o)
-		if result, why := proofOf(o); result != c.result || why != c.why {
+		if result, why := proofWith(o, nil); result != c.result || why != c.why {
 			t.Errorf("%s: got %s %q, want %s %q", name, result, why, c.result, c.why)
 		}
 	}
@@ -493,4 +493,50 @@ func proofsJSONEqual(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// proofsJobOf is the function-test Job name in ns: "Complete" ended after the
+// hook of proofsHR was started, "Failed" gave up, "" still runs.
+func proofsJobOf(ns, name, condition string) obj {
+	status := obj{"active": 1}
+	switch condition {
+	case "Complete":
+		status = obj{"succeeded": 1, "completionTime": "2026-12-20T05:00:00Z", "conditions": kubeConditions("Complete", "True")}
+	case "Failed":
+		status = obj{"failed": 1, "conditions": kubeConditions("Failed", "True")}
+	}
+	return obj{"metadata": obj{"namespace": ns, "name": name, "labels": obj{functionTestLabel: "true"}}, "status": status}
+}
+
+// TestProofsAwaited: a reader that waits is decided by the Job, and a Job that
+// still runs is pending whatever Flux recorded.
+func TestProofsAwaited(t *testing.T) {
+	const name = "app-function-test"
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	stale := proofsJobOf("org", name, "Complete")
+	stale["status"].(obj)["completionTime"] = "2026-12-20T03:00:00Z"
+	for _, c := range []struct {
+		what, phase string
+		job         obj
+		result, why string
+	}{
+		{"passed", "Succeeded", proofsJobOf("org", name, "Complete"), proofPass, ""},
+		{"passed late", "Failed", proofsJobOf("org", name, "Complete"), proofPass, ""},
+		{"runs after Flux ended its wait", "Failed", proofsJobOf("org", name, ""), proofPending, "is not complete"},
+		{"runs under a recorded pass", "Succeeded", proofsJobOf("org", name, ""), proofPending, "is not complete"},
+		{"failed under a recorded pass", "Succeeded", proofsJobOf("org", name, "Failed"), proofFail, "failed with reason"},
+		{"completed before this revision", "Succeeded", stale, proofFail, "did not complete after the hook was started"},
+		{"not created yet", "Running", nil, proofPending, "does not exist"},
+		{"gone after a recorded pass", "Succeeded", nil, proofFail, "does not exist"},
+		{"gone after a recorded failure", "Failed", nil, proofFail, "does not exist"},
+	} {
+		jobs := map[string]kube.Object{}
+		if c.job != nil {
+			jobs["org/"+name] = kube.Object(swapCopy(c.job))
+		}
+		hr := kube.Object(swapCopy(proofsHR("org", "app", "bp-app", map[string]string{name: c.phase})))
+		if result, why := proofsAwaited(hr, jobs, now); result != c.result || !strings.Contains(why, c.why) {
+			t.Errorf("%s: %s %q, want %s %q", c.what, result, why, c.result, c.why)
+		}
+	}
 }
