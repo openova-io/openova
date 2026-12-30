@@ -295,7 +295,7 @@ func (r *Reconciler) askPeerServing(ctx context.Context, region string, app *uns
 	if err != nil {
 		return condValue{}, err
 	}
-	resp, err := peerObserverHTTP.Do(req)
+	resp, err := peerServingHTTP.Do(req)
 	if err != nil {
 		return condValue{}, fmt.Errorf("GET /v1/serving: %w", err)
 	}
