@@ -121,13 +121,12 @@ spec:
               # 429s during normal use (issue #106). 600 rpm = 10 req/s
               # per IP, still tight enough to throttle abuse.
               value: "600"
-            # Trusted-proxy allowlist: only X-Forwarded-For / X-Real-IP headers
-            # received from these CIDRs are honoured. 10.42.0.0/16 is the k3s
-            # pod CIDR, which Traefik (the only legitimate upstream) sits in.
-            # Direct callers from outside the cluster are untrusted — their
-            # XFF headers are ignored so they cannot rotate rate-limit buckets.
+            # The ranges the platform's Gateway calls this service from: the
+            # Pod ranges of every region of the installation. From there the
+            # last entry of X-Forwarded-For is the caller's address, which the
+            # limits count by; from elsewhere the header is not read.
             - name: GATEWAY_TRUSTED_PROXIES
-              value: "10.42.0.0/16"
+              value: {{ join "," .Values.orgServices.gateway.trustedProxies | quote }}
             # CTL-710 — the state stream of an Organization: catalyst-api,
             # and the token the gateway presents there (volume below).
             - name: CATALYST_API_URL

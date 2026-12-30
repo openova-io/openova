@@ -54,7 +54,7 @@ import (
 
 // iprHelm renders one template of a chart of the tree as the kit installs it
 // (release name and namespace) and returns the raw output.
-func iprHelm(t *testing.T, chartRel, release, namespace, show string) string {
+func iprHelm(t *testing.T, chartRel, release, namespace, show string, more ...string) string {
 	t.Helper()
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
@@ -65,7 +65,8 @@ func iprHelm(t *testing.T, chartRel, release, namespace, show string) string {
 	}
 	dir := filepath.Join(repoRoot(t), chartRel)
 	ensureChartDeps(t, helmBin, dir)
-	cmd := exec.Command(helmBin, "template", release, dir, "--namespace", namespace, "-s", show) //nolint:gosec // G204: a chart folder of the tree
+	args := append([]string{"template", release, dir, "--namespace", namespace, "-s", show}, more...)
+	cmd := exec.Command(helmBin, args...) //nolint:gosec // G204: a chart folder of the tree
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template %s -s %s: %v\n%s", chartRel, show, err, out)

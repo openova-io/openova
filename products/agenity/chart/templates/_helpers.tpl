@@ -175,6 +175,16 @@ of it. A Service's name has at most 63 characters.
 {{- end -}}
 
 {{- /*
+agenity.podsAccount — the account that program runs as, the same for every
+release: the platform's admission policy agent-pods knows it by this whole name
+(agentPods.spawnerServiceAccount of platform/kyverno-policies/chart). A second
+release in one namespace is refused by Helm, which finds the account taken.
+*/ -}}
+{{- define "agenity.podsAccount" -}}
+bp-agenity-pods
+{{- end -}}
+
+{{- /*
 agenity.podsSelectorLabels — the labels that program's Pod is found by. They
 are not the workspace's, so no Service and no rule for the workspace means it.
 */ -}}

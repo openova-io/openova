@@ -28,10 +28,14 @@
 //	unread-rule      a rule, or its verbs, resources or API groups, that is not
 //	                 a list of words, and a rule with no verb: it is not judged
 //	                 read-only unread
-//	unseen-grant     a template that names one of the four kinds at the start of
-//	                 a line (a file whose name begins with _ aside) and renders
-//	                 it with no value set: a grant behind a switch that is off
-//	                 is read only when a value set of the ci folder turns it on
+//	unseen-grant     a grant that no value set renders, whole or in part: its
+//	                 kind, a kind the template computes, the verbs of a rule, or
+//	                 a branch inside its document, in a template or a named
+//	                 template (reach.go). What stands behind a switch that is
+//	                 off is read only when a value set of the ci folder turns it
+//	                 on. A value that is itself a rule, and a rule that a named
+//	                 template writes without the word verbs, are judged as the
+//	                 value sets render them and not looked for
 //	exact-role       in a chart of exactRoles below, a Role that is not the one
 //	                 Role of its record, or a second Role or RoleBinding
 //	separate-holder  in such a chart, a binding that gives the Role to anything
@@ -51,10 +55,10 @@
 // may start the pods of its agents through a separate spawner (ADR-0051,
 // condition 2). A Role of products/agenity/chart holds that one rule and
 // nothing beside it, a read included. The workload that talks to a person never
-// holds it: the binding names one service account with the ending -pods, by
-// which the admission policy agent-pods knows it, which runs one workload of
-// the chart, no StatefulSet, and is none of the accounts of the workspace, of
-// its sign-in gate or of the namespace's default.
+// holds it: the binding names the one service account the admission policy
+// agent-pods knows (bp-agenity-pods), which runs one workload of the chart, no
+// StatefulSet, and is none of the accounts of the workspace, of its sign-in
+// gate or of the namespace's default.
 //
 // A product whose chart this rule holds adds its folder to charts below in the
 // change that publishes the chart.
@@ -77,7 +81,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -96,11 +99,11 @@ var admitted = map[string]map[string][]string{
 
 // exactRole is the one Role a chart may hold: its only rule, as its rendered
 // JSON with sorted keys and sorted verbs, the service accounts that never hold
-// it, and the ending of the name of the one that does.
+// it, and the one that does.
 type exactRole struct {
 	rule   string
 	never  []string
-	ending string
+	holder string
 }
 
 // exactRoles are the charts held to one whole Role, by chart folder.
@@ -108,7 +111,7 @@ var exactRoles = map[string]*exactRole{
 	"products/agenity/chart": {
 		rule:   `{"apiGroups":[""],"resources":["pods"],"verbs":["create","delete","get","list","watch"]}`,
 		never:  []string{"agenity", release + "-gate", "default"},
-		ending: "-pods",
+		holder: "bp-agenity-pods",
 	},
 }
 
@@ -129,8 +132,6 @@ var (
 	escalation = map[string]bool{"escalate": true, "bind": true, "impersonate": true}
 	// The fields of a rule a wildcard is refused in.
 	wildcardFields = []string{"verbs", "resources", "apiGroups"}
-	// A grant object of a template or of a render, by its kind line.
-	grantKind = regexp.MustCompile(`(?m)^kind:[ \t]*["']?((?:Cluster)?Role(?:Binding)?)["']?[ \t]*(?:#.*)?\r?$`)
 )
 
 type obj = map[string]any
@@ -177,13 +178,12 @@ func run(args []string, out, errw io.Writer) int {
 			return 2
 		}
 		objects, failed := 0, 0
-		seen := map[string]bool{}
 		for _, set := range sets {
 			with := "the default values"
 			if set != "" {
 				with = set
 			}
-			docs, err := render(dir, set, seen)
+			docs, err := render(dir, set)
 			if err != nil {
 				bad++
 				failed++
@@ -206,7 +206,7 @@ func run(args []string, out, errw io.Writer) int {
 			}
 		}
 		if failed == 0 {
-			unseen, err := unseenGrants(dir, seen)
+			unseen, err := unreached(dir, sets)
 			if err != nil {
 				say(errw, "product-reads-only: %v\n", err)
 				return 2
@@ -250,26 +250,22 @@ func valueSets(dir string) ([]string, error) {
 	return append(sets, names...), nil
 }
 
-// render runs helm template on the chart with one value set and reads every
-// document of the output through yq; an empty document is skipped, any other
-// that is not an object fails the render. It marks in seen each grant kind a
-// template rendered.
-func render(dir, set string, seen map[string]bool) ([]obj, error) {
+// helmTemplate renders the chart in dir with one value set, "" for its defaults.
+func helmTemplate(dir, set string) ([]byte, error) {
 	args := []string{"template", release, ".", "--namespace", namespace, "--api-versions", "cilium.io/v2"}
 	if set != "" {
 		args = append(args, "-f", set)
 	}
-	rendered, err := tool(nil, dir, "helm", args...)
+	return tool(nil, dir, "helm", args...)
+}
+
+// render runs helm template on the chart with one value set and reads every
+// document of the output through yq; an empty document is skipped, any other
+// that is not an object fails the render.
+func render(dir, set string) ([]obj, error) {
+	rendered, err := helmTemplate(dir, set)
 	if err != nil {
 		return nil, err
-	}
-	// Helm heads each document with "# Source: <chart name>/<template>".
-	for _, part := range strings.Split(string(rendered), "\n# Source: ")[1:] {
-		source, body, _ := strings.Cut(part, "\n")
-		_, source, _ = strings.Cut(source, "/")
-		for _, m := range grantKind.FindAllStringSubmatch(body, -1) {
-			seen[grantAt(source, m[1])] = true
-		}
 	}
 	b, err := tool(rendered, "", "yq", "-o=json", "-I=0", ".", "-")
 	if err != nil {
@@ -290,34 +286,6 @@ func render(dir, set string, seen map[string]bool) ([]obj, error) {
 		docs = append(docs, o)
 	}
 	return docs, sc.Err()
-}
-
-func grantAt(template, kind string) string { return template + " kind " + kind }
-
-// unseenGrants returns each grant kind a template of the chart names and no
-// render held.
-func unseenGrants(dir string, seen map[string]bool) ([]string, error) {
-	var unseen []string
-	err := filepath.WalkDir(filepath.Join(dir, "templates"), func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasPrefix(d.Name(), "_") || d.Name() == "NOTES.txt" {
-			return err
-		}
-		b, err := os.ReadFile(p) // #nosec G304 -- a template of a held chart
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		for _, m := range grantKind.FindAllStringSubmatch(string(b), -1) {
-			if g := grantAt(filepath.ToSlash(rel), m[1]); !seen[g] && !slices.Contains(unseen, g) {
-				unseen = append(unseen, g)
-			}
-		}
-		return nil
-	})
-	return unseen, err
 }
 
 // judge returns the findings of one rendered object and how many grant
@@ -454,8 +422,8 @@ func judgeHolder(docs []obj, e *exactRole) []finding {
 				add("the subject %s %q is no service account of the release's namespace", text(subject, "kind"), account)
 			case slices.Contains(e.never, account):
 				add("the account %q never holds the Role", account)
-			case !strings.HasSuffix(account, e.ending):
-				add("the account %q does not end in %q: the admission policy would not know it", account, e.ending)
+			case account != e.holder:
+				add("the account %q is not %q: the admission policy would not know it", account, e.holder)
 			case len(by) != 1 || strings.HasPrefix(by[0], "StatefulSet "):
 				add("the account %q runs %q, not one separate workload", account, by)
 			}

@@ -2,6 +2,20 @@
   {
     "name": "agent",
     "labels": {
+      "app.kubernetes.io/name": "agenity-agent",
+      "app.kubernetes.io/component": "agent-pod",
+      "app.kubernetes.io/managed-by": "agenity",
+      "agenity.org/pods-of": "agenity",
+      "agenity.org/order": "1",
+      "agenity.org/runs": "agent",
+      "catalyst.openova.io/application": "agenity-agent",
+      "policy.cilium.io/enforced": "true"
+    },
+    "platform": false
+  },
+  {
+    "name": "agent-with-the-labels-of-the-release",
+    "labels": {
       "app.kubernetes.io/instance": "bp-agenity",
       "app.kubernetes.io/name": "bp-agenity",
       "app.kubernetes.io/component": "agent-pod",
@@ -22,8 +36,7 @@
     "name": "agent-workspace",
     "labels": {
       "app.kubernetes.io/instance": "bp-agenity",
-      "app.kubernetes.io/name": "bp-agenity",
-      "catalyst.openova.io/blueprint": "bp-agenity"
+      "app.kubernetes.io/name": "bp-agenity"
     },
     "platform": true
   },
@@ -31,8 +44,8 @@
     "name": "agent-spawner",
     "labels": {
       "app.kubernetes.io/instance": "bp-agenity",
-      "app.kubernetes.io/name": "bp-agenity",
-      "app.kubernetes.io/component": "agent-spawner"
+      "app.kubernetes.io/name": "bp-agenity-pods",
+      "catalyst.openova.io/blueprint": "bp-agenity"
     },
     "platform": true
   },

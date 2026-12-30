@@ -31,6 +31,7 @@ on:
       - 'core/pkg/dynadot-client/**'
       - '.github/workflows/build-cert-manager-dynadot-webhook.yaml'
       - 'clusters/_template/**'
+      - 'core/controllers/pkg/platformscope/testdata/pods.json'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/cnpg/chart/**'
       - 'platform/external-secrets-stores/chart/**'

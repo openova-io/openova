@@ -144,8 +144,9 @@ func agentTestPod(ns string, labels ...string) dialPod {
 }
 
 // sharedPod is a Pod of the fixture the plan's scope and the billing read too,
-// in the Organization's namespace: the labels are the ones the chart renders,
-// never a second spelling of what the code under test says.
+// in the Organization's namespace. "agent" carries the labels its spawner gives
+// it, the only ones the admission policy agent-pods lets it have; the workspace
+// and the spawner carry what the chart of the workspace renders.
 func sharedPod(name string, labels ...string) dialPod {
 	raw, err := os.ReadFile("../../../pkg/platformscope/testdata/pods.json")
 	if err != nil {
@@ -168,9 +169,11 @@ func sharedPod(name string, labels ...string) dialPod {
 	panic("no Pod " + name + " in the fixture")
 }
 
-// An agent Pod and the spawner wear the workspace's name label: one release.
+// The rules hold as well for an agent Pod that wears the labels of the
+// workspace's release.
 var (
 	agentPod         = sharedPod("agent")
+	releaseAgent     = sharedPod("agent-with-the-labels-of-the-release")
 	renamedAgent     = sharedPod("agent-of-a-renamed-release")
 	agentSpawner     = sharedPod("agent-spawner")
 	agentWorkspace   = sharedPod("agent-workspace")
@@ -261,6 +264,7 @@ func TestAgentPodFence_AnAgentPodReachesTheWorkspacesPortAndDNSOnly(t *testing.T
 			{"sign-in service of the Organization", egressPeer{pod: agentTestPod("acme", "app.kubernetes.io/name", "keycloak")}, "TCP", 9090, "deny"},
 			{"another agent Pod", egressPeer{pod: agentPod}, "TCP", 9090, "deny"},
 			{"an agent Pod of a renamed release", egressPeer{pod: renamedAgent}, "TCP", 9090, "deny"},
+			{"an agent Pod with the labels of the release", egressPeer{pod: releaseAgent}, "TCP", 9090, "deny"},
 			{"spawner", egressPeer{pod: agentSpawner}, "TCP", 9090, "deny"},
 			{"a customer's Pod named as the workspace", egressPeer{pod: syncedWorkspace}, "TCP", 9090, "deny"},
 			{"the workspace of another Organization", egressPeer{pod: otherRegion}, "TCP", 9090, "deny"},
@@ -276,6 +280,9 @@ func TestAgentPodFence_AnAgentPodReachesTheWorkspacesPortAndDNSOnly(t *testing.T
 			rows = append(rows, row{name, dst, "TCP", 443, named}, row{name + " on 80", dst, "TCP", 80, "deny"}, row{name + " on UDP", dst, "UDP", 443, "deny"})
 		}
 		for _, c := range rows {
+			if got := egressVerdict(t, policies, releaseAgent, c.dst, c.proto, c.port); got != c.want {
+				t.Errorf("provider %v: agent Pod with the labels of the release to %s: %s, want %s", provider, c.name, got, c.want)
+			}
 			if got := egressVerdict(t, policies, agentPod, c.dst, c.proto, c.port); got != c.want {
 				t.Errorf("model provider %v: an agent Pod to the %s (%s %d): the render gives %s, want %s", provider, c.name, c.proto, c.port, got, c.want)
 			}
@@ -308,6 +315,7 @@ func TestAgentPodFence_TheWorkspaceAdmitsAnAgentPodOnItsPortOnly(t *testing.T) {
 	}{
 		{"agent Pod to the workspace's port", agentPod, agentWorkspace, 9090, "allow"},
 		{"agent Pod to the workspace's page", agentPod, agentWorkspace, 8080, "deny"},
+		{"agent Pod with the labels of the release to the workspace's page", releaseAgent, agentWorkspace, 8080, "deny"},
 		{"agent Pod to the port below", agentPod, agentWorkspace, 9089, "deny"},
 		{"agent Pod to the port above", agentPod, agentWorkspace, 9091, "deny"},
 		{"agent Pod of another Organization", foreign, agentWorkspace, 9090, "deny"},
@@ -401,6 +409,8 @@ func TestAgentPodFence_EveryRuleHoldsWithoutTheRestOfTheTree(t *testing.T) {
 	}{
 		{"agent Pod", agentPod, 9090, "allow"},
 		{"agent Pod, the page", agentPod, 8080, "deny"},
+		{"agent Pod with the labels of the release", releaseAgent, 9090, "allow"},
+		{"agent Pod with the labels of the release, the page", releaseAgent, 8080, "deny"},
 		{"agent Pod of another Organization", foreign, 9090, "deny"},
 		{"customer's Pod with the agent label", syncedAgentLabel, 9090, "deny"},
 	} {

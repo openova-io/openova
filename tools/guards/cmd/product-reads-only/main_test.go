@@ -282,8 +282,8 @@ const (
 	agenityAt   = "products/agenity/chart/"
 	spawnerRule = "  - apiGroups: [\"\"]\n    resources: [pods]\n    verbs: [create, get, list, watch, delete]\n"
 	workspace   = "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: workspace\nspec:\n  template:\n    spec:\n      serviceAccountName: agenity\n      containers: [{name: main}]\n"
-	spawner     = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: spawner\nspec:\n  template:\n    spec:\n      serviceAccountName: spawner-pods\n      containers: [{name: main}]\n"
-	spawnerBind = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: spawner\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: spawner}\nsubjects:\n  - kind: ServiceAccount\n    name: spawner-pods\n"
+	spawner     = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: spawner\nspec:\n  template:\n    spec:\n      serviceAccountName: bp-agenity-pods\n      containers: [{name: main}]\n"
+	spawnerBind = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: spawner\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: spawner}\nsubjects:\n  - kind: ServiceAccount\n    name: bp-agenity-pods\n"
 )
 
 // The chart of the agent workspace holds the one Role of the record, whole, and
@@ -322,15 +322,15 @@ func TestTheSpawnersRole(t *testing.T) {
 		{"a binding for the whole cluster", swap("kind: RoleBinding", "kind: ClusterRoleBinding"), 1, []string{"FAIL cluster-kind" + with + "ClusterRoleBinding spawner: ", "1 findings"}},
 		{"a binding to a ClusterRole", swap("kind: Role, name: spawner", "kind: ClusterRole, name: edit"), 1, []string{"FAIL cluster-ref" + with + "RoleBinding spawner: "}},
 		{"a binding to a Role the chart does not hold", swap("kind: Role, name: spawner", "kind: Role, name: elsewhere"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the Role "elsewhere" is not in the chart`, "1 findings"}},
-		{"the account of the workspace", swap("    name: spawner-pods\n", "    name: agenity\n"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "agenity" never holds the Role`, "1 findings"}},
-		{"the account of the sign-in gate", swap("    name: spawner-pods\n", "    name: {{ .Release.Name }}-gate\n"), 1, []string{`the account "g-p6-gate" never holds the Role`, "1 findings"}},
+		{"the account of the workspace", swap("    name: bp-agenity-pods\n", "    name: agenity\n"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "agenity" never holds the Role`, "1 findings"}},
+		{"the account of the sign-in gate", swap("    name: bp-agenity-pods\n", "    name: {{ .Release.Name }}-gate\n"), 1, []string{`the account "g-p6-gate" never holds the Role`, "1 findings"}},
 		{"a second subject", twoSubjects(spawnerBind) + doc + theRole + doc + spawner, 1, []string{"FAIL separate-holder" + with + "RoleBinding spawner: 2 subjects", "2 findings"}},
-		{"every account of the namespace", swap("  - kind: ServiceAccount\n    name: spawner-pods\n", "  - kind: Group\n    name: system:serviceaccounts\n"), 1, []string{`the subject Group "system:serviceaccounts" is no service account`, "1 findings"}},
-		{"an account of another namespace", swap("    name: spawner-pods\n", "    name: spawner-pods\n    namespace: elsewhere\n"), 1, []string{"is no service account of the release's namespace", "1 findings"}},
-		{"an account the admission policy would not know", strings.ReplaceAll(exact, "spawner-pods", "spawner"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "spawner" does not end in "-pods"`, "1 findings"}},
-		{"a second workload under the account", exact + doc + strings.Replace(spawner, "name: spawner\n", "name: screen\n", 1), 1, []string{`the account "spawner-pods" runs ["Deployment spawner" "Deployment screen"], not one separate workload`, "1 findings"}},
+		{"every account of the namespace", swap("  - kind: ServiceAccount\n    name: bp-agenity-pods\n", "  - kind: Group\n    name: system:serviceaccounts\n"), 1, []string{`the subject Group "system:serviceaccounts" is no service account`, "1 findings"}},
+		{"an account of another namespace", swap("    name: bp-agenity-pods\n", "    name: bp-agenity-pods\n    namespace: elsewhere\n"), 1, []string{"is no service account of the release's namespace", "1 findings"}},
+		{"an account the admission policy would not know", strings.ReplaceAll(exact, "bp-agenity-pods", "spawner-pods"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "spawner-pods" is not "bp-agenity-pods"`, "1 findings"}},
+		{"a second workload under the account", exact + doc + strings.Replace(spawner, "name: spawner\n", "name: screen\n", 1), 1, []string{`the account "bp-agenity-pods" runs ["Deployment spawner" "Deployment screen"], not one separate workload`, "1 findings"}},
 		{"a StatefulSet under the account", swap("kind: Deployment", "kind: StatefulSet"), 1, []string{`runs ["StatefulSet spawner"], not one separate workload`, "1 findings"}},
-		{"no workload under the account", swap(doc+spawner, ""), 1, []string{`the account "spawner-pods" runs [], not one separate workload`, "1 findings"}},
+		{"no workload under the account", swap(doc+spawner, ""), 1, []string{`the account "bp-agenity-pods" runs [], not one separate workload`, "1 findings"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -355,9 +355,68 @@ func TestAGrantNoValueSetRenders(t *testing.T) {
 	put(t, root, agenityAt+"values.yaml", "spawner: false\n")
 	put(t, root, agenityAt+"templates/statefulset.yaml", workspace)
 	put(t, root, agenityAt+"templates/spawner.yaml", "{{- if .Values.spawner }}\n"+namedRole("Role", "spawner", spawnerRule)+"---\n"+spawnerBind+"---\n"+spawner+"{{- end }}\n")
-	expect(t, root, 1, []string{"FAIL unseen-grant products/agenity/chart: templates/spawner.yaml kind Role: ", "templates/spawner.yaml kind RoleBinding: ", "2 findings"})
+	expect(t, root, 1, []string{"FAIL unseen-grant products/agenity/chart: templates/spawner.yaml line 3 (kind: Role): no value set renders it", "templates/spawner.yaml line 12 (kind: RoleBinding): ", "5 findings"})
 	put(t, root, agenityAt+"ci/spawner-values.yaml", "spawner: true\n")
 	expect(t, root, 0, []string{"OK, 2 renders of 1 product charts, 2 Role"})
+}
+
+// Where a grant can stand that no render shows. Each row is found, and none is
+// found once a value set of the ci folder turns the switch on.
+func TestWhatNoValueSetRenders(t *testing.T) {
+	needTools(t)
+	hold(t, "products/cortex/chart")
+	const (
+		file   = "templates/workload.yaml"
+		more   = "  - apiGroups: [\"\"]\n    resources: [secrets]\n    verbs: [get]\n"
+		second = "---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: second\nrules:\n" + more
+	)
+	on := func(text string) string { return "{{- if .Values.more }}\n" + text + "{{- end }}\n" }
+	inRole := func(text string) string {
+		return strings.Replace(clean, "---\n", text+"---\n", 1)
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"a grant in a named template", map[string]string{
+			file: clean + on("{{ include \"more\" . }}\n"), "templates/_more.tpl": "{{- define \"more\" }}\n" + second + "{{- end }}\n"},
+			"templates/_more.tpl line 4 (kind: Role)"},
+		{"a kind from a value", map[string]string{
+			"values.yaml": "more: false\nkind: Role\n", file: clean + on(strings.Replace(second, "kind: Role", "kind: {{ .Values.kind }}", 1))},
+			file + " line 28 (a kind the template computes)"},
+		{"half a kind from the template", map[string]string{
+			file: clean + on(strings.Replace(second, "kind: Role", "kind: Cluster{{ \"Role\" }}", 1))},
+			file + " line 28 (a kind the template computes)"},
+		{"a grant written by a function", map[string]string{
+			file: clean + on("---\n{{ dict \"apiVersion\" \"rbac.authorization.k8s.io/v1\" \"kind\" \"Role\" \"metadata\" (dict \"name\" \"second\") | toYaml }}\n")},
+			file + " line 27 (a grant in the template language)"},
+		{"a second Role in a template that renders one", map[string]string{file: clean + on(second)},
+			file + " line 28 (kind: Role)"},
+		{"a second rule in a rendered Role", map[string]string{file: inRole(on(more))},
+			file + " line 15 (verbs:)"},
+		{"a verb in a rendered rule", map[string]string{file: inRole("  - apiGroups: [\"\"]\n    resources: [pods]\n    verbs:\n      - get\n" + on("      - list\n"))},
+			file + " line 16 (a branch inside a grant)"},
+		{"the other side of a switch", map[string]string{
+			file: inRole("{{- if not .Values.more }}\n  # nothing more\n{{- else if .Values.more }}\n" + more + "{{- end }}\n")},
+			file + " line 17 (verbs:)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, at+"Chart.yaml", chartYAML)
+			put(t, root, at+"values.yaml", "more: false\n")
+			for p, text := range c.files {
+				put(t, root, at+p, text)
+			}
+			expect(t, root, 1, []string{"FAIL unseen-grant products/cortex/chart: " + c.want + ": no value set renders it"})
+			put(t, root, at+"ci/more-values.yaml", "more: true\n")
+			var out, errw bytes.Buffer
+			run([]string{"--root", root}, &out, &errw)
+			if strings.Contains(out.String(), "unseen-grant") || errw.Len() != 0 {
+				t.Errorf("with the switch on in a value set:\n%s%s", out.String(), errw.String())
+			}
+		})
+	}
 }
 
 // expect runs the guard on a tree and holds its exit and what it says.
@@ -392,7 +451,7 @@ func TestTheRepositoryCharts(t *testing.T) {
 func TestTheSpawnerOfTheRepositoryIsRendered(t *testing.T) {
 	needTools(t)
 	dir := filepath.Join("..", "..", "..", "..", "products", "agenity", "chart")
-	docs, err := render(dir, filepath.Join("ci", "agent-pods-values.yaml"), map[string]bool{})
+	docs, err := render(dir, filepath.Join("ci", "agent-pods-values.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

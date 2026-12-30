@@ -55,6 +55,7 @@ on:
       - 'platform/kyverno-policies/chart/**'
       - 'platform/kube-access-lib/chart/**'
       - 'products/agenity/chart/**'
+      - 'core/controllers/pkg/platformscope/testdata/pods.json'
       - 'platform/openbao/chart/**'
       - 'platform/cnpg/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'

@@ -82,6 +82,12 @@ func isIdentityHeader(name string) bool {
 	return strings.HasPrefix(name, "X-User-")
 }
 
+// isAddressHeader: name, in canonical form, is one that a service may read the
+// caller's address from and that nothing in front of the gateway writes.
+func isAddressHeader(name string) bool {
+	return name == "X-Real-Ip" || name == "True-Client-Ip"
+}
+
 // ServeHTTP matches the request path, which is the canonical one
 // (withCanonicalPath), to a route and proxies the request. A path that is not
 // served answers as an unknown one, with or without a token.
@@ -90,9 +96,11 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusNotFound, "no route matched")
 		return
 	}
-	// The caller's own word about who it is goes no further, on any route. A
-	// service that finds no identity header knows that the caller is unknown.
-	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isIdentityHeader(name) })
+	// The caller's own word about who it is and where it calls from goes no
+	// further, on any route. A service that finds no identity header knows that
+	// the caller is unknown; the address it reads is in X-Forwarded-For, which is
+	// written below.
+	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isIdentityHeader(name) || isAddressHeader(name) })
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue
@@ -115,9 +123,8 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Forward the Authorization header so upstream services can validate if needed.
 		}
 
-		// Propagate client IP to upstreams via X-Forwarded-For, but only
-		// after stripping any forged value (clientIP consults the header
-		// only when the direct peer is a trusted proxy).
+		// The caller's address as this gateway counts it (clientIP) replaces
+		// the chain the request came with.
 		if xff := clientIP(r, ph.trustedProxies); xff != "" {
 			r.Header.Set("X-Forwarded-For", xff)
 		}

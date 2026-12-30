@@ -646,11 +646,11 @@ imageVerification:
 #
 # What templates/agent-pod-admission.yaml holds an agent Pod to.
 #
-#   spawnerServiceAccount  the account that starts agent Pods: the one of the
-#                          release bp-agenity, and with a release name and "-"
-#                          before it the one of any other release
-#                          (agenity.podsName of products/agenity/chart). It may
-#                          create and delete agent Pods, and nothing else.
+#   spawnerServiceAccount  the account that starts agent Pods, its whole name:
+#                          the chart of the agent workspace gives it this one
+#                          in every release (agenity.podsAccount of
+#                          products/agenity/chart). It may create and delete
+#                          agent Pods, and nothing else.
 #   images                 the repositories an agent Pod may run, at ghcr.io
 #                          and without a tag. With imageVerification.
 #                          localRegistryHost set, the copy in that registry

@@ -1949,6 +1949,11 @@ spec:
     orgServices:
       provisioning:
         tenantParentDomain: ${TENANT_PARENT_DOMAIN:-}
+      # The range that holds the Pod range of every region, the one slot 01
+      # routes by: the Gateway of each region calls the service from its own.
+      gateway:
+        trustedProxies:
+          - "${CILIUM_NATIVE_ROUTING_CIDR}"
     # ─── Wildcard cert issuer environment (Fix #123, LE rate-limit) ────
     # Default-OFF (production LE issuer); flipped to true via envsubst
     # WILDCARD_CERT_USE_STAGING=true on the per-Sovereign overlay for any
