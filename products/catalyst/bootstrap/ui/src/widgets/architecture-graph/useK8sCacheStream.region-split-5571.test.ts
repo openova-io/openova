@@ -84,6 +84,7 @@ class FakeEventSource implements FakeES {
     this.url = url
     register(this)
   }
+  addEventListener = () => {}
   close = () => {}
 }
 

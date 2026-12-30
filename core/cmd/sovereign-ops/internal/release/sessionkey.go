@@ -113,7 +113,7 @@ func (r *releaser) sessionKeyRenew(ctx context.Context) (string, map[string]stri
 	if err != nil {
 		return "", nil, err
 	}
-	return fmt.Sprintf("the key that signs the console's sessions is renewed (%s replaces %s) for %d regions; a session signed before is refused and people sign in again; %s",
+	return fmt.Sprintf("the key that signs the console's sessions is renewed (%s replaces %s) for %d regions; a session signed before is refused; %s",
 			done.Key, done.Replaced, len(regs), rolled),
 		map[string]string{keySessionKey: done.Key, keySessionKeyReplaced: done.Replaced}, nil
 }

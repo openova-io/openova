@@ -45,6 +45,7 @@ import {
   type CutoverStepStatusRecord,
   isCutoverStepID,
 } from '@/shared/types/cutover'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 export type CutoverStreamStatus =
   | 'connecting'
@@ -277,7 +278,7 @@ export function useCutoverEvents(
     const onStepFailed = onStepTransition('failed')
 
     const openStream = (): EventSource => {
-      const next = new EventSource(cutoverEventsURL())
+      const next = openEventSource(cutoverEventsURL())
       next.onopen = () => {
         if (cancelled) return
         // Connection (re)established — clear any prior transport error.
