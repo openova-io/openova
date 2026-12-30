@@ -48,7 +48,7 @@ const (
 
 // conformanceChecks are the checks that call for, or look into, the
 // Organization conformance.
-var conformanceChecks = []string{aipG02ID, aipG03ID, aipG04ID, aipG05ID, aipG07ID, aipG08ID, aipG09ID, aipG11ID, aipG18ID, aipG22ID,
+var conformanceChecks = []string{aipG02ID, aipG03ID, aipG04ID, aipG05ID, aipG07ID, aipG08ID, aipG09ID, aipG11ID, aipG22ID,
 	modelUsageID, prdG03ID, prdG04ID, prdG08ID}
 
 // conformanceAgents are the agents the checks ask: the test agent of the agent
