@@ -70853,3 +70853,89 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "After the release from its parent no login that the parent once held opens any region of the installation. Before, read in the code while the gate's second part was read, and recorded as an open point when the release step was built: for each further region the parent held a second login besides the first; the release gives that region a new one for the installation's own use but keeps the old one, because the installation's own region-to-region logins still carry it. When done the release rewrites the installation's own region-to-region logins from the new one, proves that each region is still reached with it, and only then ends the old one; the custody proof tries the old one and fails the step while it is still accepted. Proof: the release tests with a region that still accepts the old login after the step (the step fails), with a region that is not reached with the new one (the old one is kept, the step fails and nothing is cut off), and a repeat run; the gate's second part tries that login in every further region and it is refused."
+- id: SVC-665
+  title: "An Organization's address is set once, and its removal names it by its own record"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/services/provisioning/handlers/**
+  - core/services/tenant/handlers/**
+  - products/catalyst/bootstrap/api/internal/orgintake/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The address of an Organization is written once, when it is created. Before, shown by a handler test while the repair of the paid order was read: the route that updates an Organization's record also took the address field, and the removal of an Organization and the install of its Applications read the name to act on from that field. When done the update does not take the field (it answers with a plain line that the address cannot be changed), and the removal, the install and the uninstall take the name from the field that only the creation writes. Proof: a handler test that sends the field in an update and reads the record and the removal's event afterwards; the callers of the route in the three consoles and the back office send only what the route takes."
+- id: SEC-648
+  title: "The console host of an Organization serves the platform's routes alone"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/**
+  - platform/plane-isolation/chart/**
+  - platform/wordpress-tenant/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Under the console host of an Organization only the platform serves pages. Before, read on an install of two regions and shown by a render: the listener for an Organization's hosts is one wildcard that admits routes of the platform's namespace and of the Organization's own namespace, the console's host lies under that wildcard, a Blueprint that takes a host and a path accepts the console's host, and no admission rule speaks of a route's host. When done a route that names the console host of an Organization and does not come from the platform's own namespace is refused at admission in every region, the install route refuses such a parameter with a plain line before anything is written, and the acceptance suite tries it. Proof: the policy's own tests for a route of the platform (admitted), of the Organization's namespace on its console host (refused) and on its Application hosts (admitted); a render test of each Blueprint that takes a host; the suite's check on an installation."
+- id: CTL-639
+  title: "A lost region that answers again before the promotion is demoted with a token like in a planned move"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: [CTL-637]
+  touches:
+  - core/controllers/continuum/**
+  - docs/RUNBOOKS.md
+  - docs/adr/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A move that began because a region was lost never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. When done Continuum checks before each promotion without a token that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and a random run over many orders of loss and return for two and three regions in which no promotion without a token happens beside a primary that answers."
