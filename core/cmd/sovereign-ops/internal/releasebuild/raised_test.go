@@ -50,7 +50,8 @@ func commit(t *testing.T, tree string) {
 	t.Helper()
 	for _, args := range [][]string{{"init", "-q"}, {"add", "--all", "."},
 		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "t"}} {
-		if out, err := exec.Command("git", append([]string{"-C", tree}, args...)...).CombinedOutput(); err != nil { // #nosec G204 -- git with the arguments of the test
+		git := exec.Command("git", append([]string{"-C", tree}, args...)...) // #nosec G204 -- git with the arguments of the test
+		if out, err := git.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}

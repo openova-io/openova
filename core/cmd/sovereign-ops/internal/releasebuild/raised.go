@@ -181,7 +181,8 @@ func (c *raise) built(ctx context.Context, r ref) (imageBuild, error) {
 		if err != nil {
 			return imageBuild{}, err
 		}
-		if !(c.after.app == r.Tag && states(text, c.chart+"/Chart.yaml")) && !(c.after.values[r.Tag] && states(text, r.Tag)) {
+		takes := c.after.app == r.Tag && states(text, c.chart+"/Chart.yaml") || c.after.values[r.Tag] && states(text, r.Tag)
+		if !takes {
 			why = fmt.Errorf("%s does not take this version from the chart", b.workflow)
 			continue
 		}
