@@ -323,7 +323,12 @@ jobs:
         with:
           cache: false
           go-version: '1.23'
-      - name: Install OpenTofu (the start-up data test of INF-G03 runs it)
+      # The gate of a release reads no outside site for OpenTofu; a pull request's job sees no store.
+      - name: OpenTofu from the check machine's store (the start-up data test of INF-G03 runs it)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci-runner/stored-tofu.sh
+      - name: Install OpenTofu on a pull request (the same test)
+        if: github.event_name == 'pull_request'
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6

@@ -417,6 +417,13 @@ pip's system install, builds `ownci` (Go, standard library only) and the job ima
 opened: act's artifact and cache servers listen on 127.0.0.1, and the runner creates no
 Kubernetes Service of type NodePort.
 
+The workflows of a release take OpenTofu from this store and read no outside site for it: their
+step runs `stored-tofu.sh`, which copies `/usr/local/bin/tofu`, compares the copy with
+`TOFU_BIN_SHA256` of `versions.env` and is red when the program is missing or another one.
+`run-workflow.sh` mounts the program, read only, into the light jobs of a push or a dispatch; a
+pull request's job gets no mount. A new OpenTofu version changes all three `TOFU_` values and
+needs `install.sh` on every machine before the next release.
+
 ## Deploying a merged runner change (`deploy-runner.sh`)
 
 The machines run the runner of `main`. A change is made in a small pull request off `main`,
