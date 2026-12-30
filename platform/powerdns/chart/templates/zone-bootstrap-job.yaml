@@ -166,7 +166,10 @@ its order (the Primary first): the address of the door the item names (console
 or edge) in each region. An item without a door means the edge. Fail closed: an
 item that names a door is written only when every one of its regions publishes
 that address, an unknown door never, and no item with fewer than two known
-addresses. Only the zone writer writes them. */}}
+addresses. Only the zone writer writes them. The record of an item that names
+its Organization carries the owner's mark, a comment whose words are OwnerMark of
+core/controllers/pkg/dnsitems: the organization controller deletes no record
+without it. */}}
 {{- $geo := .Values.geoFailover | default dict }}
 {{- $geoLines := list }}
 {{- if and $multi (not $secondary) $geo.enabled }}
@@ -181,6 +184,9 @@ addresses. Only the zone writer writes them. */}}
 {{- $lua := printf "A \"ifportup(%d, {%s})\"" (int (default (default 443 $geo.probePort) $rec.probePort)) (join ", " $sets) }}
 {{- $del := dict "name" (printf "%s." $host) "type" "A" "changetype" "DELETE" }}
 {{- $set := dict "name" (printf "%s." $host) "type" "LUA" "ttl" (int (default (default 60 $geo.ttl) $rec.ttl)) "changetype" "REPLACE" "records" (list (dict "content" $lua "disabled" false)) }}
+{{- if $rec.organization }}
+{{- $_ := set $set "comments" (list (dict "content" "written by the platform for the Organization named in account" "account" (toString $rec.organization))) }}
+{{- end }}
 {{- $geoLines = append $geoLines (printf "%s %s" $host (toJson (dict "rrsets" (list $del $set)))) }}
 {{- end }}
 {{- end }}

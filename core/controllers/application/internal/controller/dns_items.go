@@ -34,8 +34,11 @@ package controller
 //
 // The file is the controller's own: one commit per change, a compare-and-
 // swap on the blob the controller read (a concurrent reconcile that wrote
-// first makes this one requeue and read again), and a file that does not
-// parse is written again from the Applications.
+// first makes this one requeue and read again). A file that is not readable
+// (parseDNSItems) is never written over, as it may hold the items of other
+// Applications: the Application says so in its status and tries again, until
+// the file is restored from its history or deleted; then it is written again
+// from the Applications.
 
 import (
 	"context"
@@ -53,6 +56,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
+	"github.com/openova-io/openova/core/controllers/pkg/dnsitems"
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -64,7 +68,8 @@ import (
 const (
 	// dnsItemsConfigMap is the ConfigMap kit slot 11 reads (valuesFrom).
 	dnsItemsConfigMap = "powerdns-dns-items"
-	// dnsItemsValuesKey holds the bp-powerdns values: geoFailover.records.
+	// dnsItemsValuesKey holds the bp-powerdns values: geoFailover.records and
+	// their count (pkg/dnsitems).
 	dnsItemsValuesKey = "values.yaml"
 	// dnsItemsOwnersKey maps each hostname to the Application (ns/name)
 	// whose item it is; bp-powerdns does not read it.
@@ -100,24 +105,12 @@ func dnsItemsPath(fqdn string) string {
 }
 
 // dnsItem is one item: the shape of bp-powerdns geoFailover.records.
-type dnsItem struct {
-	Hostname  string   `json:"hostname"`
-	Door      string   `json:"door,omitempty"`
-	Regions   []string `json:"regions"`
-	TTL       int      `json:"ttl"`
-	ProbePort int      `json:"probePort"`
-}
+type dnsItem = dnsitems.Item
 
 // ownedItem is an item and the Application (ns/name) it belongs to.
 type ownedItem struct {
 	item  dnsItem
 	owner string
-}
-
-type dnsItemsValues struct {
-	GeoFailover struct {
-		Records []dnsItem `json:"records"`
-	} `json:"geoFailover"`
 }
 
 type dnsItemsConfigMapDoc struct {
@@ -137,14 +130,13 @@ type dnsItemsMeta struct {
 func renderDNSItems(items []ownedItem) ([]byte, error) {
 	sorted := append([]ownedItem(nil), items...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].item.Hostname < sorted[j].item.Hostname })
-	var v dnsItemsValues
-	v.GeoFailover.Records = make([]dnsItem, 0, len(sorted))
+	records := make([]dnsItem, 0, len(sorted))
 	owners := map[string]string{}
 	for _, o := range sorted {
-		v.GeoFailover.Records = append(v.GeoFailover.Records, o.item)
+		records = append(records, o.item)
 		owners[o.item.Hostname] = o.owner
 	}
-	values, err := yaml.Marshal(v)
+	values, err := dnsitems.Render(records)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +162,9 @@ func renderDNSItems(items []ownedItem) ([]byte, error) {
 }
 
 // parseDNSItems reads a file renderDNSItems wrote. An item without an
-// owner, or whose hostname is not a valid name, is dropped.
+// owner, or whose hostname is not a valid name, is dropped. A file without the
+// list of items, with another number of items than it says (dnsitems.Parse), or
+// with items and no owners at all, is an error.
 func parseDNSItems(data []byte) ([]ownedItem, error) {
 	var doc dnsItemsConfigMapDoc
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -179,16 +173,21 @@ func parseDNSItems(data []byte) ([]ownedItem, error) {
 	if doc.Kind != "ConfigMap" || doc.Metadata.Name != dnsItemsConfigMap {
 		return nil, fmt.Errorf("not the ConfigMap %s", dnsItemsConfigMap)
 	}
-	var v dnsItemsValues
-	if err := yaml.Unmarshal([]byte(doc.Data[dnsItemsValuesKey]), &v); err != nil {
-		return nil, err
+	// A file written before the count existed is read, and gets it with the
+	// next write.
+	records, _, err := dnsitems.Parse(doc.Data[dnsItemsValuesKey])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dnsItemsValuesKey, err)
 	}
 	owners := map[string]string{}
 	if err := yaml.Unmarshal([]byte(doc.Data[dnsItemsOwnersKey]), &owners); err != nil {
 		return nil, err
 	}
+	if len(owners) == 0 && len(records) > 0 {
+		return nil, fmt.Errorf("%s names no owner of the %d items", dnsItemsOwnersKey, len(records))
+	}
 	var out []ownedItem
-	for _, it := range v.GeoFailover.Records {
+	for _, it := range records {
 		owner := owners[it.Hostname]
 		if owner == "" || dnsItemHostname(it.Hostname) != it.Hostname {
 			continue
@@ -212,7 +211,9 @@ func dnsItemHostname(h string) string {
 // Applications lie below, by the rule of orgdns that the Organization's own
 // record sets and its console listener follow: `<label>.<parentDomain>`, or
 // `<label>.<Sovereign>` of an internal Organization. "" when the Organization
-// has none, or when that domain would hold the names of the Sovereign itself.
+// has none, when its label holds a dot (its names would lie below another
+// Organization's), or when that domain would hold the names of the Sovereign
+// itself.
 func orgPublicDomain(org *unstructured.Unstructured, sovereignFQDN string) string {
 	if org == nil {
 		return ""
@@ -234,7 +235,7 @@ func orgPublicDomain(org *unstructured.Unstructured, sovereignFQDN string) strin
 		return ""
 	}
 	domain := dnsItemHostname(label + "." + parent)
-	if domain == "" || strings.HasSuffix("."+strings.ToLower(sovereignFQDN), "."+domain) {
+	if domain == "" || strings.Contains(label, ".") || strings.HasSuffix("."+strings.ToLower(sovereignFQDN), "."+domain) {
 		return ""
 	}
 	return domain
@@ -276,6 +277,15 @@ func appDNSItems(eps []endpoints.Endpoint, domain, primary string, placed []stri
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
 	return out
+}
+
+// forOrganization names org in items as the Organization their records are
+// written for.
+func forOrganization(org *unstructured.Unstructured, items []dnsItem) []dnsItem {
+	for i := range items {
+		items[i].Organization = org.GetName()
+	}
+	return items
 }
 
 // mergeDNSItems replaces the items of owner with want. A hostname another
@@ -323,8 +333,9 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 	}
 	var cur []ownedItem
 	if !absent {
-		// A file that does not parse is written again from the Applications.
-		cur, _ = parseDNSItems(data)
+		if cur, err = parseDNSItems(data); err != nil {
+			return dnsItemsUnreadable(path, err)
+		}
 	}
 	if absent {
 		if len(want) == 0 && !ensure {
@@ -352,6 +363,11 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 		return errRegionFileMoved
 	}
 	return err
+}
+
+// dnsItemsUnreadable is the error of a file that stands and is not readable.
+func dnsItemsUnreadable(path string, err error) error {
+	return fmt.Errorf("the file %s is not readable, so it is not written over: %w; restore it from its history, or delete it and it is written again from the Applications", path, err)
 }
 
 // writesDNSItems: a Sovereign of one region has no items.
@@ -454,8 +470,7 @@ func (r *Reconciler) dnsItemsHoldNames(ctx context.Context, want []dnsItem, plac
 	return false, nil
 }
 
-// standingDNSItems reads the items of the file; none when it does not exist
-// or does not parse.
+// standingDNSItems reads the items of the file; none when it does not exist.
 func (r *Reconciler) standingDNSItems(ctx context.Context) ([]ownedItem, error) {
 	path := dnsItemsPath(r.Cfg.SovereignFQDN)
 	data, _, err := r.Git.Read(ctx, gitwrite.FleetRendered(r.Cfg.SovereignFQDN), r.dnsItemsRepo(), path)
@@ -465,7 +480,10 @@ func (r *Reconciler) standingDNSItems(ctx context.Context) ([]ownedItem, error) 
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	items, _ := parseDNSItems(data) // a file that does not parse holds no name
+	items, err := parseDNSItems(data)
+	if err != nil {
+		return nil, dnsItemsUnreadable(path, err)
+	}
 	return items, nil
 }
 

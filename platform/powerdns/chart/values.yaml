@@ -922,8 +922,10 @@ regions:
 # 11 reads the items through `valuesFrom` into `records`:
 #
 #   geoFailover:
+#     count: 1   # the number of records: an empty list is told from a missing one
 #     records:
 #       - hostname: shop.acme.omani.homes
+#         organization: acme   # the owner, written as a comment beside the record
 #         regions: [hw-me1-rtz-prod, hw-me2-rtz-prod]   # the Primary first
 #         door: console
 #         ttl: 60

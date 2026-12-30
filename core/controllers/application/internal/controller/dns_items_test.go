@@ -82,6 +82,7 @@ func TestOrgPublicDomain(t *testing.T) {
 	}{
 		{"the parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "omani.homes"}}, "acme.omani.homes"},
 		{"its subdomain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "Omani.Homes.", "subdomain": "WWW"}}, "www.omani.homes"},
+		{"a label with a dot, below another Organization", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "omani.homes", "subdomain": "dev.acme"}}, ""},
 		{"an internal Organization below the Sovereign", spec{"slug": "openova", "kind": "internal", "sovereignRef": dnsTestFQDN}, "openova." + dnsTestFQDN},
 		{"a customer without a parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN}, ""},
 		{"a domain that is the Sovereign's", spec{"slug": "acme", "kind": "customer", "tenantPublic": spec{"parentDomain": parent, "subdomain": label}}, ""},
@@ -139,7 +140,7 @@ func TestMergeDNSItems(t *testing.T) {
 func TestRenderDNSItems(t *testing.T) {
 	in := []ownedItem{
 		{item: dnsItem{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443}, owner: "org-acme/wp"},
-		{item: dnsItem{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
+		{item: dnsItem{Hostname: "api.acme.omani.homes", Organization: "acme", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
 	}
 	data, err := renderDNSItems(in)
 	if err != nil {
@@ -156,8 +157,8 @@ func TestRenderDNSItems(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(doc.Data["values.yaml"]), &values); err != nil {
 		t.Fatal(err)
 	}
-	wantValues := map[string]interface{}{"geoFailover": map[string]interface{}{"records": []interface{}{
-		map[string]interface{}{"hostname": "api.acme.omani.homes", "door": "console", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
+	wantValues := map[string]interface{}{"geoFailover": map[string]interface{}{"count": float64(2), "records": []interface{}{
+		map[string]interface{}{"hostname": "api.acme.omani.homes", "organization": "acme", "door": "console", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
 		map[string]interface{}{"hostname": "wp.acme.omani.homes", "door": "console", "regions": []interface{}{"b", "a"}, "ttl": float64(60), "probePort": float64(443)},
 	}}}
 	if !reflect.DeepEqual(values, wantValues) {
@@ -171,8 +172,8 @@ func TestRenderDNSItems(t *testing.T) {
 		t.Fatalf("parse(render) = %#v", back)
 	}
 	empty, err := renderDNSItems(nil)
-	if err != nil || !strings.Contains(string(empty), "records: []") {
-		t.Fatalf("an empty file must still carry an empty list: %s %v", empty, err)
+	if err != nil || !strings.Contains(string(empty), "count: 0\n      records: []") {
+		t.Fatalf("an empty file must still carry an empty list and its count: %s %v", empty, err)
 	}
 	if _, err := parseDNSItems([]byte("kind: Secret\nmetadata:\n  name: x\n")); err == nil {
 		t.Fatal("a file that is not the ConfigMap must not parse")
@@ -264,15 +265,54 @@ func TestSyncDNSItems(t *testing.T) {
 			t.Fatalf("err = %v, want errRegionFileMoved", err)
 		}
 	})
-	t.Run("a file that does not parse is written again", func(t *testing.T) {
+	// The items of every Application lie in one file: a file that is not
+	// readable is kept byte for byte, by a write, by a removal, by the pass of a
+	// platform Application and by the question which names it holds.
+	other := []ownedItem{{owner: "org-other/shop", item: dnsItem{Hostname: "shop.other.omani.homes", Regions: []string{testRegionA, testRegionB}, TTL: 60, ProbePort: 443}}}
+	whole, err := renderDNSItems(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range map[string]string{
+		"not YAML":                  ": not yaml [",
+		"a merge left its marks":    "<<<<<<< ours\n" + string(whole),
+		"another object":            strings.Replace(string(whole), "powerdns-dns-items", "other", 1),
+		"no list of items":          strings.Replace(string(whole), "records:", "recordz:", 1),
+		"fewer items than it says":  strings.Replace(string(whole), "count: 1", "count: 2", 1),
+		"items and no owner at all": strings.Replace(string(whole), "applications.yaml", "gone.yaml", 1),
+	} {
+		t.Run("a file that is not readable is kept: "+name, func(t *testing.T) {
+			if file == string(whole) {
+				t.Fatal("the case changes nothing")
+			}
+			fg := newFakeGitea()
+			r := newDNSReconciler(t, fg)
+			_, _, _ = fg.PutFile(ctx, "openova", "sovereign-regions", "main", dnsItemsPath(dnsTestFQDN), []byte(file), "")
+			_, held := r.standingDNSItems(ctx)
+			for what, err := range map[string]error{
+				"add":    r.syncDNSItems(ctx, "org-acme/wp", wp, true),
+				"remove": r.syncDNSItems(ctx, "org-acme/wp", nil, false),
+				"ensure": r.syncDNSItems(ctx, "", nil, true),
+				"read":   held,
+			} {
+				if err == nil || !strings.Contains(err.Error(), "restore it from its history, or delete it") {
+					t.Errorf("%s: %v, want an error that says what a person does", what, err)
+				}
+			}
+			if len(fg.commits) != 0 {
+				t.Errorf("%d commits over the file", len(fg.commits))
+			}
+		})
+	}
+	t.Run("a file written before the count existed keeps its items and gets the count", func(t *testing.T) {
 		fg := newFakeGitea()
 		r := newDNSReconciler(t, fg)
-		_, _, _ = fg.PutFile(ctx, "openova", "sovereign-regions", "main", dnsItemsPath(dnsTestFQDN), []byte(": not yaml ["), "")
-		if err := r.syncDNSItems(ctx, "org-acme/wp", wp, true); err != nil {
-			t.Fatal(err)
+		_, _, _ = fg.PutFile(ctx, "openova", "sovereign-regions", "main", dnsItemsPath(dnsTestFQDN), []byte(strings.Replace(string(whole), "      count: 1\n", "", 1)), "")
+		if err := r.syncDNSItems(ctx, "", nil, true); err != nil || len(fg.commits) != 1 {
+			t.Fatalf("err %v, %d commits, want one", err, len(fg.commits))
 		}
-		if got := dnsFile(t, fg); len(got) != 1 {
-			t.Fatalf("items = %#v", got)
+		if got := string(fg.commits[0].Files[0].Content); got != string(whole) {
+			t.Fatalf("written:\n%s\nwant:\n%s", got, whole)
 		}
 	})
 	t.Run("no fleet: no FQDN or one region", func(t *testing.T) {
