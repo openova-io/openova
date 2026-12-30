@@ -49,6 +49,12 @@ func TestHoldOf(t *testing.T) {
 		{name: "an end beyond the longest hold is cut", status: with(HoldUntilKey, at(400)), now: 24 * time.Hour, state: HoldOver, until: at(24)},
 		{name: "a lost end comes from start and hours", status: with(HoldUntilKey, ""), now: time.Hour, state: HoldStanding, until: at(6)},
 		{name: "a lost start still has its end", status: with(HoldStartedKey, "x"), now: time.Hour, state: HoldStanding, until: at(6)},
+		{name: "a start a year ahead counts from the pivot", status: pivoted(map[string]string{HoldStartedKey: at(8760), HoldUntilKey: at(8784), HoldHoursKey: "24"}), now: 48 * time.Hour, state: HoldOver, until: at(24)},
+		{name: "a pivot that ran again does not move the start", status: with("step."+PivotStep+".finishedAt", at(5)), now: 24 * time.Hour, state: HoldOver, until: at(6)},
+		{name: "without any start a far end is an error", status: map[string]string{HoldStartedKey: "x", HoldUntilKey: at(43800), HoldHoursKey: "1"}, now: 48 * time.Hour, err: true},
+		{name: "a start a year ahead without the pivot's end is an error", status: map[string]string{HoldStartedKey: at(8760), HoldUntilKey: at(8784), HoldHoursKey: "24"}, err: true},
+		{name: "a start two minutes ahead is another clock", status: pivoted(recorded), now: -2 * time.Minute, state: HoldStanding, until: at(6)},
+		{name: "a start ten minutes ahead is an error", status: pivoted(recorded), now: -10 * time.Minute, err: true},
 		{name: "a record nobody can read is an error", status: map[string]string{HoldStartedKey: "x", HoldUntilKey: "y"}, err: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

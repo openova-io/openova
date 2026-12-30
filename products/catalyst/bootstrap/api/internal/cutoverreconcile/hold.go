@@ -25,6 +25,10 @@ const (
 // maxHoldHours bounds a hold whatever its record says: no hold lasts longer.
 const maxHoldHours = 24
 
+// clockSlack is how far ahead of this clock the recorded start may lie: the
+// pivot's end may be written by another machine's clock.
+const clockSlack = 5 * time.Minute
+
 // HoldState says what the hold allows.
 type HoldState int
 
@@ -85,19 +89,18 @@ func HoldOf(status map[string]string, hours int, now time.Time) (Hold, error) {
 			HoldHoursKey:   strconv.Itoa(hours),
 		}), nil
 	}
-	// A key of the record that cannot be read is replaced by what the others
-	// say, and the whole is bounded: a damaged record holds too long, at most
-	// maxHoldHours, never for ever and never not at all.
+	// The start is the earlier of the two times that tell it, because a pivot
+	// that ran again ends later. The end is bounded from there, so a damaged
+	// record holds at most maxHoldHours. Without a start, or with one still to
+	// come, nothing bounds the end: an error, and a person sees it.
 	started, startErr := time.Parse(time.RFC3339, status[HoldStartedKey])
-	if startErr != nil {
+	if startErr != nil || (pivotErr == nil && pivoted.Before(started)) {
 		started, startErr = pivoted, pivotErr
 	}
 	until, untilErr := time.Parse(time.RFC3339, status[HoldUntilKey])
-	if startErr != nil {
-		if untilErr != nil {
-			return Hold{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read: %s is %q and %s is %q", HoldStartedKey, status[HoldStartedKey], HoldUntilKey, status[HoldUntilKey])
-		}
-		return hold(until, now, nil), nil
+	if startErr != nil || started.After(now.Add(clockSlack)) {
+		return Hold{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read: %s is %q, %s is %q and the end of %s is %q; the start must be a time that is not ahead of the clock (%s)",
+			HoldStartedKey, status[HoldStartedKey], HoldUntilKey, status[HoldUntilKey], PivotStep, status["step."+PivotStep+".finishedAt"], now.Format(time.RFC3339))
 	}
 	longest := started.Add(maxHoldHours * time.Hour)
 	if untilErr != nil {
