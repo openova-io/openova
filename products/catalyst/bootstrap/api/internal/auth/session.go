@@ -7,15 +7,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/sessions"
 )
 
 const (
@@ -171,22 +170,7 @@ func (c *Claims) UnmarshalJSON(data []byte) error {
 	case raw.OrgClaim != "":
 		c.Org = raw.OrgClaim
 	}
-	c.Audience = audienceOf(raw.AudClaim)
-	return nil
-}
-
-// audienceOf reads the claim aud: one string or a list of strings. Any
-// other shape gives no audience, and an agent token without one is refused by
-// the session check (session_rules.go).
-func audienceOf(raw json.RawMessage) []string {
-	var one string
-	if json.Unmarshal(raw, &one) == nil && one != "" {
-		return []string{one}
-	}
-	var many []string
-	if json.Unmarshal(raw, &many) == nil && len(many) > 0 {
-		return many
-	}
+	c.Audience = sessions.Audience(raw.AudClaim)
 	return nil
 }
 
@@ -244,7 +228,7 @@ type Config struct {
 	// so a tampered cookie is rejected before any JWKS validation.
 	CookieSecret string
 	// JWKSCache caches the realm's public keys.
-	JWKSCache *JWKSCache
+	JWKSCache *sessions.JWKSCache
 	// LocalPublicKey is catalyst-api's own RS256 public key (handover signer).
 	// When ValidateToken can't find a matching kid in JWKS, it falls back to
 	// this key — this lets catalyst-api accept its own self-signed session
@@ -327,111 +311,25 @@ func (c *Config) ExchangeCode(ctx context.Context, code, codeVerifier string) (a
 }
 
 // ValidateToken verifies the signature of rawToken with the API's own key or
-// the realm's key set, then holds the token to the rule of the key that
-// verified it (session_rules.go): the issuer, the kind, the client or the
-// audience, and an expiry that has not passed. It returns the parsed Claims.
+// the realm's key set, holds the token to the rule of the key that verified it
+// and asks the record whether its session was ended (sessions.Verifier, which
+// the services that take a session themselves use too). It returns the parsed
+// Claims.
 func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, error) {
-	// Split header.payload.sig
-	parts := strings.Split(rawToken, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("auth: malformed JWT (expected 3 parts, got %d)", len(parts))
-	}
-
-	// Decode header to get kid + alg
-	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil, fmt.Errorf("auth: decode JWT header: %w", err)
-	}
-	var header struct {
-		Kid string `json:"kid"`
-		Alg string `json:"alg"`
-	}
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		return nil, fmt.Errorf("auth: parse JWT header: %w", err)
-	}
-	if header.Alg != "RS256" {
-		return nil, fmt.Errorf("auth: unsupported alg %s (expected RS256)", header.Alg)
-	}
-
-	// First try our own self-signed session JWTs (no kid header).
-	// These are minted by handler/auth.go HandlePinVerify (issue #688) after
-	// a successful 6-digit code entry. Always try local first for low
-	// latency and to avoid an unnecessary JWKS fetch on the hot path.
-	var pubKey *rsa.PublicKey
-	own := false // the API's own key verifies the token, not the realm's
-	if c.LocalPublicKey != nil && (header.Kid == "" || header.Kid == c.LocalKeyID) {
-		own = true
-		pubKey = c.LocalPublicKey
-	} else {
-		if c.JWKSCache == nil {
-			return nil, fmt.Errorf("auth: no key verifies a token of kid %q", header.Kid)
-		}
-		// Fall back to Keycloak JWKS (Sovereign-side / legacy KC tokens).
-		keys, err := c.JWKSCache.Keys(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("auth: fetch JWKS: %w", err)
-		}
-
-		var matchedKey *jwksEntry
-		for i := range keys {
-			if keys[i].Kid == header.Kid {
-				matchedKey = &keys[i]
-				break
-			}
-		}
-		if matchedKey == nil {
-			// Last-resort fallback: try LocalPublicKey even if kid is set
-			// (some signers stamp a kid header).
-			if c.LocalPublicKey != nil {
-				pubKey, own = c.LocalPublicKey, true
-			} else {
-				return nil, fmt.Errorf("auth: no JWKS key for kid %q", header.Kid)
-			}
-		} else {
-			pubKey, err = jwkToRSAPublicKey(matchedKey)
-			if err != nil {
-				return nil, fmt.Errorf("auth: build RSA key from JWK: %w", err)
-			}
-		}
-	}
-
-	// Verify signature
-	signingInput := parts[0] + "." + parts[1]
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil, fmt.Errorf("auth: decode JWT signature: %w", err)
-	}
-	digest := sha256.Sum256([]byte(signingInput))
-	if err := rsa.VerifyPKCS1v15(pubKey, crypto_hash_SHA256, digest[:], sig); err != nil {
-		return nil, fmt.Errorf("auth: JWT signature invalid: %w", err)
-	}
-
-	// Parse claims
-	claims, err := parseJWTClaims(rawToken)
-	if err != nil {
+	if err := c.Verifier().Verify(ctx, rawToken); err != nil {
 		return nil, err
 	}
+	return parseJWTClaims(rawToken)
+}
 
-	// Issuer, kind, client or audience, and expiry.
-	s, err := readStamp(rawToken)
-	if err != nil {
-		return nil, err
+// Verifier is this API's session check. Another service gets the same one from
+// its document (sessions.Document).
+func (c *Config) Verifier() sessions.Verifier {
+	return sessions.Verifier{
+		Key: c.LocalPublicKey, KeyID: c.LocalKeyID, Issuer: c.LocalIssuer,
+		RealmKeys: c.JWKSCache, RealmIssuers: c.RealmIssuers, RealmClient: c.ClientID,
+		Ended: c.Ended,
 	}
-	if own {
-		err = s.ownToken(c.LocalIssuer, time.Now())
-	} else {
-		err = s.realmToken(c.RealmIssuers, c.ClientID, time.Now())
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	// The token is good; was its session ended since it was given?
-	if err := c.Ended.Check(ctx, s.endedSession(rawToken)); err != nil {
-		return nil, err
-	}
-
-	return claims, nil
 }
 
 // IssueSessionCookie writes a signed HttpOnly SameSite=Strict cookie
@@ -617,33 +515,6 @@ func parseJWTClaims(rawToken string) (*Claims, error) {
 	}
 	return &c, nil
 }
-
-// jwkToRSAPublicKey converts a JWK (n, e in base64url) to an *rsa.PublicKey.
-func jwkToRSAPublicKey(key *jwksEntry) (*rsa.PublicKey, error) {
-	nBytes, err := base64.RawURLEncoding.DecodeString(key.N)
-	if err != nil {
-		return nil, fmt.Errorf("decode JWK n: %w", err)
-	}
-	eBytes, err := base64.RawURLEncoding.DecodeString(key.E)
-	if err != nil {
-		return nil, fmt.Errorf("decode JWK e: %w", err)
-	}
-	// Pad eBytes to 4 bytes for binary.BigEndian.Uint32
-	if len(eBytes) < 4 {
-		padded := make([]byte, 4)
-		copy(padded[4-len(eBytes):], eBytes)
-		eBytes = padded
-	}
-	e := int(binary.BigEndian.Uint32(eBytes))
-	return &rsa.PublicKey{
-		N: new(big.Int).SetBytes(nBytes),
-		E: e,
-	}, nil
-}
-
-// crypto_hash_SHA256 is the crypto.Hash value for SHA-256. Imported this way
-// to avoid a dependency on the crypto package in the test surface.
-const crypto_hash_SHA256 = 5 // crypto.SHA256
 
 // Ensure unused imports don't cause compile issues.
 var _ = (&Config{}).authURL

@@ -24,9 +24,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -241,7 +242,7 @@ func main() {
 			LocalIssuer:  handler.SessionIssuer(),
 			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
 			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
-			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
+			JWKSCache:    sessions.NewJWKSCache(jwksURL, 10*time.Minute),
 			Ended:        ended, EndRealmSessions: endRealmSessions,
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
@@ -253,11 +254,8 @@ func main() {
 			}
 		}
 		h.SetAuthConfig(authCfg)
-		log.Info("auth: Keycloak session gate enabled",
-			"addr", kcAddr,
-			"realm", realm,
-			"client", authCfg.ClientID,
-		)
+		go publishSessionCheck(context.Background(), log, authCfg.Verifier(), jobauth.InCluster)
+		log.Info("auth: Keycloak session gate enabled", "addr", kcAddr, "realm", realm, "client", authCfg.ClientID)
 	}
 
 	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link), wired
@@ -958,15 +956,7 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: clientset build failed; skipping pubkey publish (#4114)", "err", err)
 		return
 	}
-	ns := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAMESPACE", "")
-	if ns == "" {
-		if b, rErr := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); rErr == nil {
-			ns = strings.TrimSpace(string(b))
-		}
-	}
-	if ns == "" {
-		ns = "catalyst-system"
-	}
+	ns := handoverPubkeyNamespace()
 	name := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAME", "catalyst-handover-jwt-public")
 	key := env("CATALYST_HANDOVER_PUBKEY_SECRET_KEY", "public.jwk")
 

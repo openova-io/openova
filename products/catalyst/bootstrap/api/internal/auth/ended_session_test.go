@@ -4,29 +4,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
-
-func TestEndedSessionNamesTheSession(t *testing.T) {
-	now := time.Now().Unix()
-	realm := stamp{Kind: typAccess, RealmSession: "s1", ID: "t1", IssuedAt: now, Expires: now + 300}
-	refreshed := realm
-	refreshed.ID = "t2"
-	if a, b := realm.endedSession("a"), refreshed.endedSession("b"); a.ID != b.ID || time.Until(a.Expires) < 7*time.Hour {
-		t.Errorf("a refreshed realm token: %+v and %+v; want one session, ended for the longest life", a, b)
-	}
-	own := stamp{Kind: "session", ID: "t1", Expires: now + 300}
-	if got := own.endedSession("a"); got.ID != "jti:t1" || got.Expires.Unix() != now+300 || !got.IssuedAt.IsZero() {
-		t.Errorf("the API's own token: %+v", got)
-	}
-	var bare stamp
-	if a, b := bare.endedSession("a"), bare.endedSession("b"); a.ID == b.ID || a.ID == "" {
-		t.Errorf("tokens without an id: %q and %q; want two different names", a.ID, b.ID)
-	}
-}
 
 func TestReturnHost(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "https://routed.example:8443/x", nil)

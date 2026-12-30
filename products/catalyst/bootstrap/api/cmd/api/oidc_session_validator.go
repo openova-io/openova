@@ -22,8 +22,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/sessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -62,7 +63,7 @@ func signInStep(tenants *handler.TenantIndex, f *k8scache.Factory) func(host str
 //
 // The closure reads the `catalyst_session` cookie, verifies its
 // signature against the handoverSigner's public RSA key, holds it to the
-// rule of the API's own sessions (auth.CheckOwnSession: this issuer, the kind
+// rule of the API's own sessions (sessions.CheckOwnSession: this issuer, the kind
 // "session", an expiry), and extracts
 // `email` + `realm_access.roles` (interpreted as groups for the
 // downstream OIDC id_token).
@@ -96,13 +97,13 @@ func makeSessionValidator(signer *handoverjwt.Signer, issuer string, ended *ende
 			log.Debug("oidc-provider: catalyst_session JWT invalid", "err", err)
 			return "", nil, errors.New("invalid catalyst_session JWT")
 		}
-		if err := auth.CheckOwnSession(cookie.Value, issuer); err != nil {
+		if err := sessions.CheckOwnSession(cookie.Value, issuer); err != nil {
 			log.Debug("oidc-provider: catalyst_session is not a session of this API", "err", err)
 			return "", nil, err
 		}
 		// An ended session gives no new sign-in, nor does one that nobody
 		// can check: the browser goes to the sign-in page.
-		if err := auth.CheckNotEnded(r.Context(), ended, cookie.Value); err != nil {
+		if err := sessions.CheckNotEnded(r.Context(), ended, cookie.Value); err != nil {
 			log.Info("oidc-provider: catalyst_session refused by the record of ended sessions", "err", err)
 			return "", nil, err
 		}

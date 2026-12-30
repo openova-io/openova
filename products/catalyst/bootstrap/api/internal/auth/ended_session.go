@@ -2,8 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,50 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/sessions"
 )
 
 // ErrSessionCheckUnavailable means that nobody can say whether the session was
 // ended: the server's record of ended sessions cannot be read. The request is
 // refused, but the session is not called invalid and its cookie stays.
 var ErrSessionCheckUnavailable = endedsessions.ErrUnavailable
-
-// endedSession names the session of a stamp for the record of ended sessions.
-//
-// A realm token is named by the sign-in server's session (sid): its refresh
-// gives a new token of the same session, and ending one token must end them
-// all, so its entry is kept for the longest life of a session. Any other token
-// is named by its id (jti), and one without an id by its own digest.
-func (s stamp) endedSession(rawToken string) endedsessions.Session {
-	session := endedsessions.Session{
-		Persons: []string{s.Email, s.Subject},
-		Expires: time.Unix(s.Expires, 0),
-	}
-	if s.IssuedAt > 0 {
-		session.IssuedAt = time.Unix(s.IssuedAt, 0)
-	}
-	switch {
-	case s.Kind == typAccess && s.RealmSession != "":
-		session.ID = "sid:" + s.RealmSession
-		session.Expires = time.Now().Add(endedsessions.Lifetime)
-	case s.ID != "":
-		session.ID = "jti:" + s.ID
-	default:
-		sum := sha256.Sum256([]byte(rawToken))
-		session.ID = "token:" + hex.EncodeToString(sum[:])
-	}
-	return session
-}
-
-// CheckNotEnded asks the record whether the session of rawToken was ended. The
-// caller has verified the token.
-func CheckNotEnded(ctx context.Context, record *endedsessions.Record, rawToken string) error {
-	s, err := readStamp(rawToken)
-	if err != nil {
-		return err
-	}
-	return record.Check(ctx, s.endedSession(rawToken))
-}
 
 // EndSessions ends every session that the request carries, on every replica: a
 // browser of the console can hold two, the realm's token in the Authorization
@@ -88,18 +50,18 @@ func (c *Config) EndSessions(r *http.Request) error {
 }
 
 func (c *Config) endSession(ctx context.Context, rawToken string) error {
-	s, err := readStamp(rawToken)
+	s, err := sessions.ReadStamp(rawToken)
 	if err != nil {
 		return err
 	}
-	return c.Ended.End(ctx, s.endedSession(rawToken))
+	return c.Ended.End(ctx, s.EndedSession(rawToken))
 }
 
 // realmSessionsTimeout bounds the sign-in server's part of a sign-out.
 const realmSessionsTimeout = 4 * time.Second
 
 func (c *Config) endRealmSessions(ctx context.Context, rawToken string) {
-	s, err := readStamp(rawToken)
+	s, err := sessions.ReadStamp(rawToken)
 	if err != nil || s.Email == "" || c.EndRealmSessions == nil {
 		return
 	}

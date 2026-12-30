@@ -7,7 +7,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"

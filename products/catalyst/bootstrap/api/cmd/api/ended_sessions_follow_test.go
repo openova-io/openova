@@ -1,15 +1,16 @@
-package endedsessions_test
+package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 // The record is down when a grant is changed: the sessions of the person are
@@ -19,19 +20,23 @@ func TestEndPersonUntilWrittenOutlastsAnOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := endedsessionstest.NewMemory()
 		record := endedsessions.New(store)
-		old := session("jti:old", time.Now().Add(-time.Hour), "ada@example.com")
+		old := endedsessions.Session{ID: "jti:old", Persons: []string{"ada@example.com"}, IssuedAt: time.Now().Add(-time.Hour), Expires: time.Now().Add(endedsessions.Lifetime)}
 		ctx, cancel := context.WithCancel(context.Background())
 
 		store.SetDown(true)
 		record.EndPersonUntilWritten(ctx, log, "ada@example.com")
 		cancel()
 		time.Sleep(10 * time.Minute)
-		want(t, "during the outage", record.Check(context.Background(), old), endedsessions.ErrUnavailable)
+		if err := record.Check(context.Background(), old); !errors.Is(err, endedsessions.ErrUnavailable) {
+			t.Errorf("%s: %v; want %v", "during the outage", err, endedsessions.ErrUnavailable)
+		}
 
 		store.SetDown(false)
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		want(t, "after the outage", record.Check(context.Background(), old), endedsessions.ErrEnded)
+		if err := record.Check(context.Background(), old); !errors.Is(err, endedsessions.ErrEnded) {
+			t.Errorf("%s: %v; want %v", "after the outage", err, endedsessions.ErrEnded)
+		}
 	})
 }
 
