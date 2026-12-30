@@ -95,21 +95,21 @@ guard so both agree on the host.
 {{- end -}}
 
 {{- /*
-agenity.phonesHost — the host under which the app on a phone reaches this
-workspace, empty when phones are off or there is no host.
+agenity.directHost — the host under which phones and invited Agenities come
+straight to this workspace, empty when that is off or there is no host.
 */ -}}
-{{- define "agenity.phonesHost" -}}
-{{- if .Values.phones.enabled -}}
+{{- define "agenity.directHost" -}}
+{{- if .Values.direct.enabled -}}
 {{- include "agenity.gateHostname" . -}}
 {{- end -}}
 {{- end -}}
 
 {{- /*
-agenity.phonesRule — the rule of the HTTPRoute that sends the two paths of the
-phones to their own port. It goes past the sign-in gate, and may do that only
-because nothing but phones is answered there.
+agenity.directRule — the rule of the HTTPRoute that sends the three paths of
+guests to their own port. It goes past the sign-in gate, and may do that only
+because nothing but guests with a key is answered there.
 */ -}}
-{{- define "agenity.phonesRule" -}}
+{{- define "agenity.directRule" -}}
 - matches:
     - path:
         type: PathPrefix
@@ -117,9 +117,12 @@ because nothing but phones is answered there.
     - path:
         type: Exact
         value: /phone
+    - path:
+        type: Exact
+        value: /join
   backendRefs:
     - name: {{ include "agenity.fullname" . | quote }}
-      port: {{ .Values.phones.port }}
+      port: {{ .Values.direct.port }}
 {{- end -}}
 
 {{- /*

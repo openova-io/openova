@@ -15,7 +15,7 @@
 #      every Pod of every namespace and of every cluster of the mesh.
 #   7. In a namespace that is shared with others (networkPolicy.egress.denyCluster)
 #      the workspace still reaches the program that creates the Pods, and no other
-#      Pod. The phones' port stays the gateway's, and closed to an agent's Pod.
+#      Pod. The guests' port stays the gateway's, and closed to an agent's Pod.
 #
 # The rendered policies are read as Cilium's documentation says: a denial wins,
 # an admission is needed, NotIn also means a Pod without the key, a selector
@@ -212,7 +212,7 @@ echo "[agent-pods-network] Case 7: in a namespace that is shared with others"
 # What an Organization opens for calls out of every Pod of its namespace.
 rest_of_the_organization='
 {"endpointSelector":{},"egress":[{"toEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}]},{"toEntities":["kube-apiserver"]}]}'
-load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set networkPolicy.egress.denyCluster=true --set phones.enabled=true
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set networkPolicy.egress.denyCluster=true --set direct.enabled=true
 rules+="$rest_of_the_organization"
 second="$(jq -c '. + {"app.kubernetes.io/instance": "second"}' <<<"$program")"
 elsewhere="$(jq -c '. + {"io.kubernetes.pod.namespace": "other"}' <<<"$program")"
@@ -226,10 +226,10 @@ for one in "$other" "$gate" "$agent" "$second" "$elsewhere" "$in_vcluster"; do
   done
 done
 expect refused "the workspace calls the Kubernetes API" out "$workspace" kube-apiserver 443
-expect reached "the gateway to the phones' port" in "$workspace" ingress 8083
+expect reached "the gateway to the guests' port" in "$workspace" ingress 8083
 expect refused "the gateway to the page" in "$workspace" ingress 8080
 expect refused "the gateway to the agents' tools" in "$workspace" ingress 9090
-expect refused "an agent's Pod to the phones' port" in "$workspace" "$agent" 8083
+expect refused "an agent's Pod to the guests' port" in "$workspace" "$agent" 8083
 expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
 # Without agents in Pods of their own the program is a Pod like every other one.
 load --set networkPolicy.egress.denyCluster=true

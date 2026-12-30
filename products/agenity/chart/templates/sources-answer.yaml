@@ -1,0 +1,129 @@
+{{- /*
+helm test: does each model that the installation brings, with a key of its own, answer through an
+agent? The Pod runs an Agenity of its own (files/sources-answer.py) with the entries and keys of the
+workspace, and is gone from the workspace's Service and policies by its name label. Its policy opens
+the addresses of these sources and nothing else, so it says as well whether the way is open.
+*/ -}}
+{{- $models := list }}{{- $hosts := list }}
+{{- range $entry := .Values.register }}
+{{- if and (eq (toString $entry.kind) "provider") $entry.key_file $entry.models }}
+{{- range $entry.models }}{{- $models = append $models (printf "%s/%s" $entry.id .id) }}{{- end }}
+{{- range $kind, $address := $entry.offers }}{{- with $address }}{{- $hosts = append $hosts (urlParse (toString .)).hostname }}{{- end }}{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $models .Values.keys }}
+{{- $name := printf "%s-sources-answer" (include "agenity.fullname" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+data:
+  sources-answer.py: |
+    {{- .Files.Get "files/sources-answer.py" | nindent 4 }}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: agenity-sources-answer
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  egress:
+    - toFQDNs:
+        {{- range uniq $hosts }}
+        - matchName: {{ . | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.networkPolicy.egress.httpsPort | quote }}
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+{{- end }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: agenity-sources-answer
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    catalyst.openova.io/blueprint: bp-agenity
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    fsGroup: 1000
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: try
+      image: {{ include "agenity.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: [python3, -I, /try/sources-answer.py]
+      env:
+        - name: TRY_MODELS
+          value: {{ join " " $models | quote }}
+        - name: PYTHONUNBUFFERED
+          value: "1"
+      securityContext:
+        {{- include "agenity.helperSecurityContext" . | nindent 8 }}
+      {{- with .Values.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumeMounts:
+        - name: script
+          mountPath: /try
+          readOnly: true
+        - name: room
+          mountPath: /tmp
+        - name: register
+          mountPath: /etc/agenity/register
+          readOnly: true
+        - name: keys
+          mountPath: /etc/agenity/keys
+          readOnly: true
+  volumes:
+    - name: script
+      configMap:
+        name: {{ $name }}
+    - name: room
+      emptyDir: {}
+    - name: register
+      configMap:
+        name: {{ include "agenity.fullname" . }}-register
+    - name: keys
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: {{ include "agenity.fullname" . }}-keys
+{{- end }}

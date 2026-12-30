@@ -424,9 +424,9 @@ redirect keeps the scheme of the request.
             path:
               type: ReplaceFullPath
               replaceFullPath: {{ printf "%s?token=%s" ($g.spaTokenSeed.dashboardPath | default "/app/") ($g.spaTokenSeed.value | default "sso") | quote }}
-    {{- if include "agenity.phonesHost" . }}
-    # Past the gate: the phones of this workspace (values.yaml, phones).
-    {{- include "agenity.phonesRule" . | nindent 4 }}
+    {{- if include "agenity.directHost" . }}
+    # Past the gate: the guests of this workspace (values.yaml, direct).
+    {{- include "agenity.directRule" . | nindent 4 }}
     {{- end }}
     - matches:
         - path:

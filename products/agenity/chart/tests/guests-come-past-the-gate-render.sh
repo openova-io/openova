@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# bp-agenity — the phones of a workspace come past its sign-in gate, and nothing
-# else does.
+# bp-agenity — phones and invited Agenities come past the sign-in gate of a
+# workspace, and nothing else does.
 #
-#   1. Without phones.enabled there is no port, no route and no value for them.
-#   2. With it the gateway sends exactly /v2/rooms and /phone to the phones' port,
+#   1. Without direct.enabled there is no port, no route and no value for them.
+#   2. With it the gateway sends exactly /v2/rooms, /phone and /join to their port,
 #      and everything else to the gate.
 #   3. The gateway may call that one port of the workspace and no other.
-#   4. The daemon listens there, and the code on the page names the public host.
+#   4. The daemon listens there, and a code or an invitation names the public host.
 
 set -euo pipefail
 
@@ -31,22 +31,23 @@ fail() {
 
 same() { [ "$2" = "$3" ] || fail "$1: '$2', not '$3'"; }
 
-echo "[phones-come-past-the-gate] Case 1: off"
+echo "[guests-come-past-the-gate] Case 1: off"
 off="$(render)"
-if grep -niE "phones|/v2/rooms|8083" <<<"$off"; then fail "something of the phones is there without phones.enabled"; fi
+if grep -niE "/v2/rooms|_DIRECT_|8083" <<<"$off"; then fail "something for guests is there without direct.enabled"; fi
 
-echo "[phones-come-past-the-gate] Case 2: the routes"
-on="$(render --set phones.enabled=true)"
+echo "[guests-come-past-the-gate] Case 2: the routes"
+on="$(render --set direct.enabled=true)"
 same "the paths to the workspace itself" \
   "$(yq -N 'select(.kind == "HTTPRoute") | .spec.rules[] | select(.backendRefs[0].name == "agenity-bp-agenity") | (.matches[].path | .type + " " + .value) + " " + (.backendRefs[0].port | tostring)' <<<"$on" | sort)" \
-  "Exact /phone 8083
+  "Exact /join 8083
+Exact /phone 8083
 PathPrefix /v2/rooms 8083"
 same "the paths to the gate" \
   "$(yq -N 'select(.kind == "HTTPRoute") | .spec.rules[] | select(.backendRefs[0].name == "oidc-gate-agenity-acme") | .matches[].path | .type + " " + .value' <<<"$on")" \
   "PathPrefix /"
-same "the port of the Service" "$(yq -N 'select(.kind == "Service" and .metadata.name == "agenity-bp-agenity") | .spec.ports[] | select(.name == "phones") | (.port | tostring) + " " + .targetPort' <<<"$on")" "8083 phones"
+same "the port of the Service" "$(yq -N 'select(.kind == "Service" and .metadata.name == "agenity-bp-agenity") | .spec.ports[] | select(.name == "direct") | (.port | tostring) + " " + .targetPort' <<<"$on")" "8083 direct"
 
-echo "[phones-come-past-the-gate] Case 3: the gateway's way to the Pod"
+echo "[guests-come-past-the-gate] Case 3: the gateway's way to the Pod"
 policy='select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-only-the-gate") | .spec.ingressDeny'
 same "what the gateway may not call" "$(yq -N "$policy"'[] | select(.fromEntities[] == "ingress") | .toPorts[].ports[] | (.port | tostring) + "-" + (.endPort | tostring) + " " + .protocol' <<<"$on")" "1-8082 ANY
 8084-65535 ANY"
@@ -54,8 +55,8 @@ same "who may call nothing" "$(yq -N "$policy"'[] | select(has("toPorts") | not)
 world"
 same "the other refusals" "$(yq -N -o json -I 0 "$policy"' | map(select(has("fromEndpoints")))' <<<"$on")" "$(yq -N -o json -I 0 "$policy"' | map(select(has("fromEndpoints")))' <<<"$off")"
 
-echo "[phones-come-past-the-gate] Case 4: the daemon"
-same "its values" "$(yq -N 'select(.kind == "StatefulSet") | .spec.template.spec.containers[].env[] | select(.name == "CHEPHERD_PHONES_*") | .name + "=" + .value' <<<"$on")" "CHEPHERD_PHONES_LISTEN=:8083
-CHEPHERD_PHONES_ADDRESS=https://agenity.acme.example.com"
+echo "[guests-come-past-the-gate] Case 4: the daemon"
+same "its values" "$(yq -N 'select(.kind == "StatefulSet") | .spec.template.spec.containers[].env[] | select(.name == "AGENITY_DIRECT_*") | .name + "=" + .value' <<<"$on")" "AGENITY_DIRECT_LISTEN=:8083
+AGENITY_DIRECT_ADDRESS=https://agenity.acme.example.com"
 
-echo "PASS: only the phones come past the gate, to a port of their own"
+echo "PASS: only guests come past the gate, to a port of their own"

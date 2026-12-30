@@ -200,16 +200,16 @@ spec:
               containerPort: {{ .Values.service.port }}
             - name: mcp
               containerPort: {{ include "agenity.mcpPort" . }}
-            {{- if include "agenity.phonesHost" . }}
-            - name: phones
-              containerPort: {{ .Values.phones.port }}
+            {{- if include "agenity.directHost" . }}
+            - name: direct
+              containerPort: {{ .Values.direct.port }}
             {{- end }}
           env:
-            {{- with include "agenity.phonesHost" . }}
-            # The phones' own port, and the address that the code on the page names.
-            - name: CHEPHERD_PHONES_LISTEN
-              value: {{ printf ":%v" $.Values.phones.port | quote }}
-            - name: CHEPHERD_PHONES_ADDRESS
+            {{- with include "agenity.directHost" . }}
+            # The guests' own port, and the address that a code or an invitation names.
+            - name: AGENITY_DIRECT_LISTEN
+              value: {{ printf ":%v" $.Values.direct.port | quote }}
+            - name: AGENITY_DIRECT_ADDRESS
               value: {{ printf "https://%s" . | quote }}
             {{- end }}
             {{- if .Values.agent.forceLocalSpawner }}
