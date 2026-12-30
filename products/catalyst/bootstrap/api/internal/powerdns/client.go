@@ -307,16 +307,16 @@ func (c *Client) DeleteZone(ctx context.Context, name string) error {
 // REPLACE is idempotent: PowerDNS replaces the entire rrset with the
 // supplied records, so re-calling with the same set is a no-op.
 type RRSet struct {
-	Name       string    `json:"name"`              // e.g. "console.t110.omani.works."
-	Type       string    `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
-	TTL        int       `json:"ttl"`               // seconds
-	ChangeType string    `json:"changetype"`        // "REPLACE" or "DELETE"
-	Records    []Record  `json:"records,omitempty"` // omitempty so DELETE works without empty array
+	Name       string   `json:"name"`              // e.g. "console.t110.omani.works."
+	Type       string   `json:"type"`              // "A" / "AAAA" / "CNAME" / "TXT"
+	TTL        int      `json:"ttl"`               // seconds
+	ChangeType string   `json:"changetype"`        // "REPLACE" or "DELETE"
+	Records    []Record `json:"records,omitempty"` // omitempty so DELETE works without empty array
 }
 
 // Record is a single resource record inside an RRSet.
 type Record struct {
-	Content  string `json:"content"`  // e.g. "49.12.16.160"
+	Content  string `json:"content"` // e.g. "49.12.16.160"
 	Disabled bool   `json:"disabled"`
 }
 

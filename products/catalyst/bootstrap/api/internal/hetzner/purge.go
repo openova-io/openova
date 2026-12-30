@@ -1133,7 +1133,7 @@ func (v VerifyReport) AsMap() map[string][]string {
 // `catalyst.openova.io/sovereign=<fqdn>`. Resources with names starting
 // `bastion` are hard-excluded so the canonical break-glass infrastructure
 // (bastion-IP, mothership bastion SSH key, etc. — same protection rule as
-// the HCS port per memory feedback_hcs_kom4dc_wipe_cascade_quirks) is
+// the wipe of the Huawei provider) is
 // never flagged as a residual.
 //
 // Returns ok=true + an empty VerifyReport iff the post-wipe scan found
