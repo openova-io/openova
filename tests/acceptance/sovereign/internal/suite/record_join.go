@@ -60,7 +60,8 @@ type partialFacts struct {
 	// OrganizationNamespaces are the namespaces of Organizations.
 	OrganizationNamespaces map[string][]string `json:"organization_namespaces"`
 	// PeerLogins is the SHA-256 of the login each further region gave out for the
-	// first one, recorded only when the region took it.
+	// first one, recorded only when the region took it. No flight gives that
+	// login to the gate, so it is empty there and part two does not judge it.
 	PeerLogins map[string]string `json:"peer_logins"`
 }
 

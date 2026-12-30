@@ -1507,7 +1507,7 @@ Part two of a judgment signs in as the owner with a mailed code (`tests/acceptan
 | `NOT JUDGED` at a clause about the parent's access | The installation's own report did not say it: a region or a fact was not read, or the report is older than five minutes. The reason is in the step | Read the block "The parent's access" on the console's Sovereignty card; it names the region and why. Then the log of catalyst-api. Never read it as out |
 | FAIL at a clause about the parent's access | The installation says that its parent can still get in this way | A finding of the parent release: the card names the region and the way |
 | part one: `the report says ... the cluster says ...` | The installation tells its owner something else than its clusters show | A fault of the report, whatever the cutover did. Part two cannot be trusted before it is repaired |
-| FAIL at the login the parent had for the first region | That second login still works in the further region, or part one was not given it | A finding of the parent release; or lay `<region id>.peer.kubeconfig` into the folder of the old logins for both parts |
+| `NOT JUDGED` at the login the parent had for the first region | That second login of a further region is not given to the gate | Nothing in the flight. Whether it still works is not known from part two |
 
 ### 2.33 People sign in again after the parent's release (session-key-renew)
 

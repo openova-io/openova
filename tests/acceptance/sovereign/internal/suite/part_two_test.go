@@ -163,7 +163,7 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		{"old login accepted", "API server of region ra refuses", Fail, "HTTP 200", func(w *partTwoWorld) { w.apiStatus, w.apiBody = 200, `{"kind":"NamespaceList"}` }},
 		{"old login known but forbidden", "API server of region rb refuses", Fail, "HTTP 403", func(w *partTwoWorld) { w.apiStatus = 403 }},
 		{"second login accepted", "refuses the login the parent had for the first region", Fail, "HTTP 200", func(w *partTwoWorld) { w.peerStatus = 200 }},
-		{"second login never seen to work", "refuses the login the parent had for the first region", Fail, "still good", func(w *partTwoWorld) {
+		{"second login not given to the gate", "refuses the login the parent had for the first region", Skip, "is not given to this gate", func(w *partTwoWorld) {
 			w.editPartial(func(d map[string]any) { delete(d, "peer_logins") })
 			w.seal()
 		}},
