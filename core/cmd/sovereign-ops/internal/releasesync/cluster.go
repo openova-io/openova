@@ -43,7 +43,7 @@ func inCluster() (*apiServer, error) {
 		client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}, nil
 }
 
-// Nodes lists the region's nodes and kubelet versions. An answer that is not
+// Nodes lists the region's nodes, kubelet versions and platforms. An answer that is not
 // 2xx, and an empty list (a region always has a node), are errors.
 func (a *apiServer) Nodes(ctx context.Context) ([]Node, error) {
 	const path = "/api/v1/nodes"
@@ -75,7 +75,9 @@ func (a *apiServer) Nodes(ctx context.Context) ([]Node, error) {
 			} `json:"metadata"`
 			Status struct {
 				NodeInfo struct {
-					KubeletVersion string `json:"kubeletVersion"`
+					KubeletVersion  string `json:"kubeletVersion"`
+					OperatingSystem string `json:"operatingSystem"`
+					Architecture    string `json:"architecture"`
 				} `json:"nodeInfo"`
 			} `json:"status"`
 		} `json:"items"`
@@ -88,7 +90,11 @@ func (a *apiServer) Nodes(ctx context.Context) ([]Node, error) {
 	}
 	nodes := make([]Node, 0, len(list.Items))
 	for _, it := range list.Items {
-		nodes = append(nodes, Node{Name: it.Metadata.Name, Kubelet: it.Status.NodeInfo.KubeletVersion})
+		n, i := Node{Name: it.Metadata.Name, Kubelet: it.Status.NodeInfo.KubeletVersion}, it.Status.NodeInfo
+		if i.OperatingSystem != "" && i.Architecture != "" {
+			n.Platform = i.OperatingSystem + "/" + i.Architecture
+		}
+		nodes = append(nodes, n)
 	}
 	return nodes, nil
 }

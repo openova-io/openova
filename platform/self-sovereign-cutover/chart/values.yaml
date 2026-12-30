@@ -870,18 +870,14 @@ closureCopy:
   # candidateKit is this region's; a follower's copy uses its own CATALOG_URL.
   candidate: ""
   candidateKit: ""
-  # Where the artifacts of other registries are read, by the rule the nodes
-  # pull by: REGISTRY_PROXY_PROJECTS_JSON (registry to its project),
-  # ORIGIN_PROXY_ENDPOINTS_JSON (registry to the address it is read at) and
-  # REGISTRY_PATH_XPKG, as slot 06a passes them. The two JSON values are taken as
-  # text and as the object Flux makes of that text. An artifact
-  # none of them says a source for stops the step with its name. An empty
+  # Which registry an artifact of another registry is of: REGISTRY_PROXY_PROJECTS_JSON
+  # (registry to its project) and REGISTRY_PATH_XPKG, as slot 06a passes them. It
+  # is read at that registry itself, without a login unless the Sovereign's own
+  # pull secret holds one for it, and never through a project of originHost. The
+  # JSON value is taken as text and as the object Flux makes of that text. An
+  # artifact neither says a source for stops the step with its name. An empty
   # proxyProjectsJSON reads every artifact from originHost at its path.
-  # originProxyEndpointsJSON is this region's: it depends on the region's cloud,
-  # so step 3 reads a follower's from that follower's own
-  # flux-system/sovereign-variables.
   proxyProjectsJSON: ""
-  originProxyEndpointsJSON: ""
   xpkgPath: "proxy-xpkg"
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).

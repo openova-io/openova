@@ -137,7 +137,15 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	for f := strings.Fields(strings.ReplaceAll(string(m[1]), `"`, "")); len(f) > 1; f = f[2:] {
 		chartVars[f[1]], wantImages[f[0]] = f[0], "image-of-"+f[0]
 	}
+	// The variable of the pull secrets of a session pod, by the name the chart gives it.
+	pull := regexp.MustCompile(`- name: (ACCESS_\w+)\n\s+value: \{\{ join "," \$pull `).FindSubmatch(tpl)
+	if pull == nil {
+		t.Fatal("the controller's Deployment hands it no pull secrets for the session pods")
+	}
 	images := func(name string) string {
+		if name == string(pull[1]) {
+			return "ghcr-pull, second,"
+		}
 		if k, ok := chartVars[name]; ok {
 			return "image-of-" + k
 		}
@@ -149,6 +157,9 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	}
 	if len(wantImages) != 6 || wantImages["browser"] == "" || wantImages["toolDbDesktop"] == "" || !reflect.DeepEqual(r.Env.Images, wantImages) {
 		t.Fatalf("main reads the images %v, the chart sets %v", r.Env.Images, chartVars)
+	}
+	if want := []string{"ghcr-pull", "second"}; !reflect.DeepEqual(r.Env.PullSecrets, want) {
+		t.Fatalf("the session pods get the pull secrets %q, want %q", r.Env.PullSecrets, want)
 	}
 	// The ingest reviews by the rule file: a cleared history is found.
 	if r.Ingest.Review == nil {

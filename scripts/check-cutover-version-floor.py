@@ -9,7 +9,7 @@ agree; it says nothing about whether the number is high enough to be correct.
 
 WHAT THE FLOOR BUYS — TWO DEFECTS OF THE SAME CLASS, AND THE FLOOR IS THE LATER.
 
-(a) Below 0.1.171 step-06's SECONDARY leg reads its pivot back exactly once,
+(a) Below 0.1.171 helmrepository-patches' SECONDARY leg reads its pivot back exactly once,
     immediately after patching, and the owning Kustomization re-applies the
     frozen pre-cutover Git artifact ~55s later. The leg measures the *patch* and
     records it as the *pivot*. #5710 replaced that with
@@ -19,7 +19,7 @@ WHAT THE FLOOR BUYS — TWO DEFECTS OF THE SAME CLASS, AND THE FLOOR IS THE LATE
 
 (b) Below 0.1.172 the cutover pivots the vcluster-system/loft chart source in
     the PRIMARY REGION ONLY (#5650), leaving region B pointed at charts.loft.sh
-    after `cutoverComplete=true`. Step-08's timed deny-egress hold does not catch
+    after `cutoverComplete=true`. egress-block-test's timed deny-egress hold does not catch
     it either, because a dormant dependency is not exercised during the window.
 
 Both are the same class: a live tether behind a green cutover. The floor is
