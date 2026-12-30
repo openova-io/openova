@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,54 @@ func (a *auditAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = map[string]any{"error": "scope-not-found"}
 	}
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// The scanner reports a Deployment only through a ReplicaSet that has a Pod
+// (CMP-G14 waits for that report), so the seed has one replica. Everything the
+// enforcing policies read stays as in cmp-bad, and no process ever runs.
+func TestPrivilegedSeedHasOnePodThatNeverRuns(t *testing.T) {
+	type manifest struct {
+		Metadata struct {
+			Name, Namespace string
+			Labels          map[string]string
+		}
+		Spec struct {
+			Replicas *int
+			Selector struct{ MatchLabels map[string]string }
+			Template struct {
+				Metadata struct{ Labels map[string]string }
+				Spec     struct{ Containers []map[string]any }
+			}
+		}
+	}
+	read := func(text string) (m manifest) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(fmt.Sprintf(text, "ns-1", "registry.test/engine:v1")), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Spec.Replicas == nil || len(m.Spec.Template.Spec.Containers) != 1 {
+			t.Fatalf("the seed states no replicas or not one container: %+v", m)
+		}
+		return m
+	}
+	bad, priv := read(seedManifest), read(privilegedManifest)
+	if *bad.Spec.Replicas != 0 {
+		t.Errorf("cmp-bad has %d replicas, want 0", *bad.Spec.Replicas)
+	}
+	if *priv.Spec.Replicas != 1 {
+		t.Errorf("cmp-priv has %d replicas, want 1: the scanner reports nothing for a ReplicaSet with no Pod", *priv.Spec.Replicas)
+	}
+	if priv.Metadata.Name != privilegedSeed || priv.Metadata.Namespace != "ns-1" || !reflect.DeepEqual(priv.Metadata.Labels, bad.Metadata.Labels) ||
+		priv.Spec.Selector.MatchLabels["app"] != privilegedSeed || priv.Spec.Template.Metadata.Labels["app"] != privilegedSeed ||
+		priv.Spec.Template.Metadata.Labels["policy.cilium.io/enforced"] != "true" {
+		t.Errorf("cmp-priv is not cmp-bad renamed: %+v", priv)
+	}
+	want := bad.Spec.Template.Spec.Containers[0]
+	want["command"] = []any{"/cmp-no-such-binary"}
+	want["securityContext"] = map[string]any{"privileged": true}
+	if got := priv.Spec.Template.Spec.Containers[0]; !reflect.DeepEqual(got, want) {
+		t.Errorf("the container of cmp-priv is %v, want %v", got, want)
+	}
 }
 
 func TestConfigAudit(t *testing.T) {

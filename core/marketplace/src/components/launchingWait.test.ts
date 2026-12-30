@@ -1,6 +1,7 @@
 // launchingWait.test.ts — the wait after "Launch my Organization" (BSS-610):
-// the page names the measured time, shows the step that runs, asks until the
-// console answers and forwards by itself with a token that is still valid.
+// the page shows the step that runs, asks until the console answers and
+// forwards by itself with a token that is still valid. After the longest time
+// that was measured it also offers a way in of the customer's own (SOV-659).
 
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +53,8 @@ const stages = () =>
     (e.textContent ?? '').replace(/\s+/g, ' ').trim(),
     e.getAttribute('data-status'),
   ]);
+const announced = () => (document.querySelector('[role="status"]')?.textContent ?? '').trim();
+const wayIn = () => document.querySelector<HTMLAnchorElement>('[data-testid="launching-open-console"]');
 const statusOf = (name: string) => stages().find(([t]) => t!.includes(name))?.[1];
 
 async function settle() {
@@ -126,10 +129,10 @@ describe('the wait for the console', () => {
     expect(count(READY)).toBe(asked);
   });
 
-  it('names the measured time and promises neither a minute nor a mail', async () => {
+  it('promises no number of minutes and no mail, and says when it takes longer', async () => {
     await open();
     await connect();
-    expect(text()).toContain('usually takes 6 to 8 minutes');
+    expect(text()).toContain('usually takes several minutes');
     expect(text()).not.toContain('taking longer than usual');
     await wait(8 * MIN);
     expect(text()).not.toContain('taking longer than usual');
@@ -138,7 +141,7 @@ describe('the wait for the console', () => {
     expect(text()).toContain('opens by itself the moment it answers');
     // the step that runs stays in sight
     expect(statusOf('Provisioning vCluster')).toBe('running');
-    expect(text()).not.toMatch(/under a minute|email/i);
+    expect(text()).not.toMatch(/under a minute|\d+ (to \d+ )?minutes|email/i);
   });
 
   it('shows what is still awaited when the workflow is done and the certificate is not', async () => {
@@ -157,15 +160,42 @@ describe('the wait for the console', () => {
     expect(forwards).toHaveLength(1);
   });
 
-  it('lets the customer open the console by hand only after the expected time', async () => {
+  it('offers no way in before the longest measured time, then a link beside the wait (SOV-659)', async () => {
     await open();
-    const button = () => document.querySelector<HTMLButtonElement>('[data-testid="launching-open-anyway"]');
-    await wait(7 * MIN);
-    expect(button()).toBeNull();
-    await wait(2 * MIN);
-    button()!.click();
-    await settle();
+    await wait(8 * MIN);
+    expect(document.querySelectorAll('a, button')).toHaveLength(0);
+    await wait(2_000);
+    const link = wayIn()!;
+    // the sign-in of the console, in a new tab, and no token for a host that
+    // has not answered
+    expect(link.href).toBe(`${HOST}/login`);
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toContain('noopener');
+    expect(text()).toContain("If that tab shows an error, your console isn't ready yet");
+    // a console the probe never sees: the link stays and the page keeps asking
+    const asked = count(READY);
+    await wait(60 * MIN);
+    expect(wayIn()).not.toBeNull();
+    expect(count(READY)).toBeGreaterThan(asked);
+    expect(forwards).toEqual([]);
+    consoleAnswers();
+    await wait(8_000);
     expect(forwards).toEqual([forwardOf('tok-hand')]);
+    expect(wayIn()).toBeNull();
+  });
+
+  it('tells a screen reader each change the page makes by itself', async () => {
+    await open();
+    const region = document.querySelector('[role="status"]');
+    expect(region).not.toBeNull();
+    expect(announced()).toBe('');
+    await wait(8 * MIN + 2_000);
+    expect(announced()).toContain('taking longer than usual');
+    consoleAnswers();
+    await wait(8_000);
+    expect(announced()).toBe('Opening your console…');
+    // one region for the whole wait, not a new one with each text
+    expect(document.querySelector('[role="status"]')).toBe(region);
   });
 
   it('shows no invented step while no status is known, and still forwards', async () => {
@@ -186,6 +216,8 @@ describe('the wait for the console', () => {
     await connect();
     expect(text()).toContain('Something went wrong at the Provisioning vCluster stage');
     expect(stages()).toHaveLength(1);
+    expect(announced()).toBe("Provisioning didn't finish. Something went wrong at the Provisioning vCluster stage.");
+    expect([...document.querySelectorAll('a, button')].map((e) => e.textContent!.trim())).toEqual(['Try again', 'Back to checkout']);
     consoleAnswers();
     await wait(10 * MIN);
     expect(forwards).toEqual([]);
@@ -207,7 +239,7 @@ describe('the wait for the console', () => {
   it('says so when the address of the console is missing, and asks nothing', async () => {
     await open('', '');
     await wait(MIN);
-    expect(text()).not.toContain('6 to 8 minutes');
+    expect(text()).not.toContain('several minutes');
     expect(reads).toEqual([]);
     expect(forwards).toEqual([]);
   });
