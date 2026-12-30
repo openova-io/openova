@@ -72,14 +72,11 @@ spec:
     {{- if include "agenity.directHost" . }}
     {{- $direct := int .Values.direct.port }}
     - fromEntities:
+        - remote-node
         - world
-    # The gateway calls the port of the guests itself, and no other one. It
-    # arrives as ingress or as remote-node, and the Organization's own policy
-    # admits both: a gateway whose calls carry the address of its node, on
-    # another node or in another region, is a remote-node.
+    # The gateway calls the port of the guests itself, and no other one.
     - fromEntities:
         - ingress
-        - remote-node
       toPorts:
         - ports:
             - port: "1"
