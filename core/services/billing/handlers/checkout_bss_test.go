@@ -102,10 +102,14 @@ func expectTenantPaid(mock sqlmock.Sqlmock, paid bool) {
 }
 
 // expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
-// earlier order was paid under it.
+// earlier order was paid under it. The customer's paid orders are read next, and
+// there are none, so the purchase is a first one.
 func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
 		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, tenant_id, plan_id, COALESCE(package_sku, '')")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "plan_id", "package_sku", "apps",
+			"addons", "topology", "overage_mode", "grow_ceiling", "spend_limit_month"}))
 }
 
 // expectKeyKeptAndCommit closes a paid checkout: the key and the answer are

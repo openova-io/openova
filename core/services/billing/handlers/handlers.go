@@ -190,7 +190,12 @@ type checkoutRequest struct {
 	SpendLimitMonth string              `json:"spend_limit_month"`
 	// AsksOnly makes the request a question about its Idempotency-Key: it
 	// never pays, and it closes a key that has not paid (checkout_key.go).
+	// Without tenant_id it asks whether the caller already ordered this
+	// purchase, needs no key and writes nothing (answerWhetherOrdered).
 	AsksOnly bool `json:"asks_only,omitempty"`
+	// BesidesOrder names the order the customer was shown when this same
+	// purchase was refused as already ordered, and wants one more besides.
+	BesidesOrder string `json:"besides_order,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -198,6 +203,24 @@ func (req checkoutRequest) pricing(topology string) pricingRequest {
 	return pricingRequest{
 		PlanID: req.PlanID, PackageSKU: req.PackageSKU, Apps: req.Apps, Addons: req.Addons, Topology: topology,
 		OverageMode: req.OverageMode, GrowCeiling: req.GrowCeiling, SpendLimitMonth: req.SpendLimitMonth,
+	}
+}
+
+// order is the paid order this request asks for, at its price. AmountOMR is the
+// whole-OMR view (see pricedOrder.WholeOMR for the rounding rule); TotalBaisa is
+// the exact total the order row, the response and the ledger debit carry.
+func (req checkoutRequest) order(customerID, topology string, priced *pricedOrder) *store.Order {
+	appsJSON, _ := json.Marshal(req.Apps)
+	addonsJSON, _ := json.Marshal(req.Addons)
+	return &store.Order{
+		CustomerID: customerID, TenantID: req.TenantID, PlanID: req.PlanID,
+		Apps: appsJSON, Addons: addonsJSON, Topology: topology,
+		AmountOMR: priced.WholeOMR(), AmountBaisa: priced.TotalBaisa, Status: "completed",
+		PromoCode:   req.PromoCode,
+		PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
+		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
+		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
+		PrepaidBaisa: priced.PrepaidBaisa,
 	}
 }
 
@@ -243,7 +266,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if req.PlanID == "" || req.TenantID == "" {
+	beforeOrganization := req.AsksOnly && req.TenantID == ""
+	if req.PlanID == "" || req.TenantID == "" && !beforeOrganization {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
 		return
 	}
@@ -253,7 +277,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.AsksOnly && sentKey == "" {
+	if req.AsksOnly && !beforeOrganization && sentKey == "" {
 		respond.Error(w, http.StatusBadRequest, "asks_only needs an Idempotency-Key")
 		return
 	}
@@ -262,6 +286,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.UserIDFromContext(ctx)
 	if userID == "" {
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
+		return
+	}
+
+	// A read of the caller's own orders does not count as a checkout attempt.
+	if beforeOrganization {
+		h.answerWhetherOrdered(w, r, req, userID)
 		return
 	}
 
@@ -339,10 +369,6 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.JSON(w, status, body)
 		return
 	}
-	// totalOMR is the whole-OMR view orders.amount_omr keeps (see
-	// pricedOrder.WholeOMR for the rounding rule); priced.TotalBaisa is the
-	// exact total the order row, the response and the ledger debit carry.
-	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
 	// The order still waits for a payment and its address is made as it is
@@ -359,9 +385,6 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	appsJSON, _ := json.Marshal(req.Apps)
-	addonsJSON, _ := json.Marshal(req.Addons)
-
 	// The checkout is ONE transaction (CreditOnlyCheckout): the customer row
 	// lock, the voucher redemption (only after pricing succeeded, so a pricing
 	// failure cannot burn a redemption slot, #93), the balance read, the order
@@ -375,16 +398,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// names the exact shortfall in micro-OMR, and the transaction rolls back,
 	// so no order, no debit, and the voucher is not redeemed. The balance
 	// never goes below zero.
-	order := &store.Order{
-		CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
-		Apps: appsJSON, Addons: addonsJSON, Topology: topology,
-		AmountOMR: totalOMR, AmountBaisa: priced.TotalBaisa, Status: "completed",
-		PromoCode:   req.PromoCode,
-		PriceSource: priced.PriceSource, OfferVersion: priced.OfferVersion,
-		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
-		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
-		PrepaidBaisa: priced.PrepaidBaisa,
-	}
+	order := req.order(cust.ID, topology, priced)
 	// credit_balance is the whole-OMR view of what is left after the debit,
 	// read under the customer lock, rounded down.
 	var answer []byte

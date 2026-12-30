@@ -36,13 +36,38 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   question is about the caller's own key, so it is answered also when the
   Organization is gone. The storefront asks it whenever a repeat is refused.
 - **A refused or failed attempt** leaves no key: the same key may run again.
-- **Two keys** are two orders, also for one Organization. So a client keeps what
-  it sent, with its key, and repeats exactly that until it has an answer; it
-  never builds the order again. The storefront does so, also over a reload
+- **Another key, the same purchase:** a second tab, a second device or a browser
+  whose storage was cleared has a key of its own, so the key alone does not
+  recognise the repeat. Under the same customer row lock billing compares the
+  request with the customer's paid orders (`store/same_purchase.go`). The same
+  plan, package, applications, add-ons, topology and overage answer is the same
+  purchase, whatever the Organization, the order of the lists or the voucher;
+  and a customer orders one Organization once. This is per customer: two owners
+  of one Organization can each order it, and each pays. The answer is 409 with the code
+  `already-ordered`, `order_id` and `tenant_id` of the newest such order the
+  customer still has, and nothing is written. An order whose Organization is
+  deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
+  still has, so an older one that lives is named instead; with none left the
+  purchase is a new one. `older` lists the other such orders, newest first, for a
+  client that knows of a deletion before billing does.
+- **One more on purpose:** the customer who was shown that order and wants another
+  one sends its id as `besides_order`. Only the order named in `order_id` counts,
+  so two such requests at once are one order more, not two. It is an order for another
+  Organization: one that has its order gets no second one, also not this way.
+- **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
+  already ordered this purchase: 409 `already-ordered` as above, or 200
+  `{"already_ordered": false}`. It needs no key, writes nothing and does not count
+  as a checkout attempt. The storefront asks it before every order, also for an
+  Organization that exists, and orders nothing without an answer. A repeat from a
+  second device so leaves no unpaid Organization behind, and an older billing,
+  which refuses the question and does not recognise a repeat, gets no order.
+- A client keeps what it sent, with its key, and repeats exactly that until it
+  has an answer; it never builds the order again. The storefront does so, also over a reload
   and a sign-out. At sign-out it drops the content of a voucher order, because a
   code is a bearer value, and sends a question instead.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
-  check runs first, also for a repeat.
+  check runs first, also for a repeat. The comparison of purchases covers all
+  orders of the customer and holds for a checkout without a key too.
 - **What a row holds:** the customer id, the Organization id, the key, the
   fingerprint, the order id and the answer (the priced purchase and the credit
   left). No mail address and no voucher code.

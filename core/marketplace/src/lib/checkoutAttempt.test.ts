@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
+import { alreadyOrdered, endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
 
 const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'org-a', promo_code: 'WELCOME-5' };
 const tenant = { id: 'org-a', slug: 'demo-co' };
@@ -69,6 +69,16 @@ describe('the order that was sent and has no answer', () => {
     [409, '{"error":"x"}', false], [409, '<html>', false], [400, '{"code":"order-not-placed"}', false],
   ])('%i with %s says that the key paid nothing and never will: %s', (status, body, notPlaced) => {
     expect(saysNotPlaced({ status, body })).toBe(notPlaced);
+  });
+
+  it.each([
+    [409, '{"error":"x","code":"already-ordered","order_id":"o-1","tenant_id":"t-1"}', { orderId: 'o-1', tenantId: 't-1', olderTenantIds: [] }],
+    [409, '{"code":"already-ordered","order_id":"o-3","tenant_id":"t-3","older":[{"order_id":"o-2","tenant_id":"t-2"},{"order_id":"o-1","tenant_id":"t-1"}]}',
+      { orderId: 'o-3', tenantId: 't-3', olderTenantIds: ['t-2', 't-1'] }],
+    [409, '{"error":"x","code":"order-not-placed"}', null], [409, '<html>', null], [409, undefined, null],
+    [400, '{"code":"already-ordered","order_id":"o-1","tenant_id":"t-1"}', null],
+  ])('%i with %s names the order of the same purchase: %j', (status, body, order) => {
+    expect(alreadyOrdered({ status, body })).toEqual(order);
   });
 
   it.each([

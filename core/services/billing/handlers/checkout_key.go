@@ -32,6 +32,16 @@ import (
 //     is gone or no longer the caller's
 //   - no key: a repeat of the same content within unkeyedCheckoutKept is the
 //     same order
+//   - another key, or none, for a purchase the customer already ordered
+//     (store/same_purchase.go): two tabs, a second device or a browser whose
+//     storage was cleared do not know the key of the first sending. 409 with the
+//     code already-ordered, the newest order whose Organization is not deleted
+//     and that Organization, and the older ones; nothing written. A customer who
+//     wants one more sends besides_order with the order named here
+//   - a question (asks_only) without an Organization: 409 as above when the
+//     caller already ordered this purchase, else 200 {"already_ordered":false}.
+//     A client asks it before it creates an Organization that the order would
+//     then not need
 const (
 	idempotencyKeyHeader = "Idempotency-Key"
 	maxIdempotencyKey    = 255
@@ -42,8 +52,9 @@ const (
 	// customer's next paid checkout removes the keys past it.
 	sentCheckoutKeyKept = 365 * 24 * time.Hour
 	// unkeyedCheckoutKept is how long the same content without a key counts as
-	// a repeat: long enough for a double click and a client's retry after a
-	// timeout, short enough that ordering the same again stays possible.
+	// a repeat that gets the first answer again: long enough for a double click
+	// and a client's retry after a timeout. Later it is refused as already
+	// ordered.
 	unkeyedCheckoutKept = 2 * time.Minute
 )
 
@@ -82,9 +93,9 @@ func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKe
 	sum := sha256.Sum256(content)
 	fingerprint := hex.EncodeToString(sum[:])
 	if sent == "" {
-		return &store.CheckoutKey{Key: "same:" + fingerprint, Fingerprint: fingerprint, Keep: unkeyedCheckoutKept}, nil
+		return &store.CheckoutKey{Key: "same:" + fingerprint, Fingerprint: fingerprint, Keep: unkeyedCheckoutKept, BesidesOrder: req.BesidesOrder}, nil
 	}
-	return &store.CheckoutKey{Key: "sent:" + sent, Fingerprint: fingerprint, Keep: sentCheckoutKeyKept}, nil
+	return &store.CheckoutKey{Key: "sent:" + sent, Fingerprint: fingerprint, Keep: sentCheckoutKeyKept, BesidesOrder: req.BesidesOrder}, nil
 }
 
 // answerRepeatedCheckout answers a request whose key already paid an order or
@@ -93,6 +104,7 @@ func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKe
 // neither.
 func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 	var repeated *store.RepeatedCheckoutError
+	var ordered *store.AlreadyOrderedError
 	switch {
 	case errors.As(err, &repeated):
 		slog.Info("checkout: repeated request, first answer given again")
@@ -109,6 +121,18 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
 			"code":  "order-not-placed",
 		})
+	case errors.As(err, &ordered):
+		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
+		body := map[string]any{
+			"error":     "you already ordered this; nothing was paid again",
+			"code":      "already-ordered",
+			"order_id":  ordered.OrderID,
+			"tenant_id": ordered.TenantID,
+		}
+		if len(ordered.Older) > 0 {
+			body["older"] = ordered.Older
+		}
+		respond.JSON(w, http.StatusConflict, body)
 	default:
 		return false
 	}
@@ -141,5 +165,35 @@ func (h *Handler) answerQuestion(w http.ResponseWriter, r *http.Request, req che
 	if !answerRepeatedCheckout(w, err) {
 		slog.Error("checkout: answer question", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
+	}
+}
+
+// answerWhetherOrdered says whether the caller already ordered this purchase, and
+// writes nothing. It is priced like the order it stands for, so both compare the
+// same normalised content and refuse the same purchases.
+func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, req checkoutRequest, userID string) {
+	ctx := r.Context()
+	topology, err := normalizeTopology(req.Topology)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	priced, err := h.priceOrder(ctx, req.pricing(topology))
+	if err != nil {
+		status, body := pricingErrorResponse(err)
+		slog.Error("checkout: price question", "error", err, "status", status, "plan_id", req.PlanID)
+		respond.JSON(w, status, body)
+		return
+	}
+	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	if err == nil && cust != nil {
+		err = h.Store.FindSamePurchase(ctx, req.order(cust.ID, topology, priced), req.BesidesOrder)
+	}
+	switch {
+	case err == nil:
+		respond.JSON(w, http.StatusOK, map[string]bool{"already_ordered": false})
+	case !answerRepeatedCheckout(w, err):
+		slog.Error("checkout: look for the same purchase", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")
 	}
 }

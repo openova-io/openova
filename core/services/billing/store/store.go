@@ -387,6 +387,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 		checkoutKeysTable,
+		deletedOrganizationsTable,
 	}
 	queries = append(queries, erasureMigrations...)
 
@@ -1328,6 +1329,9 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	}
 	if key != nil {
 		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
+			return 0, err
+		}
+		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder); err != nil {
 			return 0, err
 		}
 	}

@@ -147,6 +147,21 @@ export function refusesRepeat(e: Refusal): boolean {
   return status >= 400 && status < 500 && ![401, 408, 429].includes(status) && !saysAlreadyPaid(e) && !saysNotPlaced(e);
 }
 
+export interface EarlierOrder {
+  /** The order billing names: the one that "one more" is ordered beside. */
+  orderId: string;
+  tenantId: string;
+  /** The Organizations of the other such orders, newest first. */
+  olderTenantIds: string[];
+}
+
+/** The customer's earlier order of the same purchase, if that is why billing refused. */
+export function alreadyOrdered(e: Refusal): EarlierOrder | null {
+  if (e?.status !== 409 || codeOf(e) !== 'already-ordered') return null;
+  const { order_id: orderId, tenant_id: tenantId, older } = JSON.parse(e.body ?? '');
+  return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id) };
+}
+
 export const ATTEMPT_STRINGS = {
   title: 'Your order was sent, but its answer did not arrive',
   detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through. If it went through, your Organization starts by itself, also if you never press.',
@@ -157,4 +172,11 @@ export const ATTEMPT_STRINGS = {
   organizationGone: 'The Organization of your earlier order no longer exists. Please check this order and press again.',
   stillNoAnswer: 'There is still no answer. Your order is kept: please try again in a moment.',
   orgsUnread: 'We could not read your Organizations. Nothing was sent. Please try again.',
+  ordersUnread: 'We could not look up your earlier orders. Nothing was sent. Please try again.',
+  orderedTitle: 'You already have this order',
+  orderedDetail: 'You ordered the same package with the same apps before, maybe in another tab or on another device. You did not pay again. Open it below, or order one more: that is a second Organization with its own address, and you pay for it as well.',
+  organizationOrderedTitle: 'This Organization is already ordered',
+  organizationOrderedDetail: 'You ordered this Organization before, and you order an Organization only once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
+  openOrdered: 'Open my Organization',
+  orderOneMore: 'Order one more',
 } as const;

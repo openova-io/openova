@@ -581,7 +581,8 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
       }
     })
     await page.route('**/api/billing/checkout', (route) => {
-      hits.push('createCheckout')
+      // The question before an Organization is created is not the order.
+      hits.push(route.request().postDataJSON().asks_only ? 'askWhetherOrdered' : 'createCheckout')
       route.fulfill({
         status: 200,
         contentType: 'application/json',

@@ -116,6 +116,7 @@ func newKeyShop(t *testing.T) *keyShop {
 	srv, launches := tenantStandIn(t, map[string]map[string]string{
 		"org-a": {s.user: "owner", s.stranger: "owner"},
 		"org-b": {s.user: "owner"},
+		"org-c": {s.user: "owner"},
 	})
 	s.h.TenantURL, s.launches = srv.URL, launches
 	s.exec(`DELETE FROM orders`)
@@ -562,16 +563,6 @@ func TestCheckoutKey_FailedAttemptMayRunAgain(t *testing.T) {
 	s.paid(1)
 }
 
-func TestCheckoutKey_TwoKeysAreTwoOrders(t *testing.T) {
-	s := newKeyShop(t)
-	for _, key := range []string{"attempt-1", "attempt-2"} {
-		if rec := s.post(key, xlFor("org-a")); rec.Code != http.StatusOK {
-			t.Fatalf("%s: status %d (%s)", key, rec.Code, rec.Body)
-		}
-	}
-	s.paid(2)
-}
-
 func TestCheckoutKey_VoucherIsRedeemedOnce(t *testing.T) {
 	s := newKeyShop(t)
 	s.exec(`INSERT INTO promo_codes (code, credit_omr, active, max_redemptions) VALUES ('WELCOME', 14, true, 5)`)
@@ -588,11 +579,14 @@ func TestCheckoutKey_VoucherIsRedeemedOnce(t *testing.T) {
 }
 
 // A key finds an answer only for the customer and the Organization it was
-// used for: the same key is a new order for another of either.
+// used for: the same key is a new order for another of either, here one more
+// besides the first.
 func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	s := newKeyShop(t)
 	first := s.post("shared", xlFor("org-a"))
-	otherOrg := s.post("shared", xlFor("org-b"))
+	more := xlFor("org-b")
+	more.BesidesOrder = s.saysOrdered(s.post("shared", more), "org-a")
+	otherOrg := s.post("shared", more)
 	if otherOrg.Code != http.StatusOK || otherOrg.Body.String() == first.Body.String() {
 		t.Fatalf("another Organization: %d %s; first %s", otherOrg.Code, otherOrg.Body, first.Body)
 	}
@@ -616,7 +610,8 @@ func TestCheckoutKey_RepeatNeedsNoOffer(t *testing.T) {
 }
 
 // A sent key is kept 365 days, a request without one is a repeat for two
-// minutes. An expired key is ignored and removed at the customer's next order.
+// minutes. An expired key is ignored and removed at the customer's next order;
+// the same purchase is still recognised.
 func TestCheckoutKey_KeepingTime(t *testing.T) {
 	for _, tc := range []struct {
 		key  string
@@ -636,7 +631,10 @@ func TestCheckoutKey_KeepingTime(t *testing.T) {
 			s.paid(1)
 
 			s.exec(`UPDATE checkout_keys SET expires_at = now() - interval '1 second'`)
-			if rec := s.post(tc.key, xlFor("org-a")); rec.Code != http.StatusOK {
+			more := xlFor("org-b")
+			more.BesidesOrder = s.saysOrdered(s.post(tc.key, xlFor("org-a")), "org-a")
+			s.paid(1)
+			if rec := s.post(tc.key, more); rec.Code != http.StatusOK {
 				t.Fatalf("after the keeping time: %d %s", rec.Code, rec.Body)
 			}
 			s.paid(2)
