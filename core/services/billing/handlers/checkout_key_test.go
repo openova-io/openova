@@ -616,10 +616,12 @@ func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
 	}
 	s.paid(2)
 
+	// Another caller's request for the paid Organization gets the refusal of a
+	// paid Organization, never the first caller's kept answer.
 	rec := httptest.NewRecorder()
 	s.h.Checkout(rec, s.request("shared", s.stranger, xlFor("org-a")))
-	if rec.Code != http.StatusPaymentRequired || strings.Contains(rec.Body.String(), "order_id") {
-		t.Fatalf("another caller without credit: %d %s, want his own 402", rec.Code, rec.Body)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already paid") || strings.Contains(rec.Body.String(), "order_id") {
+		t.Fatalf("another caller: %d %s, want his own 409 for the paid Organization", rec.Code, rec.Body)
 	}
 	s.paid(2)
 }
