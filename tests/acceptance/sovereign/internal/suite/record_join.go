@@ -85,7 +85,7 @@ func writePartial(dir string, run *Run, regions []kube.Region, regionIPs map[str
 	if run.Result == NotMeasured {
 		return "", fmt.Errorf("run %s is %s: it writes no partial record", run.RunID, NotMeasured)
 	}
-	p := partialRecord{Run: run, Part: runPartOne, Regions: []string{}, RegionIPs: regionIPs,
+	p := partialRecord{Run: run, Part: PartOne, Regions: []string{}, RegionIPs: regionIPs,
 		Logins: map[string]string{}, UnmetNeeds: []string{}, partialFacts: facts}
 	for _, c := range run.Checks {
 		if c.unmet {
@@ -139,7 +139,7 @@ func loadPartial(path, seal string) (*partialRecord, error) {
 	}
 	var why string
 	switch {
-	case p.Part != runPartOne:
+	case p.Part != PartOne:
 		why = fmt.Sprintf("its part is %q, not one", p.Part)
 	case p.Schema != SchemaVersion:
 		why = fmt.Sprintf("its schema is %q, not %q", p.Schema, SchemaVersion)
@@ -203,7 +203,7 @@ func sortedList(l []string) string {
 func judgedInPartOne(one *partialRecord, ids []string, parts map[string]string) error {
 	var missing []string
 	for _, id := range ids {
-		if parts[id] == runPartBoth && !slices.ContainsFunc(one.Checks, func(c CheckResult) bool { return c.ID == id }) {
+		if parts[id] == partBoth && !slices.ContainsFunc(one.Checks, func(c CheckResult) bool { return c.ID == id }) {
 			missing = append(missing, id)
 		}
 	}

@@ -164,7 +164,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 	for _, id := range w.regions {
 		regions = append(regions, kube.Region{ID: id, Kubeconfig: login(id+".kubeconfig", "old-login-of-"+id)})
 	}
-	w.cfg = Config{Env: "stand-in", Console: "https://console." + worldFQDN, Part: runPartTwo, RunIn: string(RunInCloud), ParentConsole: worldParent,
+	w.cfg = Config{Env: "stand-in", Console: "https://console." + worldFQDN, Part: PartTwo, RunIn: string(RunInCloud), ParentConsole: worldParent,
 		CandidateID: "candidate-1", OldLogins: logins, Record: true, RecordDir: records, Blueprint: "bp-wordpress", Environment: "env",
 		InstallTimeout: 5 * time.Minute, DeleteTimeout: 5 * time.Minute, ChainWait: time.Hour,
 		OwnerMailbox: filepath.Join(dir, "mailbox"), Manifest: filepath.Join(dir, "manifest.json")}

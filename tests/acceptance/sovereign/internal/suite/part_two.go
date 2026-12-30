@@ -232,17 +232,17 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	if err != nil {
 		return nil, err
 	}
-	checks, err := selectForPart(manifest, cfg)
+	checks, err := SelectPart(manifest, RunIn(cfg.RunIn), cfg.Part)
 	if err != nil {
 		return nil, err
 	}
-	parts, err := manifestParts(cfg.Manifest)
+	holdHours, err := parseHoldHours(cfg.HoldHours)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	ids, parts := []string{}, map[string]string{}
 	for _, c := range checks {
-		ids = append(ids, c.ID())
+		ids, parts[c.ID()] = append(ids, c.ID()), manifest.entry(c.ID()).Part
 	}
 	if err := judgedInPartOne(one, ids, parts); err != nil {
 		return nil, err
@@ -302,7 +302,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 		r.skip(partTwoJourney, "discovery (D0) failed")
 	}
 	cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), API: r.api, Candidate: r.run.Candidate,
-		RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, PreviousWipeOrphans: -1}, Caps: map[string]bool{}}
+		RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, PreviousWipeOrphans: -1, HoldHours: holdHours}, Caps: map[string]bool{}}
 	for _, c := range r.run.Capabilities {
 		cc.Caps[c] = true
 	}

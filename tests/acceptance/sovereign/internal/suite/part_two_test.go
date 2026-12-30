@@ -270,6 +270,7 @@ func TestPartTwoANewLogIsNotSilence(t *testing.T) {
 // A pause that the request asked for moves the deadline by its own length.
 func TestPartTwoCountsTheAskedPause(t *testing.T) {
 	w := newPartTwoWorld(t)
+	w.cfg.HoldHours = "2"
 	w.record["startedAt"] = at(w.clk.Add(-5 * time.Hour))
 	w.raw[holdRequestedKey], w.raw[holdStartedKey], w.raw[holdUntilKey] = "2", at(w.clk.Add(-3*time.Hour)), at(w.clk.Add(-time.Hour))
 	run, _, err := w.run()
@@ -278,6 +279,30 @@ func TestPartTwoCountsTheAskedPause(t *testing.T) {
 	}
 	if s := w.step(run, "the hand-over ended complete"); s.Status != Pass {
 		t.Errorf("%s: %s", s.Status, s.Error)
+	}
+	if s := w.step(run, "the pause before the parent release"); s.Status != Pass {
+		t.Errorf("%s: %s", s.Status, s.Error)
+	}
+}
+
+// The record's own word for the pause does not count: it is held against the
+// hours of the create request, which the run was told.
+func TestPartTwoHoldsThePauseAgainstTheRequest(t *testing.T) {
+	for asked, want := range map[string]string{
+		"":  "names no hours of the create request",
+		"3": "the create request asked for 3",
+	} {
+		w := newPartTwoWorld(t)
+		w.cfg.HoldHours = asked
+		w.record["startedAt"] = at(w.clk.Add(-5 * time.Hour))
+		w.raw[holdRequestedKey], w.raw[holdStartedKey], w.raw[holdUntilKey] = "2", at(w.clk.Add(-3*time.Hour)), at(w.clk.Add(-time.Hour))
+		run, _, err := w.run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := w.step(run, "the pause before the parent release"); s.Status != Fail || !strings.Contains(s.Error, want) {
+			t.Errorf("asked %q: %s: %s", asked, s.Status, s.Error)
+		}
 	}
 }
 
@@ -456,7 +481,7 @@ func TestPartTwoRefusesALoginToACluster(t *testing.T) {
 	if err := os.WriteFile(login, []byte("clusters:\n- cluster: {server: https://x}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	good := Config{Part: runPartTwo, Partial: "p", PartialSHA256: "s", Manifest: "m", RunIn: string(RunInCloud)}
+	good := Config{Part: PartTwo, Partial: "p", PartialSHA256: "s", Manifest: "m", RunIn: string(RunInCloud)}
 	none := func(string) string { return "" }
 	if err := checkPart(good, none); err != nil {
 		t.Fatalf("a part two without a login is refused: %v", err)
@@ -549,21 +574,6 @@ func TestPartTwoRemovesItsApplication(t *testing.T) {
 	_, err = executePartTwo(ctx, w.cfg, io.Discard, deps)
 	if w.deletes != 1 || w.app != "" {
 		t.Errorf("the cut run left the Application %q (%d deletes, err %v)", w.app, w.deletes, err)
-	}
-}
-
-// Without --part a run selects what it selected before.
-func TestSelectForPart(t *testing.T) {
-	w := newPartTwoWorld(t)
-	m, err := LoadManifest(w.cfg.Manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for part, want := range map[string]int{"": 6, runPartOne: 0, runPartTwo: 6} {
-		got, err := selectForPart(m, Config{Part: part, Manifest: w.cfg.Manifest, RunIn: string(RunInCloud)})
-		if err != nil || len(got) != want {
-			t.Errorf("part %q: %d checks, %v; want %d", part, len(got), err, want)
-		}
 	}
 }
 

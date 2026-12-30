@@ -147,7 +147,7 @@ func TestReaderJoin(t *testing.T) {
 	two.StartedAt, two.FinishedAt = one.FinishedAt.Add(time.Minute), one.FinishedAt.Add(time.Hour)
 	two.Steps, two.Journeys = nil, nil
 	two.Checks = []CheckResult{{ID: "X-BOTH", Status: Pass, StateAtRun: StateRequired}}
-	if run, err := joinParts(one, &two, map[string]string{"X-BOTH": runPartBoth}); !errors.Is(err, ErrJoin) || run != nil {
+	if run, err := joinParts(one, &two, map[string]string{"X-BOTH": partBoth}); !errors.Is(err, ErrJoin) || run != nil {
 		t.Errorf("a check that part one never judged is taken on part two's word: %v", err)
 	}
 	if got := worseCheck(CheckResult{Status: "NOT-MEASURED"}, CheckResult{Status: Skip}).Status; got == Skip {

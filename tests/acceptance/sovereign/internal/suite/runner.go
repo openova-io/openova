@@ -66,7 +66,7 @@ type writtenPost struct {
 
 // Execute runs discover or the requested journeys and returns the record.
 func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
-	if cfg.Part == runPartTwo {
+	if cfg.Part == PartTwo {
 		// Also a part two that is refused below leaves no login behind. The one
 		// that runs says itself when a file could not be deleted.
 		defer func() { _ = removeOldLogins(cfg.OldLogins) }()
@@ -91,7 +91,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if RunIn(cfg.RunIn) == RunInSelf {
 		return executeSelf(ctx, cfg, out)
 	}
-	if cfg.Part == runPartTwo {
+	if cfg.Part == PartTwo {
 		return executePartTwo(ctx, cfg, out, partTwoDeps{})
 	}
 	if cfg.Session == "" {
@@ -124,7 +124,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		for _, h := range holds {
 			_, _ = fmt.Fprintf(out, "%s runs at expected-fail in the local pack (%s): %s\n", h.ID, PackHoldFile, h.Reason)
 		}
-		if checks, err = selectForPart(manifest, cfg); err != nil {
+		if checks, err = SelectPart(manifest, RunIn(cfg.RunIn), cfg.Part); err != nil {
 			return nil, err
 		}
 	}
@@ -254,7 +254,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			fmt.Fprintln(out, "note: --record ignored in discover mode (a discover run certifies nothing)")
 		case r.run.Result == NotMeasured:
 			_, _ = fmt.Fprintln(out, "not recorded: a NOT-MEASURED run writes no record (reach.go)")
-		case cfg.Part == runPartOne:
+		case cfg.Part == PartOne:
 			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs, r.partialFacts(ctx, out))
 			if err != nil {
 				return r.run, fmt.Errorf("partial record: %w", err)

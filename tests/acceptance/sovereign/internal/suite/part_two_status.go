@@ -74,8 +74,9 @@ func (p *partTwo) handover(ctx context.Context, cc *CheckContext) error {
 		created, cerr = zeroTouchHandoverCreated(ctx, cc, ev)
 		return cerr
 	})
-	p.judge(zeroTouchHandoverID, "the pause before the parent release is the one the create request asked for, or shorter", func(ev Evidence) error {
+	p.judge(zeroTouchHandoverID, "the pause before the parent release is the one the create request asked for", func(ev Evidence) error {
 		pause, perr = requestedPause(raw, ev)
+		perr = errors.Join(perr, zeroTouchHoldAsRequested(raw, cc.Deploy.HoldHours, ev))
 		return perr
 	})
 	p.judge(zeroTouchHandoverID, "the hand-over ended complete, within "+zeroTouchHandoverLimit.String()+" of the create call plus the pause", func(ev Evidence) error {
