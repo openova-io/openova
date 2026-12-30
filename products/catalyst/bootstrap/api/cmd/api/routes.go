@@ -85,6 +85,7 @@ func buildRouter(d routeDeps) chi.Router {
 	// path only (never the query). Credential hygiene per CLAUDE.md §10.
 	r.Use(middleware.RequestLogger(pathOnlyLogFormatter{}))
 	r.Use(middleware.Recoverer)
+	r.Use(signOutCORS)
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins: []string{corsOrigin},
 		// PUT enabled for the cloud-init kubeconfig postback (issue

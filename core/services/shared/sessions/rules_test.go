@@ -19,6 +19,10 @@ func TestEndedSessionNamesTheSession(t *testing.T) {
 	if got := own.EndedSession("a"); got.ID != "jti:t1" || got.Expires.Unix() != now+300 || !got.IssuedAt.IsZero() {
 		t.Errorf("the API's own token: %+v", got)
 	}
+	own.RealmSession = "in-1" // an Organization's console session, opened by a sign-in there
+	if got := own.EndedSession("a"); got.ID != "sid:in-1" || time.Until(got.Expires) < 29*24*time.Hour {
+		t.Errorf("a session of a sign-in at the Organization services: %+v", got)
+	}
 	var bare Stamp
 	if a, b := bare.EndedSession("a"), bare.EndedSession("b"); a.ID == b.ID || a.ID == "" {
 		t.Errorf("tokens without an id: %q and %q; want two different names", a.ID, b.ID)

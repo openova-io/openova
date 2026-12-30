@@ -36,7 +36,7 @@ func TestListJobs_OnlyForAMember(t *testing.T) {
 			req.Header.Set("Authorization", bearerOf(t, c.user))
 		}
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		body := rec.Body.String()
 		if rec.Code != c.status {
 			t.Errorf("%s: answered %d %s, want %d", c.name, rec.Code, body, c.status)

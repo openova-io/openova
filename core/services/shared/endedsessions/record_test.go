@@ -103,6 +103,7 @@ func TestFromEnvironment(t *testing.T) {
 	ctx, log := context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := session("jti:a", time.Now(), "ada@example.com")
 
+	t.Setenv(endedsessions.DirectoryEnv, "")
 	t.Setenv(endedsessions.AddressEnv, "")
 	t.Setenv("SOVEREIGN_FQDN", "")
 	if r := endedsessions.FromEnvironment(log); r != nil || r.Check(ctx, s) != nil || r.End(ctx, s) != nil || r.EndPerson(ctx, "ada") != nil {

@@ -12,6 +12,7 @@ on:
       - 'core/console/**'
       - 'core/admin/**'
       - 'core/marketplace/**'
+      - 'core/services/shared/endedsessions/**'
       - 'products/catalyst/bootstrap/**'
       # The package the API writes the hand-over archive with (SOV-655).
       - 'core/controllers/pkg/custodybundle/**'

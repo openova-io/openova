@@ -198,8 +198,11 @@ func Audience(raw json.RawMessage) []string {
 //
 // A realm token is named by the sign-in server's session (sid): its refresh
 // gives a new token of the same session, and ending one token must end them
-// all, so its entry is kept for the longest life of a session. Any other token
-// is named by its id (jti), and one without an id by its own digest.
+// all, so its entry is kept for the longest life of a session. A session that
+// began with a sign-in at the Organization services carries that sign-in's id
+// (see AuthOrgHandover of the control-plane API) and is one with it: ending
+// either ends both, for as long as the sign-in's refresh token lives. Any other
+// token is named by its id (jti), and one without an id by its own digest.
 func (s Stamp) EndedSession(rawToken string) endedsessions.Session {
 	session := endedsessions.Session{
 		Persons: []string{s.Email, s.Subject},
@@ -210,8 +213,11 @@ func (s Stamp) EndedSession(rawToken string) endedsessions.Session {
 	}
 	switch {
 	case s.Kind == typAccess && s.RealmSession != "":
-		session.ID = "sid:" + s.RealmSession
+		session.ID = endedsessions.SignIn(s.RealmSession)
 		session.Expires = time.Now().Add(endedsessions.Lifetime)
+	case s.Kind == TypSession && s.RealmSession != "":
+		session.ID = endedsessions.SignIn(s.RealmSession)
+		session.Expires = time.Now().Add(endedsessions.SignInLife)
 	case s.ID != "":
 		session.ID = "jti:" + s.ID
 	default:

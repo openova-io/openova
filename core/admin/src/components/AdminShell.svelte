@@ -9,6 +9,8 @@
   let loading = $state(true);
   let error = $state('');
   let signingOutAll = $state(false);
+  let signingOut = $state(false);
+  let signOutError = $state('');
 
   // #115 — full admin nav for superadmin. Sovereign-admin only sees the
   // Billing item (where they issue/manage vouchers); other items would 403
@@ -75,17 +77,29 @@
     };
   });
 
+  async function handleLogout() {
+    signingOut = true;
+    signOutError = '';
+    try {
+      await logout();
+    } catch (e: any) {
+      signOutError = e.message;
+      signingOut = false;
+    }
+  }
+
   async function handleLogoutAll() {
     if (signingOutAll) return;
     if (!confirm('Sign out of every session on every device?')) return;
     signingOutAll = true;
+    signOutError = '';
     try {
       await logoutAll();
-    } catch {
-      // Non-fatal — we still want to log out locally even if the server
-      // call fails, so falling through to logout() below is correct.
+      await logout();
+    } catch (e: any) {
+      signOutError = `Not every session was ended. ${e.message}`;
+      signingOutAll = false;
     }
-    logout();
   }
 </script>
 
@@ -135,7 +149,8 @@
         <div class="flex items-center gap-2">
           <button
             type="button"
-            onclick={logout}
+            onclick={handleLogout}
+            disabled={signingOut}
             class="flex-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text-dim)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]"
             title="Sign out"
             aria-label="Sign out"
@@ -149,6 +164,9 @@
             aria-label="Sign out everywhere"
           >{signingOutAll ? '…' : 'Sign out all'}</button>
         </div>
+        {#if signOutError}
+          <p role="alert" class="text-xs text-[var(--color-danger)]">{signOutError}</p>
+        {/if}
       </div>
     </aside>
 

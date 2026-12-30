@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
@@ -57,9 +58,10 @@ func NeedsIdentity(path string) bool {
 }
 
 // Serve is the /provisioning/ handler main.go mounts: a path NeedsIdentity
-// names passes middleware.JWTAuth(jwtSecret) first.
-func Serve(routes http.Handler, jwtSecret []byte) http.Handler {
-	gated := middleware.JWTAuth(jwtSecret)(routes)
+// names passes middleware.JWTAuth(jwtSecret, ended) first: the token is
+// verified and the record of ended sessions is asked.
+func Serve(routes http.Handler, jwtSecret []byte, ended *endedsessions.Record) http.Handler {
+	gated := middleware.JWTAuth(jwtSecret, ended)(routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if NeedsIdentity(r.URL.Path) {
 			gated.ServeHTTP(w, r)

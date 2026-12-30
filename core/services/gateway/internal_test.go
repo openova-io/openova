@@ -48,7 +48,7 @@ func TestInternalPathsAreNotServed(t *testing.T) {
 		billing: upstream.URL, domain: upstream.URL, notification: upstream.URL,
 	}
 	routes := apiRoutes(u)
-	gateway := newMux(NewProxyHandler(routes, secret, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	gateway := newMux(NewProxyHandler(routes, secret, nil, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	ask := func(method, target, bearer string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, nil)
 		if bearer != "" {
@@ -142,7 +142,7 @@ func TestAnotherSpellingIsNotServed(t *testing.T) {
 	proxy := NewProxyHandler(apiRoutes(upstreams{
 		auth: upstream.URL, catalog: upstream.URL, tenant: upstream.URL, provisioning: upstream.URL,
 		billing: upstream.URL, domain: upstream.URL, notification: upstream.URL,
-	}), secret, nil)
+	}), secret, nil, nil)
 	gateway := httptest.NewServer(newMux(proxy, http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*"))
 	defer gateway.Close()
 
@@ -245,7 +245,7 @@ func TestTheJudgedPathIsForwarded(t *testing.T) {
 	gateway := newMux(NewProxyHandler([]Route{
 		{PathPrefix: "/api/a/open/", Upstream: upstream.URL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/a/", Upstream: upstream.URL, StripPrefix: "/api"},
-	}, []byte("s"), nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	}, []byte("s"), nil, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	for _, c := range []struct {
 		target, forwarded string
 		code              int

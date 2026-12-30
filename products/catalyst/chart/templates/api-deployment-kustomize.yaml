@@ -840,9 +840,12 @@ spec:
               value: ""
             # CATALYST_SESSION_STORE_ADDR (ACC-617) — empty, as the Helm twin
             # renders it without global.sovereignFQDN: the parent runs no
-            # bp-valkey and keeps no record of ended sessions.
+            # bp-valkey. It keeps the record of ended sessions in a directory
+            # (ACC-625), on the volume its one replica already has.
             - name: CATALYST_SESSION_STORE_ADDR
               value: ""
+            - name: CATALYST_SESSION_STORE_DIR
+              value: "/var/lib/catalyst/ended-sessions"
             # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES — empty, as the Helm
             # twin renders it without global.sovereignFQDN: the mothership is
             # never a cutover subject, so no independence proof calls the

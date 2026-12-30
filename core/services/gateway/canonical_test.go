@@ -107,7 +107,7 @@ func newFront(t *testing.T, rl *RateLimiter) *front {
 	const u = "http://service:1"
 	proxy := NewProxyHandler(apiRoutes(upstreams{
 		auth: u, catalog: u, tenant: u, provisioning: u, billing: u, domain: u, notification: u,
-	}), secret, nil)
+	}), secret, nil, nil)
 	for _, p := range proxy.proxies {
 		p.Transport = f.services
 	}

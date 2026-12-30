@@ -2,10 +2,13 @@ package middleware
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -14,9 +17,38 @@ type contextKey int
 
 const claimsKey contextKey = iota
 
-// JWTAuth returns middleware that validates a Bearer token using HS256.
+// SessionCheckUnavailable is the error of a request that is refused because
+// the record of ended sessions cannot be read; the session may still be good.
+const SessionCheckUnavailable = "session-check-unavailable"
+
+// RefuseEnded asks the record about a verified token. For a session that was
+// ended, or one that cannot be checked, it answers the request itself and
+// returns true.
+func RefuseEnded(w http.ResponseWriter, r *http.Request, ended *endedsessions.Record, raw string, claims jwt.MapClaims) bool {
+	err := ended.Check(r.Context(), endedsessions.OfToken(raw, claims))
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, endedsessions.ErrEnded):
+		respond.Error(w, http.StatusUnauthorized, "session ended")
+	default:
+		slog.Error("the record of ended sessions cannot be read", "error", err)
+		RespondSessionCheckUnavailable(w)
+	}
+	return true
+}
+
+// RespondSessionCheckUnavailable tells the caller to come back: nothing was
+// decided about the session.
+func RespondSessionCheckUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	respond.Error(w, http.StatusServiceUnavailable, SessionCheckUnavailable)
+}
+
+// JWTAuth returns middleware that validates a Bearer token using HS256 and
+// refuses a session that ended before the token's expiry.
 // On success, the parsed claims are stored in the request context.
-func JWTAuth(secret []byte) func(http.Handler) http.Handler {
+func JWTAuth(secret []byte, ended *endedsessions.Record) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			auth := r.Header.Get("Authorization")
@@ -40,6 +72,10 @@ func JWTAuth(secret []byte) func(http.Handler) http.Handler {
 			claims, ok := token.Claims.(jwt.MapClaims)
 			if !ok {
 				respond.Error(w, http.StatusUnauthorized, "invalid claims")
+				return
+			}
+
+			if RefuseEnded(w, r, ended, tokenStr, claims) {
 				return
 			}
 

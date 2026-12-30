@@ -103,6 +103,19 @@ func ReturnHost(r *http.Request, requested string, organizationConsole bool) str
 	return own
 }
 
+// OwnPage reports whether origin is a page of this installation beside its own
+// console: https, on the default port, one name under the console's domain (the
+// storefront, the admin page and the consoles listed under that domain).
+func OwnPage(r *http.Request, origin string) bool {
+	page, err := url.Parse(origin)
+	if err != nil || page.Scheme != "https" || page.Host == "" || origin != "https://"+page.Host || page.Port() != "" {
+		return false
+	}
+	domain, isConsole := strings.CutPrefix(ownConsoleHost(r), "console.")
+	label, rest, _ := strings.Cut(strings.ToLower(page.Host), ".")
+	return isConsole && label != "" && strings.Contains(domain, ".") && rest == domain
+}
+
 // ownConsoleHost is the host of this installation's own console: on a
 // Sovereign console.<its domain>, elsewhere the host of the configured
 // sign-in callback, else the host the request was routed by.

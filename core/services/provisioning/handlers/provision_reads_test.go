@@ -81,7 +81,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 				req.Header.Set("Authorization", c.bearer)
 			}
 			rec := httptest.NewRecorder()
-			Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+			Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 			body := strings.TrimSpace(rec.Body.String())
 			if rec.Code != c.status {
 				t.Errorf("%s, %s: answered %d %s, want %d", path, c.name, rec.Code, body, c.status)
@@ -119,7 +119,7 @@ func TestProvisionReads_NoStepsAndNoProvision(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, c.path, nil)
 		req.Header.Set("Authorization", c.bearer)
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		if got := rec.Body.String(); rec.Code != c.status || !strings.Contains(got, c.holds) {
 			t.Errorf("%s: answered %d %s, want %d with %s", c.path, rec.Code, got, c.status, c.holds)
 		}
@@ -149,7 +149,7 @@ func TestBackingServices_OnlyAWellFormedSlug(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/provisioning/backing-services?"+query, nil)
 		req.Header.Set("Authorization", signedAs(t, callerTestSecret, jwt.MapClaims{"sub": "x", "role": "superadmin"}))
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		if rec.Code != want {
 			t.Errorf("?%s: answered %d %s, want %d", query, rec.Code, strings.TrimSpace(rec.Body.String()), want)
 		}
@@ -186,7 +186,7 @@ func TestBackingServices_OnlyForAMember(t *testing.T) {
 			req.Header.Set("Authorization", c.bearer)
 		}
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		body := rec.Body.String()
 		if rec.Code != c.status || strings.Contains(body, `"services"`) != (c.status == http.StatusOK) {
 			t.Errorf("%s: answered %d %s, want %d", c.name, rec.Code, strings.TrimSpace(body), c.status)

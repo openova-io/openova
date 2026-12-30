@@ -50,7 +50,7 @@ func TestOrgRoutes_AreMountedByTheTenantService(t *testing.T) {
 	var ready atomic.Bool
 	ready.Store(true)
 	h := &handlers.Handler{}
-	served := routes(h, secret, "*", &ready)
+	served := routes(h, secret, nil, "*", &ready)
 	router, ok := h.Routes().(*http.ServeMux)
 	if !ok {
 		t.Fatalf("handlers.Routes is a %T, want *http.ServeMux", h.Routes())

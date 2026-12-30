@@ -47,7 +47,7 @@ func TestSendNotification_OnlyTheSuperadminRoleSends(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/notification/send", strings.NewReader(mail))
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		middleware.JWTAuth(secret)(h.Routes()).ServeHTTP(rec, req)
+		middleware.JWTAuth(secret, nil)(h.Routes()).ServeHTTP(rec, req)
 		if rec.Code != c.status || len(box.to) != c.sent {
 			t.Errorf("%s: answered %d %s with %d mails, want %d with %d", c.name, rec.Code, rec.Body.String(), len(box.to), c.status, c.sent)
 		}

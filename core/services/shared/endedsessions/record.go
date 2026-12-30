@@ -2,10 +2,12 @@
 // before their token expired: by a sign-out, or because a right was taken from
 // the person.
 //
-// A session of the API is a signed token. Its signature and its expiry say
-// that it was given; they cannot say that it was ended since. This record says
-// it. It lies in Valkey, so that every replica of the API reads the same one,
-// and it is asked on every request that carries a session.
+// A session of the API or of the Organization services is a signed token. Its
+// signature and its expiry say that it was given; they cannot say that it was
+// ended since. This record says it. It lies in Valkey, so that every service
+// and every replica reads the same one, and it is asked on every request that
+// carries a session. The parent installation has no Valkey: the one replica of
+// its API keeps the record on its own volume (see Directory).
 //
 //   - One session is ended by its id, kept until the token's own expiry.
 //   - All sessions of a person are ended by a time: a session given at or

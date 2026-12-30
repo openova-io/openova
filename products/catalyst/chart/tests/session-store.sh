@@ -4,7 +4,9 @@
 # catalog service, which checks sessions by the document catalyst-api publishes
 # (case 6). Without the address they refuse every session; without the egress
 # rule they cannot read the record and refuse them too. The parent has no such store: its address is
-# empty. The store has no password, so of catalyst-system the pods of these two
+# empty and it keeps the record in a directory of its volume (ACC-625). Every
+# service of the Organizations that takes the access token has the address
+# (case 7). The store has no password, so of catalyst-system the pods of these two
 # alone may dial it (case 4) and they alone are admitted there
 # (platform/network-policies/chart/tests/session-store-flow.sh).
 # yq v4.44.3, as in CI.
@@ -21,6 +23,8 @@ is() { [ "$(yq "$2" "$tmp/$4")" = "$3" ] || fail "$1: got '$(yq "$2" "$tmp/$4")'
 api() { helm template smoke "$chart_dir" --show-only templates/api-deployment.yaml "${@:2}" > "$tmp/all.yaml"
   yq 'select(.kind == "Deployment" and .metadata.name == "catalyst-api")' "$tmp/all.yaml" > "$tmp/$1"; }
 addr='.spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "CATALYST_SESSION_STORE_ADDR") | .value'
+dir="${addr/STORE_ADDR/STORE_DIR}"
+volume='.spec.template.spec as $p | $p.containers[] | select(.name == "catalyst-api") | .volumeMounts[] | select(.mountPath == "/var/lib/catalyst") | .name as $n | $p.volumes[] | select(.name == $n) | .persistentVolumeClaim.claimName'
 
 echo "[session-store] Case 1: a Sovereign's API holds the address of the region's Valkey"
 api sovereign.yaml --set global.sovereignFQDN=sov.example.test
@@ -34,6 +38,14 @@ is "address" "$addr" "store.example.test:6380" other.yaml
 echo "[session-store] Case 3: without a sovereignFQDN the address is empty"
 api parent.yaml --set global.sovereignFQDN=
 is "address" "$addr" "" parent.yaml
+is "a Sovereign's directory" "$dir" "" sovereign.yaml
+yq 'select(.kind == "Deployment")' "$chart_dir/templates/api-deployment-kustomize.yaml" > "$tmp/kustomize.yaml"
+for f in parent.yaml kustomize.yaml; do
+  is "the parent's directory" "$dir" "/var/lib/catalyst/ended-sessions" "$f"
+  is "the volume under it" "$volume" "catalyst-api-deployments" "$f"
+  is "one writer: replicas" '.spec.replicas' "1" "$f"
+  is "one writer: strategy" '.spec.strategy.type' "Recreate" "$f"
+done
 
 echo "[session-store] Case 4: the catalyst-api and catalyst-catalog pods alone may dial Valkey, on 6379 only"
 helm template smoke "$chart_dir" --show-only templates/network-policies/session-store-egress.yaml > "$tmp/cnp.yaml"
@@ -64,4 +76,13 @@ is "volume" '.spec.template.spec.volumes | to_json(0)' \
 catalog catalog-other.yaml --set global.sovereignFQDN=sov.example.test --set catalystApi.sessionStoreAddr=store.example.test:6380
 is "address" "$entry" "store.example.test:6380" catalog-other.yaml
 
-echo "PASS: catalyst-api and the catalog service have the record of ended sessions and are the pods of catalyst-system that may dial it"
+echo "[session-store] Case 7: every service that takes the access token has the record's address (ACC-625)"
+for svc in auth billing catalog domain gateway notification organization provisioning; do
+  helm template smoke "$chart_dir" --set global.sovereignFQDN=sov.example.test --set ingress.marketplace.enabled=true --show-only "templates/org-services/$svc.yaml" > "$tmp/all-svc.yaml"
+  yq 'select(.kind == "Deployment")' "$tmp/all-svc.yaml" > "$tmp/svc.yaml"
+  is "$svc: containers with the key and without the address" \
+    '[.spec.template.spec.containers[] | select([.env[] | select(.name == "JWT_SECRET")] | length > 0) | select([.env[] | select(.name == "VALKEY_ADDR")] | length == 0)] | length' "0" svc.yaml
+  is "$svc: containers with the key" '[.spec.template.spec.containers[] | select([.env[] | select(.name == "JWT_SECRET")] | length > 0)] | length' "1" svc.yaml
+done
+
+echo "PASS: catalyst-api, the catalog service and the services of the Organizations have the record of ended sessions, and of catalyst-system catalyst-api and the catalog service alone may dial it"

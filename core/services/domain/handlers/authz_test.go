@@ -47,7 +47,7 @@ func ctxWithClaims(userID, role string) context.Context {
 	claims := jwt.MapClaims{"sub": userID, "role": role}
 	// The jwt middleware stores claims under its private key, so run the
 	// middleware directly against a recorder to lift the context out.
-	handler := middleware.JWTAuth([]byte("test-secret"))(http.HandlerFunc(
+	handler := middleware.JWTAuth([]byte("test-secret"), nil)(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {},
 	))
 	_ = handler
@@ -59,7 +59,7 @@ func ctxWithClaims(userID, role string) context.Context {
 	req.Header.Set("Authorization", "Bearer "+signTestJWT(claims))
 	rec := httptest.NewRecorder()
 	var captured context.Context
-	handler = middleware.JWTAuth([]byte("test-secret"))(http.HandlerFunc(
+	handler = middleware.JWTAuth([]byte("test-secret"), nil)(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			captured = r.Context()
 			w.WriteHeader(http.StatusOK)

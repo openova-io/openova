@@ -13,6 +13,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/catalog/handlers"
 	"github.com/openova-io/openova/core/services/catalog/store"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 )
@@ -62,7 +63,7 @@ func main() {
 
 	// Catalog routes — JWT middleware applied only to admin endpoints.
 	catalogRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
+	jwtMiddleware := middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))
 
 	mux.Handle("/catalog/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/catalog/admin/") {

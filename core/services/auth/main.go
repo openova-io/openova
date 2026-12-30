@@ -11,6 +11,7 @@ import (
 	"github.com/openova-io/openova/core/services/auth/internal/secretfile"
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/db"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -76,9 +77,11 @@ func main() {
 		}
 	}
 
+	ended := endedsessions.ForServices(slog.Default())
 	h := &handlers.Handler{
 		Store:              authStore,
 		Valkey:             valkeyClient,
+		Ended:              ended,
 		JWTSecret:          jwtSecret,
 		JWTRefreshSecret:   jwtRefreshSecret,
 		GoogleClientID:     googleClientID,
@@ -100,7 +103,7 @@ func main() {
 
 	// Auth routes — JWT middleware applied only to /auth/me.
 	authRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
+	jwtMiddleware := middleware.JWTAuth(jwtSecret, ended)
 
 	// Endpoints that identify "the current user" from the Bearer token need
 	// JWT middleware. Everything else (login, verify, refresh, etc.) runs
