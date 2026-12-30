@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -442,7 +443,8 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 }
 
 // The runner stages and signs one given candidate and does nothing else of the release train: it
-// runs the workflow with the six secrets its file names, leaves out the two jobs that promote a
+// runs the workflow with the seven secrets its file names (the robot that may push and the pull-only
+// login of a node are two of them, from two files), leaves out the two jobs that promote a
 // release, and leaves out the step that gives the job cut the release writer's key, so a dispatch
 // without a candidate is refused by the cut before it writes (release-cut asks for that key first).
 func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
@@ -451,8 +453,15 @@ func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"; got != want {
+	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_PULL_TOKEN BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"; got != want {
 		t.Errorf("%s receives %q, want %q", train, got, want)
+	}
+	files := map[string]string{}
+	for _, p := range plan {
+		files[p.name] = p.file
+	}
+	if files["BASTION_HARBOR_PULL_TOKEN"] == files["BASTION_HARBOR_ROBOT_TOKEN"] {
+		t.Errorf("the pull-only login is read from %q, the file of the robot that may push", files["BASTION_HARBOR_PULL_TOKEN"])
 	}
 	for list, want := range map[string]string{
 		"push-run.txt":      train + " timeout=12h",
@@ -517,7 +526,11 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 	refused("no robot file")
 	writeFile(t, robot, "")
 	refused("an empty robot file")
-	writeFile(t, robot, "t")
+	for _, blank := range []string{"\n", "\r\n", " \t\n"} {
+		writeFile(t, robot, blank)
+		refused(fmt.Sprintf("a robot file that holds only %q", blank))
+	}
+	writeFile(t, robot, "t\n")
 	for _, wf := range append([]string{warmUp}, callers...) {
 		var out, errOut bytes.Buffer
 		if rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "BASTION_HARBOR_ROBOT_TOKEN "+robot+"\n") {

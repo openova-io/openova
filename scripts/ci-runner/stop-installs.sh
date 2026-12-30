@@ -1,8 +1,9 @@
 #!/bin/sh
 # stop-installs.sh: on this machine, ends every install check (host-jobs.txt, third word
 # "install") of a pull request that /var/lib/ci/queue/install-prs does not list (the
-# install-after-merge rule of README.md),
-# by its own processes: an install that runs gets its act ended (the timeout child of its
+# install-after-merge rule of README.md), but for one whose own inputs the pull request changes
+# (the run's install-own.txt, run-pr.sh): ci-gate judges that one on the pull request.
+# By its own processes: an install that runs gets its act ended (the timeout child of its
 # run-workflow.sh, whose trap removes the pack), one that waits leaves the queue; its status
 # becomes success "skipped".
 REPO="${OWNCI_REPO:-openova-io/openova}"
@@ -14,6 +15,7 @@ for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt")
     pr="$(echo "$run" | cut -d/ -f5)"
     sha="$(echo "$run" | cut -d/ -f6)"
     grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null && continue
+    grep -q -x -F "$w" "$run/install-own.txt" 2> /dev/null && continue
     t="$(pgrep -x -P "$p" timeout)"
     if [ -n "$t" ]; then kill -TERM "$t"; else kill -TERM "$p"; fi
     echo "stop-installs: $w of $pr ($sha) ended"

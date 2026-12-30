@@ -11,6 +11,7 @@
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
+//	ownci turn    which machine takes the next waiting light workflow, across the machines (light-run.sh; turn.go)
 //	ownci fetch-logs  copies logs of another machine here, never over a newer file
 //	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
@@ -19,6 +20,8 @@
 //	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
 //	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
 //	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
+//	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
+//	ownci installs  the install checks of host-jobs.txt, or those a pull request changes the own inputs of (installs.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -31,7 +34,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -62,6 +65,8 @@ func main() {
 		err = runMatch(os.Args[2:])
 	case "claim":
 		err = runClaim(os.Args[2:])
+	case "turn":
+		err = runTurn(os.Args[2:])
 	case "fetch-logs":
 		err = runFetchLogs(os.Args[2:])
 	case "push-judge":
@@ -76,6 +81,10 @@ func main() {
 		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
 	case "flight":
 		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "chain-judge":
+		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
+	case "installs":
+		os.Exit(runInstalls(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
