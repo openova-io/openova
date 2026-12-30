@@ -26,7 +26,7 @@ package bootstrapkit
 //     ClusterMesh proxy port, so the overlay must turn the proxy on
 //     (CILIUM_CLUSTERMESH_PROXY_ENABLED "true").
 //   - the ports main.tf's load balancers target (the locals gateway_ports
-//     and console_listeners, whose port and target the target groups take):
+//     and console_ports, whose port and target the target groups take):
 //     the four gateway ports of the overlay must be those ports, or the
 //     balancers target host ports nothing listens on. A pack that names its
 //     targets in another shape (Huawei's ELB members) is not compared here.
@@ -73,10 +73,10 @@ var porGatewayPorts = []string{
 // porTargetKeys maps each port main.tf's load balancers target to the key of
 // the overlay that must listen on it.
 var porTargetKeys = map[string]string{
-	"gateway_ports.https":     "SOVEREIGN_GATEWAY_HTTPS_PORT",
-	"gateway_ports.http":      "SOVEREIGN_GATEWAY_HTTP_PORT",
-	"console_listeners.https": "CONSOLE_GATEWAY_HTTPS_PORT",
-	"console_listeners.http":  "CONSOLE_GATEWAY_HTTP_PORT",
+	"gateway_ports.https": "SOVEREIGN_GATEWAY_HTTPS_PORT",
+	"gateway_ports.http":  "SOVEREIGN_GATEWAY_HTTP_PORT",
+	"console_ports.https": "CONSOLE_GATEWAY_HTTPS_PORT",
+	"console_ports.http":  "CONSOLE_GATEWAY_HTTP_PORT",
 }
 
 var (
@@ -85,7 +85,7 @@ var (
 	porGatewayPortsOpen  = regexp.MustCompile(`^\s*gateway_ports\s*=\s*\{\s*$`)
 	porGatewayPortsEntry = regexp.MustCompile(`^\s*(\w+)\s*=\s*\{\s*port\s*=\s*(\d+)\b`)
 	porBlockClose        = regexp.MustCompile(`^\s*\}\s*$`)
-	porConsoleLine       = regexp.MustCompile(`^\s*console_listeners\s*=`)
+	porConsoleLine       = regexp.MustCompile(`^\s*console_ports\s*=`)
 	porConsoleEntry      = regexp.MustCompile(`\b(https|http)\s*=\s*\{\s*listen\s*=\s*\d+\s*,\s*target\s*=\s*(\d+)\s*\}`)
 	porStubOff           = regexp.MustCompile(`DNSStubListener=no`)
 	porResolverSlot      = regexp.MustCompile(`\bmachine_resolver\b`)
@@ -105,7 +105,7 @@ type porPack struct {
 
 // porTargets reads the ports main.tf's load balancers target: each entry of
 // the block gateway_ports (its port is the target group's) and each entry of
-// the line console_listeners (its target is the target group's).
+// the line console_ports (its target is the target group's).
 func porTargets(maintf string) map[string]int {
 	out := map[string]int{}
 	in := false
@@ -123,7 +123,7 @@ func porTargets(maintf string) map[string]int {
 		case porConsoleLine.MatchString(line):
 			for _, m := range porConsoleEntry.FindAllStringSubmatch(line, -1) {
 				n, _ := strconv.Atoi(m[2])
-				out["console_listeners."+m[1]] = n
+				out["console_ports."+m[1]] = n
 			}
 		}
 	}
@@ -315,7 +315,7 @@ func TestProviderOverlayReliance(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := porRead(t, name)
 			// The AWS pack's balancers are read, or the port rule holds nothing.
-			if want := []string{"console_listeners.http", "console_listeners.https", "gateway_ports.dns", "gateway_ports.http", "gateway_ports.https"}; name == "aws" && !slices.Equal(slices.Sorted(maps.Keys(p.targets)), want) {
+			if want := []string{"console_ports.http", "console_ports.https", "gateway_ports.dns", "gateway_ports.http", "gateway_ports.https"}; name == "aws" && !slices.Equal(slices.Sorted(maps.Keys(p.targets)), want) {
 				t.Fatalf("aws: main.tf's balancer targets read %v, want %v", p.targets, want)
 			}
 			for _, problem := range porProblems(p) {
@@ -328,7 +328,7 @@ func TestProviderOverlayReliance(t *testing.T) {
 // TestProviderOverlayReliance_Detects: the rule names each key that is
 // missing or wrong, and passes a pack that relies on none.
 func TestProviderOverlayReliance_Detects(t *testing.T) {
-	targets := map[string]int{"gateway_ports.https": 443, "gateway_ports.http": 80, "gateway_ports.dns": 53, "console_listeners.https": 8443, "console_listeners.http": 8080}
+	targets := map[string]int{"gateway_ports.https": 443, "gateway_ports.http": 80, "gateway_ports.dns": 53, "console_ports.https": 8443, "console_ports.http": 8080}
 	stub := []string{`infra/providers/aws/main.tf hands the worker first boot machine_resolver ""`}
 	aws := func(data map[string]string) porPack {
 		return porPack{name: "aws", mode: porHostPort, hostNetwork: []bool{true}, writesProxyPort: true, targets: targets, stubKept: stub, data: data}
@@ -396,8 +396,8 @@ func TestProviderOverlayReliance_Detects(t *testing.T) {
 // target ports and each worker first boot that leaves the resolver stub on.
 func TestProviderOverlayReliance_ReadsThePack(t *testing.T) {
 	maintf := "locals {\n  gateway_ports = {\n    https = { port = 443, protocol = \"TCP\" }\n    dns   = { port = 53, protocol = \"TCP_UDP\" }\n  }\n" +
-		"  console_listeners = { for name, p in { https = { listen = 443, target = 8443 }, http = { listen = 80, target = 8080 } } : name => p if local.on }\n}\n"
-	want := map[string]int{"gateway_ports.https": 443, "gateway_ports.dns": 53, "console_listeners.https": 8443, "console_listeners.http": 8080}
+		"  console_ports = { https = { listen = 443, target = 8443 }, http = { listen = 80, target = 8080 } }\n}\n"
+	want := map[string]int{"gateway_ports.https": 443, "gateway_ports.dns": 53, "console_ports.https": 8443, "console_ports.http": 8080}
 	if got := porTargets(maintf); !maps.Equal(got, want) {
 		t.Errorf("porTargets: %v, want %v", got, want)
 	}
