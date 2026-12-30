@@ -526,9 +526,8 @@ sess = os.environ.get("GATE_SESSION_FILE", "")
 data["session"] = b64(read(sess).strip()) if sess and os.path.isfile(sess) else ""
 secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": name, "namespace": "acceptance-gate", "labels": labels}, "data": data}
-logins = os.environ.get("GATE_LOGIN_DIR") or out
+logins, pull_name = os.environ.get("GATE_LOGIN_DIR") or out, ""
 json.dump(secret, open(os.path.join(logins, "secret.json"), "w"))
-pull_name = ""
 user, token = os.environ.get("GATE_PULL_USER", ""), os.environ.get("GATE_PULL_TOKEN", "")
 if user and token:
     pull_name = name + "-pull"
