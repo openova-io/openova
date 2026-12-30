@@ -70499,3 +70499,187 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "Continuum of every region commits to the Sovereign's Git server as a robot of its own, whose token can write the repositories Continuum writes and nothing else. Before: Continuum shares the Git access of the control plane. When done a region that follows holds only Continuum's own token, and the register entry of that copy is closed by this task."
+- id: FND-658
+  title: "The browser part of the gate runs each test once, stays signed in to its end, and judges each check by its own tests"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: GATE
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/foundation-gate.yaml
+  - products/catalyst/bootstrap/ui/e2e/gate/checks.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/env.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/fixtures.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/playwright.config.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/reporter.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/run.sh
+  - products/catalyst/bootstrap/ui/e2e/gate/self-test/**
+  - scripts/gate-parent-job.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The browser part of the gate measures the installation to its last test. Before, seen at an install of two regions: every test of the access page ran eleven times and every posture test four times, because each check ran all tests of its folder; the run took more than three hours, the sessions it had minted once ended after three, and from then on 123 tests failed on the sign-in page and said nothing about the product; and a required check could not pass while a test of another check in the same folder failed. When done each test runs once and its result goes to the checks that own it, a check passes when its own tests pass, and a session lasts as long as the run. Proof: the self-test with one failing test of one check leaves the other checks of its folder green; a run on an installation ends with no test failed on a sign-in page."
+- id: ACC-659
+  title: "The browser tests of the access page set up their targets as the platform allows, and their viewer is a viewer"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [FND-658]
+  touches:
+  - .github/workflows/foundation-gate.yaml
+  - products/catalyst/bootstrap/ui/e2e/gate/access-isolation/**
+  - products/catalyst/bootstrap/ui/e2e/gate/access/**
+  - scripts/gate-parent-job.sh
+  - tests/acceptance/sovereign/cmd/sovereign-acceptance/**
+  - tests/acceptance/sovereign/internal/session/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A browser test of the access page fails only when the access page is wrong. Before, seen at an install of two regions: 55 failures were the tests' own. A fixture's Service was refused by the policy that admits only objects the GitOps engine applies; a namespace label that only the engine may set was set by hand; the session of the test's viewer was minted with the tier owner, so the refusal of a viewer was never asked for; and one wait read a database before it existed and gave up. When done the fixtures carry what the platform's policies ask for, a namespace of a real Organization is used where its label is needed, the viewer's session has the tier viewer, and the wait tries again. Proof: on an installation these tests pass or fail on what the access page does, and the viewer's request is refused with its tier named."
+- id: FND-659
+  title: "The console regression tests ask for what an installation of today has"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: GATE
+  depends_on: []
+  after: [FND-658, ACC-659]
+  touches:
+  - docs/ledger/UAT.md
+  - docs/ledger/uat-row-map.csv
+  - products/catalyst/bootstrap/ui/e2e/gate/applications/**
+  - products/catalyst/bootstrap/ui/e2e/gate/operations/**
+  - products/catalyst/bootstrap/ui/e2e/gate/organizations/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A red line of the console regression list means a fault of the console. Before, seen at an install of two regions: thirty tests failed on what they expected, not on the product: a label that the Pods of an Organization's agent runtime no longer carry, a public registry asked without a login for private packages, a cloud's own region name compared with the canonical one, fields that a decision record took out of the Continuum object, a database, an external secret and a variable that no chart makes any more, a MySQL Pod where the application runs on PostgreSQL, and others of that kind. When done each of these assertions asks for what the code of today delivers, with the file that decides it named beside it; a row whose subject no longer exists is mapped to the gate check that asserts its absence, or retired by a decision record. Proof: the guard of the row map passes, and on an installation none of the changed tests fails for a reason that the code itself explains."
+- id: SEC-647
+  title: "The check of the secret store's seal accepts the components' own function tests"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - tests/acceptance/sovereign/internal/suite/check_sec_seal.go
+  - tests/acceptance/sovereign/internal/suite/check_sec_seal_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "SEC-G03 is green on a correct installation. Before, seen at an install of two regions: the check refused the function-test Jobs of the secret store and of the secrets driver, which stay in the store's namespace after they ran since a component's function test is such a Job; its allowed list knew the backup, drill and listener Jobs only. When done a Job that carries the function-test label is allowed as well, and every other Job is refused as before. Proof: the check's test passes with a labelled Job and fails with an unlabelled one."
+- id: NET-632
+  title: "A new Organization's certificate is issued also when the certificate authority answers the last step of its order late"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/organization/**
+  - core/controllers/pkg/serving/**
+  - docs/RUNBOOKS.md
+  - platform/cert-manager/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An application of a new Organization is reachable under its own host within minutes of its order. Before, seen at an install of two regions: for two Organizations that the suite created, the application's host reset every connection for 25 minutes and two required checks failed; in the same hours the certificate authority answered the last step of six certificate orders with 'certificate not found', the certificate manager marked those orders failed and waited its long pause before the next try, and an Organization is reported done without its certificate. When done a failed order of an Organization's certificate is asked for again within minutes, an Organization is not Ready before its hosts can be served, and the reason stands in the Organization's status. Proof: a test in which the first order fails at its last step ends with the certificate issued and the host serving; on an installation NET-G07 and SEC-G12 pass their step for the application's endpoint."
+- id: AIP-631
+  title: "A member of an Organization opens the agent workspace without a second sign-in"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/organization/internal/controller/**
+  - platform/keycloak/chart/**
+  - products/agenity/chart/**
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/oidcprovider/**
+  - products/catalyst/bootstrap/api/internal/orgconsole/**
+  - products/catalyst/bootstrap/ui/src/app/layouts/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/ConsoleFrame*
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A member who is signed in to the Organization's console opens the agent workspace with one click. Before, seen at an install of two regions: the menu entry ended at a second sign-in page, because the sign-in asked only the Sovereign's console for the session, where a member has none; and every page of the member's console sent a read that only a sovereign-admin may send and got a refusal. When done the Organization's console is asked first, only a host that is the console of an Organization is followed, a person who is not a member of that Organization still does not get in, and the member's console does not send that read. Proof: on an installation a member opens the workspace with one click, and a person of another Organization is refused."
