@@ -19,6 +19,11 @@
 #   9. On a cluster the install stops while the platform's admission rule is
 #      missing, does not refuse or means another account, and while its network
 #      rule is missing.
+#  10. What the cluster keeps for an agent is said to the program only when it is
+#      set, and never above 500m or above the most.
+#  11. With the sign-ins of Claude on claims the program gets three verbs on
+#      claims, without delete, and three arguments, and the workspace one word.
+#      Nothing else changes, and with the switch off nothing at all.
 #
 # The network rules between the three are in agent-pods-network.sh.
 #
@@ -206,5 +211,38 @@ is "the objects of the program" "$(comm -13 <(objects "$without") <(objects "$ou
   "CiliumNetworkPolicy/agenity-pods CiliumNetworkPolicy/agenity-pods-and-the-workspace Deployment/agenity-pods Role/agenity-pods RoleBinding/agenity-pods Service/agenity-pods ServiceAccount/agenity-pods "
 is "its account" "$(pick "$out" Deployment agenity-pods '.spec.template.spec.serviceAccountName')" '"agenity-pods"'
 is "the address the workspace has" "$(pick "$out" StatefulSet "$name" '.spec.template.spec.containers[0].env[] | select(.name == "AGENITY_PODS_URL") | .value')" '"http://agenity-pods.acme.svc:9091"'
+
+echo "[agent-pods] Case 10: what the cluster keeps for an agent"
+# args <render>: the arguments of the program, one a line.
+args() { yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$pods\") | .spec.template.spec.containers[0].args[]" <<<"$1"; }
+# more <render> <render>: the lines that only the second one has, and that only the first one has.
+more() { diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | grep '^[<>]' | sed 's/  */ /g' || true; }
+is "a word of it by itself" "$(args "$with" | grep -- --ask || true)" ""
+out="$(on --set agentPods.ask.cpu=250m --set agentPods.ask.memoryMiB=768)" || fail "the chart does not render with agentPods.ask"
+is "what changes with it" "$(more "$with" "$out")" "> - --ask-cpu=250m
+> - --ask-memory=768"
+is "500m is allowed" "$(args "$(on --set agentPods.ask.cpu=500m)" | grep -- --ask)" "--ask-cpu=500m"
+refused "agentPods.ask.cpu is 501m" --set agentPods.ask.cpu=501m
+refused "agentPods.ask.memoryMiB is 8193" --set agentPods.ask.memoryMiB=8193
+refused "ask" --set-string agentPods.ask.cpu=1
+refused "ask" --set agentPods.ask.memory=1Gi
+
+echo "[agent-pods] Case 11: a claim for the sign-in of each Claude account"
+is "with the switch off by name" "$(on --set agentPods.signIns.enabled=false)" "$with"
+is "without agents in Pods" "$(render --set agentPods.signIns.enabled=true)" "$without"
+claims="$(on --set agentPods.signIns.enabled=true)" || fail "the chart does not render with agentPods.signIns"
+is "the objects" "$(objects "$claims")" "$(objects "$with")"
+is "the rules of every Role" "$(yq -N -o json -I 0 'select(.kind == "Role" or .kind == "ClusterRole") | .rules' <<<"$claims")" \
+  '[{"apiGroups":[""],"resources":["pods"],"verbs":["create","get","list","watch","delete"]},{"apiGroups":[""],"resources":["persistentvolumeclaims"],"verbs":["create","get","list"]}]'
+is "the arguments that are new" "$(comm -13 <(args "$with" | sort) <(args "$claims" | sort) | tr '\n' ' ')" "--account-claims --account-class=gp3 --account-size=1Gi "
+is "the arguments that are gone" "$(comm -23 <(args "$with" | sort) <(args "$claims" | sort))" ""
+# env <render>: the variables of the workspace.
+env_of() { pick "$1" StatefulSet "$name" '.spec.template.spec.containers[0].env[]'; }
+is "the variables that are new" "$(comm -13 <(env_of "$with" | sort) <(env_of "$claims" | sort))" '{"name":"AGENITY_PODS_SIGN_INS","value":"account"}'
+is "how many lines change in all, and none goes" "$(more "$with" "$claims" | grep -v '^> #' | cut -c1 | sort | uniq -c | tr -s ' ')" " 8 >"
+out="$(on --set agentPods.signIns.enabled=true --set agentPods.signIns.storageClass= --set agentPods.signIns.size=2Gi)" || fail "the chart does not render with the cluster's own class"
+is "the cluster's own class, and another size" "$(args "$out" | grep -- --account | tr '\n' ' ')" "--account-claims --account-size=2Gi "
+refused "size" --set agentPods.signIns.enabled=true --set agentPods.signIns.size=
+refused "signIns" --set agentPods.signIns.enable=true
 
 echo "[agent-pods] PASS"

@@ -121,6 +121,37 @@
             "pods": {}
           }
         },
+        "ask": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "pattern": "^([1-9][0-9]*m)?$"
+            },
+            "memoryMiB": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "signIns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "storageClass": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Mi|Gi)$"
+            }
+          }
+        },
         "resources": {
           "type": "object"
         }

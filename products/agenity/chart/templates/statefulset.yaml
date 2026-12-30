@@ -304,6 +304,11 @@ spec:
               value: {{ printf "http://%s.%s.svc:9091" (include "agenity.podsName" .) .Release.Namespace | quote }}
             - name: AGENITY_PODS_TOKEN_FILE
               value: /var/run/agenity/pods/token
+            {{- if .Values.agentPods.signIns.enabled }}
+            # Each Claude account has a claim for its sign-in there.
+            - name: AGENITY_PODS_SIGN_INS
+              value: account
+            {{- end }}
             - name: AGENITY_LINE_URL
               value: {{ printf "ws://%s.%s.svc:%v/line" (include "agenity.fullname" .) .Release.Namespace (include "agenity.mcpPort" .) | quote }}
             {{- end }}

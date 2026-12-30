@@ -5,8 +5,9 @@ deletes these Pods for the workspace, and the network rules around it.
 The workspace gets no right in the cluster. It asks this program with a token
 that is good for nothing else (statefulset.yaml, volume pods-token), and the
 program alone has the right to Pods, in this namespace. That right is exactly
-the five verbs below: the platform's admission rule knows the program by its
-account and holds each Pod it creates to one form. That rule, and the rule for
+the five verbs below, and with agentPods.signIns three on claims (no delete):
+the platform's admission rule knows the program by its account and holds each
+Pod and each claim it creates to one form. That rule, and the rule for
 what an agent's Pod may call, are the platform's and not of this chart. An
 install on a cluster without them stops: the right to create Pods alone reaches
 every Secret, volume and account of the namespace. A render without a cluster
@@ -42,6 +43,14 @@ program and the workspace never do.
 {{- if gt (int $most.cpus) 2 }}
 {{- fail (printf "agentPods.most.cpus is %v: 2 at most, a Pod asks for a quarter of its processors and no Pod asks for more than 500m" $most.cpus) }}
 {{- end }}
+{{- $ask := .Values.agentPods.ask }}
+{{- if gt (int (trimSuffix "m" $ask.cpu)) 500 }}
+{{- fail (printf "agentPods.ask.cpu is %s: no Pod asks for more than 500m" $ask.cpu) }}
+{{- end }}
+{{- if gt (int $ask.memoryMiB) (int $most.memoryMiB) }}
+{{- fail (printf "agentPods.ask.memoryMiB is %v: more than agentPods.most.memoryMiB, %v" $ask.memoryMiB $most.memoryMiB) }}
+{{- end }}
+{{- $signIns := .Values.agentPods.signIns }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -60,6 +69,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["create", "get", "list", "watch", "delete"]
+  {{- if $signIns.enabled }}
+  # One claim for the sign-in of each Claude account. Nothing deletes one.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "get", "list"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -144,6 +159,20 @@ spec:
             - --most-memory={{ int $most.memoryMiB }}
             - --most-disk={{ required "agentPods.most.disk: write a size, for example 10Gi" $most.disk }}
             - --most-pods={{ int $most.pods }}
+            {{- with $ask.cpu }}
+            - --ask-cpu={{ . }}
+            {{- end }}
+            {{- with int $ask.memoryMiB }}
+            - --ask-memory={{ . }}
+            {{- end }}
+            {{- if $signIns.enabled }}
+            # A claim for the sign-in of each Claude account.
+            - --account-claims
+            {{- with $signIns.storageClass }}
+            - --account-class={{ . }}
+            {{- end }}
+            - --account-size={{ $signIns.size }}
+            {{- end }}
             # With what the cluster fetches the image of an agent: the same as for the workspace.
             {{- range .Values.imagePullSecrets }}
             - --pull-secret={{ .name }}

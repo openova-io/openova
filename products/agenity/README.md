@@ -106,6 +106,8 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
 | `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). An install stops while the platform's admission rule `agent-pods` or its network rule `agent-pod-fence` is missing. |
 | `agentPods.name` | `""` | The program that creates these Pods, and its account; empty = `<release>-pods`. It has to be the account that the platform's admission rule names. |
+| `agentPods.ask.cpu`, `.memoryMiB` | `""`, `0` | What the cluster keeps for one agent. Empty = what the program asks by itself: `500m` and `1024`. A value needs a release of Agenity after 0.36.0. `500m` at most. |
+| `agentPods.signIns.enabled` | `false` | A person signs in to Claude once for each account, not in each new Pod: each account gets a claim (`agentPods.signIns.storageClass`, `gp3`; `.size`, `1Gi`) that only its agents mount, all on one node. Needs a release of Agenity after 0.36.0 and the platform's rules for these claims and for the hosts of Claude Code. |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image
@@ -149,7 +151,8 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
 - **Agents in Pods of their own** (`agentPods.enabled`, off): a small program with
   its own account creates and deletes these Pods. It may do that in the
-  namespace of the release and has no other right; the workspace has none, only a
+  namespace of the release and has no other right (with `agentPods.signIns` it
+  also creates claims, and cannot delete one); the workspace has none, only a
   token for this program that lasts 10 minutes. An agent's Pod (label
   `app.kubernetes.io/component: agent-pod`) reaches the workspace on the port of
   the agents' tools, where each call shows a credential, and on no other. The
