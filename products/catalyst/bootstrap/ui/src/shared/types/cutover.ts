@@ -357,6 +357,34 @@ export interface CutoverStatus {
   ownerKeyRequest?: CutoverOwnerKeyRequest
   /** When the cloud was first seen to refuse the bootstrap key (RFC 3339 UTC). */
   bootstrapKeyDeadAt?: string
+  /** The hold before the parent lets go, once the engine has recorded it (ADR-0061). */
+  releaseHold?: CutoverReleaseHold
+}
+
+/** The hours the Sovereign stands complete before its parent lets go. RFC 3339 UTC. */
+export interface CutoverReleaseHold {
+  startedAt?: string
+  until: string
+  requestedHours?: number
+}
+
+/** `releaseHold` of the GET /status body, or its three keys in the flat map of the event stream. */
+function parseReleaseHold(raw: Record<string, unknown>): CutoverReleaseHold | undefined {
+  const h = objectOf(raw.releaseHold)
+  const until = firstString(h?.until, raw['releaseHold.until'])
+  if (until === undefined) return undefined
+  return {
+    startedAt: firstString(h?.startedAt, raw['releaseHold.startedAt']),
+    until,
+    requestedHours: firstNumber(h?.requestedHours, raw['releaseHold.requestedHours']),
+  }
+}
+
+/** Whether the chain rests in the hold: it is recorded, and the parent's step has not begun. */
+export function releaseHoldStands(status: CutoverStatus): boolean {
+  if (status.releaseHold === undefined || status.state === 'sovereign' || status.failedStep !== undefined) return false
+  const row = (id: KnownCutoverStepID) => status.steps.find((s) => s.step === id)?.status ?? 'pending'
+  return row('ownership-pivot') === 'done' && row('parent-release') === 'pending'
 }
 
 /** A step that ended because only the owner can go on. It never holds a key value. */
@@ -581,6 +609,7 @@ export function parseCutoverStatus(input: unknown): CutoverStatus {
     autoRetry: parseAutoRetry(raw, failedStep),
     error: firstString(raw.error, raw.lastError),
     ...parseOwner(raw, cutoverComplete, failedStep),
+    releaseHold: parseReleaseHold(raw),
   }
 }
 

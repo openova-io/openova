@@ -1452,6 +1452,26 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 The hours before the parent lets go (`releaseAfterHours`)
+
+A create request may ask that the Sovereign stands complete for some hours before its parent's access ends (`docs/adr/0061-a-sovereign-may-stand-complete-before-its-parent-lets-go.md`). The field is `releaseAfterHours` of `POST /api/v1/deployments`: a whole number from 0 to 24. Absent or 0, the cutover runs without a pause. Anything else is answered 422 and nothing is created. After the create nobody changes the number.
+
+**What happens.** The cutover starts by itself. When *ownership-pivot* has succeeded, the engine writes three keys once into the status ConfigMap `catalyst/self-sovereign-cutover-status` and ends its run: `releaseHold.startedAt` (the end of ownership-pivot), `releaseHold.until` and `releaseHold.requestedHours`. *parent-release* starts at `releaseHold.until`, at the reconciler's next look (every few minutes), also when `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`.
+
+**What an operator sees during the hold.**
+
+| Where | What it shows |
+|---|---|
+| Console, Sovereignty | "This Sovereign stands complete" and the date and hour at which its parent lets go, in the viewer's time zone. No Resume button |
+| `GET /api/v1/sovereign/cutover/status` | `releaseHold` with the three values; four steps `success`, two not started; no `failedStep`, no `currentStep` |
+| `POST /api/v1/sovereign/cutover/start`, the trigger of the chart, a re-run of a step in the jobs list | Refused with the hour of the end (409 `release-hold`). Nothing is recorded: it is neither a retry nor a way past the hold |
+| Banner "An operation is in progress" | Not shown: no step runs |
+| Jobs list | The group of the cutover stays open, *parent-release* and *egress-block-test* pending |
+| Node restarts by kured | Still held: *egress-block-test* releases them, as without a hold |
+| Parent | The Sovereign as handed over and not yet released: the parent still has its access, its working directory and the removal of the installation |
+
+**When the hold seems not to end.** Compare `releaseHold.until` with the clock (UTC). Past it, read the log of catalyst-api for `CUTOVER-RECONCILE`, and `failedStep` in the status: from then on it is an ordinary step. `failedStep: parent-release` with the text "the hours before the parent lets go are" or "the record of the hold ... cannot be read" means that the engine could not tell how long to hold, and kept the parent's access. Correct the value `PARENT_RELEASE_AFTER_HOURS` of the variables document in the first case. No hold lasts longer than 24 hours from its start, whatever the record says.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

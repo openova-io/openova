@@ -21,9 +21,11 @@
 import { AlertCircle, Check, CircleDashed, Hourglass, Loader2 } from 'lucide-react'
 import { Button } from '@/shared/ui/button'
 import { OwnerPanel } from './OwnerPanel'
+import { ReleaseHoldPanel } from './ReleaseHoldPanel'
 import {
   cutoverStepDef,
   cutoverStepRows,
+  releaseHoldStands,
   waitingStep,
   type CutoverStatus,
   type CutoverStepDef,
@@ -216,6 +218,7 @@ export function CutoverProgressCard({
   // Compute progress: count `done` steps for the % bar.
   const doneCount = status.steps.filter((s) => s.status === 'done').length
   const waiting = waitingStep(status)
+  const holding = releaseHoldStands(status)
   const failed = status.steps.find((s) => s.status === 'failed' && s.step !== waiting) ?? null
   // SOV-242 — the reconciler judges `failedStep` and its record, never a row: a step can fail without a failed row.
   const failedStep = status.failedStep
@@ -235,7 +238,7 @@ export function CutoverProgressCard({
       <header className="mb-4 flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--color-text)]">
-            Cutover in progress
+            {holding ? 'Cutover on hold' : 'Cutover in progress'}
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-dim)]">
             {waiting
@@ -244,6 +247,8 @@ export function CutoverProgressCard({
               ? spent ? 'Cutover stopped on a failed step. Review the error and resume it after the underlying issue is fixed.' : 'A step failed. Review the error below.'
               : status.state === 'sovereign'
                 ? `All ${total} steps completed.`
+                : holding
+                ? `Step ${doneCount} of ${total} complete. Nothing runs until the parent lets go.`
                 : `Step ${doneCount} of ${total} complete — the operator is not required to keep this tab open.`}
           </p>
         </div>
@@ -276,6 +281,8 @@ export function CutoverProgressCard({
           {streamError}
         </p>
       ) : null}
+
+      <ReleaseHoldPanel status={status} />
 
       <OwnerPanel status={status} onCheckNow={onResume} checking={resuming} checkError={resumeError} onKeyStored={onKeyStored} />
 
