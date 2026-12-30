@@ -23,11 +23,11 @@ and compares them with scripts/baselines/api-structure.json:
 A path that is absent from a metric is allowed zero. The rule, for every metric and path:
 
   the count is above its entry    exit 1  (new code goes in a new package)
-  the entry is above the count    exit 1  (lower the baseline in the same change)
+  the entry is above the count    exit 0  (one line "slack ..." says by how much)
 
-So a new file in internal/handler fails, and so does a renamed one until the old name
-leaves the baseline. A baseline only goes down: once the baseline file exists,
---write-baseline refuses to raise an entry or to add a path. This guard takes no allow entry.
+So a new file in internal/handler fails, and so does a renamed one. A change that removes lines
+leaves the baseline alone; tools/guards/cmd/ratchet-slack lowers it from main. --write-baseline
+never raises an entry or adds a path once the file exists. This guard takes no allow entry.
 
 Usage:
   python3 scripts/check-api-structure.py                    compare; print <metric>=<total>
@@ -35,7 +35,7 @@ Usage:
   python3 scripts/check-api-structure.py --self-test        prove that every rule can fail
   --root <dir>  measure another checkout (default: the one this script lies in)
 
-Exit codes: 0 nothing grew and the baseline is exact; 1 a rule is broken;
+Exit codes: 0 nothing grew; 1 a rule is broken;
 2 the tree or the baseline cannot be read, so nothing was judged.
 """
 import argparse
@@ -115,12 +115,10 @@ def compare(have, allowed):
             now, entry = have[metric].get(path, 0), allowed[metric].get(path, 0)
             if metric == "handler_files" and now > entry:
                 out.append((True, "handler_files: %s is a new file in the handler package; new code goes in a new package" % path))
-            elif metric == "handler_files" and now < entry:
-                out.append((False, "handler_files: %s is gone but the baseline still lists it; lower the baseline in the same change" % path))
             elif now > entry:
                 out.append((True, "%s: %s is at %d, the baseline allows %d; new code goes in a new package" % (metric, path, now, entry)))
             elif now < entry:
-                out.append((False, "%s: %s is at %d, the baseline still says %d; lower the baseline in the same change" % (metric, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, path, now, entry, entry - now)))
     return out
 
 
@@ -146,13 +144,13 @@ def run(root, write=False, say=print):
     except Unreadable as e:
         say("%s: cannot judge: %s" % (ME, e))
         return 2
-    fails += [line for rose, line in compare(have, allowed)]
+    fails += [line for rose, line in compare(have, allowed) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, allowed) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after code left: python3 scripts/%s.py --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 
@@ -193,9 +191,9 @@ def self_test():
         ("one more method on *Handler fails, with the line count unchanged", edit(apps, "func helper()", "func (h *Handler) helper()"), False, 1, "handler_methods: %s is at 3, the baseline allows 2" % HANDLER),
         ("a new file in the handler package fails, even an empty one", lambda root: put(root, HANDLER + "/new.go", ""), False, 1, "handler/new.go is a new file"),
         ("one more line in func main fails", edit(MAIN, "\tserve()\n", "\tserve()\n\tserve()\n"), False, 1, "main_lines: %s is at 4, the baseline allows 3" % MAIN),
-        ("a line that left without a lower baseline fails", edit(apps, "\nfunc helper() {}\n", ""), False, 1, "handler_lines: %s is at 6, the baseline still says 8" % HANDLER),
+        ("a line that left without a lower baseline passes, and the slack is printed", edit(apps, "\nfunc helper() {}\n", ""), False, 0, "slack %s: handler_lines: %s: at 6, baseline 8, room 2" % (BASELINE, HANDLER)),
         ("a renamed file fails as a new file", rename, False, 1, "handler/organizations.go is a new file"),
-        ("a renamed file fails until the old name leaves the baseline", rename, False, 1, "handler/orgs.go is gone but the baseline still lists it"),
+        ("a file that left without a lower baseline passes, and the slack is printed", lambda root: os.remove(os.path.join(root, orgs)), False, 0, "handler/orgs.go: at 0, baseline 1, room 1"),
         ("an allow entry fails", allow, False, 1, "this guard takes no allow entry"),
         ("--write-baseline refuses to raise an entry", edit(orgs, "ListOrgs() {}\n", "ListOrgs() {}\n// more\n"), True, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", lambda root: put(root, HANDLER + "/new.go", ""), True, 1, "the baseline was not written"),
