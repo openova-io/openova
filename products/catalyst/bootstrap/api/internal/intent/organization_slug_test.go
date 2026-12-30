@@ -25,3 +25,17 @@ func TestOrganizationSampleReservedSlug(t *testing.T) {
 		t.Fatalf("the sample with the slug acme-co: %v", errs)
 	}
 }
+
+// TestOrganizationSlugIsNoGroupOfARealm: an Organization cannot take the name of a group that a
+// realm of the platform uses for its own people.
+func TestOrganizationSlugIsNoGroupOfARealm(t *testing.T) {
+	for _, slug := range []string{"sovereign-admins", "sovereign-ops", "sovereign-viewers", "org-admins", "org-ops", "org-viewers"} {
+		obj := readSample(t, "organization-sample-reserved-slug.yaml")
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if errs := Validate(obj); len(errs) != 1 || !strings.Contains(errs[0].Error(), `"spec.slug" must not validate the schema (not)`) {
+			t.Errorf("the slug %s: want one error, the not rule of spec.slug, got %v", slug, errs)
+		}
+	}
+}

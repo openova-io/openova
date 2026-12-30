@@ -64,6 +64,14 @@ func TestCreateOrg_RefusesEveryReservedSlug(t *testing.T) {
 	}
 }
 
+// TestCreateOrg_RefusesTheGroupsOfARealm: no Organization takes the name of a group that a
+// realm of the platform uses for its own people.
+func TestCreateOrg_RefusesTheGroupsOfARealm(t *testing.T) {
+	for _, slug := range []string{"sovereign-admins", "sovereign-ops", "sovereign-viewers", "org-admins", "org-ops", "org-viewers"} {
+		assertReserved(t, slug, createOrgAs(t, `{"slug":"`+slug+`","name":"Group"}`))
+	}
+}
+
 // TestValidTenantSlug_RefusesReserved: validTenantSlug is false for every
 // reserved word and stays true for an ordinary slug.
 func TestValidTenantSlug_RefusesReserved(t *testing.T) {
