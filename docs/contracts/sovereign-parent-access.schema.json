@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The parent's access, as an installation reports it to its owner",
+  "description": "The field parentAccess of GET /api/v1/sovereign/cutover/status. The installation reads these facts about itself with its own service account. The field is absent before the cutover began; the event stream never carries it. A fact that could not be read is not-read with its reason in why, never out: a reader treats a missing region, a missing fact and a value it does not know as not-read. The report is the installation's own word; the acceptance suite holds it against the clusters while a login to them exists. Readers ignore a field they do not know; a field is only ever added.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "state",
+    "ageSeconds",
+    "egressHold",
+    "regions"
+  ],
+  "properties": {
+    "state": {
+      "enum": [
+        "in",
+        "out",
+        "not-read"
+      ],
+      "description": "in: at least one fact is in. Else not-read when a fact or a region was not read. out only when every fact of every region is out. rows takes no part."
+    },
+    "readAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the reading began. Absent while the first reading runs."
+    },
+    "ageSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The age of the reading at the time of the answer. A reading older than a minute is renewed on the next call."
+    },
+    "egressHold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seconds",
+        "readAt"
+      ],
+      "description": "The length this installation sets for the deny-egress hold of its last test.",
+      "properties": {
+        "seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0: it sets none, and the built-in length holds."
+        },
+        "readAt": {
+          "type": "string"
+        },
+        "notRead": {
+          "type": "string",
+          "description": "Why the length is not known."
+        }
+      }
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/region"
+      }
+    },
+    "notRead": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Regions, or lists of regions, that gave no facts, in words."
+    }
+  },
+  "$defs": {
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "region",
+        "primary",
+        "account",
+        "pullSecrets",
+        "requests",
+        "rows"
+      ],
+      "properties": {
+        "region": {
+          "type": "string",
+          "description": "The region's key."
+        },
+        "primary": {
+          "type": "boolean",
+          "description": "The region the API runs in."
+        },
+        "account": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The account that the parent signs in with.",
+          "required": [
+            "state",
+            "readAt"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "in",
+                "out",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        },
+        "addresses": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The first region only.",
+          "required": [
+            "state",
+            "readAt"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "in",
+                "out",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            },
+            "units": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "description": "Per unit of the first boot, how many addresses of the parent it lets in."
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        },
+        "pullSecrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Pull Secrets that count as holding a login of the parent's registry: how many and their names. Judged by metadata; no Secret's data is read.",
+          "required": [
+            "state",
+            "readAt",
+            "count",
+            "names"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "in",
+                "out",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "From the access log of the region's API.",
+          "required": [
+            "state",
+            "readAt",
+            "released",
+            "count",
+            "accepted"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "in",
+                "out",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            },
+            "since": {
+              "type": "string",
+              "format": "date-time",
+              "description": "The release of the parent; before it, the start of the cutover."
+            },
+            "released": {
+              "type": "boolean"
+            },
+            "coveredFrom": {
+              "type": "string",
+              "format": "date-time",
+              "description": "The first and the last line that the API's log still held."
+            },
+            "coveredTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Requests since then on the routes that only the parent calls."
+            },
+            "accepted": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Those of count that the API did not refuse."
+            },
+            "last": {
+              "type": "string",
+              "format": "date-time",
+              "description": "The last of them."
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        },
+        "rows": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Whether the console's lists still follow this region, judged by its nodes. behind: the lists show old rows without an error.",
+          "required": [
+            "state",
+            "readAt"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "current",
+                "behind",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            },
+            "newest": {
+              "type": "string",
+              "format": "date-time",
+              "description": "The newest state of a node that the copy holds."
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

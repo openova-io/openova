@@ -1,0 +1,153 @@
+/**
+ * ParentAccessPanel.test.tsx: the block "The parent's access" in each state,
+ * from the answer of the API to the words on the page.
+ */
+
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { parseParentAccess } from '@/shared/types/parentAccess'
+import { ParentAccessPanel } from './ParentAccessPanel'
+import { SovereigntyCard } from './SovereigntyCard'
+
+const T = '2030-01-01T10:00:00Z'
+const out = { state: 'out', readAt: T }
+
+function region(name: string, primary: boolean, over: object = {}) {
+  return {
+    region: name,
+    primary,
+    account: out,
+    ...(primary ? { addresses: { ...out, units: { 'provisioner-access': 0 } } } : {}),
+    pullSecrets: { ...out, count: 0, names: [] },
+    requests: { ...out, since: T, released: true, coveredFrom: T, coveredTo: '2030-01-01T11:00:00Z', count: 0, accepted: 0 },
+    rows: { state: 'current', readAt: T, newest: T },
+    ...over,
+  }
+}
+
+function report(over: object = {}) {
+  return { state: 'out', readAt: T, ageSeconds: 20, egressHold: { seconds: 600, readAt: T }, regions: [region('first', true), region('second', false)], ...over }
+}
+
+function show(parentAccess: unknown, receivedAt = Date.now()) {
+  const parsed = parseParentAccess({ parentAccess })
+  render(<ParentAccessPanel access={parsed && { report: parsed, receivedAt }} />)
+}
+
+const stateWord = () => screen.getByTestId('parent-access-state').textContent
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('ParentAccessPanel', () => {
+  it('says that the parent is out, with the age of the reading and every region', () => {
+    show(report())
+    expect(stateWord()).toBe('Out')
+    expect(screen.getByRole('region', { name: "The parent's access" })).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('The parent is out of every region')
+    expect(screen.getByTestId('parent-access-age').textContent).toBe('Read less than a minute ago by this Sovereign itself.')
+    expect(screen.getByTestId('parent-access-region-first').textContent).toContain('NetworkOut: no address of the parent is let in')
+    const second = screen.getByTestId('parent-access-region-second').textContent
+    expect(second).toContain('Out: the account that the parent used is gone')
+    expect(second).not.toContain('Network')
+    expect(screen.queryByTestId('parent-access-rows-second')).toBeNull()
+  })
+
+  it('says that the parent is in, and by what', () => {
+    show(report({
+      state: 'in',
+      regions: [region('first', true), region('second', false, { pullSecrets: { state: 'in', readAt: T, why: 'no removal is recorded on it', count: 1, names: ['registry-pull'] } })],
+    }))
+    expect(stateWord()).toBe('In')
+    expect(screen.getByTestId('parent-access-region-second').textContent).toContain('In: no removal is recorded on it (registry-pull)')
+  })
+
+  it('says not known, with the reason, when a region did not answer', () => {
+    show(report({
+      state: 'not-read',
+      regions: [region('first', true), region('second', false, { account: { state: 'not-read', readAt: T, why: 'the region did not answer' } })],
+      notRead: ['region third'],
+    }))
+    expect(stateWord()).toBe('Not known')
+    expect(screen.getByRole('status').textContent).toContain('It is not known')
+    expect(screen.getByTestId('parent-access-region-second').textContent).toContain('Not known: the region did not answer')
+    expect(screen.getByTestId('parent-access-missing').textContent).toBe('Not read: region third.')
+  })
+
+  it('says that the first reading still runs', () => {
+    show({ state: 'not-read', ageSeconds: 0, egressHold: { seconds: 0, readAt: '' }, regions: [], notRead: ['the first reading has not ended yet'] })
+    expect(stateWord()).toBe('Not known')
+    expect(screen.getByTestId('parent-access-age').textContent).toBe('The first reading has not ended yet.')
+  })
+
+  it('calls an old reading not known and shows its facts no more', () => {
+    show(report({ ageSeconds: 200 }), Date.now() - 200_000)
+    expect(stateWord()).toBe('Not known')
+    expect(screen.getByTestId('parent-access-age').textContent).toContain('6 minutes ago, which is too old')
+    expect(screen.queryByTestId('parent-access-region-first')).toBeNull()
+  })
+
+  it('says that the lists of a region may be old', () => {
+    show(report({ regions: [region('first', true, { rows: { state: 'behind', readAt: T, why: 'they are 6h0m0s behind it' } })] }))
+    expect(stateWord()).toBe('Out')
+    expect(screen.getByTestId('parent-access-rows-first').textContent).toContain('old rows for this region: they are 6h0m0s behind it')
+  })
+
+  it('shows nothing where the answer carries no report', () => {
+    show(undefined)
+    expect(screen.queryByTestId('parent-access')).toBeNull()
+  })
+})
+
+describe('parseParentAccess never reads a gap as "out"', () => {
+  it.each([
+    ['no region', report({ regions: [] })],
+    ['a region that was not read', report({ notRead: ['region third'] })],
+    ['a fact that is missing', report({ regions: [region('first', true, { requests: undefined })] })],
+    ['the first region without its addresses', report({ regions: [region('first', true, { addresses: undefined })] })],
+    ['a state it does not know', report({ regions: [region('first', true, { account: { state: 'fine', readAt: T } })] })],
+    ['no time of the reading', report({ readAt: undefined })],
+    ['no object', 'out'],
+  ])('%s', (_, parentAccess) => {
+    expect(parseParentAccess({ parentAccess })?.state).toBe('not-read')
+  })
+
+  it('a fact that is in wins over a report that says out', () => {
+    expect(parseParentAccess({ parentAccess: report({ regions: [region('first', true, { account: { state: 'in', readAt: T } })] }) })?.state).toBe('in')
+  })
+})
+
+describe('SovereigntyCard with the report', () => {
+  beforeEach(() => vi.useFakeTimers())
+
+  it('reads it again each minute, and a failed refresh lets it grow old', async () => {
+    let fails = false
+    const fetchMock = vi.fn(async () => {
+      if (fails) throw new Error('no answer')
+      return { ok: true, status: 200, json: async () => ({ state: 'sovereign', cutoverComplete: true, steps: [], parentAccess: report({ ageSeconds: 0 }) }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('EventSource', class {
+      addEventListener() {}
+      removeEventListener() {}
+      close() {}
+    })
+    render(<SovereigntyCard />)
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(stateWord()).toBe('Out')
+    const before = fetchMock.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
+    expect(stateWord()).toBe('Out')
+    fails = true
+    await act(() => vi.advanceTimersByTimeAsync(6 * 60_000))
+    expect(stateWord()).toBe('Not known')
+    fails = false
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(stateWord()).toBe('Out')
+  })
+})

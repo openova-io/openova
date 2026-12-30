@@ -45,6 +45,8 @@ import {
 } from '@/shared/ui/dialog'
 import { CUTOVER_STEPS, releaseHoldStands } from '@/shared/types/cutover'
 import { CutoverProgressCard } from './CutoverProgressCard'
+import { ParentAccessPanel } from './ParentAccessPanel'
+import { useParentAccess } from './useParentAccess'
 import {
   useCutoverEvents,
   type UseCutoverEventsResult,
@@ -83,6 +85,7 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
   const [modalOpen, setModalOpen] = useState(false)
   const inFlight = isInFlight(res)
   const cutoverComplete = status.state === 'sovereign'
+  const parentAccess = useParentAccess(!override && (inFlight || cutoverComplete))
 
   async function handleConfirm() {
     try {
@@ -225,6 +228,8 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
             onKeyStored={() => void startCutover().catch(() => undefined)} />
         </div>
       ) : null}
+
+      <ParentAccessPanel access={parentAccess} />
 
       <ConfirmCutoverModal
         open={modalOpen}
