@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,7 @@ func plannedNames(plan []plannedSecret) []string {
 func TestPushSecretsOfTheCut(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
 	all := func(string) bool { return true }
-	plan, left, err := planSecrets(lines, cutWorkflow, false, all)
+	plan, left, err := planSecrets(lines, cutWorkflow, nil, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestDryRunOfTheCutGetsTheRegistryTokenOnly(t *testing.T) {
 		t.Fatal("push-secrets.txt has no \"*\" line for OWNCI_REGISTRY_TOKEN")
 	}
 	onlyRegistry := func(f string) bool { return f == registry }
-	plan, left, err := planSecrets(lines, cutWorkflow, true, onlyRegistry)
+	plan, left, err := planSecrets(lines, cutWorkflow, inputs{"dry_run": "true"}, onlyRegistry)
 	if err != nil {
 		t.Fatalf("a dry run with only the registry credential's file is refused: %v", err)
 	}
@@ -184,6 +185,23 @@ func TestTheMarkIsRefusedOffTheCutsLines(t *testing.T) {
 	}
 }
 
+// The mark of part two holds on a line of the gate of an installation only, and the cut's mark not there.
+func TestTheMarkOfPartTwoIsRefusedOffTheGatesLines(t *testing.T) {
+	for _, line := range []string{
+		cutWorkflow + " NAME /c unless-part-two",
+		"* NAME /c unless-part-two",
+		"release-flight.yaml NAME /c unless-part-two",
+		gateOfAnInstallation + " NAME /c unless-dry-run",
+	} {
+		if _, err := parseSecrets(strings.NewReader(line+"\n"), "push-secrets.txt"); err == nil || !strings.Contains(err.Error(), "line 1 of push-secrets.txt marks NAME of ") {
+			t.Errorf("%q: %v", line, err)
+		}
+	}
+	if _, err := parseSecrets(strings.NewReader(gateOfAnInstallation+" NAME /c unless-part-two\n"), "push-secrets.txt"); err != nil {
+		t.Errorf("the gate's marked line is refused: %v", err)
+	}
+}
+
 // A workflow's own line for a name stands in for the "*" line of that name: the cut's marked
 // GITHUB_TOKEN line keeps the API token from a dry cut, and a real cut is given it once. Every
 // other workflow is given it by "*", whatever its event says of dry_run. The registry credential
@@ -210,7 +228,7 @@ func TestTheCutsOwnTokenLineStandsInForTheStarLine(t *testing.T) {
 		{"build-bp-guacamole.yaml", false, 1},
 		{"build-bp-guacamole.yaml", true, 1},
 	} {
-		plan, _, err := planSecrets(lines, c.wf, c.dry, all)
+		plan, _, err := planSecrets(lines, c.wf, inputs{"dry_run": strconv.FormatBool(c.dry)}, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +243,7 @@ func TestTheCutsOwnTokenLineStandsInForTheStarLine(t *testing.T) {
 
 // Only the string "true" is a dry run, as act reads a boolean input of a dispatch; anything
 // else, an event that cannot be read included, needs every file.
-func TestDispatchedDry(t *testing.T) {
+func TestDispatchInputs(t *testing.T) {
 	dir := t.TempDir()
 	for _, c := range []struct {
 		event string
@@ -241,12 +259,12 @@ func TestDispatchedDry(t *testing.T) {
 	} {
 		p := filepath.Join(dir, "event.json")
 		writeFile(t, p, c.event)
-		if got := dispatchedDry(p); got != c.dry {
+		if got := dispatchInputs(p)["dry_run"] == "true"; got != c.dry {
 			t.Errorf("%s: dry %v, want %v", c.event, got, c.dry)
 		}
 	}
-	if dispatchedDry(filepath.Join(dir, "absent.json")) {
-		t.Error("an absent event is a dry run")
+	if in := dispatchInputs(filepath.Join(dir, "absent.json")); len(in) != 0 {
+		t.Errorf("an absent event has the inputs %v", in)
 	}
 }
 
@@ -257,7 +275,7 @@ func TestDispatchedDry(t *testing.T) {
 func TestNoSigningNameToABuildThatDoesNotDeclareIt(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
 	all := func(string) bool { return true }
-	plan, _, err := planSecrets(lines, "build-bp-guacamole.yaml", false, all)
+	plan, _, err := planSecrets(lines, "build-bp-guacamole.yaml", nil, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +352,8 @@ func TestPublishesReadsTheListWithTheRunnersParser(t *testing.T) {
 
 func TestJobSecretsParses(t *testing.T) {
 	for _, l := range readSecretsList(t, "job-secrets.txt") {
-		if l.unlessDryRun {
-			t.Errorf("job-secrets.txt marks %s of %s unless-dry-run: a pull request has no dry_run input", l.name, l.workflow)
+		if l.mark != "" {
+			t.Errorf("job-secrets.txt marks %s of %s %s: a pull request has no inputs", l.name, l.workflow, l.mark)
 		}
 	}
 }
@@ -346,6 +364,7 @@ func TestParseSecretsRefusesABadLine(t *testing.T) {
 		"* NAME",
 		"* NAME /f if-dry-run",
 		"* NAME /f unless-dry-run more",
+		"release-gate.yaml NAME /f unless-part-one",
 	} {
 		if _, err := parseSecrets(strings.NewReader(line+"\n"), "list.txt"); err == nil {
 			t.Errorf("%q is read", line)
@@ -392,7 +411,7 @@ func warmUpCallers(t *testing.T, lines []secretLine) []string {
 func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
 	all := func(string) bool { return true }
-	plan, _, err := planSecrets(lines, warmUp, false, all)
+	plan, _, err := planSecrets(lines, warmUp, nil, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +420,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	}
 	callers := warmUpCallers(t, lines)
 	for _, wf := range callers {
-		plan, _, err := planSecrets(lines, wf, false, all)
+		plan, _, err := planSecrets(lines, wf, nil, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +448,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 		if run[wf] {
 			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
 		}
-		plan, _, err := planSecrets(lines, wf, false, all)
+		plan, _, err := planSecrets(lines, wf, nil, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,7 +466,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 // without a candidate is refused by the cut before it writes (release-cut asks for that key first).
 func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 	const train = "release-train.yaml"
-	plan, _, err := planSecrets(readSecretsList(t, "push-secrets.txt"), train, false, func(string) bool { return true })
+	plan, _, err := planSecrets(readSecretsList(t, "push-secrets.txt"), train, nil, func(string) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +516,7 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 			robot = file
 			continue
 		}
-		writeFile(t, file, "x")
+		writeFile(t, file, secretText(l.file))
 	}
 	if robot == "" {
 		t.Fatal("push-secrets.txt gives the robot's login to none of the warm-up and its callers")

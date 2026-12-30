@@ -141,13 +141,25 @@ fi
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
 # for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token. ownci
 # secrets reads the list: a line marked unless-dry-run is left out of a dispatch with dry_run
-# true, and a secret whose file is missing refuses the run ("is missing", exit 2).
+# true, one marked unless-part-two of a dispatch with part two, and a secret whose file is missing
+# refuses the run ("is missing", exit 2). A job may shred its file from here on: act has the value.
+# A line that ends with the word address hands over the address in the gate's mailbox file alone.
+# First of all, whatever workflow this is: the logins and the mailbox file of a flight that nobody
+# judged for 72 hours are shredded (ownci/flight.go). A run that goes on has read its files already.
+ownci flight expire || echo "run-workflow: old logins of a flight could not be shredded, see above"
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
 plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
-while read -r name src; do
+while read -r name src how; do
   [ -n "$name" ] || continue
+  if [ "$how" = address ]; then
+    address="$(ownci secrets -address-of "$src")" || exit 2
+    eval "$name=\$address; export $name"
+    secret_flags="$secret_flags -s $name"
+    leak_pairs="$leak_pairs $name=$src"
+    continue
+  fi
   if [ "$name" = GITHUB_TOKEN ]; then
     token_src="$src"
     continue

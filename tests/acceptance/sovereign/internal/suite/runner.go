@@ -136,6 +136,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	holdHours, err := parseHoldHours(cfg.HoldHours)
+	if err != nil {
+		return nil, err
+	}
 	previousID, previousOrphans, err := parsePreviousWipe(cfg.PreviousDeploymentID, cfg.PreviousWipeOrphans)
 	if err != nil {
 		return nil, err
@@ -226,7 +230,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		// so that no journey sees them.
 		r.run.Steps = append(r.run.Steps, firstLook...)
 		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), Workload: r.workload, API: r.api,
-			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
+			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested, HoldHours: holdHours,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
 				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}
 		for _, c := range r.run.Capabilities {

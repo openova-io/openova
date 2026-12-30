@@ -18,7 +18,7 @@
 //	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)
 //	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
 //	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
-//	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
+//	ownci flight   the local flight store in /dev/shm: put, get, end, expire (sovereign-lifecycle.sh, run-workflow.sh, poll.sh; flight.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
