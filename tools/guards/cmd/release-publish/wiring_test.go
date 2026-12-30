@@ -232,16 +232,14 @@ var signJob = yamlMap{
 	},
 }
 
-// fillJob is the job fill, by value: after the signatures, which its check of the image list
-// needs; with read rights alone, and no other job waits for it.
+// fillJob is the one job of release-fill.yaml, by value: the candidate and the commit are the
+// inputs of its dispatch, and it has read rights alone.
 var fillJob = yamlMap{
 	"name":            "fill the cache the machines of an installation pull from",
-	"needs":           []any{"cut", "stage", "sign"},
-	"if":              "${{ !cancelled() && needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}",
 	"runs-on":         "ubuntu-latest",
 	"timeout-minutes": "180",
 	"permissions":     yamlMap{"contents": "read", "packages": "read"},
-	"env":             yamlMap{"CANDIDATE_ID": "${{ needs.cut.outputs.candidate_id }}", "COMMIT": "${{ needs.cut.outputs.commit }}"},
+	"env":             yamlMap{"CANDIDATE_ID": "${{ inputs.candidate_id }}", "COMMIT": "${{ inputs.commit }}"},
 	"steps": []any{
 		yamlMap{"uses": checkout, "with": yamlMap{"fetch-depth": "0", "persist-credentials": "false"}},
 		yamlMap{"uses": setupGo, "with": yamlMap{"go-version-file": "tools/guards/go.mod", "cache": "false"}},
@@ -259,12 +257,37 @@ var fillJob = yamlMap{
 	},
 }
 
-// TestFillHoldsNoPushLogin: the job fill only reads, over the plain-http address of the cache, so
-// it is given the pull-only login of a node and never the robot that may push.
+// TestTheFillIsAWorkflowOfItsOwn holds release-fill.yaml by value (its one trigger, a dispatch that
+// must name the candidate and the commit; its rights; its one job) and that release-train.yaml does
+// not name the pull login: the repository's runner starts no workflow whose secret it does not hold,
+// so a name there would stop a release for a login that no job of it needs.
+func TestTheFillIsAWorkflowOfItsOwn(t *testing.T) {
+	wf := workflow(t, "release-fill.yaml")
+	on, _ := wf["on"].(yamlMap)
+	dispatch, _ := on["workflow_dispatch"].(yamlMap)
+	inputs, _ := dispatch["inputs"].(yamlMap)
+	required := map[string]any{}
+	for name, in := range inputs {
+		required[name] = in.(yamlMap)["required"]
+	}
+	same(t, "the number of triggers of release-fill.yaml", len(on), 1)
+	same(t, "the inputs of release-fill.yaml and whether each is required", required, map[string]any{"candidate_id": "true", "commit": "true"})
+	same(t, "the permissions of release-fill.yaml", wf["permissions"], yamlMap{"contents": "read"})
+	jobs, _ := wf["jobs"].(yamlMap)
+	same(t, "the number of jobs of release-fill.yaml", len(jobs), 1)
+	job, _ := jobs["fill"].(yamlMap)
+	byValue(t, "fill", job, fillJob)
+	if strings.Contains(strings.ToUpper(strings.Join(workflowFile(t, "release-train.yaml"), "\n")), "BASTION_HARBOR_PULL_TOKEN") {
+		t.Error("release-train.yaml names BASTION_HARBOR_PULL_TOKEN: a runner without that file could not start a release")
+	}
+}
+
+// TestFillHoldsNoPushLogin: release-fill.yaml only reads, over the plain-http address of the cache,
+// so it is given the pull-only login of a node and never the robot that may push.
 func TestFillHoldsNoPushLogin(t *testing.T) {
-	job, _ := workflow(t, "release-train.yaml")["jobs"].(yamlMap)["fill"].(yamlMap)
+	job, _ := workflow(t, "release-fill.yaml")["jobs"].(yamlMap)["fill"].(yamlMap)
 	if job == nil {
-		t.Fatal("release-train.yaml has no job fill")
+		t.Fatal("release-fill.yaml has no job fill")
 	}
 	text := fmt.Sprint(job)
 	for _, push := range []string{"openova-warmup", "BASTION_HARBOR_ROBOT_TOKEN"} {
@@ -359,14 +382,14 @@ func TestWorkflowWiring(t *testing.T) {
 			order = append(order, strings.TrimSuffix(strings.TrimSpace(l), ":"))
 		}
 	}
-	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign fill verdict publish")
+	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign verdict publish")
 	wf := workflow(t, "release-train.yaml")
 	same(t, "the permissions of the workflow", wf["permissions"], yamlMap{"contents": "read"})
 	jobs := wf["jobs"].(yamlMap)
 	verdict := jobs["verdict"].(yamlMap)
 	same(t, "needs of verdict", verdict["needs"], []any{"cut", "stage"})
 	same(t, "if of verdict", verdict["if"], "${{ !cancelled() && inputs.publish && needs.stage.result == 'success' }}")
-	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "fill": fillJob, "publish": publishJob} {
+	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "publish": publishJob} {
 		job, _ := jobs[name].(yamlMap)
 		byValue(t, name, job, want)
 	}

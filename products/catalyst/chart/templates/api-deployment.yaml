@@ -654,7 +654,7 @@ spec:
             # network-policies/baseline-catalyst-system.yaml, and the
             # catalyst-api pods rule of bp-network-policies'
             # allow/catalyst-system.yaml once that namespace is enforced.
-            # The Kustomize twin sets it by the same expression.
+            # The Kustomize twin sets this default as a literal.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the

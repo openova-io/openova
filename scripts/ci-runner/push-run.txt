@@ -86,6 +86,10 @@ build-bp-model-gateway.yaml
 # cut-release-candidate.yaml above); publish=true promotes nothing (job-drop-push.txt). Its secrets:
 # push-secrets.txt. The jobs cut and stage may take 270 minutes, more than the 4 hours of a line without a bound.
 release-train.yaml timeout=12h
+# Started only by `run-push.sh -dispatch release-fill.yaml candidate_id=<id> commit=<commit of rc/<id>>` once
+# release-train.yaml has staged and signed that candidate: asks the cache the machines of an installation pull from for
+# every image of the signed list. Nothing starts it by itself and no release waits for it. Its secret: push-secrets.txt.
+release-fill.yaml
 # foundation-gate.yaml it runs the gate's tests against a Sovereign; release-gate.yaml below calls it, with the kubeconfigs that dispatch's lines of push-secrets.txt give
 # Started only by `run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label> ...` (the line a flight prints, or
 # a gate alone): the gate of an installation that runs (host-jobs.txt bind). Past 12 hours the run is killed and its last
