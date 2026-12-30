@@ -33,7 +33,7 @@ func (h *Handler) Routes() http.Handler {
 	// Internal — backing-service pod status used by the tenant service to
 	// build the per-tenant "Backing services" view, by its Service name, with
 	// its caller's token: the same readers as above. The gateway does not serve
-	// it (gateway/proxy.go, notServed).
+	// it (gateway notServed).
 	mux.HandleFunc("GET /provisioning/backing-services", h.GetTenantBackingServices)
 
 	return mux
