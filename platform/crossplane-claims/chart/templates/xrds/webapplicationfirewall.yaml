@@ -39,7 +39,10 @@
 # both pass, and else false with the reason: NotComposed while composed is not
 # true (the proof did not run), Unreachable when the proof could not read the
 # Gateway or reach the firewall's hosts, ProofFailed while WAF-1 or WAF-2 fails
-# or no host is in mode block. NotProvenYet names the state before the first
+# or no host is in mode block, PortsInUse while an older object of waf-coraza
+# holds the ports 443 and 80 of the same nodes: the front listener of the
+# newer one cannot bind, so what the proof would measure is the older one.
+# NotProvenYet names the state before the first
 # proof.
 #
 # The second document lets Crossplane write the front listener: the composed
@@ -130,11 +133,11 @@ spec:
                   minimum: 1
                   maximum: 10240
                   default: 128
-                  description: The largest request body the filter reads, in KiB; a larger one is refused.
+                  description: The largest request body the filter reads, in KiB. A larger one is refused with 413 in both modes, also in detect; hostOverrides requestBody pass lifts it for one host.
                 hostOverrides:
                   type: array
                   maxItems: 8
-                  description: Another mode or level for one public host name of the Gateway, at most 8 (the slots of the Composition waf-coraza).
+                  description: Another mode, level or treatment of request bodies for one public host name of the Gateway, at most 8 (the slots of the Composition waf-coraza).
                   x-kubernetes-list-type: map
                   x-kubernetes-list-map-keys: [host]
                   items:
@@ -152,9 +155,17 @@ spec:
                         type: integer
                         minimum: 1
                         maximum: 4
+                      requestBody:
+                        type: string
+                        enum: [inspect, pass]
+                        description: >-
+                          What the filter does with the request bodies of this host. inspect, also when
+                          absent, reads them up to requestBodyLimitKb. pass lets a body of any size
+                          through unread, for a container registry, git or an object store; every rule on
+                          the address and the headers stays, but an attack in a body is not seen.
                     x-kubernetes-validations:
-                      - rule: has(self.mode) || has(self.level)
-                        message: a host override sets mode, level or both.
+                      - rule: has(self.mode) || has(self.level) || has(self.requestBody)
+                        message: a host override sets mode, level or requestBody.
                 exclusions:
                   type: array
                   maxItems: 8
@@ -210,7 +221,7 @@ spec:
                   description: true after an hourly proof in which WAF-1 and WAF-2 both passed. The proof alone writes it.
                 reason:
                   type: string
-                  enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed]
+                  enum: [NotProvenYet, NotComposed, Unreachable, ProofFailed, PortsInUse]
                   description: Why ready is false. The proof alone writes it, and removes it when ready is true.
                 lastProofAt:
                   type: string
