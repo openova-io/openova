@@ -26,12 +26,20 @@ function whenOf(iso: string): string {
 export function ReleaseHoldPanel({ status }: { status: CutoverStatus }) {
   const hold = releaseHoldStands(status) ? status.releaseHold : undefined
   const until = hold?.until
-  // The hour passes while the page stands open and the status stays the same.
+  // The hour passes while the page stands open and the status stays the same:
+  // one timer for that hour, and a look at the clock when the page is shown
+  // again, because a sleeping machine stops its timers.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (until === undefined) return
-    const timer = setInterval(() => setNow(Date.now()), 15_000)
-    return () => clearInterval(timer)
+    const end = until === undefined ? NaN : Date.parse(until)
+    if (Number.isNaN(end)) return
+    const look = () => setNow(Date.now())
+    const timer = setTimeout(look, Math.max(0, end - Date.now()) + 1_000)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', look)
+    }
   }, [until])
   const due = until !== undefined && Date.parse(until) <= now
   return (
