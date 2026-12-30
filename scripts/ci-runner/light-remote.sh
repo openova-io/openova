@@ -12,6 +12,10 @@
 # (run-workflow.sh), and the unit there ends by itself: it runs under a lease that each look here
 # renews, and stops about OWNCI_LIGHT_LOST seconds after the last one. A stop, of this script
 # (TERM) or of the unit there, ends with 143.
+# A light workflow that the common line of all machines sent there (light-run.sh, OWNCI_TURN) does not run
+# here in those cases: this script ends with 78 and light-run.sh asks for another machine. Results of
+# the machine given up are never fetched. One that was not admitted there in OWNCI_TURN_WAIT seconds
+# ends with 77 here too.
 # A host workflow takes its age and the place of its run's list of machines there (OWNCI_HOST_SINCE, OWNCI_HOST_AT); one that gives its place up there ends with 77 here too (host-run.sh).
 set -u
 run="$1"
@@ -33,26 +37,39 @@ else
 fi
 name="${lm%% *}"
 addr="${lm#* }"
-local_run() { exec sh "$here/run-workflow.sh" "$run" "$wf" "$mode" "$port"; }
+else_="runs here"
+[ -z "${OWNCI_TURN:-}" ] || else_="goes to another machine"
+local_run() {
+  [ -z "${OWNCI_TURN:-}" ] || exit 78
+  exec sh "$here/run-workflow.sh" "$run" "$wf" "$mode" "$port"
+}
 if [ -z "$lm" ] || [ "$name" = "$(hostname)" ] || [ ! -s "$key" ]; then local_run; fi
 if ! $SSH "root@$addr" "test -f /var/lib/ci/.installed" < /dev/null 2> /dev/null; then
-  echo "light-remote: $name does not answer: $wf runs here"
+  echo "light-remote: $name does not answer: $wf $else_"
   local_run
 fi
 
-# The run folder, once per run (without other workflows' output).
+# The run folder, once per run and machine (without other workflows' output).
 (
   flock 8
   # A host workflow may come hours after the first copy: a folder that was cleared there is copied again.
-  if [ -f "$run/.copied-$name" ] && ! $SSH "root@$addr" "test -d '$run/src'" < /dev/null 2> /dev/null; then rm -f "$run/.copied-$name"; fi
+  # Only that machine's own answer (1) says so: after a connection that failed (255) a second copy would
+  # overwrite results.tsv there, with results of this run that were not fetched yet. A folder that is gone
+  # after all refuses the start below.
+  if [ -f "$run/.copied-$name" ]; then
+    there=0
+    $SSH "root@$addr" "test -d '$run/src'" < /dev/null 2> /dev/null || there=$?
+    [ "$there" -ne 1 ] || rm -f "$run/.copied-$name"
+  fi
   if [ ! -f "$run/.copied-$name" ]; then
+    # 24: a file went away while it was copied. The round goes on here and has short-lived ones (.line-*, results-*).
     $SSH "root@$addr" "mkdir -p '$run'" < /dev/null &&
-      rsync -a --exclude 'out-*' --exclude 'artifacts' --exclude 'variants' -e "$SSH" "$run/" "root@$addr:$run/" < /dev/null &&
+      { rsync -a --exclude 'out-*' --exclude 'artifacts' --exclude 'variants' -e "$SSH" "$run/" "root@$addr:$run/" < /dev/null || [ $? -eq 24 ]; } &&
       : > "$run/.copied-$name"
   fi
-) 8> "$run/.copy.lock"
+) 8> "$run/.copy-$name.lock"
 if [ ! -f "$run/.copied-$name" ]; then
-  echo "light-remote: the run folder could not be copied to $name: $wf runs here"
+  echo "light-remote: the run folder could not be copied to $name: $wf $else_"
   local_run
 fi
 
@@ -80,15 +97,17 @@ leased='(sh -c "$1" lease "$2" "$3" "$4" > /dev/null 2>&1 &); shift 4; exec /bin
 rm -f "$run/.stopped-$stem"
 # The stop is set before the start: a stop that comes between the two would leave the unit there.
 trap '$SSH "root@$addr" "systemctl stop '"'$u'"'; systemctl reset-failed '"'$u'"' 2> /dev/null" < /dev/null; exit 143' TERM INT
-if ! $SSH "root@$addr" "rm -f '$run/out-$stem.txt' '$lease.lost'; touch '$lease'; systemctl reset-failed '$u' 2> /dev/null; systemd-run --quiet --unit='$u' --property=TimeoutStopSec=180 --property=KillMode=control-group \
+if ! $SSH "root@$addr" "[ -d '$run/src' ] || exit 1; rm -f '$run/out-$stem.txt' '$lease.lost'; touch '$lease'; systemctl reset-failed '$u' 2> /dev/null; systemd-run --quiet --unit='$u' --property=TimeoutStopSec=180 --property=KillMode=control-group \
   --property=StandardOutput='file:$run/out-$stem.txt' --property=StandardError='file:$run/out-$stem.txt' \
   --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
   --setenv=OWNCI_PRIORITY='${OWNCI_PRIORITY:-1.9999999999}' \
   --setenv=OWNCI_HOST_SINCE='${OWNCI_HOST_SINCE:-}' --setenv=OWNCI_HOST_REPICK='${OWNCI_HOST_REPICK:-0}' \
   --setenv=OWNCI_HOST_AT='${OWNCI_HOST_AT:-}' \
+  --setenv=OWNCI_TURN='${OWNCI_TURN:-}' --setenv=OWNCI_TURN_WAIT='${OWNCI_TURN_WAIT:-}' \
+  --setenv=OWNCI_READY='${OWNCI_READY:-}' \
   /bin/sh -c '$leased' sh '$lease_loop' '$lease' '$lost_after' '$u' \
   /opt/ownci/src/run-workflow.sh '$run' '$wf' '$mode' '$port'" < /dev/null; then
-  echo "light-remote: $u could not be started on $name: $wf runs here"
+  echo "light-remote: $u could not be started on $name: $wf $else_"
   local_run
 fi
 echo "light-remote: $wf runs on $name ($u)"
@@ -101,7 +120,7 @@ while :; do
   if [ "$rc" -eq 255 ] || [ -z "$st" ]; then
     lost=$((lost + 15))
     if [ "$lost" -ge "$lost_after" ]; then
-      echo "light-remote: $name stopped answering: $wf runs here"
+      echo "light-remote: $name stopped answering: $wf $else_"
       local_run
     fi
     continue
@@ -128,7 +147,7 @@ echo "light-remote: $wf ended on $name (exit $code)"
 # try there would win over it (latestResults), as would a line under a name the run here never writes.
 case "$how" in lost*)
   if [ "$code" = 143 ] || [ "$code" = 137 ]; then
-    echo "light-remote: $name was out of contact for ${lost_after}s and ended $wf: it runs here"
+    echo "light-remote: $name was out of contact for ${lost_after}s and ended $wf: it $else_"
     local_run
   fi
   ;;
