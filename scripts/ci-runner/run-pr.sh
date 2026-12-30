@@ -28,9 +28,10 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
 HEADER_FILE=/root/.config/ownci/auth.header
-# Each light workflow runs on the machine with the most room for it (pick-light.sh): here, or
-# on another machine of /etc/ownci/machines (light-remote.sh), so that no machine sits idle
-# while a head's light workflows wait in the queue of another. Up to 10 at once per run.
+# Each light workflow runs on the first machine of /etc/ownci/machines that has room for it
+# (light-run.sh): it waits in the common line of all machines, not in the queue of one, so that no
+# machine sits idle while a head's light workflows wait for another. When that line is away, at
+# most this many at once per run go to the machine with the lowest load at that moment.
 PARALLEL="${OWNCI_PARALLEL:-10}"
 
 pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
@@ -115,9 +116,9 @@ base_sha="$(git -C "$src" rev-parse HEAD)"
 # its first parent is not main's head, the pull request is read once (a read can make GitHub
 # compute it again) and the ref is looked at for up to 60 s; if it is still of another main, the
 # runner merges the head into main's head itself (the tree GitHub would build), and only the
-# workflows that fetch github.sha from GitHub (the install family, host-jobs.txt "install":
-# conformance-local's decide step, "git fetch origin $BASE_SHA $MERGE_SHA", found no merge made
-# here, "not our ref", 9503) keep GitHub's commit (GH_MERGE_SHA, run-workflow.sh).
+# workflow that fetches github.sha from GitHub (conformance-local: its decide step, "git fetch
+# origin $BASE_SHA $MERGE_SHA", found no merge made here, "not our ref", 9503) keeps GitHub's
+# commit (GH_MERGE_SHA, run-workflow.sh).
 main_sha="$base_sha"
 read_gh_merge() {
   gh_merge=""
@@ -188,12 +189,19 @@ else
   awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
 fi
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
-# The install-after-merge rule (batch mode): the install check (host-jobs.txt, third word "install") gates no
-# single pull request; it is judged on main (run-main.sh). It runs on a pull request head only
-# when /var/lib/ci/queue/install-prs lists the pull request (one number per line); elsewhere its
-# jobs are written as skipped and not run.
+# The install-after-merge rule (batch mode): an install check (host-jobs.txt, third word "install")
+# gates no single pull request; it is judged on main (run-main.sh -install). It runs on a pull
+# request head when the pull request changes its own inputs (ownci installs, install-own.txt:
+# then ci-gate judges it), or when /var/lib/ci/queue/install-prs lists the pull request (one
+# number per line); elsewhere its jobs are written as skipped and not run.
+ownci installs -host-jobs "$here/host-jobs.txt" -changed "$run/changed.txt" > "$run/install-own.txt"
+echo "# end" >> "$run/install-own.txt" # the list is whole: poll.sh trusts no other
 if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
   for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt"); do
+    if grep -q -x -F "$w" "$run/install-own.txt"; then
+      log "install check $w runs: this pull request changes its own inputs"
+      continue
+    fi
     awk -F'\t' -v w="$w" '$2 == w {print $5}' "$run/selection.tsv" | sort -u > "$run/install-skipped.txt"
     awk -F'\t' -v w="$w" '$2 != w' "$run/selection.tsv" > "$run/selection.tsv.new" && mv "$run/selection.tsv.new" "$run/selection.tsv"
     while read -r job; do
@@ -261,7 +269,7 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
       log "host workflow $wf waits for a machine"
       code=0
       sh "$here/host-run.sh" "$run" "$wf" $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 < /dev/null || code=$?
-      [ "$code" = 0 ] || log "host workflow $wf failed"
+      case "$code" in 0) ;; 143) log "host workflow $wf was stopped" ;; *) log "host workflow $wf failed" ;; esac
       ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 < /dev/null \
         || log "host workflow $wf ended without a result for every job"
       log "host workflow $wf ended"
@@ -275,35 +283,42 @@ host_pid=$!
 # run, + 100 per run. It is no longer the port of act's artifact server: ownci watch reserves
 # that one from the kernel (a port picked here was taken before act bound it, 20 December).
 base_port=$((34700 + ($$ % 50) * 100))
+# The longest first: a long one that starts late is what a round waits for at its end (by name, the longest
+# check ended last in 35 of 47 rounds, 30 December). The length is the run time of the workflow's last green
+# run in a round of this machine (light-run.sh); one without any goes before all. The new list counts only
+# when it is whole: a full disk takes no workflow out of the round.
+awk -v f="$CI/queue/lengths" 'BEGIN {while ((getline l < f) > 0) {split(l, a, " "); s[a[1]] = a[2]}}
+  {printf "%d\t%s\n", ($1 in s) ? s[$1] : 999999, $1}' "$run/light-workflows.txt" | sort -k1,1nr -k2,2 | cut -f2 > "$run/light-workflows.new"
+[ "$(wc -l < "$run/light-workflows.new")" -ne "$(wc -l < "$run/light-workflows.txt")" ] || mv "$run/light-workflows.new" "$run/light-workflows.txt"
 n=0
 # shellcheck disable=SC2016 # the script of sh -c expands its own arguments
 while read -r wf; do
   n=$((n + 1))
   printf '%s %s\n' "$wf" $((base_port + n))
-done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
+done < "$run/light-workflows.txt" | OWNCI_PARALLEL="$PARALLEL" xargs -r -P 0 -L 1 sh -c '
   run="$1"; here="$2"; repo="$3"; sha="$4"; wf="$5"; port="$6"
-  printf "%s start %s\n" "$(date -u +%H:%M:%S)" "$wf"
-  target="$(sh "$here/pick-light.sh" 2> /dev/null)"
-  if [ -z "$target" ] || [ "$target" = "$(hostname)" ]; then
-    set -- run-workflow.sh "$run" "$wf" light "$port"
-  else
-    set -- light-remote.sh "$run" "$wf" "$port" "$target"
-  fi
+  printf "%s waits %s\n" "$(date -u +%H:%M:%S)" "$wf"
   code=0
-  sh "$here/$1" "$2" "$3" "$4" "${5:-}" > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
+  sh "$here/light-run.sh" "$run" "$wf" "$port" > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
   r=ok
   [ "$code" = 0 ] || r=failed
   # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
   ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
+  [ "$code" != 143 ] || r=stopped
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" "$REPO" "$head_sha" || true
 
-# 5. ci-gate, from the light workflows alone (the install-after-merge rule: the install is judged on main after
-# merges, it is no gate for a merge): success when every other status of the head but the
-# install checks is success; its description names the install's state. Posted when the light
-# workflows have ended, and again when the install has.
-excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+# 5. ci-gate, without the install checks (the install-after-merge rule: an install is judged on main after
+# merges, it is no gate for a merge), but for those whose own inputs the pull request changes
+# (install-own.txt): success when every other status of the head is success; its description
+# names the state of the ones left out. The mark of a workflow without the ledger is left out only
+# when the install is all that was selected of it. Posted when the light workflows have ended, and
+# again when the host workflows have.
+excl="$(awk -v own="$run/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
+  NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
+  ($2 " " $3) in inst {print $5; only[$2] = 1; next}
+  $1 == "run" {judged[$2] = 1}
+  END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
