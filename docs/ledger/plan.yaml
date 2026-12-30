@@ -71714,3 +71714,29 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A Blueprint for one staged application (one image, one port, a host under the Organization's domain) says that an agent may install it. An agent installs it in its own project and, for this Blueprint alone, may also remove what it installed there. An Application of another project stays refused. Proof: With a project token an agent installs a staging and its host answers; the agent removes it and its objects are gone; the same two calls on another project's Application are refused and nothing is written."
+- id: FND-697
+  title: "The runner's poller does not stand still when GitHub's budget is spent"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A status write waits for the hourly budget to return since the budget repair. The two calls that the poller makes itself, the one that marks the runs of an old head and the one that settles a round, do not wait: they are refused at once and the poller goes on with the next pull request. Proof: A test gives both calls a spent budget and each ends in under a second with the refusal named; a watcher's write still waits."
