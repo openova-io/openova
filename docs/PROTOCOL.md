@@ -553,6 +553,41 @@ Every ticket carries these lines at its head, word for word.
 
 ## 12. How a task is delivered: from an issue to a validated installation
 
+### 12.0 The process in one page
+
+**The point.** Every change travels one straight line, from an idea to a running, tested installation. A machine checks it once at each station. A task is done when a user's walk passes on a real installation, not when its code is merged.
+
+**Why it changed** (measured over 48 hours; the table is in 12.1):
+
+- a change waited 1.6 hours from opened to merged, in the middle case;
+- 40 % of all merges only booked work or changed the plan (33 of 83);
+- 18 % of the agents' effort went into joining finished work with a main branch that had moved;
+- a round of checks took 46 minutes while machines stood idle.
+
+**The line, five stations:**
+
+1. **One task is one issue is one pull request.**
+2. **Two minutes of checks before a push** (before: 35 to 50 minutes).
+3. **One round of checks, merged in the minute it is green.** Only the checks this change can break, each on any free machine.
+4. **After the merge:** the images are built once per batch of merges, one standing installation takes them in place, and a user's walk runs there by itself. The task closes when that walk passes.
+5. **Every night:** one fresh installation from nothing, with every test. What the fast checks had left out is counted by name.
+
+**No longer done:** a second pull request that only books the work; the long full run before every push; a second reader for every small change; half an hour of checks for a change that can only break a document.
+
+**Still strict:** nothing merges red. A second reader, who tries to refute it, for everything that touches keys, access, data, money, or what cannot be undone. The long tests still run, once per batch, behind the merge.
+
+**How it is judged** (read again on 6 January 2027, shown also when the numbers are bad):
+
+| Number | 30 December | The step has failed if it is still |
+|---|---|---|
+| Tokens for one merged change that carries code | 65 million | over 50 million |
+| Opened to merged, in the middle case | 1.6 hours | over 1 hour |
+| Effort spent on joining with a moved main | 18 % | over 10 % |
+
+**Where it stands:** 12.6 says, step by step, what is in force and what is being built.
+
+Everything below this line is the detail for the sessions that do the work.
+
 Agreed on 30 December 2026 between the session that runs this repository's pipeline and a second session that measured it from outside and read how others build with many agents. The founder ordered both: "this is our factory pipeline". This section is for every repository of the portfolio, not only this one; section 12.7 says what another repository takes from it. Where this section and section 11 differ, this section holds: the marker file of 11.3 step 6 is replaced by 12.2 step 6, and the merge of 11.3 step 8 by 12.2 step 4.
 
 ### 12.1 What was measured
