@@ -32,8 +32,11 @@
    plugin read the instance metadata address; their exception from the
    metadata deny of `bp-network-policies` is `chart/metadata-access.yaml`.
 6. **Names on the cloud.** A volume carries the generic tags the driver always
-   writes (`CSIVolumeName`, `ebs.csi.aws.com/cluster`) and no others:
-   `extraCreateMetadata` is off and `extraVolumeTags` is empty.
+   writes (`CSIVolumeName`, `ebs.csi.aws.com/cluster`); `extraCreateMetadata`
+   is off and the chart's `extraVolumeTags` is empty. The bootstrap kit
+   (slot 55d) adds one tag, `plat/deployment` with the deployment id: a wipe
+   deletes the free volumes that carry it, once the destroy ended well. A
+   volume made before the kit wrote that tag is removed by hand.
 7. **Operations.** The controller (two replicas) and a node DaemonSet. The
    volume's zone is the zone of the node the first pod lands on: the AWS
    module gives every node its zone label at first boot, the node plugin

@@ -263,11 +263,10 @@ func Purge(ctx context.Context, token, sovereignFQDN string, progress func(msg s
 	// `csi.hetzner.cloud/csi-driver-name=...` plus the per-cluster
 	// label; if our canonical label was applied via Crossplane's
 	// composition (preferred path), this label sweep catches them.
-	// Otherwise the name-prefix pass below picks up only those whose
-	// names start with `catalyst-<fqdn-dashes>-`. Volumes named by the
-	// CSI driver (PVC-uid form `pvc-xxx`) are NOT caught by either pass
-	// — operator must clean those manually OR the Crossplane composition
-	// must be extended to label them. Tracked separately.
+	// Volumes named by the CSI driver (PVC-uid form `pvc-xxx`) carry the
+	// label because the wipe gives it to every volume attached to a server
+	// of the Sovereign before its destroy (LabelAttachedVolumes). One that
+	// was attached to no server at that time is caught by neither pass.
 	volumes, err := listResources(ctx, token, "/v1/volumes", labelSelector, "volumes")
 	if err != nil {
 		report.Errors = append(report.Errors, "list volumes: "+err.Error())
@@ -693,8 +692,8 @@ func purgeByNamePrefix(ctx context.Context, token, prefix string, report *PurgeR
 	// Volumes (name-prefix fallback). After all servers above are gone,
 	// volumes are unattached and DELETE succeeds. Volumes named via the
 	// CSI driver's PVC-uid scheme (`pvc-xxx`) won't match the prefix —
-	// those need the canonical label which the Crossplane composition
-	// applies (or, when the composition lags, manual operator cleanup).
+	// those need the canonical label, which the wipe gives them before its
+	// destroy (LabelAttachedVolumes).
 	volumes, err := listAllResources(ctx, token, "/v1/volumes", "volumes")
 	if err != nil {
 		report.Errors = append(report.Errors, "name-prefix list volumes: "+err.Error())
@@ -822,6 +821,8 @@ type hetznerResource struct {
 	Name string `json:"name"`
 	// Server is the server a volume is attached to; nil when detached.
 	Server *int64 `json:"server"`
+	// Labels are the labels the resource carries.
+	Labels map[string]string `json:"labels"`
 }
 
 // keepAttachedVolume reports whether volume r is attached to a server: the

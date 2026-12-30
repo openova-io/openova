@@ -132,8 +132,8 @@ func (p *Provider) TfVars(spec providers.ProvisionSpec, profile *cloudprofile.Pr
 	}, nil
 }
 
-// Wipe runs the canonical purge sequence — tofu destroy + Hetzner
-// orphan sweep + S3 bucket purge.
+// Wipe runs the canonical purge sequence — label of the storage driver's
+// disks + tofu destroy + Hetzner orphan sweep + S3 bucket purge.
 //
 // Mirrors handler.WipeDeployment's body but with the call sites
 // hidden behind the interface. Wave 2 does NOT migrate the actual
@@ -156,6 +156,12 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		SovereignFQDN: spec.SovereignFQDN,
 		ProviderPurge: map[string][]string{},
 		WipedAt:       time.Now().UTC(),
+	}
+
+	// Step 0 — label the disks of the storage driver while the servers that
+	// tell whose they are still stand; the sweep of step 2 finds them by it.
+	if err := hcloudpurge.LabelAttachedVolumes(ctx, token, spec.SovereignFQDN, progress); err != nil {
+		out.Errors = append(out.Errors, "label the storage driver's disks: "+err.Error())
 	}
 
 	// Step 1 — tofu destroy. The request carries the credentials and the
