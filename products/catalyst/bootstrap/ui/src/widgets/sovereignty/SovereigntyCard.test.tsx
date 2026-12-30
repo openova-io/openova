@@ -285,6 +285,19 @@ describe('SovereigntyCard: the hold before the parent lets go', () => {
     expect(hold.querySelector('time')!.getAttribute('datetime')).toBe('2021-03-04T05:06:00Z')
   })
 
+  it('turns to due on an open page when the hour passes', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(Date.parse(until) - 10_000)
+      render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(body()) })} />)
+      expect(screen.getByTestId('cutover-release-hold').textContent).toMatch(/lets go on/)
+      act(() => { vi.advanceTimersByTime(15_000) })
+      expect(screen.getByTestId('cutover-release-hold').textContent).toMatch(/release is due and has not begun/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads the hold from the flat map of the event stream too', () => {
     const status = parseCutoverStatusConfigMap({
       cutoverComplete: 'false',

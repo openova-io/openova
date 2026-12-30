@@ -4,6 +4,8 @@
  * panel says so and offers no act: nothing ends the hold earlier.
  */
 
+import { useEffect, useState } from 'react'
+
 import { releaseHoldStands, type CutoverStatus } from '@/shared/types/cutover'
 
 /** Date and hour in the time zone of the person who looks, with the zone's name. */
@@ -23,8 +25,15 @@ function whenOf(iso: string): string {
 
 export function ReleaseHoldPanel({ status }: { status: CutoverStatus }) {
   const hold = releaseHoldStands(status) ? status.releaseHold : undefined
-  // The page reads the status anew every minute during a hold, so this is asked again.
-  const due = hold !== undefined && Date.parse(hold.until) <= Date.now()
+  const until = hold?.until
+  // The hour passes while the page stands open and the status stays the same.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (until === undefined) return
+    const timer = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(timer)
+  }, [until])
+  const due = until !== undefined && Date.parse(until) <= now
   return (
     /* The region stays in the page, so that a screen reader hears a new hold. */
     <div role="status" data-testid="cutover-release-hold-status">
