@@ -355,12 +355,11 @@
       // order; `addons` above holds the package's add-on SKUs.
       package_sku: order.packageSku,
       // #4176/#4179 — forward the customer-chosen org-pool parent apex
-      // (e.g. "omani.works") so the tenant-service composes + returns the
-      // correct per-Org console host `console.<slug>.<parent_domain>`.
-      // WITHOUT this, the server returns no console_host and the redirect
-      // falls back to console.<slug>.<marketplace-host-domain> =
-      // console.<slug>.omantel.biz on the production Sovereign — an
-      // unreachable host that broke every org-create (the #4176 P0).
+      // so the tenant-service composes + returns the correct per-Org console
+      // host `console.<slug>.<parent_domain>`. WITHOUT this, the server
+      // returns no console_host and the redirect falls back to
+      // console.<slug>.<marketplace-host-domain>, which nothing serves where
+      // the marketplace and the Organizations have different domains.
       parent_domain: parentDomain,
       // TBD-V18-D (follow-up to PR #2038) — thread the
       // customer-chosen configSchema values into the install POST
