@@ -346,9 +346,9 @@ func TestNetworkRegistryReadsEveryProviderGroup(t *testing.T) {
 		{Provider: "huawei", CloudRegion: "region-1"},
 		{Provider: "aws", CloudRegion: "region-2"},
 	}}
-	group0 := `{"schema":"openova.io/network-registry/v1","mtu":1450,"regions":[{"key":"region-a"}]}`
-	group1 := `{"schema":"openova.io/network-registry/v1","mtu":1400,"regions":[{"key":"region-b"}]}`
-	const both = `{"mtu":1400,"regions":[{"key":"region-a"},{"key":"region-b"}],"schema":"openova.io/network-registry/v1"}`
+	group0 := `{"schema":"openova.io/network-registry/v1","mtu":1450,"regionSeparation":"none","regions":[{"cloudRegion":"region-1","key":"region-a"}]}`
+	group1 := `{"schema":"openova.io/network-registry/v1","mtu":1400,"regionSeparation":"none","regions":[{"cloudRegion":"region-2","key":"region-b"}]}`
+	const both = `{"mtu":1400,"regionSeparation":"site","regions":[{"cloudRegion":"region-1","key":"region-a"},{"cloudRegion":"region-2","key":"region-b"}],"schema":"openova.io/network-registry/v1"}`
 	rev := NetworkRegistryConfigMap(both).Object["data"].(map[string]any)[NetworkRegistryRevisionKey].(string)
 	cluster := []string{routeDep, routeDep + "-region-b-1"}
 	newCache := func() *regions {

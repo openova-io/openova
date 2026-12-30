@@ -12,6 +12,9 @@
 #   profile (spec.credentials.fields). Both Secrets must be in the Job's namespace.
 # - The work folder, where the state is in clear between pull and push, is in memory (emptyDir of
 #   medium Memory): the command refuses a work folder on a disk.
+# - The pack's tree and the providers of its plan are in a folder of their own, on the disk
+#   (--tree-dir), and the providers come from the mirror of the Sovereign's own registry alone,
+#   which the file of --tofu-cli-config names.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -34,6 +37,8 @@ spec:
           args:
             - ownership-pivot
             - --workdir=/work
+            - --tree-dir=/tree
+            - --tofu-cli-config=/etc/opentofu/cli/.tofurc
             - --openbao-addr=https://openbao.openbao.svc.cluster.local:8202
             - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - --openbao-role=sovereign-ops
@@ -46,6 +51,9 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: work, mountPath: /work}
+            - {name: tree, mountPath: /tree}
+            - {name: tofu-cli, mountPath: /etc/opentofu/cli, readOnly: true}
+            - {name: tofu-oci-login, mountPath: /etc/opentofu/oci, readOnly: true}
             - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
             - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
             - {name: object-storage, mountPath: /var/run/secrets/openova/object-storage, readOnly: true}
@@ -53,6 +61,12 @@ spec:
       volumes:
         - name: work
           emptyDir: {medium: Memory, sizeLimit: 512Mi}
+        - name: tree
+          emptyDir: {sizeLimit: 2Gi}
+        - name: tofu-cli
+          configMap: {name: cutover-step-03x-ownership-pivot, items: [{key: .tofurc, path: .tofurc}]}
+        - name: tofu-oci-login
+          secret: {secretName: ghcr-pull, optional: true, items: [{key: .dockerconfigjson, path: config.json}]}
         - name: openbao-token
           projected:
             sources:

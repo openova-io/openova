@@ -5,13 +5,13 @@
 // A first-party image is ghcr.io/openova-io/<path>; a chart pivoted by
 // global.imageRegistry renders it as <registry>/openova-io/<path>. After the
 // cutover every node pulls it from the Sovereign's own registry, project
-// openova-io (step 03 copies it there, step 07 points the pod at
+// openova-io (harbor-prewarm copies it there, upstream-flip points the pod at
 // registry.<fqdn>/openova-io/<path>), and that project is private: the former
-// step 02 created it public:false (02-harbor-projects-job.yaml of the cutover
+// step harbor-projects created it public:false (02-harbor-projects-job.yaml of the cutover
 // chart, deleted by SOV-260). The node holds no login for that registry (the
 // `configs` of the node registry file name only the origin hosts,
 // infra/providers/huawei/main.tf registry_mirror_yaml_huawei), so the only
-// credential is the pod's own: the Secret ghcr-pull, which step 06 extends
+// credential is the pod's own: the Secret ghcr-pull, which the cutover extends
 // with the login of registry.<fqdn> and Reflector mirrors into every
 // namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml). A pod that
 // names no pull secret pulls anonymously, the registry refuses it, and the
@@ -42,7 +42,7 @@
 //
 // Not covered, by design: a Pod that a controller or a script creates at run
 // time (no chart of the kit renders it); whether the named Secret holds the
-// registry's login (the cutover's step 06 and its tests own that); a
+// registry's login (the cutover and its tests own that); a
 // ServiceAccount that something outside the render patches.
 //
 // Usage, from tools/guards:

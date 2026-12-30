@@ -13,9 +13,9 @@ cluster:{cluster-id}:kind:{kind}:{namespace}/{name}
 
 ## Why this exists
 
-`catalyst-api` scales horizontally. Without an external KV, every
-SSE consumer per replica needs its own copy of every cluster's
-state. Valkey collapses that to one shared store; future SSE
+`catalyst-api` runs with one replica (single writer, `docs/DOD.md`
+section 6). Valkey keeps every cluster's state in one store outside
+that process, so a restart of the API does not lose it; future SSE
 endpoints in catalyst-api read directly from these keys.
 
 ## Cold-start

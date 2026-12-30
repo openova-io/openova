@@ -105,6 +105,7 @@ func TestParseRejectsBadValue(t *testing.T) {
 		"kind: chart":                     "kind: helm",
 		"path: openova-io/bp-cilium":      "path: ghcr.io:443/Openova",
 		"tags: ['1.4.2']":                 "tags: ['a tag']",
+		"kind: chart\n":                   "kind: chart\n    source: https://registry.example.net/team\n",
 	} {
 		if _, err := Parse([]byte(strings.Replace(valid, old, repl, 1))); err == nil {
 			t.Errorf("%q parses", repl)
@@ -124,6 +125,7 @@ func TestMarshalOneByteForm(t *testing.T) {
 			{Path: "proxy-quay/b", Digest: d3, Kind: KindImage},
 			{Path: "proxy-quay/b", Digest: d2, Kind: KindImage, Tags: []string{"v2", "v1", "v2"}},
 			{Path: "openova-io/a", Digest: d3, Kind: KindChart},
+			{Path: "team/c", Digest: d3, Kind: KindImage, Source: "registry.example.net:5000"},
 		}}
 	b, err := Marshal(r)
 	if err != nil {
@@ -137,8 +139,11 @@ func TestMarshalOneByteForm(t *testing.T) {
 	for _, a := range back.Artifacts {
 		order = append(order, a.Path+"@"+a.Digest[7:8]+strings.Join(a.Tags, ","))
 	}
-	if strings.Join(order, " ") != "openova-io/a@3 proxy-quay/b@2v1,v2 proxy-quay/b@3" || len(back.UpgradeFrom) != 0 || back.UpgradeFrom == nil {
+	if strings.Join(order, " ") != "openova-io/a@3 proxy-quay/b@2v1,v2 proxy-quay/b@3 team/c@3" || len(back.UpgradeFrom) != 0 || back.UpgradeFrom == nil {
 		t.Errorf("order %v, upgradeFrom %#v", order, back.UpgradeFrom)
+	}
+	if s := back.Artifacts[3].Source; s != "registry.example.net:5000" || strings.Count(string(b), `"source"`) != 1 {
+		t.Errorf("source %q, in\n%s", s, b)
 	}
 	if again, _ := Marshal(*back); string(again) != string(b) {
 		t.Errorf("a second Marshal differs:\n%s\n%s", b, again)

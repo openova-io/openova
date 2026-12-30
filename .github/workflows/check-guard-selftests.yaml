@@ -49,6 +49,7 @@ on:
       - 'products/**/*.yaml'
       - '.github/workflows/**'
       - 'clusters/_template/bootstrap-kit/**'
+      - 'core/cmd/sovereign-ops/**'
       - 'core/controllers/continuum/**'
       - 'platform/cilium/**'
       - 'platform/gitea/**'

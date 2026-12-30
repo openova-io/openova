@@ -28,7 +28,10 @@ Out, by pod (the list pods): on 443, the origin registry that
 sovereign-ops closure-copy reads in harbor-prewarm and the release, and
 pack-push until the cutover,
 closureCopy.originHost (ghcr.io), and the host its blobs
-redirect to, pkg-containers.githubusercontent.com; github.com for the release
+redirect to, pkg-containers.githubusercontent.com; for harbor-prewarm and the
+release also the public registries that copy reads the artifacts of other
+registries at, and the registry of a candidate's kit
+(network-policies.closureEgress); github.com for the release
 alone, whose release-region.sh fetches the upstream (upstream.repoURL);
 console.<sovereignFQDN>, the front-door samples of egress-block-test
 (egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server
@@ -83,6 +86,7 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: harbor-prewarm}
     egress:
+      {{- include "network-policies.closureEgress" . | nindent 6 }}
       - toFQDNs:
           {{- range $origin }}
           - matchName: {{ . | quote }}
@@ -114,6 +118,7 @@ pods:
       {{- end }}
   - matchLabels: {app.kubernetes.io/component: sovereign-release}
     egress:
+      {{- include "network-policies.closureEgress" . | nindent 6 }}
       - toFQDNs:
           {{- range prepend $origin "github.com" }}
           - matchName: {{ . | quote }}

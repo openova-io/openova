@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,12 +25,14 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
+	"github.com/openova-io/openova/core/controllers/pkg/custodybundle"
 )
 
 const (
 	// custodyPath is the custody bundle the parent handed over: the phase-0
 	// files and the release token.
-	custodyPath = "catalyst/tofu-phase0-archive"
+	custodyPath = custodybundle.Path
 	// reportPath is where release-call keeps the parent's custody report. It
 	// sits below catalyst/tofu/, which the OpenBao policy sovereign-ops lets
 	// this Job create and read (platform/openbao/chart/templates/_config.tpl):
@@ -77,6 +82,7 @@ type releaser struct {
 	// The object storage's key pair in the own key and in the bootstrap key;
 	// nil when the object storage does not sign with the cloud key.
 	storageOwn, storageBoot map[string]string
+	vars                    []byte // firstVars
 }
 
 // accessGit is the bootstrap units ownership-pivot recorded and the root of
@@ -210,9 +216,41 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 	return boot, nil
 }
 
+// errNoProbe is a pack that has no way to ask its cloud about a key.
+var errNoProbe = errors.New("cannot probe a key")
+
+// firstVars are the variables of the first cloud's bootstrap run, a file of the
+// custody bundle.
+func (r *releaser) firstVars(ctx context.Context) ([]byte, error) {
+	if r.vars != nil {
+		return r.vars, nil
+	}
+	rec, err := r.bao.get(ctx, custodyPath)
+	if err != nil {
+		return nil, err
+	}
+	if id, _ := rec["deploymentId"].(string); id != r.kit.deploymentID {
+		return nil, fmt.Errorf("the custody bundle %s belongs to deployment %q, not %s", custodyPath, id, r.kit.deploymentID)
+	}
+	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
+	if err != nil {
+		return nil, err
+	}
+	vars, err := base64.StdEncoding.DecodeString(enc[varsName])
+	if err != nil || len(vars) == 0 {
+		return nil, fmt.Errorf("the custody bundle %s holds no file %s: whether the cloud accepts a key cannot be asked without it", custodyPath, varsName)
+	}
+	r.vars = vars
+	return vars, nil
+}
+
 // oldKeyDead probes the cloud with key: true when the cloud rejects it.
 func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": key})
+	vars, err := r.firstVars(ctx)
+	if err != nil {
+		return false, err
+	}
+	in, err := pivot.ProbeInput(vars, key)
 	if err != nil {
 		return false, err
 	}
@@ -232,7 +270,7 @@ func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool,
 	case 3:
 		return true, nil
 	case 4:
-		return false, fmt.Errorf("the provider pack %s cannot probe a key: %s", r.kit.provider, firstLine(errOut))
+		return false, fmt.Errorf("the provider pack %s %w: %s", r.kit.provider, errNoProbe, firstLine(errOut))
 	default:
 		return false, ops.Transient(fmt.Errorf("provider-identity probe exited %d, the key's state is not known: %s", code, firstLine(errOut)))
 	}
@@ -244,10 +282,6 @@ func firstLine(b []byte) string {
 }
 
 func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]string, error) {
-	own, err := r.ownKey(ctx)
-	if err != nil {
-		return "", nil, err
-	}
 	boot, err := r.bootKey(ctx)
 	if err != nil {
 		return "", nil, err
@@ -255,11 +289,15 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if len(boot) == 0 {
 		return "the pack declares no bootstrap key: nothing to revoke", nil, nil
 	}
-	if r.kit.mode == "minted" && pivot.SharesKey(own, boot) {
-		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: ownership-pivot has not replaced it")
+	own, err := r.ownKey(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if r.kit.mode == "supplied" {
+		return r.keepKeys(ctx, own, boot)
 	}
 	if pivot.SharesKey(own, boot) {
-		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: the bring-up drivers would keep the key this step proves dead")
+		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: ownership-pivot has not replaced it")
 	}
 	keys, err := pivot.BootstrapSecretKeys(r.status)
 	if err != nil {
@@ -318,17 +356,7 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 			if errors.Is(err, rotation.ErrRefused) {
 				return "", r.rollBack(ctx, keys, next, boot, readers, regs, err)
 			}
-			if err != nil {
-				return "", err
-			}
-			warn, err := r.etcdSnapshots(ctx, regs)
-			if err != nil {
-				return "", err
-			}
-			if warn != "" {
-				ev += "; WARNING: " + warn
-			}
-			return ev, nil
+			return ev, err
 		},
 		rotation.VerifyNew: func(context.Context) (string, error) {
 			if r.status["pivot.plan-gate"] != "done" {
@@ -342,35 +370,26 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 				return "", err
 			}
 			if !dead {
-				warn, err := r.etcdSnapshots(ctx, regs)
-				if err != nil {
-					return "", err
-				}
-				if warn != "" {
-					return "", r.waitForOwner(ownerwait.BootstrapKeyInUse, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn))
-				}
-				return "", r.waitForOwner(ownerwait.BootstrapKeyStillValid, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid))
+				return "", rotation.ErrOldCredentialStillValid
 			}
 			return "a probe with the bootstrap key is rejected", nil
 		},
 	}
-	if r.kit.mode == "minted" {
-		id := boot[r.cfg.keyIDField]
-		if id == "" {
-			return "", nil, fmt.Errorf("the bootstrap key has no field %s that names the key to revoke", r.cfg.keyIDField)
+	id := boot[r.cfg.keyIDField]
+	if id == "" {
+		return "", nil, fmt.Errorf("the bootstrap key has no field %s that names the key to revoke", r.cfg.keyIDField)
+	}
+	// No person stands between this stage and the loss of the etcd snapshots,
+	// so it waits until no node uploads them with the key.
+	stages[rotation.RevokeOld] = func(ctx context.Context) (string, error) {
+		warn, err := r.etcdSnapshots(ctx, regs)
+		if err != nil {
+			return "", err
 		}
-		// No person stands between this stage and the loss of the etcd
-		// snapshots, so it waits until no node uploads them with the key.
-		stages[rotation.RevokeOld] = func(ctx context.Context) (string, error) {
-			warn, err := r.etcdSnapshots(ctx, regs)
-			if err != nil {
-				return "", err
-			}
-			if warn != "" {
-				return "", ops.Transient(fmt.Errorf("the bootstrap key is not revoked and stays valid: %s; once every one of these nodes is recorded so, the next run of the hand-over revokes the bootstrap key", warn))
-			}
-			return r.revoke(ctx, own, id)
+		if warn != "" {
+			return "", ops.Transient(fmt.Errorf("the bootstrap key is not revoked and stays valid: %s; once every one of these nodes is recorded so, the next run of the hand-over revokes the bootstrap key", warn))
 		}
+		return r.revoke(ctx, own, id)
 	}
 	ev, err := rotation.Run(ctx, stages)
 	if err != nil {
@@ -379,14 +398,72 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	return strings.Join(ev, "; "), map[string]string{ownerwait.KeyBootstrapDeadAt: r.d.now().UTC().Format(ownerwait.TimeLayout)}, nil
 }
 
-// waitForOwner is a run that ends because the bootstrap key still works at
-// the cloud and only the owner can delete it there. In mode minted the hand-over
-// revokes the key itself, so there a key that still works is a failure.
-func (r *releaser) waitForOwner(reason string, err error) error {
-	if r.kit.mode != "supplied" {
-		return err
+// keepKeys is credential-revoke of mode supplied. The Sovereign goes on with
+// the key it was created with, or runs beside it on one its owner entered: no
+// driver is moved, no key is ended and no refusal is asked for, so no run waits
+// for a person or for a node. Moving everything onto another key and ending the
+// first is the work of the time after the cutover.
+func (r *releaser) keepKeys(ctx context.Context, own, boot map[string]string) (string, map[string]string, error) {
+	if r.status["pivot.plan-gate"] != "done" {
+		return "", nil, errors.New("ownership-pivot has not passed a plan of sovereign-base with the own key")
 	}
-	return &ownerwait.Error{Reason: reason, Provider: r.kit.provider, Err: err}
+	dead, err := r.oldKeyDead(ctx, own)
+	switch {
+	case errors.Is(err, errNoProbe): // the plan gate has judged the key
+	case err != nil:
+		return "", nil, err
+	case dead:
+		// The next run of the cutover begins at ownership-pivot, which takes
+		// another key that works, or fails with the route for a new one open.
+		return "", nil, &ownerwait.KeyRefused{Provider: r.kit.provider, Fields: slices.Sorted(maps.Keys(boot)),
+			Err: fmt.Errorf("the cloud %s refuses the Sovereign's own key at secret/%s", r.kit.provider, pivot.OwnKeyPath(r.kit.provider))}
+	}
+	// A key written since the plan would leave the parent erased and the
+	// Sovereign on a key that no plan has passed with. A pivot of an older
+	// release recorded no key of its plan.
+	if on := r.status[pivot.KeyPlanKey]; on != "" && on != cloudkey.Fingerprint(r.kit.provider, own) {
+		return "", nil, &ownerwait.KeyRefused{Provider: r.kit.provider, Fields: slices.Sorted(maps.Keys(boot)),
+			Err: fmt.Errorf("secret/%s holds another key than the one the plan of ownership-pivot passed with: ownership-pivot has to plan with it first", pivot.OwnKeyPath(r.kit.provider))}
+	}
+	keys, err := pivot.BootstrapSecretKeys(r.status)
+	if err != nil {
+		return "", nil, err
+	}
+	regs, err := r.bringUpRegions(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	ns, name, _ := strings.Cut(r.cfg.bootSecret, "/")
+	onFirst := 0
+	for _, g := range regs {
+		held, err := bringup.Values(ctx, g.API, ns, name, keys)
+		if err != nil {
+			return "", nil, fmt.Errorf("region %s: %w", g.Name, err)
+		}
+		switch {
+		case holdsKey(held, own):
+		case holdsKey(held, boot):
+			onFirst++
+		default:
+			return "", nil, fmt.Errorf("region %s: the bring-up Secret %s holds neither the Sovereign's own key nor the key it was created with", g.Name, r.cfg.bootSecret)
+		}
+	}
+	if pivot.SharesKey(own, boot) {
+		return fmt.Sprintf("the Sovereign keeps the key it was created with: the cloud accepts it and the bring-up Secret %s of %d regions holds it; nothing is moved and nothing is ended", r.cfg.bootSecret, len(regs)), nil, nil
+	}
+	return fmt.Sprintf("the Sovereign's own key is another one than the key it was created with; the bring-up Secret %s holds the own key in %d regions and the first key in %d; nothing is moved and nothing is ended during the cutover", r.cfg.bootSecret, len(regs)-onFirst, onFirst),
+		map[string]string{pivot.KeyCloudKeyState: pivot.CloudKeyReplacing}, nil
+}
+
+// holdsKey tells whether each value of held, by credential field, is the one
+// of key.
+func holdsKey(held, key map[string]string) bool {
+	for f, v := range held {
+		if v == "" || v != key[f] {
+			return false
+		}
+	}
+	return len(held) > 0
 }
 
 // etcdSnapshots is bringup.SnapshotWarning of the regions whose object storage
@@ -564,7 +641,7 @@ func (r *releaser) rollBack(ctx context.Context, keys, next, boot map[string]str
 	if _, err := rotation.Wait(ctx, cs, bringup.Fingerprint(boot), stepClock{r.d}, r.cfg.propagateInterval, r.cfg.propagateDeadline); err != nil {
 		return ops.Transient(fmt.Errorf("%w; the bootstrap key is written back in every region and stays valid, and the drivers have not all rolled back yet: %v", cause, err))
 	}
-	return fmt.Errorf("%w; the bootstrap key is written back in every region, the drivers run on it again and it stays valid: replace the own key at secret/catalyst/cloud/%s/sovereign with one the drivers accept (mode supplied: the owner writes it), and the next run moves the drivers again", cause, r.kit.provider)
+	return fmt.Errorf("%w; the bootstrap key is written back in every region, the drivers run on it again and it stays valid: replace the own key at secret/catalyst/cloud/%s/sovereign with one the drivers accept, and the next run moves the drivers again", cause, r.kit.provider)
 }
 
 // refusedBefore ends a run whose own key the drivers refused before: it makes
@@ -615,6 +692,9 @@ func (r *releaser) credentialHolds(ctx context.Context) (bool, string, error) {
 	}
 	if len(boot) == 0 {
 		return true, "the pack declares no bootstrap key", nil
+	}
+	if r.kit.mode == "supplied" {
+		return true, "no key was moved or ended", nil
 	}
 	dead, err := r.oldKeyDead(ctx, boot)
 	if err != nil || dead {
@@ -805,6 +885,27 @@ type report struct {
 	Failed              []string          `json:"failed"`
 	Error               *string           `json:"error"`
 	Detail              string            `json:"detail"`
+	// What the parent goes on knowing of the key of each cloud, by the pack's
+	// name. They are no part of what the parent must have erased.
+	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame"`
+	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere"`
+}
+
+// usedElsewhere tells whether something beside the Sovereign may use the key
+// of the cloud provider after the release, and why. Only two plain answers
+// "false" say it is the Sovereign's alone: an older parent gives none.
+func (p report) usedElsewhere(provider string) (bool, string) {
+	same, okSame := p.OperatorCredentialSame[provider]
+	known, okKnown := p.CredentialKnownElsewhere[provider]
+	switch {
+	case same:
+		return true, "the parent uses the same key for itself and goes on holding it"
+	case known:
+		return true, "the parent knows the same key from another installation"
+	case !okSame || !okKnown:
+		return true, "the parent does not say whether anything else uses the key"
+	}
+	return false, ""
 }
 
 // holds is the parent's lifecycle.Holds, every place a pointer. It is the one
@@ -927,7 +1028,7 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 		if err != nil {
 			return "", nil, err
 		}
-		return r.judged(*rep, raw)
+		return r.judged(ctx, *rep, raw)
 	}
 	rec, err := r.bao.get(ctx, custodyPath)
 	if err != nil {
@@ -944,6 +1045,10 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 		return "", nil, errors.New("the custody bundle holds no release token")
 	}
 	r.red.add(tok)
+	held, err := r.everyStateHeld(ctx, rec)
+	if err != nil {
+		return "", nil, err
+	}
 	serial, err := strconv.Atoi(r.status["pivot.stateSerial"])
 	if err != nil || serial < 0 || r.status["pivot.stateLineage"] == "" {
 		return "", nil, errors.New("ownership-pivot recorded no state serial and lineage")
@@ -953,7 +1058,20 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	if err != nil {
 		return "", nil, err
 	}
-	u := strings.TrimRight(r.kit.parentURL, "/") + "/api/v1/handover/finalise/" + url.PathEscape(r.kit.deploymentID)
+	u := strings.TrimRight(r.kit.parentURL, "/") + "/api/v1/handover/finalise/" + url.PathEscape(r.kit.deploymentID) +
+		"?mailService=" + r.kit.mailService
+	// The body must say cloudCredentialRevoked, or an older parent refuses the
+	// call. In mode supplied no key was revoked, and the query says so to a
+	// parent that knows it.
+	if r.kit.mode == "supplied" {
+		u += "&credential=adopted"
+	}
+	// The body names the first cloud's state alone, and an older parent takes no
+	// other field. The query names every further one: the parent compares each
+	// with its own copy before it erases anything.
+	for _, h := range held {
+		u += "&heldState=" + url.QueryEscape(h)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return "", nil, err
@@ -975,7 +1093,7 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	if jsonErr == nil && (resp.StatusCode == http.StatusOK || rep.errorCode() == "held-after-release") {
 		for i := 0; ; i++ {
 			if err = r.bao.put(ctx, reportPath, map[string]interface{}{"report": string(out), "storedAt": r.d.now().UTC().Format(time.RFC3339)}); err == nil {
-				return r.judged(rep, out)
+				return r.judged(ctx, rep, out)
 			}
 			if i == 4 || r.d.sleep(ctx, 2*time.Second) != nil {
 				return "", nil, fmt.Errorf("the parent used the release token, but its custody report cannot be stored (%v): store it by hand at %s as report: %s", err, reportPath, out)
@@ -997,11 +1115,237 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 }
 
 // judged is the verdict on an answer of the parent that used the token.
-func (r *releaser) judged(rep report, raw []byte) (string, map[string]string, error) {
+func (r *releaser) judged(ctx context.Context, rep report, raw []byte) (string, map[string]string, error) {
 	if left := rep.left(); len(left) > 0 {
 		return "", nil, fmt.Errorf("the parent used the release token, its report is stored, and %s", strings.Join(left, "; "))
 	}
-	return "the parent released deployment " + r.kit.deploymentID + "; its custody report sha256:" + digest(raw) + " is stored in OpenBao", nil, nil
+	states, err := r.takenOver()
+	if err != nil {
+		return "", nil, fmt.Errorf("the parent used the release token, its report is stored, and %w", err)
+	}
+	said := "the parent released deployment " + r.kit.deploymentID + further(states) + "; its custody report sha256:" + digest(raw) + " is stored in OpenBao"
+	facts, why := map[string]string{}, ""
+	if r.kit.mode == "supplied" {
+		if facts, why, err = r.markShared(ctx, rep); err != nil {
+			return "", nil, err
+		}
+	}
+	if len(states) > 0 {
+		if facts == nil {
+			facts = map[string]string{}
+		}
+		facts[keyClouds] = cloudList(r.kit.provider, states)
+	}
+	if why != "" {
+		said += "; the key the Sovereign was created with counts as shared: " + why
+	}
+	return said, facts, nil
+}
+
+// markShared writes into the store which keys something else may use too, so
+// that nothing ever ends them. The key the Sovereign was created with is one
+// unless the parent's report rep, the Sovereign's document and the record of
+// the key all say of this very key that it is not; why is what makes it one. An
+// own key beside it is one unless its record says otherwise. Each goes by its
+// fingerprint into the lasting list (pivot.SharedListPath), and the first key's
+// record gets the mark as well.
+func (r *releaser) markShared(ctx context.Context, rep report) (facts map[string]string, why string, err error) {
+	boot, err := r.bootKey(ctx)
+	if err != nil || len(boot) == 0 {
+		return nil, "", err
+	}
+	own, err := r.ownKey(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	prov := r.kit.provider
+	ownRec, err := r.bao.get(ctx, pivot.OwnKeyPath(prov))
+	if err != nil {
+		return nil, "", err
+	}
+	path, key, rec := pivot.BootRecordPath(prov), boot, map[string]interface{}(nil)
+	same := pivot.SharesKey(own, boot)
+	if same {
+		path, key, rec = pivot.OwnKeyPath(prov), own, ownRec
+	} else {
+		if rec, err = r.bao.get(ctx, path); err != nil {
+			return nil, "", err
+		}
+		if pivot.Shared(ownRec, prov, own) {
+			if err := r.listShared(ctx, own); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	used, why := rep.usedElsewhere(prov)
+	if !used {
+		switch {
+		case !cloudkey.Alone(r.kit.sharedMark, r.kit.sharedFor, prov, boot):
+			why = "nothing said at the creation that it serves this Sovereign alone"
+		case same && pivot.Shared(ownRec, prov, own):
+			why = "its record says so"
+		default:
+			return nil, "", nil
+		}
+	}
+	if err := r.listShared(ctx, key); err != nil {
+		return nil, "", err
+	}
+	next := map[string]interface{}{}
+	for k, v := range rec {
+		next[k] = v
+	}
+	if next["credentials"] == nil {
+		creds := map[string]interface{}{}
+		for k, v := range boot {
+			creds[k] = v
+		}
+		next["credentials"], next["state"], next["recordedAt"] = creds, "stored", r.d.now().UTC().Format(time.RFC3339)
+	}
+	pivot.MarkShared(next, prov, key, true)
+	if err := r.bao.put(ctx, path, next); err != nil {
+		return nil, "", fmt.Errorf("mark the key at %s as shared: %w", path, err)
+	}
+	if same {
+		facts = map[string]string{pivot.KeyCloudKeyShared: "true"}
+	}
+	return facts, why, nil
+}
+
+// listShared adds the key creds to the lasting list of the shared keys.
+func (r *releaser) listShared(ctx context.Context, creds map[string]string) error {
+	path := pivot.SharedListPath(r.kit.provider)
+	if err := r.bao.update(ctx, path, func(held map[string]interface{}) (map[string]interface{}, error) {
+		return pivot.AddToList(held, r.kit.provider, creds)
+	}); err != nil {
+		return fmt.Errorf("add a shared key to the list at %s: %w", path, err)
+	}
+	return nil
+}
+
+// keyClouds is the status key under which release-call records, for a Sovereign
+// on more than one cloud, each cloud the parent let go of: the first provider
+// and r<n>=<provider> for each further one.
+const keyClouds = "release.clouds"
+
+// takenOver are the states of the further clouds of the Sovereign as the
+// ownership pivot recorded them: each in the Sovereign's own bucket and planned
+// there. A cloud that is not taken over is an error with the name of its group,
+// and of the kind that has the engine run the pivot again.
+func (r *releaser) takenOver() ([]pivot.GroupState, error) {
+	want, err := pivot.CloudGroups(r.kit.regions, r.kit.providers, r.kit.self, r.kit.provider)
+	if err != nil {
+		return nil, err
+	}
+	states, err := pivot.TakenOver(r.status, want)
+	if err != nil {
+		return nil, &ownerwait.PivotOwed{Err: err}
+	}
+	return states, nil
+}
+
+// further names each further cloud of states, for the evidence.
+func further(states []pivot.GroupState) string {
+	out := ""
+	for _, s := range states {
+		if s.Unit == "" {
+			out += fmt.Sprintf(" and its %s, whose state the Sovereign holds at serial %d", s.Group, s.Serial)
+		}
+	}
+	return out
+}
+
+// letGo is the custody proof's sentence on the further clouds.
+func letGo(states []pivot.GroupState) string {
+	if len(states) == 0 {
+		return ""
+	}
+	return ", of the first cloud" + further(states)
+}
+
+func cloudList(first string, states []pivot.GroupState) string {
+	for _, s := range states {
+		if s.Unit == "" {
+			first += "," + s.Group.Name + "=" + s.Group.Provider
+		}
+	}
+	return first
+}
+
+// stateName is the state file of one working directory of the parent.
+const stateName = "terraform.tfstate"
+
+// varsName is the file of the custody bundle with a bootstrap run's variables.
+const varsName = "tofu.auto.tfvars.json"
+
+// everyStateHeld makes sure the custody bundle rec holds a state for every
+// cloud of the Sovereign. The parent erases the working directory of each cloud
+// at the release, and the state of a cloud that was not handed over would be
+// gone for good. The bundle has the files of the first cloud at its top and
+// those of each further one below "<deployment id>~r<n>/". Each state of a
+// further cloud must also be the one the ownership pivot moved into the
+// Sovereign's own bucket and planned there (takenOver). It returns every
+// state of a further cloud, sorted, in the form the parent compares:
+// "r<n>[/tofu-state/<unit>]:<serial>:<lineage>".
+func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) ([]string, error) {
+	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
+	if err != nil {
+		return nil, err
+	}
+	clouds := map[string]bool{r.kit.provider: true}
+	for _, p := range r.kit.providers {
+		clouds[p] = true
+	}
+	first, further := false, 0
+	var held []string
+	bundle := map[string]pivot.GroupState{}
+	for name, v := range enc {
+		dir, below := strings.CutSuffix(name, "/"+stateName)
+		dir, ofFurther := strings.CutPrefix(dir, r.kit.deploymentID+"~")
+		group, unit, isUnit := strings.Cut(dir, "/tofu-state/")
+		if name != stateName && (!below || !ofFurther || !strings.HasPrefix(group, "r") || strings.Contains(group, "/") || strings.Contains(unit, "/")) {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(v)
+		var state struct {
+			Serial  *uint64 `json:"serial"`
+			Lineage string  `json:"lineage"`
+		}
+		if err != nil || json.Unmarshal(raw, &state) != nil || state.Lineage == "" || state.Serial == nil {
+			return nil, fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
+		}
+		if !below {
+			first = true
+			continue
+		}
+		held = append(held, fmt.Sprintf("%s:%d:%s", dir, *state.Serial, state.Lineage))
+		bundle[dir] = pivot.GroupState{Serial: *state.Serial, Lineage: state.Lineage}
+		if !isUnit {
+			further++
+		}
+	}
+	if !first || further < len(clouds)-1 {
+		return nil, fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
+	}
+	states, err := r.takenOver()
+	if err != nil {
+		return nil, fmt.Errorf("%w: the parent is not asked to erase its copy", err)
+	}
+	for _, s := range states {
+		dir := s.Group.Name
+		if s.Unit != "" {
+			dir += "/tofu-state/" + s.Unit
+		}
+		if b, ok := bundle[dir]; !ok || b.Lineage != s.Lineage || b.Serial > s.Serial {
+			return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the state %s of %s in the Sovereign's own bucket is not the one of the custody bundle, or an older one: the parent is not asked to erase its copy", dir, s.Group)}
+		}
+		delete(bundle, dir)
+	}
+	for _, dir := range slices.Sorted(maps.Keys(bundle)) {
+		return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the custody bundle holds the state %s of a further cloud, and the ownership pivot has not taken it over: the parent is not asked to erase its copy", dir)}
+	}
+	sort.Strings(held)
+	return held, nil
 }
 
 func digest(b []byte) string {
@@ -1063,16 +1407,22 @@ func strays(regionName string, items []secretItem) []string {
 // custodyProof proves the parent holds nothing, on the Sovereign's own
 // reading; only when every condition holds is the custody holder written as
 // self. It deletes nothing: the cutover's retry and its internal trigger read
-// the custody bundle until the chain is complete, and the egress-block test
-// runs after this step. The deletion of the bundle is recorded as owed
-// (custodyBundleDeletionOwed) for the chain's end.
+// the custody bundle until the chain is complete, the egress-block test runs
+// after this step. The deletion of the bundle is recorded as owed
+// (custodyBundleDeletionOwed). In
+// mode supplied the Sovereign keeps the key it was created with, so there no
+// key is asked to be dead and no rotation is recorded.
 func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string, error) {
 	var failed []string
 	boot, err := r.bootKey(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	if len(boot) > 0 {
+	said := ""
+	if r.kit.mode == "supplied" {
+		said = "no key was ended, the Sovereign runs on the one it was created with or its owner's; "
+	} else if len(boot) > 0 {
+		said = "the bootstrap key is rejected, "
 		dead, err := r.oldKeyDead(ctx, boot)
 		if err != nil {
 			return "", nil, err
@@ -1105,19 +1455,30 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 	default:
 		failed = append(failed, rep.left()...)
 	}
+	states, stateErr := r.takenOver()
+	if stateErr != nil {
+		failed = append(failed, stateErr.Error())
+	}
 	if len(failed) > 0 {
 		sort.Strings(failed)
-		return "", nil, fmt.Errorf("the custody proof failed: %s", strings.Join(failed, "; "))
+		err := fmt.Errorf("the custody proof failed: %s", strings.Join(failed, "; "))
+		var owed *ownerwait.PivotOwed
+		if errors.As(stateErr, &owed) {
+			err = &ownerwait.PivotOwed{Err: err}
+		}
+		return "", nil, err
 	}
 	facts := map[string]string{
-		"custodyHolder":            "self",
-		keyDeletionOwed:            custodyPath,
-		"cloudAccount":             rep.CloudAccount,
-		"custodyReportDigest":      digest(raw),
-		"rotation.lastSucceededAt": r.d.now().UTC().Format(time.RFC3339),
-		"rotation.lastError":       "",
+		"custodyHolder":       "self",
+		keyDeletionOwed:       custodyPath,
+		"cloudAccount":        rep.CloudAccount,
+		"custodyReportDigest": digest(raw),
+		"rotation.lastError":  "",
 	}
-	return fmt.Sprintf("the bootstrap key is rejected, no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), custodyPath), facts, nil
+	if r.kit.mode == "minted" {
+		facts["rotation.lastSucceededAt"] = r.d.now().UTC().Format(time.RFC3339)
+	}
+	return said + fmt.Sprintf("no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
 }
 
 // keyDeletionOwed is the status key that names the custody bundle whose

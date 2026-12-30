@@ -12,7 +12,8 @@ import (
 )
 
 // contractPath is contract C9, the mutating-route table, read from this
-// directory. Its rules are at the head of scripts/generators/mutating-routes.py.
+// directory. Its rules are at the head of
+// tools/guards/cmd/mutating-routes/main.go.
 const contractPath = "../../../../../../docs/contracts/C9-mutating-routes.yaml"
 
 // TestMutatingRoutesContract walks the router and fails when a POST, PUT,

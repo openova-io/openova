@@ -9,9 +9,10 @@
 // The places, read on every scan, never from a flag:
 //
 //	place             where                                       Finalise
-//	tofuWorkdir       <Tofu>/<id>/                                removes the directory
-//	stateFile         <Tofu>/<id>/terraform.tfstate               (with it)
-//	variablesFile     <Tofu>/<id>/tofu.auto.tfvars.json           (with it)
+//	tofuWorkdir       <Tofu>/<id>/, and <Tofu>/<id>~r<n>/ of      removes each directory
+//	                  each further cloud of the child
+//	stateFile         terraform.tfstate in any of them            (with it)
+//	variablesFile     tofu.auto.tfvars.json in any of them        (with it)
 //	kubeconfigs       <id>.yaml, <id>-<region>.yaml in each       removes each file
 //	                  kubeconfig directory
 //	peerTokens        <id>.peer, <id>-<region>.peer in each one   removes each file
@@ -24,7 +25,8 @@
 //	jobRecords        the files under <Jobs>/<id>/                removes the directory
 //	cloudCredential   the request held in memory and the record   the redaction marker
 //	                  on disk: a secret value of the credentials  in place of each value
-//	                  map, an Object Storage key
+//	                  map or of a further cloud's entry, an
+//	                  Object Storage key
 //	standingLoops     the parent's loops (Loops) and helm         cancels them, wakes the
 //	                  watchers of the child                       loops
 //	releaseToken      its SHA-256 on the record                   dropped with the record
@@ -34,6 +36,12 @@
 // A place that is not configured, or whose directory or file cannot be read,
 // is not known: the report names it, says nothing is held only when every
 // place was read, and a release with a place not known is not complete.
+//
+// The child's cloud key. The parent holds no copy of it for the child after
+// the purge, but it may use the same key for itself or know it from another
+// deployment. It compares before the first purge, which removes what is
+// compared, saves the result on the record, and gives that saved result in
+// every report from then on (operatorCredentialSame, credentialKnownElsewhere).
 //
 // The release token. The parent mints it (MintReleaseToken) each time it sends
 // the child its OpenTofu archive, at the hand-over and at every re-mint, keeps
@@ -77,6 +85,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -100,7 +109,7 @@ const (
 )
 
 // ReleasedMessage is the sentence of the 409 a released child answers.
-const ReleasedMessage = "This Sovereign has been released by its parent. The parent holds no credential, OpenTofu state or kubeconfig of it, so it can neither change nor destroy its cloud resources. The deployment record and the custody report stay readable; the owner decommissions the Sovereign with the owner's own cloud credential."
+const ReleasedMessage = "This Sovereign has been released by its parent. The parent keeps no copy of its credentials, OpenTofu state or kubeconfigs, so it can neither change nor destroy its cloud resources. The deployment record and the custody report stay readable; the owner decommissions the Sovereign with the owner's own cloud credential."
 
 // RefuseReleased answers 409 {"error":"released","message":ReleasedMessage}
 // and returns true when status is the status of a released child.
@@ -167,13 +176,25 @@ func LockMint(id string) func() { return lockOf(&mintLocks, id) }
 func LockRelease(id string) func() { return lockOf(&releaseLocks, id) }
 
 // CredentialHeld reports whether a request holds the child's cloud
-// credential: a value of the credentials map that the cloud profile does not
-// mark as not secret, an Object Storage key or the kubeconfig bearer token,
-// set and not the redaction marker. The keys are those store.Redact keeps.
+// credential: a value of the credentials map, or of the entry of a further
+// cloud, that the cloud profile does not mark as not secret, an Object Storage
+// key or the kubeconfig bearer token, set and not the redaction marker. The
+// keys are those store.Redact keeps.
 func CredentialHeld(req provisioner.Request) bool {
-	plain := provisioner.StoredCredentialKeys(provisioner.ResolveProvider(&req))
-	for k, v := range req.Credentials {
-		if isSet(v) && !plain[k] {
+	secret := func(provider string, creds map[string]string) bool {
+		plain := provisioner.StoredCredentialKeys(provider)
+		for k, v := range creds {
+			if isSet(v) && !plain[k] {
+				return true
+			}
+		}
+		return false
+	}
+	if secret(provisioner.ResolveProvider(&req), req.Credentials) {
+		return true
+	}
+	for provider, creds := range req.CredentialsByProvider {
+		if secret(provider, creds) {
 			return true
 		}
 	}
@@ -187,7 +208,8 @@ func isSet(v string) bool {
 
 // Tombstone is what the parent keeps of a released child: the id, the
 // names, the owner, the times, the hand-over times, the name servers, the
-// Organization pool domains and the custody fields, with status released.
+// Organization pool domains, the mark and the fingerprint of the cloud key and
+// the custody fields, with status released.
 // The tombstone of a tombstone is itself.
 func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage string) store.Record {
 	at := releasedAt.UTC()
@@ -207,14 +229,17 @@ func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage str
 		ID:     rec.ID,
 		Status: StatusReleased,
 		Request: store.RedactedRequest{OrgName: rec.Request.OrgName, OrgEmail: rec.Request.OrgEmail,
-			SovereignFQDN: rec.Request.SovereignFQDN, OrgNames: rec.Request.OrgNames, ParentDomains: pools},
+			SovereignFQDN: rec.Request.SovereignFQDN, OrgNames: rec.Request.OrgNames, ParentDomains: pools,
+			CloudCredentialShared: rec.Request.CloudCredentialShared, CloudCredentialFingerprint: rec.Request.CloudCredentialFingerprint},
 		Result:     res,
 		StartedAt:  rec.StartedAt,
 		FinishedAt: rec.FinishedAt,
 		AdoptedAt:  adopted,
 		OwnerEmail: rec.OwnerEmail,
 		Custody: store.Custody{CloudAccount: rec.Custody.CloudAccount, ReleasedAt: &at,
-			StateSerial: &serial, StateLineage: lineage},
+			StateSerial: &serial, StateLineage: lineage, MailService: rec.Custody.MailService,
+			OperatorCredentialSame: rec.Custody.OperatorCredentialSame, CredentialKnownElsewhere: rec.Custody.CredentialKnownElsewhere,
+			CredentialAdopted: rec.Custody.CredentialAdopted},
 	}
 }
 
@@ -232,7 +257,7 @@ func IsTombstone(rec store.Record) bool {
 // Places are the directories of the parent's stores. An empty one is not
 // configured, and what it would hold is not known.
 type Places struct {
-	Tofu        string   // the OpenTofu work directories, <Tofu>/<id>/
+	Tofu        string   // the OpenTofu work directories, <Tofu>/<id>/ and <Tofu>/<id>~r<n>/
 	Kubeconfigs []string // the kubeconfig directories
 	Snapshots   string   // the cluster cache's snapshot directory
 	Jobs        string   // the job records, <Jobs>/<id>/
@@ -262,13 +287,19 @@ type CustodyStore interface {
 	Child(id string) (Child, bool)
 	// Places are the directories of the parent's stores.
 	Places() Places
+	// CompareKeys compares the child's cloud keys with the parent's own and
+	// with those of the other deployments, and saves the result on the record.
+	// A result that is already saved stays: a purge may have removed what the
+	// comparison needs.
+	CompareKeys(id string) error
 	// Unwatch cancels the child's watchers and wakes its standing loops.
 	Unwatch(id string)
 	// Forget drops the cluster cache's clients of the child and puts the
 	// redaction marker in place of its credential in memory.
 	Forget(id string)
 	// Release saves tomb as the child's record and holds it in memory in
-	// place of the full record.
+	// place of the full record. A child that chose its own mail service
+	// (tomb.Custody.MailService) then loses its right to send notices here.
 	Release(id string, tomb store.Record) error
 }
 
@@ -306,11 +337,18 @@ type Report struct {
 	Found               []string `json:"found"`
 	NotKnown            []string `json:"notKnown"`
 	// Unreadable gives, for each place not known, the sentence of its read.
-	Unreadable  map[string]string `json:"unreadable,omitempty"`
-	NothingHeld bool              `json:"nothingHeld"`
-	Failed      []string          `json:"failed,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	Detail      string            `json:"detail,omitempty"`
+	Unreadable map[string]string `json:"unreadable,omitempty"`
+	// OperatorCredentialSame says for each cloud of the child whether the
+	// parent's own operator credential is the child's key, so that the parent
+	// goes on knowing it; CredentialKnownElsewhere whether another deployment
+	// here has it. Absent until the child asked for its release.
+	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame,omitempty"`
+	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere,omitempty"`
+
+	NothingHeld bool     `json:"nothingHeld"`
+	Failed      []string `json:"failed,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Detail      string   `json:"detail,omitempty"`
 }
 
 var errNotConfigured = errors.New("its directory is not configured")
@@ -396,6 +434,47 @@ func kubeconfigDirs(p Places) []string {
 		}
 	}
 	return out
+}
+
+// kubeconfigKinds are the kinds of file RemoveKubeconfigs may remove: what the
+// cluster cache reads as a cluster (k8scache.LoadClustersFromDir), the peer
+// credential and the node address of a region.
+var kubeconfigKinds = []string{".yaml", ".yml", ".kubeconfig", ".peer", ".nodeip"}
+
+// isKubeconfigFile reports whether the name is of one of kubeconfigKinds, or
+// is the temporary file of one, .<name>.<random>.tmp, that a write which was
+// cut off left with the credential in it.
+func isKubeconfigFile(name string) bool {
+	if n, ok := strings.CutSuffix(name, ".tmp"); ok && strings.HasPrefix(n, ".") {
+		name = strings.TrimSuffix(n, filepath.Ext(n))
+	}
+	return slices.Contains(kubeconfigKinds, filepath.Ext(name))
+}
+
+// RemoveKubeconfigs removes the kubeconfigs of deployment id from the
+// directories dirs: the document of each region, with its peer credential and
+// its address. Every other file stays, above all the first-boot logs in the
+// same directory: they are kept to be read after the record is gone, and can
+// be all that tells why an install failed. A file or a directory that is not
+// there is no error.
+func RemoveKubeconfigs(id string, dirs ...string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("no deployment id: no kubeconfig is removed")
+	}
+	var errs []error
+	for _, dir := range kubeconfigDirs(Places{Kubeconfigs: dirs}) {
+		names, err := childNames(dir, id)
+		errs = append(errs, err)
+		for _, n := range names {
+			if !isKubeconfigFile(n) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, n)); !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func kindOf(name string) string {
@@ -493,28 +572,49 @@ func (s *scanner) count(place string, n int, err error) *int {
 	return &n
 }
 
+// workdirs lists the OpenTofu work directories of the child: one for each of
+// its clouds, <id> for the first and <id>~r<n> for a further one. A child
+// whose first cloud's directory alone was looked at would be called purged
+// while the parent still held the state and the key of its second cloud.
+func workdirs(tofu, id string) ([]string, error) {
+	if strings.TrimSpace(tofu) == "" {
+		return nil, errNotConfigured
+	}
+	entries, err := os.ReadDir(tofu)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var out []string
+	for _, e := range entries {
+		if providergroup.DeploymentIDOfWorkdir(e.Name()) == id {
+			out = append(out, filepath.Join(tofu, e.Name()))
+		}
+	}
+	return out, err
+}
+
 // scan reads every place of the child now.
 func (c *Custody) scan(id string, child Child) Report {
 	p := c.Store.Places()
 	var s scanner
-	work := filepath.Join(p.Tofu, id)
-	if strings.TrimSpace(p.Tofu) == "" {
-		work = ""
-	}
+	work, workErr := workdirs(p.Tofu, id)
 	for _, f := range []struct {
 		place string
-		path  string
+		file  string
 		into  **bool
 	}{
-		{"tofuWorkdir", work, &s.holds.TofuWorkdir},
-		{"stateFile", filepath.Join(work, "terraform.tfstate"), &s.holds.StateFile},
-		{"variablesFile", filepath.Join(work, "tofu.auto.tfvars.json"), &s.holds.VariablesFile},
+		{"tofuWorkdir", "", &s.holds.TofuWorkdir},
+		{"stateFile", "terraform.tfstate", &s.holds.StateFile},
+		{"variablesFile", "tofu.auto.tfvars.json", &s.holds.VariablesFile},
 	} {
-		if work == "" {
-			s.unknown(f.place, errNotConfigured)
-			continue
+		held, err := false, workErr
+		for _, dir := range work {
+			one, oneErr := exists(filepath.Join(dir, f.file))
+			held, err = held || one, errors.Join(err, oneErr)
 		}
-		held, err := exists(f.path)
+		if held {
+			err = nil // one found is enough to say that the place holds something
+		}
 		*f.into = s.flag(f.place, held, err)
 	}
 
@@ -589,6 +689,8 @@ func (c *Custody) scan(id string, child Child) Report {
 		Found:         append([]string{}, s.found...),
 		NotKnown:      append([]string{}, s.notKnown...),
 		Unreadable:    s.why,
+
+		OperatorCredentialSame: rec.Custody.OperatorCredentialSame, CredentialKnownElsewhere: rec.Custody.CredentialKnownElsewhere,
 	}
 	rep.NothingHeld = len(rep.Found) == 0 && len(rep.NotKnown) == 0
 	if rep.CloudAccount == "" {
@@ -623,6 +725,21 @@ func (c *Custody) child(id string) (Child, bool) {
 }
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// The mail service a child chooses at its release (ADR-0044 N9). It travels as
+// the query parameter mailService: a parent of an older release refuses an
+// unknown field of the body, but reads past an unknown parameter.
+//
+// credential=adopted says in the same way that the child goes on with the key
+// it was created with: no key was revoked, whatever cloudCredentialRevoked
+// says, which a parent of an older release demands to be true.
+const (
+	CredentialParam   = "credential"
+	CredentialAdopted = "adopted"
+	MailServiceParam  = "mailService"
+	MailServiceOwn    = "own"
+	MailServiceParent = "parent"
+)
 
 // finaliseBody is the body of a release: the serial and lineage of the
 // OpenTofu state the child holds, and that the child revoked the parent's
@@ -663,6 +780,12 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}
+	return notHeld(raw, err, serial, lineage)
+}
+
+// notHeld compares the state file raw of the parent, or the error of its read,
+// with the serial and lineage the child names.
+func notHeld(raw []byte, err error, serial int64, lineage string) string {
 	var st struct {
 		Serial  *int64 `json:"serial"`
 		Lineage string `json:"lineage"`
@@ -688,9 +811,18 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 //	409 not-handed-over  the hand-over of the child is not complete
 //	400 bad-body         not {"stateSerial":int>=0,"stateLineage":"<uuid>",
 //	                     "bootstrapAccessRevoked":bool,"cloudCredentialRevoked":bool}
+//	400 bad-held-state   a heldState of the query is not
+//	                     r<n>[/tofu-state/<unit>]:<serial>:<lineage>
+//	400 bad-mail-service mailService is given and neither own nor parent; a
+//	                     child of an older release does not give it
 //	409 flag-not-true    a flag of the body is false (detail names it)
 //	409 state-not-held   the parent's OpenTofu state of the child is not the
-//	                     one the body names (lineage), or newer (serial)
+//	                     one the body names (lineage), or newer (serial);
+//	                     or a state of a further cloud of the child is not
+//	                     one a heldState of the query names; nothing was
+//	                     purged
+//	500 not-compared     the comparison of the child's cloud key could not be
+//	                     saved; nothing was purged and the child keeps its token
 //	500 the report       a place still holds something or is not known after
 //	                     the purge; failed names each place not purged; the
 //	                     child is NOT released and keeps its token
@@ -727,6 +859,16 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "bad-body", err.Error())
 		return
 	}
+	held, err := decodeHeldStates(r.URL.Query()[HeldStateParam])
+	if err != nil {
+		refuse(w, http.StatusBadRequest, "bad-held-state", err.Error())
+		return
+	}
+	mailService := r.URL.Query().Get(MailServiceParam)
+	if mailService != "" && mailService != MailServiceOwn && mailService != MailServiceParent {
+		refuse(w, http.StatusBadRequest, "bad-mail-service", MailServiceParam+" must be "+MailServiceOwn+" or "+MailServiceParent)
+		return
+	}
 	for _, f := range []struct {
 		name string
 		val  bool
@@ -741,7 +883,17 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "state-not-held", why)
 		return
 	}
+	if why := furtherStateRefusal(places.Tofu, id, held); why != "" {
+		refuse(w, http.StatusConflict, "state-not-held", why)
+		return
+	}
 
+	// Write-ahead: the purge removes the key that is compared.
+	if err := c.Store.CompareKeys(id); err != nil {
+		c.log().Warn("custody: the release did not start: the comparison of the cloud key was not saved", "id", id, "err", err.Error())
+		refuse(w, http.StatusInternalServerError, "not-compared", "nothing was purged: the comparison of the child's cloud key could not be saved: "+err.Error())
+		return
+	}
 	failed := c.purge(id, places)
 	child, _ = c.Store.Child(id)
 	rep := c.scan(id, child)
@@ -750,6 +902,8 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		c.incomplete(w, id, rep, failed, left)
 		return
 	}
+	child.Record.Custody.MailService = mailService
+	child.Record.Custody.CredentialAdopted = r.URL.Query().Get(CredentialParam) == CredentialAdopted
 	tomb := Tombstone(child.Record, c.now(), *body.StateSerial, *body.StateLineage)
 	if err := c.Store.Release(id, tomb); err != nil {
 		c.log().Warn("custody: the release is not complete: the tombstone was not saved", "id", id, "err", err.Error())
@@ -769,7 +923,8 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, rep)
 		return
 	}
-	c.log().Info("custody: the child is released; the parent holds nothing of it", "id", id)
+	c.log().Info("custody: the child is released; the parent keeps nothing of it", "id", id,
+		"operatorCredentialSame", rep.OperatorCredentialSame, "credentialAdopted", child.Record.Custody.CredentialAdopted)
 	writeJSON(w, http.StatusOK, rep)
 }
 
@@ -784,7 +939,7 @@ func (c *Custody) incomplete(w http.ResponseWriter, id string, rep Report, faile
 // purge removes what the parent holds of the child at every place, in order:
 // the watchers and loops stop, the kubeconfig files go before the cluster
 // cache's clients (its rescan reads them), then the snapshots, the job
-// records, the OpenTofu work directory and the temporary files of the
+// records, the OpenTofu work directories and the temporary files of the
 // record. It returns each place it could not purge. It does not wait for the
 // loops: one that still runs when the scan reads it leaves the release not
 // complete, and the repeat finds it ended.
@@ -816,7 +971,11 @@ func (c *Custody) purge(id string, p Places) []string {
 		fail("jobRecords", p.Jobs, c.rm(filepath.Join(p.Jobs, id)))
 	}
 	if strings.TrimSpace(p.Tofu) != "" {
-		fail("tofuWorkdir", p.Tofu, c.rm(filepath.Join(p.Tofu, id)))
+		dirs, err := workdirs(p.Tofu, id)
+		fail("tofuWorkdir", p.Tofu, err)
+		for _, dir := range dirs {
+			fail("tofuWorkdir", dir, c.rm(dir))
+		}
 	}
 	if names, err := childNames(p.Records, id); err == nil {
 		for _, n := range names {

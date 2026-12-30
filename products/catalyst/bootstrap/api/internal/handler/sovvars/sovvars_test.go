@@ -684,7 +684,14 @@ func TestTheProcessReader(t *testing.T) {
 	if got, ok, err := MailRelay(); got != (Relay{Host: "smtp.alpha.example.org", Port: "587"}) || !ok || err != nil {
 		t.Fatalf("MailRelay = %+v, %v, %v; want smtp.alpha.example.org:587, true, nil", got, ok, err)
 	}
+	process = over(fake.NewSimpleClientset(document(valid(map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.alpha.example.org"}))), newClock())
+	if got, err := ImageRegistry("origin.example.org"); got.Host != "registry.alpha.example.org" || err != nil {
+		t.Fatalf("ImageRegistry = %+v, %v; want registry.alpha.example.org, nil", got, err)
+	}
 	process = noClient(newClock())
+	if _, err := ImageRegistry("origin.example.org"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("ImageRegistry without a client: %v, want ErrUnknown", err)
+	}
 	if _, _, err := Value("ORIGIN_PARENT_FQDN"); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("Value without a client: %v, want ErrUnknown", err)
 	}

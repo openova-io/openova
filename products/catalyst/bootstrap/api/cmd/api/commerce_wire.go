@@ -193,7 +193,7 @@ func newOfferSource(ctx context.Context, h *handler.Handler, getenv func(string)
 		if f == nil {
 			return nil
 		}
-		id := intentClusterID(f.Clusters(), getenv)
+		id := intentClusterID(f.Scope("").Clusters(), getenv)
 		if id == "" {
 			return nil
 		}

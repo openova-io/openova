@@ -40,7 +40,8 @@ type current struct {
 // refuses the call because a file moved after the read, Commit returns
 // *ConflictError if any file has IfMatch, and otherwise starts again
 // from the read, at most MaxRetries times. A change in ModePullRequest
-// goes to commitPullRequest after the Secret scan.
+// goes to commitPullRequest after the Secret scan; one in ModeOwnBranch
+// has its branch created, when it is missing, before the read.
 func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
 	if err := Check(ch); err != nil {
 		return Result{}, err
@@ -60,6 +61,11 @@ func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
 	message := commitMessage(ch, requestedBy)
 	if ch.Mode == ModePullRequest {
 		return commitPullRequest(ctx, gc, ch, message, author, committer)
+	}
+	if ch.Mode == ModeOwnBranch {
+		if err := gc.EnsureBranch(ctx, ch.Repo.Owner, ch.Repo.Name, branch); err != nil {
+			return Result{}, fmt.Errorf("gitwrite: create the branch %s: %w", branch, classify(ctx, err))
+		}
 	}
 	withIfMatch := false
 	for _, f := range ch.Files {
@@ -273,8 +279,12 @@ func checkFields(ch Change) error {
 		if branchOf(ch.Repo) != "main" {
 			return invalid("mode pull-request opens pull requests into main only, not into %q", ch.Repo.Branch)
 		}
+	case ModeOwnBranch:
+		if branchOf(ch.Repo) == "main" {
+			return invalid("mode own-branch needs a branch other than main")
+		}
 	default:
-		return invalid("mode %q is not direct or pull-request", ch.Mode)
+		return invalid("mode %q is not direct, pull-request or own-branch", ch.Mode)
 	}
 	if (ch.Author.Name == "") != (ch.Author.Email == "") {
 		return invalid("the author needs both a name and an e-mail, or neither")

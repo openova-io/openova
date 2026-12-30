@@ -73,7 +73,7 @@ spec:
       # (default policy-cidr-match-mode=""). Fixes #770 — the vanilla
       # NetworkPolicy 0.0.0.0/0 ipBlock does NOT match apiserver traffic
       # under Cilium's identity model.
-      version: 1.1.13
+      version: 1.1.14
       sourceRef:
         kind: HelmRepository
         name: bp-external-dns
@@ -118,3 +118,11 @@ spec:
       txtOwnerId: ${SOVEREIGN_FQDN}
       txtPrefix: _externaldns.
       domainFilters: ${PARENT_DOMAINS_FILTER:-["${SOVEREIGN_FQDN}"]}
+      # The regions and the zones' writer, the same four values as slot 11's
+      # `regions`: only the writer region's ExternalDNS writes records; the
+      # PowerDNS of every other region holds copies.
+      regions:
+        role: ${SOVEREIGN_REGION_ROLE:=primary}
+        json: '${SOVEREIGN_REGIONS_JSON:-}'
+        self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+        writer: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"

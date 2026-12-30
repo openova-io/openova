@@ -406,11 +406,8 @@ func (rv *Review) text(ctx context.Context, agent string, raw json.RawMessage) t
 		return *refused
 	}
 	b, rec := rv.B, s.Status.Recording
-	switch {
-	case rec == nil || !recording.ValidPrefix(rec.Prefix) || !strings.HasSuffix(rec.Prefix, "/"+a.UID+"/"):
-		return refusal("not-recorded", "the session has no recording")
-	case b.Store == nil || b.Verifier == nil:
-		return refusal("unavailable", "no recordings bucket is bound to the access controller")
+	if refused := rv.readable(ctx, s); refused != nil {
+		return *refused
 	}
 	prefix, sealed := rec.Prefix, rec.State == accessv1.RecordingSealed
 	if !sealed && (rec.State != accessv1.RecordingStreaming || rec.SealedAt != nil) {
@@ -801,6 +798,30 @@ func (rv *Review) session(ctx context.Context, uid string) (*accessv1.AccessSess
 	}
 	r := refusal("not-found", "no session of UID "+strconv.Quote(uid))
 	return nil, &r
+}
+
+// readable refuses a session without a recording and a recording whose keeping
+// time has ended: every tool that reads one asks it before it judges the
+// recording's state or its seal.
+func (rv *Review) readable(ctx context.Context, s *accessv1.AccessSession) *toolResult {
+	b, rec, r := rv.B, s.Status.Recording, toolResult{}
+	switch {
+	case rec == nil || !recording.ValidPrefix(rec.Prefix) || !strings.HasSuffix(rec.Prefix, "/"+string(s.UID)+"/"):
+		r = refusal("not-recorded", "the session has no recording")
+	case b.Store == nil || b.Verifier == nil:
+		r = refusal("unavailable", "no recordings bucket is bound to the access controller")
+	default:
+		_, ended, err := recording.Ended(ctx, b.Store, rec.Prefix, b.Now())
+		switch {
+		case err != nil:
+			r = rv.refuseRead(ctx, err)
+		case ended != nil:
+			r = refusal("retention-ended", ended.NoLongerKept())
+		default:
+			return nil
+		}
+	}
+	return &r
 }
 
 // refuseRead refuses a recording that does not verify as integrity-failed and

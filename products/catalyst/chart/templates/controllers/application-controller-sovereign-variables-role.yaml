@@ -1,0 +1,43 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting application-controller WATCH the
+Sovereign's variables document, flux-system/sovereign-variables (contract C5).
+
+The document says which registry the region reads. When the cutover switches it
+to the Sovereign's own, the controller renders every Application's release again
+with that host (application/internal/controller/image_registry.go,
+core/controllers/pkg/upstreamwatch). It keeps the one ConfigMap in an informer
+filtered on metadata.name, so the API server authorizes the list and the watch
+against resourceNames, and `get`, `list` and `watch` on the one named ConfigMap
+is the complete grant.
+*/ -}}
+{{- if .Values.controllers.application.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-sovereign-variables
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+rules:
+  # The variables document, by name. Read only: the controller never writes it.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-variables"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-sovereign-variables
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "application" }}-sovereign-variables
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "application" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

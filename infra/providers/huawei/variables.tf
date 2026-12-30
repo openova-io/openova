@@ -767,8 +767,8 @@ variable "provider_api_cidrs" {
     document), which catalyst-api writes for every provider (CLD-162);
     the default is that of module contract version 1, an empty list.
     Threads through cloudinit-control-plane.tftpl postBuild substitute
-    PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
-    (egressTest.allowProviderCIDRs).
+    PROVIDER_API_CIDRS_YAML, which the hold reads in each region
+    (SOV-679).
   EOT
   type        = list(string)
   default     = []

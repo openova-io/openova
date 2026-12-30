@@ -2,6 +2,8 @@
 
 Status: Accepted
 Date: 2026-11-13
+Added to by: [ADR-0057](0057-a-recording-is-removed-when-its-keeping-time-has-ended.md): decision A12, what follows when a recording's keeping time has ended, and how the right to erasure is met
+Addition: since ACC-250 the regional brokers that A21 waits for exist, so its limit to the primary region has ended. Each region runs one controller, for the sessions on the targets of its own region. On a Sovereign of two regions one Service, `access-controller-global`, leads the common host of every region to the controller of the region that writes, and it moves with a promotion; `access-controller-<region id>` leads to the controller of that region. Operation: `docs/RUNBOOKS.md` section 2.22.
 
 Written by work package ACC-060. It records how a person reaches a target inside a Sovereign: who may ask, who approves, how the credential reaches the session, how the session is recorded, and how it is reviewed. A target is a set of pods, a machine over SSH or a database; web consoles and Windows desktops follow later.
 

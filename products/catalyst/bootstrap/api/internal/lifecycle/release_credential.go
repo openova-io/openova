@@ -20,7 +20,7 @@ import (
 // The upstream credential of a delivery.
 //
 // After cutover the Sovereign holds no credential for the upstream registry
-// (cutover step 06 strips it), and its surfaces are UI, Git and API only: no
+// (the independence proof removes it), and its surfaces are UI, Git and API only: no
 // sovereign-admin writes a Secret with kubectl. So the credential travels IN
 // THE REQUEST, from the signed-in sovereign-admin over the console's TLS, as
 // {"credential": {"registry": "ghcr.io", "username": ..., "password": ...}}
@@ -55,7 +55,7 @@ const (
 	releaseFieldManager = "catalyst-release"
 	releaseJobLabel     = "catalyst.openova.io/release-job"
 	// upstreamRegistry is the registry a delivery copies charts and images
-	// from: the cutover chart's step 03 reads the auth entry of this host
+	// from: the cutover chart's harbor-prewarm reads the auth entry of this host
 	// (.auths["ghcr.io"]) from the pull Secret.
 	upstreamRegistry = "ghcr.io"
 	// registryCheckDeadline bounds the sign-in, inside the request's own

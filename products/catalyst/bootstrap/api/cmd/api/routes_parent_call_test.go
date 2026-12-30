@@ -59,8 +59,12 @@ func newSovereign(t *testing.T, parentJWK []byte) *sovereign {
 	t.Setenv("CATALYST_EXECUTIONS_DIR", filepath.Join(s.root, "executions"))
 	t.Setenv("CATALYST_KUBECONFIGS_DIR", filepath.Join(s.root, "kubeconfigs"))
 
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.seals.Add(1)
+		if r.Method == http.MethodGet { // the store is empty
+			http.NotFound(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(bao.Close)

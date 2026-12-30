@@ -123,7 +123,7 @@ export async function until<T>(what: string, fn: () => Promise<T | null>, timeou
 }
 
 /** GET of a console API path through the signed-in context; anything but 200 fails the test. */
-export async function apiJSON<T>(page: Page, path: string): Promise<T> {
+export async function apiJSON<T>(page: Pick<Page, 'request'>, path: string): Promise<T> {
   const r = await page.request.get(consoleURL(path), { headers: { Accept: 'application/json' }, timeout: 120_000 })
   expect(r.status(), `GET ${path}`).toBe(200)
   return (await r.json()) as T
@@ -229,13 +229,14 @@ export async function ticksOf(app: string, since = '5m'): Promise<string[]> {
 
 /**
  * kcadm.sh in the identity provider's Pod of region a (keycloak/keycloak-0), signed in to the master
- * realm with the administrator credential the Pod holds, as the gate workflow's own kc() does. The
- * answer of a get, parsed.
+ * realm with the administrator credential the Pod holds, in the file its KC_BOOTSTRAP_ADMIN_PASSWORD_FILE
+ * names, as the gate workflow's own kc() does. The answer of a get, parsed.
  */
 export async function kcadm<T>(args: string[]): Promise<T> {
   const script = 'c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh; ' +
+    'p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1; ' +
     '"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin ' +
-    '--password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1; exec "$k" "$@" --config "$c"'
+    '--password "$p" >/dev/null || exit 1; exec "$k" "$@" --config "$c"'
   const out = await kube('a', ['-n', 'keycloak', 'exec', 'keycloak-0', '-c', 'keycloak', '--', 'sh', '-c', script, 'sh', ...args], 180_000)
   return JSON.parse(out) as T
 }
@@ -268,7 +269,7 @@ export interface OrgItem {
   plan_slug?: string
 }
 
-export async function orgItems(page: Page): Promise<OrgItem[]> {
+export async function orgItems(page: Pick<Page, 'request'>): Promise<OrgItem[]> {
   const body = await apiJSON<{ items?: OrgItem[] }>(page, '/api/v1/organizations')
   expect(Array.isArray(body.items), 'GET /api/v1/organizations answers a list items').toBe(true)
   return body.items as OrgItem[]
@@ -310,7 +311,7 @@ export async function poolDomain(page: Page): Promise<string> {
 }
 
 /** Deletes an Organization through the console API (DELETE /api/v1/organizations/{id}) for every live row of its slug. */
-export async function deleteOrg(page: Page, slug: string): Promise<number> {
+export async function deleteOrg(page: Pick<Page, 'request'>, slug: string): Promise<number> {
   const live = (await orgItems(page)).filter((o) => o.subdomain === slug && o.state !== 'deleted')
   for (const o of live) {
     const r = await page.request.delete(consoleURL(`/api/v1/organizations/${encodeURIComponent(o.org_tenant_id)}`), { timeout: 120_000 })

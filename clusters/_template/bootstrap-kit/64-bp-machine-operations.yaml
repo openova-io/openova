@@ -75,7 +75,7 @@ spec:
   chart:
     spec:
       chart: bp-machine-operations
-      version: 0.1.14
+      version: 0.1.16
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -104,7 +104,7 @@ spec:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:28b6b46
+    image: ghcr.io/openova-io/openova/catalyst-api:3fa92a2
     runner:
       image: ghcr.io/openova-io/openova/machine-runner:3bb3914@sha256:ea9e3e52d953874f044d7dd1fce6189d5499a981921a3ae5a52d081d5f26bb11
     evidence:
