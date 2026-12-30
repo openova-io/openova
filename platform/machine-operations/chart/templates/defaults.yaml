@@ -1,6 +1,7 @@
 {{- if and .Values.enabled .Values.defaults.nodeScan.enabled }}
 # The default scan of the nodes: every Machine of class node in catalyst-infra
-# gets a bill of materials, a hardening report and a vulnerability report each
+# gets a bill of materials, a hardening report and a vulnerability report once
+# when it first becomes Active (trigger machine-created, the default), then each
 # night, between 02:00 and 04:00 UTC; the vulnerability report is matched
 # again at rematch.schedule.
 apiVersion: machines.openova.io/v1alpha1
