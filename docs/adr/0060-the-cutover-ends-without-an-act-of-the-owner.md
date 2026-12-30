@@ -276,3 +276,35 @@ Three packages, A, B and C, that can be built at the same time; each merges alon
   - *B2, the key of the etcd snapshots*: the Plan, its command, timer, channel, store role and admission rule. Until it is merged such a node is `reader-held`.
   - *B3, `roll-storage-nodes`* with its rights. Until it is merged such a node is `reader-held` too.
 - **C: decision 5**, with the routes, the notice and the question in both forms. Without B it shows nothing. Until it is merged the create form sends no mark, which reads as shared.
+
+## Amended 2026-12-30
+
+This section records where the first build of package B and of `roll-storage-nodes` differs from the text above, or settles what the text left open. The text above stays as it was decided.
+
+**The Sovereign ends only a key it made itself.** Steps 9 and 10 of decision 3, and the monthly run, switch off and delete a key only when the store records its origin as `replaced`, which means that this Sovereign made it. The key of creation, a key the owner entered and a key without a recorded origin are left by every reader and stay valid. The notice `first-key-still-valid` then names the old key by the end of its id, and the owner may delete it. Nothing waits for that. Three things follow:
+
+- The consequence "the key is gone about eight days after the cutover" does not hold for the key of creation. What the parent knew of it keeps its worth until the owner deletes the key, and "independent" does not claim more.
+- Where the cloud allows two keys for one identity, the next monthly replacement finds no room and rests with the notice `limit-reached` until the old key is deleted.
+- SOV-G20 as built fails on a Sovereign where a notice stands. It must be brought in line with this rule before it is added to the gate.
+
+**The saga (decision 3, package B1).**
+
+1. SOV-G20 and SOV-G21 are written in the acceptance suite but do not stand in the gate's list yet; only a plan change can add them. The suite reads the list of the user's keys from a file named by `ACCEPT_CLOUD_KEY_LIST`.
+2. The delay and the rounding of the last use are one value of the adapter, `lastUseAccuracy`. It is empty until it is measured, and while it is empty step 9 is not reached.
+3. The record names no field of the create request for the two times and the two addresses. They have defaults and are changed in the variables document.
+4. "Each day-2 unit has reconciled once" has no reading that proves it. It is judged by the units being Synced and Ready after a fixed hour.
+5. The `local` pack is a fourth profile. It has `ownKey.api: none`.
+6. "Check now" starts a Job named `cloud-key-replacement-manual-*` from the CronJob.
+7. The address of the access key page of `huawei` is not known. Its notice has a link only where `CLOUD_ACCESS_KEYS_URL` is set.
+8. No reason stands for a missing backup. Step 8 waits for it without a notice.
+
+**The key of the etcd snapshots (package B2).**
+
+1. One Job repeats for at most six hours. After that the Plan stands until there is a new version, a new image or a changed Plan.
+2. The proof of the new pair is a listing of the bucket before the rename and one upload, seen by its own name, after it.
+3. The new file is written and compared before the mark becomes `changing`; only the rename comes after.
+4. When the process dies between the rename and the proof, the old bytes are gone from the node. The next Job goes forward with the published pair. The way back needs a version with the direction `back`.
+5. The Job is root on the node. "May read that one path" is true of its right in the secret store, not of the node.
+6. The annotation `catalyst.openova.io/etcd-snapshot-key-loaded` can come up to twelve hours late. It is taken away before each change of the file, the way back included. Where it is missing nothing is known, and step 8 waits.
+
+The fingerprint in both annotations is a SHA-256 over the pair, not the HMAC of decision 4. The Job reads the pair from the secret store over TLS at every stage of the installation, and refuses an address that is not `https`.

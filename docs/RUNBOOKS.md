@@ -1374,6 +1374,14 @@ The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutov
 
 A node is cordoned for at most 14 minutes (10 to free it of the volumes, 4 for the Pod's replacement), and the run uncordons it before it ends, also when it is stopped. While the API refuses that, the run tries again for two and a half minutes, 20 seconds when it was stopped; then the error says that the node is LEFT CORDONED. After that, and after a crash, the next run first uncordons each node that carries the annotation, at the latest when the dead run's lock has ended (5 minutes). It never uncordons a node that was cordoned without the annotation. A database move of Continuum waits while the command empties a node, and between two nodes.
 
+The usual reasons of `held` are a database with one instance whose PodDisruptionBudget forbids the eviction, and a Pod that can run on no other node: with one control-plane node that is every Pod bound to the control plane that has a volume of the driver. No Pod was evicted in either case. Remove the cause (give the database a second instance, agree with the owner of the Application on a time and move it, or add a node the Pod can run on), then run the command again. The way by hand stays for a node the command cannot do. For the named node:
+
+1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
+2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node`.
+3. `kubectl uncordon <node>`.
+
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. Delete the old key at the cloud only when the console says so (the notice below).
+
 **The notice of the cloud key (ADR-0060).** The Sovereign goes on with the key it was created with and replaces it by itself after the cutover. Where it cannot, the console asks the owner at a convenient time: on the cutover card, in the notification list and under Settings, Cloud credentials (`/settings#cloud-credentials`). Nothing waits for the answer, and the owner can put the notice aside for seven days. Under Settings it holds:
 
 - what is asked and why, for the `reason` in `cloudKey.notice` of the ConfigMap `catalyst/self-sovereign-cutover-status`, with what the cloud said (`detail`);
@@ -1383,21 +1391,13 @@ A node is cordoned for at most 14 minutes (10 to free it of the volumes, 4 for t
 
 *The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself. It ends the old key only when it made that key itself (§2.31). With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
 
-*The state `disabled`.* The old key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
+*The state `disabled`.* It occurs only for an old key that the Sovereign made itself. That key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
 
 *The routes*, for the owner of the Sovereign alone: `GET` and `PUT /api/v1/sovereign/cloud-key`, `POST /api/v1/sovereign/cloud-key/check`, and `POST /api/v1/sovereign/cloud-key/shared` with `{"key":"current"}` or `{"key":"old"}`. No answer holds a key value. `PUT` takes a key only when it is not in use, not being replaced and was never replaced. On a Sovereign without the CronJob it answers `replacement-not-installed` and stores nothing. The address `PUT /api/v1/sovereign/cutover/own-cloud-key` stays for one release; a key that comes there without an answer counts as shared.
 
-*Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds a key that is being ended: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the ended key back: after such a restore, enter a new key under Settings.
+*Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds the old key, which is no longer in use and may be deleted at any time: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the old key back: after such a restore, enter a new key under Settings if the cloud no longer accepts it.
 
 *A cutover that asked for a key before the upgrade* shows the same form on its card and goes on by itself once the key is stored.
-
-The usual reasons of `held` are a database with one instance whose PodDisruptionBudget forbids the eviction, and a Pod that can run on no other node: with one control-plane node that is every Pod bound to the control plane that has a volume of the driver. No Pod was evicted in either case. Remove the cause (give the database a second instance, agree with the owner of the Application on a time and move it, or add a node the Pod can run on), then run the command again. The way by hand stays for a node the command cannot do. For the named node:
-
-1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
-2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node`.
-3. `kubectl uncordon <node>`.
-
-Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. Delete the old key at the cloud only when the console says so (the notice above).
 
 **The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair in `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`, which first boot wrote. The Plan `etcd-snapshot-key` of `bp-system-upgrade-controller` rewrites that file on one control-plane node after the other when another version of the pair is published in the ConfigMap `catalyst-infra/etcd-snapshot-key`; nothing restarts, and an upload proves each node (`platform/system-upgrade-controller/README.md`). A node whose file still holds a deleted key keeps its snapshots on its own disk and none reaches the bucket. credential-revoke in mode minted and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied rotate-credential goes on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named.
 
