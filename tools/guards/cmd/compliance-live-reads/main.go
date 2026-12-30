@@ -18,11 +18,11 @@
 //	R2  in a file under internal/compliance/, also when it matches
 //	    (DynamicClientFor|CoreClient|RestConfigFor)\(
 //
-// Rule, shown to fail by main_test.go: the count of each file equals its entry under
+// Rule, shown to fail by main_test.go: the count of each file is at most its entry under
 // the metric compliance_live_reads of scripts/baselines/compliance-live-reads.json; a
 // file absent from the baseline is allowed zero. A count above its entry fails; a count
-// below its entry fails too, so a change that removes a read lowers the baseline in the
-// same change, and a file at zero leaves it. The baseline is
+// below its entry passes with one line that says by how much, and cmd/ratchet-slack
+// keeps that room short. The baseline is
 // {"schema": "openova.io/guard-baseline/v1", "counts": {"compliance_live_reads":
 // {"<path>": <n>}}, "allow": []}: exactly these three keys, one metric, an empty allow
 // list, every entry a whole number of 1 or more.
@@ -195,21 +195,21 @@ func keys[V any](m map[string]V) []string {
 	return out
 }
 
-// Check judges the tree at root: the findings, the total and an error when the tree
-// cannot be read (no total then). A baseline that cannot be read is one finding.
-func Check(root string) ([]string, int, error) {
+// Check judges the tree at root: the findings, a line for each entry above its count,
+// the total and an error when the tree cannot be read (no total then). A baseline that
+// cannot be read is one finding.
+func Check(root string) (findings, slack []string, total int, err error) {
 	tree := os.DirFS(root)
 	have, err := Counts(tree)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
-	total := 0
 	for _, n := range have {
 		total += n
 	}
 	allowed, err := Allowed(tree)
 	if err != nil {
-		return []string{Baseline + " " + err.Error()}, total, nil
+		return []string{Baseline + " " + err.Error()}, nil, total, nil
 	}
 	union := map[string]bool{}
 	for p := range have {
@@ -218,17 +218,16 @@ func Check(root string) ([]string, int, error) {
 	for p := range allowed {
 		union[p] = true
 	}
-	var findings []string
 	for _, p := range keys(union) {
 		h, a := have[p], allowed[p]
 		switch {
 		case h > a:
 			findings = append(findings, fmt.Sprintf("%s reads the cluster directly on %d lines, the baseline allows %d; read from the informer cache instead", p, h, a))
 		case h < a:
-			findings = append(findings, fmt.Sprintf("%s reads the cluster directly on %d lines, the baseline still says %d; lower the baseline in the same change", p, h, a))
+			slack = append(slack, fmt.Sprintf("slack %s: %s: at %d, baseline %d, room %d", Baseline, p, h, a, a-h))
 		}
 	}
-	return findings, total, nil
+	return findings, slack, total, nil
 }
 
 func repositoryRoot() (string, error) {
@@ -258,13 +257,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		*root = r
 	}
-	findings, total, err := Check(*root)
+	findings, slack, total, err := Check(*root)
 	if err != nil {
 		say(stdout, "%s%v\n", me, err)
 		return 1
 	}
 	for _, f := range findings {
 		say(stdout, "%s%s\n", me, f)
+	}
+	for _, s := range slack {
+		say(stdout, "compliance-live-reads: %s\n", s)
 	}
 	say(stdout, "%s=%d\n", Metric, total)
 	if len(findings) > 0 {
