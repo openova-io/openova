@@ -14,13 +14,15 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check SEC-G06, no Keycloak client secret is computable. bp-keycloak
-// (bootstrap-kit slot 09, release keycloak in namespace keycloak) derives each
-// client secret of its realms as the SHA-256 of a seed. Without a salt the
-// seed is the release name, the namespace and a constant, so it is the same
-// on every Sovereign and anyone who reads the chart computes it. Since
-// SEC-060 every seed ends in the random salt of the Sovereign (key
-// KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed).
+// Check SEC-G06, no Keycloak client secret is computable. Earlier versions of
+// bp-keycloak (bootstrap-kit slot 09, release keycloak in namespace keycloak)
+// derived each client secret of its realms as the SHA-256 of a seed. Without a
+// salt the seed was the release name, the namespace and a constant, so it was
+// the same on every Sovereign and anyone who read the chart computed it. The
+// chart derives none any more: SEC-221 and SEC-224 generate the secrets of the
+// realm sovereign, and since ACC-641 bp-sso-bridge generates the broker secret
+// of each Organization, which no realm import holds. The check finds a realm
+// import that still carries a computable one.
 //
 // In every region the check lists the ConfigMaps of namespace keycloak and
 // reads each realm import of bp-keycloak in them (a data value that is a JSON

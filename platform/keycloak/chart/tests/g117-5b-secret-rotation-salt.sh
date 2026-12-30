@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # G117.5b #2789 — how each client secret of the sovereign realm rotates.
 #
-# Since SEC-221 two knobs, one per kind of secret:
+# No secret of this chart is derived, so the salt reaches none:
 #   - the seven sign-on clients (Tier-1 grafana, gitea, harbor, openbao;
 #     Tier-2 guacamole, powerdns-admin, hubble-ui) hold generated values: one
 #     rotates by raising its generatedSecrets epoch, and the salt does not
 #     reach them;
 #   - since SEC-224 catalyst-api-server and the catalyst-pin broker are
-#     generated values too (one in every region); only the per-Organization
-#     broker family stays derived and rotates with .Values.sso.tier1ClientSecretSalt.
+#     generated values too (one in every region);
+#   - since ACC-641 the per-Organization broker secrets are made by bp-sso-bridge
+#     and are not in the chart.
 #
 # Asserts:
 #   1. the salt leaves the seven sign-on clients' secrets their placeholders;
