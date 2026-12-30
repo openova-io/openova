@@ -1065,17 +1065,21 @@ func TestRevokeAndCheck(t *testing.T) {
 
 // TestWipeAfterTheOfferWentOff: with the route's own issuer, revoker and
 // checker, a child that is wiped while the offer is off (AIP-623) leaves no
-// registered key, and a parent without a registry is told apart by
-// provisioner.ErrNoModelKeyRegistry.
+// registered key, as its variables file says that it was given one, and a
+// parent without a registry says so.
 func TestWipeAfterTheOfferWentOff(t *testing.T) {
 	ctx := context.Background()
 	const id = "0123456789abcdef"
 	h := newHarness(t)
 	provisioner.SetModelKeyRevoker(h.route.Revoke)
 	t.Cleanup(func() { provisioner.SetModelKeyRevoker(nil) })
-	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	work := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", work)
 	key, err := h.route.Issue(ctx, childFQDN, id)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Mkdir(filepath.Join(work, id), 0o700), os.WriteFile(filepath.Join(work, id, "tofu.auto.tfvars.json"), []byte(`{"model_upstream_key":"ovk_child"}`), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
@@ -1086,8 +1090,8 @@ func TestWipeAfterTheOfferWentOff(t *testing.T) {
 		t.Fatalf("the wiped child's key after the wipe: registered %v, %v; want false", ok, err)
 	}
 	h.route.Intent = func() (intent.Deps, error) { return intent.Deps{}, errors.New("no cluster of its own") }
-	if err := h.route.Revoke(ctx, childFQDN, id); !errors.Is(err, provisioner.ErrNoModelKeyRegistry) || !strings.Contains(err.Error(), "no cluster of its own") {
-		t.Fatalf("Revoke without a registry = %v, want ErrNoModelKeyRegistry and its reason", err)
+	if err := h.route.Revoke(ctx, childFQDN, id); err == nil || !strings.Contains(err.Error(), "no registry of virtual keys can be written: no cluster of its own") {
+		t.Fatalf("Revoke without a registry = %v, want that no registry can be written and its reason", err)
 	}
 }
 

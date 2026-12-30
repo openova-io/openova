@@ -361,9 +361,8 @@ func WipeAll(ctx context.Context, in WipeInput, calls []Call, emit Emit) []Repor
 // Wipe wipes the provider group of c with its own provider's adapter and its
 // own credentials, and says whether the wipe converged: no error and the tofu
 // destroy done. home marks group 0: it alone drains the primary cluster
-// before the destroy, falls back to the in-process tofu destroy when no
-// adapter is registered, and revokes the model-gateway key
-// (provisioner.WipeThrough), each once per Sovereign.
+// before the destroy and falls back to the in-process tofu destroy when no
+// adapter is registered, each once per Sovereign.
 func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Report, bool) {
 	name := c.Provider()
 	g := Report{Provider: name, Workdir: filepath.Base(c.Dir), Wiped: true, ProviderPurge: map[string][]string{}}
@@ -399,15 +398,7 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		Recorded:      c.recorded(),
 	}
 	progress := func(msg string) { emit("wipe", "info", name+": "+msg) }
-	var (
-		res  *providers.WipeResult
-		werr error
-	)
-	if home {
-		res, werr = provisioner.WipeThrough(ctx, cp, spec, wipeReq, emit, progress)
-	} else {
-		res, werr = cp.Wipe(ctx, spec, progress)
-	}
+	res, werr := cp.Wipe(ctx, spec, progress)
 	if werr != nil {
 		g.Errors = append(g.Errors, name+" wipe: "+werr.Error())
 	}

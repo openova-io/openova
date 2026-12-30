@@ -337,19 +337,17 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	if lifecycle.RefuseUnconfirmedWipe(w, r, depFQDN, depHandover...) {
 		return
 	}
+	// A kept wiped record whose name another deployment runs under now would take that one's DNS records and allocation.
+	if other := provisioner.NameHolder(holdersBeside(h, id), depFQDN); depStatus == "wiped" && other != "" {
+		http.Error(w, "this deployment is wiped and its name "+depFQDN+" belongs to deployment "+other+" now: nothing is destroyed; what its record still names is retried by itself, or delete the record", http.StatusConflict)
+		return
+	}
 
 	// Single-flight guard — #5193 hardened for idempotent re-wipe.
 	// Refuse ONLY when a goroutine in THIS process is genuinely running
-	// the purge right now (wipeInFlight==true). A record whose Status
-	// is "wiping" but wipeInFlight is false is a STRANDED wipe —
-	// abandoned by a catalyst-api Pod roll mid-destroy, or (the
-	// primary #5193 defect, fixed below by runWipePurge's detached
-	// context) killed by nginx's 60s proxy-timeout tearing down a
-	// request-bound destroy. Both used to leave the record un-wipeable
-	// via the old status-string-only guard, which blocked the
-	// one-environment-at-a-time fresh-prov gate forever. Re-firing the
-	// wipe on a stranded record now simply resumes/re-runs the destroy
-	// — idempotent, per the doc comment at the top of this file.
+	// the purge right now (wipeInFlight==true). A record whose Status is
+	// "wiping" but wipeInFlight is false is a STRANDED wipe (a Pod roll
+	// mid-destroy): re-firing the wipe resumes the destroy, idempotent.
 	dep.mu.Lock()
 	if dep.wipeInFlight {
 		dep.mu.Unlock()
@@ -384,19 +382,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.eventsCh = make(chan provisioner.Event, 256)
 	dep.mu.Unlock()
 
-	// #5193 — respond immediately; the purge itself runs in a detached
-	// goroutine (mirrors CreateDeployment's `go h.runProvisioning(dep)`
-	// pattern, deployments.go:1498). This is the primary fix: the OLD
-	// code ran the entire purge sequence synchronously inside this HTTP
-	// request with `tofuCtx` rooted in `r.Context()`. nginx's 60s
-	// proxy-timeout closes the client-facing connection mid-destroy;
-	// Go's server then cancels r.Context() because the peer connection
-	// closed, which cancelled tofuCtx and SIGKILLed the `tofu destroy`
-	// subprocess partway through (region-a destroyed, region-b/EIPs/
-	// VPCs/S3 left behind — the #5193 incident). runWipePurge below
-	// roots every internal context in context.Background() instead, so
-	// a slow or disconnected client can never abort an in-flight
-	// destroy again. The wizard (or any client) polls
+	// #5193 — respond immediately; the purge runs in a detached goroutine
+	// whose contexts are rooted in context.Background(), so a slow or
+	// disconnected client (nginx's 60s proxy-timeout) never aborts an
+	// in-flight destroy partway. The wizard (or any client) polls
 	// GET /api/v1/deployments/{id} — `status` flips wiping → wiped, and
 	// `lastWipeReport` carries the same detail the old synchronous
 	// response used to return directly in its body.
@@ -538,6 +527,10 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// already responded 202 before this goroutine was even launched).
 	tofuCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
+
+	// The Sovereign's model key first (AIP-321), within a bound: the destroy goes on also when the key could not be ended, and
+	// then the record stays with the note, which the janitor retries (AIP-623).
+	report.StandingKey(provisioner.EndModelKey(&dep.mu, &dep.Request, id, emit, func() { h.persistDeployment(dep) }))
 
 	in := providergroup.WipeInput{
 		DeploymentID: dep.ID,
@@ -714,6 +707,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// the only thing through which the API can destroy the objects.
 	if report.RecordRetained {
 		emit("wipe", "error", report.NextStep)
+	} else if report.ModelKeyStanding != "" {
+		emit("wipe", "warn", "deployment record retained: "+report.ModelKeyStanding)
 	} else if h.store != nil && !pdmReleaseFailed {
 		if err := h.store.Delete(id); err != nil {
 			report.Errors = append(report.Errors, "store delete: "+err.Error())
@@ -753,7 +748,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// SOV-330: a pool domain still delegated (its give-back failed) keeps the deployment, which holds it, until the wipe runs again.
 	if poolHeld := keptOrgNames(dep).Delegated; len(poolHeld) > 0 {
 		emit("wipe", "warn", "the Organization pool domains "+strings.Join(poolHeld, ", ")+" are still delegated to this Sovereign, which keeps holding them: run the wipe again")
-	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained {
+	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained && report.ModelKeyStanding == "" {
 		go func() {
 			time.Sleep(reap)
 			h.deployments.Delete(id)
@@ -767,15 +762,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// Close the events channel so SSE consumers get a clean EOF after
 	// replaying the purge log.
 	//
-	// Wave 5.156 (2026-05-27): hw33 wipe #2-of-3 hit `panic: close of
-	// closed channel` here at line 661. Root cause: deployments.go:1801
-	// runProvisioning's defer closed the same channel concurrently
-	// because the Wave 5.135 skipClose guard only matched
-	// Status=="wiping" — but wipe.go flips Status to "wiped" at line 643
-	// BEFORE this close, so the runProvisioning defer saw "wiped" and
-	// closed first. deployments.go:1799 fix extends skipClose to
-	// "wiping"||"wiped". This wipe.go fix wraps the close in
-	// func+recover for defense-in-depth.
+	// Wave 5.156: the recover covers a concurrent close (runProvisioning's defer).
 	dep.mu.Lock()
 	ch := dep.eventsCh
 	dep.eventsCh = nil

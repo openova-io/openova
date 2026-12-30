@@ -29,6 +29,6 @@ This record adds to [ADR-0030](0030-model-plane.md). The gateway, its aliases an
 - The prompts and answers of the child's agents pass through the parent, whose meter counts them for that child. A Sovereign that must not have this is created by a parent without the offer, or gets a back end of its own.
 - A Sovereign created before its parent offered the gateway has no key and does not get one by the switch.
 - Turning the offer off closes the route for every child at once: their agent models stop answering. It does not revoke their keys: turned on again, it serves the children that still exist. The key of a child wiped in between is revoked by the wipe.
-- The wipe of a child fails, or completes with errors, when a key it was given cannot be revoked. A parent with the offer off and no registry of virtual keys wipes as before, unless its files show that the child was given a key.
+- The wipe of a child tries to revoke the key first, for a bounded time, and destroys the child's cloud whatever the answer. A key that could not be revoked is named by its id in the outcome of the wipe and in the deployment's record; the record stays and the parent tries again until the key is revoked. With the offer off and no key given, no revoke is tried.
 - There is no limit of rate or spending per child. The meter counts the use of each child, it does not stop it.
 - The cutover does not end this use of the parent. It ends when the Sovereign has a back end of its own.

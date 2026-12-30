@@ -955,6 +955,12 @@ type Request struct {
 	// it. Any value of a create request is replaced.
 	OrgNames OrgNames `json:"orgNames,omitzero"`
 
+	// ModelKeyStanding says that the Sovereign's virtual key at this
+	// Sovereign's model gateway may still be valid after the wipe asked for its
+	// end (EndModelKey, AIP-623), "" when none stands. It names the key's id,
+	// never its value, and never comes from a body.
+	ModelKeyStanding string `json:"-"`
+
 	// CloudCredentialMode: supplied (the default, also empty) gives the child the account key, as before, minted
 	// a key minted for it (SOV-405, cloud_identity.go); CloudIdentity comes from the events of Provision, never a body.
 	CloudCredentialMode string        `json:"cloudCredentialMode,omitempty"`
@@ -2933,14 +2939,6 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 	}
 	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
 	req.destroying = true
-
-	// The child's virtual key of this Sovereign's model gateway ends with it
-	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
-	// wipe can be run again.
-	if err := revokeModelKey(ctx, req, p.WorkDir); err != nil {
-		emit("tofu-destroy", "error", err.Error())
-		return err
-	}
 
 	// A request of more than one provider group destroys each group's
 	// working directory, the last group first (destroyGroups).
@@ -5635,10 +5633,6 @@ var modelKeyIssuer atomic.Pointer[ModelKeyIssuer]
 // SetModelKeyIssuer registers issue as the issuer Provision calls.
 func SetModelKeyIssuer(issue ModelKeyIssuer) { modelKeyIssuer.Store(&issue) }
 
-// ErrNoModelKeyRegistry is the error of a ModelKeyRevoker that reaches no
-// registry of virtual keys: this control plane has none, or cannot read it now.
-var ErrNoModelKeyRegistry = errors.New("no registry of virtual keys can be written")
-
 // ModelKeyRevoker revokes the virtual key of this Sovereign's model gateway
 // that the Sovereign childFQDN of deployment deploymentID was given; a key
 // that is not registered is already revoked (AIP-321).
@@ -5681,55 +5675,42 @@ func lockModelKey(req Request) func() {
 }
 
 // RevokeModelKey ends the virtual key of this Sovereign's model gateway that
-// the Sovereign of req was given: the key ends with the child. Destroy calls
-// it before it destroys anything and fails when it fails; the wipe of a
-// deployment (handler/wipe.go) calls it before its provider's wipe (WipeThrough), or through
-// Destroy on its fallback, and states a failed revoke in the wipe's outcome. A
-// key that is not registered is already revoked. A child that is handed over
-// keeps its key: hand-over does not call it.
+// the Sovereign of req was given: the key ends with the child. A key that is
+// not registered is already revoked. The end of a deployment calls it through
+// EndModelKey; Destroy and the provider adapters never do, so the destroy of a
+// cloud depends on no registry. A child that is handed over keeps its key:
+// hand-over does not call it.
 //
-// It revokes whether or not the gateway is published now: the offer can be
-// switched off after the key was issued, and the key would be valid again when
-// it is switched on (AIP-623). Only while the gateway is not published, a
-// control plane that reaches no registry of virtual keys is no failure for a
-// child nothing says was given a key (modelKeyGiven).
+// A key that was given is revoked whether or not the gateway is published now:
+// the offer can be switched off after the key was issued, and the key would be
+// valid again when it is switched on (AIP-623). While the gateway is not
+// published and nothing says that the child was given a key (modelKeyGiven),
+// there is nothing to revoke and nothing is asked.
 func RevokeModelKey(ctx context.Context, req Request) error {
-	return revokeModelKey(ctx, req, env("CATALYST_TOFU_WORKDIR", "/var/lib/catalyst/tofu"))
-}
-
-// revokeModelKey is RevokeModelKey with the working directories under workRoot.
-func revokeModelKey(ctx context.Context, req Request, workRoot string) error {
-	address, at := parentModelURL(), ""
+	address, at := parentModelURL(), "that is not published now"
 	if address != "" {
-		at = " at " + address
+		at = "at " + address
+	} else if !modelKeyGiven(req, env("CATALYST_TOFU_WORKDIR", "/var/lib/catalyst/tofu")) {
+		return nil
 	}
 	defer lockModelKey(req)()
 	revoke := modelKeyRevoker.Load()
 	if revoke == nil || *revoke == nil {
-		if address == "" {
-			if !modelKeyGiven(req, workRoot) {
-				return nil
-			}
-			return fmt.Errorf("the model gateway of this Sovereign is not published, but the child was given a key and no revoker of its virtual keys is registered, so the key of %s cannot be revoked", req.SovereignFQDN)
-		}
-		return fmt.Errorf("the model gateway of this Sovereign is published at %s, but no revoker of its virtual keys is registered, so the key of %s cannot be revoked", address, req.SovereignFQDN)
+		return fmt.Errorf("no revoker of the virtual keys of the model gateway %s is registered, so the key of %s cannot be revoked", at, req.SovereignFQDN)
 	}
 	if err := (*revoke)(ctx, req.SovereignFQDN, req.DeploymentID); err != nil {
-		if address == "" && errors.Is(err, ErrNoModelKeyRegistry) && !modelKeyGiven(req, workRoot) {
-			return nil
-		}
-		return fmt.Errorf("revoke the virtual key of the model gateway%s for %s: %w", at, req.SovereignFQDN, err)
+		return fmt.Errorf("revoke the virtual key of the model gateway %s for %s: %w", at, req.SovereignFQDN, err)
 	}
 	modelKeyMemo.Delete(modelKeyID(req))
 	return nil
 }
 
 // modelKeyGiven reports whether something here says that the Sovereign of req
-// was given a virtual key: a run of this process took one, or a variables file
-// of the deployment holds one. A file that cannot be read counts as one that
-// does.
+// was given a virtual key: a run of this process took one, an earlier end of
+// the deployment left it standing, or a variables file of the deployment holds
+// one. A file that cannot be read counts as one that does.
 func modelKeyGiven(req Request, workRoot string) bool {
-	if _, ok := modelKeyMemo.Load(modelKeyID(req)); ok {
+	if _, ok := modelKeyMemo.Load(modelKeyID(req)); ok || req.ModelKeyStanding != "" {
 		return true
 	}
 	recorded, _ := req.recordedDir()
@@ -5752,22 +5733,6 @@ func modelKeyGiven(req Request, workRoot string) bool {
 		}
 	}
 	return false
-}
-
-// WipeThrough is the provider path of the wipe of a deployment (handler/wipe.go):
-// it revokes the virtual key of this Sovereign's model gateway that the Sovereign
-// of req was given (RevokeModelKey), as Destroy does on the fallback, then runs
-// the wipe of cp. A failed revoke does not stop the wipe: emit states it in an
-// error event naming the Sovereign, and the returned error states it, so the
-// wipe's outcome holds it (the wipe completes with errors).
-func WipeThrough(ctx context.Context, cp providers.CloudProvider, spec providers.WipeSpec, req Request, emit func(phase, level, msg string), progress func(msg string)) (*providers.WipeResult, error) {
-	var revoked error
-	if err := RevokeModelKey(ctx, req); err != nil {
-		emit("wipe", "error", "the virtual key of "+req.SovereignFQDN+" at this Sovereign's model gateway was NOT revoked and stays valid there: "+err.Error())
-		revoked = fmt.Errorf("model key revoke: %w", err)
-	}
-	res, err := cp.Wipe(ctx, spec, progress)
-	return res, errors.Join(err, revoked)
 }
 
 // modelUpstreamKey returns the virtual key of this Sovereign's model gateway

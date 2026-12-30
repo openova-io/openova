@@ -361,6 +361,7 @@ type RedactedRequest struct {
 	RingsDisabled           []string                   `json:"ringsDisabled,omitempty"` // SOV-765: the kit's rings switched off at provisioning; names, no secret
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
+	ModelKeyStanding        string                     `json:"modelKeyStanding,omitempty"`
 	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
 	// The mark of the cloud key and the fingerprint, by provider, of the key
@@ -433,6 +434,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		RingsDisabled:           slices.Clone(req.RingsDisabled),
 		ZoneDelegation:          req.ZoneDelegation,
 		OrgNames:                req.OrgNames,
+		ModelKeyStanding:        req.ModelKeyStanding,
 		CloudCredentialMode:     req.CloudCredentialMode,
 		CloudIdentity:           req.CloudIdentity,
 
@@ -538,6 +540,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		RingsDisabled:           slices.Clone(r.RingsDisabled),
 		ZoneDelegation:          r.ZoneDelegation,
 		OrgNames:                r.OrgNames,
+		ModelKeyStanding:        r.ModelKeyStanding,
 		CloudCredentialMode:     r.CloudCredentialMode,
 		CloudIdentity:           r.CloudIdentity,
 
