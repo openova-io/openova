@@ -53,9 +53,10 @@
 // destinations does: the gateway lets an agent reach only the hosts and ports
 // that its own controller compiled from the objects of its Organization, and
 // resolves each host itself. The admission policy
-// agent-destinations-own-organization (platform/kyverno-policies) refuses an
-// object that names the controller of another Organization, or port 8083 of
-// anything but the own one. No verifier stands in front of port 8083.
+// agent-destinations-own-organization (platform/kyverno-policies), which the API
+// server judges itself, refuses an object that names the controller of another
+// Organization, or port 8083 of anything but the own one, and endpoints written
+// by hand that would lead to one. No verifier stands in front of port 8083.
 package controller
 
 import (

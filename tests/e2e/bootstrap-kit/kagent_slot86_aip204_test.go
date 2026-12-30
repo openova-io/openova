@@ -566,6 +566,38 @@ func k86Result(t *testing.T, k *k86Kit, releases map[string]k86Release) ([]strin
 	return k86Findings(sub, k.upstream["substrate"], atelet, k.docs), nil
 }
 
+// TestKagentSlot86_PoliciesStandFirst: every release of the slot comes after
+// bp-kyverno-policies, whose admission policies judge the agent objects and the
+// workers (AIP-622), so none of them is written before the policies stand.
+func TestKagentSlot86_PoliciesStandFirst(t *testing.T) {
+	const policies = "bp-kyverno-policies"
+	kit := lcaKit(t, "primary")
+	if kit[policies].hr == nil {
+		t.Fatalf("the kit has no release %s", policies)
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), k86SlotFile)) // #nosec G304 -- the slot of the tree
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := 0
+	for _, d := range k86Docs(t, raw) {
+		if d["kind"] != "HelmRelease" {
+			continue
+		}
+		releases++
+		if name := k86Str(k86Get(d, "metadata", "name")); !lcaReaches(kit, name, policies) {
+			t.Errorf("%s does not wait for %s", name, policies)
+		}
+	}
+	if releases == 0 {
+		t.Fatalf("%s holds no HelmRelease", k86SlotFile)
+	}
+	delete(kit["bp-kagent-crds"].hr["spec"].(map[string]any), "dependsOn")
+	if lcaReaches(kit, "bp-kagent-crds", policies) {
+		t.Error("without its dependsOn the release of the definitions still waits for the policies: the test asserts nothing")
+	}
+}
+
 func TestKagentSlot86_PostRenderResult(t *testing.T) {
 	k := k86Load(t)
 	findings, err := k86Result(t, k, k.releases)

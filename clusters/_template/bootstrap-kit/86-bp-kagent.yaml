@@ -50,6 +50,13 @@
 #     WorkerPools are granted per Organization namespace, and in ate-system
 #     itself, where the workers of the Organizations run (AIP-622).
 #
+# The definitions wait for bp-kyverno-policies (slot 27a): that chart holds the
+# two admission policies of the agent platform, agent-destinations-own-organization
+# and agent-worker-deployments-bounded, so no agent object and no worker can be
+# written before the API server judges it. They are native policies, which need
+# Kubernetes 1.30 or later; where the API server has no such kind the policies'
+# release is not Ready and no agent definition is installed.
+#
 # No NodePort: every Service of the Substrate is ClusterIP (upstream).
 ---
 apiVersion: v1
@@ -75,6 +82,7 @@ spec:
   targetNamespace: ate-system
   dependsOn:
     - name: bp-cilium
+    - name: bp-kyverno-policies
   chart:
     spec:
       chart: bp-kagent

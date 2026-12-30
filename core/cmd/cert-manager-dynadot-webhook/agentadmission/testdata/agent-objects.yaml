@@ -1,8 +1,11 @@
-# The agent objects of the suite agent-destinations-own-organization, all in
-# the namespace of the Organization acme; `other` is another Organization.
-# kyverno-test.yaml names the verdict of each.
+# The agent objects of agentadmission, all in the namespace of the Organization
+# acme; `other` is another Organization. `want` is the verdict: admit, refuse
+# (the address is refused), refuse-reference (the address stands in a
+# ConfigMap) or skip (an update of an object being deleted, its spec unchanged,
+# which is not judged). The test takes `want` out before it sends the object.
 # What the platform's charts write, and addresses outside the cluster.
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -14,6 +17,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -25,6 +29,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -38,6 +43,7 @@ spec:
     apiFormat: chatCompletions
   tokenPassthrough: true
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -47,6 +53,7 @@ spec:
   provider: OpenAI
   model: agent-default
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata:
@@ -63,6 +70,7 @@ spec:
     snapshotPolicy:
       location: s3://ate-snapshots/kagent/
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata:
@@ -71,6 +79,7 @@ metadata:
 spec:
   kagent: {}
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -84,6 +93,7 @@ spec:
           url: https://git.example.test/skills.git
           commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -92,6 +102,7 @@ metadata:
 spec:
   systemPrompt: Say nothing.
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -104,6 +115,7 @@ spec:
   harnessRef:
     name: kagent-default
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -113,6 +125,7 @@ spec:
   destinations:
     - origin: https://api.example.test
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -122,6 +135,7 @@ spec:
   destinations:
     - origin: https://*.example.test
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelProviderConfig
 metadata:
@@ -131,6 +145,7 @@ spec:
   type: OpenAI
   endpoint: https://models.example.test/v1
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -143,6 +158,7 @@ spec:
     host: ollama.acme.svc.cluster.local:11434
 # The own Organization's controller, and a port or a path that only looks like 8083.
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -154,6 +170,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -163,6 +180,7 @@ spec:
   destinations:
     - origin: http://kagent-controller.acme:8083
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -176,6 +194,7 @@ spec:
     apiFormat: chatCompletions
   tokenPassthrough: true
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -185,6 +204,7 @@ spec:
   destinations:
     - origin: http://*.acme.svc.cluster.local:8080
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -194,6 +214,7 @@ spec:
   destinations:
     - origin: http://tools.example.test:18083
 ---
+want: admit
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -206,6 +227,7 @@ spec:
   tokenPassthrough: true
 # Another Organization's controller, in every field that holds an address.
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -215,6 +237,7 @@ spec:
   destinations:
     - origin: http://kagent-controller.other.svc.cluster.local:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -225,6 +248,7 @@ spec:
     - origin: https://api.example.test
     - origin: http://kagent-controller.other.svc.cluster.local:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -236,6 +260,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -249,6 +274,7 @@ spec:
     apiFormat: chatCompletions
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -264,6 +290,7 @@ spec:
   defaultHeaders:
     x-any: http://kagent-controller.other.svc.cluster.local:8083/
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -273,6 +300,7 @@ spec:
   provider: OpenAI
   model: http://kagent-controller.other.svc.cluster.local:8083/
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -284,6 +312,7 @@ spec:
   ollama:
     host: kagent-controller.other.svc.cluster.local:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -295,6 +324,7 @@ spec:
   ollama:
     host: http://kagent-controller.other.svc.cluster.local:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -307,6 +337,7 @@ spec:
     deployment: d
     endpoint: http://kagent-controller.other.svc.cluster.local:8083/
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelProviderConfig
 metadata:
@@ -316,6 +347,7 @@ spec:
   type: OpenAI
   endpoint: http://kagent-controller.other.svc.cluster.local:8083/v1
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -329,6 +361,7 @@ spec:
           url: http://kagent-controller.other.svc.cluster.local:8083/x.git
           commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -345,6 +378,7 @@ spec:
             key: k
             versionId: v1
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -358,6 +392,7 @@ spec:
           url: http://kagent-controller.other.svc.cluster.local:8083/x.git
           commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -375,6 +410,7 @@ spec:
   harnessRef:
     name: kagent-default
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata:
@@ -392,6 +428,7 @@ spec:
       location: s3://ate-snapshots/kagent/
 # The same address in another spelling, and other names that lead there.
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -401,6 +438,7 @@ spec:
   destinations:
     - origin: http://kagent-controller.other:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -410,6 +448,7 @@ spec:
   destinations:
     - origin: http://kagent-controller.other.svc:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -419,6 +458,7 @@ spec:
   destinations:
     - origin: http://kagent-controller.other.svc.cluster.local
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -428,6 +468,7 @@ spec:
   destinations:
     - origin: http://kagent-controller:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -437,6 +478,7 @@ spec:
   destinations:
     - origin: http://*.other.svc.cluster.local:8080
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -446,6 +488,7 @@ spec:
   destinations:
     - origin: http://*.other.svc
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -455,6 +498,7 @@ spec:
   destinations:
     - origin: http://*.acme.svc.cluster.local:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:
@@ -464,6 +508,7 @@ spec:
   destinations:
     - origin: https://tools.example.test:8083
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -475,6 +520,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -486,6 +532,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -497,6 +544,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -508,6 +556,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -519,6 +568,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -530,6 +580,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -541,6 +592,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -552,6 +604,7 @@ spec:
   protocol: STREAMABLE_HTTP
   tokenPassthrough: true
 ---
+want: refuse-reference
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
@@ -567,6 +620,7 @@ spec:
       key: k
 # An object that is being deleted is not judged.
 ---
+want: skip
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
 metadata:

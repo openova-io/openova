@@ -39,6 +39,7 @@ SHELL_TESTS=(
   job-stamped-at-create.sh
   base-workspace-window-now.sh
   agent-worker-pools-current.sh
+  agent-admission-render.sh
 )
 
 # step <label> <command...>
