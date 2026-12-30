@@ -7,6 +7,8 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
 )
 
 // ownOrgApplication resolves the caller's own Organization namespace (the
@@ -51,6 +53,13 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/org/users", h.HandleCreateOrgUser)
 	rg.Get("/api/v1/org/users", h.HandleListOrgUsers)
 	rg.Delete("/api/v1/org/users/{uuid}", h.HandleDeleteOrgUser)
+
+	// ACC-623: the Organization's own settings, confined like its users. Its
+	// people read them; its owners change them, as a commit to its file.
+	settings := &orgsettings.Route{Log: d.log, Organization: h.ResolveOrganization, Intent: orgIntakeIntent.deps,
+		Records: func() orgaccess.Records { return handler.OrgAccess(h) }}
+	rg.Get("/api/v1/org/settings", settings.Get)
+	rg.Put("/api/v1/org/settings", settings.Put)
 
 	// #4116 — Org-scoped Application install. An Org-scoped customer
 	// session (tier=org-admin) cannot reach the Sovereign-admin seam

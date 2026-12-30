@@ -227,6 +227,9 @@ func (h *Handler) orgNamespaceForRequest(r *http.Request) string {
 	return ""
 }
 
+// OrgAccess gives the records of h to a route of another package.
+func OrgAccess(h *Handler) orgaccess.Records { return orgAccess(h) }
+
 // orgAccess is internal/orgaccess over the records this handler holds.
 func orgAccess(h *Handler) orgaccess.Records {
 	return orgaccess.Records{

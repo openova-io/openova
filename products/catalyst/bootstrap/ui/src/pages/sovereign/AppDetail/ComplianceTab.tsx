@@ -13,9 +13,10 @@ import { Link } from '@tanstack/react-router'
 import { errorSentence, useFindings, usePosture } from '@/pages/sovereign/posture/api'
 import { writeState } from '@/pages/sovereign/posture/state'
 import { ScoreCell } from '@/pages/sovereign/posture/kit/ScoreCell'
+import { ORGANIZATION_HUB } from '@/lib/liveStream'
 
 export interface ComplianceTabProps {
-  /** Sovereign id (deploymentId on chroot, mother). */
+  /** Sovereign id (deploymentId on chroot, mother); ORGANIZATION_HUB in an Organization's console; '' reads nothing. */
   sovereignId: string
   /** The Application's name, as the labels of its workloads carry it. */
   applicationName: string
@@ -32,7 +33,7 @@ export function ComplianceTab({ sovereignId, applicationName, application: { dat
   const posture = usePosture(sovereignId, scope, '')
   const failing = useFindings(sovereignId, scope, '', { result: 'fail', limit: 100 })
   const p = posture.data
-  const unread = app === null ? `This Sovereign has no Application “${applicationName}”, so there is no posture to read.` : !app && error ? `The Application is not read (${error.message}), so neither is its posture.` : ''
+  const unread = app === null ? `${sovereignId === ORGANIZATION_HUB ? 'This Organization' : 'This Sovereign'} has no Application “${applicationName}”, so there is no posture to read.` : !app && error ? `The Application is not read (${error.message}), so neither is its posture.` : ''
   return (
     <div className="app-tabpanel space-y-3" data-testid="app-compliance-tab">
       {unread ? (

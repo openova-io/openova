@@ -135,6 +135,51 @@ export async function deleteOrgUser(uuid: string): Promise<void> {
   }
 }
 
+/* ── The Organization's own settings (ACC-623) ─────────────────────── */
+
+const ORG_SETTINGS_PATH = '/v1/org/settings'
+
+export interface OrgSettings {
+  slug: string
+  displayName: string
+  defaultEnvironmentType: string
+  address?: string
+  kind?: string
+  tier?: string
+  /** The session's role in the Organization; 'member' when its record names none. */
+  role: string
+  canEdit: boolean
+}
+
+export interface OrgSettingsChange {
+  displayName?: string
+  defaultEnvironmentType?: string
+}
+
+/** The sentence the API gives for a refusal; the status when it gives none. */
+async function refusal(res: Response): Promise<Error> {
+  const body = (await res.json().catch(() => null)) as { detail?: string } | null
+  return new Error(body?.detail || `HTTP ${res.status}`)
+}
+
+export async function getOrgSettings(): Promise<OrgSettings> {
+  const res = await fetch(apiUrl(ORG_SETTINGS_PATH), { credentials: 'include', headers: orgScopeHeaders() })
+  if (!res.ok) throw await refusal(res)
+  return (await res.json()) as OrgSettings
+}
+
+/** Records the change. Null when it is recorded and not applied yet (202). */
+export async function putOrgSettings(change: OrgSettingsChange): Promise<OrgSettings | null> {
+  const res = await fetch(apiUrl(ORG_SETTINGS_PATH), {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { ...orgScopeHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(change),
+  })
+  if (!res.ok) throw await refusal(res)
+  return res.status === 202 ? null : ((await res.json()) as OrgSettings)
+}
+
 /* ── Organization provisioning pipeline (issue #804) + multi-domain (#828) ── */
 
 export type OrgDomainMode = 'free-subdomain' | 'byo'

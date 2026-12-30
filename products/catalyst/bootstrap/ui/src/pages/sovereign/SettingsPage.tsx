@@ -58,6 +58,7 @@ import { PortalShell } from './PortalShell'
 import { useDeploymentEvents } from './useDeploymentEvents'
 import { useWizardStore } from '@/entities/deployment/store'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
+import { OrganizationSettingsPage } from '@/pages/org/OrganizationSettingsPage'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
@@ -193,22 +194,22 @@ export interface SettingsPageProps {
 /**
  * Every section below belongs to the whole Sovereign (its API tokens, its
  * domains, its cutover, its decommission), so none of it is offered in an
- * Organization's console and none of its calls is made there. Until the
- * session's scope is known, nothing is asked either.
+ * Organization's console and none of its calls is made there: that console
+ * shows the Organization's own settings at this address (ACC-623). Until the
+ * session's scope is known, nothing is asked.
  */
 export function SettingsPage(props: SettingsPageProps = {}) {
   const scope = useConsoleScope()
   if (scope.loading || scope.orgScoped) {
     return (
       <PortalShell deploymentId="" pageTitle="Settings">
-        <p
-          className="text-sm text-[var(--color-text-dim)]"
-          data-testid={scope.orgScoped ? 'settings-not-for-organization' : 'settings-loading'}
-        >
-          {scope.orgScoped
-            ? 'The settings of this Sovereign are managed by its administrators, not from the console of an Organization.'
-            : 'Loading…'}
-        </p>
+        {scope.loading ? (
+          <p className="text-sm text-[var(--color-text-dim)]" data-testid="settings-loading">
+            Loading…
+          </p>
+        ) : (
+          <OrganizationSettingsPage />
+        )}
       </PortalShell>
     )
   }

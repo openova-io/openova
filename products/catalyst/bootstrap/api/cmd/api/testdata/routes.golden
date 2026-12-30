@@ -95,6 +95,7 @@ GET /api/v1/org/compliance/subjects Deps.(closure) 3
 GET /api/v1/org/compliance/subjects/{cluster}/{namespace}/{kind}/{name} Deps.(closure) 3
 GET /api/v1/org/compliance/vulnerabilities Deps.(closure) 3
 GET /api/v1/org/orders handler.(*Handler).HandleListOrgOrders-fm 3
+GET /api/v1/org/settings orgsettings.(*Route).Get-fm 3
 GET /api/v1/org/users handler.(*Handler).HandleListOrgUsers-fm 3
 GET /api/v1/organizations handler.(*Handler).HandleListOrganizations-fm 4
 GET /api/v1/organizations/{id} handler.(*Handler).HandleGetOrganization-fm 5
@@ -315,6 +316,7 @@ PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Cre
 PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 3
 PUT /api/v1/org/applications/{name} Confine.(closure) 3
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 3
+PUT /api/v1/org/settings orgsettings.(*Route).Put-fm 3
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 3
 PUT /api/v1/sovereign/cutover/own-cloud-key ownerkey.(*Route).Put-fm 3
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 3

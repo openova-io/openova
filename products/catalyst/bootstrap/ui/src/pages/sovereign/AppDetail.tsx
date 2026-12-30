@@ -79,6 +79,7 @@ import { SettingsTab } from './AppDetail/SettingsTab'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { EndpointsTab } from './AppDetail/EndpointsTab'
 import { useLiveQuery } from '@/lib/useLiveQuery'
+import { ORGANIZATION_HUB } from '@/lib/liveStream'
 import { DETAIL_KINDS, INSTANCES_KINDS, reduceApplicationDetail, reduceInstances } from './AppDetail/appDetailLive'
 
 /**
@@ -105,6 +106,15 @@ const APP_TAB_IDS = [
 ] as const
 type AppTabId = (typeof APP_TAB_IDS)[number]
 
+/**
+ * ACC-623: the tabs of the installation's administrators. Resources and Logs
+ * read the raw objects of the cluster, Members is the grants matrix of the
+ * whole Sovereign; the API refuses all three to an Organization session, so its
+ * console neither offers nor opens them. The people of an Organization stand
+ * under Users.
+ */
+const ADMINISTRATOR_TAB_IDS: readonly AppTabId[] = ['resources', 'logs', 'members']
+
 function isAppTabId(value: string | undefined): value is AppTabId {
   return !!value && (APP_TAB_IDS as readonly string[]).includes(value as AppTabId)
 }
@@ -129,7 +139,9 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // An Organization session (console.<org>.<pool>) reads and manages its
   // own Application through /org/applications/{name}: the API refuses the
   // Sovereign application routes for it (OrgScopeGuard).
-  const { orgScoped } = useConsoleScope()
+  const { orgScoped, loading: scopeLoading } = useConsoleScope()
+  const administratorsSession = !scopeLoading && !orgScoped
+  const offers = (id: AppTabId) => administratorsSession || !ADMINISTRATOR_TAB_IDS.includes(id)
   const componentId = params.componentId ?? ''
   const urlTab = params.tab
   const store = useWizardStore()
@@ -662,11 +674,11 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
             />
           ) : null}
           <TabButton id="topology" label="Topology" active={appTab} onClick={setAppTab} />
-          <TabButton id="resources" label="Resources" active={appTab} onClick={setAppTab} />
+          {offers('resources') ? <TabButton id="resources" label="Resources" active={appTab} onClick={setAppTab} /> : null}
           <TabButton id="compliance" label="Compliance" active={appTab} onClick={setAppTab} />
-          <TabButton id="logs" label="Logs" active={appTab} onClick={setAppTab} />
+          {offers('logs') ? <TabButton id="logs" label="Logs" active={appTab} onClick={setAppTab} /> : null}
           <TabButton id="settings" label="Settings" active={appTab} onClick={setAppTab} />
-          <TabButton id="members" label="Members" active={appTab} onClick={setAppTab} />
+          {offers('members') ? <TabButton id="members" label="Members" active={appTab} onClick={setAppTab} /> : null}
           <TabButton id="endpoints" label="Endpoints" active={appTab} onClick={setAppTab} />
           <TabButton
             id="jobs"
@@ -711,6 +723,24 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               deploymentId={deploymentId}
             />
           </div>
+        ) : !offers(appTab) ? (
+          <div role="tabpanel" data-testid="app-tab-administrator-panel" className="app-tabpanel">
+            {scopeLoading ? (
+              <p>Loading…</p>
+            ) : (
+              <>
+                <p>This view is for the administrators of the installation, not for the console of an Organization.</p>
+                <button
+                  type="button"
+                  className="text-[var(--color-accent)]"
+                  onClick={() => setAppTab('overview')}
+                  data-testid="app-tab-administrator-back"
+                >
+                  Back to the overview
+                </button>
+              </>
+            )}
+          </div>
         ) : appTab === 'contexts' ? (
           <div role="tabpanel" data-testid="app-tab-contexts-panel" className="app-tabpanel">
             <ContextsTab contexts={appContexts} />
@@ -738,7 +768,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
         ) : appTab === 'compliance' ? (
           <div role="tabpanel" data-testid="app-tab-compliance-panel" className="app-tabpanel">
             <ComplianceTab
-              sovereignId={deploymentId}
+              sovereignId={scopeLoading ? '' : orgScoped ? ORGANIZATION_HUB : deploymentId}
               applicationName={componentId}
               application={apiAppQuery}
             />
