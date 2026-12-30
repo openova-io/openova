@@ -83,38 +83,6 @@ func TestReplacesItsOwnKey(t *testing.T) {
 	}
 }
 
-// TestKeyTheSovereignDidNotMakeIsNeverEnded: the key the Sovereign was created
-// with, one the owner entered and one whose record does not say where it comes
-// from are left by every reader and are never switched off or deleted, however
-// long nothing uses them and although only this Sovereign does.
-func TestKeyTheSovereignDidNotMakeIsNeverEnded(t *testing.T) {
-	for _, origin := range []interface{}{"creation", "owner", nil} {
-		for _, way := range []string{"made", "entered"} {
-			c := newCkWorld(t)
-			c.kv[c.ownPath()]["origin"] = origin
-			want, has := "make by first", "first new"
-			if way == "entered" {
-				c.cloud.names[key3Fix["access_key"]] = "entered"
-				c.cloud.keys[key3Fix["access_key"]] = &ckCloudKey{creds: key3Fix, user: "u", made: ckStart}
-				c.enter(key3Fix, false)
-				want, has = "", "entered first"
-			}
-			c.until(hour, 3*day, "moved", func() bool { return c.status()[ckKeyReplacedAt] != "" })
-			for range 40 {
-				c.now = c.now.Add(day)
-				c.slot()
-				c.check()
-			}
-			if c.cloud.changes() != want || c.cloud.has() != has || c.inUse() == firstAK {
-				t.Errorf("%v, %s: calls %q, the cloud has %s, in use %s", origin, way, c.cloud.changes(), c.cloud.has(), c.inUse())
-			}
-			if c.notice() != whyStillValid || c.status()[ckKeyShared] != "false" || c.code != 0 {
-				t.Errorf("%v, %s: notice %q, shared %s, exit %d %v", origin, way, c.notice(), c.status()[ckKeyShared], c.code, c.err)
-			}
-		}
-	}
-}
-
 // TestStopAfterEveryEffect ends the process after every single thing a run does
 // outside it, one after the other, and lets the next runs carry on. Every one of
 // them ends with the first key replaced, and at no time is a key in use that
@@ -1145,16 +1113,13 @@ func TestEnteredKey(t *testing.T) {
 		c.until(hour, day, "moved", func() bool { return c.status()[ckKeyReplacedAt] != "" })
 		cloudKnows(c, key3Fix, "entered", "u")
 		c.enter(key3Fix, false)
-		c.until(5*hour, 20*day, "moved", func() bool { return c.inUse() == key3Fix["access_key"] && c.status()[ckKeyReplacedAt] != "" })
-		c.now = c.now.Add(12 * day)
-		c.slot()
-		// The owner entered the second key too: neither old key is ended.
-		if c.cloud.changes() != "" || c.cloud.has() != "entered first new" {
+		c.until(5*hour, 20*day, "at rest", func() bool { return c.inUse() == key3Fix["access_key"] && c.status()[ckKeyEndedAt] != "" })
+		if c.cloud.changes() != "disable new by entered, delete new by entered" || c.cloud.has() != "entered first" {
 			t.Errorf("calls %s, the cloud has %s", c.cloud.changes(), c.cloud.has())
 		}
 		var n ckNotice
 		must(t, json.Unmarshal([]byte(c.status()[ckKeyNotice]), &n))
-		if n.Reason != whyStillValid || n.KeyIDEnd != newAK[len(newAK)-4:] || c.state() != ckNoticed {
+		if n.Reason != whyShared || n.KeyIDEnd != firstAK[len(firstAK)-4:] || c.state() != ckNoticed {
 			t.Errorf("the notice: %s %s, state %s", n.Reason, n.KeyIDEnd, c.state())
 		}
 	})
@@ -1212,19 +1177,27 @@ func TestMonthlyRun(t *testing.T) {
 // TestCutoverLeftTwoKeys: a cutover that was handed another key than the one the
 // Sovereign was created with goes on from step 6.
 func TestCutoverLeftTwoKeys(t *testing.T) {
-	for shared, reason := range map[string]string{"false": whyStillValid, "true": whyShared} {
+	for _, shared := range []string{"false", "true"} {
 		c := newCkWorld(t)
 		c.cloud.keys[bootKey["access_key"]] = &ckCloudKey{creds: bootKey, user: "u", made: ckStart.Add(-day), used: ckStart.Add(-hour)}
 		c.kv[BootRecordPath("huawei")] = map[string]interface{}{"credentials": ckJSON(bootKey)}
 		c.mark(bootKey, shared)
 		c.status()[ckKeyState] = ckReplacing
-		c.until(hour, day, "moved", func() bool { return c.status()[ckKeyReplacedAt] != "" })
+		if shared == "true" {
+			c.until(hour, day, "moved", func() bool { return c.status()[ckKeyReplacedAt] != "" })
+			c.now = c.now.Add(12 * day)
+			if c.slot(); c.cloud.changes() != "" || c.notice() != whyShared {
+				t.Errorf("shared: calls %s, notice %s", c.cloud.changes(), c.notice())
+			}
+			continue
+		}
+		c.upTo(7)
 		if p := c.kv[c.ownPath()+"-previous"]; p != nil && p["shared"] != nil {
 			t.Errorf("the record of a key without a mark says shared %v", p["shared"])
 		}
-		c.now = c.now.Add(12 * day)
-		if c.slot(); c.cloud.changes() != "" || c.notice() != reason {
-			t.Errorf("shared %s: calls %s, notice %s", shared, c.cloud.changes(), c.notice())
+		c.settled()
+		if c.cloud.changes() != "disable boot by first, delete boot by first" || c.kv[BootRecordPath("huawei")] != nil {
+			t.Errorf("calls %s", c.cloud.changes())
 		}
 	}
 }

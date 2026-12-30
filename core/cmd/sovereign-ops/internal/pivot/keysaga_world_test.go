@@ -263,7 +263,7 @@ func newCkWorld(t *testing.T) *ckWorld {
 		return c.rollCode, "node a", nil
 	}}
 	c.mark(ownKeyFix, "false")
-	must(t, w.put(context.Background(), w.ownPath(), map[string]interface{}{"credentials": ownKeyFix, "mode": "supplied", "origin": "replaced", "shared": false, "fingerprint": fpOf(ownKeyFix)}))
+	must(t, w.put(context.Background(), w.ownPath(), map[string]interface{}{"credentials": ownKeyFix, "mode": "supplied", "origin": "creation", "shared": false, "fingerprint": fpOf(ownKeyFix)}))
 	w.status()[KeyBootstrapSecretKeys] = `{"access_key":"huawei-ak","secret_key":"huawei-sk","project_id":"huawei-project-id"}`
 	c.api("caller")
 	w.up = map[string]*upRegion{}

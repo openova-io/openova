@@ -1488,9 +1488,7 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 After the cutover the CronJob `catalyst/cloud-key-replacement` of the first region runs `sovereign-ops rotate-credential --first` every ten minutes. It makes a new key with the key in use, brings every reader in every region to it, and only then ends the old key (`docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md`). The monthly CronJob `credential-rotation` starts the same replacement again.
 
-**It ends only a key it made itself.** The key the Sovereign was created with and a key the owner entered are left by every reader and stay valid. The notice `first-key-still-valid` names the old key by the last four characters of its id. Nothing waits for its deletion. Where the cloud allows no further key beside it, the next monthly replacement rests with the notice `limit-reached` until the owner has deleted it.
-
-**And only when it is this Sovereign's alone.** Three conditions hold for every way in: `cutoverComplete` is `true`, `custodyHolder` is `self`, and the mark says that nothing else uses the key. A key that counts as shared, a mark that cannot be read and a key whose id the Sovereign did not record are never touched. On a cloud without the calls for it (the packs with `ownKey.api: none`) no key is made or ended either; the console asks the owner for a new key at a convenient time.
+**It ends a key only when it is this Sovereign's alone.** Three conditions hold for every way in: `cutoverComplete` is `true`, `custodyHolder` is `self`, and the mark says that nothing else uses the key. A key that counts as shared, a mark that cannot be read and a key whose id the Sovereign did not record are never touched. On a cloud without the calls for it (the packs with `ownKey.api: none`) no key is made or ended either; the console asks the owner for a new key at a convenient time.
 
 Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 
