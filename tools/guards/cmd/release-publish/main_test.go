@@ -149,16 +149,27 @@ func (w *world) do(sub string, args ...string) (int, string, string) {
 
 // staged runs staged of a flight (resume false) or of a resume (resume true).
 func (w *world) staged(resume string) (int, string, string) {
-	return w.do("staged", "-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", resume)
+	return w.do("staged", "-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", resume, "-key", key)
 }
 
 func (w *world) stage(dir string) (int, string, string) {
 	return w.do("stage", "-candidate", cand, "-release-dir", dir, "-origin", origin, "-candidates", cands)
 }
 
-func (w *world) record() (int, string, string) {
-	return w.do("record", "-candidate", cand, "-origin", origin, "-candidates", cands, "-key", key)
+// record runs record without a list built in this run, as the flight does.
+func (w *world) record() (int, string, string) { return w.recordWith("") }
+
+// recordWith runs record with the list built in this run from the candidate's commit, a file.
+func (w *world) recordWith(list string) (int, string, string) {
+	args := []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-key", key}
+	if list != "" {
+		args = append(args, "-list", list)
+	}
+	return w.do("record", args...)
 }
+
+// listFile is the image list the release builder's step wrote for r.
+func listFile(r built) string { return filepath.Join(r.dir, "images.txt") }
 
 func (w *world) check(bom, kit string) (int, string, string) {
 	return w.do("check", "-candidate", cand, "-origin", origin, "-candidates", cands, "-bom", bom, "-kit", kit, "-key", key)
@@ -498,16 +509,30 @@ func TestCandidatesRepositoryIsApartFromTheReleases(t *testing.T) {
 func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
 	w := newWorld(t)
 	r := fixture(t, version, "stable")
-	if code, out, errw := w.staged("false"); code != 0 || out != "version="+version+"\nbuilt=false\n" {
-		t.Fatalf("exit %d, stdout %q, stderr %s; want built=false", code, out, errw)
+	if code, out, errw := w.staged("false"); code != 0 || out != "version="+version+"\nbuilt=false\nlist=true\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %s; want built=false and list=true", code, out, errw)
 	}
 	if code, _, errw := w.stage(r.dir); code != 0 {
 		t.Fatal(errw)
 	}
 	for _, resume := range []string{"false", "true"} {
-		if code, out, errw := w.staged(resume); code != 0 || out != "version="+version+"\nbuilt=true\n" {
-			t.Fatalf("resume %s: exit %d, stdout %q, stderr %s; want built=true", resume, code, out, errw)
+		if code, out, errw := w.staged(resume); code != 0 || out != "version="+version+"\nbuilt=true\nlist=true\n" {
+			t.Fatalf("resume %s: exit %d, stdout %q, stderr %s; want built=true, and list=true while the list is not signed", resume, code, out, errw)
 		}
+	}
+	w.signWith(candList, r.list, otherKey)
+	if code, out, errw := w.staged("false"); code != 0 || !strings.HasSuffix(out, "\nbuilt=true\nlist=true\n") {
+		t.Fatalf("a list signed by another key: exit %d, stdout %q, stderr %s; want list=true", code, out, errw)
+	}
+	w.sign(candList, r.list)
+	if code, out, errw := w.staged("false"); code != 0 || !strings.HasSuffix(out, "\nbuilt=true\nlist=false\n") {
+		t.Fatalf("a signed list: exit %d, stdout %q, stderr %s; want list=false", code, out, errw)
+	}
+	if err := os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+candList), cand)); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errw := w.staged("false"); code != 0 || !strings.HasSuffix(out, "\nbuilt=true\nlist=false\n") {
+		t.Fatalf("a candidate without a list: exit %d, stdout %q, stderr %s; want list=false", code, out, errw)
 	}
 	for _, c := range []struct {
 		name string
@@ -515,11 +540,12 @@ func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
 		code int
 		want string
 	}{
-		{"a candidate that is not <time>-<7 hex>", []string{"-candidate", "rc/" + cand, "-origin", origin, "-candidates", cands, "-resume", "false"}, 1, "is not <yyyymmdd>T<hhmmss>Z-<7 hex>"},
-		{"a candidates repository that is not a path", []string{"-candidate", cand, "-origin", origin, "-candidates", "a b", "-resume", "false"}, 1, "is not a repository path"},
-		{"no candidates repository", []string{"-candidate", cand, "-origin", origin, "-resume", "false"}, 2, "usage: "},
-		{"no -resume: a flight and a resume differ", []string{"-candidate", cand, "-origin", origin, "-candidates", cands}, 2, "usage: "},
-		{"a -resume that is not true or false", []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", "yes"}, 2, "usage: "},
+		{"a candidate that is not <time>-<7 hex>", []string{"-candidate", "rc/" + cand, "-origin", origin, "-candidates", cands, "-resume", "false", "-key", key}, 1, "is not <yyyymmdd>T<hhmmss>Z-<7 hex>"},
+		{"a candidates repository that is not a path", []string{"-candidate", cand, "-origin", origin, "-candidates", "a b", "-resume", "false", "-key", key}, 1, "is not a repository path"},
+		{"no candidates repository", []string{"-candidate", cand, "-origin", origin, "-resume", "false", "-key", key}, 2, "usage: "},
+		{"no -resume: a flight and a resume differ", []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-key", key}, 2, "usage: "},
+		{"no -key: whether the list is signed is not measured", []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", "false"}, 2, "usage: "},
+		{"a -resume that is not true or false", []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", "yes", "-key", key}, 2, "usage: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if code, out, errw := w.do("staged", c.args...); code != c.code || out != "" || !strings.Contains(errw, c.want) {
@@ -751,9 +777,68 @@ func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
 	} {
 		c.sign()
 		before := w.state()
-		if code, out, errw := w.record(); code != 0 || out != c.want || w.state() != before || len(writes(w.calls())) != 0 {
+		if code, out, errw := w.recordWith(listFile(r)); code != 0 || out != c.want || w.state() != before || len(writes(w.calls())) != 0 {
 			t.Fatalf("%s: exit %d, stdout:\n%s\nwant:\n%s\nstderr %s", c.name, code, out, c.want, errw)
 		}
+	}
+}
+
+// TestAnUnsignedListIsSignedOnlyWhenTheCommitGivesIt: the list at the candidate's tag was changed
+// after the stage and has no signature by the release key: record hands it to the job sign only when
+// it is the list built from the commit in this run.
+func TestAnUnsignedListIsSignedOnlyWhenTheCommitGivesIt(t *testing.T) {
+	const cutNew = "Cut a new candidate"
+	head := strings.Count(listOf(cand, commit, "x"), "\n") - 1
+	for _, c := range []struct {
+		name  string
+		setup func(w *world, r built) string // the -list
+		want  []string                       // of the refusal; none: a leg signs it
+	}{
+		{"the list of the commit", func(w *world, r built) string { return listFile(r) }, nil},
+		{"a shorter list", func(w *world, r built) string { w.putList(listOf(cand, commit, theRefs[0])); return listFile(r) },
+			[]string{fmt.Sprintf("line %d is its end, the commit gives %q", head+2, theRefs[1]+"\n"), cutNew}},
+		{"a longer list", func(w *world, r built) string {
+			w.putList(listOf(cand, commit, append(append([]string{}, theRefs...), "zz.example/x:1")...))
+			return listFile(r)
+		}, []string{fmt.Sprintf("line %d is %q, the commit gives its end", head+len(theRefs)+1, "zz.example/x:1\n"), cutNew}},
+		{"another image", func(w *world, r built) string {
+			w.putList(listOf(cand, commit, append([]string{"a.example/x:1"}, theRefs[1:]...)...))
+			return listFile(r)
+		}, []string{fmt.Sprintf("line %d is %q, the commit gives %q", head+1, "a.example/x:1\n", theRefs[0]+"\n"), cutNew}},
+		{"another image, signed by another key", func(w *world, r built) string {
+			w.signWith(candList, w.putList(listOf(cand, commit, theRefs[0])), otherKey)
+			return listFile(r)
+		}, []string{"is not signed with the release key", cutNew}},
+		{"no list to compare with, as in the flight", func(w *world, r built) string { return "" }, []string{"no list built from the commit", "release-train.yaml"}},
+		{"a list the step before did not write", func(w *world, r built) string { return filepath.Join(r.dir, "none") }, []string{"cannot be read"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			r := fixture(t, version, "stable")
+			if code, _, errw := w.stage(r.dir); code != 0 {
+				t.Fatal(errw)
+			}
+			list := c.setup(w, r)
+			code, out, errw := w.recordWith(list)
+			if len(c.want) == 0 {
+				if code != 0 || !strings.Contains(out, r.list) {
+					t.Fatalf("exit %d, stdout %s, stderr %s; want a leg for the list", code, out, errw)
+				}
+				return
+			}
+			for _, part := range c.want {
+				if code != 1 || out != "" || !strings.Contains(errw, part) {
+					t.Fatalf("exit %d, stdout %q, stderr %s; want the refusal %q and no row for the job sign", code, out, errw, part)
+				}
+			}
+			// The whole train stops in its job stage: nothing changed is ever signed.
+			if c.name != "a shorter list" {
+				return
+			}
+			if failed, _ := w.train(r, passVerdict(t), false); failed != "stage" {
+				t.Fatalf("a re-run over a changed list stopped at %q, want stage", failed)
+			}
+		})
 	}
 }
 
@@ -1301,8 +1386,8 @@ func TestAResumeBuildsNothing(t *testing.T) {
 		w.staging(r)
 		before := w.state()
 		code, out, errw := w.staged("true")
-		if code != 0 || out != "version="+version+"\nbuilt=true\n" {
-			t.Fatalf("exit %d, stdout %q, stderr %s; want built=true", code, out, errw)
+		if code != 0 || out != "version="+version+"\nbuilt=true\nlist=false\n" {
+			t.Fatalf("exit %d, stdout %q, stderr %s; want built=true and list=false", code, out, errw)
 		}
 		code, out, errw = w.record()
 		bom, kit := "\nbom="+r.bom+"\n", "\nkit="+r.kit+"\n"
@@ -1465,7 +1550,7 @@ func TestChannelRefusesWhatItCannotRead(t *testing.T) {
 
 // train runs the jobs of release-train.yaml that this command holds, in their order, against the
 // stand-in origin, with the fixture as what the release builder writes: stage (built? build once,
-// push, record), sign (one leg per row: its content, then the shared action's signature), the
+// push, record with the list of this run, which is there when staged asked for it), sign (one leg per row: its content, then the shared action's signature), the
 // flight's check before its wipe, and publish (promote, channel). It returns the job that failed
 // and the outputs of record. resume is a dispatch with resume=true.
 func (w *world) train(r built, verdict string, resume bool) (string, map[string]string) {
@@ -1475,12 +1560,16 @@ func (w *world) train(r built, verdict string, resume bool) (string, map[string]
 	if code != 0 {
 		return "stage", rec
 	}
-	if out == "version="+version+"\nbuilt=false\n" {
+	list := filepath.Join(t.TempDir(), "images.txt")
+	if strings.HasSuffix(out, "\nlist=true\n") {
+		list = listFile(r)
+	}
+	if strings.Contains(out, "\nbuilt=false\n") {
 		if code, _, _ := w.stage(r.dir); code != 0 {
 			return "stage", rec
 		}
 	}
-	code, out, _ = w.record()
+	code, out, _ = w.recordWith(list)
 	if code != 0 {
 		return "stage", rec
 	}

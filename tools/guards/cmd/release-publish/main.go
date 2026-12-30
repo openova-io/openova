@@ -33,13 +33,17 @@
 // for a green check (any other is not measured). It prints version=<V>, the release version of
 // the candidate: one candidate is one version and a later cut a higher one.
 //
-// staged -candidate <id> -origin <host> -candidates <C> -resume <true|false> [-oras] prints
+// staged -candidate <id> -origin <host> -candidates <C> -resume <true|false> -key <public key> [-oras] [-cosign] prints
 // version=<V> and built=true when <C>/catalyst-bom:<id> is at the origin (pushed last, so the
 // candidate was staged whole: a stage exit, a candidate given again, a resume, a re-run; it is
 // never built a second time), else built=false. A resume (-resume true: its flight wiped the
 // environment already) builds nothing: of a candidate that was never staged it prints nothing and
 // refuses, before anything is built, because no check passed on it before the wipe, so it cannot
 // be promoted, and a resume does not spend the build of the job stage (up to 180 minutes) on it.
+// The third line is list=true when the image list must be built from the candidate's commit: to be
+// staged (built=false), or because the staged one does not verify with the release key, so record
+// compares it before the job sign signs it. It is list=false for a signed list and for a candidate
+// staged before the train wrote lists.
 //
 // stage -candidate <id> -release-dir <dir> -origin <host> -candidates <C> [-oras] pushes what the
 // release builder wrote into <dir> with the candidate's version: the provider packs and the kit of
@@ -56,13 +60,16 @@
 // not list, a release.yaml of another version, and a push after which the tag does not hold the
 // digest.
 //
-// record -candidate <id> -origin <host> -candidates <C> -key <public key> [-oras] [-cosign] reads
+// record -candidate <id> -origin <host> -candidates <C> -key <public key> [-list <file>] [-oras] [-cosign] reads
 // the staged candidate: its bill of materials at <C>/catalyst-bom:<id>, which must be the one this
 // command writes from its release.yaml, of the candidate's version, and the kit and every provider
 // pack at their tag <id>, each holding the digest that release.yaml lists, and the image list, which
 // must be one of this candidate; a candidate staged before the train wrote lists has none, and the
 // check before its installation builds the list itself. The list is signed, attested and checked like
-// the others and stays in the candidates repository: promote and channel do not move it. It prints version=,
+// the others and stays in the candidates repository: promote and channel do not move it. A list that
+// does not verify with the release key is handed to the job sign only when it is the one built from the
+// candidate's commit in this run, <file>: without <file>, or when one line differs, record refuses,
+// because a list that was changed after the stage would be signed as the candidate's own. It prints version=,
 // bom=, kit=, staged= (each <reference>:<id>@<digest>), unsigned= (the matrix of the job sign:
 // each staged artifact that is not ready, because it does not verify with the release key or has
 // no attestation), unattested= (each <reference>@<digest> without attestation) and sign=false
@@ -125,6 +132,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -166,9 +174,9 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = "usage: release-publish verdict -verdict <file> -candidate <id> | " +
-	"staged -candidate <id> -origin <host> -candidates <path> -resume <true|false> [-oras <program>] | " +
+	"staged -candidate <id> -origin <host> -candidates <path> -resume <true|false> -key <public key> [-oras <program>] [-cosign <program>] | " +
 	"stage -candidate <id> -release-dir <dir> -origin <host> -candidates <path> [-oras <program>] | " +
-	"record -candidate <id> -origin <host> -candidates <path> -key <public key> [-oras <program>] [-cosign <program>] | " +
+	"record -candidate <id> -origin <host> -candidates <path> -key <public key> [-list <file>] [-oras <program>] [-cosign <program>] | " +
 	"content -ref <reference> -digest <digest> -dest <dir> [-oras <program>] | " +
 	"check -candidate <id> -origin <host> -candidates <path> -bom <digest> -kit <digest> -key <public key> [-oras <program>] [-cosign <program>] | " +
 	"images -candidate <id> -origin <host> -candidates <path> -key <public key> -dest <file> [-oras <program>] [-cosign <program>] | " +
@@ -387,12 +395,13 @@ type item struct{ kind, path, cand, digest string }
 
 // plan is a release and the items of it the train moves: the provider packs in the order of
 // release.yaml, the kit, and last the bill of materials. images is the candidate's image list, which
-// is staged and signed with them and never promoted; nil for a candidate that has none.
+// is staged and signed with them and never promoted, and list its bytes; nil for a candidate that has none.
 type plan struct {
 	r      release
 	raw    []byte
 	items  []item
 	images *item
+	list   []byte
 }
 
 // staged are the items at the candidate's tag: those the train moves, and after them the image list.
@@ -593,7 +602,7 @@ func sigTags(digest string) (sig, att string) {
 type opts struct {
 	g                                            registry
 	cand, cands, dir, verdict, bom, kit, ch, ref string
-	digest, dest, resume                         string
+	digest, dest, resume, list                   string
 }
 
 func parse(name string, args []string, errw io.Writer, need ...string) (*opts, error) {
@@ -608,6 +617,9 @@ func parse(name string, args []string, errw io.Writer, need ...string) (*opts, e
 	}
 	fs.StringVar(&o.g.oras, "oras", "oras", "the oras program")
 	fs.StringVar(&o.g.cosign, "cosign", "cosign", "the cosign program")
+	if name == "record" {
+		fs.StringVar(&o.list, "list", "", "the image list built from the candidate's commit in this run")
+	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return nil, errors.New(usage)
 	}
@@ -620,7 +632,7 @@ func parse(name string, args []string, errw io.Writer, need ...string) (*opts, e
 }
 
 func staged(args []string, out, errw io.Writer) error {
-	o, err := parse("staged", args, errw, "candidate", "origin", "candidates", "resume")
+	o, err := parse("staged", args, errw, "candidate", "origin", "candidates", "resume", "key")
 	if err != nil {
 		return err
 	}
@@ -643,7 +655,16 @@ func staged(args []string, out, errw io.Writer) error {
 		return refuse("this resume builds nothing and fires nothing: the candidate %s was never staged (%s/%s is not at the origin), so no check passed on it before the wipe and it cannot be promoted; the environment its flight wiped stays wiped: install by hand with docs/RUNBOOKS.md section 0.7",
 			o.cand, o.g.origin, bom)
 	}
-	_, err = fmt.Fprintf(out, "version=%s\nbuilt=%t\n", version, found)
+	list := !found
+	if found {
+		it := imagesItem(o.cands, "")
+		d, has, err := o.g.resolve(it.cand + ":" + o.cand)
+		if err != nil {
+			return err
+		}
+		list = has && !o.g.signed(it.cand+"@"+d)
+	}
+	_, err = fmt.Fprintf(out, "version=%s\nbuilt=%t\nlist=%t\n", version, found, list)
 	return err
 }
 
@@ -811,15 +832,14 @@ func readStaged(g registry, cand, cands string) (plan, error) {
 			return plan{}, refuse("%s/%s:%s holds %s, not %s that its bill of materials lists", g.origin, it.cand, cand, got, it.digest)
 		}
 	}
-	var list []byte
-	if p.images, list, err = stagedImages(g, cand, cands); err != nil {
+	if p.images, p.list, err = stagedImages(g, cand, cands); err != nil {
 		return plan{}, err
 	}
 	if p.images == nil {
 		say(g.errw, "release-publish: the candidate %s has no image list: the check before its installation builds the list itself\n", cand)
 		return p, nil
 	}
-	if _, _, err := imageList(list, cand, g.origin+"/"+p.images.cand+":"+cand); err != nil {
+	if _, _, err := imageList(p.list, cand, g.origin+"/"+p.images.cand+":"+cand); err != nil {
 		return plan{}, err
 	}
 	return p, nil
@@ -864,6 +884,38 @@ func readinessOf(g registry, p plan) ([]readiness, error) {
 	return all, nil
 }
 
+// sameList refuses the unsigned image list of p when it is not the one built from the candidate's
+// commit in this run, the file built names; "" names none.
+func sameList(origin, cand string, p plan, built string) error {
+	at := fmt.Sprintf("the image list %s/%s:%s is not signed with the release key", origin, p.images.cand, cand)
+	if built == "" {
+		return refuse("%s, and this command was given no list built from the commit to compare it with (-list): run release-train.yaml for the candidate, which builds that list, compares and signs", at)
+	}
+	want, err := os.ReadFile(built) // #nosec G304 -- the list the step before wrote
+	if err != nil {
+		return refuse("%s, and the list built from the commit cannot be read: %v", at, err)
+	}
+	const cut = "; nothing is signed: the list was changed after it was staged, or the scripts that write it have changed since. Cut a new candidate"
+	if !bytes.Equal(want, p.list) {
+		has, wants := strings.SplitAfter(string(p.list), "\n"), strings.SplitAfter(string(want), "\n")
+		n := 0
+		for n < len(has) && n < len(wants) && has[n] == wants[n] {
+			n++
+		}
+		line := func(lines []string) string {
+			if n >= len(lines) || lines[n] == "" {
+				return "its end"
+			}
+			return strconv.Quote(lines[n])
+		}
+		return refuse("%s and is not the one its commit gives: line %d is %s, the commit gives %s%s", at, n+1, line(has), line(wants), cut)
+	}
+	if blobs := fileBlobs("images.txt", want); digestOf(blobs[len(blobs)-1]) != p.images.digest {
+		return refuse("%s and its manifest %s is not the one this command writes for its lines (%s)%s", at, p.images.digest, digestOf(blobs[len(blobs)-1]), cut)
+	}
+	return nil
+}
+
 func record(args []string, out, errw io.Writer) error {
 	o, err := parse("record", args, errw, "candidate", "origin", "candidates", "key")
 	if err != nil {
@@ -886,6 +938,11 @@ func record(args []string, out, errw io.Writer) error {
 	for _, s := range states {
 		if s.ready() {
 			continue
+		}
+		if p.images != nil && s.it == *p.images && !s.signed {
+			if err := sameList(o.g.origin, o.cand, p, o.list); err != nil {
+				return err
+			}
 		}
 		rows = append(rows, row{o.g.origin + "/" + s.it.cand, s.it.digest})
 		if s.att == "" {
