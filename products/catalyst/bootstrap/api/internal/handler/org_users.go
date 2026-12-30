@@ -53,6 +53,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -100,6 +102,16 @@ func (h *Handler) SetOrgDeps(deps OrgDeps) { h.orgDeps = deps }
 // unknown; 422 if the resolved tenant is not Organization-tier (otech-tier
 // admins use the existing UserAccess CRD surface).
 func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (store.TenantRegistration, bool) {
+	// A session of no Organization names one here in a header. Only a
+	// sovereign-admin may name any; on an Organization's host, where
+	// OrgScopeGuard has checked the person, it may name that one (below).
+	claims := auth.ClaimsFromContext(r.Context())
+	hostScope, onOrgHost := h.resolveOrgScope(r)
+	mustMatchHost := claims != nil && !claimsAreOrgScoped(claims) && !orgaccess.IsSovereignAdmin(claims)
+	if mustMatchHost && !onOrgHost {
+		writeSovereignAdminRequired(w)
+		return store.TenantRegistration{}, false
+	}
 	if h.tenants == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "tenant-registry-unavailable",
@@ -138,8 +150,8 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	// header; a malicious customer could forge a sibling org's host to read
 	// another Organization's users/roles. Bind the resolved tenant to the
 	// session's `org` claim (stamped from the request host at PIN-verify,
-	// which the customer cannot forge). A Sovereign-admin session has no
-	// org claim and is unaffected (it may legitimately operate any Org).
+	// which the customer cannot forge). A sovereign-admin's session has no
+	// org claim and may operate any Organization.
 	//
 	// FAIL CLOSED (#5516). This check used to read
 	// `sessionOrg != "" && resolvedSlug != "" && sessionOrg != resolvedSlug`,
@@ -158,7 +170,11 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	// the claim it is compared against (slug-from-host, falling back to the
 	// tenant id), so the producer of the claim and this consumer of it can
 	// never disagree about what the Org is called.
-	if claims := auth.ClaimsFromContext(r.Context()); claimsAreOrgScoped(claims) {
+	if mustMatchHost && hostScope.TenantID != t.TenantID {
+		writeSovereignAdminRequired(w)
+		return store.TenantRegistration{}, false
+	}
+	if claimsAreOrgScoped(claims) {
 		sessionOrg := strings.ToLower(strings.TrimSpace(claims.Org))
 		boundOrg := strings.ToLower(strings.TrimSpace(orgSlugFromHost(host)))
 		if boundOrg == "" {
@@ -298,13 +314,30 @@ func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleListOrgUsers — GET /api/v1/org/users.
+//
+// owners are the people the Organization's own record lists, with their role;
+// items are the people added through the user routes.
 func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
 	if !ok {
 		return
 	}
+	owners, err := orgAccess(h).OwnersOf(r.Context(), orgaccess.Scope{
+		Org: orgSlugFromHost(tenant.Host), TenantID: tenant.TenantID, Namespace: tenant.OrganizationNamespace,
+	})
+	if err != nil {
+		h.log.Error("org-users: the Organization's owners could not be read", "tenant", tenant.TenantID, "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":  "org-membership-unavailable",
+			"detail": "the people of this Organization could not be read; try again",
+		})
+		return
+	}
+	if owners == nil {
+		owners = []orgroster.Person{}
+	}
 	if h.orgDeps.UserProvisionStore == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []orgUserResponse{}})
+		writeJSON(w, http.StatusOK, map[string]any{"owners": owners, "items": []orgUserResponse{}})
 		return
 	}
 	rows := h.orgDeps.UserProvisionStore.List(tenant.TenantID)
@@ -312,7 +345,7 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range rows {
 		out = append(out, recordToResponse(rec))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, map[string]any{"owners": owners, "items": out})
 }
 
 // HandleDeleteOrgUser — DELETE /api/v1/org/users/{uuid}.

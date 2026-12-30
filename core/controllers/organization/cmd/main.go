@@ -42,6 +42,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 var scheme = runtime.NewScheme()
@@ -64,7 +65,23 @@ func main() {
 		probeAddr               string
 		enableLeaderElection    bool
 		orgFenceAllowNamespaces string
+		agentSpace              bool
+		agentSpaceEnabled       bool
 	)
+	// AIP-204 — the per-Organization space on the agent platform is written by
+	// a Deployment of its own running this binary with --agent-space, so the
+	// Organization controller never mounts the agent platform's certificates
+	// and an Organization is created whether the agent platform is installed,
+	// healthy or neither.
+	flag.BoolVar(&agentSpace, "agent-space", false,
+		"Run only the agent-space reconciler (needs CATALYST_AGENT_SPACE_API_URL and the agent platform's mounted certificates).")
+	// Whether that Deployment is installed (the chart's
+	// controllers.organization.agentSpace.enabled). Off: no one else removes
+	// the agent-space finalizer, so this controller drops it after its own
+	// teardown when an Organization is deleted. On: the agent-space Deployment
+	// owns it and this controller waits, with the wait in the status.
+	flag.BoolVar(&agentSpaceEnabled, "agent-space-enabled", true,
+		"The agent-space Deployment is installed and owns the agent-space finalizer; false makes this controller drop that finalizer on delete.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true,
@@ -80,6 +97,10 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	log := ctrl.Log.WithName("organization-controller")
+
+	if agentSpace {
+		os.Exit(runAgentSpace(metricsAddr, probeAddr, enableLeaderElection))
+	}
 
 	fenceNamespaces, fenceErr := gitops.ParseOrgFenceAllowNamespaces(orgFenceAllowNamespaces)
 	if fenceErr != nil {
@@ -116,13 +137,14 @@ func main() {
 	// at runtime. Per Inviolable Principle #4, env-driven.
 	envRegionProvider := strings.TrimSpace(os.Getenv("CLOUD_PROVIDER"))
 	envRegionCode := envOr("CATALYST_ENV_REGION_CODE", "mee")
-	chartVer := envOr("CATALYST_VCLUSTER_CHART_VERSION", "0.33.4")
+	chartVer := envOr("CATALYST_VCLUSTER_CHART_VERSION", "0.33.401")
 	helmRepoName := envOr("CATALYST_VCLUSTER_HELMREPO_NAME", "loft")
 	helmRepoNs := envOr("CATALYST_VCLUSTER_HELMREPO_NAMESPACE", "vcluster-system")
-	// #3760 (Refs #3376 #3754): the Sovereign-local Harbor host the per-Org
-	// vCluster images pull through (proxy-cache). Default harbor.openova.io;
-	// cutover Step-04 flips it to harbor.<sovereign-fqdn>. Without proxying,
-	// the harbor-proxy-pull Kyverno ClusterPolicy DENIES the StatefulSet.
+	// #3760 (Refs #3376 #3754): the registry host the per-Org vCluster images
+	// pull through (proxy-cache). Without proxying, the harbor-proxy-pull
+	// Kyverno ClusterPolicy DENIES the StatefulSet. After the cutover the
+	// variables document names the Sovereign's own host instead
+	// (internal/controller/image_registry.go).
 	vclusterImageRegistry := envOr("CATALYST_VCLUSTER_IMAGE_REGISTRY", "harbor.openova.io")
 	branch := envOr("CATALYST_GITEA_BRANCH", "main")
 	// PR #3700 §4.3 — per-Org vCluster Flux loop. The in-cluster Gitea URL
@@ -265,10 +287,21 @@ func main() {
 	// OpenBao, where catalyst-api reads them at run time. The store logs in
 	// with Kubernetes auth (role iacbootstrap.Role, the projected token of
 	// audience openbao); no OpenBao token is read from the environment.
+	// The address and the listener CA come from the chart (SEC-330): the
+	// address follows the store's listener stage, the CA is ca.crt of the
+	// ConfigMap openbao-listener-ca. Neither the stage nor the address given
+	// refuses the start: there is no default (storetls.Listener).
+	openbaoStage, openbaoAddr, err := storetls.Listener(
+		strings.TrimSpace(os.Getenv("OPENBAO_LISTENER_STAGE")), strings.TrimSpace(os.Getenv("OPENBAO_ADDR")))
+	if err != nil {
+		log.Error(err, "the store's listener")
+		os.Exit(1)
+	}
 	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
-		Addr:      iacbootstrap.DefaultOpenBaoAddr,
+		Addr:      openbaoAddr,
 		Role:      iacbootstrap.Role,
 		TokenFile: iacbootstrap.TokenFile,
+		CAFile:    envOr("OPENBAO_CA_FILE", storetls.DefaultCAFile),
 	})
 	// The administrator's token creates the robots; each robot mints its
 	// own token by Basic auth (Gitea refuses a token on that route).
@@ -315,6 +348,7 @@ func main() {
 		Log:                       log.WithName("reconciler"),
 		Keycloak:                  liveKC,
 		PerOrgRealmEnabled:        perOrgRealmEnabled,
+		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
 		HostCluster:               hostCluster,
@@ -325,6 +359,8 @@ func main() {
 		VClusterHelmRepoNamespace: helmRepoNs,
 		VClusterImageRegistry:     vclusterImageRegistry,
 		OrgFenceAllowNamespaces:   fenceNamespaces,
+		OpenBaoAddr:               openbaoAddr,
+		OpenBaoListenerStage:      openbaoStage,
 		OrgKeycloakChartVersion:   strings.TrimSpace(os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER")),
 		Branch:                    branch,
 		GiteaInClusterURL:         giteaInClusterURL,
@@ -499,6 +535,46 @@ func main() {
 		log.Error(err, "manager start")
 		os.Exit(1)
 	}
+}
+
+// runAgentSpace runs the agent-space reconciler alone (AIP-204): it reads
+// only CATALYST_AGENT_SPACE_API_URL and the agent platform's certificates the
+// chart mounts into its own Pod, under a leader-election lease of its own.
+func runAgentSpace(metricsAddr, probeAddr string, enableLeaderElection bool) int {
+	log := ctrl.Log.WithName("organization-agent-space")
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress: probeAddr,
+		LeaderElection:         enableLeaderElection,
+		LeaderElectionID:       "organization-agent-space.orgs.openova.io",
+	})
+	if err != nil {
+		log.Error(err, "manager init")
+		return 1
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		log.Error(err, "healthz")
+		return 1
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		log.Error(err, "readyz")
+		return 1
+	}
+	if err := (&controller.AgentSpaceReconciler{
+		Client: mgr.GetClient(),
+		Log:    log,
+	}).SetupWithManager(mgr); err != nil {
+		log.Error(err, "agent-space reconciler setup")
+		return 1
+	}
+	log.Info("organization agent-space reconciler starting",
+		"agent_space_api_url", os.Getenv(controller.AgentSpaceAPIURLEnv))
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		log.Error(err, "manager start")
+		return 1
+	}
+	return 0
 }
 
 func mustEnv(key string, log interface {

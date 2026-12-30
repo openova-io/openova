@@ -24,8 +24,11 @@ const defaultDeploymentsDir = "/var/lib/catalyst/deployments"
 // storeRecords reads the deployment store for the network registry (#7938).
 type storeRecords struct{ st *store.Store }
 
+// registryRecord is what the registry reads of a store record: id, status,
+// owner and the request as the handler restores it (fromRecord), whose regions
+// give the deployment's provider groups.
 func registryRecord(rec store.Record) lifecycle.DeploymentRecord {
-	return lifecycle.DeploymentRecord{ID: rec.ID, Status: rec.Status, OwnerEmail: rec.OwnerEmail}
+	return lifecycle.DeploymentRecord{ID: rec.ID, Status: rec.Status, OwnerEmail: rec.OwnerEmail, Request: rec.Request.ToProvisionerRequest()}
 }
 
 func (s storeRecords) Load(id string) (lifecycle.DeploymentRecord, error) {
@@ -84,10 +87,11 @@ func newNetworkRegistry(log *slog.Logger, h *handler.Handler) *lifecycle.Network
 // with the same intent dependencies (CTL-180). With them it starts the
 // writer of the Environment files (CTL-182), and it does the same for the
 // access routes and the live grants (CTL-210), whose dependencies also
-// commit the owner's grant at start (runBakeTimeOwnerSeed). Last, it commits
-// the console sidebar a sovereign-admin saved in the cluster before its route
-// committed to Git (CTL-222).
-func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
+// commit the owner's grant at start (runBakeTimeOwnerSeed), which is retried
+// until it succeeds or srv begins to shut down (SOV-658). Last, it
+// commits the console sidebar a sovereign-admin saved in the cluster before its
+// route committed to Git (CTL-222).
+func setK8sCache(srv *http.Server, log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
 	apps := newApplicationIntent(log, f, os.Getenv)
@@ -105,7 +109,9 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	access := newAccessIntent(log, f, apps.deps)
 	h.SetAccessIntent(access.get)
 	go access.start(context.Background())
-	go runBakeTimeOwnerSeed(context.Background(), log, access.get)
+	serverCtx, stop := context.WithCancel(context.Background())
+	srv.RegisterOnShutdown(stop)
+	go runBakeTimeOwnerSeed(serverCtx, log, access.get)
 	sidebar := newSettingAdoption(log, f, apps.deps, intent.ConsoleSidebar)
 	go func() { _ = sidebar.run(context.Background(), settingRetryFirst, settingRetryMax) }()
 }

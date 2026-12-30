@@ -99,7 +99,7 @@ func renderOffer(t *testing.T, d *offer.Document, plan, mode, cpu, mem, disk str
 	t.Helper()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan,
 		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
-		OverageMode: mode, GrowCeilingCPU: cpu, GrowCeilingMemory: mem, GrowCeilingDisk: disk, Offer: d})
+		OverageMode: mode, GrowCeilingCPU: cpu, GrowCeilingMemory: mem, GrowCeilingDisk: disk, Offer: d, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(plan=%q mode=%q): %v", plan, mode, err)
 	}
@@ -166,6 +166,164 @@ func withoutPodSecurityLabels(t *testing.T, out map[string][]byte) map[string][]
 	return cp
 }
 
+// listenerTLSEdits are the edits SEC-330 made to the rendered bytes, each a
+// pair of the text the render carries now and the text it carried before:
+// the store's netpol egress moved to the TLS listener, 8202, and the
+// Organization's SecretStore dials https and trusts the listener CA.
+var listenerTLSEdits = [][2]string{
+	{"    # library (platform/secrets-lib) log in and write at OpenBao on the ports\n" +
+		"    # it serves at the listener stage (SEC-330, storetls.ServedPorts): the plain\n" +
+		"    # 8200 and the TLS 8202 at the two transitional stages, where a chart pinned\n" +
+		"    # before the stage still dials 8200, and 8202 alone at tls. They dial it\n" +
+		"    # here at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc,\n" +
+		"    # which ClusterMesh routes to that region's server Pods. The cluster label term\n",
+		"    # library (platform/secrets-lib) log in and write at OpenBao on 8200, here\n" +
+			"    # at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc, which\n" +
+			"    # ClusterMesh routes to that region's server Pods. The cluster label term\n"},
+	{"# only the stage's ports. The pods the vCluster syncs", "# only 8200. The pods the vCluster syncs"},
+	{"- port: \"8202\"\n              protocol: TCP", "- port: \"8200\"\n              protocol: TCP"},
+	{"      server: \"https://openbao.openbao.svc.cluster.local:8202\"\n" +
+		"      caProvider:\n        type: ConfigMap\n        name: openbao-listener-trust\n        key: ca.crt\n",
+		"      server: \"http://openbao.openbao.svc.cluster.local:8200\"\n"},
+}
+
+// listenerTrustDoc starts the mirror ConfigMap SEC-330 appended to the
+// Organization's store file, the last document of that file and of its copy.
+const listenerTrustDoc = "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: openbao-listener-trust\n"
+
+// withoutListenerTLS returns a copy of out with the SEC-330 edits undone in
+// every file that carries them (the region baseline trees copy the host
+// files, addRegionBaselineTrees). It fails when an edit or the ConfigMap
+// document is not in the render, so a digest of the copy proves the render is
+// the older bytes plus exactly those edits.
+func withoutListenerTLS(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	for _, e := range listenerTLSEdits {
+		n := 0
+		for k, v := range cp {
+			if c := strings.Count(string(v), e[0]); c > 0 {
+				n += c
+				cp[k] = []byte(strings.ReplaceAll(string(v), e[0], e[1]))
+			}
+		}
+		if n == 0 {
+			t.Fatalf("the render does not carry %q", e[0])
+		}
+	}
+	n := 0
+	for k, v := range cp {
+		if i := strings.Index(string(v), listenerTrustDoc); i >= 0 {
+			n++
+			cp[k] = v[:i]
+		}
+	}
+	if n == 0 {
+		t.Fatal("no file carries the listener trust Certificate")
+	}
+	return cp
+}
+
+// clusterDNSPeers are the lines that bind the DNS egress rule of the
+// Organization's NetworkPolicy to the DNS pods; the older rule was the bare
+// port list with the comment dnsAnyAddress.
+const clusterDNSPeers = "    # DNS resolution: the DNS pods of the cluster and of the virtual cluster,\n" +
+	"    # and no other address.\n" +
+	"    - to:\n" +
+	"        - namespaceSelector:\n" +
+	"            matchLabels:\n" +
+	"              kubernetes.io/metadata.name: kube-system\n" +
+	"          podSelector:\n" +
+	"            matchLabels:\n" +
+	"              k8s-app: kube-dns\n" +
+	"        - namespaceSelector:\n" +
+	"            matchLabels:\n" +
+	"              kubernetes.io/metadata.name: kube-system\n" +
+	"          podSelector:\n" +
+	"            matchLabels:\n" +
+	"              k8s-app: vcluster-kube-dns\n" +
+	"      ports:\n"
+
+const dnsAnyAddress = "    # DNS resolution (cluster CoreDNS).\n    - ports:\n"
+
+// withoutClusterDNSPeers returns a copy of out with that one edit undone in
+// every file that carries it. It fails when no file does, so a digest of the
+// copy proves the render is the older bytes plus exactly that edit.
+func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), clusterDNSPeers)
+		cp[k] = []byte(strings.ReplaceAll(string(v), clusterDNSPeers, dnsAnyAddress))
+	}
+	if n == 0 {
+		t.Fatal("no file binds the DNS egress rule to the DNS pods")
+	}
+	return cp
+}
+
+// wrapperHead is what the wrapper chart added to the virtual cluster's values:
+// the one key every value lies below.
+const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
+    # vcluster: every value below belongs to that subchart.
+    vcluster:
+`
+
+// chartNameNote is the comment above the release's chart name.
+const chartNameNote = `      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
+`
+
+// withoutWrapperChart takes the wrapper chart out of the virtual cluster's
+// release: its two comments, and every value two columns to the left. So the
+// digests also hold that the wrapper changed no value and nothing above the
+// values, the release's identity included.
+func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const file = "vcluster/vcluster.yaml"
+	head, values, ok := strings.Cut(string(out[file]), wrapperHead)
+	if !ok || strings.Count(head, chartNameNote) != 1 {
+		t.Fatal("the virtual cluster's release does not install the wrapper chart with its values below the key vcluster")
+	}
+	lines := strings.SplitAfter(values, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if !strings.HasPrefix(l, "      ") {
+			t.Fatalf("%s: %q lies outside the key vcluster", file, l)
+		}
+		lines[i] = l[2:]
+	}
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	cp[file] = []byte(strings.Replace(head, chartNameNote, "", 1) + strings.Join(lines, ""))
+	return cp
+}
+
+// withoutKindLabel returns a copy of out without the namespace's label of the
+// Organization's kind, which it requires once, as a customer's.
+func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const file, label = "vcluster/namespace.yaml", "    openova.io/organization-kind: customer\n"
+	if n := strings.Count(string(out[file]), label); n != 1 {
+		t.Fatalf("%s carries the label of the kind %d times, want once", file, n)
+	}
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	cp[file] = []byte(strings.Replace(string(out[file]), label, "", 1))
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
@@ -175,7 +333,13 @@ func withoutPodSecurityLabels(t *testing.T, out map[string][]byte) map[string][]
 // external-secrets.io/v1 instead of v1beta1 (SEC-262). So moving to the
 // committed offer changes nothing until an offer is published. The
 // digest is taken without the namespace's three pod security labels, which came
-// later (CMP-068); withoutPodSecurityLabels requires each of them once.
+// later (CMP-068); withoutPodSecurityLabels requires each of them once. It is
+// also taken without the store's listener TLS, which came later (SEC-330);
+// withoutListenerTLS requires each of its edits. It is taken without the
+// DNS pods the egress rule for port 53 is bound to, which came later as well;
+// withoutClusterDNSPeers requires them. It is taken without the wrapper chart of
+// the virtual cluster; withoutWrapperChart requires it. Last, it is taken
+// without the label of the Organization's kind; withoutKindLabel requires it.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -213,7 +377,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutPodSecurityLabels(t, a)); got != c.digest {
+		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, a)))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}
@@ -480,7 +644,7 @@ func TestRender_PlanSlugNotALabelValueWritesNothing(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: c.slug,
-				SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", Offer: c.d})
+				SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", Offer: c.d, OpenBaoListenerStage: "tls"})
 			var bad *InvalidPlanLabelError
 			if !errors.As(err, &bad) || bad.Slug != c.want {
 				t.Fatalf("Render(plan=%q) error = %v, want an InvalidPlanLabelError naming %q", c.slug, err, c.want)
@@ -585,7 +749,7 @@ func TestRender_GrowBlockOfTheOffer(t *testing.T) {
 		// A spend-limit stop has nothing to hold on a package that may not grow.
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 			SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
-			OverageMode: OverageModeGrow, OverageStoppedUntil: "2026-12-31T00:00:00Z", Offer: d})
+			OverageMode: OverageModeGrow, OverageStoppedUntil: "2026-12-31T00:00:00Z", Offer: d, OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatal(err)
 		}

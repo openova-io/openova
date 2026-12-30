@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 )
 
 // kitDir is the folder of the kit under the root of a tree.
@@ -31,6 +33,10 @@ type env struct {
 	kyverno          string
 	imagePath        string
 	helmRepos        string
+	configMaps       []obj    // those of the kit, substituted
+	duplicates       []string // mappings of a render that hold a key twice
+	types            []string // values a chart does not take in the type Flux delivers (valuetypes.go)
+	switchedOff      []string // patches this value set switches off (targetsSelect)
 }
 
 // release is one HelmRelease of the kit and the objects its render holds.
@@ -165,6 +171,12 @@ func (e *env) renderKit() ([]release, error) {
 	for _, v := range e.vars {
 		vargs = append(vargs, "-vars", v)
 	}
+	e.configMaps = nil
+	for _, f := range files {
+		if err := e.readConfigMaps(filepath.Join(dir, f), vargs); err != nil {
+			return nil, fmt.Errorf("%s: %v", f, err)
+		}
+	}
 	var out []release
 	for _, f := range files {
 		path := filepath.Join(dir, f)
@@ -178,15 +190,14 @@ func (e *env) renderKit() ([]release, error) {
 		if len(bytes.TrimSpace(text)) == 0 {
 			continue
 		}
-		sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
+		hrs, written, err := e.substitute(text, vargs)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", f, err)
 		}
-		hrs, err := e.objects(sub)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", f, err)
-		}
-		for _, hr := range hrs {
+		for i, hr := range hrs {
+			if err := e.judgeTypes(f, written[i], hr, charts); err != nil {
+				return nil, err
+			}
 			if dig(hr, "spec", "suspend") == true {
 				continue
 			}
@@ -201,6 +212,27 @@ func (e *env) renderKit() ([]release, error) {
 		return nil, fmt.Errorf("the kit %s holds no HelmRelease", kitDir)
 	}
 	return out, nil
+}
+
+// readConfigMaps keeps the ConfigMaps of a kit file, substituted: a release may
+// read its values from one (fluxvalues). A path that is not a file is refused by
+// the caller's loop over the releases.
+func (e *env) readConfigMaps(path string, vargs []string) error {
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of the kit
+	if err != nil || !bytes.Contains(b, []byte("kind: ConfigMap")) {
+		return nil
+	}
+	text, err := e.cmd(nil, "", nil, "yq", `select(.kind == "ConfigMap") | ... comments=""`, path)
+	if err != nil || len(bytes.TrimSpace(text)) == 0 {
+		return err
+	}
+	sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
+	if err != nil {
+		return err
+	}
+	cms, err := e.objects(sub)
+	e.configMaps = append(e.configMaps, cms...)
+	return err
 }
 
 var chartName = regexp.MustCompile(`(?m)^name:\s*(\S+)\s*$`)
@@ -228,8 +260,8 @@ func chartDirs(root string) (map[string]string, error) {
 	return out, nil
 }
 
-// render renders one HelmRelease as Flux installs it.
-func (e *env) render(file string, hr obj, charts map[string]string) (release, error) {
+// template returns the release of a HelmRelease and the text Helm renders for it.
+func (e *env) template(file string, hr obj, charts map[string]string) (release, []byte, error) {
 	r := release{file: file, name: str(dig(hr, "metadata", "name")), namespace: str(dig(hr, "metadata", "namespace")),
 		chart: str(dig(hr, "spec", "chart", "spec", "chart"))}
 	if r.namespace == "" {
@@ -248,18 +280,22 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	}
 	dir := charts[r.chart]
 	if dir == "" {
-		return r, fmt.Errorf("%s: no chart folder for %q", file, r.chart)
+		return r, nil, fmt.Errorf("%s: no chart folder for %q", file, r.chart)
 	}
 	if err := e.dependencies(dir); err != nil {
-		return r, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
+		return r, nil, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
 	}
-	values, err := json.Marshal(orEmpty(dig(hr, "spec", "values")))
+	merged, err := fluxvalues.Of(hr, e.configMaps, e.objects)
 	if err != nil {
-		return r, err
+		return r, nil, fmt.Errorf("%s: %s: %v", file, r.chart, err)
+	}
+	values, err := json.Marshal(merged)
+	if err != nil {
+		return r, nil, err
 	}
 	vfile := filepath.Join(e.work, "values.json")
 	if err := os.WriteFile(vfile, values, 0o600); err != nil {
-		return r, err
+		return r, nil, err
 	}
 	// The flags of the kit render, scripts/check-freshprov-image-registry.sh render_chart
 	// (its RENDER_CLUSTER: the Kubernetes of a Sovereign and the seven Gateway API kinds
@@ -268,8 +304,22 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
 		"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy", "--skip-schema-validation")
 	if err != nil {
-		return r, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
+		return r, nil, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
 	}
+	return r, text, nil
+}
+
+// render renders one HelmRelease as Flux installs it.
+func (e *env) render(file string, hr obj, charts map[string]string) (release, error) {
+	r, text, err := e.template(file, hr, charts)
+	if err != nil {
+		return r, err
+	}
+	dup, err := e.duplicateKeys(file, r.chart, text)
+	if err != nil {
+		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
+	}
+	e.duplicates = append(e.duplicates, dup...)
 	objects, err := e.objects(text)
 	if err != nil {
 		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
@@ -306,13 +356,6 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 		}
 	}
 	return r, nil
-}
-
-func orEmpty(v any) any {
-	if v == nil {
-		return obj{}
-	}
-	return v
 }
 
 // testFiltered reports whether the release's spec.test.filters leave the test
@@ -479,7 +522,8 @@ func (e *env) postRender(hr obj, objects []obj) ([]obj, error) {
 			}
 			kust[field] = v
 		}
-		if err := e.targetsSelect(i, objects, list(kust["patches"])); err != nil {
+		release := str(dig(hr, "metadata", "name"))
+		if err := e.targetsSelect(release, i, objects, list(kust["patches"])); err != nil {
 			return nil, err
 		}
 		var err error
@@ -502,7 +546,14 @@ const targetProbe = "kit-policies.openova.io/target-probe"
 // has them. Each target is probed the way kustomize selects: the patches before
 // it, which may add the label or the annotation it selects by, then an
 // annotation added to every object the target selects.
-func (e *env) targetsSelect(i int, objects []obj, patches []any) error {
+//
+// A slot may switch a patch by the value set: an earlier patch of the release
+// writes an annotation from a variable, and the target asks for one value of
+// it. Where the value set writes another value, the target is probed a second
+// time on the objects as they are with the switch on (switchOn). It must select
+// an object then: only the switch itself may be the reason that it selects
+// none. Such a patch is reported as SWITCHED OFF.
+func (e *env) targetsSelect(release string, i int, objects []obj, patches []any) error {
 	for j, p := range patches {
 		raw := dig(p, "target")
 		if raw == nil {
@@ -516,22 +567,67 @@ func (e *env) targetsSelect(i int, objects []obj, patches []any) error {
 			return fmt.Errorf("postRenderer %d, patch %d: its target %s is not a selector", i, j, t)
 		}
 		probe := obj{"target": raw, "patch": fmt.Sprintf(`[{"op": "add", "path": "/metadata/annotations", "value": {%q: "selected"}}]`, targetProbe)}
-		kust := obj{"patches": append(append([]any{}, patches[:j]...), probe)}
-		built, err := e.kustomize(fmt.Sprintf("post-%d-target-%d", i, j), objects, kust)
+		name := fmt.Sprintf("post-%d-target-%d", i, j)
+		selected, err := e.selects(name, objects, append(append([]any{}, patches[:j]...), probe))
 		if err != nil {
 			return err
 		}
-		selected := 0
-		for _, o := range built {
-			if str(dig(o, "metadata", "annotations", targetProbe)) == "selected" {
-				selected++
+		if selected {
+			continue
+		}
+		patched, err := e.kustomize(name, objects, obj{"patches": patches[:j]})
+		if err != nil {
+			return err
+		}
+		if switchOn(objects, patched, str(dig(raw, "annotationSelector"))) {
+			if selected, err = e.selects(name, patched, []any{probe}); err != nil {
+				return err
 			}
 		}
-		if selected == 0 {
+		if !selected {
 			return fmt.Errorf("postRenderer %d, patch %d: its target %s selects no rendered object, so kustomize would skip the patch", i, j, t)
 		}
+		e.switchedOff = append(e.switchedOff, fmt.Sprintf("release %s, postRenderer %d, patch %d: this value set gives the annotation of its target %s another value", release, i, j, t))
 	}
 	return nil
+}
+
+// selects says whether the last of patches, a probe, reaches an object.
+func (e *env) selects(name string, objects []obj, patches []any) (bool, error) {
+	built, err := e.kustomize(name, objects, obj{"patches": patches})
+	if err != nil {
+		return false, err
+	}
+	for _, o := range built {
+		if str(dig(o, "metadata", "annotations", targetProbe)) == "selected" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// switchOn gives the annotation a selector "key=value" names that value on
+// every object of patched that carries the key with another one, and says
+// whether there was any. The key must come from a patch of the release: an
+// annotation the chart itself renders is no switch.
+func switchOn(rendered, patched []obj, selector string) bool {
+	k, value, ok := strings.Cut(selector, "=")
+	if !ok || strings.ContainsAny(k, "!, ") || strings.ContainsAny(value, "=, ") {
+		return false
+	}
+	for _, o := range rendered {
+		if dig(o, "metadata", "annotations", k) != nil {
+			return false
+		}
+	}
+	on := false
+	for _, o := range patched {
+		if a, ok := dig(o, "metadata", "annotations").(obj); ok && a[k] != nil {
+			a[k] = value
+			on = true
+		}
+	}
+	return on
 }
 
 // kustomize builds the objects with the patches and images of kust, in a

@@ -231,63 +231,95 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 // Plan holds the writes of one request's backing list. The install route judges every element first and plans
 // its write here; it makes the writes (Writes) only after the whole list is judged, so a refused element
 // leaves no provider Application and no Context behind. Plan itself writes nothing to the cluster.
-type Plan struct {
-	writes []PlannedWrite
-	// reused maps the namespace/name of each instance the request reuses to the element that reuses it.
-	reused map[string]int
-}
+type Plan struct{ writes []PlannedWrite }
 
 // PlannedWrite is one write of a backing list: the create of a provider Application (Create true) or the
-// update of a reused instance that carries the consumer's new Context. Org is the Organization whose IaC repo
-// receives the object.
+// update of a reused instance that carries the consumer's new Contexts. Org is the Organization whose IaC
+// repo receives the object, Kind the kind of the Contexts.
 type PlannedWrite struct {
-	Obj            *unstructured.Unstructured
-	Namespace, Org string
-	Create         bool
+	Obj                  *unstructured.Unstructured
+	Namespace, Org, Kind string
+	Create               bool
+	// valuesKey and entries are the Contexts a reused instance gets.
+	valuesKey string
+	entries   []map[string]interface{}
 }
 
-// Create plans the create of a provider Application in namespace.
-func (p *Plan) Create(namespace, org string, obj *unstructured.Unstructured) {
-	p.writes = append(p.writes, PlannedWrite{Obj: obj, Namespace: namespace, Org: org, Create: true})
+// Create plans the create of a provider Application in namespace, which carries a Context of kind.
+func (p *Plan) Create(namespace, org, kind string, obj *unstructured.Unstructured) {
+	p.writes = append(p.writes, PlannedWrite{Obj: obj, Namespace: namespace, Org: org, Kind: kind, Create: true})
 }
 
-// Writes are the planned writes in the order of the backing list.
+// Writes are the planned writes in the order of the backing list, one for each Application.
 func (p *Plan) Writes() []PlannedWrite { return p.writes }
 
-// Reuse plans element i's Context entry on target, an existing instance, appended to
-// spec.parameters[valuesKey]; kind names the Context in a refusal. The entry is named after the consumer, so
-// it refuses, HTTP 409 context-exists, an instance that already declares a Context of that name and an
-// instance an earlier element of the request already reuses: their two entries would carry one name.
-func (p *Plan) Reuse(i int, target *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
-	name, _ := entry["name"].(string)
-	key := target.GetNamespace() + "/" + target.GetName()
-	if j, ok := p.reused[key]; ok {
-		return &Refusal{Status: http.StatusConflict, Code: "context-exists", Message: fmt.Sprintf(
-			"backing[%d] and backing[%d] both reuse instance %q, and the consumer has one Context %s/%s on an instance", j, i, target.GetName(), kind, name)}
+// Reuse plans a Context entry on target, an existing instance, appended to spec.parameters[valuesKey]; kind
+// names the Context in a refusal. Several elements of one request may reuse one instance, each through its
+// own alias: they share one write, whose object is the target of the first. It refuses, HTTP 409
+// context-exists, an entry the instance or an earlier element already holds (sameContext).
+func (p *Plan) Reuse(target *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
+	for i := range p.writes {
+		w := &p.writes[i]
+		if w.Create || w.Namespace != target.GetNamespace() || w.Obj.GetName() != target.GetName() {
+			continue
+		}
+		if r := appendContext(w.Obj, valuesKey, kind, entry); r != nil {
+			return r
+		}
+		w.entries = append(w.entries, entry)
+		return nil
 	}
-	params, _, _ := unstructured.NestedMap(target.Object, "spec", "parameters")
+	if r := appendContext(target, valuesKey, kind, entry); r != nil {
+		return r
+	}
+	p.writes = append(p.writes, PlannedWrite{Obj: target, Namespace: target.GetNamespace(), Org: target.GetNamespace(),
+		Kind: kind, valuesKey: valuesKey, entries: []map[string]interface{}{entry}})
+	return nil
+}
+
+// AppendTo puts the planned Contexts of a reused instance on f, the instance's file as Git holds it; it
+// refuses one that f already holds.
+func (w PlannedWrite) AppendTo(f *unstructured.Unstructured) *Refusal {
+	for _, entry := range w.entries {
+		if r := appendContext(f, w.valuesKey, w.Kind, entry); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
+// appendContext appends entry to spec.parameters[valuesKey] of app; a refusal leaves app as it was.
+func appendContext(app *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
+	params, _, _ := unstructured.NestedMap(app.Object, "spec", "parameters")
 	if params == nil {
 		params = map[string]interface{}{}
 	}
 	entries, _ := params[valuesKey].([]interface{})
 	for _, e := range entries {
-		if em, ok := e.(map[string]interface{}); ok {
-			if n, _ := em["name"].(string); n == name {
-				return &Refusal{Status: http.StatusConflict, Code: "context-exists",
-					Message: fmt.Sprintf("instance %q already declares Context %s/%s", target.GetName(), kind, name)}
+		if em, ok := e.(map[string]interface{}); ok && sameContext(em, entry) {
+			context := fmt.Sprintf("%s/%v", kind, entry["name"])
+			if alias, _ := entry["alias"].(string); alias != "" {
+				context += " with alias " + alias
 			}
+			return &Refusal{Status: http.StatusConflict, Code: "context-exists",
+				Message: fmt.Sprintf("instance %q already declares Context %s", app.GetName(), context)}
 		}
 	}
 	params[valuesKey] = append(entries, entry)
-	if err := unstructured.SetNestedMap(target.Object, params, "spec", "parameters"); err != nil {
+	if err := unstructured.SetNestedMap(app.Object, params, "spec", "parameters"); err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "context-write-failed", Message: err.Error()}
 	}
-	if p.reused == nil {
-		p.reused = map[string]int{}
-	}
-	p.reused[key] = i
-	p.writes = append(p.writes, PlannedWrite{Obj: target, Namespace: target.GetNamespace(), Org: target.GetNamespace()})
 	return nil
+}
+
+// sameContext reports whether two entries of one instance are one Context: they carry the consumer's name and
+// one alias. An entry without an alias (an element that named a Blueprint) is the consumer's only Context.
+func sameContext(a, b map[string]interface{}) bool {
+	nameA, _ := a["name"].(string)
+	nameB, _ := b["name"].(string)
+	aliasA, _ := a["alias"].(string)
+	aliasB, _ := b["alias"].(string)
+	return nameA == nameB && (aliasA == aliasB || aliasA == "" || aliasB == "")
 }
 
 // Write sets spec.parameters.bindings of a consumer Application object, the reserved key the consumer chart

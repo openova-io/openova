@@ -143,7 +143,7 @@ spec:
           property: primary
 {{- if $rg.owner }}
 {{- range $static }}
-{{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "labels" $labels "stores" $stores) }}
+{{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "trust" $.trust "labels" $labels "stores" $stores) }}
 {{- end }}
 {{- end }}
 {{- $script := include "openova.dbRotatorScript" . }}
@@ -183,6 +183,7 @@ spec:
       template:
         {{- include "openova.dbCronPod" (dict "in" . "run" "rotate" "script" (printf "openbao-db-rotate-%s" $base) "env" (list
             (dict "name" "BAO_ADDR" "value" .addr)
+            (dict "name" "BAO_CACERT" "value" "/etc/openbao-listener/ca.crt")
             (dict "name" "BAO_K8S_AUTH_PATH" "value" "kubernetes")
             (dict "name" "BAO_ROLE" "value" "db-binder")
             (dict "name" "JWT_FILE" "value" "/var/run/secrets/openova-db-bind/jwt")
@@ -284,6 +285,11 @@ spec:
   resultType: Data
   provider:
     server: {{ .addr | quote }}
+    caProvider:
+      type: ConfigMap
+      name: {{ .trust }}
+      key: ca.crt
+      namespace: {{ .ns | quote }}
     auth:
       kubernetes:
         mountPath: kubernetes
@@ -382,6 +388,9 @@ spec:
         - {name: kube, mountPath: /var/run/secrets/openova-db-bind-kube, readOnly: true}
         - {name: work, mountPath: /work}
         - {name: cache, mountPath: /cache}
+        {{- if .jwt }}
+        - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
+        {{- end }}
   volumes:
     - name: script
       configMap:
@@ -415,6 +424,12 @@ spec:
     - name: cache
       emptyDir:
         sizeLimit: 64Mi
+    {{- if .jwt }}
+    - name: openbao-ca
+      configMap:
+        name: {{ .in.trust }}
+        items: [{key: ca.crt, path: ca.crt}]
+    {{- end }}
 {{- end -}}
 
 {{- /*
@@ -424,7 +439,12 @@ tick, never a loop). It decides from what this region knows, in this order:
      not itself: not-owner;
   2. a peer's view in this region's store (written there by that peer's
      PushSecret) is missing, or names another region than this one:
-     regions-disagree, and neither region rotates;
+     regions-disagree, and neither region rotates. A static role this store
+     holds stays, with its password: this is the state of every database from
+     the upgrade that adds a region until that region's first view, and of a
+     switch or an upgrade that reached one region only. To create a role again
+     sets a new password, so a role removed here would lock every running
+     workload out (SOV-653);
   3. else this region is the owner, for each static role:
      absent, the newest  settling: no take-over yet, so that the former
      view under 900 s    owner's rotator has deleted its static role and its
@@ -437,9 +457,10 @@ tick, never a loop). It decides from what this region knows, in this order:
                          rotation; no rotation before both stores hold it;
      due (720h)          rotated, through db/rotate-role;
      else                current.
-Not the owner, it deletes the static role from this region's store when it is
-there: a static role left in a store would rotate again the moment that
-region's database turns writable (a failed rotation stays queued in OpenBao).
+Where this region's own topology names another primary (not-owner), and only
+there, it deletes the static role from this region's store when it is there: a
+static role left in a store would rotate again the moment that region's
+database turns writable (a failed rotation stays queued in OpenBao).
 OpenBao's own timer of a static role is ten years (87600h), so every rotation
 is this script's. Each role's decision is one line of ConfigMap STATUS_NAME,
 "<state> <unix time> <sentence>", which this script alone writes; a failed
@@ -458,7 +479,7 @@ last() { printf '%s\n' "$1" | tail -n 1; }
 body() { printf '%s\n' "$1" | sed '$d'; }
 req() {
   _m="$1"; _u="$2"; shift 2
-  curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
 }
 bao() {
   if [ $# -ge 3 ]; then req "$1" "$BAO_ADDR/v1/$2" -H "@$WORK_DIR/bao-auth" --data-binary "@$3"
@@ -466,7 +487,7 @@ bao() {
 }
 cleanup() {
   if [ -f "$WORK_DIR/bao-auth" ]; then
-    curl -sS --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
   fi
   rm -f "$WORK_DIR/bao-auth"
 }
@@ -553,11 +574,11 @@ while read -r n role; do
     404) have=no ;;
     *) st "$n" error "reading db/static-roles/$n failed (HTTP $(last "$o"))"; BAD=1; continue ;;
   esac
-  if [ "$OWNER" = no ]; then
-    if [ "$have" = no ]; then
-      st "$n" "$STATE" "$WHY; this store holds no static role of it"
-      continue
-    fi
+  if [ "$OWNER" = no ] && [ "$have" = no ]; then
+    st "$n" "$STATE" "$WHY; this store holds no static role of it"
+    continue
+  fi
+  if [ "$STATE" = not-owner ]; then
     d="$(bao DELETE "db/static-roles/$n" < /dev/null)" || true
     case "$(last "$d")" in
       200|204) st "$n" "$STATE" "$WHY; the static role is removed from this store, which rotates it no more" ;;
@@ -578,12 +599,17 @@ while read -r n role; do
     esac
     continue
   fi
+  # An existing role: this write sets the timer and leaves the password alone.
   if [ "$(body "$o" | jq -r '.data.rotation_period // empty' 2>/dev/null)" != "$KEEP_SECONDS" ]; then
     c="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json" < /dev/null)" || true
     case "$(last "$c")" in
       200|204) say "$n: OpenBao's own timer set to $KEEP" ;;
       *) st "$n" error "setting the timer of db/static-roles/$n failed (HTTP $(last "$c"))"; BAD=1; continue ;;
     esac
+  fi
+  if [ "$STATE" = regions-disagree ]; then
+    st "$n" "$STATE" "$WHY; the static role stays in this store and its password is unchanged"
+    continue
   fi
   L="$(epoch "$(body "$o" | jq -r '.data.last_vault_rotation // empty' 2>/dev/null)")"
   ps="$(kubectl -n "$DB_NAMESPACE" get pushsecret "$copy" -o json < /dev/null 2>/dev/null)" || ps="{}"
@@ -754,7 +780,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    openbaoAddress: {{ $s.openbaoAddress | default (include "openova.openbao.address" $.ctx) | quote }}
     roleName: workload
     audience: openbao
     objects: |

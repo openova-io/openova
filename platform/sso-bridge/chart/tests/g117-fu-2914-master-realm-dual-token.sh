@@ -37,8 +37,10 @@ assert_grep() {
 }
 
 # (1) SEC-224: no reflected stub; the keycloak-admin value is declared as a
-# reader copy (source external) in this chart's generatedSecrets.
-if grep -q "reflector.v1.k8s.emberstack.com" "$TMP/all.yaml"; then
+# reader copy (source external) in this chart's generatedSecrets. A ConfigMap
+# is left out: the OpenBao listener CA reaches the namespace as a mirrored
+# ConfigMap (SEC-330), never a Secret.
+if yq 'select(.kind != "ConfigMap")' "$TMP/all.yaml" | grep "reflector.v1.k8s.emberstack.com" >/dev/null; then
   echo "FAIL: (1) the chart still renders a reflected Secret"
   fail=1
 fi
@@ -57,7 +59,7 @@ fi
 for env in KC_MASTER_REALM KC_MASTER_ADMIN_USER KC_MASTER_CREDENTIAL_FILE; do
   assert_grep "name: $env" "$TMP/deploy.yaml" "(2) env var $env missing"
 done
-if ! grep -A3 "secretName: keycloak-admin" "$TMP/deploy.yaml" | grep -q "optional: true"; then
+if ! grep -A3 "secretName: keycloak-admin" "$TMP/deploy.yaml" | grep "optional: true" >/dev/null; then
   echo "FAIL: (2) the keycloak-admin volume is not optional"
   fail=1
 fi
@@ -76,7 +78,7 @@ assert_grep 'realms/${KC_MASTER_REALM}/protocol/openid-connect/token' "$TMP/reco
 # (4) provision_org_realm uses KC_MASTER_ADMIN_TOKEN for POST /admin/realms.
 # Extract the provision_org_realm body by line-range from its declaration
 # down to the next 4-space-indented fn declaration.
-provision_start="$(grep -n "provision_org_realm()" "$TMP/recon.yaml" | head -1 | cut -d: -f1)"
+provision_start="$(grep -n "provision_org_realm()" "$TMP/recon.yaml" | sed -n 1p | cut -d: -f1)"
 if [ -z "$provision_start" ]; then
   echo "FAIL: (4) provision_org_realm() declaration not found"
   fail=1
@@ -89,7 +91,7 @@ else
   # POST /admin/realms is on the curl line ending with `"${KC_ADDR%/}/admin/realms"`;
   # the Auth header is up to 5 lines above (followed by Content-Type + data-binary).
   # grep -F for the literal URL fragment to avoid regex-anchor escapes.
-  if ! grep -B5 -F 'KC_ADDR%/}/admin/realms"' "$TMP/provision.yaml" | grep -q "Bearer .*KC_MASTER_ADMIN_TOKEN"; then
+  if ! grep -B5 -F 'KC_ADDR%/}/admin/realms"' "$TMP/provision.yaml" | grep "Bearer .*KC_MASTER_ADMIN_TOKEN" >/dev/null; then
     echo "FAIL: (4) POST /admin/realms not using KC_MASTER_ADMIN_TOKEN"
     fail=1
   fi

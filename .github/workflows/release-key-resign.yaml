@@ -6,14 +6,25 @@
 #   list    refuses a ref that is not main, builds the bill of materials of this commit
 #           (scripts/release-tool, version 0.0.0-resign on channel edge, which no release
 #           takes; published nowhere) and keeps one row per address, at most 256.
-#   sign    one leg per row through .github/actions/sign-and-attest; a chart's leg pulls the
-#           chart and refuses a digest that is not the listed one. At most 8 legs at once
-#           (20 runner places in the organization); fail-fast off.
-#   verify  after every leg, also a failed one: prints "verified N of N" or fails.
+#           Of these rows it keeps for sign the ones that do not verify yet with
+#           keys/release-cosign.pub, by the check of verify, which is the release train's; an
+#           answer it cannot read fails it. Started with all=true it keeps every row.
+#   sign    one leg per kept row, none when every row verifies, through
+#           .github/actions/sign-and-attest; a chart's leg pulls the chart and refuses a
+#           digest that is not the listed one. At most 8 legs at once (20 runner places in
+#           the organization); fail-fast off.
+#   verify  after every leg, also a failed one, checks every row, signed now or before:
+#           prints "verified N of N" or fails.
 name: release-key-resign
 
 on:
   workflow_dispatch:
+    inputs:
+      all:
+        description: Sign every row again, also one that verifies already (a rotation of the release key).
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -32,6 +43,7 @@ jobs:
       packages: read
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
+      sign: ${{ steps.unsigned.outputs.sign }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -61,10 +73,28 @@ jobs:
           set -euo pipefail
           (cd tools/guards && go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml") > "$RUNNER_TEMP/matrix.json"
           { printf 'matrix='; cat "$RUNNER_TEMP/matrix.json"; } >> "$GITHUB_OUTPUT"
+      - name: Install cosign v2.4.1, the version of the shared action (checksum-verified)
+        run: |
+          set -euo pipefail
+          sum=8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl -fsSL -o "$RUNNER_TEMP/cosign/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "${sum}  $RUNNER_TEMP/cosign/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+      - name: Leave out of the signing every row that verifies already with keys/release-cosign.pub
+        id: unsigned
+        env:
+          ALL: ${{ inputs.all }}
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go run ./cmd/release-key-resign unsigned -matrix "$RUNNER_TEMP/matrix.json" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/cosign/cosign" -all="$ALL") > "$RUNNER_TEMP/sign.json"
+          { printf 'sign='; cat "$RUNNER_TEMP/sign.json"; } >> "$GITHUB_OUTPUT"
 
   sign:
     name: sign ${{ matrix.kind }} ${{ matrix.name }}@${{ matrix.digest }}
     needs: list
+    if: ${{ needs.list.outputs.sign != '{"include":[]}' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -74,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 8
-      matrix: ${{ fromJSON(needs.list.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.list.outputs.sign) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0

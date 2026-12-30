@@ -34,6 +34,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 )
 
 // The caller of the tests and its entry.
@@ -430,7 +431,7 @@ func TestAgentTokenThroughTheSessionChain(t *testing.T) {
 	f := newFixture(t, testCaller)
 	_, out := issue(t, f.tokens, "projected", `{"organization": "acme", "agent": "correlator", "tier": "viewer"}`)
 	pub, _ := f.signer.PublicRSAKey()
-	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID()} // no key-set cache: a fetch would panic
+	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN} // no key-set cache: a fetch would panic
 	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))))
@@ -801,7 +802,7 @@ func TestActingPersonTierIsReadAtIssue(t *testing.T) {
 		t.Fatalf("admin: %d %v", code, out)
 	}
 	demoted := organization("acme", "ana@acme.example", "developer")
-	if _, err := dyn.Resource(organizationResource).Update(context.Background(), demoted, metav1.UpdateOptions{}); err != nil {
+	if _, err := dyn.Resource(orgroster.Resource).Update(context.Background(), demoted, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := issue(t, f.tokens, "projected", actingBody("ana@acme.example")); code != http.StatusForbidden || out["error"] != "acting-person-not-admin" {
@@ -886,7 +887,7 @@ func TestActingPersonThroughTheSessionChain(t *testing.T) {
 	f := newActingFixture(t, acmeRoster())
 	_, out := issue(t, f.tokens, "projected", actingBody("ana@acme.example"))
 	pub, _ := f.signer.PublicRSAKey()
-	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID()}
+	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN}
 	var seen *auth.Claims
 	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = auth.ClaimsFromContext(r.Context())

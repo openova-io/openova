@@ -11,7 +11,8 @@
 #   C1  MIGRATION COMPLETE: every policy and role the 1.2.71 auth-bootstrap
 #       wrote (LEGACY below, per render flag) is in the desired state, with
 #       the same bound ServiceAccount / namespace / policies and the same
-#       policy paths + capabilities;
+#       policy paths + capabilities; policy external-secrets-read is compared
+#       as its exact text in shell, yq and jq, before C8;
 #   C2  the self-initialisation writes NO policy and NO role except
 #       openbao-config-admin;
 #   C3  config-admin SCOPE: configuration surfaces only — no secret data (kv
@@ -21,8 +22,10 @@
 #       sys/mounts read-only, sys/mounts/secret, mounted and transit create +
 #       update (SEC-190), ssh (SEC-310) and no other sys/mounts/ path, of ssh/
 #       only the roles; it can rewrite its own policy, not its own role;
-#   C4  no Job renders but the bootstrap Job of the SSH authority (SEC-310),
-#       and the self-initialisation block is rendered;
+#   C4  no Job renders but the bootstrap Job of the SSH authority (SEC-310)
+#       and the writer of the listener CA (SEC-330, a CronJob that reads the
+#       public ca.crt only) and the function test, a helm test hook, and
+#       the self-initialisation block is rendered;
 #   C5  policies are written before any role (ordering, #5829);
 #   C6  the reconciler logs in on the mount the role is bound on;
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
@@ -204,11 +207,6 @@ init = seal["data"].get("initialize.hcl", "") if seal else ""
 # ── LEGACY: exactly what bp-openbao 1.2.71 auth-bootstrap wrote ───────────
 RW, R = ["create", "read", "update"], ["list", "read"]
 LEGACY_POLICIES = {
-    "external-secrets-read": (set(), {"secret/data/sso/*": ["read"], "secret/metadata/sso/*": R,
-                                   "secret/data/catalyst/*": ["read"], "secret/metadata/catalyst/*": R,
-                                   "secret/data/openova/apps/*": ["read"], "secret/metadata/openova/apps/*": R,
-                                   "secret/data/catalyst/tofu-phase0-archive": ["deny"],
-                                   "secret/metadata/catalyst/tofu-phase0-archive": ["deny"]}),
     "external-secrets-push": (set(), {"secret/data/catalyst/newapi/admin-token": RW, "secret/metadata/catalyst/newapi/admin-token": RW,
                                    "secret/data/openova/apps/*": RW, "secret/metadata/openova/apps/*": RW}),
     "sso-bridge-write": (set(), {"secret/data/sso/*": ["create", "delete", "list", "read", "update"], "secret/metadata/sso/*": ["delete", "list", "read"]}),
@@ -264,7 +262,7 @@ if mode == "render":
     if m: errs.extend(check_scope(json.loads(m.group(1))))
     ok(re.search(r'bound_service_account_names\s*=\s*\["openbao-config"\]\n\s*bound_service_account_namespaces\s*=\s*\["openbao"\]', init) is not None, "C3 config-admin role must bind ONLY the openbao-config SA")
     # C4
-    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
+    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}|openbao-listener-ca|openbao-function-test", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
     ok('initialize "platform"' in init, "C4 the self-initialisation block is missing from ConfigMap openbao-seal-config")
     # C5
     kinds = [("policy" if o[1].startswith("sys/policies/") else "other") for o in man if o[0] != "secrets-mount"]
@@ -353,6 +351,22 @@ refused() {  # $1 the message the render must fail with, rest: helm flags
   local msg=$1; shift
   ! "${R[@]}" "$@" > /dev/null 2> "$TMP/err" && grep -q -F -- "$msg" "$TMP/err"
 }
+# C1, the one legacy policy LEGACY_POLICIES leaves out: external-secrets-read,
+# compared here as its exact text (shell, yq and jq). It reads three prefixes
+# and is denied the hand-over archive (SEC-080): its index, and the parts below
+# it (SOV-655).
+{
+  for p in 'sso' 'catalyst' 'openova/apps'; do
+    printf 'path "secret/data/%s/*" {\n  capabilities = ["read"]\n}\npath "secret/metadata/%s/*" {\n  capabilities = ["read", "list"]\n}\n' "$p" "$p"
+  done
+  for p in 'tofu-phase0-archive' 'tofu-phase0-archive/*'; do
+    printf 'path "secret/data/catalyst/%s" {\n  capabilities = ["deny"]\n}\npath "secret/metadata/catalyst/%s" {\n  capabilities = ["deny"]\n}\n' "$p" "$p"
+  done
+} > "$TMP/want-es-read.hcl"
+for f in default nocapi; do
+  check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it" \
+    same_policy "$TMP/$f.yaml" external-secrets-read "$TMP/want-es-read.hcl"
+done
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
   'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
@@ -360,6 +374,7 @@ producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
+producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
 cat > "$TMP/want-axon.hcl" <<'EOF'
 path "mounted/data/axon/sa/axon/model-credential/*" {
@@ -379,8 +394,8 @@ check "C8 axon-credential: create, update and read on its own model-credential p
   same_policy "$TMP/default.yaml" axon-credential "$TMP/want-axon.hcl"
 check "C8 role axon-credential binds axon of axon, audience openbao, 15m / 15m" \
   same_role "$TMP/default.yaml" axon-credential '{"audience":"openbao","bound_service_account_names":["axon"],"bound_service_account_namespaces":["axon"],"max_ttl":"15m","policies":["axon-credential"],"ttl":"15m"}'
-check "C8 the default renders seven producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu and release-sync-login (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
-  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login')" \
+check "C8 the default renders eight producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu, release-sync-login and notification-mail-login (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
+  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite sys/policies/acl/producer-notification-mail-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login\nwrite auth/kubernetes/role/producer-notification-mail-login')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
 check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, update on its destroy/, no read" \
@@ -395,6 +410,10 @@ check "C8 default producer-model-upstream-key (AIP-321): create + update on the 
   same_policy "$TMP/default.yaml" producer-model-upstream-key "$TMP/want-model-upstream.hcl"
 check "C8 default role producer-model-upstream-key binds model-meter-upstream-key of model-gateway, the Job of bp-model-gateway, and not the meter, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-model-upstream-key '{"audience":"openbao","bound_service_account_names":["model-meter-upstream-key"],"bound_service_account_namespaces":["model-gateway"],"max_ttl":"1h","policies":["producer-model-upstream-key"],"ttl":"15m"}'
+check "C8 default producer-notification-mail-login (ADR-0044): create + update on the mail login notification/sa/notification/mail-login/e1 and nothing else, read + delete on its metadata, update on its destroy/, no read" \
+  same_policy "$TMP/default.yaml" producer-notification-mail-login "$TMP/want-notification-mail.hcl"
+check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
 check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \
@@ -440,12 +459,17 @@ path "secret/data/catalyst/tofu-phase0-archive" {
 path "secret/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
 }
+path "secret/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read"]
+}
+path "secret/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read", "list", "delete"]
+}
 EOF
 # SEC-229: the blocks of the default handoverReaders, and the policy with them
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
-  velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential \
-  machine-ops/cloud-credential > "$TMP/want-hr.hcl"
+  cluster-autoscaler/cloud-credential machine-ops/cloud-credential > "$TMP/want-hr.hcl"
 { head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
 # path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
@@ -466,7 +490,7 @@ sovops_inputs_only() {  # $1 render: the inputs' name of catalyst-infra, and no 
 }
 "${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
 "${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
-check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the four default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the two default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
   same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops-hr.hcl"
 check "C9 policy sovereign-ops reaches openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 and no neighbouring name, metadata or namespace of it (SEC-197)" \
   sovops_inputs_only "$TMP/default.yaml"
@@ -573,7 +597,7 @@ check "C11 the four policies, the SSH role machine-ops and the three auth roles,
 signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
   local p
   for p in $(desired "$1" manifest | sed -n 's|^write sys/policies/acl/\([^ ]*\).*$|\1|p'); do
-    if desired "$1" "sys.policies.acl.$p.json" | jq -j .policy | grep -qF 'ssh/sign/machine-ops'; then echo "$p"; fi
+    if desired "$1" "sys.policies.acl.$p.json" | jq -j .policy | grep -F 'ssh/sign/machine-ops' >/dev/null; then echo "$p"; fi
   done
 }
 line_of() { desired "$1" manifest | grep -nxF -- "$2" | cut -d: -f1 || true; }   # $1 render, $2 op -> its line
@@ -629,7 +653,7 @@ A=secret/data/openova/apps
 # peers) and in policy sovereign-ops-peer (two peers).
 for cell in "$TMP/default.yaml sovereign-ops" "$TMP/hr-peers.yaml sovereign-ops-peer"; do
   r="${cell% *}"; pol="${cell##* }"
-  for e in velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential machine-ops/cloud-credential; do
+  for e in cluster-autoscaler/cloud-credential machine-ops/cloud-credential; do
     ns="${e%%/*}"; n="${e#*/}"
     check "C13 $pol reaches $e/e1" reaches_in "$r" "$pol" "$A/$e/e1"
     check "C13 $pol does not reach $ns/other/e1, another name of the namespace" misses_in "$r" "$pol" "$A/$ns/other/e1"
@@ -648,7 +672,7 @@ check "C13 no peers: no peer object of sovereign-ops (the default writes its pol
   test "$(ops_named "$TMP/default.yaml" sovereign-ops)$(paths_of "$TMP/default.yaml" sovereign-ops | grep -c -F identity/oidc)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite auth/kubernetes/role/sovereign-ops')0"
 check "C13 with peers: policy sovereign-ops also mints identity token openbao-peer-sovereign-ops" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops "$TMP/want-sovops-hr-peers.hcl"
-check "C13 with peers: policy sovereign-ops-peer is the four blocks of handoverReaders and nothing else" \
+check "C13 with peers: policy sovereign-ops-peer is the two blocks of handoverReaders and nothing else" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops-peer "$TMP/want-hr.hcl"
 check "C13 with peers: identity role openbao-peer-sovereign-ops on key openbao-peer-push names this region, 15m, and the key allows its client" \
   test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-sovereign-ops.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-sovereign-ops") != null')" \
@@ -695,11 +719,11 @@ for m in "$ROOT"/infra/providers/*/workspaces/cloud-values.yaml; do
 done
 check "C13 at least one provider pack holds workspaces/cloud-values.yaml (found $maps)" test "$maps" -gt 0
 printf 'variable "k" {\n  type      = string\n  sensitive = true\n}\nvariable "plain" {\n  type        = string\n  description = <<-EOT\n    sensitive = true\n  EOT\n}\n' > "$TMP/vars.tf"
-printf 'values:\n  - input: k\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-good.yaml"
+printf 'values:\n  - input: k\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-good.yaml"
 printf 'values:\n  - input: k\n    readers: [velero/other]\n' > "$TMP/map-outside.yaml"
-printf 'values:\n  - input: plain\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-plain.yaml"
-printf 'values:\n  - input: nope\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-undeclared.yaml"
-printf 'values:\n  - input: k\n    readers: [velero/s3-secret-key]\n  - input: k\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-twice.yaml"
+printf 'values:\n  - input: plain\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-plain.yaml"
+printf 'values:\n  - input: nope\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-undeclared.yaml"
+printf 'values:\n  - input: k\n    readers: [machine-ops/cloud-credential]\n  - input: k\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-twice.yaml"
 check "C13 vacuity: the map checker passes a map of one sensitive input to a default path" map_ok "$TMP/map-good.yaml" "$TMP/vars.tf" "$TMP/hr-default"
 map_refused() { ! map_ok "$@"; }
 for f in 'outside:a reader path outside the list' 'plain:an input not marked sensitive' 'undeclared:an input the variables do not declare' 'twice:a reader path written by two entries'; do

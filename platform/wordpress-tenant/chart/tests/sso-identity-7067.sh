@@ -37,8 +37,8 @@ grep -q '"clientId": "acme-blog"' "$TMP/id.out" || fail "client id is not per in
 grep -q '"name": "blog-bp-wordpress-tenant-oidc", "namespace": "acme", "secretKey": "client-secret", "property": "client_secret"' "$TMP/id.out" \
   || fail "AppRegistration does not declare the delivered client secret"
 grep -q 'catalyst.openova.io/sso-client-secret' "$TMP/id.out" && fail "chart still generates a client secret Keycloak never learns"
-grep -A3 'name: KC_CLIENT_SECRET' "$TMP/id.out" | grep -q 'name: blog-bp-wordpress-tenant-oidc' || fail "oidc-config hook does not read the delivered secret"
-grep -A1 'name: OIDC_ISSUER_URL\|name: KC_ISSUER\|name: OIDC_ISSUER' "$TMP/id.out" | grep -q 'https://auth.example.works/realms/sovereign' \
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/id.out" | grep 'name: blog-bp-wordpress-tenant-oidc' >/dev/null || fail "oidc-config hook does not read the delivered secret"
+grep -A1 'name: OIDC_ISSUER_URL\|name: KC_ISSUER\|name: OIDC_ISSUER' "$TMP/id.out" | grep 'https://auth.example.works/realms/sovereign' >/dev/null \
   || grep -q 'value: "https://auth.example.works/realms/sovereign"' "$TMP/id.out" || fail "hook issuer is not the contract issuer"
 grep -q 'value: "catalyst-pin"' "$TMP/id.out" || fail "hook idp hint is not the realm broker"
 # The plugin derives the expected `iss` from endpoint_login's scheme+host only
@@ -99,6 +99,41 @@ V
   grep -q 'catalyst.openova.io/sso-client-secret' "$TMP/legacy2-$r-off.out" && fail "two regions ($r), oidc off: chart mints a sign-on secret"
   grep -q 'name: KC_CLIENT_SECRET' "$TMP/legacy2-$r-off.out" && fail "two regions ($r), oidc off: oidc-config hook rendered"
 done
+# The Organization's own Keycloak (#5480): the signup funnel passes its issuer,
+# https://keycloak.<slug>.<pool>/realms/org-<slug>, and that Keycloak runs in
+# one region. Every region, the Keycloak's region and any third one included,
+# reads the client secret from its own store at the key bp-keycloak publishes it
+# to (the same key is asserted in platform/keycloak/chart/tests/
+# tenant-realm-oidc-clients.sh), and mints nothing. The chart refused the
+# install here before.
+ORG_ISSUER="https://keycloak.acme.example.works/realms/org-acme"
+for r in ra rb rc; do
+  peers="$(printf '%s\n' ra rb rc | grep -vx "$r" | paste -sd, -)"
+  sed -e "s/self: ra/self: $r/" -e "s/peers: \[rb\]/peers: [$peers]/" "$TMP/legacy2-ra.yaml" > "$TMP/org-$r.yaml"
+  grep -qF "self: $r, primary: ra, peers: [$peers]" "$TMP/org-$r.yaml" || fail "own Keycloak ($r): the test values name the wrong regions"
+  helm template "blog-rtz-$r" "$TMP/cluster" -n acme -f "$TMP/org-$r.yaml" --set oidc.issuerURL="$ORG_ISSUER" > "$TMP/org-$r.out" 2> "$TMP/org-$r.err" \
+    || fail "own Keycloak ($r): the install is refused: $(cat "$TMP/org-$r.err")"
+  [ "$(yq ea -o=json -I=0 '[select(.kind == "ExternalSecret" and .metadata.name == "blog-bp-wordpress-tenant-oidc") | {"ns": .metadata.namespace, "store": .spec.secretStoreRef, "target": .spec.target.name, "data": .spec.data}]' "$TMP/org-$r.out")" \
+    = '[{"ns":"acme","store":{"kind":"SecretStore","name":"openbao"},"target":"blog-bp-wordpress-tenant-oidc","data":[{"secretKey":"client-secret","remoteRef":{"key":"openova/apps/acme/oidc/wordpress","property":"client-secret"}}]}]' ] \
+    || fail "own Keycloak ($r): no ExternalSecret reads the client secret the Organization's Keycloak publishes"
+  grep -q 'catalyst.openova.io/sso-client-secret' "$TMP/org-$r.out" && fail "own Keycloak ($r): chart mints a sign-on secret"
+  # An identity contract beside it: issuer, client and secret stay those of one Keycloak.
+  helm template "blog-rtz-$r" "$TMP/cluster" -n acme -f "$TMP/org-$r.yaml" --set oidc.issuerURL="$ORG_ISSUER" \
+    --set openova.identity.realm=acme --set openova.identity.issuerURL=https://auth.example.works/realms/acme > "$TMP/org-$r-id.out"
+  grep -q 'key: "openova/apps/acme/oidc/wordpress"' "$TMP/org-$r-id.out" || fail "own Keycloak ($r), identity contract: the client secret is another Keycloak's"
+  grep -q '"clientId": "wordpress"' "$TMP/org-$r-id.out" || fail "own Keycloak ($r), identity contract: the client is another Keycloak's"
+done
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/org-ra.out" | grep 'name: blog-bp-wordpress-tenant-oidc' >/dev/null || fail "own Keycloak: the primary's hook does not read the delivered secret"
+grep -qF "value: \"$ORG_ISSUER\"" "$TMP/org-ra.out" || fail "own Keycloak: the primary's hook does not use the Organization's issuer"
+# The issuer of another Organization's Keycloak is not this Organization's: refused as before.
+if helm template blog-rtz-ra "$TMP/cluster" -n acme -f "$TMP/org-ra.yaml" --set oidc.issuerURL=https://keycloak.beta.example.works/realms/org-beta > /dev/null 2>&1; then
+  fail "own Keycloak: another Organization's issuer is taken for this one's"
+fi
+# One region: the Secret bp-keycloak renders beside it is read directly, as before.
+helm template wordpress "$TMP/cluster" -n acme --set adminUser.email=owner@example.com --set oidc.issuerURL="$ORG_ISSUER" > "$TMP/org-one.out"
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/org-one.out" | grep 'name: wordpress-oidc-client-secret' >/dev/null || fail "own Keycloak, one region: the hook does not read bp-keycloak's Secret"
+grep -q 'openova/apps/acme/oidc' "$TMP/org-one.out" && fail "own Keycloak, one region: reads the store"
+
 # Offline, NOTES.txt says no secret was rendered (probe ConfigMap, as below).
 cp -R "$CHART_DIR" "$TMP/off"
 { printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notes-probe\ndata:\n  notes: |\n'; sed 's/^/    /' templates/NOTES.txt; } \
@@ -135,7 +170,7 @@ for r in ra rb; do
   grep -qF 'This release was installed before that rule: it keeps the Secret wordpress-oidc-client-secret' "$TMP/up-$r.out" \
     || fail "upgrade ($r): NOTES.txt does not name the kept Secret"
 done
-grep -A3 'name: KC_CLIENT_SECRET' "$TMP/up-ra.out" | grep -q 'name: wordpress-oidc-client-secret' || fail "upgrade: the primary's hook does not read the kept Secret"
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/up-ra.out" | grep 'name: wordpress-oidc-client-secret' >/dev/null || fail "upgrade: the primary's hook does not read the kept Secret"
 grep -q 'name: KC_CLIENT_SECRET' "$TMP/up-rb.out" && fail "upgrade: the replica renders the oidc-config hook"
 # NOTES.txt stays quiet for a release with the identity contract.
 helm template blog-rtz-a "$TMP/live" -n acme -f "$TMP/id.yaml" > "$TMP/id-live.out"

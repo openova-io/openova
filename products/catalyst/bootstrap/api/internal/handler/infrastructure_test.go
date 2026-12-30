@@ -53,7 +53,7 @@ func callInfra(t *testing.T, h *Handler, method, suffix, depID string, handler h
 	t.Helper()
 	r := chi.NewRouter()
 	r.Method(method, "/api/v1/deployments/{depId}/infrastructure/"+suffix, handler)
-	req := httptest.NewRequest(method, "/api/v1/deployments/"+depID+"/infrastructure/"+suffix, nil)
+	req := adminRequest(method, "/api/v1/deployments/"+depID+"/infrastructure/"+suffix, nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -98,8 +98,8 @@ func TestInfrastructureTopology_OKShape(t *testing.T) {
 	if out.Cloud[0].Provider != "hetzner" {
 		t.Fatalf("cloud provider: got %q want hetzner", out.Cloud[0].Provider)
 	}
-	if out.Cloud[0].ProjectID != "test-project" {
-		t.Fatalf("cloud projectID: got %q want test-project", out.Cloud[0].ProjectID)
+	if strings.Contains(rec.Body.String(), "projectID") {
+		t.Fatalf("the topology names no cloud project: %s", rec.Body.String())
 	}
 
 	// Topology — pattern + 1 region (legacy singular path).

@@ -28,7 +28,7 @@ func TestReadDialTable_Repository(t *testing.T) {
 		t.Fatalf("the dial table of the repository is refused: %v", err)
 	}
 	want := []DialRow{
-		{Name: "default-to-openbao", From: DialSource{Namespace: "default"}, To: DialTarget{Namespace: "openbao", Service: "openbao", Port: 8200}, Expect: "deny"},
+		{Name: "default-to-openbao", From: DialSource{Namespace: "default"}, To: DialTarget{Namespace: "openbao", Service: "openbao", Port: 8202}, Expect: "deny"},
 		{Name: "default-to-git", From: DialSource{Namespace: "default"}, To: DialTarget{Namespace: "gitea", Service: "gitea-http", Port: 3000}, Expect: "deny"},
 		{Name: "default-to-shared-postgres", From: DialSource{Namespace: "default"}, To: DialTarget{Namespace: "shared-data", Service: "shared-pg-rw", Port: 5432}, Expect: "deny"},
 	}
@@ -42,7 +42,7 @@ func TestReadDialTable_Repository(t *testing.T) {
 			t.Errorf("row %d is %s, want %s", i+1, got, exp)
 		}
 	}
-	if rows[0].To.String() != "openbao.openbao.svc.cluster.local:8200" {
+	if rows[0].To.String() != "openbao.openbao.svc.cluster.local:8202" {
 		t.Errorf("the first row dials %s", rows[0].To)
 	}
 }

@@ -280,7 +280,7 @@ func readPending(g gitRepo, ref string) (pendingFile, error) {
 
 // input runs git with stdin.
 func (g gitRepo) input(in string, args ...string) (string, error) {
-	cmd := command(g.dir, "git", args...)
+	cmd := g.git(args...)
 	cmd.Stdin = strings.NewReader(in)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -323,7 +323,8 @@ func pushError(g gitRepo, remote, ref, parent string, perr error) error {
 
 // writePending pushes a child of parent whose pins.jsonl is text, without force: a push refused
 // because another writer moved release/pending first returns false; any other refusal is an error.
-// sign signs the commit with the checkout's key (the release writer's writes).
+// sign signs the commit with the checkout's key and makes it as releaseWriter (the release
+// writer's writes); without it the commit is the caller's, as its workflow configures it.
 func writePending(g gitRepo, remote, parent, text, message string, sign bool) (string, bool, error) {
 	blob, err := g.input(text, "hash-object", "-w", "--stdin")
 	if err != nil {
@@ -333,14 +334,16 @@ func writePending(g gitRepo, remote, parent, text, message string, sign bool) (s
 	if err != nil {
 		return "", false, err
 	}
-	args := []string{"commit-tree", tree, "-m", message}
+	args := []string{tree, "-m", message}
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
+	var commit string
 	if sign {
-		args = append(args, "-S")
+		commit, err = g.commitTree(append(args, "-S")...)
+	} else {
+		commit, err = g.line(append([]string{"commit-tree"}, args...)...)
 	}
-	commit, err := g.line(args...)
 	if err != nil {
 		return "", false, err
 	}

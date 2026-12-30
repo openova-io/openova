@@ -35,6 +35,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -150,7 +151,7 @@ func makeCertWaitDeployment(t *testing.T, id string) *Deployment {
 	t.Helper()
 	dep := &Deployment{
 		ID:        id,
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
@@ -196,12 +197,6 @@ func TestFireHandover_WaitsForWildcardCertReady(t *testing.T) {
 
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after Ready cert")
-	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after Ready cert")
-	}
-	if !strings.HasPrefix(dep.Result.HandoverURL, "https://console.otech-cert.example.com/auth/handover?token=") {
-		t.Errorf("HandoverURL has unexpected shape: %q", dep.Result.HandoverURL)
 	}
 
 	// Verify the cert-wait gate emitted the "Ready=True" success
@@ -260,9 +255,6 @@ func TestFireHandover_TimesOutAndMintsAnyway(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after timeout — mint should have proceeded anyway")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after timeout — mint should have proceeded anyway")
-	}
 
 	// Verify the cert-wait gate emitted the timeout warn event.
 	var sawTimeoutWarn bool
@@ -309,9 +301,6 @@ func TestFireHandover_NotFoundKeepsPollingThenSucceeds(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after cert eventually appeared")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after cert eventually appeared")
-	}
 }
 
 // TestFireHandover_NoKubeconfigSkipsCertWait proves the cert-wait
@@ -328,7 +317,7 @@ func TestFireHandover_NoKubeconfigSkipsCertWait(t *testing.T) {
 
 	dep := &Deployment{
 		ID:        "cert-wait-no-kubeconfig",
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
@@ -366,11 +355,11 @@ func TestFireHandover_NoKubeconfigSkipsCertWait(t *testing.T) {
 	}
 }
 
-// TestCertificateReady_ParsesReadyTrue proves the certificateReady
+// TestCertificateReady_ParsesReadyTrue proves the CertificateReady
 // helper returns true on a Certificate whose status.conditions
 // includes type=Ready, status=True.
 func TestCertificateReady_ParsesReadyTrue(t *testing.T) {
-	ready, observed, err := certificateReady(makeCert("True"))
+	ready, observed, err := lifecycle.CertificateReady(makeCert("True"))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -385,7 +374,7 @@ func TestCertificateReady_ParsesReadyTrue(t *testing.T) {
 // TestCertificateReady_FalseStatusReportsNotReady proves a Ready=False
 // condition reports !ready with observed status carried through.
 func TestCertificateReady_FalseStatusReportsNotReady(t *testing.T) {
-	ready, observed, err := certificateReady(makeCert("False"))
+	ready, observed, err := lifecycle.CertificateReady(makeCert("False"))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -401,7 +390,7 @@ func TestCertificateReady_FalseStatusReportsNotReady(t *testing.T) {
 // created Certificate without a status block reports !ready with
 // the "<no-conditions>" sentinel for telemetry.
 func TestCertificateReady_NoConditionsReportsNotReady(t *testing.T) {
-	ready, observed, err := certificateReady(makeCertNoConditions())
+	ready, observed, err := lifecycle.CertificateReady(makeCertNoConditions())
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -413,7 +402,7 @@ func TestCertificateReady_NoConditionsReportsNotReady(t *testing.T) {
 	}
 }
 
-// TestWildcardCertReady_GetsTheRightResource proves wildcardCertReady
+// TestWildcardCertReady_GetsTheRightResource proves WildcardCertReady
 // queries the apiserver for the correct GVR + namespace + name. A
 // future move of the Certificate to a different namespace would
 // make this test fail loudly.
@@ -423,9 +412,9 @@ func TestWildcardCertReady_GetsTheRightResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	ready, observed, err := wildcardCertReady(context.Background(), dyn)
+	ready, observed, err := lifecycle.WildcardCertReady(context.Background(), dyn.Resource(certificateGVR).Namespace(sovereignWildcardCertNamespace), sovereignWildcardCertName)
 	if err != nil {
-		t.Fatalf("wildcardCertReady: %v", err)
+		t.Fatalf("WildcardCertReady: %v", err)
 	}
 	if !ready {
 		t.Errorf("ready = false, want true; observed=%q", observed)

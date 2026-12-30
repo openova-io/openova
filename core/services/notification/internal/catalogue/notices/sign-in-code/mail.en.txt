@@ -1,0 +1,10 @@
+Someone asked to sign in{{if .Caller}} to {{.Caller}}{{end}} with this mail address.
+
+Your sign-in code: {{.Values.code}}
+
+Enter it on the page where you started to sign in. The code expires in {{.Values.validMinutes}} minute{{if ne .Values.validMinutes 1}}s{{end}} and works once.
+
+If this was not you, ignore this mail: without the code nobody can sign in. Never pass the code on.
+{{if .Operator}}
+Sent{{if .Caller}} for {{.Caller}}{{end}} by the notification service of {{.Operator}}. Replies to this mail are not read.
+{{end}}

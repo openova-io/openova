@@ -206,6 +206,9 @@ func (w *walletWorld) site(rw http.ResponseWriter, r *http.Request) {
 			w.answer(rw, 401, `{"error":"no session"}`)
 			return
 		}
+	} else if key == "GET /order-domains.json" {
+		w.answer(rw, 200, `{"domains":["first.example","second.example"]}`)
+		return
 	} else if r.Header.Get("Authorization") != "Bearer tok-1" {
 		w.answer(rw, 401, `{"error":"no token"}`)
 		return
@@ -228,7 +231,7 @@ func (w *walletWorld) site(rw http.ResponseWriter, r *http.Request) {
 		w.voucher = n
 		w.answer(rw, 201, `{"code":"G14CODE1"}`)
 	case "POST /api/tenant/orgs":
-		if in["slug"] != "g14-t1" || in["defer_launch"] != true {
+		if in["slug"] != "g14-t1" || in["defer_launch"] != true || in["parent_domain"] != "first.example" {
 			w.answer(rw, 400, `{"error":"bad organization"}`)
 			return
 		}

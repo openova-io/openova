@@ -22,7 +22,7 @@
 # deny, and the check stays expected-fail until then.
 {"schema": "openova.io/policy-dials/v1",
  "dials": [
-  {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"},
+  {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "deny"},
   {"name": "default-to-git", "from": {"namespace": "default"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
   {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"},
   {"name": "machine-ops-to-evidence-store", "from": {"namespace": "machine-ops"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
@@ -40,6 +40,10 @@
 # reaches catalyst-api, which serves the signer key set at
 # GET /api/v1/auth/signers.jwks, on its API port; the namespace default does not.
   {"name": "org-synced-to-signer-key-set", "from": {"namespace": "conformance", "labels": {"vcluster.loft.sh/managed-by": "vcluster"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+# The controller of the model gateway fetches the same key set. A dial Pod with
+# its label is admitted by a rule of baseline-default-deny of
+# bp-catalyst-platform; without it the gateway refuses every agent token.
+  {"name": "model-gateway-controller-to-signer-key-set", "from": {"namespace": "model-gateway", "labels": {"app.kubernetes.io/name": "agentgateway"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
   {"name": "default-to-catalyst-api", "from": {"namespace": "default"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"},
 # NET-162: ring 1, observability and scanners, under default deny with the
 # allow files of platform/network-policies/chart/templates/allow/. Each
@@ -127,7 +131,8 @@
 # ACC-107: the sign-on gate of guacamole.<fqdn>, that instance's pod alone, reaches the access controller's broker.
   {"name": "gate-to-access-controller", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-guacamole"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "allow"},
   {"name": "velero-to-api", "from": {"namespace": "velero"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
+# The page's own sign-on gate alone reaches it; default-to-pdns-admin and other-gate-to-pdns-admin are the denied callers.
+  {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-powerdns-admin"}}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
   {"name": "default-to-registry", "from": {"namespace": "default"}, "to": {"namespace": "harbor", "service": "harbor-core", "port": 80}, "expect": "deny"},
   {"name": "default-to-bus", "from": {"namespace": "default"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "deny"},
   {"name": "default-to-cache", "from": {"namespace": "default"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "deny"},
@@ -144,6 +149,7 @@
   {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
   {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
   {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
+  {"name": "other-gate-to-pdns-admin", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-chargeback"}}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
 # PRD-212: model-serving joins ring 2. Like vllm it renders no Service while
 # its back ends are off (the default), so it has no allow row here: its one
 # allowed flow, the meter of model-gateway to each Service of the namespace,
@@ -176,12 +182,12 @@
 # proves the allow file. The four rows to the API server dial the rule of
 # powerdns, shared-data, catalyst-system and org-services that no other row
 # dials.
-  {"name": "keycloak-to-secrets-store", "from": {"namespace": "keycloak"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "keycloak-to-secrets-store", "from": {"namespace": "keycloak"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "sign-on-to-catalyst-api", "from": {"namespace": "keycloak"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
   {"name": "gate-to-sign-on", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
   {"name": "sso-bridge-to-sign-on", "from": {"namespace": "sso-bridge"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
   {"name": "cnpg-pair-to-api", "from": {"namespace": "cnpg"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "shared-data-to-secrets-store", "from": {"namespace": "shared-data"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "shared-data-to-secrets-store", "from": {"namespace": "shared-data"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "dns-sync-to-dns-api", "from": {"namespace": "external-dns"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
   {"name": "catalyst-api-to-dns-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
   {"name": "cutover-to-git", "from": {"namespace": "catalyst"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
@@ -190,6 +196,7 @@
   {"name": "reflector-to-api", "from": {"namespace": "reflector"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "dns-zone-jobs-to-api", "from": {"namespace": "powerdns"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "shared-data-to-api", "from": {"namespace": "shared-data"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "catalyst-system-to-gateway", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},
   {"name": "catalyst-system-to-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "org-services-to-api", "from": {"namespace": "org-services"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
 # CTL-205: the provisioning service creates an Organization on catalyst-api
@@ -256,11 +263,11 @@
 # 10250, kyverno-svc 443 is 9443, cert-manager-webhook 443 is 10250,
 # webhook-receiver 80 is 9292.
   {"name": "cnpg-operator-to-api", "from": {"namespace": "cnpg-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "crossplane-to-secrets-store", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
-  {"name": "eso-to-secrets-store", "from": {"namespace": "external-secrets-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "crossplane-to-secrets-store", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
+  {"name": "eso-to-secrets-store", "from": {"namespace": "external-secrets-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "kyverno-to-api", "from": {"namespace": "kyverno"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "autoscaler-to-api", "from": {"namespace": "cluster-autoscaler"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "cert-manager-to-secrets-store", "from": {"namespace": "cert-manager"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "cert-manager-to-secrets-store", "from": {"namespace": "cert-manager"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "kube-system-to-api", "from": {"namespace": "kube-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "default-to-cnpg-webhook", "from": {"namespace": "default"}, "to": {"namespace": "cnpg-system", "service": "cnpg-webhook-service", "port": 443}, "expect": "deny"},
   {"name": "crossplane-to-gateway", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
@@ -288,6 +295,6 @@
   {"name": "session-to-access-controller-internal", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8081}, "expect": "allow"},
   {"name": "session-to-access-controller", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
   {"name": "session-to-api", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
-  {"name": "session-to-openbao", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"}
+  {"name": "session-to-openbao", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "deny"}
 
  ]}

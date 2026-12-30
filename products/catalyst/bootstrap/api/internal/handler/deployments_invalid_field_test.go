@@ -7,9 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // A field error of the port (CLD-103) is a 400 with
@@ -39,7 +41,7 @@ func TestCreateDeployment_FieldErrorIsInvalidField(t *testing.T) {
 			"objectStorageSecretKey": "TESTSKABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
 		})
 		w := httptest.NewRecorder()
-		h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+		h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("provider %q: status=%d body=%s; want 400", tc.provider, w.Code, w.Body.String())
 		}
@@ -56,22 +58,31 @@ func TestCreateDeployment_FieldErrorIsInvalidField(t *testing.T) {
 // The wizard (StepReview.tsx) sends no top-level provider: it names the
 // provider in each regions[] entry. Regions that agree name the provider, so
 // admission reaches the adapter (here it refuses the missing hcloud_token);
-// regions that name different providers name none.
+// regions that name different providers are refused on regions, naming both
+// (a request that mixes providers is refused by name until each pack declares the site tunnel).
 func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
 	t.Setenv("CATALYST_HARBOR_ROBOT_TOKEN", "harbor_TEST_PLACEHOLDER")
+	// The site-tunnel check reads the packs the engine runs, through its
+	// module path: the packs of this repository.
+	packs, err := filepath.Abs(provisioner.ProvidersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CATALYST_TOFU_MODULE_PATH", filepath.Join(packs, "hetzner"))
 	pdm.ResetManagedDomains()
 	h := NewWithPDM(slog.Default(), &fakePDM{})
 
 	hetzner := map[string]any{"provider": "hetzner", "cloudRegion": "fsn1", "controlPlaneSize": "cpx22", "workerSize": "cpx42", "workerCount": 1}
-	huawei := map[string]any{"provider": "huawei", "cloudRegion": "me-east-215-a", "controlPlaneSize": "m7n.xlarge.8", "workerSize": "m7n.2xlarge.8", "workerCount": 3}
+	huawei := map[string]any{"provider": "huawei", "cloudRegion": "region-b", "controlPlaneSize": "m7n.xlarge.8", "workerSize": "m7n.2xlarge.8", "workerCount": 3}
 	for _, tc := range []struct {
 		name    string
 		regions []map[string]any
 		field   string
+		message string // "" = any non-empty message
 	}{
-		{"regions agree", []map[string]any{hetzner}, "credentials.hcloud_token"},
-		{"regions differ", []map[string]any{hetzner, huawei}, "provider"},
+		{"regions agree", []map[string]any{hetzner}, "credentials.hcloud_token", ""},
+		{"regions differ", []map[string]any{hetzner, huawei}, "regions", `provider "hetzner": its pack declares no regions[].siteTunnel of the contract; a deployment of more than one provider is connected through the site tunnel`},
 	} {
 		body, _ := json.Marshal(map[string]any{
 			"sovereignFQDN":          "wizard.example.om",
@@ -89,13 +100,16 @@ func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 			"objectStorageSecretKey": "TESTSKABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
 		})
 		w := httptest.NewRecorder()
-		h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+		h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 		var got map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("%s: status=%d body is not a JSON object: %s", tc.name, w.Code, w.Body.String())
 		}
 		if w.Code != http.StatusBadRequest || got["error"] != "invalid-field" || got["field"] != tc.field {
 			t.Errorf("%s: status=%d body=%v, want 400 invalid-field on %s", tc.name, w.Code, got, tc.field)
+		}
+		if tc.message != "" && got["message"] != tc.message {
+			t.Errorf("%s: message = %v, want %q", tc.name, got["message"], tc.message)
 		}
 	}
 }
@@ -154,7 +168,7 @@ func wizardHuaweiBody(cp, worker string) []byte {
 func createAccepted(t *testing.T, h *Handler, body []byte) *Deployment {
 	t.Helper()
 	w := httptest.NewRecorder()
-	h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+	h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s; want 201", w.Code, w.Body.String())
 	}

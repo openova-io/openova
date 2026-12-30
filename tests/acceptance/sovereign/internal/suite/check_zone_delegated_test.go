@@ -160,7 +160,8 @@ func zdCertificate(ready string) obj {
 
 // zdIssuer is a ClusterIssuer with one webhook solver per pair "host" or
 // "host zone" (a solver with the selector dnsZones [zone]); "http01" is a
-// solver that is no webhook.
+// solver that is no webhook, "update:<nameserver>" an rfc2136 solver signed with
+// the key acme-challenge, "unsigned:<nameserver>" one without a key.
 func zdIssuer(solvers ...string) obj {
 	list := []any{}
 	for _, s := range solvers {
@@ -168,6 +169,13 @@ func zdIssuer(solvers ...string) obj {
 		solver := obj{"dns01": obj{"webhook": obj{"groupName": "acme.powerdns.openova.io", "config": obj{"host": f[0]}}}}
 		if f[0] == "http01" {
 			solver = obj{"http01": obj{}}
+		}
+		if server, ok := strings.CutPrefix(f[0], "update:"); ok {
+			solver = obj{"dns01": obj{"rfc2136": obj{"nameserver": server, "tsigKeyName": "acme-challenge", "tsigAlgorithm": "HMACSHA256",
+				"tsigSecretSecretRef": obj{"name": "acme-solver-key", "key": "password"}}}}
+		}
+		if server, ok := strings.CutPrefix(f[0], "unsigned:"); ok {
+			solver = obj{"dns01": obj{"rfc2136": obj{"nameserver": server}}}
 		}
 		if len(f) > 1 {
 			solver["selector"] = obj{"dnsZones": []any{f[1]}}
@@ -181,13 +189,27 @@ func init() {
 	base := fakeAnswers["peer-ports"]
 	with := func(cert obj, issuer obj) map[string]string {
 		m := map[string]string{"a nodes": base["a nodes"], "b nodes": base["b nodes"],
+			"* configmaps flux-system":                   efRegistry(efEdgeA, efEdgeB),
 			"* certificates.cert-manager.io kube-system": kubeList(cert),
 			"* clusterissuers.cert-manager.io":           kubeList(issuer)}
 		return m
 	}
+	// pair gives each region an issuer of its own.
+	pair := func(a, b obj) map[string]string {
+		m := with(zdCertificate("True"), a)
+		delete(m, "* clusterissuers.cert-manager.io")
+		m["a clusterissuers.cert-manager.io"], m["b clusterissuers.cert-manager.io"] = kubeList(a), kubeList(b)
+		return m
+	}
 	own, central := "http://powerdns.powerdns.svc.cluster.local:8081", "https://pdns.parent.example.net"
-	// as kit slot 49 renders the issuer of the own zone: one solver, the Sovereign's zone to its own PowerDNS
-	fakeAnswers["zone-delegated"] = with(zdCertificate("True"), zdIssuer(own+" sov.test"))
+	update := "powerdns.powerdns.svc.cluster.local:53 sov.test"
+	// as kit slot 49 renders the issuer of the own zone: the writer region by the API, the other by signed updates, each to its own PowerDNS
+	fakeAnswers["zone-delegated"] = pair(zdIssuer(own+" sov.test"), zdIssuer("update:"+update))
+	fakeAnswers["zone-delegated-promoted"] = pair(zdIssuer("update:"+update), zdIssuer(own+" sov.test"))
+	fakeAnswers["zone-delegated-two-writers"] = with(zdCertificate("True"), zdIssuer(own+" sov.test"))
+	fakeAnswers["zone-delegated-no-writer"] = with(zdCertificate("True"), zdIssuer("update:"+update))
+	fakeAnswers["zone-delegated-unsigned"] = pair(zdIssuer(own+" sov.test"), zdIssuer("unsigned:"+update))
+	fakeAnswers["zone-delegated-far-update"] = pair(zdIssuer(own+" sov.test"), zdIssuer("update:198.51.100.7:53 sov.test"))
 	fakeAnswers["zone-delegated-near-host"] = with(zdCertificate("True"), zdIssuer("http://powerdns.powerdns.svc.example.net:8081 sov.test"))
 	fakeAnswers["zone-delegated-not-ready"] = with(zdCertificate("False"), zdIssuer(central, own+" sov.test"))
 	fakeAnswers["zone-delegated-central-issuer"] = with(zdCertificate("True"), zdIssuer(central))
@@ -195,7 +217,6 @@ func init() {
 	fakeAnswers["zone-delegated-closer-zone"] = with(zdCertificate("True"), zdIssuer(own+" test", central+" sov.test"))
 	fakeAnswers["zone-delegated-no-webhook"] = with(zdCertificate("True"), zdIssuer("http01"))
 	fakeAnswers["zone-delegated-no-solver"] = with(zdCertificate("True"), zdIssuer())
-	fakeAnswers["zone-delegated-no-address"] = map[string]string{"a nodes": base["a nodes"], "b nodes": fakeAnswers["peer-ports-no-address"]["b nodes"]}
 }
 
 func TestZoneDelegatedCheck(t *testing.T) {
@@ -262,10 +283,10 @@ func TestZoneDelegatedCheck(t *testing.T) {
 			m["9.9.9.9"].records["sov.test. 2"] = []string{"ns1.sov.test."}
 		}), "9.9.9.9: the NS set of sov.test. is [ns1.sov.test.]: 1 names for 2 regions")
 	})
-	t.Run("glue that is no control-plane address of the region fails", func(t *testing.T) {
+	t.Run("glue that is not the name-server address of the region fails", func(t *testing.T) {
 		fails(t, "zone-delegated", zdServers(func(m map[string]*zdServer) {
 			m["1.1.1.1"].records["ns2.sov.test. 1"] = []string{"203.0.113.9"}
-		}), "1.1.1.1: no name server of sov.test. is at a control-plane address of region region-b")
+		}), "1.1.1.1: no name server of sov.test. is at the name-server address of region region-b")
 	})
 	t.Run("two name servers in one region fail", func(t *testing.T) {
 		fails(t, "zone-delegated", zdServers(func(m map[string]*zdServer) {
@@ -278,9 +299,6 @@ func TestZoneDelegatedCheck(t *testing.T) {
 	})
 	t.Run("a resolver that never answers fails", func(t *testing.T) {
 		fails(t, "zone-delegated", zdServers(func(m map[string]*zdServer) { delete(m, "9.9.9.9") }), "9.9.9.9: SOA of sov.test.")
-	})
-	t.Run("a region without an ExternalIP is not measured", func(t *testing.T) {
-		fails(t, "zone-delegated-no-address", zdServers(nil), "no control-plane node of region region-b has an ExternalIP address: not measured")
 	})
 	t.Run("a certificate that is not Ready fails", func(t *testing.T) {
 		fails(t, "zone-delegated-not-ready", zdServers(nil), "certificate sovereign-wildcard-tls-sov-test for *.sov.test is not Ready")
@@ -298,7 +316,24 @@ func TestZoneDelegatedCheck(t *testing.T) {
 		fails(t, "zone-delegated-closer-zone", zdServers(nil), `to "https://pdns.parent.example.net"`)
 	})
 	t.Run("an issuer whose solver for the zone is no webhook fails", func(t *testing.T) {
-		fails(t, "zone-delegated-no-webhook", zdServers(nil), "the solver of ClusterIssuer letsencrypt-dns01-prod-powerdns for sov.test is no DNS-01 webhook")
+		fails(t, "zone-delegated-no-webhook", zdServers(nil), "the solver of ClusterIssuer letsencrypt-dns01-prod-powerdns for sov.test is no DNS-01 webhook and no signed update")
+	})
+	t.Run("after a promotion the other region writes by the API and the check passes", func(t *testing.T) {
+		if got := run(t, "zone-delegated-promoted", zdServers(nil)).run.Checks[0]; got.Status != Pass {
+			t.Fatalf("want PASS, got %+v", got)
+		}
+	})
+	t.Run("two regions that both write by the API fail", func(t *testing.T) {
+		fails(t, "zone-delegated-two-writers", zdServers(nil), "the solvers for sov.test write by the API in the regions region-a and region-b")
+	})
+	t.Run("two regions that both send updates fail", func(t *testing.T) {
+		fails(t, "zone-delegated-no-writer", zdServers(nil), "sends updates in every region, so no region writes the zone")
+	})
+	t.Run("an update without a key fails", func(t *testing.T) {
+		fails(t, "zone-delegated-unsigned", zdServers(nil), "its updates are not signed")
+	})
+	t.Run("an update to another name server fails", func(t *testing.T) {
+		fails(t, "zone-delegated-far-update", zdServers(nil), `it sends its updates to "198.51.100.7:53"`)
 	})
 	t.Run("an issuer without a solver fails", func(t *testing.T) {
 		fails(t, "zone-delegated-no-solver", zdServers(nil), "ClusterIssuer letsencrypt-dns01-prod-powerdns has no solver for sov.test")

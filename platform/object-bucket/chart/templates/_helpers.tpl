@@ -30,11 +30,15 @@ merged: the two lists are concatenated, and a Context listed in both is refused 
 {{- /*
 objectBucket.contexts: the checked Contexts of objectBucket.entries as a JSON list. Each element:
 key (<consumer namespace>/<name>/<alias>), name, alias, namespace, path, bucket, user, versioning,
-retentionDays. The render fails on an entry that is not a Context of object-storage v1, on a
-binding path that is not the consumer's own, on a Context listed twice and on a retentionDays above
-255, which the in-cluster implementation does not offer. The bucket name is the
-entry name and a digest of the key, so two consumers of one name never share a bucket; the
-SeaweedFS identity of the key has the bucket's name.
+objectLock, retentionDays. The render fails on an entry that is not a Context of object-storage v1,
+on a binding path that is not the consumer's own, on a Context listed twice and on a retentionDays
+above 255, which the in-cluster implementation does not offer. An objectLock that is no boolean or
+has no versioning is refused by the Context's own Job, so it stops no other Context of the release.
+The bucket name is the entry name and a digest of the key, so two consumers of one name never share
+a bucket; the SeaweedFS identity of the key has the bucket's name. With objectLock the digest is
+taken of <key>/locked: a lock is given only when a bucket is made, so a Context that asks for one
+after its bucket was made gets a new bucket, the old one is kept as it is (jobs.yaml removes its key
+and its binding), and the binding, at a new epoch or at the same path, then names the new bucket.
 */ -}}
 {{- define "objectBucket.contexts" -}}
 {{- $out := list }}
@@ -78,8 +82,9 @@ SeaweedFS identity of the key has the bucket's name.
 {{- $key := printf "%s/%s/%s" $ns $name $alias }}
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
-{{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $key | trunc 8) }}
-{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "retentionDays" $days) }}
+{{- $digested := ternary (printf "%s/locked" $key) $key (eq (toString $e.objectLock) "true") }}
+{{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $digested | trunc 8) }}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "objectLock" ($e.objectLock | default false) "retentionDays" $days) }}
 {{- end }}
 {{- if and $out (ne .Release.Namespace .Values.seaweedfs.namespace) }}
 {{- fail (printf "bp-object-bucket: a release with Contexts runs in namespace %s (seaweedfs.namespace), not %s" .Values.seaweedfs.namespace .Release.Namespace) }}
@@ -116,8 +121,15 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
   {{- end }}
 spec:
+  {{- if .hook }}
+  # A hook ends: Helm waits for it, and Flux tries the failed upgrade again (slot 63).
   backoffLimit: 3
   activeDeadlineSeconds: 600
+  {{- else }}
+  # No end: the kubelet starts the container again, after 5 minutes at most, until the script has
+  # succeeded. Every call of the script is bounded, and a run may follow any other run.
+  backoffLimit: 2147483647
+  {{- end }}
   template:
     metadata:
       labels:
@@ -125,7 +137,7 @@ spec:
         app.kubernetes.io/component: {{ .mode }}
         catalyst.openova.io/context-bucket: {{ $ctx.bucket }}
     spec:
-      restartPolicy: Never
+      restartPolicy: {{ ternary "Never" "OnFailure" (not (empty .hook)) }}
       serviceAccountName: {{ $root.Values.serviceAccount }}
       automountServiceAccountToken: false
       securityContext:
@@ -138,6 +150,8 @@ spec:
         - name: context
           image: {{ $root.Values.seaweedfs.image | quote }}
           imagePullPolicy: IfNotPresent
+          # The Pod's status then carries the last line of the script, which names the cause.
+          terminationMessagePolicy: FallbackToLogsOnError
           command: ["/bin/sh", "-c"]
           args:
             - {{ $root.Files.Get "files/context.sh" | quote }}
@@ -148,12 +162,14 @@ spec:
             - {name: USER_NAME, value: {{ $ctx.user | quote }}}
             - {name: BINDING_PATH, value: {{ $ctx.path | quote }}}
             - {name: VERSIONING, value: {{ $ctx.versioning | toString | quote }}}
+            - {name: OBJECT_LOCK, value: {{ $ctx.objectLock | default false | toString | quote }}}
             - {name: RETENTION_DAYS, value: {{ $ctx.retentionDays | int64 | toString | quote }}}
             - {name: SEAWEEDFS_MASTER, value: {{ $root.Values.seaweedfs.master | quote }}}
             - {name: SEAWEEDFS_FILER, value: {{ $root.Values.seaweedfs.filer | quote }}}
-            - {name: OPENBAO_ADDR, value: {{ $root.Values.openbao.addr | trimSuffix "/" | quote }}}
+            - {name: OPENBAO_ADDR, value: {{ $root.Values.openbao.addr | default (include "obkt.openbao.address" $root) | trimSuffix "/" | quote }}}
             - {name: OPENBAO_AUTH_PATH, value: {{ $root.Values.openbao.kubernetesAuthPath | quote }}}
             - {name: OPENBAO_ROLE, value: {{ $root.Values.openbao.role | quote }}}
+            - {name: OPENBAO_CACERT, value: /etc/openbao-listener-ca/ca.crt}
             - {name: TOKEN_FILE, value: /var/run/secrets/openbao/token}
             - {name: PROVIDER_JSON, value: {{ toJson "bp-object-bucket" | quote }}}
             - {name: ENDPOINT_JSON, value: {{ toJson $root.Values.seaweedfs.s3Endpoint | quote }}}
@@ -173,6 +189,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -185,4 +204,8 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        # The CA of the store's listener, the ConfigMap bp-openbao writes (SEC-330).
+        - name: listener-ca
+          configMap:
+            name: openbao-listener-ca
 {{- end }}

@@ -55,6 +55,7 @@ func orgHandoverTestSetup(t *testing.T) (*Handler, []byte) {
 		orgJWTSecret:   orgSecret,
 		tenants:        reg,
 	}
+	h.SetSovereignDepsFactory(rosterDeps("demo", "demo@openova.io"))
 	return h, orgSecret
 }
 
@@ -193,7 +194,7 @@ func TestAuthOrgHandover_OnDemandRegistersFunnelOrg(t *testing.T) {
 	h.SetTenantIndex(reg)
 	h.SetOrganizationDeps(OrganizationDeps{OTECHFQDN: "omantel.biz"})
 	// The Organization CR for the funnel Org DOES exist on the apiserver.
-	h.SetSovereignDepsFactory(orgCRDepsFactory(orgCR("g4wpsso", "omani.works", "", "tnt-g4")))
+	h.SetSovereignDepsFactory(orgCRDepsFactory(orgWithOwners(orgCR("g4wpsso", "omani.works", "", "tnt-g4"), "g4wpsso-stranger@omani.works")))
 
 	token := mintMemberToken(t, orgSecret, "g4wpsso-stranger@omani.works", time.Now().Add(15*time.Minute))
 	req := httptest.NewRequest(http.MethodGet, "/auth/org-handover?token="+token, nil)
@@ -240,6 +241,25 @@ func orgCRDepsFactory(orgs ...*unstructured.Unstructured) SovereignDepsFactory {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, gvrToList, seed...)
 	return func() (*sovereignDeps, error) {
 		return &sovereignDeps{core: nil, dyn: dyn}, nil
+	}
+}
+
+// TestAuthOrgHandover_RefusesAStranger: a valid hand-over token of a person the
+// Organization does not list opens no session on its console.
+func TestAuthOrgHandover_RefusesAStranger(t *testing.T) {
+	h, secret := orgHandoverTestSetup(t)
+	token := mintMemberToken(t, secret, "stranger@example.com", time.Now().Add(15*time.Minute))
+
+	rec := httptest.NewRecorder()
+	h.AuthOrgHandover(rec, orgHandoverRequest(token))
+
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org-membership-required") {
+		t.Fatalf("got %d %s, want 403 org-membership-required", rec.Code, rec.Body.String())
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "catalyst_session" && c.Value != "" {
+			t.Fatal("a session was opened for a stranger")
+		}
 	}
 }
 

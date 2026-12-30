@@ -182,8 +182,13 @@ self_test() {
   sed -i '1a # golden self-test: a comment line' "$tpl"
   expect pass 'run "golden"... pass' "a new comment line in the template changes no hash"
 
+  # The operative line goes at the end of the shell form (after its last
+  # runcmd line, the line before the fork to the image tail), the form the
+  # golden fixtures render: appended after the last "%{ endif ~}" it would
+  # land in the image form too, whose own run (image_form) refuses any key
+  # but write_files and runcmd.
   fresh
-  printf 'golden_self_test: "an operative line"\n' >> "$tpl"
+  sed -i '/^  - \${fail_mark_cmd}cloud-init-complete||true$/a golden_self_test: "an operative line"' "$tpl"
   expect fail 'the hetzner fixture renders to SHA-256' "a new operative line in the template fails the hetzner hash"
   expect fail 'the huawei fixture renders to SHA-256' "a new operative line in the template fails the huawei hash"
 
@@ -211,7 +216,7 @@ self_test() {
   # rendered document exactly once, so the case cannot rot that way again.
   fresh
   local why
-  if why=$(change_flux_line '    provider: cosign' '    provider: notation'); then
+  if why=$(change_flux_line '  verify: {provider: cosign,secretRef: {name: release-signing-key}}' '  verify: {provider: notation,secretRef: {name: release-signing-key}}'); then
     expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the Flux bootstrap document fails its file hash"
   else
     echo "FAIL  a changed line of the Flux bootstrap document fails its file hash: $why"
@@ -235,7 +240,7 @@ self_test() {
 
   # The writer: after the template changed, writing the golden file makes the run pass again.
   fresh
-  printf 'golden_self_test: "an operative line"\n' >> "$tpl"
+  sed -i '/^  - \${fail_mark_cmd}cloud-init-complete||true$/a golden_self_test: "an operative line"' "$tpl"
   if write_golden "$dir" > /dev/null; then
     expect pass 'run "golden"... pass' "the written golden file matches the changed render"
   else

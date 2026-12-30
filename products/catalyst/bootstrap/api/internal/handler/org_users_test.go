@@ -431,6 +431,7 @@ func TestOrgUsers_Create_KeycloakAnswersWithoutID(t *testing.T) {
 
 func TestOrgUsers_List_ScopedToTenant(t *testing.T) {
 	h, _, _ := newTestHandlerWithOrg(t)
+	h.SetSovereignDepsFactory(rosterDeps("org-acme", "owner@acme.example"))
 
 	// Create alice + bob in tenant-acme.
 	for _, email := range []string{"alice@acme.example", "bob@acme.example"} {

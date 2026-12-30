@@ -14,11 +14,11 @@
 //	so the chroot kept the unroutable EIP. The secondary region's
 //	informers then never sync (connect timeout), so EVERY component the
 //	per-app Topology tab renders collapses to a false `singleton`
-//	(only region-a's pods are visible). Proven live on hw173 (depID
-//	7bb723da8da06047): region-b kubeconfig server = EIP 212.72.24.35:6443
+//	(only region-a's pods are visible). Proven live on one Sovereign:
+//	region-b kubeconfig server = its public EIP on :6443
 //	(timed out from inside the VPC), region-b informers 0/0 synced,
 //	grafana/keycloak/alloy/… all rendered singleton — yet the region-b
-//	cp1 private IP 10.179.1.131:6443 was OPEN over the cross-VPC peering.
+//	cp1 private IP was OPEN on :6443 over the cross-VPC peering.
 //
 // This file makes the chroot SELF-HEAL with NO pre-shipped data:
 //
@@ -56,9 +56,8 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/client-go/tools/clientcmd"
-
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // secondaryDialTimeout bounds each TCP+TLS probe against a candidate
@@ -157,7 +156,7 @@ func apiserverCertPrivateSANs(host string) []string {
 // server URL in a kubeconfig. Empty when the kubeconfig is unparseable or
 // has no clusters.
 func kubeconfigServerHost(raw string) string {
-	cfg, err := clientcmd.Load([]byte(raw))
+	cfg, err := kubeconfigrules.Load([]byte(raw))
 	if err != nil || cfg == nil {
 		return ""
 	}
@@ -202,10 +201,10 @@ func selfHealKubeconfigServer(raw string) (string, string, string) {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		return raw, "", "host is a name, not an EIP"
+		return raw, "", "host is a name, not a public IP"
 	}
 	if isRoutablePrivateIP(ip) {
-		return raw, "", "host already private (down, not an EIP-routing issue)"
+		return raw, "", "host already private (down, not a public-IP routing issue)"
 	}
 	for _, san := range apiserverCertPrivateSANs(host) {
 		if !hostReachable(san) {
@@ -213,7 +212,7 @@ func selfHealKubeconfigServer(raw string) (string, string, string) {
 		}
 		rewritten, n := rewriteKubeconfigServerHost(raw, san)
 		if n > 0 {
-			return rewritten, san, "healed EIP -> reachable private SAN"
+			return rewritten, san, "healed public IP -> reachable private SAN"
 		}
 	}
 	return raw, "", "no reachable private SAN on apiserver cert"
@@ -257,13 +256,18 @@ func (h *Handler) SelfHealSecondaryKubeconfigsOnDisk(log *slog.Logger) {
 			continue
 		}
 		stem := strings.TrimSuffix(name, ext)
-		if stem == "" {
+		if stem == "" || h.k8sCache.IsChild(stem) { // a child keeps the address its region sent
 			continue
 		}
 		path := filepath.Join(dir, name)
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
 			log.Warn("secondary-kubeconfig self-heal: read failed", "path", path, "err", rerr)
+			continue
+		}
+		// This pass stores the document again, so it is an entrance too.
+		if cerr := kubeconfigrules.Check(raw); cerr != nil {
+			log.Warn("secondary-kubeconfig self-heal: skipped", "clusterID", stem, "err", cerr)
 			continue
 		}
 		healed, healedTo, reason := selfHealKubeconfigServer(string(raw))
@@ -273,7 +277,7 @@ func (h *Handler) SelfHealSecondaryKubeconfigsOnDisk(log *slog.Logger) {
 		}
 		// #6108 — through the atomic seam. This rewrite lands on a path the
 		// mothership's export poller and LoadClustersFromDir both read, so an
-		// in-place truncate here can hand a reader the same prefix the hw293
+		// in-place truncate here can hand a reader the same prefix one Sovereign's
 		// 95-byte shell was.
 		if _, werr := persistSecondaryKubeconfig(dir, stem, healed); werr != nil {
 			log.Warn("secondary-kubeconfig self-heal: persist failed", "path", path, "err", werr)
@@ -286,7 +290,7 @@ func (h *Handler) SelfHealSecondaryKubeconfigsOnDisk(log *slog.Logger) {
 			log.Warn("secondary-kubeconfig self-heal: re-register failed", "clusterID", stem, "err", aerr)
 			continue
 		}
-		log.Info("secondary-kubeconfig self-heal: healed EIP -> private SAN (#4000)",
+		log.Info("secondary-kubeconfig self-heal: healed public IP -> private SAN (#4000)",
 			"clusterID", stem, "healedTo", healedTo)
 	}
 }

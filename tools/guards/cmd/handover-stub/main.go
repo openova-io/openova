@@ -36,6 +36,8 @@
 //	handover-stub seed -store <dir> -id <id> -fqdn <fqdn> [-state handed-over] [-regions 2] -token-out <file> -session-out <file>
 //	handover-stub api-probe -url <API URL> -ca <pem> -id <id> -session-file <file> -token-file <file>
 //	handover-stub s3-probe -url <S3 URL> -access <key> -secret-file <file> -bucket <name>
+//	handover-stub parent-key -key-out <pem> -jwk-out <file>
+//	handover-stub parent-token -key-file <pem> -fqdn <fqdn> -purpose <purpose> -header-out <file>
 //
 // seed writes a deployment that holds everything (one kubeconfig and one peer token per region),
 // a release token and an owner session (each 32 random bytes, hex), stored hashed; the plain
@@ -43,7 +45,9 @@
 // when the API at the URL refuses what the parent refuses and holds the child (apiProbe; it
 // releases nothing). s3-probe passes when the S3 store at the URL creates the bucket for a
 // request signed with its key (AWS Signature Version 4) and refuses one signed with another
-// secret and one not signed (s3Probe). Exit codes: 0 done or passed; 1 the server stopped, a seed
+// secret and one not signed (s3Probe). parent-key writes the parent's hand-over key pair, the
+// public half as the JWK a new Sovereign is given. parent-token signs a token for one Sovereign
+// and one hand-over route and writes the request header that carries it, never to the output. Exit codes: 0 done or passed; 1 the server stopped, a seed
 // could not be written or a probe failed (the error names each answer); 2 wrong usage.
 package main
 
@@ -551,6 +555,8 @@ func usage() int {
 	fmt.Fprintln(os.Stderr, "       handover-stub seed -store <dir> -id <id> -fqdn <fqdn> [-state handed-over] [-regions 2] -token-out <file> -session-out <file>")
 	fmt.Fprintln(os.Stderr, "       handover-stub s3-probe -url <S3 URL> -access <key> -secret-file <file> -bucket <name>")
 	fmt.Fprintln(os.Stderr, "       handover-stub api-probe -url <API URL> -ca <pem> -id <id> -session-file <file> -token-file <file>")
+	fmt.Fprintln(os.Stderr, "       handover-stub parent-key -key-out <pem> -jwk-out <file>")
+	fmt.Fprintln(os.Stderr, "       handover-stub parent-token -key-file <pem> -fqdn <fqdn> -purpose <purpose> -header-out <file>")
 	return 2
 }
 
@@ -591,6 +597,30 @@ func run(args []string) int {
 		}
 		if err := seed(*store, *id, *fqdn, *state, *regions, *tokenOut, *sessionOut); err != nil {
 			fmt.Fprintln(os.Stderr, "handover-stub seed:", err)
+			return 1
+		}
+		return 0
+	case "parent-key":
+		keyOut := fset.String("key-out", "", "file the private key is written to (PEM)")
+		jwkOut := fset.String("jwk-out", "", "file the public key is written to (JWK)")
+		if fset.Parse(args[1:]) != nil || fset.NArg() != 0 {
+			return usage()
+		}
+		if err := parentKey(*keyOut, *jwkOut); err != nil {
+			fmt.Fprintln(os.Stderr, "handover-stub parent-key:", err)
+			return 1
+		}
+		return 0
+	case "parent-token":
+		keyFile := fset.String("key-file", "", "the parent's private hand-over key (PEM)")
+		fqdn := fset.String("fqdn", "", "the Sovereign the token is for")
+		purpose := fset.String("purpose", "", "the hand-over route the token is for")
+		headerOut := fset.String("header-out", "", "file the request header is written to")
+		if fset.Parse(args[1:]) != nil || fset.NArg() != 0 {
+			return usage()
+		}
+		if err := parentToken(*keyFile, *fqdn, *purpose, *headerOut); err != nil {
+			fmt.Fprintln(os.Stderr, "handover-stub parent-token:", err)
 			return 1
 		}
 		return 0

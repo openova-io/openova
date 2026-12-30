@@ -35,7 +35,7 @@ the producer's and the SecretProviderClass's.
 {{- $image := printf "%s:%s" $rl.image.repository $rl.image.tag }}
 {{- $sa := printf "%s-release-sync-login" .Release.Name }}
 {{- $hash := printf "%s|%s|%s|%s|%s|%s" $host $robot $perms $rl.openbaoPath $image .Chart.Version | sha256sum | trunc 8 }}
-{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -57,15 +57,21 @@ metadata:
     catalyst.openova.io/blueprint: bp-harbor
     catalyst.openova.io/component: release-sync-login
 spec:
-  backoffLimit: 12
-  activeDeadlineSeconds: 3600
+  # No activeDeadlineSeconds and no end to the retries: the admin password can
+  # reach this region hours after the release (over the link between two
+  # regions), a deadline counts that wait too, and a Job that has given up is
+  # never run again under its name. A run waits for nothing: it ends on the
+  # first call that Harbor or OpenBao refuses while they start.
+  # With OnFailure one Pod is kept and restarted (at most 5 minutes apart), so
+  # a failing run shows as that Pod's restart count and log.
+  backoffLimit: 2147483647
   template:
     metadata:
       labels:
         catalyst.openova.io/blueprint: bp-harbor
         catalyst.openova.io/component: release-sync-login
     spec:
-      restartPolicy: Never
+      restartPolicy: OnFailure
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -105,6 +111,9 @@ spec:
               value: /var/run/secrets/openbao/token
             - name: OPENBAO_PATH
               value: {{ $rl.openbaoPath | quote }}
+            # The listener CA the store client trusts over https.
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
           resources:
             requests:
               cpu: 10m
@@ -119,8 +128,15 @@ spec:
             - name: harbor-admin
               mountPath: /etc/harbor-admin
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
         {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         - name: openbao-token
           projected:
             sources:

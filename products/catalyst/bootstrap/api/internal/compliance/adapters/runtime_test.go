@@ -6,14 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +23,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // detection is the detection lab test CMP-S2 captured from the side-car (run
@@ -424,9 +421,6 @@ func TestRuntimeANamespaceThatNoLongerExistsHasNoFinding(t *testing.T) {
 	}
 }
 
-// natsServerModule: the server built by `go install` as internal/natspub does (the nats chart's appVersion).
-const natsServerModule = "github.com/nats-io/nats-server/v2@v2.10.16"
-
 // until fails the test when ok does not hold within d.
 func until(t *testing.T, d time.Duration, what string, ok func() bool) {
 	t.Helper()
@@ -442,38 +436,24 @@ func until(t *testing.T, d time.Duration, what string, ok func() bool) {
 // of all, and known again, with one, only once the reading after the reconnect is complete:
 // the first known answer holds the event that reached the stream during the outage.
 func TestRuntimeIsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect(t *testing.T) {
-	dir, store := t.TempDir(), t.TempDir()
-	install := exec.Command("go", "install", natsServerModule)
-	install.Dir, install.Env = dir, append(os.Environ(), "GOBIN="+dir, "GOFLAGS=", "GOWORK=off")
-	if out, err := install.CombinedOutput(); err != nil {
-		t.Fatalf("go install %s: %v\n%s", natsServerModule, err, out)
-	}
-	var ports [2]int
-	for i := range ports {
-		l, _ := net.Listen("tcp", "127.0.0.1:0") // a free port
-		ports[i] = l.Addr().(*net.TCPAddr).Port
-		_ = l.Close()
-	}
-	serve := func(port int, body string) func() { // the server on port with the store; publishes body when given
-		bin := filepath.Join(dir, "nats-server")
-		cmd := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(port), "-sd", store}}
-		if err := cmd.Start(); err != nil {
+	store := t.TempDir()
+	publish := func(srv *natstest.Server, body string) {
+		nc, err := nats.Connect(srv.URL)
+		if err != nil {
 			t.Fatal(err)
 		}
-		stop := sync.OnceFunc(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		t.Cleanup(stop)
-		nc, err := (*nats.Conn)(nil), error(nil)
-		until(t, 20*time.Second, "the server accepts a connection", func() bool { nc, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", port)); return err == nil })
 		defer nc.Close()
-		if js, err := jetstream.New(nc); err == nil && body != "" {
-			_, err = js.CreateOrUpdateStream(context.Background(), jetstream.StreamConfig{Name: natsbus.StreamCatalystOrg, Subjects: []string{"catalyst.>"}, Storage: jetstream.FileStorage})
-			if _, perr := js.Publish(context.Background(), RuntimeSubject, []byte(body)); err != nil || perr != nil {
-				t.Fatal(err, perr)
-			}
+		js, err := jetstream.New(nc)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return stop
+		_, err = js.CreateOrUpdateStream(context.Background(), jetstream.StreamConfig{Name: natsbus.StreamCatalystOrg, Subjects: []string{"catalyst.>"}, Storage: jetstream.FileStorage})
+		if _, perr := js.Publish(context.Background(), RuntimeSubject, []byte(body)); err != nil || perr != nil {
+			t.Fatal(err, perr)
+		}
 	}
-	stop := serve(ports[0], event("Read sensitive file untrusted", "Warning", "ns", "web-1-a", "cat", time.Now()))
+	srv := natstest.Start(t, store)
+	publish(srv, event("Read sensitive file untrusted", "Warning", "ns", "web-1-a", "cat", time.Now()))
 	frames := make(chan string, 8) // the answer at each change of all
 	var attempts atomic.Int32      // of Run: the reconnect, not a wait of Run, starts the second
 	rt := NewRuntime(func() string { return "c" }, heldResolver(), nil)
@@ -498,16 +478,30 @@ func TestRuntimeIsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect(t *test
 	}
 	run, end := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { rt.Run(run, fmt.Sprintf("nats://127.0.0.1:%d", ports[0]), nil); close(done) }()
+	go func() { rt.Run(run, srv.URL, nil); close(done) }()
 	defer func() { end(); <-done }()
-	until(t, 20*time.Second, "the first reading complete", func() bool { return answer() == "known 1" })
-	stop()
-	until(t, 5*time.Second, "not known after the disconnect", func() bool { return answer() == "down 1" })
-	serve(ports[1], event("Terminal shell in container", "Warning", "ns", "web-1-a", "sh", time.Now()))() // the side-car reaches the stream, the API does not
-	time.Sleep(1500 * time.Millisecond)                                                                   // longer than the first wait of Run
-	serve(ports[0], "")
-	first := ""
-	until(t, 30*time.Second, "known again after the reconnect", func() bool { first = answer(); return strings.HasPrefix(first, "known") })
+	// The waits are on the changes, not on the answer: Run sends a change after it has set the
+	// answer, and a step taken between the two would alter or miss that change.
+	var got []string
+	change := func() bool { // one more change has arrived
+		select {
+		case frame := <-frames:
+			got = append(got, frame)
+			return true
+		default:
+			return false
+		}
+	}
+	until(t, 20*time.Second, "the first reading complete", change)
+	srv.Kill()
+	until(t, 5*time.Second, "not known after the disconnect", change)
+	other := natstest.Start(t, store) // the side-car reaches the stream, the API does not
+	publish(other, event("Terminal shell in container", "Warning", "ns", "web-1-a", "sh", time.Now()))
+	other.Kill()
+	time.Sleep(1500 * time.Millisecond) // longer than the first wait of Run
+	srv.Restart(t)
+	until(t, 30*time.Second, "known again after the reconnect", change)
+	first := got[len(got)-1]
 	// The callbacks of an attempt whose reading ended leave the answer (consume closing its
 	// connection); a closed connection makes it not known and ends the attempt.
 	for _, ended := range []bool{true, false} {
@@ -527,9 +521,7 @@ func TestRuntimeIsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect(t *test
 			t.Fatalf("ended %t: %q, the attempt ended with %v; want %q", ended, answer(), context.Cause(attempt), want)
 		}
 	}
-	var got []string
-	for len(frames) > 0 {
-		got = append(got, <-frames)
+	for change() { // the closed connection's change was sent by this goroutine
 	}
 	if got := strings.Join(got, ", "); first != "known 2" || got != "known 1, down 1, known 2, down 2" || attempts.Load() != 2 {
 		t.Fatalf("known again as %q after %d attempts, changes of all %q: want known, not known since the disconnect with the last reading kept, known again at the reconnect only with the event of the outage", first, attempts.Load(), got)

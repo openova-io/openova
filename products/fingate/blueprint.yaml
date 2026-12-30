@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-fingate
 spec:
-  version: 0.1.8
+  version: 0.1.9
   class: application
   lifecycle: experimental
   visibility: listed

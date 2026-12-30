@@ -109,12 +109,18 @@ func pgwSubstitute(s string, vars map[string]string) string {
 // pgwRelease reads the HelmRelease of a slot file, substituted for one side.
 func pgwRelease(t *testing.T, slot, side string) map[string]any {
 	t.Helper()
+	return pgwReleaseWith(t, slot, pgwVars(side))
+}
+
+// pgwReleaseWith reads the HelmRelease of a slot file, substituted with vars.
+func pgwReleaseWith(t *testing.T, slot string, vars map[string]string) map[string]any {
+	t.Helper()
 	path := filepath.Join(repoRoot(t), "clusters", "_template", "bootstrap-kit", slot)
 	raw, err := os.ReadFile(path) //nolint:gosec // a slot file of this repository
 	if err != nil {
 		t.Fatalf("read %s: %v", slot, err)
 	}
-	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), pgwVars(side))))
+	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), vars)))
 	for {
 		var doc map[string]any
 		if err := dec.Decode(&doc); err != nil {
@@ -456,8 +462,9 @@ func TestSharedPgPeerWait_OnTheRender(t *testing.T) {
 	}
 }
 
-// pgwRender renders the slot's chart with its values, as the release does.
-func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[string]any, error) {
+// pgwRender renders the slot's chart with its values, as the release does, on
+// a cluster that serves the CNPG API and the given ones.
+func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any, apis ...string) ([]map[string]any, error) {
 	t.Helper()
 	values, _ := ftbDig(hr, "spec", "values").(map[string]any)
 	text, err := yaml.Marshal(ftbWithoutBareVariables(values))
@@ -470,7 +477,11 @@ func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[stri
 	}
 	release, _ := ftbDig(hr, "spec", "releaseName").(string)
 	ns, _ := ftbDig(hr, "spec", "targetNamespace").(string)
-	out, err := exec.Command(helmBin, "template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
+	args := []string{"template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file}
+	for _, a := range apis {
+		args = append(args, "--api-versions", a)
+	}
+	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

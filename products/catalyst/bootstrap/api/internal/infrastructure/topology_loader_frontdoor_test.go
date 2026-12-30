@@ -87,7 +87,8 @@ func lbsOf(r Region) []LoadBalancer {
 
 // TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord is the decisive
 // regression guard: the live chroot path now emits a non-empty LB sourced
-// from Result.LoadBalancerIP, with FrontDoorKind=gateway-eip on Huawei.
+// from Result.LoadBalancerIP, with FrontDoorKind=external-hostport, the
+// huawei profile's mode.
 func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 	useRepositoryProfiles(t, "huawei")
 	const depID = "ea30d1d816f2eee2"
@@ -121,8 +122,8 @@ func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 	if lb.PublicIP != "212.72.24.33" {
 		t.Errorf("LB PublicIP = %q, want the record's LoadBalancerIP 212.72.24.33", lb.PublicIP)
 	}
-	if lb.FrontDoorKind != "gateway-eip" {
-		t.Errorf("FrontDoorKind = %q, want gateway-eip (Huawei EIP→Gateway NodePort)", lb.FrontDoorKind)
+	if lb.FrontDoorKind != "external-hostport" {
+		t.Errorf("FrontDoorKind = %q, want external-hostport (the huawei profile's mode: public address → Gateway host ports, never a NodePort)", lb.FrontDoorKind)
 	}
 	if len(lb.Listeners) == 0 {
 		t.Errorf("LB.Listeners empty — the UI's listeners column would render '—'")
@@ -138,7 +139,7 @@ func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 }
 
 // TestFrontDoor_DeclaredPath_CloudLBForHetzner asserts the mothership /
-// declared path also emits the structured listeners + a cloud-lb
+// declared path also emits the structured listeners + a controller
 // FrontDoorKind for a provider that provisions a real cloud LB.
 func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
 	useRepositoryProfiles(t, "")
@@ -165,8 +166,8 @@ func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
 	if lb.PublicIP != "5.6.7.8" {
 		t.Errorf("LB PublicIP = %q, want 5.6.7.8", lb.PublicIP)
 	}
-	if lb.FrontDoorKind != "cloud-lb" {
-		t.Errorf("FrontDoorKind = %q, want cloud-lb (Hetzner provisions a real hcloud LB)", lb.FrontDoorKind)
+	if lb.FrontDoorKind != "controller" {
+		t.Errorf("FrontDoorKind = %q, want controller (the hetzner profile's mode: a real cloud LB)", lb.FrontDoorKind)
 	}
 	if len(lb.Listeners) == 0 {
 		t.Errorf("LB.Listeners empty on the declared path")

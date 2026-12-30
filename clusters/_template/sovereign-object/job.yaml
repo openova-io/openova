@@ -43,6 +43,9 @@ spec:
         catalyst.openova.io/configured-regions: regions ${SOVEREIGN_CONFIGURED_REGIONS_YAML}
     spec:
       serviceAccountName: sovereign-object
+      # The node may hold no login for the registry of this image.
+      imagePullSecrets:
+        - name: ghcr-pull
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

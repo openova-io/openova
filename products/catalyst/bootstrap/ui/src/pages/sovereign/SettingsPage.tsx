@@ -57,6 +57,7 @@ import { Link, useParams, useRouterState } from '@tanstack/react-router'
 import { PortalShell } from './PortalShell'
 import { useDeploymentEvents } from './useDeploymentEvents'
 import { useWizardStore } from '@/entities/deployment/store'
+import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
@@ -92,7 +93,7 @@ const SECTIONS: readonly SectionDef[] = [
   { id: 'organization', label: 'Organization', description: 'Organisation profile, billing contact, logo.' },
   { id: 'sovereign', label: 'Sovereign', description: 'FQDN, region, Capacity (control plane sizing), deployment id, creation date.' },
   { id: 'api-tokens', label: 'API tokens', description: 'List, create, and revoke service tokens.' },
-  { id: 'cloud-credentials', label: 'Cloud credentials', description: 'Hetzner provider token + S3 backup keys.' },
+  { id: 'cloud-credentials', label: 'Cloud credentials', description: 'Cloud provider token + S3 backup keys.' },
   { id: 'dns', label: 'DNS', description: 'Pool domain, subdomain, TLS issuer status.' },
   { id: 'domain-mode', label: 'Domain mode', description: 'Pool vs Bring-Your-Own — read-only after activation.' },
   // #4089 (founder UX-polish): Parent Domains was the lone child in
@@ -189,7 +190,32 @@ export interface SettingsPageProps {
   disableStream?: boolean
 }
 
-export function SettingsPage({ disableStream = false }: SettingsPageProps = {}) {
+/**
+ * Every section below belongs to the whole Sovereign (its API tokens, its
+ * domains, its cutover, its decommission), so none of it is offered in an
+ * Organization's console and none of its calls is made there. Until the
+ * session's scope is known, nothing is asked either.
+ */
+export function SettingsPage(props: SettingsPageProps = {}) {
+  const scope = useConsoleScope()
+  if (scope.loading || scope.orgScoped) {
+    return (
+      <PortalShell deploymentId="" pageTitle="Settings">
+        <p
+          className="text-sm text-[var(--color-text-dim)]"
+          data-testid={scope.orgScoped ? 'settings-not-for-organization' : 'settings-loading'}
+        >
+          {scope.orgScoped
+            ? 'The settings of this Sovereign are managed by its administrators, not from the console of an Organization.'
+            : 'Loading…'}
+        </p>
+      </PortalShell>
+    )
+  }
+  return <SovereignSettingsPage {...props} />
+}
+
+function SovereignSettingsPage({ disableStream = false }: SettingsPageProps) {
   // Use strict:false params + useResolvedDeploymentId so this page
   // works on BOTH the mother route (/provision/$deploymentId/settings)
   // AND the chroot Sovereign route (/settings). Strict-mode useParams
@@ -388,7 +414,7 @@ export function SettingsPage({ disableStream = false }: SettingsPageProps = {}) 
               pendingApi
             >
               <ul className="flex flex-col gap-2" data-testid="settings-cloud-creds-list">
-                <CredRow id="hetzner-token" label="Hetzner provider token" />
+                <CredRow id="provider-token" label="Cloud provider token" />
                 <CredRow id="s3-access-key" label="S3 backup access key" />
                 <CredRow id="s3-secret-key" label="S3 backup secret key" />
               </ul>

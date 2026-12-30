@@ -90,8 +90,8 @@ file="$(y "${TMP}/armed.yaml" "${C}"' | .env[] | select(.name == "TLS_ACCESS_CLI
 mnt="$(y "${TMP}/armed.yaml" "${C}"' | .volumeMounts[] | select(.name == "access-trust") | .mountPath')"
 [[ "${mnt}" == "/etc/k8s-ws-proxy/access" && "${file}" == "/etc/k8s-ws-proxy/access/ca.crt" ]] \
   && pass "TLS_ACCESS_CLIENT_CA_FILE names the mounted file" || fail "mount '${mnt}', TLS_ACCESS_CLIENT_CA_FILE '${file}'"
-vol="$(y "${TMP}/armed.yaml" "${DS}"' | .volumes[] | select(.name == "access-trust") | .secret.secretName + " optional=" + (.secret.optional | tostring) + " " + .secret.items[0].key')"
-[[ "${vol}" == "k8s-ws-proxy-access-trust optional=true ca.crt" ]] && pass "the access trust's ca.crt is mounted, optional" || fail "access-trust volume is '${vol}'"
+vol="$(y "${TMP}/armed.yaml" "${DS}"' | .volumes[] | select(.name == "access-trust") | .secret.secretName + " optional=" + (.secret.optional | tostring) + " " + .secret.items[0].key + " as " + .secret.items[0].path')"
+[[ "${vol}" == "k8s-ws-proxy-access-trust optional=true tls.crt as ca.crt" ]] && pass "the access trust's tls.crt, which carries the region's intermediate, is mounted, optional" || fail "access-trust volume is '${vol}'"
 srv="$(y "${TMP}/armed.yaml" "${DS}"' | .volumes[] | select(.name == "server-tls") | .secret.secretName + " optional=" + (.secret.optional // false | tostring)')"
 [[ "${srv}" == "k8s-ws-proxy-server-tls optional=false" ]] && pass "the server Secret is mounted and NOT optional" || fail "server-tls volume is '${srv}'"
 podrule="$(y "${TMP}/armed.yaml" 'select(.kind == "ClusterRole") | .rules[] | select(.resources[] == "pods") | .verbs[]')"

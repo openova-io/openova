@@ -11,7 +11,7 @@
 //   04 voucher input visible on /redeem
 //   05 voucher redeem-preview shows credit
 //   06 signup email input + button (/checkout sign-in surface)
-//   07 subdomain picker shows omani.homes pool (/addons)
+//   07 subdomain picker offers the domains of the installation (/addons)
 //   08 terms / continuation gate accept (cart-CTA on /apps becomes active)
 //   09 PIN field appears after Send-code submit
 //   10 (mocked) PIN verify → session
@@ -36,7 +36,7 @@
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
-import { stubOffer } from './offer-stub'
+import { stubOffer, stubPoolDomains } from './offer-stub'
 
 // ────────────────────────────────────────────────────────────────────────
 // Fixture: register `page.route()` mocks for every backend the marketplace
@@ -157,6 +157,7 @@ async function installMocks(page: Page): Promise<MockState> {
   )
 
   // /api/tenant/check-slug/:slug — subdomain availability (step 07).
+  await stubPoolDomains(page, ['homes.example', 'trade.example'])
   await page.route('**/api/tenant/check-slug/**', (route) =>
     route.fulfill({
       status: 200,
@@ -190,11 +191,13 @@ async function installMocks(page: Page): Promise<MockState> {
   })
 
   // /api/billing/balance — checkout queries this for available credit.
+  // Billing settles an order from credit only, so the customer holds enough
+  // credit for the 9.000 OMR order: with less, Purchase stays disabled.
   await page.route('**/api/billing/balance', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ credit_baisa: 0, entries: [] }),
+      body: JSON.stringify({ credit_baisa: 100000, entries: [] }),
     })
   )
 
@@ -228,7 +231,6 @@ async function installMocks(page: Page): Promise<MockState> {
       body: JSON.stringify({
         order_id: 'order-1',
         paid_by_credit: true,
-        session_url: null,
       }),
     })
   )
@@ -284,7 +286,7 @@ async function seedCart(page: Page, overrides?: Partial<Record<string, unknown>>
     orgName: 'Demo Co',
     subdomain: 'demo-co',
     email: 'demo@example.com',
-    tld: 'omani.homes',
+    tld: 'homes.example',
     agents: [],
     ...overrides,
   }
@@ -426,17 +428,15 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.getByRole('button', { name: /Send sign-in code/i })).toBeVisible()
   })
 
-  test('07 subdomain picker shows omani.homes pool', async ({ page }) => {
+  test('07 subdomain picker offers the domains of the installation', async ({ page }) => {
     await page.goto('/addons')
-    // The TLD <select> options are the 4-domain pool from AddonsStep.svelte.
+    // The options are what the installation answers, not a list in the page.
     const tldSelect = page.locator('select.domain-tld')
     await expect(tldSelect).toBeVisible({ timeout: 10_000 })
     const optionValues = await tldSelect.locator('option').evaluateAll((opts) =>
       opts.map((o) => (o as HTMLOptionElement).value)
     )
-    expect(optionValues, 'omani.homes is in the subdomain pool').toContain('omani.homes')
-    // Pool size guard: the four canonical TLDs are present.
-    expect(optionValues.sort()).toEqual(['omani.homes', 'omani.rest', 'omani.trade', 'omani.works'])
+    expect(optionValues).toEqual(['homes.example', 'trade.example'])
   })
 
   test('08 terms / continuation gate accept (Continue CTA active after app selected)', async ({ page }) => {
@@ -517,6 +517,48 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.getByText(/demo@example.com/).first()).toBeVisible()
   })
 
+  test('11b a voucher smaller than the order: Purchase is held until one that covers it replaces the code', async ({ page }) => {
+    // Billing takes one voucher per order and rolls a short order back whole,
+    // so typing a second code replaces the first: the page must ask for the
+    // full 9.000, not for what the first code leaves open.
+    const worth: Record<string, number> = { HALF: 2, WHOLE: 9 }
+    await page.route('**/api/billing/balance', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ credit_baisa: 0, entries: [] }) })
+    )
+    await page.route('**/api/billing/vouchers/redeem-preview', (route) => {
+      const code = String(route.request().postDataJSON().code).toUpperCase()
+      if (!(code in worth)) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'voucher not valid' }) })
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code, credit_omr: worth[code], description: '', active: true, accepting_redemptions: true }),
+      })
+    })
+    await page.addInitScript(() => {
+      localStorage.setItem('org-token', 'mock-jwt-token')
+      localStorage.setItem('org-refresh-token', 'mock-refresh-token')
+    })
+    await seedCart(page)
+    await page.goto('/checkout')
+
+    const field = page.getByPlaceholder('e.g. OPENOVA-DEV-2026')
+    const notice = page.getByTestId('checkout-voucher-needed')
+    await field.pressSequentially('half')
+    await expect(notice).toHaveText(
+      'This voucher adds OMR 2.000, but OMR 7.000 is still missing. An order takes one voucher: enter the code of one worth at least OMR 9.000 in place of this one.',
+    )
+    await expect(page.getByRole('button', { name: /Purchase ·/ })).toBeDisabled()
+
+    await field.fill('bogus')
+    await expect(notice).toContainText('This voucher code is not valid')
+    await expect(page.getByRole('button', { name: /Purchase ·/ })).toBeDisabled()
+
+    await field.fill('whole')
+    await expect(page.getByRole('button', { name: 'Launch my Organization' })).toBeEnabled()
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByText('✓ Credit covers this order — no card charge needed.')).toBeVisible()
+  })
+
   test('12-15 mocked status transitions (createTenant → createCheckout → startProvisioning → redirect)', async ({ page }) => {
     // The journey's "status transitions" in the current marketplace are the
     // API chain that fires after clicking Purchase, NOT a per-step
@@ -543,7 +585,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true, session_url: null }),
+        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true }),
       })
     })
     await page.route('**/api/provisioning/start', (route) => {
@@ -630,7 +672,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true, session_url: null }),
+        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true }),
       })
     )
     await page.route('**/api/provisioning/start', (route) =>
@@ -904,6 +946,69 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })
 
+  test('19c launching interstitial offers no console before the longest measured time, then a link beside the wait (SOV-659)', async ({ page, context }) => {
+    await page.clock.install()
+    let ready = false
+    let probes = 0
+    await page.route('**/api/provisioning/console-ready**', async (route) => {
+      probes += 1
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready }) })
+    })
+    const consoleHost = 'https://console.slow-cert.example.test'
+    const opened: string[] = []
+    // On the context: the link opens a tab of its own.
+    await context.route(`${consoleHost}/**`, async (route) => {
+      opened.push(route.request().url())
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>console</h1>' })
+    })
+
+    await page.goto(`/launching?host=${encodeURIComponent(consoleHost)}&token=tok-659`)
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+
+    const pass = async (steps: number) => {
+      for (let i = 0; i < steps; i += 1) {
+        await page.clock.runFor(10_000)
+        // Let the answer of the page's question arrive between two steps.
+        await page.evaluate(() => fetch('/favicon.svg').then(() => undefined, () => undefined))
+      }
+    }
+    // Seven minutes: the certificate may still be on its way, and the page
+    // offers nothing that would lead into a connection error.
+    await pass(42)
+    const main = page.getByRole('main')
+    await expect(main.getByRole('button')).toHaveCount(0)
+    await expect(main.getByRole('link')).toHaveCount(0)
+    expect(opened, 'a console that does not answer yet was opened').toEqual([])
+
+    // Past eight minutes the customer is not left without a way forward: the
+    // console's sign-in, in a tab of its own, without the session token.
+    await pass(13)
+    await expect(page.getByTestId('launching-longer')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /taking longer than usual/i })).toHaveCount(1)
+    await expect(page.getByText(/If that tab shows an error/i)).toBeVisible()
+    const [tab] = await Promise.all([
+      context.waitForEvent('page'),
+      main.getByRole('link', { name: 'Open your console in a new tab' }).click(),
+    ])
+    await tab.waitForLoadState()
+    expect(tab.url()).toBe(`${consoleHost}/login`)
+    await tab.close()
+    expect(opened).toEqual([`${consoleHost}/login`])
+    opened.length = 0
+    // This page is still there and still waits.
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+
+    // It still asks, and opens the console by itself once that answers.
+    const before = probes
+    ready = true
+    await expect(async () => {
+      await page.clock.runFor(10_000)
+      expect(opened.length).toBeGreaterThan(0)
+    }).toPass({ timeout: 20_000 })
+    expect(probes).toBeGreaterThan(before)
+    expect(opened[0]).toBe(`${consoleHost}/auth/org-handover?token=tok-659`)
+  })
+
   test('20 launching interstitial rejects a missing/invalid host param (no open-redirect, honest error)', async ({ page }) => {
     // A non-console host (open-redirect attempt) or a missing host must NOT be
     // forwarded to — the interstitial surfaces an honest error instead.
@@ -982,14 +1087,17 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     // active one is running, later ones are still pending (no premature green).
     await expect(page.locator('[data-testid="provisioning-stage"][data-status="completed"]')).toHaveCount(2)
     await expect(page.locator('[data-testid="provisioning-stage"][data-status="running"]')).toContainText('Provisioning vCluster')
-    await expect(page.locator('[data-testid="provisioning-stage"][data-status="pending"]')).toHaveCount(3)
+    // Three of the workflow, and the page's own last one: the console's address.
+    await expect(page.locator('[data-testid="provisioning-stage"][data-status="pending"]')).toHaveCount(4)
+    await expect(timeline.getByText("Securing your console's address", { exact: true })).toBeVisible()
+    await expect(page.getByText(/usually takes several minutes/i)).toBeVisible()
     // Host not ready → we have NOT forwarded off the marketplace origin.
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })
 
   test('22 launching interstitial surfaces WHICH stage failed on a terminal backend failure (honest, no infinite spinner)', async ({ page }) => {
-    // Host stays unreachable — a spinner-forever bug would ride out the full
-    // timeout here. The honest behaviour is to STOP the instant the backend
+    // Host stays unreachable — a spinner-forever bug would wait on
+    // here. The honest behaviour is to STOP the instant the backend
     // reports a terminal failure and name the stage that broke.
     await page.route('**/api/provisioning/console-ready**', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready: false }) }),

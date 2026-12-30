@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,17 +22,35 @@ const lockApps = "applications.apps.openova.io"
 
 // lockCluster is the kubectl of check CTL-G04 in the tests. It records every call.
 type lockCluster struct {
-	notServedIn string // the regions that do not serve the kind
-	apps        string // the live objects of the kind
-	create      error  // the answer to the create of the copy or the sample
-	canI        string // the answer of kubectl auth can-i
+	notServedIn string    // the regions that do not serve the kind
+	apps        string    // the live objects of the kind
+	locks       [2]string // the bindings of region a and of region b; empty = they cannot be read
+	foreign     bool      // a manager other than Flux owns spec of an object of region b
+	create      error     // the answer to the create of the copy or the sample
+	canI        string    // the answer of kubectl auth can-i
 	calls       []string
 	copies      []string
 }
 
 func (f *lockCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, r.ID+": "+strings.Join(args, " "))
+	b := r.ID == "region-b"
 	switch {
+	case args[0] == "get" && args[1] == "validatingadmissionpolicybindings":
+		lock := f.locks[0]
+		if b {
+			lock = f.locks[1]
+		}
+		if lock == "" {
+			return nil, errors.New("Unauthorized")
+		}
+		return []byte(lock), nil
+	case args[0] == "get" && args[1] == "endpoints":
+		return []byte(`{"subsets": [{"addresses": [{"ip": "10.0.0.1"}], "ports": [{"name": "https", "port": 6443}]}]}`), nil
+	case args[0] == "get" && args[1] == "--raw":
+		return nil, nil
+	case args[0] == "get" && f.foreign && b && args[len(args)-1] == "--show-managed-fields":
+		return []byte(`{"items": [{"metadata": {"managedFields": [{"manager": "catalyst-api", "fieldsV1": {"f:spec": {}}}]}}]}`), nil
 	case args[0] == "get" && args[1] == "deployment":
 		return []byte(`{"spec": {"template": {"spec": {"serviceAccountName": "catalyst-api-cutover-driver"}}}}`), nil
 	case args[0] == "get" && f.notServedIn != "" && strings.Contains(f.notServedIn, r.ID):
@@ -52,27 +69,11 @@ func (f *lockCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 	return nil, nil // create namespace, delete
 }
 
-// lockReport is a report of one stage, applications.
-func lockReport(action, managers string) stubAnswer {
-	return lockReportOf("applications", lockApps, action, managers)
-}
-
-// lockReportOf is a report of one stage that holds one kind.
-func lockReportOf(stage, kind, action, managers string) stubAnswer {
-	return stubAnswer{out: `{"policy": "catalyst-intent-lock", "stages": [{"stage": "` + stage + `", "action": "` + action +
-		`", "resources": ["` + kind + `"], "objects": 1, "nonFluxSpecManagers": ` + managers + `, "auditCount": null}]}`}
-}
-
-// lockStub writes a Python script in place of the report script: it answers a
-// for the kubeconfig "a" and b for "b".
-func lockStub(t *testing.T, root string, a, b stubAnswer) {
-	t.Helper()
-	path := filepath.Join(root, filepath.FromSlash(ctlLockScript))
-	text := fmt.Sprintf("import sys\nout, code = {'a': (%q, %d), 'b': (%q, %d)}[sys.argv[-1]]\nsys.stdout.write(out)\nsys.exit(code)\n",
-		a.out, a.code, b.out, b.code)
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o750), os.WriteFile(path, []byte(text), 0o600)); err != nil {
-		t.Fatal(err)
-	}
+// lockBindings is the lock of a region: one stage that holds one kind.
+func lockBindings(stage, kind, action string) string {
+	resource, group, _ := strings.Cut(kind, ".")
+	return `{"items": [{"metadata": {"name": "catalyst-intent-lock-` + stage + `"}, "spec": {"policyName": "catalyst-intent-lock", "validationActions": ["` +
+		action + `"], "matchResources": {"resourceRules": [{"apiGroups": ["` + group + `"], "resources": ["` + resource + `"]}]}}}]}`
 }
 
 const lockSource = `{"items": [{"apiVersion": "apps.openova.io/v1", "kind": "Application",
@@ -85,20 +86,20 @@ func TestCtlLockCheck(t *testing.T) {
 	if _, ok := registry[ctlLockID]; !ok || ctlLockID != "CTL-G04" {
 		t.Fatalf("check %s is not registered", ctlLockID)
 	}
-	held, refused := lockReport("deny", "{}"), errLockRefused
+	held, refused := lockBindings("applications", lockApps, "Deny"), errLockRefused
 	for name, c := range map[string]struct {
-		b       stubAnswer // the report of region b; region a reports held, or b too when the name starts with "every"
+		b       string // the lock of region b; region a has held, or b too when the name starts with "every"
 		f       lockCluster
 		creates int    // the creates of a copy that the check must make
 		want    string // "" = PASS, else a part of the reason of the FAIL
 	}{
 		"the lock holds":                        {held, lockCluster{create: refused, canI: "no"}, 2, ""},
 		"region b does not serve the kind":      {held, lockCluster{notServedIn: "region-b", create: refused, canI: "no"}, 1, ""},
-		"every stage audits":                    {lockReport("audit", "{}"), lockCluster{}, 0, "no stage is at deny in any region"},
-		"another field manager writes spec":     {lockReport("deny", `{"catalyst-api": 2}`), lockCluster{}, 0, "region region-b, stage applications: managers other than Flux own spec map[catalyst-api:2], audit count null"},
-		"the report of region b is not read":    {stubAnswer{"", 2}, lockCluster{}, 0, "for region region-b: exit status 2"},
-		"the report of region b is not JSON":    {stubAnswer{"<html>", 0}, lockCluster{}, 0, "for region region-b printed no report"},
-		"the lock is not installed in region b": {stubAnswer{`{"stages": []}`, 0}, lockCluster{}, 0, "region region-b has no binding of the policy catalyst-intent-lock"},
+		"every stage audits":                    {lockBindings("applications", lockApps, "Audit"), lockCluster{}, 0, "no stage is at deny in any region"},
+		"another field manager writes spec":     {held, lockCluster{foreign: true}, 0, "region region-b, stage applications: managers other than Flux own spec map[catalyst-api:1], audit count 0"},
+		"the report of region b is not read":    {"", lockCluster{}, 0, "the lock report of region region-b: Unauthorized"},
+		"the report of region b is not JSON":    {"<html>", lockCluster{}, 0, "the lock report of region region-b: kubectl get validatingadmissionpolicybindings"},
+		"the lock is not installed in region b": {`{"items": []}`, lockCluster{}, 0, "region region-b has no binding of the policy catalyst-intent-lock"},
 		"the copy is created":                   {held, lockCluster{canI: "no"}, 2, lockApps + " in region region-a: the copy was created; the lock did not refuse it"},
 		"the create fails for another reason":   {held, lockCluster{create: errors.New("spec.blueprint: Required value"), canI: "no"}, 2, "the create failed, but not by the lock: spec.blueprint"},
 		"the API account may write":             {held, lockCluster{create: refused, canI: "yes"}, 2, "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver may create " + lockApps},
@@ -106,15 +107,15 @@ func TestCtlLockCheck(t *testing.T) {
 		"no object to copy and no sample": {held, lockCluster{apps: `{"items": []}`, canI: "no"}, 0,
 			"no region that serves " + lockApps + " at deny has an object of it to copy, and the suite keeps no sample of it"},
 	} {
-		root, a := t.TempDir(), held
+		a := held
 		if strings.HasPrefix(name, "every") {
 			a = c.b
 		}
-		lockStub(t, root, a, c.b)
+		c.f.locks = [2]string{a, c.b}
 		if c.f.apps == "" {
 			c.f.apps = lockSource
 		}
-		r := runCheck(t, "none", ctlLockCheck{kubectl: c.f.kubectl}, &CheckContext{RepoRoot: root})
+		r := runCheck(t, "none", ctlLockCheck{kubectl: c.f.kubectl}, &CheckContext{})
 		got, calls := r.run.Checks[0], strings.Join(c.f.calls, "\n")
 		switch {
 		case c.want == "" && got.Status != Pass:
@@ -145,7 +146,7 @@ var errPolicyRefused = errors.New(lockPolicies + ` "ctl-lock-x" is forbidden: Va
 // A kind at deny with no live object in any region is judged by the sample the
 // suite keeps of it; a kind with a live object is still judged by a copy.
 func TestCtlLockSample(t *testing.T) {
-	report, sample := lockReportOf("policy", lockPolicies, "deny", "{}"), `{"promotion":{"requiredApprovers":0,"soakHours":0}}`
+	lock, sample := lockBindings("policy", lockPolicies, "Deny"), `{"promotion":{"requiredApprovers":0,"soakHours":0}}`
 	schemaError := errors.New(`The EnvironmentPolicy "ctl-lock-x" is invalid: spec.promotion.requiredApprovers: Invalid value: 99: ` +
 		`spec.promotion.requiredApprovers in body should be less than or equal to 10`)
 	otherPolicy := errors.New(lockPolicies + ` "ctl-lock-x" is forbidden: ValidatingAdmissionPolicy 'other-lock' ` +
@@ -182,12 +183,11 @@ func TestCtlLockSample(t *testing.T) {
 		// Mutant: a kind no region serves passes with no create at all.
 		"no region serves the kind": {lockCluster{notServedIn: "region-a region-b", canI: "no"}, 0, "", "", "no region serves " + lockPolicies + " at deny"},
 	} {
-		root := t.TempDir()
-		lockStub(t, root, report, report)
+		c.f.locks = [2]string{lock, lock}
 		if c.f.apps == "" {
 			c.f.apps = `{"items": []}`
 		}
-		r := runCheck(t, "none", ctlLockCheck{kubectl: c.f.kubectl}, &CheckContext{RepoRoot: root})
+		r := runCheck(t, "none", ctlLockCheck{kubectl: c.f.kubectl}, &CheckContext{})
 		got, calls, ev := r.run.Checks[0], strings.Join(c.f.calls, "\n"), Evidence{}
 		for _, s := range r.run.Steps {
 			if s.ID == ctlLockID+".3" {
@@ -340,15 +340,4 @@ func lockBounds(p string, v any, s map[string]any) error {
 		}
 	}
 	return nil
-}
-
-// The check runs the report script of this repository; its self-test must pass.
-func TestCtlLockScriptOfThisRepository(t *testing.T) {
-	root := filepath.Join("..", "..", "..", "..", "..")
-	cmd := exec.Command("python3")
-	cmd.Args = append(cmd.Args, filepath.Join(root, ctlLockScript), "--self-test")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(lastLine(string(out)), "SELF-TEST OK") {
-		t.Errorf("%s --self-test: %v\n%s", ctlLockScript, err, out)
-	}
 }

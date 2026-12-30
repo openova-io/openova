@@ -489,7 +489,7 @@ func winrmTask(ctx context.Context, cfg Config, env Env) taskResult {
 		}
 		cfg.OSFamily = WindowsFamily
 	}
-	hc := &http.Client{Timeout: dialTimeout}
+	hc := env.storeClient()
 	token, err := baoLogin(ctx, cfg, env, hc)
 	if ctx.Err() != nil {
 		return cancelled

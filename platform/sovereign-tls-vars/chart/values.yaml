@@ -21,6 +21,8 @@ parentZones: []
 # namespaces: the kit namespaces that own a route. An Organization's routes
 # attach to its own listeners instead. Keep it equal to the list namespaces of
 # scripts/network-guards-allowlist.yaml: network guard G4 fails when they differ.
+# The plain-HTTP listeners of the shared Gateway do not use this list (NET-623):
+# they admit only the Gateway's own namespace, where the redirect to https lives.
 routeNamespaces:
   - catalyst-system
   - chargeback
@@ -30,6 +32,7 @@ routeNamespaces:
   - keycloak
   - kube-system
   - model-gateway
+  - notification
   - oidc-gate
   - openbao
   - powerdns

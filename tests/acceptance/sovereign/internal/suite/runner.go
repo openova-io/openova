@@ -32,8 +32,17 @@ type runner struct {
 	// noJourney is true for a run that requests no journey. Execute sets it
 	// before the discovery; journeyStep (discover.go) reads it.
 	noJourney bool
+	// single is true for a run on a Sovereign with one region
+	// (single_region.go). B stays empty, and nothing may read it.
+	single bool
+	// workload is the workload region of the run (workload_region.go), nil
+	// without one. It is no region of the control plane: regions leaves it out.
+	workload *WorkloadRegion
 	// reach holds the retry policies of the discovery (reach.go).
 	reach *reach
+	// providersRequested is the value of --providers-requested, nil when it was
+	// not given (provision.go).
+	providersRequested map[string]string
 
 	app app
 }
@@ -63,13 +72,24 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if cfg.Console == "" {
 		cfg.Console = "https://console." + cfg.Env + ".omani.works"
 	}
+	single, err := singleRegionMode(cfg)
+	if err != nil {
+		return nil, err
+	}
+	workload, err := readWorkload(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if RunIn(cfg.RunIn) == RunInSelf {
 		return executeSelf(ctx, cfg, out)
 	}
 	if cfg.Session == "" {
 		return nil, errors.New("CATALYST_SESSION is not set (see README: scripts/acceptance-sovereign.sh mints one when ACCEPT_MINT=1)")
 	}
-	if cfg.KubeconfigA == "" || cfg.KubeconfigB == "" {
+	if single && cfg.KubeconfigA == "" {
+		return nil, errors.New("--kubeconfig-a is required (region assertions are made on the cluster)")
+	}
+	if !single && (cfg.KubeconfigA == "" || cfg.KubeconfigB == "") {
 		return nil, errors.New("--kubeconfig-a and --kubeconfig-b are required (region assertions are made per cluster)")
 	}
 	mode := "run"
@@ -101,6 +121,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	providersRequested, err := parseProvidersRequested(cfg.ProvidersRequested)
+	if err != nil {
+		return nil, err
+	}
 	previousID, previousOrphans, err := parsePreviousWipe(cfg.PreviousDeploymentID, cfg.PreviousWipeOrphans)
 	if err != nil {
 		return nil, err
@@ -123,19 +147,24 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	}
 	now := time.Now().UTC()
 	r := &runner{
-		cfg: cfg, out: out,
+		cfg: cfg, out: out, providersRequested: providersRequested,
 		api: api.New(cfg.Console, cfg.Session),
 		run: &Run{Schema: SchemaVersion, RunID: NewRunID(now), Env: cfg.Env, Console: cfg.Console, Mode: mode,
 			StartedAt: now, Subject: Evidence{}, SuiteGitSHA: gitSHA(),
 			RunIn: cfg.RunIn, Capabilities: splitList(cfg.Capabilities), Checks: []CheckResult{},
 			Candidate: Candidate{ID: cfg.CandidateID, Commit: headCommit(cfg.RepoRoot)},
 			Producer:  producerFromEnv(os.Getenv)},
-		A: kube.Region{Kubeconfig: cfg.KubeconfigA},
-		B: kube.Region{Kubeconfig: cfg.KubeconfigB},
+		A:        kube.Region{Kubeconfig: cfg.KubeconfigA},
+		B:        kube.Region{Kubeconfig: cfg.KubeconfigB},
+		single:   single,
+		workload: workload,
+	}
+	if workload != nil {
+		r.run.Subject[workloadRegionKey] = workload.evidence()
 	}
 	r.api.ReadOnly = cfg.ReadOnly
 	// The session outlives no long run: an answer HTTP 401 renews it once (signin.go).
-	r.api.Renew = ownerRenewal(func() []kube.Region { return []kube.Region{r.A, r.B} }, cfg.Session, kube.Region.Run)
+	r.api.Renew = ownerRenewal(r.regions, cfg.Session, kube.Region.Run)
 	if previousID != "" {
 		r.run.Provision = &Provision{PreviousWipe: &PreviousWipe{PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans}}
 	}
@@ -185,7 +214,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		// The steps of the first look join the record after the journeys,
 		// so that no journey sees them.
 		r.run.Steps = append(r.run.Steps, firstLook...)
-		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: []kube.Region{r.A, r.B}, API: r.api,
+		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), Workload: r.workload, API: r.api,
 			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
 				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}

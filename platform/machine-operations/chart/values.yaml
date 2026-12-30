@@ -95,7 +95,8 @@ evidence:
 
 openbao:
   # The OpenBao the CSI provider reads the binding from.
-  address: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  address: ""
 
 runs:
   # How long a finished MachineRun is kept before the controller deletes it.

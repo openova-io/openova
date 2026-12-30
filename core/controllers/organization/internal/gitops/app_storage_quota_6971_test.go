@@ -32,6 +32,7 @@ func renderStorage(t *testing.T, in Inputs) (map[string][]byte, storageQuotaDoc)
 	t.Helper()
 	in.Slug, in.DisplayName, in.Tier = "acme", "Acme", "org"
 	in.SovereignFQDN, in.HostCluster, in.VClusterChartVersion = "x.example", "hz", "0.33.*"
+	in.OpenBaoListenerStage = "tls"
 	out, err := Render(in)
 	if err != nil {
 		t.Fatalf("Render(%+v): %v", in, err)
@@ -73,7 +74,7 @@ func TestRender_AppStorageQuotaPerPlanAndMode(t *testing.T) {
 		{"flexi is s grow", "flexi", "", "", "", "250Gi", "grow"},
 	}
 	for _, c := range cases {
-		out, d := renderStorage(t, Inputs{PlanSlug: c.plan, OverageMode: c.mode, GrowCeilingDisk: c.ceilDisk, OverageStoppedUntil: c.stop})
+		out, d := renderStorage(t, Inputs{PlanSlug: c.plan, OverageMode: c.mode, GrowCeilingDisk: c.ceilDisk, OverageStoppedUntil: c.stop, OpenBaoListenerStage: "tls"})
 		if d.Kind != "ResourceQuota" || d.Metadata.Name != AppStorageQuotaName || d.Metadata.Namespace != "apps" {
 			t.Errorf("%s: %s %s/%s, want ResourceQuota apps/%s (targetNamespace rewrites apps → <slug> inside the vCluster)",
 				c.name, d.Kind, d.Metadata.Namespace, d.Metadata.Name, AppStorageQuotaName)
@@ -115,7 +116,7 @@ func TestRender_SpendStopRendersTheCappedPlanQuota(t *testing.T) {
 	t.Parallel()
 	const until = "2026-11-01T00:00:00Z"
 	base := Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"}
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"}
 	capped, stopped := base, base
 	capped.OverageMode = OverageModeCapped
 	stopped.OverageMode, stopped.GrowCeilingCPU, stopped.GrowCeilingMemory, stopped.OverageStoppedUntil = OverageModeGrow, "4", "8Gi", until

@@ -17,14 +17,16 @@ import (
 // releases that only one cloud runs are the release parts of slot files of
 // the kit, listed by the overlay of their provider pack
 // (clusters/_template/providers/<pack>/kustomization.yaml) and applied by the
-// Flux Kustomization provider-pack; no release of the kit is turned off by a
-// flag that names a cloud (CLD-144). In every region, primary first:
+// Flux Kustomization provider-pack, or by variables/kustomization.yaml beside
+// it and applied by provider-variables in front of the kit; no release of the
+// kit is turned off by a flag that names a cloud (CLD-144). In every region,
+// primary first:
 //
 //  1. The Kustomizations flux-system/provider-pack and flux-system/
 //     bootstrap-kit exist, are Ready=True and have applied their current
 //     generation (status.observedGeneration equals metadata.generation), and
-//     every HelmRelease that provider-pack applied (label
-//     kustomize.toolkit.fluxcd.io/name=provider-pack) is Ready=True:
+//     every HelmRelease that provider-pack or provider-variables applied (label
+//     kustomize.toolkit.fluxcd.io/name) is Ready=True:
 //     provider-pack does not wait, so its own Ready says only that it applied.
 //  2. No suspended HelmRelease (spec.suspend true) is suspended by a
 //     provider-named flag, and none is a release of an overlay: a release of
@@ -49,6 +51,7 @@ const (
 	cldG01HR      = "helmreleases.helm.toolkit.fluxcd.io"
 	cldG01Tree    = "clusters/_template"
 	cldG01Overlay = "provider-pack"
+	cldG01Early   = "provider-variables"
 	cldG01Owner   = "kustomize.toolkit.fluxcd.io/name"
 )
 
@@ -140,13 +143,14 @@ func cldG01Ready(region string, ks, hrs []kube.Object, ev Evidence) error {
 	}
 	applied := []string{}
 	for _, hr := range hrs {
-		if owner, _ := hr.Get("metadata", "labels", cldG01Owner).(string); owner != cldG01Overlay {
+		owner, _ := hr.Get("metadata", "labels", cldG01Owner).(string)
+		if owner != cldG01Overlay && owner != cldG01Early {
 			continue
 		}
 		ready, reason, _, _ := hr.Condition("Ready")
 		applied = append(applied, hr.Name()+" Ready="+ready)
 		if ready != "True" {
-			faults = append(faults, fmt.Sprintf("the release %s that %s applied is not Ready (Ready=%q, %s)", hr.Name(), cldG01Overlay, ready, reason))
+			faults = append(faults, fmt.Sprintf("the release %s that %s applied is not Ready (Ready=%q, %s)", hr.Name(), owner, ready, reason))
 		}
 	}
 	sort.Strings(applied)
@@ -247,18 +251,44 @@ func cldG01ReadKit(root string) (cldG01Kit, error) {
 	if err != nil {
 		return kit, err
 	}
-	for _, o := range overlays {
+	// A pack's variables/ folder is the part of its overlay that is applied in
+	// front of the kit.
+	early, err := filepath.Glob(filepath.Join(root, cldG01Tree, "providers", "*", "variables", "kustomization.yaml"))
+	if err != nil {
+		return kit, err
+	}
+	for _, o := range append(overlays, early...) {
+		pack := filepath.Base(strings.TrimSuffix(filepath.Dir(o), string(filepath.Separator)+"variables"))
 		entries, err := cldG01Resources(o)
 		if err != nil {
 			return kit, err
 		}
+		// A folder entry is a Kustomization of its own (the AWS overlay's
+		// sources/ lists the source parts of its slots): its entries are
+		// read as entries of the overlay.
+		var files []string
 		for _, e := range entries {
-			docs, err := cldG01Releases(filepath.Join(filepath.Dir(o), filepath.FromSlash(e)))
+			p := filepath.Join(filepath.Dir(o), filepath.FromSlash(e))
+			st, err := os.Stat(p)
+			if err != nil || !st.IsDir() {
+				files = append(files, p)
+				continue
+			}
+			sub, err := cldG01Resources(filepath.Join(p, "kustomization.yaml"))
+			if err != nil {
+				return kit, fmt.Errorf("an entry of the overlay %s: %w", o, err)
+			}
+			for _, s := range sub {
+				files = append(files, filepath.Join(p, filepath.FromSlash(s)))
+			}
+		}
+		for _, f := range files {
+			docs, err := cldG01Releases(f)
 			if err != nil {
 				return kit, fmt.Errorf("an entry of the overlay %s: %w", o, err)
 			}
 			for _, d := range docs {
-				kit.overlay[d.id] = filepath.Base(filepath.Dir(o))
+				kit.overlay[d.id] = pack
 			}
 		}
 	}

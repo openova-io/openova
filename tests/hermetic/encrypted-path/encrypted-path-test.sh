@@ -36,7 +36,14 @@
 #   devices   on each agent: the node interface has MTU 1500, cilium_host the case's Cilium MTU,
 #             cilium_wg0 that less 95, and Cilium reports node encryption enabled;
 #   path      a 512-byte answer arrives host to host between the agents, both ways, within 120 s
-#             (encrypted, it is about 730 bytes on the wire and fits either network);
+#             (encrypted, it is about 730 bytes on the wire and fits either network). It arrives
+#             whether it was encrypted or not, so it proves the route and nothing more;
+#   encrypted each agent in turn has SEEN that answer of the other come in through its cilium_wg0,
+#             within 120 s (ENCRYPTED_LIMIT). Only then are transfers counted. Cilium encrypts to a
+#             node when the SENDER holds that node's address with an encryption key, which it learns
+#             after it is Ready; until then, and in each direction for itself, it sends in the clear
+#             (bpf/lib/wireguard.h, wg_maybe_redirect_to_encrypt). Neither "NodeEncryption: Enabled"
+#             nor the number of WireGuard peers in its status says that this is done;
 #   transfer  host to host between the agents over the node network, both ways, 5 fetches of a
 #             65,536-byte answer, each given 5 seconds (busybox wget under timeout);
 #   wireguard the bytes of those fetches came in through cilium_wg0 of the receiving agent; the
@@ -46,8 +53,8 @@
 # while each receiving cilium_wg0 took in at least 5 x 40 bytes (CONTROL_WG_MIN, the answer of 40
 # bytes or more that opens each connection): the path was encrypted and most fetches were not
 # delivered. A control in which most fetches complete fails: then the network no longer breaks the
-# path and the test proves nothing. A case whose render, up, devices or path fails is an ERROR,
-# never a pass of control. In control no full-size packet crosses, so none of the 10 is expected to
+# path and the test proves nothing. A case whose render, up, devices, path or encrypted fails is an
+# ERROR, never a pass of control, and without encrypted no transfer is made. In control no full-size packet crosses, so none of the 10 is expected to
 # complete; at most half is the bound the control had when it was a path broken but not dead (Cilium
 # 1.19 at MTU 1420: 1 of 66 fetches completed in CI in November 2026).
 # The server ept-cp is not encrypted to (Cilium 1.20 opts nodes labelled
@@ -61,7 +68,7 @@
 #   bash tests/hermetic/encrypted-path/encrypted-path-test.sh run           the cases kit and control
 #   bash tests/hermetic/encrypted-path/encrypted-path-test.sh case NAME     one case: kit or control
 #   bash tests/hermetic/encrypted-path/encrypted-path-test.sh down          remove machines and network
-#   bash tests/hermetic/encrypted-path/encrypted-path-test.sh --self-test   readers and verdict only
+#   bash tests/hermetic/encrypted-path/encrypted-path-test.sh --self-test   readers, wait and verdict only
 # EPT_DIR (default RUNNER_TEMP/encrypted-path) holds work/ and results/ (case-<name>.txt, one line
 # per assertion, the evidence of each case, summary.md, also appended to GITHUB_STEP_SUMMARY).
 # EPT_ENGINE is the container command (default docker; podman works). EPT_KIT_MTU sets CILIUM_MTU
@@ -106,6 +113,7 @@ CONTROL_AT_MOST=$TRIES
 CONTROL_WG_MIN=$((TRIES * 40))
 UP_LIMIT=600
 PATH_LIMIT=120
+ENCRYPTED_LIMIT=120
 
 log() { printf '%s\n' "$*" >&2; }
 
@@ -193,12 +201,12 @@ config_ok() {
   echo "cilium-config: wireguard, node encryption, native routing, kube-proxy replacement, mtu $2"
 }
 
-# verdict CASE RENDER UP DEVICES PATH COMPLETE WG_MIN: PASS, FAIL or ERROR. COMPLETE is the number
+# verdict CASE RENDER UP DEVICES PATH ENCRYPTED COMPLETE WG_MIN: PASS, FAIL or ERROR. COMPLETE is the number
 # of fetches (of 2 x TRIES) that delivered SIZE bytes in time; WG_MIN the smaller of the two
 # receiving agents' cilium_wg0 byte counts over the fetches.
 verdict() {
-  local c=$1 render=$2 up=$3 dev=$4 path=$5 complete=$6 wg=$7 n=$((2 * TRIES))
-  if [ "$render" != yes ] || [ "$up" != yes ] || [ "$dev" != yes ] || [ "$path" != yes ]; then
+  local c=$1 render=$2 up=$3 dev=$4 path=$5 enc=$6 complete=$7 wg=$8 n=$((2 * TRIES))
+  if [ "$render" != yes ] || [ "$up" != yes ] || [ "$dev" != yes ] || [ "$path" != yes ] || [ "$enc" != yes ]; then
     echo ERROR; return 0
   fi
   case "$c" in
@@ -207,6 +215,42 @@ verdict() {
     *) echo ERROR ;;
   esac
 }
+
+# stand_in DIR CLEAR_W1 CLEAR_W2 [clear-blob]: for the self-test, runs traffic() of the case kit with
+# machines replaced by counters in DIR, and prints on one line its path and encrypted lines, per
+# receiver the probes after the path was up and the counted transfers, and the verdict. A receiver's
+# first CLEAR probes, and with clear-blob its transfers, do not reach cilium_wg0.
+stand_in() (
+  dir=$1 c1=$2 c2=$3 blob=${4:-}
+  mkdir -p "$dir"
+  for f in "$W1" "$W2"; do : > "$dir/$f.small"; : > "$dir/$f.blob"; echo 0 > "$dir/$f.rx"; done
+  ENCRYPTED_LIMIT=5
+  if [ "$c1" -gt 100 ] || [ "$c2" -gt 100 ]; then ENCRYPTED_LIMIT=1; fi
+  sleep() { command sleep 0.05; }
+  wg_rx() { cat "$dir/$1.rx"; }
+  stat_of() { if [ "$2" = cilium_wg0 ]; then cat "$dir/$1.rx"; else echo 0; fi; }
+  fetch() {
+    local clear=$c1 add=0 size=$SMALL
+    [ "$1" = "$W2" ] && clear=$c2
+    echo x >> "$dir/$1.$3"
+    if [ "$3" = blob ]; then
+      size=$SIZE
+      [ -n "$blob" ] || add=$((SIZE + 4000))
+    elif [ "$(wc -l < "$dir/$1.small")" -gt "$clear" ]; then
+      add=740
+    fi
+    echo $(($(cat "$dir/$1.rx") + add)) > "$dir/$1.rx"
+    echo "exit=0 bytes=$size seconds=0.01"
+  }
+  COMPLETE=0 WG_MIN="" PATH_UP=no ENCRYPTED=no
+  traffic > "$dir/out"
+  {
+    grep -E '^(path|encrypted) (yes|no)$|^the encrypted path' "$dir/out"
+    # The path check itself makes one small fetch per receiver.
+    for f in "$W1" "$W2"; do echo "$f=$(($(wc -l < "$dir/$f.small") - 1)),$(wc -l < "$dir/$f.blob" | tr -d ' ')"; done
+    echo "verdict $(verdict kit yes yes yes "$PATH_UP" "$ENCRYPTED" "$COMPLETE" "${WG_MIN:-0}")"
+  } | paste -s -d ';' -
+)
 
 self_test() {
   local t fails=0
@@ -244,17 +288,17 @@ self_test() {
   ok "$(config_ok "$t/cfg3" 1500 > /dev/null && echo yes || echo no)" no "config_ok fails on tunnel routing"
 
   local n=$((2 * TRIES)) kwg=$((TRIES * SIZE)) cwg=$CONTROL_WG_MIN k both=0
-  ok "$(verdict kit yes yes yes yes "$n" "$kwg")" PASS "kit passes when all fetches arrive through WireGuard"
-  ok "$(verdict kit yes yes yes yes $((n - 1)) "$kwg")" FAIL "kit fails when one fetch did not arrive"
-  ok "$(verdict kit yes yes yes yes "$CONTROL_AT_MOST" "$kwg")" FAIL "kit fails when only as many arrive as control allows"
-  ok "$(verdict kit yes yes yes yes "$n" 1000)" FAIL "kit fails when the bytes did not come through WireGuard"
-  ok "$(verdict control yes yes yes yes 0 "$cwg")" PASS "control passes when no fetch arrives and each connection opened through WireGuard"
-  ok "$(verdict control yes yes yes yes 1 "$cwg")" PASS "control passes when 1 fetch arrived: at most half"
-  ok "$(verdict control yes yes yes yes "$CONTROL_AT_MOST" "$cwg")" PASS "control passes when half the fetches arrive"
-  ok "$(verdict control yes yes yes yes $((CONTROL_AT_MOST + 1)) "$cwg")" FAIL "control fails when most fetches arrive: its network no longer breaks the path"
-  ok "$(verdict control yes yes yes yes "$n" "$kwg")" FAIL "control fails when every fetch arrives: the test cannot see a broken path"
-  ok "$(verdict control yes yes yes yes 0 $((cwg - 1)))" FAIL "control fails when less than one opening answer per fetch came through WireGuard"
-  ok "$(verdict control yes yes yes yes 0 0)" FAIL "control fails when nothing came through WireGuard"
+  ok "$(verdict kit yes yes yes yes yes "$n" "$kwg")" PASS "kit passes when all fetches arrive through WireGuard"
+  ok "$(verdict kit yes yes yes yes yes $((n - 1)) "$kwg")" FAIL "kit fails when one fetch did not arrive"
+  ok "$(verdict kit yes yes yes yes yes "$CONTROL_AT_MOST" "$kwg")" FAIL "kit fails when only as many arrive as control allows"
+  ok "$(verdict kit yes yes yes yes yes "$n" 1000)" FAIL "kit fails when the bytes did not come through WireGuard"
+  ok "$(verdict control yes yes yes yes yes 0 "$cwg")" PASS "control passes when no fetch arrives and each connection opened through WireGuard"
+  ok "$(verdict control yes yes yes yes yes 1 "$cwg")" PASS "control passes when 1 fetch arrived: at most half"
+  ok "$(verdict control yes yes yes yes yes "$CONTROL_AT_MOST" "$cwg")" PASS "control passes when half the fetches arrive"
+  ok "$(verdict control yes yes yes yes yes $((CONTROL_AT_MOST + 1)) "$cwg")" FAIL "control fails when most fetches arrive: its network no longer breaks the path"
+  ok "$(verdict control yes yes yes yes yes "$n" "$kwg")" FAIL "control fails when every fetch arrives: the test cannot see a broken path"
+  ok "$(verdict control yes yes yes yes yes 0 $((cwg - 1)))" FAIL "control fails when less than one opening answer per fetch came through WireGuard"
+  ok "$(verdict control yes yes yes yes yes 0 0)" FAIL "control fails when nothing came through WireGuard"
 
   ok "$(breaks 1500 1500 1500)" no "breaks: a 1500 network carries the encrypted path of nodes of 1500 given MTU 1500"
   ok "$(breaks 1420 1500 1500)" no "breaks: MTU 1420 given to Cilium no longer breaks a 1500 network (Cilium 1.20)"
@@ -264,14 +308,34 @@ self_test() {
   ok "$(breaks "$(cilium_mtu kit)" "$NODE_MTU" "$(net_mtu kit)")" no "the kit case of this tree does not break its path"
   ok "$(breaks "$(cilium_mtu control)" "$NODE_MTU" "$(net_mtu control)")" yes "the control case of this tree breaks its path (fails when it is put back to MTU 1420 on a 1500 network)"
   for k in $(seq 0 "$n"); do
-    [ "$(verdict kit yes yes yes yes "$k" "$kwg")" = PASS ] && [ "$(verdict control yes yes yes yes "$k" "$kwg")" = PASS ] && both=$((both + 1))
+    [ "$(verdict kit yes yes yes yes yes "$k" "$kwg")" = PASS ] && [ "$(verdict control yes yes yes yes yes "$k" "$kwg")" = PASS ] && both=$((both + 1))
   done
   ok "$both" 0 "no count of complete fetches passes both kit and control"
   ok "$([ $((2 * CONTROL_AT_MOST)) -le "$n" ] && echo yes || echo no)" yes "control allows at most half of the fetches"
-  ok "$(verdict control yes yes yes no 0 "$cwg")" ERROR "a case whose path is down is an error, not a pass of control"
-  ok "$(verdict control yes yes no yes 0 "$cwg")" ERROR "a case whose devices are wrong is an error"
-  ok "$(verdict control yes no yes yes 0 "$cwg")" ERROR "a case whose nodes are not up is an error"
-  ok "$(verdict control no yes yes yes 0 "$cwg")" ERROR "a case whose render is wrong is an error"
+  ok "$(verdict control yes yes yes no no 0 "$cwg")" ERROR "a case whose path is down is an error, not a pass of control"
+  ok "$(verdict control yes yes no yes yes 0 "$cwg")" ERROR "a case whose devices are wrong is an error"
+  ok "$(verdict control yes no yes yes yes 0 "$cwg")" ERROR "a case whose nodes are not up is an error"
+  ok "$(verdict control no yes yes yes yes 0 "$cwg")" ERROR "a case whose render is wrong is an error"
+  ok "$(verdict kit yes yes yes yes no "$n" "$kwg")" ERROR "kit without a seen encrypted path is an error, whatever the counts say"
+  ok "$(verdict control yes yes yes yes no 0 "$cwg")" ERROR "control without a seen encrypted path is an error, not a pass"
+
+  local small="exit=0 bytes=$SMALL seconds=0.01" never
+  ok "$(encrypted_ok "$small" 100 840 && echo yes || echo no)" yes "encrypted_ok holds when the answer came in through cilium_wg0"
+  ok "$(encrypted_ok "$small" 100 100 && echo yes || echo no)" no "encrypted_ok fails when the answer came in the clear"
+  ok "$(encrypted_ok "$small" 100 372 && echo yes || echo no)" no "encrypted_ok fails on the bytes of a WireGuard handshake alone (148 + 92 + 32)"
+  ok "$(encrypted_ok "exit=143 bytes=0 seconds=5.00" 100 840 && echo yes || echo no)" no "encrypted_ok fails when the answer did not arrive"
+  ok "$(encrypted_ok "$small" "" 840 && echo yes || echo no)" no "encrypted_ok fails when the counter could not be read before the answer"
+  ok "$(encrypted_ok "$small" 100 "" && echo yes || echo no)" no "encrypted_ok fails when the counter could not be read after the answer"
+
+  # The measured part against stand-ins: receiver NODE gets its first CLEAR_<NODE> answers in the
+  # clear and every later one through cilium_wg0.
+  ok "$(stand_in "$t/a" 0 0)" "path yes;encrypted yes;ept-w1=1,5;ept-w2=1,5;verdict PASS" "an encrypted path is probed once per receiver, then counted"
+  ok "$(stand_in "$t/b" 3 0)" "path yes;encrypted yes;ept-w1=3,5;ept-w2=1,5;verdict PASS" "no transfer is counted while the first receiver still gets clear answers"
+  ok "$(stand_in "$t/c" 0 3)" "path yes;encrypted yes;ept-w1=1,5;ept-w2=3,5;verdict PASS" "no transfer is counted while the second receiver still gets clear answers"
+  never="the encrypted path never carried traffic to"
+  ok "$(stand_in "$t/d" 999999 0 | sed 's/=[0-9]*,/=n,/g')" "path yes;$never $W1 within 1 s;encrypted no;ept-w1=n,0;ept-w2=n,0;verdict ERROR" "a first receiver that never gets an encrypted answer is an error in plain words, and nothing is counted"
+  ok "$(stand_in "$t/e" 0 999999 | sed 's/=[0-9]*,/=n,/g')" "path yes;$never $W2 within 1 s;encrypted no;ept-w1=n,0;ept-w2=n,0;verdict ERROR" "a second receiver that never gets an encrypted answer is an error in plain words, and nothing is counted"
+  ok "$(stand_in "$t/f" 0 0 clear-blob)" "path yes;encrypted yes;ept-w1=1,5;ept-w2=1,5;verdict FAIL" "kit still fails when the counted bytes come in the clear after the path was seen encrypted"
 
   ok "$(slot_mtu "$SLOT" | grep -c -E '^[0-9]+$')" 1 "the slot of this tree has one default of CILIUM_MTU"
   ok "$(k3s_version "$K3S_VARS" | grep -c -E '^v[0-9]+\.[0-9]+\.[0-9]+\+k3s[0-9]+$')" 1 "the local pack of this tree has one k3s version"
@@ -477,6 +541,57 @@ path_up() {
   case "$(fetch "$1" "$2" small)" in "exit=0 bytes=$SMALL "*) return 0 ;; *) return 1 ;; esac
 }
 
+# wg_rx NODE: the bytes cilium_wg0 of NODE took in; nothing when they cannot be read.
+wg_rx() { "$ENGINE" exec "$1" cat /sys/class/net/cilium_wg0/statistics/rx_bytes 2> /dev/null || true; }
+
+# encrypted_ok FETCHED RX0 RX1: the small answer arrived (FETCHED, a line of fetch) and the bytes of
+# cilium_wg0 before and after it differ by at least its size. A WireGuard handshake with its
+# keepalive is 272 bytes and so not enough; a counter that was not read proves nothing.
+encrypted_ok() {
+  case "$1" in "exit=0 bytes=$SMALL "*) ;; *) return 1 ;; esac
+  case "$2" in '' | *[!0-9]*) return 1 ;; esac
+  case "$3" in '' | *[!0-9]*) return 1 ;; esac
+  [ $(($3 - $2)) -ge "$SMALL" ]
+}
+
+# encrypted_probe RECEIVER SENDER_IP: one small answer, seen or not seen in cilium_wg0 of RECEIVER.
+encrypted_probe() {
+  local rx0 rx1 r
+  rx0=$(wg_rx "$1")
+  r=$(fetch "$1" "$2" small)
+  rx1=$(wg_rx "$1")
+  PROBES=$((PROBES + 1))
+  encrypted_ok "$r" "$rx0" "$rx1"
+}
+
+# encrypted_path RECEIVER SENDER_IP: probe until the answer comes in encrypted, within the bound.
+encrypted_path() {
+  local start=$SECONDS
+  PROBES=0
+  if wait_for "$ENCRYPTED_LIMIT" encrypted_probe "$1" "$2"; then
+    echo "encrypted receiver=$1 sender=$2 seen on probe $PROBES after $((SECONDS - start)) s"
+  else
+    echo "the encrypted path never carried traffic to $1 within $ENCRYPTED_LIMIT s"
+    return 1
+  fi
+}
+
+# traffic: the path, then the encrypted path into each agent, then, only when both were seen, the
+# counted transfers. Sets PATH_UP and ENCRYPTED. Both agents are probed also when the first fails,
+# so that the output says whether one direction or both stay in the clear.
+traffic() {
+  if wait_for "$PATH_LIMIT" path_up "$W1" "$W2_IP" && wait_for "$PATH_LIMIT" path_up "$W2" "$W1_IP"; then PATH_UP=yes; fi
+  echo "path $PATH_UP"
+  [ "$PATH_UP" = yes ] || return 0
+  ENCRYPTED=yes
+  encrypted_path "$W1" "$W2_IP" || ENCRYPTED=no
+  encrypted_path "$W2" "$W1_IP" || ENCRYPTED=no
+  echo "encrypted $ENCRYPTED"
+  [ "$ENCRYPTED" = yes ] || return 0
+  transfers "$W1" "$W2"
+  transfers "$W2" "$W1"
+}
+
 # transfers RECEIVER SENDER: TRIES fetches, from the host of RECEIVER, of the 64 KB answer that the
 # host of SENDER serves, with the bytes cilium_wg0 of RECEIVER took in over them. Adds to COMPLETE
 # and WG_MIN.
@@ -502,7 +617,9 @@ run_case() {
   CASE=$1
   COMPLETE=0
   WG_MIN=""
-  local mtu f render=no upok=no dev=no path=no out="" v n expect="all arrive"
+  PATH_UP=no
+  ENCRYPTED=no
+  local mtu f render=no upok=no dev=no out="" v n expect="all arrive"
   mkdir -p "$RES/$CASE"
   f="$RES/case-$CASE.txt"
   : > "$f"
@@ -520,13 +637,10 @@ run_case() {
     for n in "$W1" "$W2"; do devices "$n" "$mtu" >> "$f" || dev=no; done
     echo "devices $dev" >> "$f"
     for n in "$W1" "$W2"; do "$ENGINE" exec -d "$n" busybox inetd -f /ept/inetd.conf > /dev/null 2>&1 || true; done
-    if wait_for "$PATH_LIMIT" path_up "$W1" "$W2_IP" && wait_for "$PATH_LIMIT" path_up "$W2" "$W1_IP"; then path=yes; fi
-    echo "path $path" >> "$f"
-    transfers "$W1" "$W2" >> "$f"
-    transfers "$W2" "$W1" >> "$f"
+    traffic >> "$f"
   fi
   evidence
-  v=$(verdict "$CASE" "$render" "$upok" "$dev" "$path" "$COMPLETE" "${WG_MIN:-0}")
+  v=$(verdict "$CASE" "$render" "$upok" "$dev" "$PATH_UP" "$ENCRYPTED" "$COMPLETE" "${WG_MIN:-0}")
   echo "verdict $v complete=$COMPLETE/$((2 * TRIES)) wg_min=${WG_MIN:-0}" >> "$f"
   printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$CASE" "$mtu" "$(net_mtu "$CASE")" "$expect" "$COMPLETE" "$((2 * TRIES))" "${WG_MIN:-0}" "$v" >> "$RES/rows.md"
   cat "$f"

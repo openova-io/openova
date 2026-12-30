@@ -28,9 +28,54 @@ app.kubernetes.io/name: {{ include "agenity.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{- /*
+agenity.imageRef — one image reference, for every image of this chart. Given
+root, repository (registry host first) and tag. global.imageRegistry, when set,
+takes the place of the registry host. The path stays, but for ghcr.io: a
+Sovereign's registry holds openova-io/openova/* at its own path and every other
+image of ghcr.io, the workspace's too, under proxy-ghcr/ (the rule of the nodes
+and of the release, hostedRewrites in sovereign-ops).
+*/ -}}
+{{- define "agenity.imageRef" -}}
+{{- $repository := .repository -}}
+{{- with (.root.Values.global).imageRegistry -}}
+{{- $path := join "/" (rest (splitList "/" $repository)) -}}
+{{- if and (hasPrefix "ghcr.io/" $repository) (not (hasPrefix "openova-io/openova/" $path)) -}}
+{{- $path = printf "proxy-ghcr/%s" $path -}}
+{{- end -}}
+{{- $repository = printf "%s/%s" (trimSuffix "/" .) $path -}}
+{{- end -}}
+{{- printf "%s:%s" $repository .tag -}}
+{{- end -}}
+
 {{/* image ref */}}
 {{- define "agenity.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- include "agenity.imageRef" (dict "root" . "repository" .Values.image.repository "tag" (default .Chart.AppVersion .Values.image.tag)) -}}
+{{- end -}}
+
+{{- /*
+agenity.helperSecurityContext — the containers beside the workspace container:
+the restricted pod-security level and a read-only root filesystem. They write
+into mounted folders only. The uid is the workspace's, which reads their files.
+*/ -}}
+{{- define "agenity.helperSecurityContext" -}}
+runAsUser: 1000
+runAsGroup: 1000
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: ["ALL"]
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{- /*
+agenity.mcpPort — the port of the daemon's MCP server, the agents' tools:
+service.mcpPort. service.metricsPort, the earlier name of this key, has no
+default any more and wins when an installation still sets it.
+*/ -}}
+{{- define "agenity.mcpPort" -}}
+{{- .Values.service.metricsPort | default .Values.service.mcpPort -}}
 {{- end -}}
 
 {{- /*
@@ -122,6 +167,76 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 {{- end -}}
 
 {{- /*
+agenity.podsName — the program that creates the Pods of agents, and each object
+of it. A Service's name has at most 63 characters.
+*/ -}}
+{{- define "agenity.podsName" -}}
+{{- printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- /*
+agenity.podsSelectorLabels — the labels that program's Pod is found by. They
+are not the workspace's, so no Service and no rule for the workspace means it.
+*/ -}}
+{{- define "agenity.podsSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "agenity.name" . | trunc 58 | trimSuffix "-" }}-pods
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- /*
+agenity.anyPod — the first two expressions of a Cilium selector that denies
+Pods: every Pod of every cluster of the mesh. Cilium means only its own cluster
+when the key of the cluster is not named.
+*/ -}}
+{{- define "agenity.anyPod" -}}
+- key: k8s:io.kubernetes.pod.namespace
+  operator: Exists
+- key: io.cilium.k8s.policy.cluster
+  operator: Exists
+{{- end -}}
+
+{{- /*
+agenity.gitHost — the Organization's own Git server by its public name,
+gitea.<the platform's domain>. The domain is the one the sign-in host has:
+oidcGate.issuerHost, else sovereignFqdn. Empty when neither is set.
+*/ -}}
+{{- define "agenity.gitHost" -}}
+{{- with .Values.oidcGate.issuerHost | default .Values.sovereignFqdn -}}
+{{- printf "gitea.%s" (lower .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+agenity.egressNames — the names of the egress rule toFQDNs, one list item each:
+networkPolicy.egress.hosts, then .extraHosts, then the host of
+agenity.catalystApiUrl while the tool server is on (a name of the cluster's own
+DNS is no host outside and gets no item), then, while agents have Pods of their
+own, agenity.gitHost. A name that starts with * is a
+matchPattern, every other one a matchName. Whatever Cilium would accept and
+never match (an address with https://, a port or a path, an IP address) stops
+the render: the person who wrote it would only see a call time out.
+*/ -}}
+{{- define "agenity.egressNames" -}}
+{{- $egress := .Values.networkPolicy.egress -}}
+{{- $names := concat ($egress.hosts | default list) ($egress.extraHosts | default list) -}}
+{{- if .Values.openovaMCP.enabled -}}
+{{- $console := lower (urlParse (include "agenity.catalystApiUrl" .)).hostname -}}
+{{- if not (regexMatch "(^[^.]*|[.]svc|[.]cluster[.]local)$" $console) -}}
+{{- $names = append $names $console -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.agentPods.enabled -}}
+{{- with include "agenity.gitHost" . -}}{{- $names = append $names . -}}{{- end -}}
+{{- end -}}
+{{- range $name := uniq $names -}}
+{{- if not (regexMatch "^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $name)) -}}
+{{- fail (printf "networkPolicy.egress: %q is no host name; write git.example.com, or *.example.com for the names under it, in small letters, without https://, port or path" (toString $name)) -}}
+{{- end }}
+- {{ ternary "matchPattern" "matchName" (hasPrefix "*" $name) }}: {{ $name | quote }}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 agenity.toolsDir — the in-memory folder the tool-identity sidecar writes the
 tool bearer (bearer) and catalyst-api's signer key set (signers.jwks) into, by
 rename. The workspace container mounts it read-only.
@@ -146,10 +261,12 @@ from spec.owners of the Organization object (orgs.openova.io/v1, named by the
 slug), the same object catalyst-api reads the person's role from at every issue.
 The one-year bearer this replaces was minted for that owner too. Empty when
 neither gives a person: the token then carries no acting person, its tier stays
-developer and create_application is not offered.
+developer and create_application is not offered. Always empty with
+toolIdentity.readOnly.
 */ -}}
 {{- define "agenity.actingPerson" -}}
-{{- if .Values.toolIdentity.actingPerson -}}
+{{- if .Values.toolIdentity.readOnly -}}
+{{- else if .Values.toolIdentity.actingPerson -}}
 {{- .Values.toolIdentity.actingPerson | lower | trim -}}
 {{- else if .Capabilities.APIVersions.Has "orgs.openova.io/v1/Organization" -}}
 {{- include "agenity.ownerOf" (lookup "orgs.openova.io/v1" "Organization" "" (include "agenity.organization" .)) -}}
@@ -180,14 +297,17 @@ agenity.toolIdentityRequest — the body the sidecar sends to
 POST /api/v1/internal/agent-tokens (docs/contracts/model-contract.md section
 2.2): the Organization, the agent and tier the default entry of
 agentTokens.callers admits for the account agenity, the life, and the acting
-person when there is one.
+person when there is one. With toolIdentity.readOnly the tier is viewer.
 */ -}}
 {{- define "agenity.toolIdentityRequest" -}}
 {{- $life := int .Values.toolIdentity.ttlSeconds -}}
 {{- if or (lt $life 60) (gt $life 3600) -}}
 {{- fail (printf "toolIdentity.ttlSeconds is %d: a tool identity lives 60 to 3600 seconds" $life) -}}
 {{- end -}}
-{{- $body := dict "organization" (include "agenity.organization" .) "agent" .Values.toolIdentity.agent "tier" .Values.toolIdentity.tier "ttlSeconds" $life -}}
+{{- if not (kindIs "bool" .Values.toolIdentity.readOnly) -}}
+{{- fail "toolIdentity.readOnly is true or false: any other word would leave the tools their writes" -}}
+{{- end -}}
+{{- $body := dict "organization" (include "agenity.organization" .) "agent" .Values.toolIdentity.agent "tier" (ternary "viewer" .Values.toolIdentity.tier (eq .Values.toolIdentity.readOnly true)) "ttlSeconds" $life -}}
 {{- $person := include "agenity.actingPerson" . -}}
 {{- if $person -}}{{- $_ := set $body "actingPerson" $person -}}{{- end -}}
 {{- $body | toJson -}}

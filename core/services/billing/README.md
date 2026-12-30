@@ -130,6 +130,12 @@ integer), `credit_baisa` (it divided by 1000, rounded down) and `credit_omr`
 response's `credit_balance` is the whole-OMR view of what is left, rounded
 down.
 
+`GET /billing/tenants/{id}/paid-order` is billing's word on the order an
+Organization has paid: its id and what was bought. It answers the customer who
+paid and a superadmin, everybody else and an Organization without a paid order
+get 404. Provisioning asks here before it launches an order on a customer's
+request, the tenant service before an administrator launches one.
+
 ### The debit port — `POST /billing/metering/record` (BSS-124)
 
 The engine (bp-chargeback) settles an invoice by debiting the wallet; this
@@ -137,7 +143,7 @@ route is the only way it does so (ADR-0028 B4).
 
 - **Caller.** Only the engine. The bearer is its projected ServiceAccount
   token with audience `billing-wallet`. Billing judges it with one
-  `TokenReview` (`handlers/tokenreview.go`, standard library only; the pod's
+  `TokenReview` (`core/services/shared/tokenreview`, standard library only; the pod's
   own token and the cluster CA come from the projected volume
   `kube-api-access` in `billing.yaml`, the right to create a TokenReview from
   `billing-tokenreview-rbac.yaml`) and admits only the account `WALLET_CALLER`.

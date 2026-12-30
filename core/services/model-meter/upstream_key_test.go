@@ -3,8 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // testKey is a virtual key of the form modelkeys.NewKey returns.
@@ -33,8 +43,15 @@ type fakeOpenBao struct {
 
 func newFakeOpenBao(t *testing.T) (*fakeOpenBao, *httptest.Server) {
 	t.Helper()
+	return newFakeOpenBaoOn(t, httptest.NewServer)
+}
+
+// newFakeOpenBaoOn is the fake started by start: httptest.NewServer for a plain listener,
+// httptest.NewTLSServer for the TLS listener.
+func newFakeOpenBaoOn(t *testing.T, start func(http.Handler) *httptest.Server) (*fakeOpenBao, *httptest.Server) {
+	t.Helper()
 	f := &fakeOpenBao{loginStatus: http.StatusOK, loginBody: `{"auth":{"client_token":"s.client"}}`, writeStatus: http.StatusOK, writes: map[string]string{}}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
@@ -194,6 +211,109 @@ func TestUpstreamKeySubcommand(t *testing.T) {
 	if code := run([]string{"upstream-key"}, &out, &errOut); code != 1 ||
 		!strings.HasPrefix(errOut.String(), `model-meter upstream-key: OPENBAO_PATH is ""`) {
 		t.Fatalf("upstream-key without OPENBAO_PATH: code %d, err %q", code, errOut.String())
+	}
+}
+
+// writeCA writes, in a new directory, the PEM of a CA certificate of its own key: a CA that
+// signed no server of the tests.
+func writeCA(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: "another listener CA"},
+		NotBefore:             time.Unix(0, 0),
+		NotAfter:              time.Unix(1<<33, 0),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	return path
+}
+
+// serverCA writes the PEM of the certificate of srv, which signs itself, as the CA file.
+func serverCA(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	return path
+}
+
+func TestUpstreamKeyRefusesAServerTheCADidNotSign(t *testing.T) {
+	f, srv := newFakeOpenBaoOn(t, httptest.NewTLSServer)
+
+	// A server whose certificate the listener CA did not sign is refused before the login.
+	client, err := openBaoClient(srv.URL, writeCA(t), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := keyConfig(t, srv.URL, testKey)
+	cfg.Client = client
+	err = storeUpstreamKey(context.Background(), cfg)
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error %v, want one of a certificate signed by an unknown authority", err)
+	}
+	if f.logins != 0 || len(f.writes) != 0 {
+		t.Fatalf("logins %d, writes %v against a server the CA did not sign; want none", f.logins, f.writes)
+	}
+
+	// The same server with its own CA in the file is trusted.
+	client, err = openBaoClient(srv.URL, serverCA(t, srv), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Client = client
+	if err := storeUpstreamKey(context.Background(), cfg); err != nil || f.logins != 1 || len(f.writes) != 1 {
+		t.Fatalf("with the server's CA: error %v, logins %d, writes %v", err, f.logins, f.writes)
+	}
+
+	// The subcommand reads the CA from OPENBAO_CA_FILE and refuses the server the same way.
+	t.Setenv("UPSTREAM_KEY_FILE", cfg.KeyFile)
+	t.Setenv("OPENBAO_ADDR", srv.URL)
+	t.Setenv("OPENBAO_CA_FILE", writeCA(t))
+	t.Setenv("OPENBAO_TOKEN_FILE", cfg.TokenFile)
+	t.Setenv("OPENBAO_PATH", testPath)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"upstream-key"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "certificate signed by unknown authority") {
+		t.Fatalf("upstream-key against a server the CA did not sign: code %d, err %q", code, errOut.String())
+	}
+}
+
+func TestOpenBaoClient(t *testing.T) {
+	dir := t.TempDir()
+	notPEM := filepath.Join(dir, "not-pem")
+	writeFile(t, notPEM, "no certificate here\n")
+	for _, tc := range []struct{ name, addr, caFile, want string }{
+		{"an https address without its CA file", "https://openbao.openbao.svc.cluster.local:8202", filepath.Join(dir, "absent"), "read the CA of the OpenBao listener in "},
+		{"an https address with a file of no certificate", "https://openbao.openbao.svc.cluster.local:8202", notPEM, "holds no PEM certificate"},
+	} {
+		if _, err := openBaoClient(tc.addr, tc.caFile, time.Second); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: error %v, want one that holds %q", tc.name, err, tc.want)
+		}
+	}
+	// A plain address, the stage both-clients-plain, reads no CA.
+	c, err := openBaoClient("http://openbao.openbao.svc.cluster.local:8200", filepath.Join(dir, "absent"), time.Second)
+	if err != nil || c.Transport != nil || c.Timeout != time.Second {
+		t.Fatalf("plain address: client %+v, error %v", c, err)
+	}
+	// An https client never skips verification and trusts only the file's CA.
+	c, err = openBaoClient("https://openbao.openbao.svc.cluster.local:8202", writeCA(t), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.RootCAs == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("https transport %+v", c.Transport)
 	}
 }
 

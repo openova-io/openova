@@ -6,20 +6,20 @@ The command is parent-release of the platform's sovereign-ops image
 before egress-block-test, and ends the parent's hold on the Sovereign in four
 sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
 
-  credential-revoke  the rotation of the cloud key: the new key is verified by
-                     the plan gate of ownership-pivot first, then the bootstrap
-                     key is revoked (a key the platform minted) and a probe with
-                     it must be rejected (a key the owner supplied is only
-                     probed; an accepted probe fails the step).
+  credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
+                     no key and reads one of the Sovereign in every region's
+                     bootstrap Secret. Mode minted puts the own key there, waits
+                     for the drivers (bringup) and revokes the bootstrap key.
   access-revoke      the parent-bootstrap ServiceAccount, its token and its
                      ClusterRoleBinding are deleted in every region, and the
                      handover-peer token of each peer region is issued anew and
                      stored in this region's OpenBao.
-  release-call       one call to the parent's finalise endpoint with the
-                     release token of the custody bundle; the parent's custody
-                     report it answers is stored in OpenBao.
-  custody-proof      the bootstrap key is rejected, the parent's ServiceAccount
-                     is absent in every region, the parent's report holds
+  release-call       one call to the parent's finalise endpoint with the custody
+                     bundle's release token, once every cloud's state is planned
+                     in the own bucket; the custody report is stored in OpenBao
+                     and a key the parent goes on knowing is marked as shared.
+  custody-proof      the bootstrap key is rejected (mode minted), the parent's
+                     ServiceAccount is absent in every region, its report holds
                      nothing and no Secret of any region carries a parent
                      credential. Only then is custodyHolder: self written. The
                      custody bundle is kept: the cutover's retry and its
@@ -35,9 +35,9 @@ logged in with the token of audience openbao of the sovereign-ops
 ServiceAccount (rbac.yaml). Its last line is the result line
 {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
-{{- $deadline := int .Values.stepTimeouts.parentReleaseSeconds }}
-{{- if le $deadline 0 }}
-{{- fail (printf "stepTimeouts.parentReleaseSeconds (%d) must be above 0" $deadline) }}
+{{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
+{{- if le (int .Values.stepTimeouts.parentReleaseSeconds) 0 }}
+{{- fail (printf "stepTimeouts.parentReleaseSeconds (%d) must be above 0" (int .Values.stepTimeouts.parentReleaseSeconds)) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -68,15 +68,17 @@ data:
           - parent-release
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
-          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
           - --kubeconfig-dir=/secondary-kubeconfigs
+          - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
         volumeMounts:
           - {name: work, mountPath: /work}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+          - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
         resources:
           requests: { cpu: 50m, memory: 64Mi }
           limits:   { memory: 256Mi }
@@ -93,6 +95,7 @@ data:
         projected:
           sources:
             - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
       - name: secondary-kubeconfigs
         secret:
           secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}

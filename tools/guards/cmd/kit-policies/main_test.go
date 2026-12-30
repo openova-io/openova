@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,7 +43,7 @@ func needTools(t *testing.T) {
 // policy chart whose probe policy denies only after the window, and an
 // application chart with an upstream sub-chart, a test hook and a QA fixture.
 var fixture = map[string]string{
-	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\n",
+	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\nOBJECT={\"quay.io\":\"proxy-quay\"}\nLIST=[\"b\", \"a\"]\nNUMBER=1.10\nVERSION=v1.10\nOFF=false\nON=true\n",
 	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.20.0\"\n",
 	"platform/kyverno/chart/templates/engine.yaml": `{{- range $c := list "admission-controller" "reports-controller" }}
 ---
@@ -148,6 +149,21 @@ spec:
       - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [persistentvolumes]}
   validations:
     - expression: "true"
+---
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata: {name: stamps}
+spec:
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [apps], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [deployments, statefulsets]}
+  matchConditions:
+    - name: absent
+      expression: "!('stamp' in object.spec.template.metadata.?labels.orValue({}))"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: 'Object{spec: Object.spec{template: Object.spec.template{metadata: Object.spec.template.metadata{labels: {"stamp": "true"}}}}}'
 {{- with .Values.exception }}
 ---
 apiVersion: policies.kyverno.io/v1
@@ -187,6 +203,42 @@ spec:
   restartPolicy: Never
   containers:
     - {name: test, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- with .Values.store }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: store}
+spec:
+  serviceName: store
+  updateStrategy: {{ toJson .strategy }}
+  selector: {matchLabels: {app: store}}
+  template:
+    metadata: {labels: {{ toJson .labels }}}
+    spec:
+      containers:
+        - {name: store, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- end }}
+{{- if .Values.twice }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twice
+  labels:
+    component: app
+    component: twice
+{{- end }}
+{{- with .Values.typed }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: typed, annotations: {made: {{ now | date "20060102T150405Z" }}, random: {{ randAlphaNum 12 | quote }}}}
+data:
+  taken: {{ if kindIs "string" .taken }}{{ .taken | quote }}{{ else }}{{ .taken | toJson | quote }}{{ end }}
+  printed: {{ .printed | quote }}
+  off: {{ default "" .off | quote }}
+  on: {{ default true .on | quote }}
+{{- end }}
 {{- if eq (toString .Values.qa) "true" }}
 ---
 apiVersion: apps/v1
@@ -353,6 +405,12 @@ func TestKit(t *testing.T) {
 		lines []string // every line that starts with "kit-policies: " and a word in capitals, in order
 	}
 	refusedWeb := "kit-policies: REFUSED Deployment apps/web by probes: a container of the workload lacks a probe; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)"
+	store := func(strategy, labels obj) func(k *kit) {
+		return func(k *kit) { set(k.app, obj{"strategy": strategy, "labels": labels}, "spec", "values", "store") }
+	}
+	stamped := func(strategy string) string {
+		return "kit-policies: STAMPED LATER StatefulSet apps/store (" + strategy + "; 03-app.yaml): stamps changes it at admission, and its Pods are never replaced for that; set in the chart what the policy adds to the Pod template"
+	}
 	cases := []check{
 		{name: "the kit as it is passes: the QA fixture is off after the overlay, the test hook is not created, the origin labels are set", code: 0},
 		{name: "a refused workload", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") }, code: 1, lines: []string{refusedWeb}},
@@ -396,6 +454,14 @@ func TestKit(t *testing.T) {
 					"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: {tcpSocket: {port: 80}}\n          readinessProbe: {tcpSocket: {port: 80}}\n"},
 			}}}}, "spec", "postRenderers")
 		}, code: 0},
+		{name: "a patch the value set switches off is not applied, and is named", edit: func(k *kit) {
+			set(k.app, []any{obj{"kustomize": obj{"patches": []any{
+				obj{"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations: {probes: kept}\n"},
+				obj{"target": obj{"kind": "Deployment", "name": "web", "annotationSelector": "probes=removed"},
+					"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: null\n"},
+			}}}}, "spec", "postRenderers")
+		}, code: 0,
+			lines: []string{`kit-policies: SWITCHED OFF release bp-app, postRenderer 0, patch 1: this value set gives the annotation of its target {"annotationSelector":"probes=removed","kind":"Deployment","name":"web"} another value`}},
 		{name: "a policy that is not enforcing refuses nothing, the same policy denying does", edit: func(k *kit) { set(k.policies, "Deny", "spec", "values", "refusesAll") }, code: 1,
 			lines: []string{
 				"kit-policies: REFUSED Deployment apps/upstream-worker by refuses-all: refuses every Deployment; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)",
@@ -407,6 +473,33 @@ func TestKit(t *testing.T) {
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks list on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks watch on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 			}},
+		{name: "an object whose labels hold a key twice", edit: func(k *kit) { set(k.app, true, "spec", "values", "twice") }, code: 1,
+			lines: []string{"kit-policies: DUPLICATE KEY ConfigMap/twice: metadata.labels: component; Flux refuses the whole release; rendered by 03-app.yaml (chart bp-app)"}},
+		{name: "a JSON object, a list and a boolean a chart takes in both types pass", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${VERSION}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 0},
+		{name: "a JSON object a chart prints", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${OBJECT}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as an object; the string renders another text: `printed: \"map[quay.io:proxy-quay]\"` stands in one of the two only"}},
+		{name: "a number that loses its last digit", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${NUMBER}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as a number; the string renders another text: `printed: \"1.1\"` stands in one of the two only"}},
+		{name: "a false a chart turns into true", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${LIST}", "printed": "${VERSION}", "off": "${OFF}", "on": "${OFF}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.on is a string in the kit and arrives as a boolean; the string renders another text: `on: \"true\"` stands in one of the two only"}},
+		{name: "an object the kit itself writes and the chart prints", edit: func(k *kit) {
+			set(k.app, obj{"taken": "text", "printed": obj{"a": "b"}, "off": "", "on": true}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed arrives as an object, and the chart prints it in Go's notation: `map[a:b]`"}},
+		{name: "a suspended release is read for its types", edit: func(k *kit) {
+			set(k.app, true, "spec", "suspend")
+			set(k.app, obj{"taken": "text", "printed": "${OBJECT}", "off": "", "on": true}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as an object; the string renders another text: `printed: \"map[quay.io:proxy-quay]\"` stands in one of the two only"}},
+		{name: "a set that updates OnDelete and that a policy stamps", edit: store(obj{"type": "OnDelete"}, obj{"app": "store"}), code: 1,
+			lines: []string{stamped("OnDelete")}},
+		{name: "a set held by a partition and that a policy stamps", edit: store(obj{"type": "RollingUpdate", "rollingUpdate": obj{"partition": 1}}, obj{"app": "store"}), code: 1,
+			lines: []string{stamped("a partition of 1")}},
+		{name: "a set that updates OnDelete and carries the label itself", edit: store(obj{"type": "OnDelete"}, obj{"app": "store", "stamp": "true"}), code: 0},
+		{name: "a set that rolls by itself may be stamped", edit: store(obj{"type": "RollingUpdate", "rollingUpdate": obj{"partition": 0}}, obj{"app": "store"}), code: 0},
 		{name: "a refusal the register names passes", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") },
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 0,
 			lines: []string{"kit-policies: KNOWN Deployment apps/web, refused by probes, in the register (since 2026-11-26, retired by FND-193): 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
@@ -417,7 +510,7 @@ func TestKit(t *testing.T) {
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 1,
 			lines: []string{"kit-policies: GAP ROW Deployment apps/web (probes): the policy admits it; delete the row from tools/guards/cmd/kit-policies/known-gaps.json"}},
 	}
-	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION) `)
+	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF|VALUE TYPE|STAMPED LATER) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := baseKit()
@@ -544,5 +637,48 @@ func TestPostRendererTargetSelectsNoObject(t *testing.T) {
 	want := `03-app.yaml: the postRenderers of flux-system/bp-app: postRenderer 0, patch 1: its target {"kind":"Deployment","name":"web-renamed"} selects no rendered object`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error %v, want one naming the slot and the target: %s", err, want)
+	}
+
+	// A target the value set switches off passes only while the switch is the
+	// one reason that it selects nothing.
+	annotate := func(name, key string) obj {
+		return obj{"patch": fmt.Sprintf("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  annotations: {%s: other}\n", name, key)}
+	}
+	switched := func(name string) obj {
+		return obj{"target": obj{"kind": "Deployment", "name": name, "annotationSelector": "switch=on"}, "patch": web["patch"]}
+	}
+	r, err = e.render("03-app.yaml", withPatches(annotate("web", "switch"), switched("web")), charts)
+	if err != nil {
+		t.Fatalf("a patch the value set switches off stops the render: %v", err)
+	}
+	for _, o := range r.objects {
+		if str(dig(o, "metadata", "labels", "patched")) == "yes" {
+			t.Fatalf("a patch that is switched off was applied to %v", dig(o, "metadata", "name"))
+		}
+	}
+	for name, patches := range map[string][]any{
+		"the object the target names is gone": {annotate("web", "switch"), switched("web-renamed")},
+		"no patch writes the switch":          {annotate("web", "another"), switched("web")},
+		"the switch comes after the target":   {switched("web"), annotate("web", "switch")},
+	} {
+		if _, err := e.render("03-app.yaml", withPatches(patches...), charts); err == nil || !strings.Contains(err.Error(), "selects no rendered object") {
+			t.Errorf("%s: error %v, want one that the target selects no rendered object", name, err)
+		}
+	}
+}
+
+// The check round judges the kit at the values of one region, of the two
+// regions of a pair, and with the capabilities a creation may switch on: a
+// slot that renders its workload only with its key is judged nowhere else.
+func TestTheCheckRoundJudgesEveryValueSet(t *testing.T) {
+	b, err := os.ReadFile("../../../../.github/workflows/tree-guards.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, overlay := range []string{"two-region-primary.env", "two-region-secondary.env", "model-plane.env"} {
+		run := regexp.MustCompile(`(?m)^[^#\n]*go run \./cmd/kit-policies [^\n]*-vars tests/fixtures/variables/today\.env -vars tests/fixtures/variables/` + regexp.QuoteMeta(overlay) + `$`)
+		if !run.Match(b) {
+			t.Errorf("tree-guards.yaml runs kit-policies nowhere with today.env and %s", overlay)
+		}
 	}
 }

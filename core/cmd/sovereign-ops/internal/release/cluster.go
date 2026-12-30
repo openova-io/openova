@@ -20,7 +20,9 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -42,6 +44,9 @@ type cluster interface {
 	// secrets lists every Secret of the region, page by page, with its key
 	// names only.
 	secrets(ctx context.Context) ([]secretItem, error)
+	// Get and Put are the reads and the one write (the bootstrap Secret) of
+	// credential-revoke's bring-up stages.
+	bringup.API
 }
 
 // secretItem is one Secret of a region: its name, type and key names.
@@ -160,7 +165,8 @@ func (a *apiServer) withToken(token string) cluster {
 // loadPeers reads the kubeconfig of every peer region from dir, a file
 // <regionKey>.yaml each as catalyst/cutover-secondary-kubeconfigs names them
 // (cutover_secondary_kubeconfigs.go): one file for each region of k but the
-// own one, and a peer is named by its file.
+// own one. A peer is named by its canonical id, as every other record of the
+// Sovereign names it, whichever spelling its file has.
 func loadPeers(dir string, k kit) ([]region, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
@@ -169,13 +175,18 @@ func loadPeers(dir string, k kit) ([]region, error) {
 	if len(files) != len(k.regions)-1 {
 		return nil, fmt.Errorf("%s holds %d kubeconfigs for the peer regions of %v", dir, len(files), k.regions)
 	}
+	reg, seen := regions.New(k.regions...), map[string]bool{k.self: true}
 	var out []region
 	for _, p := range files {
-		id := strings.TrimSuffix(filepath.Base(p), ".yaml")
-		if !packName.MatchString(id) {
-			return nil, fmt.Errorf("the kubeconfig file %s is not named by a region key", p)
+		id, err := reg.Canonical(strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		if err != nil {
+			return nil, fmt.Errorf("the kubeconfig file %s is not named by a region key: %w", p, err)
 		}
-		b, err := os.ReadFile(p) // #nosec G304 -- a key of the mounted kubeconfig Secret, its name checked against packName
+		if seen[id] {
+			return nil, fmt.Errorf("the kubeconfig file %s is of region %s, which is this region or has another file", p, id)
+		}
+		seen[id] = true
+		b, err := os.ReadFile(p) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a region of the Sovereign
 		if err != nil {
 			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read from %s: %w", id, dir, err)
 		}
@@ -361,6 +372,16 @@ func (a *apiServer) secrets(ctx context.Context) ([]secretItem, error) {
 		cont = list.Metadata.Continue
 	}
 	return nil, fmt.Errorf("GET /api/v1/secrets: the list did not end after %d requests", secretAsks)
+}
+
+// Get sends a GET of path, which may carry a query.
+func (a *apiServer) Get(ctx context.Context, path string) (int, []byte, error) {
+	return a.do(ctx, http.MethodGet, path, "", nil)
+}
+
+// Put replaces the object at path with body.
+func (a *apiServer) Put(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	return a.do(ctx, http.MethodPut, path, "application/json", body)
 }
 
 // do sends one request; a request that got no answer may be retried.

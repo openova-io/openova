@@ -14,6 +14,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/topologyread"
 )
 
@@ -181,7 +182,7 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// access-matrix endpoint feeds the EPIC-3 U7 access-matrix UI
 	// with one pre-computed users × applications × tier grid.
 	rg.Post("/api/v1/sovereigns/{id}/rbac/assign", h.HandleRBACAssign)
-	rg.Get("/api/v1/sovereigns/{id}/rbac/access-matrix", h.HandleRBACAccessMatrix)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereigns/{id}/rbac/access-matrix", h.HandleRBACAccessMatrix)
 
 	// EPIC-3 (#1098) slice U8 — RBAC audit trail endpoints. List is
 	// paginated; stream is SSE. Both filter to the rbac-* audit-type

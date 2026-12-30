@@ -2,11 +2,14 @@ package cloudprofile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -27,13 +30,20 @@ const (
 	DefaultDir = "/infra/providers"
 )
 
-// InstallationReader returns the installation document named name.
+// ErrNoInstallation: this cluster holds no installation document of the name.
+var ErrNoInstallation = errors.New("no such installation document in this cluster")
+
+// InstallationReader returns the installation document named name, or an
+// error that wraps ErrNoInstallation when there is none.
 type InstallationReader func(ctx context.Context, name string) ([]byte, error)
 
 // ForSovereign returns the effective cloud profile of the Sovereign this
 // process runs on: the pack profile below dir that CLOUD_PROVIDER names,
 // merged (Merge) with the installation document that CLOUD_INSTALLATION
-// names when that is set; read fetches the document. An empty or unknown
+// names when that is set; read fetches the document. A cluster that holds no
+// such document (ErrNoInstallation) gives the pack profile alone and a
+// warning: the parent delivers the document at the hand-over, and an older
+// parent delivers none. Every other failed read is an error. An empty or unknown
 // pack gives ErrUnknownPack at CLOUD_PROVIDER; a document whose
 // metadata.name is not CLOUD_INSTALLATION gives ErrBadValue at
 // metadata.name.
@@ -58,6 +68,10 @@ func ForSovereign(ctx context.Context, dir string, read InstallationReader) (*Pr
 		return nil, fmt.Errorf("cloudprofile: %s is %q and there is no installation reader", InstallationEnv, inst)
 	}
 	data, err := read(ctx, inst)
+	if errors.Is(err, ErrNoInstallation) {
+		slog.Warn("cloud profile: the installation document is not in this cluster; the pack profile is used alone", "installation", inst, "pack", name)
+		return pack, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("cloudprofile: installation %q: %w", inst, err)
 	}
@@ -90,6 +104,9 @@ func InstallationFromCluster(client dynamic.Interface) InstallationReader {
 		cmName := InstallationConfigMapPrefix + name
 		gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 		cm, err := client.Resource(gvr).Namespace(InstallationNamespace).Get(ctx, cmName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: ConfigMap %s/%s", ErrNoInstallation, InstallationNamespace, cmName)
+		}
 		if err != nil {
 			return nil, err
 		}

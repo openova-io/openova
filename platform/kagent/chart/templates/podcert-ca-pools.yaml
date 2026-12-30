@@ -1,0 +1,48 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The Pod Certificate CA pools of the Substrate's signer (upstream's
+podcertificate-controller), read from OpenBao by the CSI driver of kit slot 08
+into the volume ca-state, with no Secret object: kit slot 86 patches that
+volume onto the CSI driver with this SecretProviderClass, in place of
+upstream's three Secret volumes.
+
+It renders from this chart and not beside the slot's releases in the kit: its
+kind is served only once bp-secrets-store-csi (slot 15b) has installed its
+CRD, and a raw object of a kind that a release of the kit installs fails the
+kit's server-side dry-run on a fresh cluster, so that Flux applies no object of
+the kit (tools/guards/cmd/kit-spc-depends refuses it). The release substrate
+depends on bp-secrets-store-csi, so the kind is served when it installs.
+
+The pools are read from the signer's own subtree of mounted/,
+mounted/data/ate-system/sa/<its ServiceAccount>/ca-pools: the generic role
+workload of OpenBao (platform/openbao, openbao.policy.workload) lets a
+ServiceAccount read its own subtree and no other ServiceAccount's, so no other
+workload of ate-system reads the CA keys. The ServiceAccount is the one
+upstream's chart names (podcert.fullname of substrate-podcert, rendered in the
+same release). Rendered with the Substrate (clusterSubstrate, default cluster).
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $path := printf "mounted/data/%s/sa/%s/ca-pools" .Release.Namespace (include "podcert.fullname" (list "podcertificate-controller" .)) }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: podcertificate-controller-ca-pools
+  namespace: {{ .Release.Namespace }}
+spec:
+  provider: openbao
+  # No openbaoAddress (SEC-330): the CSI provider of slot 08 dials its own
+  # address, the listener of the stage.
+  parameters:
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: service-dns-pool.json
+        secretPath: {{ $path }}
+        secretKey: service-dns
+      - objectName: pod-identity-pool.json
+        secretPath: {{ $path }}
+        secretKey: pod-identity
+      - objectName: postgres-pool.json
+        secretPath: {{ $path }}
+        secretKey: postgres
+{{- end }}

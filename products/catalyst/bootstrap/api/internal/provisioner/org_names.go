@@ -218,7 +218,7 @@ type PoolZoneRegistrar interface {
 	SetNameServers(ctx context.Context, registrarKind, zone string, nameServers []string, glueIP string) error
 }
 
-// Decided returns req with the parent's two decisions made as a create keeps them beside others: the zone's (DecideZoneDelegation, SOV-310), then the
+// Decided returns req with the parent's decisions made as a create keeps them beside others: the mail mode (childMail, ADR-0044), the zone's (DecideZoneDelegation, SOV-310), then the
 // Organization names' (DecideOrgNames), a central one with its served set: the org-pool entries it names first, so the first of the set is always its
 // Applications pool (the child's TENANT_PARENT_DOMAIN, or the first of ORG_POOL_DOMAINS when it names none), then the seeded ones Served leaves.
 func Decided(req Request, others []Holder, seeded []string) (Request, error) {
@@ -235,6 +235,9 @@ func Decided(req Request, others []Holder, seeded []string) (Request, error) {
 		}
 		req.OrgNames.PoolZones = served
 	}
+	if req.MailMode, _, err = childMail(req, req.OwnDoc); err != nil {
+		return req, err
+	}
 	return req, nil
 }
 
@@ -246,7 +249,7 @@ type CreateRefusal struct {
 }
 
 // ReadForCreate reads the parent's own variables document once for a create (ReadParentDocument), before anything is reserved (SOV-810): the one
-// read both decisions of the create and its first run are made from.
+// read the decisions of the create and its first run are made from.
 func ReadForCreate(ctx context.Context) (*OwnDocResult, error) {
 	own, found, err := ReadParentDocument(ctx)
 	if err != nil {
@@ -257,7 +260,7 @@ func ReadForCreate(ctx context.Context) (*OwnDocResult, error) {
 
 // DecideCreate makes a create's decisions (Decided) from the one read of ReadForCreate (own, or readErr when the read failed) and returns them, or
 // why the create is refused: 503 variables-document-unreadable when the read failed, 409 parent-not-a-mothership when the parent's document does not
-// make it a mothership (ErrNotAMothership), 500 variables-document-not-built on any other error of the decisions, and 409 org-pool-domain-taken when
+// make it a mothership (ErrNotAMothership), 409 mail-mode-not-served when it cannot give the child the mail mode it asked for (ErrMailMode), 500 variables-document-not-built on any other error of the decisions, and 409 org-pool-domain-taken when
 // an Organization pool domain is another's (OrgPoolRefusal, SOV-330).
 func DecideCreate(req Request, own *OwnDocResult, readErr error, others []Holder, seeded []string) (Request, *CreateRefusal) {
 	if readErr != nil {
@@ -266,6 +269,9 @@ func DecideCreate(req Request, own *OwnDocResult, readErr error, others []Holder
 	decided, err := Decided(req.WithOwnDoc(own), others, seeded)
 	if errors.Is(err, ErrNotAMothership) {
 		return decided, &CreateRefusal{Status: http.StatusConflict, Error: "parent-not-a-mothership", Detail: err.Error()}
+	}
+	if errors.Is(err, ErrMailMode) {
+		return decided, &CreateRefusal{Status: http.StatusConflict, Error: "mail-mode-not-served", Detail: err.Error()}
 	}
 	if err != nil {
 		return decided, &CreateRefusal{Status: http.StatusInternalServerError, Error: "variables-document-not-built", Detail: err.Error()}
@@ -335,12 +341,13 @@ func registrarNames(servers []NameServer) []string {
 
 // StartPoolZoneDelegation delegates, in the background, each pool zone that
 // PoolZonesOwed returns at its registrar to the names of result's name servers
-// once each answers for the zone over UDP and TCP, until DelegationDeadline,
-// with their one address as glue; StopDelegation(zone) ends a run. Each wait,
+// once each answers for the zone over UDP and TCP, with their one address as
+// glue. A run goes on while holder is being installed and for DelegationDeadline
+// after that, then keeps its reason there; StopDelegation(zone) ends it. Each wait,
 // write and failure is an Event of phase dns-delegation (emit), and written
 // gets each zone set. Without a registrar or that address nothing starts and
 // an error Event names the zones.
-func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains []ParentDomain, result *Result, emit func(Event), written func(zone string)) {
+func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains []ParentDomain, result *Result, holder DelegationHolder, emit func(Event), written func(zone string)) {
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -361,11 +368,11 @@ func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains [
 		say("error", "the Organization pool domains "+strings.Join(owed, ", ")+" are not delegated: the Sovereign's name servers name no one address to register them at (glue), and the registrar is never asked without it")
 		return
 	}
-	probe := DelegationProbe // read before the runs, so a test that replaces it never races them
+	// Read before the runs, so a test that replaces them never races the runs.
+	d := Delegator{Probe: DelegationProbe, Every: DelegationEvery, Emit: say}
 	for _, zone := range owed {
 		kind := registrarKindOf(domains, zone)
-		startDelegationRun(canonicalZone(zone), func(ctx context.Context) {
-			d := Delegator{Probe: probe, Emit: say}
+		startDelegationRun(canonicalZone(zone), holder, func(ctx context.Context) {
 			err := d.whenAnswering(ctx, zone, servers, func(emit func(string, string)) error {
 				if err := reg.SetNameServers(ctx, kind, zone, names, glue); err != nil {
 					return fmt.Errorf("set the name servers of %s at its registrar %s: %w", zone, kind, err)
@@ -373,10 +380,7 @@ func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains [
 				emit("info", fmt.Sprintf("the parent delegates the Organization pool domain %s at its registrar %s to %s", zone, kind, strings.Join(names, ", ")))
 				return nil
 			})
-			switch {
-			case err != nil:
-				say("error", err.Error())
-			case written != nil:
+			if holder.ended(ctx, zone, err, say) && written != nil {
 				written(zone)
 			}
 		})

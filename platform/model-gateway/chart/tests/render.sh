@@ -106,7 +106,8 @@ slot_values() {
     | sed -e "s|\${SECONDARY_HR_SUSPEND:=false}|$2|g" -e "s|\${SOVEREIGN_FQDN}|$FQDN|g" \
           -e "s|\${SOVEREIGN_REGION_KEY:-}|$REGION|g" -e "s|\${MODEL_PLANE_EMBEDDINGS:=false}|${e:-false}|g" \
           -e "s|\${MODEL_PLANE_TRANSCRIPTION:=false}|${t:-false}|g" \
-          -e "s|\${ORIGIN_PARENT_MODEL_URL:=}|$u|g" -e "s|\${ORIGIN_PARENT_MODEL_UPSTREAM:=false}|${up:-false}|g"
+          -e "s|\${ORIGIN_PARENT_MODEL_URL:=}|$u|g" -e "s|\${ORIGIN_PARENT_MODEL_UPSTREAM:=false}|${up:-false}|g" \
+          -e "s|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g"
 }
 slot_values "$SLOT" false > "$TMP/v-primary.yaml"
 slot_values "$SLOT" true > "$TMP/v-secondary.yaml"
@@ -117,7 +118,8 @@ for f in "$TMP"/v-*.yaml; do
 done
 V="$TMP/v-primary.yaml"
 
-render() { helm template "$1" "$CHART_DIR" --namespace model-gateway "${@:2}"; }
+# The release's own objects: function-test-render.sh holds the hooks of the function test.
+render() { helm template "$1" "$CHART_DIR" --namespace model-gateway --skip-tests "${@:2}"; }
 render model-gateway-controller -f "$TMP/v-controller.yaml" > "$TMP/ctl.yaml"
 render model-gateway -f "$V" > "$TMP/gw.yaml"
 render model-gateway -f "$TMP/v-secondary.yaml" > "$TMP/sec.yaml"
@@ -151,7 +153,7 @@ echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
 is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -222,7 +224,7 @@ refuses "backends.upstream.url is required when backends.upstream.enabled is tru
 refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"http://models.parent.example.org\"" "$(edited '.backends.upstream.url = "http://models.parent.example.org"')"
 refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"https://models.parent.example.org:8443\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org:8443", "enabled": true}')"
 refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"https://models.parent.example.org/v1\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org/v1", "enabled": true}')"
-refuses "openbao.address must be http://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not \"https://openbao:8200\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org", "enabled": true} | .openbao.address = "https://openbao:8200"')"
+refuses "openbao.address must be http(s)://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not \"https://openbao:8200\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org", "enabled": true} | .openbao.address = "https://openbao:8200"')"
 # A meter built before the back end upstream and its subcommand upstream-key (AIP-321) cannot
 # serve it: upstream on a digest of that list is refused. The digest is named here, not read
 # from values.yaml, so the case holds after CI writes a later build there.
@@ -450,7 +452,7 @@ render model-gateway --set crdsAndController=false --set "auth.issuer=https://co
 if cmp -s "$G" "$TMP/gw-guard.yaml"; then
   pass "with those three values the chart renders the policies of slot 81 in the primary region, and all else of it"
 else
-  fail "the three values of the DNS guard do not render what slot 81 renders: $(diff "$G" "$TMP/gw-guard.yaml" | head -n 5)"
+  fail "the three values of the DNS guard do not render what slot 81 renders: $(diff "$G" "$TMP/gw-guard.yaml" | sed -n '1,5p')"
 fi
 
 echo "[bp-model-gateway] R11: the controller part and the two slots"
@@ -470,9 +472,14 @@ is "slot 81 depends on slot 81a" \
 # Each slot is installed in every region, so it may wait only for releases that are Ready in every
 # region: none the kit suspends anywhere (suspend set, SECONDARY_HR_SUSPEND among the values: such a
 # release is never Ready where it is suspended), and none the kit does not hold; directly or through
-# another release. releases <files...>: one line per HelmRelease, "<name> <suspended> <dependency,...>".
+# another release. One form is let through: a dependency whose readyExpr is exactly SUSPENDED_OR_READY,
+# which passes where the kit suspends the release and asks for Ready of its current generation where it
+# does not. The storage driver that the provider pack names (STORAGE_DRIVER_RELEASE) is no release of
+# the kit; tests/e2e/bootstrap-kit/storage_places_sov642_test.go judges it in every pack.
+# releases <files...>: one line per HelmRelease, "<name> <suspended> <dependency,...>".
+SUSPENDED_OR_READY="(has(dep.spec.suspend) && dep.spec.suspend) || (has(dep.status.observedGeneration) && dep.status.observedGeneration == dep.metadata.generation && has(dep.status.conditions) && dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'))"
 releases() {
-  yq -N 'select(.kind == "HelmRelease") | .metadata.name + " " + ((.spec.suspend // false) != false | tostring) + " " + ([.spec.dependsOn[].name] | join(","))' "$@" | sort -u
+  E="$SUSPENDED_OR_READY" yq -N 'select(.kind == "HelmRelease") | .metadata.name + " " + ((.spec.suspend // false) != false | tostring) + " " + ([.spec.dependsOn[] | select((.readyExpr // "") != strenv(E)) | .name | select(test("^\\$\\{STORAGE_DRIVER_RELEASE:=") | not)] | join(","))' "$@" | sort -u
 }
 # unready <release> <releases file>: every release it waits for that is not Ready in every region, with the reason.
 unready() {
@@ -497,12 +504,13 @@ for s in "$SLOT" "$SLOT_A"; do
   name="$(yq ea 'select(.kind == "HelmRelease") | .metadata.name' "$s")"
   is "$name waits only for releases of the kit that are Ready in every region" "$(unready "$name" "$TMP/releases.txt" | tr '\n' ';')" ""
 done
-# The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform.
-yq '(select(.kind == "HelmRelease") | .spec.dependsOn) += [{"name": "bp-catalyst-platform", "namespace": "flux-system"}]' "$SLOT" > "$TMP/slot-trap.yaml"
+# The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform by
+# Flux's own check, without the expression.
+yq 'del(select(.kind == "HelmRelease") | .spec.dependsOn[] | select(.name == "bp-catalyst-platform") | .readyExpr)' "$SLOT" > "$TMP/slot-trap.yaml"
 kit_trap=()
 for f in "$KIT_DIR"/*.yaml; do [ "$f" = "$SLOT" ] || kit_trap+=("$f"); done
 releases "${kit_trap[@]}" "$TMP/slot-trap.yaml" > "$TMP/releases-trap.txt"
-is "a slot 81 that waits for bp-catalyst-platform is refused" \
+is "a slot 81 that waits for bp-catalyst-platform by a plain dependency is refused" \
   "$(unready bp-model-gateway "$TMP/releases-trap.txt" | grep -c -x -F 'bp-catalyst-platform (suspended in some region)' || true)" "1"
 chart_name="$(yq '.name' "$CHART_DIR/Chart.yaml")"
 is "both slots install this chart, into model-gateway" \
@@ -510,9 +518,9 @@ is "both slots install this chart, into model-gateway" \
   "$chart_name model-gateway $chart_name model-gateway"
 is "slot 81a installs the controller part, slot 81 the gateway part" \
   "$(yq '.crdsAndController' "$TMP/v-controller.yaml") $(yq '.crdsAndController' "$V")" "true false"
-is "slot 81 carries the three aliases of the contract, the two task aliases of slot 42 and the one of slot 85, simulation and stub enabled, selfhosted disabled" \
+is "slot 81 carries the three aliases of the contract, the two task aliases of slot 42, the one of slot 85 and the four named models, simulation and stub enabled, selfhosted disabled" \
   "$(yq '[.aliases[].name] | join(",")' "$V") $(yq '.backends.simulation.enabled' "$V") $(yq '.backends.stub.enabled' "$V") $(yq '.backends.selfhosted.enabled' "$V")" \
-  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default,transcribe-default true true false"
+  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default,transcribe-default,opus,fable,sonnet,haiku true true false"
 is "the kit lists both slots" \
   "$(yq '.resources[]' "$KIT_DIR/kustomization.yaml" | grep -x -E '81a?-bp-model-gateway(-controller)?\.yaml' | LC_ALL=C sort | tr '\n' ' ' || true)" \
   "81-bp-model-gateway.yaml 81a-bp-model-gateway-controller.yaml "
@@ -586,12 +594,12 @@ done
 if cmp -s "$G" "$TMP/task-off.yaml"; then
   pass "an alias of a disabled task back end is skipped, not refused: the render is the slot's, byte for byte"
 else
-  fail "the task aliases of disabled back ends change the render: $(diff "$G" "$TMP/task-off.yaml" | head -n 5)"
+  fail "the task aliases of disabled back ends change the render: $(diff "$G" "$TMP/task-off.yaml" | sed -n '1,5p')"
 fi
 T="$TMP/task-on.yaml"
 models() { doc "$1" AgentgatewayModel | yq -N '.metadata.name' | sort | tr '\n' ' '; }
 is "every task back end enabled: one model per alias" "$(models "$T")" \
-  "agent-default agent-fast conformance-echo embed-default rerank-default transcribe-default "
+  "agent-default agent-fast conformance-echo embed-default fable haiku opus rerank-default sonnet transcribe-default "
 custom_model() { doc "$T" AgentgatewayModel "$1" | yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + (.spec.custom.formats | length | tostring) + " " + .spec.custom.formats[0].type + " " + .spec.policies.finalTransformations[0].field + "=" + .spec.policies.finalTransformations[0].expression + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].sectionName'; }
 is "embed-default: owned_by embedding, through meter-embedding, the one format Embeddings, renamed, on the listener llm" \
   "$(custom_model embed-default)" 'Custom embedding meter-embedding 8080 1 Embeddings model="granite-embedding-107m-multilingual" model-gateway/llm'
@@ -604,7 +612,7 @@ doc "$T" AgentgatewayPolicy model-auth > "$TMP/task-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/task-auth.yaml"; then
   pass "the task models are behind the same token check and identity headers as the chat models: model-auth is unchanged"
 else
-  fail "model-auth differs with the task back ends: $(diff "$TMP/auth.yaml" "$TMP/task-auth.yaml" | head -n 5)"
+  fail "model-auth differs with the task back ends: $(diff "$TMP/auth.yaml" "$TMP/task-auth.yaml" | sed -n '1,5p')"
 fi
 is "one meter Service per enabled back end, the three task back ends among them" \
   "$(doc "$T" Service | yq -N 'select(.metadata.name | test("^meter-")) | .metadata.name' | sort | tr '\n' ' ')" \
@@ -624,7 +632,7 @@ gw_timeouts() { doc "$1" AgentgatewayPolicy model-timeouts | yq '.spec.traffic.t
 is "the gateway's time-outs count the served task aliases" "$(gw_timeouts "$T")" "1800s 3600s"
 M="$TMP/task-mixed.yaml"
 is "embeddings on, transcription off: transcribe-default is skipped" "$(models "$M")" \
-  "agent-default agent-fast conformance-echo embed-default rerank-default "
+  "agent-default agent-fast conformance-echo embed-default fable haiku opus rerank-default sonnet "
 is "embeddings on, transcription off: no meter Service, deadline or BACKENDS entry of transcription" \
   "$(count "$M" Service) $(doc "$M" AgentgatewayPolicy backend-timeout-transcription | grep -c . || true) $(grep -c 'meter-transcription' "$M" || true)" \
   "$(( $(count "$G" Service) + 2 )) 0 0"
@@ -661,7 +669,7 @@ doc "$U" AgentgatewayPolicy model-auth > "$TMP/up-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/up-auth.yaml"; then
   pass "the upstream models are behind the same token check and identity headers: model-auth is unchanged"
 else
-  fail "model-auth differs with upstream on: $(diff "$TMP/auth.yaml" "$TMP/up-auth.yaml" | head -n 5)"
+  fail "model-auth differs with upstream on: $(diff "$TMP/auth.yaml" "$TMP/up-auth.yaml" | sed -n '1,5p')"
 fi
 is "meter-upstream selects the meter Pods on port 8080" \
   "$(doc "$U" Service meter-upstream | yq '.spec.selector["app.kubernetes.io/name"] + " " + (.spec.ports[0].port | tostring) + " " + .spec.ports[0].targetPort + " " + .spec.type')" \
@@ -678,7 +686,7 @@ is "no other BACKENDS entry has a credential file" \
 doc "$U" SecretProviderClass model-meter-upstream > "$TMP/up-spc.yaml"
 is "the SecretProviderClass reads OpenBao with the role of a Pod's own subtree, and makes no Secret" \
   "$(yq '.spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience + " " + .spec.parameters.openbaoAddress + " " + (.spec | has("secretObjects") | tostring)' "$TMP/up-spc.yaml")" \
-  "openbao workload openbao $(yq '.openbao.address' "$CHART_DIR/values.yaml") false"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202 false"
 yq '.spec.parameters.objects' "$TMP/up-spc.yaml" > "$TMP/up-objects.yaml"
 is "its one object is key \"key\" of the meter's own path for the parent's virtual key" \
   "$(yq '(length | tostring) + " " + .[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey' "$TMP/up-objects.yaml")" \
@@ -737,7 +745,7 @@ doc "$C" AgentgatewayPolicy model-auth > "$TMP/child-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/child-auth.yaml"; then
   pass "the child's models are behind the same token check and identity headers: model-auth is unchanged"
 else
-  fail "model-auth differs in the child: $(diff "$TMP/auth.yaml" "$TMP/child-auth.yaml" | head -n 5)"
+  fail "model-auth differs in the child: $(diff "$TMP/auth.yaml" "$TMP/child-auth.yaml" | sed -n '1,5p')"
 fi
 names() { yq -N '.kind + "/" + .metadata.name' "$1" | grep -v -x null | LC_ALL=C sort; }
 names "$G" > "$TMP/names-gw.txt"
@@ -753,7 +761,7 @@ slot_values "$SLOT" false "" "" "https://$PARENT" > "$TMP/v-endpoint-only.yaml"
 if render model-gateway -f "$TMP/v-endpoint-only.yaml" > "$TMP/endpoint-only.yaml" 2> "$TMP/endpoint-only.err" && cmp -s "$G" "$TMP/endpoint-only.yaml"; then
   pass "the parent's endpoint with ORIGIN_PARENT_MODEL_UPSTREAM unset leaves upstream off: the render is the slot's, byte for byte"
 else
-  fail "the parent's endpoint alone changes the render: $(cat "$TMP/endpoint-only.err") $(diff "$G" "$TMP/endpoint-only.yaml" | head -n 5)"
+  fail "the parent's endpoint alone changes the render: $(cat "$TMP/endpoint-only.err") $(diff "$G" "$TMP/endpoint-only.yaml" | sed -n '1,5p')"
 fi
 slot_values "$SLOT" false "" "" "" true | yq ".meter.image.digest = \"$NEWDIGEST\"" - > "$TMP/v-key-only.yaml"
 refuses "backends.upstream.url is required when backends.upstream.enabled is true" "$TMP/v-key-only.yaml"
@@ -791,8 +799,8 @@ is "the container cannot escalate, writes no root file system and drops every ca
 is "the container's requests and limits" \
   "$(yq "$jc.resources | .requests.cpu + \" \" + .requests.memory + \" \" + .limits.cpu + \" \" + .limits.memory" "$TMP/job.yaml")" "10m 16Mi 200m 64Mi"
 jenv() { N="$1" yq "$jc.env[] | select(.name == strenv(N)) | .value" "$TMP/job.yaml"; }
-is "its environment: the key file, OpenBao's address, role, token file and path, nothing else" \
-  "$(yq "$jc.env[].name" "$TMP/job.yaml" | sort | tr '\n' ' ')" "OPENBAO_ADDR OPENBAO_PATH OPENBAO_ROLE OPENBAO_TOKEN_FILE UPSTREAM_KEY_FILE "
+is "its environment: the key file, OpenBao's address, listener CA, role, token file and path, nothing else" \
+  "$(yq "$jc.env[].name" "$TMP/job.yaml" | sort | tr '\n' ' ')" "OPENBAO_ADDR OPENBAO_CA_FILE OPENBAO_PATH OPENBAO_ROLE OPENBAO_TOKEN_FILE UPSTREAM_KEY_FILE "
 is "OPENBAO_ADDR is the OpenBao the meter's class reads" "$(jenv OPENBAO_ADDR)" "$(yq '.spec.parameters.openbaoAddress' "$TMP/up-spc.yaml")"
 is "the path the Job writes is the path the meter's class mounts, below the mount's data" \
   "mounted/data/$(jenv OPENBAO_PATH)" "$(doc "$C" SecretProviderClass model-meter-upstream | yq '.spec.parameters.objects' | yq '.[0].secretPath')"
@@ -800,8 +808,10 @@ is "the key's field the Job writes is the one the meter's class reads" \
   "key" "$(doc "$C" SecretProviderClass model-meter-upstream | yq '.spec.parameters.objects' | yq '.[0].secretKey')"
 vol() { N="$1" yq "$js.volumes[] | select(.name == strenv(N))" "$TMP/job.yaml"; }
 mnt() { N="$1" yq "$jc.volumeMounts[] | select(.name == strenv(N)) | (.readOnly | tostring) + \" \" + .mountPath" "$TMP/job.yaml"; }
-is "two volumes and two mounts, both read-only" \
-  "$(yq "($js.volumes | length | tostring) + \" \" + ($jc.volumeMounts | length | tostring)" "$TMP/job.yaml") $(mnt upstream-key | cut -d ' ' -f 1) $(mnt openbao-token | cut -d ' ' -f 1)" "2 2 true true"
+is "three volumes and three mounts, all read-only" \
+  "$(yq "($js.volumes | length | tostring) + \" \" + ($jc.volumeMounts | length | tostring)" "$TMP/job.yaml") $(mnt upstream-key | cut -d ' ' -f 1) $(mnt openbao-token | cut -d ' ' -f 1) $(mnt openbao-listener-ca | cut -d ' ' -f 1)" "3 3 true true true"
+is "OPENBAO_CA_FILE is the CA of the listener, from the ConfigMap the kit copies (SEC-330)" \
+  "$(mnt openbao-listener-ca | cut -d ' ' -f 2)/ca.crt $(vol openbao-listener-ca | yq '.configMap.name')" "$(jenv OPENBAO_CA_FILE) openbao-listener-ca"
 is "UPSTREAM_KEY_FILE is the file of the key in the mounted Secret" \
   "$(mnt upstream-key | cut -d ' ' -f 2)/$(vol upstream-key | yq '.secret.items[0].path')" "$(jenv UPSTREAM_KEY_FILE)"
 is "OPENBAO_TOKEN_FILE is the Pod's token for OpenBao, an hour long" \
@@ -859,7 +869,7 @@ doc "$P" AgentgatewayPolicy model-auth > "$TMP/pub-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/pub-auth.yaml"; then
   pass "the route is behind the same token check: model-auth is unchanged"
 else
-  fail "model-auth differs with the route on: $(diff "$TMP/auth.yaml" "$TMP/pub-auth.yaml" | head -n 5)"
+  fail "model-auth differs with the route on: $(diff "$TMP/auth.yaml" "$TMP/pub-auth.yaml" | sed -n '1,5p')"
 fi
 is "model-auth stands on the listener llm alone and checks a virtual key of the registered ConfigMaps" \
   "$(yq '(.spec.targetRefs | length | tostring) + " " + .spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + "/" + .spec.targetRefs[0].sectionName + " " + .spec.traffic.apiKeyAuthentication.configMapSelector.matchLabels["agentgateway.dev/apikey"]' "$TMP/pub-auth.yaml")" \
@@ -902,21 +912,22 @@ same_but "$P" > "$TMP/pub-rest.yaml"
 if cmp -s "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml"; then
   pass "the route changes nothing else: the rest of the render is the slot's, byte for byte (the route, the fence, model-auth-children, the listener children and each model's second parent aside)"
 else
-  fail "the route changes more than the route and the fence: $(diff "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml" | head -n 5)"
+  fail "the route changes more than the route and the fence: $(diff "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml" | sed -n '1,5p')"
 fi
 is "publish on, every other region: the Service model-gateway alone" \
   "$(render model-gateway -f "$TMP/v-secondary.yaml" --set publish.enabled=true | yq -N '.kind + "/" + .metadata.name' | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 
-# The table of an alias's back end against the back ends upstream and simulation. agent-fast is
-# dropped so that only agent-default varies; a cell that is not decided is refused.
+# The table of an alias's back end against the back ends upstream and simulation. The other
+# aliases of simulation are dropped so that only agent-default varies; a cell that is not
+# decided is refused.
 cell() {
   local up=$1 sim=$2 backend=$3 f="$TMP/v-cell-$1-$2-$3.yaml" out
-  yq ".meter.image.digest = \"$NEWDIGEST\" | del(.aliases[1]) | .backends.simulation.enabled = $sim | .aliases[0].backend = \"$backend\"" "$V" > "$f"
+  yq ".meter.image.digest = \"$NEWDIGEST\" | .aliases |= map(select(.name == \"agent-default\" or .backend != \"simulation\")) | .backends.simulation.enabled = $sim | .aliases[0].backend = \"$backend\"" "$V" > "$f"
   if [ "$up" = on ]; then yq -i ".backends.upstream = {\"url\": \"https://$PARENT\", \"enabled\": true}" "$f"; fi
   if out="$(render model-gateway -f "$f" 2> "$TMP/cell.err")"; then
     echo "$out" | yq 'select(.kind == "AgentgatewayModel" and .metadata.name == "agent-default") | .spec.custom.providerOverride + " " + .spec.policies.finalTransformations[0].expression'
   else
-    echo "refused: $(sed -n 's/.*\(names the disabled back end [a-z]*\).*/\1/p' "$TMP/cell.err" | head -n 1)"
+    echo "refused: $(sed -n 's/.*\(names the disabled back end [a-z]*\).*/\1/p' "$TMP/cell.err" | sed -n 1p)"
   fi
 }
 table=""

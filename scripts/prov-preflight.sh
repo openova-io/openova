@@ -32,6 +32,9 @@ FQDN="${1:?need FQDN}"; BUCKET="${2:?need BUCKET}"
 QATEST="${3:-false}"; FIRECUT="${4:-true}"
 CONSOLE="https://console.openova.io/sovereign/api/v1"
 BASTION_EIP="212.72.24.20"
+# PREFLIGHT_KEEP_EIPS: the public addresses besides the bastion's that stay in the project (comma-separated, default
+# empty): checks 3 and 3f pass them over as they pass over the bastion's, and 3f refuses one the project does not hold.
+KEEP_EIPS="${PREFLIGHT_KEEP_EIPS:-}"
 fail=0; pass(){ echo "  ✅ $1"; }; bad(){ echo "  ❌ $1"; fail=1; }
 . "$(dirname "$0")/cloud-api-inputs.sh"
 
@@ -76,9 +79,9 @@ if [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ] && ! cloud_api_inputs "$HW_T
   bad "3. ${CLOUD_API_REFUSAL}: the cloud's headroom and the foreign-Sovereign ground truth cannot be measured"
 elif [ "${PREFLIGHT_BEFORE_WIPE:-0}" = 1 ]; then echo "  ⏭ 3. skipped before the wipe: the cloud's headroom and foreign nodes need the wiped state; the fire's pre-flight measures them"
 elif [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ]; then
-  orph=$(python3 - "$HW_TFVARS" "$BASTION_EIP" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
-import sys,json,hashlib,hmac,datetime,urllib.request,ssl
-t=json.load(open(sys.argv[1])); bastion=sys.argv[2]; host=sys.argv[3]
+  orph=$(python3 - "$HW_TFVARS" "$BASTION_EIP" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" "$KEEP_EIPS" <<'PY' 2>/dev/null
+import sys,json,hashlib,hmac,datetime,urllib.request,ssl,os
+t=json.load(open(sys.argv[1])); bastion=sys.argv[2]; host=sys.argv[3]; kept=sorted({a.strip() for a in sys.argv[4].split(",") if a.strip()}); keep={bastion,*kept}
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
 proj=t.get('huawei_project_id') or t.get('project_id')
 uri=f"/v1/{proj}/publicips"
@@ -87,21 +90,24 @@ cr=f"GET\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(b'').hexdigest(); sts=f"SDK-HMA
 sig=hmac.new(sk.encode(),sts.encode(),hashlib.sha256).hexdigest()
 ctx=ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
 req=urllib.request.Request(f"https://{host}{uri}",headers={"X-Sdk-Date":now,"Authorization":f"SDK-HMAC-SHA256 Access={ak}, SignedHeaders={sh}, Signature={sig}","host":host})
-eips=json.load(urllib.request.urlopen(req,timeout=20,context=ctx)).get("publicips",[])
-orphaned=len([e for e in eips if e.get("public_ip_address")!=bastion and not e.get("port_id") and e.get("status")=="DOWN"])
+eips=json.load(open(os.environ["EIP_STUB_FILE"]) if os.environ.get("EIP_STUB_FILE") else urllib.request.urlopen(req,timeout=20,context=ctx)).get("publicips",[])  # EIP_STUB_FILE: test hook, a canned answer, no network
+orphaned=len([e for e in eips if e.get("public_ip_address") not in keep and not e.get("port_id") and e.get("status")=="DOWN"])
 # 3f (#5126): ANY non-bastion EIP still allocated in the project means the
 # prior env's EIPs have NOT fully released to the cloud's shared pool. Firing
 # now risks VPC.0532 'EIP pool sold out' on tofu apply (hw257 Phase-0 death,
 # 2026-07-15): check 3's orphan-only count passed clean while hw256's
 # releasing EIPs starved the pool. Emit both counts so the caller sees the
 # release-lag distinctly from a genuine orphan.
-nonbastion=len([e for e in eips if e.get("public_ip_address")!=bastion])
-print(f"{orphaned} {nonbastion}")
+nonbastion=len([e for e in eips if e.get("public_ip_address") not in keep])
+print(f"{orphaned} {nonbastion} {','.join(a for a in kept if a not in {e.get('public_ip_address') for e in eips}) or '-'}")
 PY
 )
-  read -r orph nonbastion <<<"${orph:-x x}"
-  [ "${orph:-x}" = "0" ] && pass "3. EIP headroom: 0 orphaned EIPs (status=DOWN; ELB-bound excluded)" || bad "3. ${orph} orphaned EIP(s) (status=DOWN, unbound) — delete them first (NEVER touch status=ELB/ACTIVE or bastion ${BASTION_EIP})"
-  [ "${nonbastion:-x}" = "0" ] && pass "3f. EIP pool recovered: project holds ONLY the bastion EIP (no wipe→fire release lag)" || bad "3f. ${nonbastion:-unknown} non-bastion EIP(s) still allocated — prior env's EIPs not fully released to the shared pool; firing risks VPC.0532 'EIP pool sold out' (#5126). Wait ~10-15min for release."
+  read -r orph nonbastion stale <<<"${orph:-x x}"
+  [ "${orph:-x}" = "0" ] && pass "3. EIP headroom: 0 orphaned EIPs (status=DOWN; ELB-bound excluded)" || bad "3. ${orph} orphaned EIP(s) (status=DOWN, unbound) — delete them first (NEVER touch status=ELB/ACTIVE or bastion ${BASTION_EIP}${KEEP_EIPS:+ or the kept ${KEEP_EIPS}})"
+  # A kept address the project does not hold refuses: the cloud hands a released address out again, so a stale entry
+  # would pass over the leftover that next holds it.
+  [ "${stale:--}" = "-" ] || bad "3f. PREFLIGHT_KEEP_EIPS keeps ${stale}, which the project does not hold — correct the list before the fire"
+  [ "${nonbastion:-x}${stale:--}" = "0-" ] && pass "3f. EIP pool recovered: project holds ONLY the bastion EIP${KEEP_EIPS:+ and the kept ${KEEP_EIPS}} (no wipe→fire release lag)" || [ "${nonbastion:-x}" = "0" ] || bad "3f. ${nonbastion:-unknown} non-bastion EIP(s) still allocated${KEEP_EIPS:+ besides the kept ${KEEP_EIPS}} — prior env's EIPs not fully released to the shared pool; firing risks VPC.0532 'EIP pool sold out' (#5126). Wait ~10-15min for release."
 
   # 3g (#5126, ONE LEVEL DEEPER — hw267 death 2026-07-17): check-3f measures our
   #     PROJECT's EIP COUNT (nonbastion=0 right after a wipe), but a released EIP
@@ -383,7 +389,7 @@ fi
 #    zombies queue forever) — it is not progressing and cannot merge/roll
 #    catalyst-api mid-prov, so it must NOT fail the gate; surface it as a
 #    ⚠ info line (id + age) instead. gh/API errors stay fail-closed (unknown -> ❌).
-#    The run that fires (GITHUB_RUN_ID: a run of .github/workflows/release-train.yaml) is not counted.
+#    The run that fires (GITHUB_RUN_ID: a run of .github/workflows/release-flight.yaml) is not counted.
 ci5=$(gh run list --repo openova-io/openova --limit 12 --json databaseId,name,status,createdAt 2>/dev/null | jq -c --arg r "${GITHUB_RUN_ID:-}" 'map(select((.databaseId | tostring) != $r))' 2>/dev/null | NOW="$(date -u +%s)" python3 -c '
 import sys,json,os,datetime
 now=int(os.environ["NOW"])

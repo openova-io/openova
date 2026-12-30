@@ -23,6 +23,10 @@ func TestHumanizeSlug(t *testing.T) {
 		// A token already carrying internal casing (a region segment) is
 		// left untouched rather than mangled.
 		{"me-east-215-b-1", "Me East 215 B 1"},
+		// A word of a cloud takes the casing its provider pack declares in
+		// spec.displayTerms (displayterms.generated.go, CLD-212).
+		{"huawei-evs-csi", "Huawei EVS Csi"},
+		{"bind-eip", "Bind EIP"},
 	}
 	for _, c := range cases {
 		if got := HumanizeSlug(c.in); got != c.want {
@@ -46,6 +50,11 @@ func TestDeriveLeafDisplayName(t *testing.T) {
 			name: "install leaf acronym component",
 			job:  Job{JobName: "install-catalyst-api", AppID: "catalyst-api", Kind: KindInstall},
 			want: "Install Catalyst API",
+		},
+		{
+			name: "install leaf with a word its provider pack casing declares (CLD-212)",
+			job:  Job{JobName: "install-huawei-evs-csi", AppID: "huawei-evs-csi", Kind: KindInstall},
+			want: "Install Huawei EVS Csi",
 		},
 		{
 			name: "secondary-region install via first-class Region field",

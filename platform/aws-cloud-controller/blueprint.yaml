@@ -1,0 +1,60 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-aws-cloud-controller
+  annotations:
+    catalyst.openova.io/provider: aws
+spec:
+  version: 1.0.2
+  card:
+    title: AWS cloud controller
+    summary: |
+      The cloud controller of a Sovereign region on AWS: the upstream AWS
+      cloud controller manager with its node controllers only, keeping each
+      node's addresses and removing the node of a machine that is gone. Its
+      service controller is off, so no Service gets a cloud load balancer.
+      It calls the cloud with the node's instance profile; no key is stored.
+      Bootstrap-kit slot 55e, listed only by the AWS provider overlay,
+      installs it.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Master gate. Default off; the release of bootstrap-kit slot 55e sets it true on AWS Sovereigns only.
+  placementSchema:
+    modes: [single-region, active-active, active-hotstandby]
+    default: single-region
+    minRegions: 1
+    maxRegions: 5
+  manifests:
+    chart: ./chart
+  depends: []
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters:
+            - A
+            - B
+          roles:
+            A: singleton
+            B: singleton
+  multiInstance:
+    enabled: false

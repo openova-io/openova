@@ -149,11 +149,11 @@ def variables_doc(fqdn, parent_fqdn, api_url):
              + "==\n-----END PUBLIC KEY-----\n").encode()).decode(),
         "RELEASE_CHANNEL": "candidate",
         "ORIGIN_PARENT_FQDN": parent_fqdn,
-        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true",  # models.<parent FQDN>: kit slot 81
+        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true", "ORIGIN_PARENT_NOTIFY_URL": "https://notification." + parent_fqdn,  # models.<parent FQDN>: kit slot 81
         "DNS_MODE": "delegated",  # the only mode the packs accept (SOV-311)
         "MAIL_MODE": "local",
         "K3S_VERSION": "v1.35.10+k3s1",
-        "CLOUD_CREDENTIAL_MODE": "supplied", "RINGS_DISABLED_JSON": json.dumps(sorted(["observability", "security-scanning", "access", "ai", "commerce", "operations"]), separators=(",", ":")),  # every switchable ring off: the longest list rings.Encode writes
+        "CLOUD_CREDENTIAL_MODE": "supplied", "CLOUD_CREDENTIAL_SHARED": "false", "CLOUD_CREDENTIAL_FINGERPRINT": filler("cloud-key-fingerprint", 64, HEX), "RINGS_DISABLED_JSON": json.dumps(sorted(["observability", "security-scanning", "access", "ai", "commerce", "operations"]), separators=(",", ":")),  # every switchable ring off: the longest list rings.Encode writes
         "SOVEREIGN_TIME_ZONE": "America/Argentina/ComodRivadavia",  # the longest name of the IANA time zone database
     }
 
@@ -161,7 +161,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
 # Parent domains: the Sovereign's own FQDN as primary plus the three Organization
 # pool domains of the canon, so PARENT_DOMAINS_FILTER and TENANT_PARENT_DOMAIN render too.
 ORG_POOLS = ["omani.homes", "omani.rest", "omani.trade"]
-# Provider API CIDRs of the step-08 deny-egress allow-list: four /24s of the longest form.
+# Provider API CIDRs of the egress-block-test deny-egress allow-list: four /24s of the longest form.
 PROVIDER_API_CIDRS = [f"{ipv4('cidr' + str(i)).rsplit('.', 1)[0]}.0/24" for i in range(4)]
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + filler("ssh", 43, ALNUM) + " sovereign-admin"
 

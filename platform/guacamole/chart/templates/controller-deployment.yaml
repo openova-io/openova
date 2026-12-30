@@ -8,7 +8,8 @@ images of the session pods it builds, and ACCESS_IMAGE_DB_PROXY and
 ACCESS_IMAGE_TOOL_PSQL the two more of a session of kind database (ACC-132),
 and ACCESS_IMAGE_BROWSER the one more of a session of kind web (ACC-211),
 and ACCESS_IMAGE_TOOL_DB_DESKTOP the graphical client of a database (ACC-213),
-each set once CI has written its digest.
+each set once CI has written its digest; beside them ACCESS_SESSION_PULL_SECRETS
+names the pull secrets of the session pods (access.session.imagePullSecrets).
 It mounts the exec proxy's own authority, a public certificate, for them;
 the recordings bucket's binding as files (templates/recording-credential.yaml,
 ACC-111); and a token of audience openbao, by which it logs in to OpenBao as
@@ -47,6 +48,8 @@ spec:
         {{- end }}
       annotations:
         checksum/review-rules: {{ .Files.Get "files/review-rules.yaml" | sha256sum | quote }}
+        # The store path of the mounted recordings binding: raising its epoch rolls the Pod.
+        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.recordingsBindingPath" . | quote }}
     spec:
       serviceAccountName: access-controller
       {{- with $a.controller.imagePullSecrets }}
@@ -93,9 +96,10 @@ spec:
             - --leader-elect=true
             # The recordings (ACC-111): the binding files, and the login that signs the manifests.
             - --recording-binding-dir=/bindings/recordings
-            - {{ printf "--openbao-address=%s" $a.recording.openbaoAddress | quote }}
+            - {{ printf "--openbao-address=%s" ($a.recording.openbaoAddress | default (include "guac.openbao.address" $)) | quote }}
             - {{ printf "--openbao-role=%s" $a.recording.openbaoRole | quote }}
             - --openbao-token-file=/var/run/secrets/openbao/token
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - {{ printf "--transit-key=%s" $a.recording.transitKey | quote }}
             # The review rules (ACC-202): findings of a session, no action taken.
             - --review-rules-file=/etc/access/review/rules.yaml
@@ -131,6 +135,12 @@ spec:
             {{- $i := get $img $k }}
             - name: {{ get $vars $k }}
               value: {{ include "bp-guacamole.registryImage" (dict "repo" $i.repository "digest" $i.digest "what" (printf "access.session.images.%s.digest" $k) "root" $) | quote }}
+            {{- end }}
+            {{- $pull := list }}
+            {{- range $a.session.imagePullSecrets }}{{ $pull = append $pull .name }}{{ end }}
+            {{- if $pull }}
+            - name: ACCESS_SESSION_PULL_SECRETS
+              value: {{ join "," $pull | quote }}
             {{- end }}
           {{- end }}
           ports:
@@ -174,6 +184,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             - name: review-rules
               mountPath: /etc/access/review
               readOnly: true
@@ -212,6 +225,14 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        # The listener CA of OpenBao (SEC-330), the only CA the controller
+        # trusts the https store address by: a public certificate the store's
+        # chart writes and the reflector copies here. Optional: until it lands
+        # each call to the store fails and says why.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         # The review rules (ACC-202), a rule file and no credential.
         - name: review-rules
           configMap:

@@ -112,7 +112,7 @@ func CheckTestScope(s *v1alpha1.TestScope) error {
 }
 
 // testPorts are the ports a test of the scope may reach; never the SSH port 22 and never the
-// port 8200 of the secrets store OpenBao.
+// ports 8200 and 8202 of the secrets store OpenBao.
 func testPorts(s *v1alpha1.TestScope) ([]int32, error) {
 	if len(s.Spec.Ports) == 0 {
 		return slices.Clone(v1alpha1.DefaultTestPorts), nil
@@ -125,8 +125,8 @@ func testPorts(s *v1alpha1.TestScope) ([]int32, error) {
 		if p == sshPort {
 			return nil, fmt.Errorf("spec.ports: %d is the SSH port, which a test never reaches", p)
 		}
-		if p == openBaoPort {
-			return nil, fmt.Errorf("spec.ports: %d is the port of the secrets store OpenBao, which a test never reaches", p)
+		if isOpenBaoPort(p) {
+			return nil, fmt.Errorf("spec.ports: %d is a port of the secrets store OpenBao, which a test never reaches", p)
 		}
 		if seen[p] {
 			return nil, fmt.Errorf("spec.ports names %d twice", p)

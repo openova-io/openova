@@ -29,7 +29,8 @@ import (
 
 // ReadCommittedOffer returns the offer the cluster holds. ok is false when
 // the ConfigMap is absent or holds no committed offer (no version, hash or
-// document); any other read failure is an error.
+// document); any other read failure is an error. Version 0 is ok and not
+// Published: the cluster answers that no engine has published an offer yet.
 func ReadCommittedOffer(ctx context.Context, client kubernetes.Interface) (offerpub.Committed, bool, error) {
 	cm, err := client.CoreV1().ConfigMaps(offerpub.ConfigMapNamespace).Get(ctx, offerpub.ConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -75,7 +76,8 @@ type OfferWatch struct {
 	Metrics *metrics.Registry
 	// Import, when set, is called with every committed offer the watch
 	// observes, before it is marked: an engine that waits for the committed
-	// offer (not imported) imports it once the cluster holds it.
+	// offer (not imported) imports it once the cluster holds it, and takes
+	// its default offer when the cluster holds version 0 (not Published).
 	Import func(ctx context.Context, c offerpub.Committed)
 }
 
@@ -107,7 +109,8 @@ func (w *OfferWatch) open() time.Duration {
 
 // Observe hands the committed offer a ConfigMap holds to Import, then marks
 // its version as committed. A ConfigMap of another name, or one holding no
-// committed offer, changes nothing.
+// committed offer, changes nothing. Version 0 is handed over and never
+// marked: no engine published it.
 func (w *OfferWatch) Observe(ctx context.Context, cm *corev1.ConfigMap) {
 	if cm == nil || cm.Namespace != offerpub.ConfigMapNamespace || cm.Name != offerpub.ConfigMapName {
 		return
@@ -118,6 +121,9 @@ func (w *OfferWatch) Observe(ctx context.Context, cm *corev1.ConfigMap) {
 	}
 	if w.Import != nil {
 		w.Import(ctx, c)
+	}
+	if !c.Published() {
+		return
 	}
 	marked, err := w.Repo.MarkOfferCommitted(ctx, c.Version, c.Hash)
 	if err != nil {

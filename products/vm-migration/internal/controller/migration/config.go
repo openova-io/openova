@@ -53,8 +53,17 @@ type Config struct {
 	// cycle snapshot (0: 120).
 	StaleAfterMinutes int
 	// Image is the key of MachineImages every landed machine boots. It is
-	// never empty: an empty image stops every stage of the landing module.
+	// never empty while landing is on: an empty image stops every stage of the
+	// landing module.
 	Image string
+	// LandingOff says landing is switched off. The reconciler then lands no
+	// new machine (it prepares, copies and cuts over nothing, and says so in
+	// the Ready condition) and still runs what the machines already landed
+	// need: the rollback, the cancel and the acceptance. Those change the
+	// landed Workspaces, which the landing rule admits only while ModuleSource
+	// still names the module that landed them: with ModuleSource empty they
+	// are held, and the Ready condition says so.
+	LandingOff bool
 	// MachineImages is the image catalogue passed to every Workspace.
 	MachineImages map[string]landing.MachineImage
 	// FixedAddress says the pack honours private_address (landing.fixedAddress):
@@ -64,15 +73,19 @@ type Config struct {
 	FixedAddress bool
 }
 
-// validate refuses a configuration the reconciler cannot land machines with.
+// validate refuses a configuration the reconciler cannot land machines with;
+// with landing off, one it cannot roll back what landed with.
 func (c Config) validate() error {
 	var errs []error
-	for _, field := range []struct{ name, value string }{
+	fields := []struct{ name, value string }{
 		{"namespace", c.Namespace},
 		{"worker image", c.WorkerImage},
-		{"landing module source", c.ModuleSource},
-		{"landing image", c.Image},
-	} {
+	}
+	if !c.LandingOff {
+		fields = append(fields, struct{ name, value string }{"landing module source", c.ModuleSource},
+			struct{ name, value string }{"landing image", c.Image})
+	}
+	for _, field := range fields {
 		if strings.TrimSpace(field.value) == "" {
 			errs = append(errs, fmt.Errorf("the %s is empty", field.name))
 		}

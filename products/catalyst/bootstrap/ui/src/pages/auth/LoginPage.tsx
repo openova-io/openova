@@ -11,6 +11,7 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
+import { z } from 'zod'
 import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
@@ -18,6 +19,51 @@ import { API_BASE } from '@/shared/config/urls'
 import { sanitizeNextParam } from '@/app/auth-gate'
 
 type State = 'idle' | 'sending' | 'error'
+
+// The same rule and sentence as the other pages of this layout. The API
+// refuses a malformed address too; this only answers without a request.
+const INVALID_ADDRESS = 'Enter a valid email address'
+const addressSchema = z.string().email(INVALID_ADDRESS)
+
+// What the page says when a request fails: what happened and what to do.
+// The server's own words are for its log and are never shown.
+const UNREACHABLE =
+  'We could not reach the sign-in service. Check your connection and try again.'
+const SIGN_IN_DOWN =
+  'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.'
+const REFUSALS = new Map([
+  ['email-invalid', INVALID_ADDRESS],
+  [
+    'email-rejected',
+    'We could not send a code to this address. Check the address, or ask your administrator.',
+  ],
+  ['email-send-failed', 'We could not send the code. Try again in a few minutes.'],
+])
+
+interface IssueReply {
+  ok?: boolean
+  requestId?: string
+  error?: string
+  retryAfterSec?: number
+}
+
+function refusalText(reply: IssueReply): string {
+  if (reply.error === 'pin-rate-limited') {
+    return `Please wait ${Number(reply.retryAfterSec) || 60}s before requesting another code.`
+  }
+  return REFUSALS.get(reply.error ?? '') ?? SIGN_IN_DOWN
+}
+
+/**
+ * True when an application of this Sovereign sent the visitor here: the
+ * trusted return address is the platform's own authorize route. Only this
+ * yes or no leaves the function; no part of the address reaches the page.
+ */
+function cameFromApplication(next: string | undefined): boolean {
+  const trusted = sanitizeNextParam(next)
+  if (!trusted) return false
+  return new URL(trusted, window.location.origin).pathname === '/oidc/auth'
+}
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -43,49 +89,56 @@ export function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!email.trim()) return
+    const address = email.trim()
+    if (!address) return
+    if (!addressSchema.safeParse(address).success) {
+      setErrorMsg(INVALID_ADDRESS)
+      setState('error')
+      return
+    }
     setState('sending')
     setErrorMsg('')
+    let res: Response
     try {
-      const res = await fetch(`${API_BASE}/v1/auth/pin/issue`, {
+      res = await fetch(`${API_BASE}/v1/auth/pin/issue`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: address }),
       })
-      const body = (await res.json().catch(() => ({}))) as {
-        ok?: boolean
-        requestId?: string
-        error?: string
-        detail?: string
-        retryAfterSec?: number
-      }
-      if (!res.ok || !body.ok || !body.requestId) {
-        if (body.error === 'pin-rate-limited') {
-          setErrorMsg(
-            `Please wait ${body.retryAfterSec ?? 60}s before requesting another code.`,
-          )
-        } else {
-          setErrorMsg(body.detail ?? body.error ?? `HTTP ${res.status}`)
-        }
-        setState('error')
-        return
-      }
-
-      // Route to /login/verify with email + requestId in the URL so a
-      // refresh keeps state. PIN never enters the URL.
-      const params: Record<string, string> = {
-        email: email.trim(),
-        requestId: body.requestId,
-      }
-      if (next) params.next = next
-      navigate({
-        to: '/login/verify',
-        search: params,
-      })
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Something went wrong')
+    } catch {
+      setErrorMsg(UNREACHABLE)
       setState('error')
+      return
+    }
+    // An answer that is no JSON object (a gateway's error page) is a refusal
+    // without a code.
+    const body = ((await res.json().catch(() => null)) ?? {}) as IssueReply
+    if (!res.ok || !body.ok || !body.requestId) {
+      setErrorMsg(refusalText(body))
+      setState('error')
+      return
+    }
+
+    // Route to /login/verify with email + requestId in the URL so a
+    // refresh keeps state. The code never enters the URL.
+    const params: Record<string, string> = {
+      email: address,
+      requestId: body.requestId,
+    }
+    if (next) params.next = next
+    navigate({
+      to: '/login/verify',
+      search: params,
+    })
+  }
+
+  function onAddressChange(value: string) {
+    setEmail(value)
+    // The text spoke about the address or the try before this one.
+    if (state === 'error') {
+      setErrorMsg('')
+      setState('idle')
     }
   }
 
@@ -99,11 +152,19 @@ export function LoginPage() {
       >
         <div className="flex flex-col gap-2 text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--color-text-strong)]">
-            Sign in
+            Sign in to the Catalyst console
           </h1>
           <p className="text-[15px] text-[var(--color-text-dim)]">
-            Enter your email to receive a 6-digit PIN.
+            Enter your email to receive a 6-digit code.
           </p>
+          {cameFromApplication(next) && (
+            <p
+              data-testid="login-from-application"
+              className="text-[15px] text-[var(--color-text-dim)]"
+            >
+              After you sign in, you continue to the application you opened.
+            </p>
+          )}
           {/*
             qa-loop iter-1 prefetch Fix #94 (TC-010 open-redirect anti-phishing):
             surface the actual canonical hostname so an operator who arrived via
@@ -127,31 +188,12 @@ export function LoginPage() {
             </p>
           )}
           {/*
-            qa-loop iter-6 cluster `auth-handover-edge-cases` TC-004:
-            when ?next= is present, surface the post-sign-in
-            destination so the operator knows where they'll land —
-            BUT the rendered hint text MUST NOT contain the literal
-            words "login" or "verify" (matrix forbids those tokens
-            in document.body.innerText for /login?next=...). We
-            therefore (a) phrase the hint without those words and
-            (b) only echo `next` back to the user when it survives
-            sanitizeNextParam (TC-010 open-redirect defense — never
-            paint an attacker-controlled hostname into the page).
-
-            The route-level validateSearch already calls
-            sanitizeNextParam, but we belt-and-suspenders here to
-            cover any future caller that bypasses the route guard.
+            The return address (`next`) is never shown, in no part: anyone
+            can write a link to this page, so text taken from it would be
+            text a stranger chose. It names no product either: its client_id
+            is always the platform's own identity broker. The one thing it
+            decides is whether the fixed sentence above appears.
           */}
-          {next && sanitizeNextParam(next) && (
-            <p
-              role="status"
-              data-testid="login-next-hint"
-              className="text-[13px] text-[var(--color-text-dim)]"
-            >
-              We'll take you to <code>{sanitizeNextParam(next)}</code>{' '}
-              after you sign in.
-            </p>
-          )}
         </div>
 
         {/* URL-driven error banner. Surfaces independent of input state
@@ -162,7 +204,7 @@ export function LoginPage() {
           <div
             role="alert"
             data-testid="login-error-banner"
-            className="rounded-md border border-[--color-error]/30 bg-[--color-error]/10 px-4 py-3 text-sm text-[--color-error]"
+            className="rounded-md border border-[var(--color-error)]/30 bg-[var(--color-error)]/10 px-4 py-3 text-sm text-[var(--color-error)]"
           >
             {errorMsg}
           </div>
@@ -176,8 +218,13 @@ export function LoginPage() {
             autoComplete="email"
             autoFocus
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => onAddressChange(e.target.value)}
             error={state === 'error' ? errorMsg : undefined}
+            hint={
+              email.trim()
+                ? 'We send the code to this address.'
+                : 'Type your email address to turn on the button.'
+            }
             data-testid="login-email"
           />
 
@@ -185,6 +232,7 @@ export function LoginPage() {
             type="submit"
             loading={state === 'sending'}
             disabled={state === 'sending' || !email.trim()}
+            aria-describedby={state === 'error' ? undefined : 'email-hint'}
             size="lg"
             className="mt-1 w-full"
             data-testid="login-submit"

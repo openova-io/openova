@@ -29,6 +29,7 @@ import {
 import { InstallForm } from '@/widgets/install/InstallForm'
 import { UpgradeDialog } from '@/widgets/install/UpgradeDialog'
 import { UninstallDialog } from '@/widgets/install/UninstallDialog'
+import { RemovalDataNotice } from '@/widgets/install/RemovalDataNotice'
 import { STATUS_KINDS, reduceApplicationStatus } from './appDetailLive'
 
 export interface SettingsTabProps {
@@ -43,6 +44,12 @@ export interface SettingsTabProps {
    * answered 403.
    */
   orgScoped?: boolean
+  /**
+   * spec.parameters of the Application as the page's detail read answers it. The
+   * status read of this tab carries none; the uninstall texts name the bound
+   * managed databases from it.
+   */
+  parameters?: Record<string, unknown>
   /** Test seam — pre-populated CR (skip status fetch). */
   initialApp?: ApplicationStatus
   /** Test seam. */
@@ -76,6 +83,7 @@ export function SettingsTab({
   applicationName,
   namespace,
   orgScoped = false,
+  parameters,
   initialApp,
   disableNetwork = false,
 }: SettingsTabProps) {
@@ -97,6 +105,7 @@ export function SettingsTab({
     enabled: !initialApp && !!sovereignId && !!applicationName,
   })
   const app: ApplicationStatus | undefined = initialApp ?? statusQ.data
+  const removalParameters = parameters ?? app?.spec?.parameters
 
   const blueprintRef = app?.spec?.blueprintRef
   const blueprintVersionQ = useQuery({
@@ -208,9 +217,9 @@ export function SettingsTab({
       <section className="rounded-md border border-red-500/40 bg-red-500/5 p-3">
         <h3 className="mb-2 text-sm font-medium text-red-400">Danger zone</h3>
         <p className="mb-3 text-xs text-[var(--color-text-dim)]">
-          Uninstalling deletes the Application across every region. The data layer
-          survives unless the Blueprint declares cascade-delete.
+          Uninstalling deletes the Application across every region.
         </p>
+        <RemovalDataNotice parameters={removalParameters} testId="settings-tab-uninstall" />
         <button
           type="button"
           className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/20"
@@ -243,6 +252,7 @@ export function SettingsTab({
         applicationName={applicationName}
         namespace={namespace}
         orgScoped={orgScoped}
+        parameters={removalParameters}
         disableNetwork={disableNetwork}
         onUninstalled={() => {
           setInfo('Uninstalling; the controller removes it from every region, then the Application is gone.')

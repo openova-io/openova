@@ -25,6 +25,14 @@ name: Controller-image-tag freshness guard
 # belt-and-braces gate that fails any merge re-introducing a stale
 # pin.
 #
+# FND-143: between two cuts main's image pins are old by design; the newer
+# pins wait on release/pending (pins.jsonl) and the cut applies them. The
+# guard judges the pin the next cut WILL USE: `release-cut pending-pins`
+# (the cut's own reader of pins.jsonl) writes the held pins onto the tree
+# first, so a held pin is judged and must itself be fresh; with nothing
+# held the tree is main's and main's pin is judged; a release/pending that
+# cannot be read fails that step with its reason, never a silent pass.
+#
 # Per `feedback_inviolable_principles.md`: event-driven only, NO cron.
 
 on:
@@ -33,6 +41,8 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'scripts/check-controller-image-tag-freshness.sh'
       - 'scripts/latest-image-tag.py'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
       - '.github/workflows/check-controller-image-tag-freshness.yaml'
   push:
     branches: [main]
@@ -40,6 +50,8 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'scripts/check-controller-image-tag-freshness.sh'
       - 'scripts/latest-image-tag.py'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
       - '.github/workflows/check-controller-image-tag-freshness.yaml'
   workflow_dispatch:
 
@@ -51,7 +63,7 @@ jobs:
   check:
     name: Controller-image-tag freshness
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,6 +72,21 @@ jobs:
           # compute the lag. PR shallow clones drop the per-controller
           # commits we're counting against.
           fetch-depth: 0
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. The check
+      # below judges the pins the next cut uses (release-cut pending-pins writes them onto this
+      # tree; no release/pending: main's pins; release/pending unreadable: this step fails).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       - name: Run controller-image-tag freshness check
         env:

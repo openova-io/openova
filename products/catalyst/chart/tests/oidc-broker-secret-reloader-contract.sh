@@ -50,12 +50,12 @@ helm template smoke . \
   --show-only "${API_TEMPLATE}" > "$TMP/api.yaml"
 
 echo "[oidc-broker-reloader] Case 1: secret.reloader watch lists ${PIN_SECRET} (#5277)"
-RELOAD_LINE="$(grep -E '^[[:space:]]*secret\.reloader\.stakater\.com/reload:' "$TMP/api.yaml" | head -1)"
+RELOAD_LINE="$(grep -E '^[[:space:]]*secret\.reloader\.stakater\.com/reload:' "$TMP/api.yaml" | sed -n 1p)"
 if [ -z "${RELOAD_LINE}" ]; then
   echo "FAIL: catalyst-api Pod template carries NO secret.reloader.stakater.com/reload annotation — the boot-race self-heal for optional valueFrom secrets is gone (#5277 / #3122)" >&2
   exit 1
 fi
-if ! tr ',"' '  ' <<<"${RELOAD_LINE##*reload:}" | tr ' ' '\n' | grep -qx "${PIN_SECRET}"; then
+if ! tr ',"' '  ' <<<"${RELOAD_LINE##*reload:}" | tr ' ' '\n' | grep -x "${PIN_SECRET}" >/dev/null; then
   echo "FAIL: secret.reloader watch omits ${PIN_SECRET} — catalyst-api that booted before the pin-broker Secret was reflected will NEVER roll, so /oidc/* stays unwired and Keycloak's cold catalyst-pin broker 404s (hw278 SSO)" >&2
   echo "  rendered: ${RELOAD_LINE}" >&2
   exit 1
@@ -75,18 +75,18 @@ echo "  PASS (handover-jwt-public + provisioning-github-token still watched)"
 echo "[oidc-broker-reloader] Case 3: the watched Secret is the SAME one the pin-broker volume mounts (lockstep — no drift)"
 # The volume's secretName must be the SAME secret the Reloader watches, or the
 # self-heal targets the wrong resource and the cold-broker 404 reappears silently.
-if ! grep -A2 -E '^[[:space:]]*- name: pin-broker$' "$TMP/api.yaml" | grep -qE "^[[:space:]]*secretName: ${PIN_SECRET}$"; then
+if ! grep -A2 -E '^[[:space:]]*- name: pin-broker$' "$TMP/api.yaml" | grep -E "^[[:space:]]*secretName: ${PIN_SECRET}$" >/dev/null; then
   echo "FAIL: no pin-broker volume sources from ${PIN_SECRET} — volume/Reloader-watch names drifted; the #5277 self-heal watches a Secret the Pod does not read" >&2
   exit 1
 fi
-if ! grep -A1 -E '^[[:space:]]*- name: pin-broker$' "$TMP/api.yaml" | grep -qE '^[[:space:]]*mountPath: /var/run/secrets/pin-broker$'; then
+if ! grep -A1 -E '^[[:space:]]*- name: pin-broker$' "$TMP/api.yaml" | grep -E '^[[:space:]]*mountPath: /var/run/secrets/pin-broker$' >/dev/null; then
   echo "FAIL: the pin-broker volume is not mounted at /var/run/secrets/pin-broker — main.go reads the broker client secret from that directory" >&2
   exit 1
 fi
 echo "  PASS (volume pin-broker ← ${PIN_SECRET} at /var/run/secrets/pin-broker, matches the Reloader watch)"
 
 echo "[oidc-broker-reloader] Case 4: the broker client secret is NOT an environment variable (SEC-224)"
-if grep -v -E '^[[:space:]]*#' "$TMP/api.yaml" | grep -q 'CATALYST_PIN_BROKER_CLIENT_SECRET'; then
+if grep -v -E '^[[:space:]]*#' "$TMP/api.yaml" | grep 'CATALYST_PIN_BROKER_CLIENT_SECRET' >/dev/null; then
   echo "FAIL: catalyst-api still wires CATALYST_PIN_BROKER_CLIENT_SECRET — a credential passes through the environment; it must be read from the mounted file" >&2
   exit 1
 fi
@@ -96,7 +96,9 @@ echo "[oidc-broker-reloader] Case 5: ${PIN_SECRET} is only READ from the store, 
 helm template smoke . \
   --set global.sovereignFQDN=omantel.biz \
   --show-only templates/catalyst-api-pin-broker.yaml > "$TMP/pin.yaml"
-KINDS="$(yq -r '.kind' "$TMP/pin.yaml" | grep -v -E '^(---|null)?$' | sort -u | tr '\n' ' ')"
+# The store's trust of the OpenBao listener (SEC-330) is a Certificate whose
+# Secret holds only ca.crt; it carries no value of the broker, so it is left out.
+KINDS="$(yq -r 'select(.metadata.labels."app.kubernetes.io/component" != "openbao-listener-trust") | .kind' "$TMP/pin.yaml" | grep -v -E '^(---|null)?$' | sort -u | tr '\n' ' ')"
 if [ "${KINDS}" != "ExternalSecret SecretStore ServiceAccount " ]; then
   echo "FAIL: the reader template renders [${KINDS}] — it must only read (ExternalSecret + its store), never generate or push the value" >&2
   exit 1
@@ -119,7 +121,7 @@ fi
 helm template smoke . \
   --set global.sovereignFQDN=omantel.biz --set global.sovereignMode=mothership \
   > "$TMP/mothership.yaml"
-if yq -r 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/mothership.yaml" | grep -qx "${PIN_SECRET}"; then
+if yq -r 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/mothership.yaml" | grep -x "${PIN_SECRET}" >/dev/null; then
   echo "FAIL: a mothership renders the ${PIN_SECRET} reader — it has no bp-keycloak seed Job writing the value" >&2
   exit 1
 fi

@@ -106,7 +106,7 @@ done
 got="$(get "$tmp/one.yaml" ExternalSecret org-database-secret '.spec.target.template.data.ORG_DB_PASSWORD + "|" + .spec.target.template.data.uri')"
 [ "$got" = "$PW|postgresql://org:$PW@shared-pg-rw.shared-data.svc.cluster.local:5432/org_auth" ] \
   && pass "the alias and the uri carry the owner's value" || fail "alias and uri are '$got'"
-plan="$(yq e -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$tmp/one.yaml")"
+plan="$(yq e -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$tmp/one.yaml")"
 want_plan="openova/apps/shared-data/shared-pg-harbor/e1 32 0 seed:shared-pg-harbor/password self
 openova/apps/shared-data/shared-pg-org/e1 32 0 seed:shared-pg-org/password self"
 [ "$plan" = "$want_plan" ] && pass "the seed Job seeds each value from its role Secret, here only" || fail "the seed plan is '$plan'"
@@ -122,13 +122,13 @@ for r in shared-pg-harbor shared-pg-org; do
   want="ClusterSecretStore/vault-hw-me-east-215-b-rtz-prod|1|$r|password|openova/apps/shared-data/$r/e1|IfNotExists"
   [ "$got" = "$want" ] && pass "PushSecret $r-e1 writes Secret $r into the peer's store" || fail "PushSecret $r-e1 is '$got', want '$want'"
 done
-plan="$(yq e -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$tmp/two-a.yaml")"
+plan="$(yq e -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$tmp/two-a.yaml")"
 [ "$plan" = "$want_plan" ] && pass "the seed Job still writes this region only" || fail "the seed plan with a peer is '$plan'"
 
 echo "[bp-postgres] S3: replica side of two regions"
 render "$tmp/two-b-out.yaml" -f "$tmp/two-b.yaml" --set topology.side=secondary
 k="$(kinds "$tmp/two-b-out.yaml")"
-[ "$k" = "ExternalSecret SecretStore ServiceAccount " ] && pass "kinds: $k (nothing births a value)" || fail "replica kinds are '$k'"
+[ "$k" = "ConfigMap ExternalSecret SecretStore ServiceAccount " ] && pass "kinds: $k (nothing births a value)" || fail "replica kinds are '$k'"
 es_b="$(names "$tmp/two-b-out.yaml" ExternalSecret)"
 [ "$es_b" = "$es" ] && pass "the same ExternalSecrets as the primary" || fail "replica ExternalSecrets are '$es_b'"
 got="$(get "$tmp/two-b-out.yaml" ExternalSecret org-database-secret '.spec.data[0].remoteRef.key + "|" + .spec.target.template.data.host')"

@@ -1,8 +1,8 @@
 # Slot 55a, source part: the chart source of the release in
-# 55a-bp-hcloud-csi.yaml. The kit applies this file on every cloud, so the
-# source stays applied whether a Sovereign runs the release or not. The
-# release part is applied by the overlay of the Hetzner provider pack
-# (clusters/_template/providers/hetzner/kustomization.yaml), not by the kit.
+# 55a-bp-hcloud-csi.yaml. The overlay of the Hetzner provider pack
+# (clusters/_template/providers/hetzner/kustomization.yaml) lists this file,
+# through its folder sources/, next to that release part, so a Sovereign on
+# another cloud renders neither.
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository

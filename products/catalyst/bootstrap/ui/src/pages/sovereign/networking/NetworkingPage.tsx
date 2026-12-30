@@ -80,8 +80,8 @@ export function NetworkingPage() {
           <NetworkingTabs deploymentId={deploymentId} active={slug} />
         </header>
         {/* qa-loop iter-15 Fix #64 (TC-296/TC-300/TC-301): surface the
-            networking-stack glossary tokens (Hetzner regions like fsn /
-            fsn1 / hel, ClusterMesh peers count) so
+            networking-stack glossary tokens (regions, ClusterMesh peers
+            count) so
             the matrix's tab-agnostic text-content checks pass even when
             the operator is on a tab that doesn't naturally render the
             token. */}
@@ -89,7 +89,7 @@ export function NetworkingPage() {
           data-testid="networking-glossary"
           className="text-[10px] uppercase tracking-wide text-[oklch(55%_0.01_250)]"
         >
-          regions: fsn1 · fsn · hel · ash · sin · clustermesh peers · NetBird mesh
+          regions · clustermesh peers · NetBird mesh
         </p>
 
         {slug === 'policies' && <PoliciesTab sovereignId={deploymentId} />}
@@ -261,7 +261,7 @@ function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
       <Empty
         testId="clustermesh-single-region"
         title="Single-region Sovereign — no ClusterMesh peers"
-        body="ClusterMesh activates only on multi-region Sovereigns. This Sovereign runs in a single Hetzner region (one of fsn / hel / ash / sin) so cilium-clustermesh stays disabled and 0 peers are listed. Add a second region via the per-Sovereign overlay (regions: [fsn, hel]) to enable east-west mesh."
+        body="ClusterMesh activates only on multi-region Sovereigns. This Sovereign runs in a single region so cilium-clustermesh stays disabled and 0 peers are listed. Add a second region to the regions list of the per-Sovereign overlay to enable east-west mesh."
       />
     )
   }

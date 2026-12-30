@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -102,7 +103,7 @@ func main() {
 	//       endpoint — an address alone is sufficient. On-Sovereign
 	//       Pods set just CATALYST_OPENBAO_ADDR (bp-catalyst-platform
 	//       api.openbaoAddr); without it the shim silently degraded to
-	//       the one-click deep-link on every Sovereign (hw130 measured).
+	//       the one-click deep-link on every Sovereign (measured live).
 	//   (b) the handover-archive receiver (ReceiveTofuArchive) seals to
 	//       KV-v2 and additionally requires CATALYST_OPENBAO_TOKEN; it
 	//       still returns 503 ("not handover target") when the token is
@@ -177,7 +178,7 @@ func main() {
 	// Handover JWT signer (issue #605) — RSA-2048 keypair lifecycle.
 	// CATALYST_HANDOVER_SIGNER_PATH must point at a writable path on the
 	// PVC; if absent the signer is nil and MintHandoverToken returns 503.
-	// Sovereign clusters leave this env unset; Catalyst-Zero sets it.
+	// The chart sets it on a parent and on a Sovereign: each signs with its own key.
 	//
 	// Backwards-compat: legacy env name CATALYST_HANDOVER_KEY_PATH is read
 	// as a fallback. Renamed (Kyverno deny-plaintext-secret-env, 2026-06-03)
@@ -195,7 +196,7 @@ func main() {
 		// place — handoverjwt.DefaultIssuer() — which reads
 		// CATALYST_HANDOVER_JWT_ISSUER and falls back to the Catalyst-Zero
 		// origin only when unset. Passing the resolved value (rather than a
-		// second hardcoded "https://console.openova.io" here) keeps the
+		// second hardcoded mothership console URL here) keeps the
 		// per-Sovereign override seam honoured and avoids a drift-prone
 		// duplicate tether literal. Empty env → DefaultIssuer() → mothership
 		// origin (Catalyst-Zero byte-unchanged).
@@ -231,16 +232,15 @@ func main() {
 	// and the RequireSession middleware becomes a transparent passthrough.
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
-		clientID := env("CATALYST_KC_CLIENT_ID", "catalyst-zero-ui")
-		redirectURI := os.Getenv("CATALYST_KC_REDIRECT_URI")
-		cookieSecret := os.Getenv("CATALYST_SESSION_COOKIE_SECRET")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
 		authCfg := &auth.Config{
 			KeycloakAddr: kcAddr,
 			Realm:        realm,
-			ClientID:     clientID,
-			RedirectURI:  redirectURI,
-			CookieSecret: cookieSecret,
+			ClientID:     auth.ConsoleClientID(),
+			RealmIssuers: auth.RealmIssuers(realm),
+			LocalIssuer:  handler.SessionIssuer(),
+			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
+			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
 			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
@@ -255,6 +255,7 @@ func main() {
 		log.Info("auth: Keycloak session gate enabled",
 			"addr", kcAddr,
 			"realm", realm,
+			"client", authCfg.ClientID,
 		)
 	}
 
@@ -347,6 +348,7 @@ func main() {
 	// serves every other endpoint and /healthz returns plain "ok"
 	// per the legacy contract.
 	ctx := context.Background()
+	srv := &http.Server{Addr: ":" + port, ReadHeaderTimeout: 10 * time.Second} // serves once every route is wired, below
 	homeCore := mustHomeCoreClient(log)
 	var orgWatch orgconsole.Source // the Organization console index's events; set once the cache runs
 	k8sFactory, err := k8scache.FactoryFromEnv(ctx, log, homeCore)
@@ -360,8 +362,7 @@ func main() {
 				"err", err,
 			)
 		} else {
-			sar := k8scache.NewSARCache()
-			setK8sCache(log, h, k8sFactory, sar, env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
 			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
@@ -556,7 +557,7 @@ func main() {
 
 	// #5352 — pprof diagnostics, gated behind CATALYST_PPROF_ENABLED (default off).
 	// catalyst-api OOMs periodically on some Sovereigns (RSS grows to the 4Gi
-	// limit → OOMKilled, observed 28× on hw288). pprof isn't exposed, so the
+	// limit → OOMKilled, observed 28× on one Sovereign). pprof isn't exposed, so the
 	// unbounded allocation can't be located. Enable this flag TRANSIENTLY
 	// (kubectl set env / values override) to capture `go tool pprof .../debug/pprof/heap`,
 	// find the growth (k8scache Indexer / SSE fanout buffers / deployment cache),
@@ -581,6 +582,7 @@ func main() {
 	// mounted (internal/secretfile); otherwise routes are absent and KC's
 	// broker call would 404 (the realm IDP entry has the same gate, so
 	// install-order isn't a problem).
+	tenants := handler.NewTenantIndex()
 	var oidcProv *oidcprovider.Provider
 	if os.Getenv("CATALYST_OIDC_PROVIDER_ENABLED") == "true" {
 		issuerURL := env("CATALYST_OIDC_PROVIDER_ISSUER_URL", "")
@@ -591,20 +593,12 @@ func main() {
 		// CATALYST_OIDC_PROVIDER_ISSUER_URL is empty but SOVEREIGN_FQDN
 		// is set, derive `https://api.<fqdn>` here so the chart can
 		// drop the broken templated value entirely.
-		if issuerURL == "" {
-			if fqdn := os.Getenv("SOVEREIGN_FQDN"); fqdn != "" {
-				issuerURL = "https://api." + fqdn
-			}
+		if fqdn := os.Getenv("SOVEREIGN_FQDN"); issuerURL == "" && fqdn != "" {
+			issuerURL = "https://api." + fqdn
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = &oidcprovider.Provider{
-				IssuerURL:                issuerURL,
-				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
-				ExpectedClientSecret:     clientSecret,
-				Signer:                   signer,
-				SessionSubjectFromCookie: makeSessionValidator(signer, log),
-			}
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, tenants, k8sFactory, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",
@@ -616,7 +610,7 @@ func main() {
 	// /tenant/discover and the Org scope. It is derived from the Organization
 	// objects and the pipeline records, never stored (CTL-207 deleted the
 	// flat-file tenant registry, the second store of the same answer).
-	h.SetTenantIndex(handler.NewTenantIndex())
+	h.SetTenantIndex(tenants)
 	{
 		dir := os.Getenv("CATALYST_DEPLOYMENTS_DIR")
 		if dir == "" {
@@ -660,10 +654,8 @@ func main() {
 				OTECHFQDN:        os.Getenv("CATALYST_OTECH_FQDN"),
 				OTECHIngressIPv4: os.Getenv("CATALYST_OTECH_INGRESS_IPV4"),
 				// Multi-domain Sovereign pool (epic #825 / MD-3 #828).
-				// Sourced from CATALYST_ORG_POOL_DOMAINS env (stub) until
-				// MD-1 (#826) lands the Deployment.ParentDomains[] field
-				// — at which point this wiring switches to read from the
-				// deployment record. The data shape is forward-compatible.
+				// Sourced from CATALYST_ORG_POOL_DOMAINS; empty falls to the
+				// deployment record (poolDomainsForOrgCreate).
 				ParentDomains: handler.LoadOrganizationParentDomainsFromEnv(),
 				MaxRetryCount: 5,
 			}
@@ -708,7 +700,7 @@ func main() {
 	// one file — so a 2-region Sovereign that had not run the operator-gated
 	// self-sovereignty cutover held no credential for its own peer region, and
 	// every per-Org console host answered only the share of the shared EIP's
-	// round-robin that landed in region A. Measured on hw293: the Secret
+	// round-robin that landed in region A. Measured on a test Sovereign: the Secret
 	// NotFound in both regions, region B carrying zero per-Org listeners
 	// against five pairs in region A. Same shape as #6015 one layer down, and
 	// the same remedy: give the step its own level-triggered owner instead of
@@ -749,7 +741,7 @@ func main() {
 	resumeAfterRestart(ctx, h)
 
 	// #5642 — always-on, loopback-ONLY pprof. catalyst-api OOMKills on a
-	// ~60-minute metronome on hw292 and the retaining allocation cannot be
+	// ~60-minute metronome on one Sovereign and the retaining allocation cannot be
 	// named without a heap profile of the LEAKING process. The pre-existing
 	// CATALYST_PPROF_ENABLED flag above cannot supply one: it is read at
 	// process start, so turning it on rolls the Pod and destroys the heap
@@ -779,14 +771,14 @@ func main() {
 	// Order matters: Shutdown FIRST (stop accepting, drain in-flight
 	// requests), then join the orphan releases. Draining first would let a
 	// new request spawn work after we had already waited.
-	srv := &http.Server{Addr: ":" + port, Handler: r}
+	srv.Handler = r
 	drained := make(chan struct{})
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer close(drained)
-		drainOnSignal(sigCh, srv, h, defaultDrainBudget, log)
+		drainOnSignal(sigCh, srv, h, &h.Provisioning, defaultDrainBudget, log)
 	}()
 
 	log.Info("catalyst api listening", "port", port)
@@ -856,7 +848,7 @@ const (
 // catalyst-handover-jwt-public Secret that carries the full SET of RS256 public
 // keys able to sign a bearer on this Sovereign, as an RFC 7517 JWKS.
 //
-// Why a set exists at all (#5175, UAT rows 212/213 on hw293):
+// Why a set exists at all (#5175, UAT rows 212/213):
 //
 //	`public.jwk` holds exactly ONE key, and decidePubkeyPublish below
 //	guarantees at most one signer's key ever occupies it on a Sovereign — the
@@ -1273,8 +1265,12 @@ func runTierRoleBootstrap(ctx context.Context, log *slog.Logger, kc *keycloak.Cl
 //     into the sovereign-fqdn ConfigMap; the next Pod restart picks
 //     it up once the orchestrator overlay writer commits).
 //
-// Backoff: same shape as runTierRoleBootstrap — 0s, 5s, 10s, 20s, 40s,
-// behind the informer's first sync and Git on a freshly rolled chroot.
+// Retry: until it succeeds or ctx, the server's context, ends (SOV-658).
+// The informer's first sync, the Git service and its token can each come
+// many minutes after this process on a fresh installation, and a seed that
+// gave up left the owner out of the user list until the hand-over sign-in.
+// The wait doubles from settingRetryFirst to settingRetryMax, as the
+// setting adoption's does, plus up to a fifth of jitter.
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is logged at Info;
 // nothing else (no JWTs, no secrets) is logged.
 //
@@ -1299,41 +1295,39 @@ func runBakeTimeOwnerSeed(ctx context.Context, log *slog.Logger, deps func(conte
 		return
 	}
 
-	delays := []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
-	var lastErr error
-	for i, d := range delays {
-		if d > 0 {
-			select {
-			case <-ctx.Done():
-				log.Warn("user-access: bake-time owner seed cancelled during backoff",
-					"attempt", i+1,
-				)
-				return
-			case <-time.After(d):
-			}
-		}
+	wait := settingRetryFirst
+	for attempt := 1; ; attempt++ {
 		err := handler.EnsureOwnerUserAccess(ctx, deps, email, fqdn)
 		if err == nil {
 			// Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is the
 			// only operator-derived value logged here.
 			log.Info("user-access: owner auto-seeded at bake-time (TBD-A34)",
-				"attempt", i+1,
+				"attempt", attempt,
 				"email", email,
 				"sovereignFQDN", fqdn,
 			)
 			return
 		}
-		lastErr = err
+		pause := wait + rand.N(wait/5+1) //nolint:gosec // spreads retries, guards nothing
 		log.Warn("user-access: bake-time owner seed failed; will retry",
-			"attempt", i+1,
+			"attempt", attempt,
+			"retryIn", pause.String(),
 			"err", err,
 		)
+		t := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			log.Warn("user-access: bake-time owner seed stopped with the server before it succeeded",
+				"attempt", attempt,
+			)
+			return
+		case <-t.C:
+		}
+		if wait *= 2; wait > settingRetryMax {
+			wait = settingRetryMax
+		}
 	}
-	log.Error("user-access: bake-time owner seed gave up after all retries",
-		"email", email,
-		"sovereignFQDN", fqdn,
-		"err", lastErr,
-	)
 }
 
 // waitForKeycloak polls the Keycloak service-account token endpoint

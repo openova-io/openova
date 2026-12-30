@@ -51,8 +51,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/jsonutil"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // K8sListResponse — wire shape of GET /sovereigns/{id}/k8s/{kind}.
@@ -414,21 +416,14 @@ func flattenK8sListItemsWithClusters(kind string, items []*unstructured.Unstruct
 			// canonical K8s topology labels (post-1.17) win; older
 			// failure-domain labels are accepted as fallback so legacy
 			// kubelets registered with the v1.16- ecosystem still light
-			// up the matrix asserts (TC-260/261).
-			//
-			// Hetzner CCM also publishes location-flavoured labels for
-			// the boundary cases where a Sovereign cluster joins
-			// nodes from multiple Hetzner locations under one
-			// topology zone — `instance.hetzner.cloud/location`
-			// disambiguates fsn1 vs hel1 vs nbg1 even when both
-			// register `topology.kubernetes.io/region=eu-central`.
+			// up the matrix asserts (TC-260/261). After both come the
+			// labels a cloud sets with the node's region, as its profile
+			// names them (spec.compute.nodeRegionLabels).
 			labels := it.GetLabels()
-			if region := firstNonEmptyLabel(labels,
+			if region := firstNonEmptyLabel(labels, append([]string{
 				"topology.kubernetes.io/region",
 				"failure-domain.beta.kubernetes.io/region",
-				"instance.hetzner.cloud/location",
-				"csi.hetzner.cloud/location",
-			); region != "" {
+			}, cloudprofile.NodeRegionLabels(provisioner.ProvidersDir)...)...); region != "" {
 				base["region"] = region
 			}
 			if zone := firstNonEmptyLabel(labels,
@@ -912,62 +907,25 @@ func (h *Handler) k8sCacheHasCluster(id string) bool {
 // holds EVERY managed Sovereign's clusters at once (one .yaml per
 // deployment in /var/lib/catalyst/kubeconfigs), so a blind
 // `h.k8sCache.Clusters()` fan-out merged a sibling deployment's Nodes
-// into the page being viewed — the hw178 page rendered 39 nodes spanning
-// hw136 + two already-wiped deployments whose stale cluster IDs had not
+// into the page being viewed — one Sovereign's page rendered 39 nodes spanning
+// a second Sovereign + two already-wiped deployments whose stale cluster IDs had not
 // been evicted. Scoping the fan-out to the requested deployment's own
 // cluster-id prefix fixes the cross-deployment leak at the read tier
 // (the eviction half is fixed in k8scache's rescan-prune loop).
 //
-// #5571 — the doc comment above previously claimed "the chroot post-
-// cutover case is unaffected: there every registered cluster IS this
-// Sovereign's ... all sharing the resolved id prefix". That assumption is
-// FALSE whenever buildChrootClusterRef falls back to the
-// SOVEREIGN_FQDN-derived alias ("sovereign-<fqdn>") for the self-
-// registered primary — documented there as the TYPICAL post-cutover case,
-// since CATALYST_SELF_DEPLOYMENT_ID is usually never stamped on the
-// chroot. Every secondary kubeconfig FILE on disk keeps the real
-// deployment-id convention ("<depID>-<region>.yaml",
-// k8scache.LoadClustersFromDir stem), so "sovereign-<fqdn>" shares no
-// prefix with "<depID>-<region>" and the loop below silently excluded
-// EVERY secondary region — the "one region only, no region label" read
-// this issue reports (hw291: NetworkPolicies/CiliumNetworkPolicies
-// streams/lists silently returning exactly one region's count instead of
-// the Sovereign-wide set).
-//
-// Chroot mode has no cross-deployment leak risk to guard against in the
-// first place: a chroot's k8sCache is only EVER populated by (a) this
-// same Sovereign's self-registration and (b) this same Sovereign's own
-// posted-back secondary kubeconfigs (SelfHealSecondaryKubeconfigsOnDisk /
-// HandleSovereignSecondaryKubeconfig) — no other code path adds a cluster
-// to a chroot's cache. The #3987 leak is a MOTHERSHIP-ONLY problem (one
-// process manages MANY deployments' clusters at once), so on the chroot
-// we return every registered cluster unconditionally instead of relying
-// on a prefix match that the alias-vs-depID naming mismatch can break.
+// #5571 — on a Sovereign the prefix does not name the own clusters: the first
+// region registers itself as "sovereign-<fqdn>" when no deployment id is
+// stamped (buildChrootClusterRef, the typical case after the cutover), while
+// the other regions keep "<depID>-<region>". There the scope is every cluster
+// that is not a child's (k8scache.Scope): a Sovereign that is itself a parent
+// holds its children's clusters too, and a child's page shows the child's.
 func (h *Handler) deploymentScopedClusterIDs(resolvedID string) []string {
 	out := []string{resolvedID}
 	if h.k8sCache == nil {
 		return out
 	}
-	if isChroot() {
-		seen := map[string]struct{}{resolvedID: {}}
-		for _, cid := range h.k8sCache.Clusters() {
-			if _, ok := seen[cid]; ok {
-				continue
-			}
-			seen[cid] = struct{}{}
-			out = append(out, cid)
-		}
-		return out
-	}
-	prefix := resolvedID + "-"
-	seen := map[string]struct{}{resolvedID: {}}
-	for _, cid := range h.k8sCache.Clusters() {
-		if _, ok := seen[cid]; ok {
-			continue
-		}
-		// Only this deployment's secondaries — "<primary>-<region>".
-		if strings.HasPrefix(cid, prefix) {
-			seen[cid] = struct{}{}
+	for _, cid := range h.k8sCache.Scope(resolvedID).Clusters() {
+		if cid != resolvedID && (isChroot() || strings.HasPrefix(cid, resolvedID+"-")) {
 			out = append(out, cid)
 		}
 	}
@@ -996,10 +954,12 @@ func chrootClusterID(f *k8scache.Factory, clusterID string) string {
 	if f == nil {
 		return clusterID
 	}
-	clusters := f.Clusters()
-	if slices.Contains(clusters, clusterID) {
+	// A child's id never resolves to the parent's own cluster, also before the
+	// child's kubeconfig arrived.
+	if slices.Contains(f.Clusters(), clusterID) || f.IsChild(clusterID) {
 		return clusterID
 	}
+	clusters := f.Scope("").Clusters()
 	if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) == "" {
 		return clusterID
 	}

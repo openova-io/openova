@@ -103,4 +103,6 @@ spec:
         - ports:
             - port: {{ .Values.networkPolicy.openbaoPort | quote }}
               protocol: TCP
+            - port: "8202"
+              protocol: TCP
 {{- end }}

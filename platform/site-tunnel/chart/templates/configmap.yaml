@@ -1,0 +1,16 @@
+{{- if .Values.enabled }}
+# The agent's configuration (/etc/site-tunnel/config.yaml). It holds the
+# peers' PUBLIC keys only; the private key never leaves the node. Mounted as
+# a folder (no subPath) so a change reaches the running agent, which checks
+# the file every 5 seconds; no restart is needed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site-tunnel-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "site-tunnel.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "site-tunnel.config" . | nindent 4 }}
+{{- end }}

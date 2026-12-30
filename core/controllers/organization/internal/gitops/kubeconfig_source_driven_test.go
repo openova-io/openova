@@ -70,12 +70,14 @@ type kcHelmRelease struct {
 	} `json:"metadata"`
 	Spec struct {
 		Values struct {
-			ExportKubeConfig struct {
-				AdditionalSecrets []struct {
-					Name      string `json:"name"`
-					Namespace string `json:"namespace"`
-				} `json:"additionalSecrets"`
-			} `json:"exportKubeConfig"`
+			VCluster struct {
+				ExportKubeConfig struct {
+					AdditionalSecrets []struct {
+						Name      string `json:"name"`
+						Namespace string `json:"namespace"`
+					} `json:"additionalSecrets"`
+				} `json:"exportKubeConfig"`
+			} `json:"vcluster"`
 		} `json:"values"`
 	} `json:"spec"`
 }
@@ -85,7 +87,7 @@ var kcDocSep = regexp.MustCompile(`(?m)^---\s*$`)
 func kcRender(t *testing.T, slug string) map[string][]byte {
 	t.Helper()
 	out, err := Render(Inputs{Slug: slug, DisplayName: slug, Tier: "org", PlanSlug: "s",
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4"})
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(%s): %v", slug, err)
 	}
@@ -127,7 +129,7 @@ func kcExports(t *testing.T, out map[string][]byte, slug string) []string {
 			continue
 		}
 		found = true
-		for _, s := range hr.Spec.Values.ExportKubeConfig.AdditionalSecrets {
+		for _, s := range hr.Spec.Values.VCluster.ExportKubeConfig.AdditionalSecrets {
 			ns, name := s.Namespace, s.Name
 			if ns == "" {
 				ns = slug

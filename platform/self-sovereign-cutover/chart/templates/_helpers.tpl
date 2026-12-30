@@ -60,15 +60,25 @@ Inputs (dict): .repository .tag .cutoverPhase (pre|post) .Values
 
 {{/*
 ServiceAccount name — every step Job (stamped by catalyst-api from the
-PodSpec ConfigMaps in this chart) AND the registry-pivot DaemonSet use
-the same SA so RBAC is single-source.
+PodSpec ConfigMaps in this chart) uses the same SA so RBAC is single-source.
+The registry-pivot DaemonSet does not: it runs on every node for ever, so it
+has an account of its own (registryPivotServiceAccountName below).
 */}}
 {{- define "bp-self-sovereign-cutover.serviceAccountName" -}}
 {{- printf "%s-runner" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/*
-The one exception: step 05 (upstream-flip) runs under its own ServiceAccount
+The account of the registry-pivot DaemonSet of the primary region, with only
+the rights of templates/04-registry-pivot-rbac.yaml. In a follower region the
+same DaemonSet runs under the account cutover-follower-registry-pivot applies.
+*/}}
+{{- define "bp-self-sovereign-cutover.registryPivotServiceAccountName" -}}
+{{- printf "%s-registry-pivot" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
+A second exception: step 05 (upstream-flip) runs under its own ServiceAccount
 with only the rights of templates/05-upstream-flip-rbac.yaml (SOV-240).
 */}}
 {{- define "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" -}}
@@ -114,16 +124,10 @@ paths from one declaration.
 {{- $hosts = append $hosts .host -}}
 {{- end -}}
 {{- /*
-   #5026 (Refs #5010 #4977) — REGRESSION-PROOF mothership coverage. The
-   mothership Harbor host (harbor.openova.io) is a sovereignty TETHER: its
-   `harbor.openova.io/proxy-<x>/PATH` pod-spec refs MUST host-swap to
-   `registry.<fqdn>/proxy-<x>/PATH` (path preserved) in the containerd
-   rewrite and the egress-block-test roll-set (proven live hw243).
-   offlineMirror.hostProjects already carries it, but an operator overlay
-   that rewrites hostProjects could drop it — so GUARANTEE it here (empty
-   project = host-swap) whenever it isn't already present. The map is the
-   single source both registry-pivot and egress-block-test read, so this one
-   guard fixes the whole class at the source. */ -}}
+   #5026 (Refs #5010 #4977): the mothership host is a tether (mothershipHost
+   above). offlineMirror.hostProjects carries it, but an operator overlay that
+   rewrites the list could drop it, so it is guaranteed here, for both steps
+   that read the map. */ -}}
 {{- $mo := (include "bp-self-sovereign-cutover.mothershipHost" .) -}}
 {{- if and $mo (not (has $mo $hosts)) -}}
 {{- $pairs = append $pairs (printf "%s:" $mo) -}}
@@ -188,14 +192,76 @@ curl_no_answer() {
 {{- define "bp-self-sovereign-cutover.tofuProvidersEnv" -}}
 - name: TOFU_NAMESPACE
   value: {{ .Values.tofuProviders.namespace | quote }}
-- name: TOFU_LIST_CM
-  value: {{ .Values.tofuProviders.listConfigMapName | quote }}
 - name: TOFU_CLI_CM
   value: {{ .Values.tofuProviders.cliConfigMapName | quote }}
-- name: TOFU_ORIGIN_PREFIX
-  value: {{ .Values.tofuProviders.originPrefix | quote }}
-- name: TOFU_LOCAL_PATH
-  value: {{ .Values.tofuProviders.localPath | quote }}
-- name: TOFU_CLI_FILE
-  value: {{ .Values.tofuProviders.cliConfigFile | quote }}
+{{- end -}}
+
+{{/*
+The readiness probes of step 03 and of a follower's pre-warm Job: ready only
+when this pod resolves registry.<fqdn>, and to nothing but the addresses the
+pin stands for (#7900: the public path answers 401 too). The argument is the
+shell variable that holds them, separated by spaces; empty = the pin is off.
+*/}}
+{{- define "bp-self-sovereign-cutover.pinServed" -}}
+if [ -n "${{ "{" }}{{ . }}:-}" ]; then
+  _pr_got=$(getent ahostsv4 "${HARBOR_HOST}" 2>/dev/null | awk '{print $1}' | sort -u || true)
+  [ -n "${_pr_got}" ] || _pr_code="pin-not-served"
+  for _pr_a in ${_pr_got}; do
+    case " ${{ "{" }}{{ . }}} " in *" ${_pr_a} "*) : ;; *) _pr_code="pin-not-served" ;; esac
+  done
+fi
+{{- end -}}
+
+{{/*
+A pod whose readiness probe proves the registry's name: it prefers a node that
+does not carry the gateway, because an address that answers only on a gateway
+node (the ClusterIP of a host-network gateway) looks right from there.
+Preferred, not required: a single-node installation has no other node.
+*/}}
+{{- define "bp-self-sovereign-cutover.awayFromGateway" -}}
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - {key: catalyst.openova.io/node-role, operator: NotIn, values: [edge]}
+{{- end -}}
+
+{{/* jsonText: a value as text. JSON that the kit writes as a string arrives as an object, because Flux substitutes text without quotes. */}}
+{{- define "bp-self-sovereign-cutover.jsonText" -}}
+{{- if kindIs "string" . -}}{{- . -}}{{- else if not (kindIs "invalid" .) -}}{{- toJson . -}}{{- end -}}
+{{- end -}}
+
+{{/*
+closureCopyArgs: the two logins of a copy as files under /tmp (umask 077, never
+printed) and the arguments of `sovereign-ops closure-copy` that step 03 and the
+follower's copy share. The context is the shell word of the version.
+*/}}
+{{- define "bp-self-sovereign-cutover.closureCopyArgs" -}}
+set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
+  --release-path "${REGISTRY_PATH_RELEASE}" --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "{{ . }}"
+if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
+if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
+if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
+if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
+umask 077
+mkdir -p /tmp/login
+printf '%s' "${dc_decoded}" > /tmp/auth.json
+printf '%s' "${HARBOR_USERNAME}" > /tmp/login/username
+printf '%s' "${HARBOR_PASSWORD}" > /tmp/login/password
+{{- end -}}
+
+{{/*
+closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
+key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
+Not here: candidateKit, which depends on the region's cloud.
+*/}}
+{{- define "bp-self-sovereign-cutover.closureCopyEnv" -}}
+{{- range $name, $key := dict "ORIGIN_REGISTRY_HOST" "originHost" "ORIGIN_REGISTRY_SCHEME" "originScheme" "ORIGIN_REGISTRY_CA_B64" "originCAB64"
+      "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath"
+      "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" }}
+- name: {{ $name }}
+  value: {{ include "bp-self-sovereign-cutover.jsonText" (index $.Values.closureCopy $key) | quote }}
+{{- end }}
 {{- end -}}

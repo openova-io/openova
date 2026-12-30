@@ -1,0 +1,15 @@
+# The Blueprints of this provider (folders its pack.yaml lists in spec.charts) that the seed
+# (products/catalyst/chart/templates/catalog-seed/blueprints.yaml) does not hold, each with the reason.
+# scripts/generate-catalog.py reads this file with platform/_catalog/seed-exclusions.yaml, which names no
+# provider's Blueprint.
+exclusions:
+  - blueprint: bp-aws-ebs-csi
+    reason: >-
+      Bootstrap-kit-owned — installs from slot 55d (55d-bp-aws-ebs-csi.yaml), which only the AWS
+      provider overlay lists, with its source part. The EBS CSI driver and the default StorageClass of
+      a region on the third cloud; not a catalog Blueprint a User installs.
+  - blueprint: bp-aws-cloud-controller
+    reason: >-
+      Bootstrap-kit-owned — installs from slot 55e (55e-bp-aws-cloud-controller.yaml), which only the
+      AWS provider overlay lists, with its source part. The cloud controller that gives the nodes of a
+      region on the third cloud their provider ID and zone; not a catalog Blueprint a User installs.

@@ -148,7 +148,7 @@ func factsDone(env Env, task string, check *hostKeyCheck, lead string, fp runres
 // certificate logs in to OpenBao, signs a new key pair and returns its signer and
 // the end of the certificate's validity.
 func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Time, error) {
-	hc := &http.Client{Timeout: dialTimeout}
+	hc := env.storeClient()
 	baoToken, err := baoLogin(ctx, cfg, env, hc)
 	if err != nil {
 		return nil, time.Time{}, err

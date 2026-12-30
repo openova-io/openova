@@ -1,0 +1,35 @@
+{{- /*
+openbao-client-vars: what a client of OpenBao outside a chart dials and
+trusts at the listener stage (SEC-330; docs/RUNBOOKS.md section 2.29).
+
+The raw manifests of clusters/_template/infrastructure (the stores of
+base/, the credential rotation, the engine pod of provider-opentofu, whose
+environment the vault provider of the day-2 modules reads) have no template
+that could follow the stage, and the substitution of Flux cannot branch on a
+value. So the address is derived here, once, by the helper
+the chart's own clients use, and the Kustomizations infrastructure-providers
+and infrastructure-config read this ConfigMap in postBuild.substituteFrom, as
+the Kustomization sovereign-tls reads sovereign-tls-vars. They read it as not
+optional: a manifest is never applied with an empty address.
+
+  OPENBAO_CLIENT_ADDRESS  the address of the active instance at the stage
+
+No value here is empty at any stage: Flux writes a value into YAML without
+quotes, where an empty one is null, and the API server refuses the null where
+a string is wanted.
+
+The CA is no variable. It is the ConfigMap openbao-listener-ca
+(listenerTLS.reflectTo), written at every stage and mounted at
+/etc/openbao-listener-ca, the path of every client.
+*/ -}}
+{{- $address := include "openbao.baoAddr" (dict "ctx" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-client-vars
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao-client-vars
+data:
+  OPENBAO_CLIENT_ADDRESS: {{ $address | quote }}

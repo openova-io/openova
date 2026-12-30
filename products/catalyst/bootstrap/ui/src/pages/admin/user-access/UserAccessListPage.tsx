@@ -8,10 +8,13 @@
  *   • Table: Name | User | Sovereign | Grants | Bindings | Created |
  *     (Delete) — click a row to navigate to the edit page.
  *
- * Per docs/INVIOLABLE-PRINCIPLES.md #1 (waterfall, not iterative
- * MVP) the page renders the empty-state on first paint while the
- * fetch runs in the background; the table replaces the empty state
- * once the response lands.
+ * The page shows exactly one of: loading, one sentence, the empty state,
+ * the table. It sends no request before the deployment id is known.
+ *
+ * On an Organization's own console this route is that Organization's
+ * people (GET /api/v1/org/users). The grants of the whole Sovereign
+ * (/deployments/{id}/admin/user-access) are the sovereign-admin's, and
+ * the API refuses them to everyone else.
  *
  * Per #4 (never hardcode), the API call goes through the
  * userAccess.api.ts wrappers which read API_BASE from the central
@@ -20,7 +23,9 @@
 
 import { useEffect, useState } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
+import { UsersPage as OrgUsersPage } from '@/pages/org/UsersPage'
 import { PortalShell } from '@/pages/sovereign/PortalShell'
+import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
   deleteUserAccess,
@@ -47,15 +52,17 @@ export function UserAccessListPage({
   // route. Strict-mode useParams throws Invariant on chroot because
   // the path doesn't match. Caught on omantel.biz 2026-05-06.
   const params = useParams({ strict: false }) as { deploymentId?: string }
-  const { deploymentId: resolvedId } = useResolvedDeploymentId()
+  const { deploymentId: resolvedId, isLoading: resolving } = useResolvedDeploymentId()
   const deploymentId = params.deploymentId ?? resolvedId ?? ''
+  const scope = useConsoleScope()
+  const mayAsk = !disableFetch && !scope.loading && !scope.orgScoped && deploymentId !== ''
 
   const [items, setItems] = useState<UserAccessItem[]>(initialItems ?? [])
   const [loading, setLoading] = useState<boolean>(!initialItems && !disableFetch)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (disableFetch) return
+    if (!mayAsk) return
     let cancelled = false
     setLoading(true)
     listUserAccess(deploymentId)
@@ -77,7 +84,7 @@ export function UserAccessListPage({
     return () => {
       cancelled = true
     }
-  }, [deploymentId, disableFetch])
+  }, [deploymentId, mayAsk])
 
   async function onDelete(item: UserAccessItem) {
     const subject = userLabel(item.spec.user)
@@ -92,6 +99,19 @@ export function UserAccessListPage({
     }
   }
 
+  if (scope.orgScoped) {
+    return (
+      <PortalShell deploymentId={deploymentId} pageTitle="Users">
+        <OrgUsersPage />
+      </PortalShell>
+    )
+  }
+
+  const noDeployment = !disableFetch && !scope.loading && !resolving && deploymentId === ''
+  const sentence =
+    error ??
+    (noDeployment ? 'This console does not know its Sovereign yet, so the access list cannot be shown.' : null)
+
   return (
     <PortalShell deploymentId={deploymentId} pageTitle="User Access">
       <div data-testid="user-access-list-page" className="px-6 py-4">
@@ -102,14 +122,16 @@ export function UserAccessListPage({
               Per-user access to Sovereigns × Applications × Namespaces × Roles.
             </p>
           </div>
-          <Link
-            to={'/provision/$deploymentId/users/new' as never}
-            params={{ deploymentId } as never}
-            data-testid="user-access-new-cta"
-            className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
-          >
-            + New
-          </Link>
+          {deploymentId !== '' ? (
+            <Link
+              to={'/provision/$deploymentId/users/new' as never}
+              params={{ deploymentId } as never}
+              data-testid="user-access-new-cta"
+              className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
+            >
+              + New
+            </Link>
+          ) : null}
         </div>
 
         {/*
@@ -138,13 +160,13 @@ export function UserAccessListPage({
           ))}
         </ul>
 
-        {error ? (
+        {sentence ? (
           <div data-testid="user-access-error" className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
-            {error}
+            {sentence}
           </div>
         ) : null}
 
-        {loading ? (
+        {sentence && (items ?? []).length === 0 ? null : loading ? (
           <div data-testid="user-access-loading" className="text-sm text-[var(--color-text-dim)]">Loading…</div>
         ) : (items ?? []).length === 0 ? (
           <div

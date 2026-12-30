@@ -119,7 +119,7 @@ Input: dict "ctx" <root context> "serviceAccount" <account>.
 {{- fail (printf "bp-harbor: service account %s mounts the admin password, but bp-harbor.adminReaders names no copy for it (SEC-343)" .serviceAccount) -}}
 {{- end -}}
 {{- $ha := index ($ctx.Values.generatedSecrets | default dict) "harbor-admin" | default dict -}}
-{{- $bao := (($ctx.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $bao := (($ctx.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" $ctx) -}}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:

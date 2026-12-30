@@ -22,6 +22,11 @@
 #   6. bootstrap-kit slot 09 sets keycloak.fapi.enabled to
 #      ${KEYCLOAK_OPEN_BANKING:=false}, and the key is a line of the kit-key
 #      list and of the settable list
+#   7. the Keycloak Pod names the pull secret ghcr-pull with open banking on
+#      and none with it off, and slot 09 sets none itself: a Sovereign without
+#      the capability keeps its Pod template and does not restart Keycloak. The
+#      subchart's define keycloak.imagePullSecrets is still the one the
+#      override was written from
 #
 # On main this fails at case 1 (no override). yq expressions use plain index
 # access only (chart tests run under yq v4.44.3).
@@ -47,8 +52,9 @@ render() {
 }
 
 echo "[fapi] Case 1: the override begins with the subchart's define, character for character"
-tar -xzOf "$chart_dir/charts/keycloak-25.2.0.tgz" keycloak/templates/_init_containers.tpl |
-  awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- end -\}\}$/ {exit} on' > "$tmp/upstream.tpl"
+upstream_src="$(tar -xzOf "$chart_dir/charts/keycloak-25.2.0.tgz" keycloak/templates/_init_containers.tpl)"
+awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- end -\}\}$/ {exit} on' \
+  <<<"$upstream_src" > "$tmp/upstream.tpl"
 awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- if \(\.Values\.fapi\)\.enabled \}\}$/ {exit} on' \
   "$chart_dir/templates/fapi-init-container.yaml" > "$tmp/override.tpl"
 [ "$(wc -l < "$tmp/upstream.tpl")" -gt 20 ] || fail "the subchart's define prepareWriteDirs was not found in charts/keycloak-25.2.0.tgz: the comparison would compare nothing"
@@ -128,5 +134,21 @@ slot="$repo/clusters/_template/bootstrap-kit/09-keycloak.yaml"
 for list in docs/contracts/c5-kit-keys.txt docs/contracts/c5-kit-keys-settable.txt; do
   grep -qx 'KEYCLOAK_OPEN_BANKING' "$repo/$list" || fail "KEYCLOAK_OPEN_BANKING is not a line of $list: a Sovereign's variables cannot set it"
 done
+
+echo "[fapi] Case 7: the Keycloak Pod names a pull secret only with open banking on"
+tar -xzOf "$chart_dir/charts/keycloak-25.2.0.tgz" keycloak/templates/_helpers.tpl > "$tmp/helpers.tpl"
+awk '/^\{\{- define "keycloak.imagePullSecrets" -\}\}$/ {on=1} on {print} on && /^\{\{- end -\}\}$/ {exit}' "$tmp/helpers.tpl" > "$tmp/pull.tpl"
+cat > "$tmp/pull-want.tpl" <<'EOF'
+{{- define "keycloak.imagePullSecrets" -}}
+{{- include "common.images.renderPullSecrets" (dict "images" (list .Values.image .Values.keycloakConfigCli.image) "context" .) -}}
+{{- end -}}
+EOF
+cmp -s "$tmp/pull-want.tpl" "$tmp/pull.tpl" || {
+  diff "$tmp/pull-want.tpl" "$tmp/pull.tpl" >&2 || true
+  fail "the subchart's define keycloak.imagePullSecrets changed: carry the change into templates/fapi-init-container.yaml"
+}
+[ "$(yq '.spec.template.spec | has("imagePullSecrets")' "$tmp/sts-off.yaml")" = "false" ] || fail "off, the Keycloak Pod names a pull secret: every Sovereign would restart Keycloak for a capability it does not use"
+[ "$(yq '[.spec.template.spec.imagePullSecrets[] | .name] | join(",")' "$tmp/sts.yaml")" = "ghcr-pull" ] || fail "on, the Keycloak Pod names the pull secrets '$(yq '[.spec.template.spec.imagePullSecrets[] | .name] | join(",")' "$tmp/sts.yaml")', want ghcr-pull: the registry refuses keycloak-fapi-consent without a login"
+[ "$(yq 'select(.kind == "HelmRelease") | .spec.values.keycloak.image.pullSecrets' "$slot")" = "null" ] || fail "slot 09 sets keycloak.image.pullSecrets: the Pod would name it with open banking off too"
 
 echo "fapi-open-banking: PASS"

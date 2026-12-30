@@ -16,16 +16,24 @@
 #    Harbor proxy; the controller's images are pinned, the upgrade image takes
 #    the Plan's version as its tag.
 # C7 The controller: one replica, resource requests, the label of cilium's
-#    mutual TLS, and the selector label the controller reads its name from.
+#    mutual TLS, and the selector label the controller reads its name from. Its
+#    anti-affinity keeps a second controller off its node and no Pod of a Plan:
+#    a region may have one control-plane node.
 # C8 The Plan CRD is the upstream one and every rendered Plan has its required
 #    upgrade image; no Service and no NodePort; every object in the release
 #    namespace.
 # C9 The Plan node-ssh-trust: every Linux node, one at a time, whatever its
 #    taints, with no window, cordon or drain; it runs the subcommand
 #    node-ssh-trust of the sovereign-ops image at its pin, with no shell, as root
-#    in the node's root; its own ServiceAccount may only read the ConfigMap of
+#    in the node's root; its version is the channel's answer, the version of the
+#    authority's key, and the pin counts besides, so that a new key and a new pin
+#    each run it again; its own ServiceAccount may only read the ConfigMap of
 #    the authority's keys; switched off it renders nothing; the chart refuses a
-#    tag, a login or a principal that is not one.
+#    tag, a login, a principal or a channel that is not one.
+# C10 The Plan api-admission-gate: absent by default; switched on it is one Plan
+#    for the control-plane nodes, one at a time, at the image and pin of the Plan
+#    node-ssh-trust, and its ServiceAccount may read the one policy, list and
+#    patch Services in the namespace of the Gateways, and patch the one release.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -129,6 +137,44 @@ check "C7 the controller reads its name from the selector label it is selected b
   -a "$(q "$D"'.template.spec.containers[0].env[] | select(.name == "SYSTEM_UPGRADE_CONTROLLER_NAME") | .valueFrom.fieldRef.fieldPath' "$TMP/one.yaml")" = \
   "metadata.labels['upgrade.cattle.io/controller']"
 
+# The controller (v0.21.0, pkg/upgrade/job/job.go) puts on the Pod of a Plan's Job
+# its own labels, of which upgrade.cattle.io/controller has the value of its own
+# Pod, and every label of the Plan whose key has no "cattle.io/". A required
+# anti-affinity also keeps away the Pods that come after the one that declares it.
+render "$TMP/all.yaml" --set "k3s.version=$V" --set gatewayAdmission.enabled=true
+yq ea -o=json '[.]' "$TMP/all.yaml" >"$TMP/all.json"
+affinity() {  # affinity <jq expression>: evaluated over the objects of all.json
+  jq -r '
+    def holds($l): . as $e | ($l | has($e.key)) as $has |
+      if .operator == "In" then $has and (.values | index($l[$e.key])) != null
+      elif .operator == "NotIn" then ($has and (.values | index($l[$e.key])) != null) | not
+      elif .operator == "Exists" then $has
+      elif .operator == "DoesNotExist" then ($has | not)
+      else error("unknown operator \(.operator)") end;
+    def matches($l): (.labelSelector.matchLabels // {} | to_entries | all(.value == $l[.key]))
+      and (.labelSelector.matchExpressions // [] | all(holds($l)));
+    def terms: [.[] | select(.spec.template.spec?) | .metadata.name as $w | .spec.template as $t |
+      $t.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution // [] | .[] |
+      {workload: $w, own: $t.metadata.labels, term: .}];
+    def planpods: [.[] | select(.kind == "Plan") | . as $p | {plan: .metadata.name, labels: ({
+        "upgrade.cattle.io/controller": "system-upgrade-controller",
+        "upgrade.cattle.io/exclusive": (.spec.exclusive // false | tostring),
+        "upgrade.cattle.io/node": "node-1",
+        "upgrade.cattle.io/plan": .metadata.name,
+        "upgrade.cattle.io/version": (.spec.version // "from-the-channel"),
+        "plan.upgrade.cattle.io/\($p.metadata.name)": "hash"
+      } + (.metadata.labels // {} | with_entries(select(.key | contains("cattle.io/") | not))))}];
+    '"$1" "$TMP/all.json"
+}
+check "C7 the four Plans and the controller's one required anti-affinity are what the next check reads" \
+  test "$(affinity '[planpods[].plan] | sort | join(" ")') $(affinity '[terms[].workload] | join(" ")')" = \
+  "api-admission-gate k3s-agent k3s-server node-ssh-trust system-upgrade-controller"
+KEPT_OFF=$(affinity 'terms as $t | planpods[] | . as $p | $t[] | select(.term | matches($p.labels)) | "\($p.plan) (kept off the node of \(.workload))"')
+[ -z "$KEPT_OFF" ] || echo "$KEPT_OFF"
+check "C7 no required anti-affinity of the chart keeps the Pod of a Plan off the controller's node" test -z "$KEPT_OFF"
+check "C7 the controller's anti-affinity still keeps a second controller off its node" \
+  test "$(affinity 'terms[] | select(.workload == "system-upgrade-controller") | .own as $own | .term | "\(matches($own)) \(.topologyKey)"')" = "true kubernetes.io/hostname"
+
 check "C8 the chart's CRD is plans.upgrade.cattle.io, served at v1, with spec.upgrade required" \
   test "$(yq '.metadata.name + " " + (.spec.versions[0].name) + " " + (.spec.versions[0].served | tostring) + " " + (.spec.versions[0].schema.openAPIV3Schema.properties.spec.required | join(","))' "$CHART/crds/plan.yaml")" = \
   "plans.upgrade.cattle.io v1 true upgrade"
@@ -151,11 +197,14 @@ check "C9 node-ssh-trust: no window, no cordon, no drain and no prepare step" \
 check "C9 node-ssh-trust runs the subcommand with its flags, through the image's entrypoint: no command, no shell" \
   test "$(q "$N"' | .upgrade | ((has("command") | tostring) + " " + (.args | join(" ")))' "$TMP/one.yaml")" = \
   "false node-ssh-trust --host /host --login catalyst --principal acc.guacamole.catalyst --namespace catalyst-infra --name machine-access"
-check "C9 node-ssh-trust runs the sovereign-ops image untagged, its version the one pinned line the build moves" \
-  test "$(q "$N"'.upgrade.image' "$TMP/one.yaml")" = ghcr.io/openova-io/openova/sovereign-ops \
-  -a "$(q "$N"'.version' "$TMP/one.yaml")" = "$(yq '.nodeSSHTrust.image.tag' "$CHART/values.yaml")" \
-  -a "$(q "$N"'.version | tag' "$TMP/one.yaml")" = '!!str' \
+check "C9 node-ssh-trust runs the sovereign-ops image at the one pinned line the build moves" \
+  test "$(q "$N"'.upgrade.image' "$TMP/one.yaml")" = "ghcr.io/openova-io/openova/sovereign-ops:$(yq '.nodeSSHTrust.image.tag' "$CHART/values.yaml")" \
   -a "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$CHART/values.yaml" || true)" = 1
+check "C9 node-ssh-trust runs again for a new key: no fixed version, the channel answers with the key's" \
+  test "$(q "$N"' | (has("version") | tostring) + " " + .channel' "$TMP/one.yaml")" = \
+  "false http://machine-controller-inventory.machine-ops.svc:8082/channels/machine-access"
+check "C9 node-ssh-trust runs again for a new pin: the image is part of what the controller compares" \
+  test "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .metadata.annotations["upgrade.cattle.io/digest"]' "$TMP/one.yaml")" = spec.upgrade.image
 check "C9 node-ssh-trust pulls with the ghcr-pull Secret the reflector mirrors into the namespace" \
   test "$(q "$N"'.imagePullSecrets[].name' "$TMP/one.yaml")" = ghcr-pull
 check "C9 node-ssh-trust runs as root with every capability, on a read-only image" \
@@ -183,6 +232,25 @@ check "C9 refuses a principal that is not one" refused 'nodeSSHTrust.principal m
   --set-string 'nodeSSHTrust.principal=a\,b'
 check "C9 refuses a ConfigMap without a name" refused "nodeSSHTrust.configMap must name the namespace and the name of the ConfigMap of the authority's keys" \
   --set nodeSSHTrust.configMap.name=
+check "C9 refuses a channel that is no address" refused 'nodeSSHTrust.channel must be the address that answers with the version of the authority' \
+  --set nodeSSHTrust.channel=machine-access
+
+check "C10 the defaults render no Plan api-admission-gate" \
+  test "$(grep -c 'api-admission-gate' "$TMP/none.yaml" || true)" = 0
+render "$TMP/admission.yaml" --set gatewayAdmission.enabled=true
+AG='select(.kind == "Plan" and .metadata.name == "api-admission-gate") | .spec'
+check "C10 the control-plane nodes, one at a time" \
+  test "$(q "$AG"' | (.concurrency | tostring) + " " + (.nodeSelector.matchExpressions[0] | .key + " " + .operator + " " + (.values | join(",")))' "$TMP/admission.yaml")" = \
+  "1 node-role.kubernetes.io/control-plane In true"
+check "C10 it runs the subcommand on the policy, the release and the namespace" \
+  test "$(q "$AG"' | .upgrade.args | join(" ")' "$TMP/admission.yaml")" = \
+  "api-admission-gate --host /host --policy gateway-service-without-node-ports --release flux-system/bp-cilium --namespace kube-system"
+check "C10 the image and the pin of the Plan node-ssh-trust" \
+  test "$(q "$AG"' | .upgrade.image + ":" + .version' "$TMP/admission.yaml")" = \
+  "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec.upgrade.image' "$TMP/admission.yaml")"
+check "C10 its rights: Services in the namespace of the Gateways, the one release, the API servers' addresses, the one policy" \
+  test "$(q 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("api-admission-gate$"))) | .rules[] | (.resources | join(",")) + ":" + ((.resourceNames // []) | join(",")) + ":" + (.verbs | join(","))' "$TMP/admission.yaml" | sort | tr '\n' ' ')" = \
+  "endpointslices::list helmreleases:bp-cilium:patch mutatingadmissionpolicies:gateway-service-without-node-ports:get services::list,patch "
 
 if [ "$FAIL" -ne 0 ]; then
   echo "bp-system-upgrade-controller chart test: FAIL"

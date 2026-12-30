@@ -74,7 +74,7 @@ func teardownReconciler(t *testing.T, objs ...runtime.Object) *Reconciler {
 	scheme.AddKnownTypeWithName(httpRouteListGVK, &unstructured.UnstructuredList{})
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
-	return &Reconciler{Client: c, Log: logf.Log.WithName("test")}
+	return &Reconciler{Client: c, Log: logf.Log.WithName("test"), OpenBaoListenerStage: "tls"}
 }
 
 func orgFor(slug string) *orgapi.Organization {
@@ -106,7 +106,7 @@ func routeNames(t *testing.T, r *Reconciler, ns string) []string {
 // producer under a different name. Before the fix only the first was reaped.
 func TestTeardownTenantRoute_ReapsRoutesTheNameDerivationMisses(t *testing.T) {
 	org := orgFor("r17probe")
-	ns, ownName, ok := (&Reconciler{}).tenantRouteNameNS(org)
+	ns, ownName, ok := (&Reconciler{OpenBaoListenerStage: "tls"}).tenantRouteNameNS(org)
 	if !ok {
 		t.Fatal("tenantRouteNameNS returned !ok for a pool Org — the fixture is wrong, not the code")
 	}
@@ -135,7 +135,7 @@ func TestTeardownTenantRoute_ReapsRoutesTheNameDerivationMisses(t *testing.T) {
 // would pass the first test and quietly delete a live Org's ingress.
 func TestTeardownTenantRoute_LeavesOtherOrgsRoutesAlone(t *testing.T) {
 	org := orgFor("r17probe")
-	ns, ownName, _ := (&Reconciler{}).tenantRouteNameNS(org)
+	ns, ownName, _ := (&Reconciler{OpenBaoListenerStage: "tls"}).tenantRouteNameNS(org)
 
 	r := teardownReconciler(t,
 		newRoute(ns, ownName, "r17probe"),
@@ -184,7 +184,7 @@ func TestTeardownTenantRoute_NoParentDomainShortCircuits(t *testing.T) {
 	org.Spec.Slug = "nopool"
 	// no TenantPublic.ParentDomain
 
-	ns, _, ok := (&Reconciler{}).tenantRouteNameNS(org)
+	ns, _, ok := (&Reconciler{OpenBaoListenerStage: "tls"}).tenantRouteNameNS(org)
 	if ok {
 		t.Fatalf("tenantRouteNameNS returned ok for an Org with no parentDomain (ns=%q)", ns)
 	}

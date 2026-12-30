@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
 
 // TenantEventPublisher is the narrow publish seam the deletion path uses to
@@ -149,6 +151,16 @@ type Reconciler struct {
 	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
 
+	// AgentSpaceEnabled says whether the agent-space Deployment
+	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
+	// --agent-space-enabled=controllers.organization.agentSpace.enabled. On, that
+	// Deployment owns the finalizer AgentSpaceFinalizer and the delete path
+	// waits for it with condition Deleting, reason WaitingForAgentSpace. Off,
+	// nothing else removes the finalizer, so the delete path drops it after
+	// this reconciler's own teardown. The flag defaults to true; the zero
+	// value here (tests) is off.
+	AgentSpaceEnabled bool
+
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
 
@@ -181,19 +193,36 @@ type Reconciler struct {
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host the
-	// per-Org vCluster images pull through (proxy-cache). Default
-	// the mothership's registry. Per Inviolable Principle #4 it's read from
-	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
-	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
-	// for the harbor-proxy-pull admission rationale (#3760).
+	// VClusterImageRegistry is the configured registry host the per-Org
+	// vCluster images pull through (env CATALYST_VCLUSTER_IMAGE_REGISTRY): the
+	// origin's. It holds until the cutover has moved this region to the
+	// Sovereign's own registry; Registry says when. See gitops.Inputs for the
+	// harbor-proxy-pull admission rationale (#3760).
 	VClusterImageRegistry string
+
+	// Registry answers the registry host a reconcile renders
+	// (image_registry.go). SetupWithManager sets the watch of
+	// flux-system/sovereign-variables when it is nil; nil in a test reads
+	// VClusterImageRegistry.
+	Registry upstreamwatch.Source
 
 	// OrgFenceAllowNamespaces are the namespaces outside its own that a pod
 	// synced out of an Organization's vCluster may reach (flag
 	// --org-fence-allow-namespaces, see gitops.Inputs). Empty = the default
 	// gitops.DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
+
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage (env OPENBAO_ADDR, SEC-330), the address the Organization's
+	// SecretStore dials. Empty is the address of the stage; neither given
+	// fails the render (storetls.Listener).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is the listener stage that address derives from
+	// (env OPENBAO_LISTENER_STAGE, the chart's same value, SEC-330): the
+	// Organization's releases get it and its egress admits the stage's ports.
+	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
+	OpenBaoListenerStage string
 
 	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
 	// signup-funnel Organization's own Keycloak (env
@@ -425,11 +454,6 @@ type Reconciler struct {
 	// keyed on the bridge Secret's resourceVersion. Lazily allocated.
 	regionClients *regionClientCache
 
-	// AgentSpaces writes the Organization's space on the agent platform of
-	// slot 86 and the grants of that space (agent_space.go, AIP-204). Nil
-	// when CATALYST_AGENT_SPACE_API_URL is unset: no space is written.
-	AgentSpaces *AgentSpaceWriter
-
 	// Offer is the committed offer an Organization's plan-quota is sized by
 	// (offer_source.go, BSS-103). SetupWithManager sets the informer of
 	// catalyst-system/commerce-offer when it is nil; nil in a test reads the
@@ -450,14 +474,20 @@ type httpDoer interface {
 // Certificates labelled with an Organization (CTL-204) and the retired source
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
-// (offer_source.go, BSS-103).
+// (offer_source.go, BSS-103). So does a change of the image registry in
+// flux-system/sovereign-variables (image_registry.go).
+//
+// The Organization's space on the agent platform of kit slot 86 (AIP-204) is
+// not written here but by AgentSpaceReconciler in a Pod of its own
+// (agent_space_reconciler.go), so this reconciler starts and an Organization
+// is created whether that platform is installed, Ready or switched off.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.AgentSpaces == nil {
-		r.AgentSpaces = NewAgentSpaceWriterFromEnv(mgr.GetAPIReader(), mgr.GetClient())
-	}
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
+		return err
+	}
+	if b, err = r.watchImageRegistry(mgr, b); err != nil {
 		return err
 	}
 	return b.Complete(r)
@@ -544,25 +574,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// parentDomain), best-effort + absent-as-success, so a re-reconcile is
 		// idempotent. Run before dropping the finalizers so the CR still holds
 		// while we clean up.
-		// The Organization's agent space (AIP-204): delete the space and the two
-		// grants in its namespace, retire the name and drop the space from the
-		// router's caller list and the injector's policy. The finalizer holds
-		// the CR until that is done; without a writer it is only dropped.
-		if containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
-			if r.AgentSpaces != nil {
-				// A failed teardown is retried by the manager's back-off.
-				if err := r.AgentSpaces.Teardown(ctx, &org); err != nil {
-					return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
-				}
-			}
-			changed, uerr := r.writeFinalizers(ctx, &org, removeAgentSpaceFinalizer)
-			if uerr != nil {
-				return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
-			}
-			if changed {
-				return ctrl.Result{Requeue: true}, nil
-			}
-		}
 		if err := r.teardownTenantNetworking(ctx, &org); err != nil {
 			log.Error(err, "tenant-networking teardown")
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -609,6 +620,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
 				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
+		}
+		// The agent-space finalizer (AIP-204), last: its owner is declared by
+		// the chart (AgentSpaceEnabled).
+		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -668,18 +684,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	// Add the agent-space finalizer before the space is written (AIP-204), so
-	// a delete always reaches the teardown of the space and its grants.
-	if r.AgentSpaces != nil {
-		changed, err := r.writeFinalizers(ctx, &org, ensureAgentSpaceFinalizer)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("add agent-space finalizer: %w", err)
-		}
-		if changed {
-			return ctrl.Result{Requeue: true}, nil
-		}
-	}
-
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
 	// The per-Org customer console (console.<slug>.<parentDomain>) is HOW THE
 	// OWNER SIGNS IN — zero-click /auth/org-handover → catalyst_session cookie →
@@ -710,24 +714,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
+	// The console route. An Organization with a pool host says whether the route
+	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
+	// fails. A hold and a pass that ends in an error keep the live status: a True
+	// of TLSReady or ConsoleRouteReady that this pass did not find is withdrawn
+	// here, before any of them.
+	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
+	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
+		return ctrl.Result{}, err
+	}
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
+		return r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
 	}
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
-
-	// 0. The Organization's agent space (AIP-204), before its install: the
-	// space on the agent platform, its agent controller as the space's editor,
-	// the router and injector entries, and the two grants in its namespace.
-	// Pending means the namespace is not there yet; the vCluster HelmRelease
-	// that arrives with it enqueues the Org again.
-	agentSpacePending := false
-	if r.AgentSpaces != nil {
-		pending, err := r.AgentSpaces.Ensure(ctx, &org)
-		if err != nil {
-			return fail("AgentSpaceFailed", err.Error())
-		}
-		agentSpacePending = pending
-	}
+	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -737,6 +736,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
 	if err != nil {
 		return fail("KeycloakGroupFailed", err.Error())
+	}
+	// Its members are the owner roster: the `groups` claim of a sign-in
+	// carries the group's name, and the workspace's gate admits by it.
+	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
+		return fail("KeycloakGroupMembersFailed", err.Error())
 	}
 
 	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
@@ -853,6 +857,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		msg := "the committed offer is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
+	// The same rule for the registry: written from a guess, the origin's host
+	// would go back into Git after the cutover.
+	imageRegistry, err := r.vclusterImageRegistry()
+	if err != nil {
+		msg := "the image registry is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
@@ -866,6 +877,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Slug:                      org.Spec.Slug,
 		DisplayName:               org.Spec.DisplayName,
 		Tier:                      org.Spec.Tier,
+		OrgKind:                   org.Spec.Kind,
 		PlanSlug:                  gitops.PlanForOrganizationIn(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		OverageMode:               overageMode,
 		GrowCeilingCPU:            growCPU,
@@ -877,9 +889,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterChartVersion:      r.VClusterChartVersion,
 		VClusterHelmRepoName:      r.VClusterHelmRepoName,
 		VClusterHelmRepoNamespace: r.VClusterHelmRepoNamespace,
-		VClusterImageRegistry:     r.VClusterImageRegistry,
+		VClusterImageRegistry:     imageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
+		OpenBaoAddr:               r.OpenBaoAddr,
+		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
 	// A plan slug that is not a label value — the Organization's own, or a
 	// package of the offer the controller chose — fails closed: nothing is
@@ -1212,6 +1226,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	conds = append(conds, routeConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1257,7 +1272,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded || agentSpacePending ||
+	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
@@ -1339,14 +1354,15 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 // NEVER aborts the reconcile — the console edge must not gate on, nor be gated
 // by, the vCluster/app pipeline. It is a no-op when parentDomain is empty (the
 // Org has no public hostname yet → it is reached via the Sovereign-wide
-// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
-func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
+// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false and there is no
+// condition. Otherwise it returns the one condition ConsoleRouteReady.
+func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (conds []orgapi.Condition, degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantRoute(ctx, org); err != nil {
+	_, err := r.reconcileTenantRoute(ctx, org)
+	if err != nil {
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
-		degraded = true
 	}
-	return degraded
+	return consoleRouteConditions(org, err), err != nil
 }
 
 // readyOrgMessage is the Organization's Ready=True condition message. It names
@@ -1485,12 +1501,18 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 // outside Git (CTL-209). The resourceVersion keeps the conflict check of the
 // update it replaces: a patch on a stale copy fails and is retried.
 func (r *Reconciler) writeFinalizers(ctx context.Context, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	return patchFinalizers(ctx, r.Client, org, change)
+}
+
+// patchFinalizers is writeFinalizers for any client: the agent-space
+// reconciler (agent_space_reconciler.go) writes its finalizer the same way.
+func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
 	unpatched := &orgapi.Organization{}
 	org.DeepCopyInto(unpatched)
 	if !change(org) {
 		return false, nil
 	}
-	return true, r.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
+	return true, c.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
 }
 
 // fail records a Failed condition + non-zero observedGeneration so the
@@ -1539,9 +1561,10 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // condition and so wipes what earlier reconciles established, it keeps every
 // field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
 // iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. It returns through failWith, so
-// it requeues in 30 s like fail; the offer source also enqueues every
-// Organization when the offer arrives or changes.
+// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// that is no longer true was withdrawn before (withdrawServing). It returns through
+// failWith, so it requeues in 30 s like fail; the offer source also enqueues
+// every Organization when the offer arrives or changes.
 func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
 	st := org.Status
 	st.Conditions = make([]orgapi.Condition, 0, len(org.Status.Conditions)+len(held))
@@ -1561,6 +1584,33 @@ func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, h
 		}
 	}
 	return r.failWith(ctx, org, reason, st)
+}
+
+// withdrawServing corrects a live TLSReady or ConsoleRouteReady that says True
+// while this pass did not find it so: catalyst-api acts on both together. It
+// writes the pass's own condition in its place, or removes it when the pass has
+// none (no pool host any more), and leaves the rest of the status as it is. The
+// pass goes on from the corrected object. A failed write is an error, so the
+// pass is retried.
+func (r *Reconciler) withdrawServing(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
+	updated := org.DeepCopyObject().(*orgapi.Organization)
+	changed := false
+	for _, typ := range []string{tlsReadyType, consoleRouteReadyType} {
+		own := slices.DeleteFunc(slices.Clone(found), func(c orgapi.Condition) bool { return c.Type != typ })
+		i := slices.IndexFunc(updated.Status.Conditions, func(c orgapi.Condition) bool { return c.Type == typ && c.Status == "True" })
+		if i < 0 || (len(own) > 0 && own[0].Status == "True") {
+			continue
+		}
+		updated.Status.Conditions, changed = slices.Replace(updated.Status.Conditions, i, i+1, own...), true
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.Status().Update(ctx, updated); err != nil {
+		return fmt.Errorf("withdraw what the status says of the serving: %w", err)
+	}
+	org.Status, org.ResourceVersion = updated.Status, updated.ResourceVersion
+	return nil
 }
 
 // statusCondition is a False condition of the given type, reason and message.

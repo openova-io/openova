@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -181,9 +182,9 @@ func run(args []string, stderr io.Writer, d deps) int {
 	}
 }
 
-// portForward forwards a free local port to port 8200 of pod and returns its base URL.
-func portForward(k trustroot.Kube, ns, pod string) (string, func(), error) {
-	argv := k.Argv("-n", ns, "port-forward", "pod/"+pod, ":8200")
+// portForward forwards a free local port to port of pod and returns its local host:port.
+func portForward(k trustroot.Kube, ns, pod string, port int) (string, func(), error) {
+	argv := k.Argv("-n", ns, "port-forward", "pod/"+pod, ":"+strconv.Itoa(port))
 	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- kubectl and its arguments come from the sovereign-admin's flags
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -219,7 +220,7 @@ func portForward(k trustroot.Kube, ns, pod string) (string, func(), error) {
 			stop()
 			return "", nil, fmt.Errorf("port-forward to %s/%s ended: %s", ns, pod, strings.TrimSpace(errb.String()))
 		}
-		return "http://127.0.0.1:" + port, stop, nil
+		return "127.0.0.1:" + port, stop, nil
 	case <-time.After(30 * time.Second):
 		stop()
 		return "", nil, fmt.Errorf("port-forward to %s/%s did not start within 30s", ns, pod)

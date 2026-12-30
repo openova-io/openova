@@ -1,14 +1,16 @@
 # Master gate. true (the default) renders the baseline of this chart.
 # false renders nothing at all.
 #
-# The baseline is ONE object, `baseline-deny-metadata`: no pod reaches the
+# The baseline is two objects. `baseline-deny-metadata`: no pod reaches the
 # instance metadata address 169.254.169.254. It puts no pod under default
 # deny, so every other flow of a pod stays as it was. A workload that must
 # read the address sets this label in its own pod template:
 #   network.openova.io/metadata-access: "true"
+# `baseline-hubble-relay`: of all pods only the Hubble page reaches the Hubble
+# relay of kube-system. It selects the relay's pods and no other.
 enabled: true
 
-# The namespaces under default deny. Empty (the default): no pod of the
+# The namespaces under default deny. Empty (the default): no namespace of the
 # cluster is under default deny, and the chart renders the baseline only.
 #
 # A namespace in this list is selected by the object `baseline-default-deny`:
@@ -25,8 +27,10 @@ enforcedNamespaces: []
 # for the pods of its namespace that fetch an artifact from the registry
 # themselves (templates/allow/machine-ops.yaml: the vulnerability database of
 # the match Jobs; templates/allow/trivy-system.yaml: the vulnerability
-# database of the scan Jobs), on port 443. Empty (the default): no allow file
-# names it. Image pulls are made by the node and need no allow rule.
+# database of the scan Jobs), on port 443, and beside the name the entities host
+# and remote-node: the name is pinned to the gateway's nodes (ADR-0048) and
+# Cilium never matches a node by a DNS name (tests/registry-by-name-and-node.sh).
+# Empty (the default): no allow file names it. Image pulls are made by the node and need no allow rule.
 registryHost: ""
 
 # The Sovereign's FQDN (SOVEREIGN_FQDN), without a scheme. An allow file
@@ -51,11 +55,19 @@ registryHost: ""
 # Empty (the default): no allow file names it.
 sovereignFQDN: ""
 
+# The address of the notification service the parent offers this Sovereign,
+# https://<host> (ORIGIN_PARENT_NOTIFY_URL of contract C5). The allow file of
+# catalyst-system lets the pods of catalyst-api, and no other, reach that host
+# on 443: they send the console's sign-in codes there (ADR-0045).
+# Empty (the default): no rule.
+parentNotifyURL: ""
+
 # The endpoint of this region's object storage, a URL (the key s3-endpoint of
 # the Secret object-storage, the key slots 19 and 34 read; kit slot 26 reads
 # it with an optional valuesFrom). The allow files of harbor (the
 # registry's blobs), velero (the backups), crossplane-system (the state
-# backend of the provider) and openbao (the snapshots) name its host, and the names
+# backend of the provider), openbao (the snapshots) and shared-data (the
+# databases' backups) name its host, and the names
 # directly under it, on the URL's port (templates/allow/_helpers.tpl,
 # network-policies.urlEgress). Empty (the default): no allow file names it.
 objectStorageEndpoint: ""
@@ -66,6 +78,20 @@ objectStorageEndpoint: ""
 # file of harbor names its host on the URL's port. Empty, or a URL without a
 # host (the slot's value while ORIGIN_REGISTRY_HOST is empty): no rule.
 originRegistry: ""
+
+# The address of the kit of a Sovereign that was made from a candidate, a URL
+# (the kit key CATALOG_URL, which slot 06a gives the self-sovereign cutover's
+# copy of the release as closureCopy.candidateKit): the copy reads the
+# candidate beside it. The allow files of catalyst (the steps that copy) and
+# harbor (the follower region's copy) name its host on the URL's port. Empty:
+# no rule beside the fixed hosts of network-policies.closureEgress.
+releaseKit: ""
+
+# The domain the API of the region's cloud lies under (the kit key
+# CLOUD_API_DOMAIN). registry.k8s.io sends a reader on a cloud it keeps buckets on to
+# the bucket of that reader's region, a name under this domain, which
+# network-policies.closureEgress then admits. Empty: no rule.
+cloudAPIDomain: ""
 
 # The registry the Dragonfly seed peers fetch from (registryMirror of slot 06)
 # when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets one, a URL. The allow file of
@@ -134,3 +160,13 @@ upstreamResolvers: []
 # remote-node on that port (a peer's node addresses carry that identity once
 # the mesh imports its nodes). Empty (the default, and one region): no rule.
 meshPeers: []
+
+# The network registry, the JSON document of key NETWORK_REGISTRY_JSON of the
+# ConfigMap flux-system/sovereign-network-registry, as text. The allow file of
+# powerdns names regions[].edgeAddress for the PowerDNS server on 53 over UDP
+# and TCP, for the zone transfers and for the signed updates of certificate
+# challenges a secondary forwards; that of catalyst-system names it on 443 and
+# 8443, for the serving probes that dial the gateway from inside. Empty (the default): the ConfigMap is read where the release
+# renders, and without it there is no rule. The kit gives no value: Flux parses
+# a valuesFrom targetPath as --set and splits a JSON document at its commas.
+networkRegistry: ""

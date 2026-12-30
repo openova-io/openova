@@ -121,10 +121,11 @@ name: bp-agenity
 description: |
   Agenity — multi-agent runtime + dashboard, packaged as an installable
   OpenOva Application Blueprint. A User installs Agenity into their own
-  Organization from the catalog, then chats with its solo agent (Claude
-  Opus 4.7, token pre-configured). The agent reaches the openova MCP server
-  (RBAC-scoped to the User's rights) to create more Applications in the
-  User's own Organization — the north-star self-service journey.
+  Organization from the catalog, starts an agent in the dashboard's wizard on a
+  git repository and with a sign-in to Claude on the Organization's own plan,
+  then chats with it. No agent runs before that. The agent reaches the openova
+  MCP server, on behalf of the Organization's owner, to create more Applications
+  in that Organization — the north-star self-service journey.
 type: application
 # 0.5.16 -> 0.5.17 (#4604, Pillar-4 North Star — durable egress + standalone-
 # claude MCP discovery): two ADDITIVE chart changes, both proven gaps on the
@@ -304,7 +305,7 @@ type: application
 # the substituted value back. A 0s interval is floored to 1s at runtime, loudly.
 # New suite tests/credential-wait-falsy-default-6374.sh renders the zero case
 # FIRST. appVersion (image) unchanged.
-version: 0.5.44
+version: 0.5.49
 # 0.5.22 (#5617): the per-Org oidc-gate companion gains its EGRESS
 # CiliumNetworkPolicy (templates/oidc-gate.yaml `oidc-gate-<cid>-egress`).
 # The gate shipped an ingress-only gateway CNP into a DEFAULT-DENY per-Org
@@ -377,7 +378,34 @@ version: 0.5.44
 # 0.9.13 (CTL-162): the embedded openova-mcp reports a create committed to Git
 # and not yet applied with its change identifier.
 # 0.9.15 (INF-520): the embedded openova-mcp has the request_machine_test tool.
-appVersion: "0.9.15"
+# 0.9.16: the agenity source is agenity 0.9.5. The sign-in screen no longer
+# reports a failure after a sign-in that worked, no agent writes over
+# ~/.claude/CLAUDE.md, and the program reports its version.
+# 0.9.17: the agenity source is agenity 0.12.2, with Claude Code 2.1.357. "Connect
+# Claude account" works with the home that this chart prepares: claude-code asks no
+# first question there, so 0.11.0 waited for an address that did not come.
+# After a restart of the Pod the agents and their teams come back, Claude Code with
+# its conversation. Each agent has a
+# credential of its own, its role decides which of the runtime's tools it may use,
+# and pages of other websites can start no agent. An open terminal ends after 15
+# minutes and the page connects again by itself, so the sign-in gate is asked again.
+# Libraries
+# with known faults are replaced, and it is built with Go 1.27. "Built-in" as the place for code works in
+# one container, agents without a folder no longer take the whole processor for up
+# to 90 seconds when they start, the address to sign in to Claude is whole, and an
+# agent's start reads a question of Claude Code before it answers. The licences of
+# what is in the program and in the dashboard stand in /app.
+# 0.9.18: the agenity source is agenity 0.13.0. The address of the workspace opens the
+# workspace, not a public page. A stopped agent stays in the list and goes on where it
+# was, a restart keeps the conversation, and Talk keeps the answers of the agents over a
+# restart of the Pod. Agents can commit and push in a repository that the workspace
+# cloned, a tab shows what they changed, and the page says when a Claude sign-in has
+# ended or the limit of the plan is reached.
+# 0.9.19: the agenity source is agenity 0.15.0. A person gives one agent a goal, and it decides
+# which others it needs. The image has OpenCode for models other than Claude's. /exit in the terminal of an agent stops it and no longer removes it, one agent is
+# readable on two screens of different size, and a page whose sign-in has ended has a
+# button to sign in again.
+appVersion: "0.9.19"
 keywords:
   - agenity
   - agent-runtime
@@ -401,3 +429,10 @@ sources:
 annotations:
   catalyst.openova.io/no-upstream: "true"
   openova.io/blueprint-type: thirdparty
+  # The images the default render does not show, by their public names: without a
+  # host name the sign-in gate renders nothing. The release mirrors what it finds
+  # in that render and what stands here; chart/tests/image-registry-render.sh
+  # compares both.
+  artifacthub.io/images: |
+    - name: oauth2-proxy
+      image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6

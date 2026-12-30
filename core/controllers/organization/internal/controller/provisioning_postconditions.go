@@ -3,7 +3,7 @@
 //
 // THE FAILURE SHAPE THIS CLOSES
 // -----------------------------
-// Live on hw290: Organization `gamma-corp` read Ready/Active on every status
+// Live on one Sovereign: Organization `gamma-corp` read Ready/Active on every status
 // surface while ALL SIX of its HTTPRoutes sat
 // `Accepted=False reason=NoMatchingListenerHostname` —
 // console./agenity./keycloak./mail./openclaw./wordpress.gamma-corp.omani.homes
@@ -133,7 +133,7 @@ func (p provisioningPostconditions) message() string {
 //  4. That the SAME pair is ADMITTED — present in the Gateway's
 //     `status.listeners`, and bound to the ports the console LoadBalancer
 //     actually forwards to (#5511). Presence in `spec` is not serving. On
-//     hw291 `cilium-gateway-console` accepted 8 listeners into spec and
+//     one Sovereign's `cilium-gateway-console` accepted 8 listeners into spec and
 //     published only 6 in status; the two it silently declined were exactly
 //     the per-Org pair, with no error, no condition and no event anywhere, so
 //     `agenity.uatcorp.omani.homes` answered 000 on 6 of 6 probes while its
@@ -216,14 +216,14 @@ func (r *Reconciler) verifyProvisioned(ctx context.Context, org *orgapi.Organiza
 	res := r.consoleRegionTargets(ctx)
 	for _, u := range res.Unwired {
 		out.Missing = append(out.Missing, fmt.Sprintf(
-			"console Gateway listeners %s/%s in every region — %s (the console ELB pool forwards customer TLS to every region's nodes, so a region with no listener resets the handshake for %q on the share of connections it receives)",
+			"console Gateway listeners %s/%s in every region — %s (the console load balancer pool forwards customer TLS to every region's nodes, so a region with no listener resets the handshake for %q on the share of connections it receives)",
 			names.HTTPSName, names.HTTPName, u, names.WildcardHost))
 	}
 	// #6107 — UNREACHABLE IS NOT INDISTINGUISHABLE FROM WIRED.
 	//
 	// This loop used to append to Unverifiable, and `complete()` is
 	// `len(Missing) == 0`, so a region the fan-out could not reach did not
-	// hold the Organization back at all. Measured on hw293: the bridge Secret
+	// hold the Organization back at all. Measured on one Sovereign: the bridge Secret
 	// carried a well-formed credential naming an endpoint in NEITHER region,
 	// every write to it timed out, the region landed in Unreachable — and all
 	// six Organizations read Ready/Reconciled for hours while region B held
@@ -235,7 +235,7 @@ func (r *Reconciler) verifyProvisioned(ctx context.Context, org *orgapi.Organiza
 	// pass rather than sticking. What it no longer does is pass silently.
 	for _, u := range res.Unreachable {
 		out.Missing = append(out.Missing, fmt.Sprintf(
-			"console Gateway listeners %s/%s in every region — %s (unreached: this pass neither wrote the pair there nor read one back, so %q is unverified on the share of connections the console ELB sends to that region; requeueing clears it if the region merely blipped)",
+			"console Gateway listeners %s/%s in every region — %s (unreached: this pass neither wrote the pair there nor read one back, so %q is unverified on the share of connections the console load balancer sends to that region; requeueing clears it if the region merely blipped)",
 			names.HTTPSName, names.HTTPName, u, names.WildcardHost))
 	}
 	// The DENOMINATOR failing is a different claim and keeps its old routing:

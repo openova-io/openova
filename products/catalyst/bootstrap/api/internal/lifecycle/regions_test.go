@@ -99,7 +99,8 @@ func nrVars(region, role, mesh, meshID string) map[string]string {
 		meshIDKey: meshID, localRegistryKey: nrRegistry, "REGISTRY_HOST": "harbor.origin.example.test", "REGISTRY_SCHEME": "http",
 		"SOVEREIGN_CONSUME": "origin", "ORIGIN_REGISTRY_HOST": "harbor.origin.example.test", "ORIGIN_PARENT_FQDN": "origin.example.test",
 		"ORIGIN_PROXY_ENDPOINTS_JSON": `{"harbor":"10.0.0.1"}`, "ORIGIN_PARENT_MODEL_UPSTREAM": "true", regionsJSONKey: nrListOne,
-		configuredRegionsKey: nrNamesOne, "MODEL_PLANE_EMBEDDINGS": "false"}
+		configuredRegionsKey: nrNamesOne, "MODEL_PLANE_EMBEDDINGS": "false",
+		"REGION_POD_CIDR": "10.5" + meshID + ".0.0/16", "REGION_CLOUD_ROUTES": "true"}
 }
 
 func nrDoc(t *testing.T, data map[string]string) []byte {
@@ -322,7 +323,7 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 	maps.Copy(want, lists)
 	maps.Copy(want, map[string]string{"SOVEREIGN_CONSUME": "local", "REGISTRY_SCHEME": "https", "ORIGIN_REGISTRY_HOST": "",
 		"ORIGIN_REGISTRY_SCHEME": "https", "ORIGIN_REGISTRY_CA_B64": "", "ORIGIN_PROXY_ENDPOINTS_JSON": "{}", "ORIGIN_PARENT_FQDN": "",
-		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "REGISTRY_HOST": nrRegistry,
+		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "ORIGIN_PARENT_NOTIFY_URL": "", "REGISTRY_HOST": nrRegistry,
 		// The mesh is on: a replica and a peer list (tftpl:686-690).
 		"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster"})
 	newDoc := nrObj(t, w, nrNewPaths(nrNew)[0])
@@ -461,6 +462,28 @@ func TestRegionsAddAccepted(t *testing.T) {
 		{name: "Hetzner load balancer location", seed: func(t *testing.T, f nrFiles) { f.setVar(t, nrSecondary, nrLBLocationKey, "fsn1", false) }, check: func(t *testing.T, w *fake.Writer) {
 			if got := nrData(t, w, nrNewPaths(nrNew)[0])[nrLBLocationKey]; got != "me-east-1" {
 				t.Fatalf("new %s %q, want the new region's me-east-1", nrLBLocationKey, got)
+			}
+		}},
+		{name: "sign-in mail through the parent", seed: func(t *testing.T, f nrFiles) {
+			// MAIL_MODE is copied, so the parent it names must come with it (ADR-0044).
+			f.setVar(t, nrSecondary, "MAIL_MODE", "parent", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_FQDN", "parent.example.org", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_NOTIFY_URL", "https://notification.example.org", false)
+		}, check: func(t *testing.T, w *fake.Writer) {
+			d := nrData(t, w, nrNewPaths(nrNew)[0])
+			if d["MAIL_MODE"] != "parent" || d["ORIGIN_PARENT_FQDN"] != "parent.example.org" ||
+				d["ORIGIN_PARENT_NOTIFY_URL"] != "https://notification.example.org" {
+				t.Fatalf("new region: mode %q through %q at %q", d["MAIL_MODE"], d["ORIGIN_PARENT_FQDN"], d["ORIGIN_PARENT_NOTIFY_URL"])
+			}
+		}},
+		{name: "sign-in codes through the parent beside the own mail server", seed: func(t *testing.T, f nrFiles) {
+			f.setVar(t, nrSecondary, "MAIL_MODE", "local", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_FQDN", "parent.example.org", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_NOTIFY_URL", "https://notification.example.org", false)
+		}, check: func(t *testing.T, w *fake.Writer) {
+			d := nrData(t, w, nrNewPaths(nrNew)[0])
+			if d["MAIL_MODE"] != "local" || d["ORIGIN_PARENT_FQDN"] != "parent.example.org" || d["ORIGIN_PARENT_NOTIFY_URL"] != "https://notification.example.org" {
+				t.Errorf("the new region has MAIL_MODE %v, ORIGIN_PARENT_FQDN %v, ORIGIN_PARENT_NOTIFY_URL %v", d["MAIL_MODE"], d["ORIGIN_PARENT_FQDN"], d["ORIGIN_PARENT_NOTIFY_URL"])
 			}
 		}},
 		{name: "a cloud plug-in's switches are copied", seed: func(t *testing.T, f nrFiles) {
@@ -755,12 +778,15 @@ func TestRegionVariableClasses(t *testing.T) {
 	}
 	for k, c := range map[string]varClass{"HUAWEI_HR_SUSPEND": classCopied, "HCLOUD_HR_SUSPEND": classCopied,
 		"HUAWEI_VPC_ROUTES_ENABLED": classCopied, nrLBLocationKey: classComputed,
-		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0} {
+		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0,
+		// One listener stage for the Sovereign: a region added later comes up at its Sovereign's stage.
+		"OPENBAO_LISTENER_STAGE": classCopied} {
 		if got := classOf(k); got != c {
 			t.Errorf("classOf(%s) = %d, want %d", k, got, c)
 		}
 	}
-	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP"} {
+	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP",
+		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES"} {
 		if variableClasses[k] != classLeftOut {
 			t.Errorf("%s is a region's own, known only when it exists: class %d", k, variableClasses[k])
 		}
@@ -770,8 +796,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 99 || count[classComputed] != 36 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 99, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 106 || count[classComputed] != 40 || count[classLeftOut] != 6 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 106, 40, 6", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
@@ -986,6 +1012,54 @@ func TestRegionCountKeys(t *testing.T) {
 			if got[k] != want[k] {
 				t.Errorf("%s = %v, want the template's %q", k, got[k], want[k])
 			}
+		}
+	})
+	t.Run("a region added to a Sovereign with a registry per region has its own database and path", func(t *testing.T) {
+		keys := []string{registryPerRegionKey, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_HOST",
+			"SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"}
+		for _, c := range []struct {
+			name string
+			seed map[string]string
+			want []interface{}
+		}{
+			{"with the value, a second region the template", map[string]string{registryPerRegionKey: "true",
+				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+				"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
+				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
+			{"with the value, a template that holds the first region's keys", map[string]string{registryPerRegionKey: "true",
+				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
+			{"without the value, as before it", map[string]string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+				[]interface{}{nil, "false", sharedPGMesh, nil, nil}},
+		} {
+			docs := ckDocs(t, 2, true, false)
+			for k, v := range c.seed {
+				docs[1].data[k] = v
+				docs[1].doc["data"].(map[string]interface{})[k] = v
+			}
+			got, ref := ckAdd(t, docs, 3, "me-east-1")
+			if ref != nil {
+				t.Fatalf("%s: refused %d %s: %s", c.name, ref.status, ref.code, ref.detail)
+			}
+			for i, k := range keys {
+				if got[k] != c.want[i] {
+					t.Errorf("%s: %s = %v, want %v", c.name, k, got[k], c.want[i])
+				}
+			}
+		}
+	})
+	t.Run("a region added later comes up at its Sovereign's listener stage", func(t *testing.T) {
+		docs := ckDocs(t, 2, true, false)
+		for _, d := range docs {
+			d.data["OPENBAO_LISTENER_STAGE"] = "tls"
+		}
+		got, ref := ckAdd(t, docs, 3, "me-east-1")
+		if ref != nil {
+			t.Fatalf("refused %d %s: %s", ref.status, ref.code, ref.detail)
+		}
+		if got["OPENBAO_LISTENER_STAGE"] != "tls" {
+			t.Errorf("OPENBAO_LISTENER_STAGE = %v (held %t), want the Sovereign's tls: the new region would come up at the kit's both-clients-plain",
+				got["OPENBAO_LISTENER_STAGE"], got["OPENBAO_LISTENER_STAGE"] != nil)
 		}
 	})
 }

@@ -39,6 +39,10 @@ slot 19 line 434), nginx on 8080 of namespace harbor, which allow-harbor
 admits from the gateway: so the provider pod reaches it by its DNS name and
 through the gateway, the entities ingress, host and remote-node on 443, as
 ring 3 writes it for the cutover's Jobs (catalyst.yaml lines 65 to 69).
+The same pod clones the module of every Workspace of source Remote from the
+Sovereign's own Git server (spec.forProvider.module of the committed Workspaces
+names repository provider-pack at gitea-http.gitea.svc:3000): the pods of
+namespace gitea on 3000, which allow-gitea admits from this pod alone.
 The Workspaces of the same pod that run the cloud's OpenTofu providers (once
 the CloudAdoption Workspaces, which SOV-450 deleted; now the Workspaces of the
 ClusterProviderConfig cloud, whose data lookups and resources call the
@@ -58,7 +62,7 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
 pods:
   - matchLabels: {app: crossplane}
@@ -73,6 +77,8 @@ pods:
       {{- end }}
   - matchLabels: {pkg.crossplane.io/provider: provider-opentofu}
     egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+        toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
       - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [ingress, host, remote-node]

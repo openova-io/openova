@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 // The ConfigMap of first-boot SSH trust. The virtual-machine module of each provider
@@ -43,7 +46,7 @@ type AccessPublisher struct {
 	Client   client.Client // writes the ConfigMap
 	Reader   client.Reader // reads it from the API server, not from a cache
 	OpenBao  string        // the address of OpenBao (runner.CheckEndpoint)
-	HTTP     *http.Client  // nil: a client with a timeout of ten seconds
+	HTTP     *http.Client  // nil: openbao.NewHTTPClient of the listener CA named in openbao.CAFileEnv, ten seconds
 	Interval time.Duration // zero: AccessInterval
 }
 
@@ -127,7 +130,7 @@ func (p *AccessPublisher) write(ctx context.Context, data string, replace bool) 
 func (p *AccessPublisher) caKey(ctx context.Context) ([]byte, error) {
 	hc := p.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		hc = openbao.NewHTTPClient(os.Getenv(openbao.CAFileEnv), 10*time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(p.OpenBao, "/")+"/v1/ssh/public_key", nil)
 	if err != nil {

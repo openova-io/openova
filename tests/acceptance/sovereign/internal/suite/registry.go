@@ -121,8 +121,9 @@ type DeploymentInfo struct {
 // CheckContext is what a check may read. A check must not modify it.
 type CheckContext struct {
 	RunIn     RunIn
-	Regions   []kube.Region // every region, primary first
-	API       *api.Client   // nil when there is no console session
+	Regions   []kube.Region   // every region of the control plane, primary first
+	Workload  *WorkloadRegion // the workload region of the run; nil without one
+	API       *api.Client     // nil when there is no console session
 	Candidate Candidate
 	RepoRoot  string // checkout of Candidate.Commit; pins are read from here
 	Deploy    *DeploymentInfo

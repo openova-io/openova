@@ -235,6 +235,73 @@ if [[ ${#ACTUAL_NAMES[@]} -eq 0 ]]; then
   exit 3
 fi
 
+# A dependency written ${NAME:=default} (${NAME} in the expected DAG) is a
+# release the provider pack names (SOV-642: storage-ready waits for
+# ${STORAGE_DRIVER_RELEASE}). It stands for the value of NAME in every pack's
+# variables/provider-variables.yaml: a release of this folder, or a release of
+# the pack's own files (providers/<pack>/kit), which is no slot and is left out
+# of the graph. A pack without the key, or a value that is no release, is an
+# error: that dependency is never Ready.
+OVERLAY_ROOT="${KIT_DIR}/../providers"
+
+# _pack_names <release> <its deps>: sets RESOLVED to the deps with each such
+# name replaced by the releases it stands for, sorted.
+_pack_names() {
+  local name="$1" dep var vars pack value own f packs
+  local -a out=()
+  for dep in $2; do
+    if [[ "${dep}" != '${'* ]]; then
+      out+=("${dep}")
+      continue
+    fi
+    if [[ ! "${dep}" =~ ^\$\{([A-Z][A-Z0-9_]*)(:=[^}]*)?\}$ ]]; then
+      _err "'${name}' depends on '${dep}', which is no \${NAME:=default}"
+      exit 3
+    fi
+    var="${BASH_REMATCH[1]}"
+    packs=0
+    for vars in "${OVERLAY_ROOT}"/*/variables/provider-variables.yaml; do
+      [[ -f "${vars}" ]] || continue
+      packs=$((packs + 1))
+      pack="$(dirname "$(dirname "${vars}")")"
+      value="$(yq -r "select(.kind == \"ConfigMap\") | .data.${var} // \"\"" "${vars}")"
+      if [[ -z "${value}" ]]; then
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack}")' does not set"
+        exit 3
+      fi
+      if [[ -n "${ACTUAL_FILE[${value}]+x}" ]]; then
+        out+=("${value}")
+        continue
+      fi
+      own=""
+      for f in "${pack}"/kit/*.yaml; do
+        [[ -f "${f}" ]] || continue
+        own+=" $(yq -r 'select(.kind == "HelmRelease") | .metadata.name' "${f}" | tr '\n' ' ')"
+      done
+      if [[ " ${own} " != *" ${value} "* ]]; then
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack}")' sets to '${value}': no release of the kit and none of the pack"
+        exit 3
+      fi
+    done
+    if [[ ${packs} -eq 0 ]]; then
+      _err "'${name}' depends on \${${var}}, and no provider pack sets it"
+      exit 3
+    fi
+  done
+  RESOLVED="$(printf '%s\n' "${out[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+}
+
+for name in "${ACTUAL_NAMES[@]}"; do
+  [[ "${ACTUAL_DEPS[${name}]}" == *'${'* ]] || continue
+  _pack_names "${name}" "${ACTUAL_DEPS[${name}]}"
+  ACTUAL_DEPS["${name}"]="${RESOLVED}"
+done
+for name in "${EXPECTED_NAMES[@]}"; do
+  [[ "${EXPECTED_DEPS[${name}]}" == *'${'* ]] || continue
+  _pack_names "${name}" "${EXPECTED_DEPS[${name}]}"
+  EXPECTED_DEPS["${name}"]="${RESOLVED}"
+done
+
 echo "  Parsed ${#ACTUAL_NAMES[@]} HelmRelease(s) across ${#HR_FILES[@]} file(s)"
 
 # ---------------------------------------------------------------------------
@@ -278,13 +345,14 @@ done < <(yq -r '.resources[]' "${KUSTOMIZATION_FILE}" 2>/dev/null || true)
 # CLD-144) list the release parts of the slots that only one cloud runs: files
 # of this folder that the kit does not list. A file one overlay lists is
 # registered there; a file listed by the kit and an overlay, by two overlays,
-# or by nobody is an error.
-OVERLAY_ROOT="${KIT_DIR}/../providers"
+# or by nobody is an error. A pack's variables/kustomization.yaml, which the
+# Kustomization provider-variables applies in front of the kit, registers a file
+# in the same way; a file named by it and by the overlay is listed twice.
 declare -A OVERLAY_OF=()
-for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml; do
+for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml "${OVERLAY_ROOT}"/*/variables/kustomization.yaml; do
   [[ -f "${ok}" ]] || continue
   odir="$(dirname "${ok}")"
-  pack="$(basename "${odir}")"
+  pack="${odir#"${OVERLAY_ROOT}/"}"
   while IFS= read -r res; do
     [[ -z "${res}" ]] && continue
     target="$(realpath -m "${odir}/${res}")"
@@ -341,7 +409,7 @@ fi
 # (LoadRestrictionsNone): a provider overlay names files of this folder, which
 # lie outside its own.
 if [[ -n "${_KUSTOMIZE}" ]]; then
-  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/; do
+  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/ "${OVERLAY_ROOT}"/*/variables/ "${OVERLAY_ROOT}"/*/compositions/; do
     [[ -f "${kdir%/}/kustomization.yaml" ]] || continue
     kdir="${kdir%/}"
     if _kustomize_err="$(${_KUSTOMIZE} --load-restrictor LoadRestrictionsNone "${kdir}" 2>&1 >/dev/null)"; then

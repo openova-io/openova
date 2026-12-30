@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { getApps, checkSlug, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
-  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart, DEFAULT_TLD } from '../lib/cart';
+  import { untrack } from 'svelte';
+  import { getApps, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
+  import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart } from '../lib/cart';
+  import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, settleDomain, type AddressCheck, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
   import {
     addonsLadderFor,
@@ -73,42 +75,52 @@
   // forward, then came back, sees their choice — not the default. The
   // change handler below persists every flip immediately (no blur required)
   // so /review + /checkout always read the latest value.
-  let selectedTLD = $state(cart.tld || DEFAULT_TLD);
+  let selectedTLD = $state(cart.tld);
   let byodDomain = $state('');
 
-  const tlds = ['omani.rest', 'omani.works', 'omani.trade', 'omani.homes'];
+  // The domains on offer are the installation's own (lib/address.ts). A stored
+  // choice it does not serve is settled on its first one, with a sentence.
+  let pool = $state<Pool>({ state: 'loading' });
+  let domainNotice = $state<string | null>(null);
+  function readPool() {
+    pool = { state: 'loading' };
+    void loadPool().then(p => {
+      if (p.state === 'ready') {
+        const settled = settleDomain(p.domains, selectedTLD);
+        selectedTLD = settled.tld;
+        domainNotice = settled.notice;
+        // The settled domain is stored with the name it belongs to; a cart
+        // without a name stores it with the name (saveSubdomain).
+        if (settled.tld !== cart.tld && (settled.notice || cart.subdomain)) cart = setTLD(settled.tld);
+      }
+      pool = p;
+    });
+  }
+  $effect(() => { untrack(readPool); });
 
   function persistTLD() {
+    domainNotice = null;
     cart = setTLD(selectedTLD);
   }
 
   // Subdomain availability check (same logic as CheckoutStep so the state is
   // consistent — user doesn't re-learn at checkout that their subdomain is taken).
-  let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  let slugCheck = $state<AddressCheck>({ status: 'idle' });
   let slugChecked = $state('');
   let slugTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function normalizeSlug(s: string): string {
-    return s.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-  }
-
   $effect(() => {
-    void subdomain; // re-run when subdomain changes
+    // Re-run when the subdomain or the domain changes.
+    const tld = selectedTLD;
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = normalizeSlug(subdomain);
-    if (!s) { slugStatus = 'idle'; slugChecked = ''; return; }
-    if (s.length < 3) { slugStatus = 'invalid'; slugChecked = s; return; }
-    slugStatus = 'checking';
+    if (!s || pool.state !== 'ready') { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
     slugChecked = s;
+    if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
+    slugCheck = { status: 'checking' };
     slugTimer = setTimeout(async () => {
-      try {
-        const { available } = await checkSlug(s);
-        if (slugChecked !== s) return;
-        slugStatus = available ? 'available' : 'taken';
-      } catch {
-        if (slugChecked !== s) return;
-        slugStatus = 'idle';
-      }
+      const answer = await checkAddress(s, tld);
+      if (slugChecked === s && selectedTLD === tld) slugCheck = answer;
     }, 400);
   });
 
@@ -264,7 +276,7 @@
     // Belt-and-braces: TLD is already persisted on <select> onchange, but
     // also flush here so a leftover stale value in localStorage from a
     // pre-fix session can't outlive a fresh subdomain save.
-    if (cart.tld !== selectedTLD) cart = setTLD(selectedTLD);
+    if (selectedTLD && cart.tld !== selectedTLD) cart = setTLD(selectedTLD);
   }
 
   // #85 — shared helper renders "OMR 3.000". Previously we rounded to whole
@@ -323,26 +335,45 @@
               placeholder="my-company"
               class="domain-input"
             />
-            <select bind:value={selectedTLD} onchange={persistTLD} class="domain-tld">
-              {#each tlds as tld}
-                <option value={tld}>.{tld}</option>
-              {/each}
-            </select>
+            {#if pool.state === 'ready'}
+              <select bind:value={selectedTLD} onchange={persistTLD} class="domain-tld" aria-label="Domain">
+                {#each pool.domains as tld (tld)}
+                  <option value={tld}>.{tld}</option>
+                {/each}
+              </select>
+            {/if}
           </div>
-          {#if subdomain}
+          {#if pool.state === 'loading'}
+            <p class="slug-status" role="status"><span class="ss-dim">{AS.loading}</span></p>
+          {:else if pool.state === 'empty'}
+            <p class="slug-status" role="status" data-testid="domains-empty"><span class="ss-err">{AS.empty}</span></p>
+          {:else if pool.state === 'error'}
+            <p class="slug-status" role="alert" data-testid="domains-error">
+              <span class="ss-err">{AS.unreadable}</span>
+              <button type="button" class="domain-retry" onclick={readPool}>{AS.retry}</button>
+            </p>
+          {/if}
+          {#if domainNotice}
+            <p class="slug-status" role="status" data-testid="domain-notice"><span class="ss-err">{domainNotice}</span></p>
+          {/if}
+          {#if subdomain && pool.state === 'ready'}
             <p class="domain-preview">
               Your URL: <span class="domain-url">{slugChecked || normalizeSlug(subdomain)}.{selectedTLD}</span>
             </p>
           {/if}
           <div class="slug-status">
-            {#if slugStatus === 'checking'}
+            {#if slugCheck.status === 'checking'}
               <span class="ss-dim">Checking availability…</span>
-            {:else if slugStatus === 'available'}
+            {:else if slugCheck.status === 'available'}
               <span class="ss-ok">✓ {slugChecked}.{selectedTLD} is available</span>
-            {:else if slugStatus === 'taken'}
-              <span class="ss-err">✗ {slugChecked}.{selectedTLD} is already taken</span>
-            {:else if slugStatus === 'invalid'}
-              <span class="ss-err">Subdomain must be at least 3 characters</span>
+            {:else if slugCheck.status === 'yours'}
+              <span class="ss-ok">✓ {slugChecked}.{selectedTLD} {AS.yours}</span>
+            {:else if slugCheck.status === 'taken'}
+              <span class="ss-err">✗ {slugCheck.reason}</span>
+            {:else if slugCheck.status === 'invalid'}
+              <span class="ss-err">{AS.tooShort}</span>
+            {:else if slugCheck.status === 'error'}
+              <span class="ss-err">{AS.checkFailed}</span>
             {/if}
           </div>
         </div>
@@ -801,6 +832,16 @@
     font-size: 0.85rem;
   }
   .domain-input:focus { outline: 2px solid var(--color-accent); border-color: transparent; }
+  .domain-retry {
+    margin-left: 0.5rem;
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--color-accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .domain-tld {
     padding: 0.55rem 0.5rem;
     background: var(--color-bg);

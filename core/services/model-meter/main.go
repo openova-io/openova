@@ -28,9 +28,10 @@
 //
 // The meter does not create the stream CATALYST_ORG: the chart bp-nats-jetstream declares it.
 // When the bus cannot be reached at start, every event is spooled.
-// serve lists the Organization objects (rule 7 of meter/meter.go) with the token of its
-// ServiceAccount before it opens a listener; it exits with 1 when no list succeeds within a
-// minute.
+// serve opens the admin listener first and lists the Organization objects (rule 7 of
+// meter/meter.go) with the token of its ServiceAccount. Until the first list succeeds it tries
+// again, /readyz answers 503 and the proxy listener stays closed: the meter never serves with a
+// view that misses a stopped Organization.
 package main
 
 import (
@@ -123,19 +124,41 @@ func serve() int {
 	defer cancelDrain()
 	go publisher.DrainSpoolLoop(drainCtx, 30*time.Second)
 
-	watchCtx, stopWatch := context.WithCancel(context.Background())
-	defer stopWatch()
-	orgs, err := watchOrganizations(watchCtx)
+	client, err := inClusterClient()
 	if err != nil {
-		slog.Error("the Organization objects cannot be watched", "error", err)
+		slog.Error("no client for the Organization objects", "error", err)
 		return 1
 	}
-	handler, err := meter.NewHandler(meter.Config{Backends: backends, Publisher: publisher, Source: source, Orgs: orgs})
+	slog.Info("model meter starting", "addr", listenAddr, "admin_addr", adminAddr, "backends", len(backends), "nats_url", natsURL)
+	code := serveMeter(listenAddr, adminAddr, meter.Config{Backends: backends, Publisher: publisher, Source: source}, publisher, client, stopSignals())
+	if code != 0 {
+		return code
+	}
+
+	// Drain the spool one last time so that events of the last 30 seconds are not left behind.
+	slog.Info("stopped, draining the spool one last time")
+	cancelDrain()
+	drainOnce, cancelOnce := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelOnce()
+	publisher.DrainSpoolOnce(drainOnce)
+	return 0
+}
+
+// serveMeter serves the admin listener at once, and the proxy listener from the first list of
+// the Organization objects on, until a signal arrives on stop. It returns 1 when a listener or
+// the configuration fails.
+func serveMeter(listenAddr, adminAddr string, cfg meter.Config, publisher *meter.SpoolPublisher, client dynamic.Interface, stop <-chan os.Signal) int {
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	orgs := meter.WatchOrganizations(watchCtx, client)
+	cfg.Orgs = orgs
+	handler, err := meter.NewHandler(cfg)
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)
 		return 1
 	}
 
+	admin := &http.Server{Addr: adminAddr, Handler: meter.NewAdmin(handler, publisher, orgs.Listed), ReadHeaderTimeout: 10 * time.Second}
 	server := &http.Server{
 		Addr:              listenAddr,
 		Handler:           handler,
@@ -145,30 +168,37 @@ func serve() int {
 		WriteTimeout: 300 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
-	admin := &http.Server{Addr: adminAddr, Handler: meter.NewAdmin(handler, publisher), ReadHeaderTimeout: 10 * time.Second}
 	failed := make(chan struct{}, 2)
-	for _, s := range []*http.Server{server, admin} {
+	start := func(s *http.Server) {
 		go func() {
 			if listen(s) != 0 {
 				failed <- struct{}{}
 			}
 		}()
 	}
-	slog.Info("model meter listening", "addr", listenAddr, "admin_addr", adminAddr, "backends", len(backends), "nats_url", natsURL)
+	start(admin)
+	slog.Info("admin listener open, waiting for the first list of the Organization objects", "admin_addr", adminAddr)
+	listed := make(chan struct{})
+	go func() {
+		if orgs.WaitListed(watchCtx) {
+			close(listed)
+		}
+	}()
 
-	// On SIGTERM, drain the spool one last time so that events of the last 30 seconds are not
-	// left behind.
-	select {
-	case <-stopSignals():
-	case <-failed:
-		return 1
+	for waiting := true; waiting; {
+		select {
+		case <-listed:
+			start(server)
+			slog.Info("the Organization objects are listed, proxy listener open", "addr", listenAddr)
+			listed = nil
+		case <-stop:
+			waiting = false
+		case <-failed:
+			return 1
+		}
 	}
-	slog.Info("shutdown signal received, draining the spool one last time")
-	cancelDrain()
-	drainOnce, cancelOnce := context.WithTimeout(context.Background(), 10*time.Second)
-	publisher.DrainSpoolOnce(drainOnce)
-	cancelOnce()
 
+	slog.Info("shutdown signal received")
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelShutdown()
 	for _, s := range []*http.Server{server, admin} {
@@ -179,17 +209,13 @@ func serve() int {
 	return 0
 }
 
-// watchOrganizations watches the Organization objects with the in-cluster credential of the Pod.
-func watchOrganizations(ctx context.Context) (meter.Organizations, error) {
+// inClusterClient returns a client with the in-cluster credential of the Pod.
+func inClusterClient() (dynamic.Interface, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, err
 	}
-	client, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return meter.WatchOrganizations(ctx, client, time.Minute)
+	return dynamic.NewForConfig(cfg)
 }
 
 // stub serves the scripted back end on addr until a signal arrives on stop. It returns 1 when

@@ -339,14 +339,14 @@ checks:
   implemented_by: AIP-131
   delivered_by: AIP-141
 - id: AIP-G05
-  title: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
+  title: Simulation aliases meet the model contract
   owner: AIP
   state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
+  asserts: Simulation aliases meet the model contract
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g05.go
   implemented_by: AIP-131
   delivered_by: AIP-321
@@ -492,6 +492,16 @@ checks:
   asserts: Exemplar agents installed
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g11.go
   delivered_by: AIP-243
+- id: AIP-G23
+  title: The model back end's console answers only behind the sign-in gate
+  owner: AIP
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a sovereign admin opens the model back end's console through the sign-in gate and sees its accounts; without a sign-in, or past the gate from another Pod, nothing of it answers
+  delivered_by: AIP-614
 - id: BSS-G01
   title: Self-service onboarding
   owner: BSS
@@ -761,14 +771,14 @@ checks:
   implementation: scripts/local-pack.sh
   delivered_by: CLD-087
 - id: CLD-G12
-  title: Zero-change plan on a copy of a live Huawei working directory with regenerated variables
+  title: Zero-change plan on a copy of every provider group's working directory, variables regenerated
   owner: CLD
   state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: Zero-change plan on a copy of a live Huawei working directory with regenerated variables
+  asserts: Zero-change plan on a copy of the live working directory of every provider group with regenerated variables
   implementation: scripts/check-zero-change-plan.sh
   delivered_by: CLD-094
 - id: CLD-G13
@@ -806,12 +816,13 @@ checks:
 - id: CLD-G16
   title: The module gate passes on a new cloud
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: The module gate passes on a new cloud
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g16.go
   delivered_by: CLD-204
 - id: CLD-G17
   title: 'provider-identity on the local pack: mint, probe accepted, rotate, revoke, probe rejected'
@@ -1159,12 +1170,13 @@ checks:
 - id: CMP-G29
   title: The three secrets signals equal the objects the secrets area publishes
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The three secrets signals equal the objects the secrets area publishes
+  implementation: tests/acceptance/sovereign/internal/suite/check_secret_signals.go
   delivered_by: CMP-154
 - id: CMP-G30
   title: A break-glass write made through the API raises the region's count by push
@@ -1996,7 +2008,7 @@ checks:
   destructive: false
   needs: []
   proof: running
-  asserts: Public listeners on edge nodes only
+  asserts: Public listeners on edge nodes only; an address is judged only when a port that must be open there answers from the same place first; else it is not judged and fails
   implementation: tests/acceptance/sovereign/internal/suite/check_edge_listeners.go
   delivered_by: NET-186
 - id: NET-G14
@@ -2018,7 +2030,7 @@ checks:
   destructive: false
   needs: []
   proof: running
-  asserts: 'With a WebApplicationFirewall object for a Gateway, journey WAF passes: WAF-1 a benign request returns 200; WAF-2 every request of the corpus tests/waf/corpus/ returns 403 in block mode; WAF-3 the same requests pass and are logged in detect mode; WAF-4 no public path reaches a backend without passing the firewall, and a direct dial to a node address fails; WAF-5 an exclusion whose expires is in the past is rejected at admission. With no object the record prints "no web application firewall in the path".'
+  asserts: 'With a WebApplicationFirewall object for a Gateway, journey WAF passes: WAF-1 a benign request returns 200; WAF-2 every request of the corpus tests/waf/corpus/ returns 403 in block mode; WAF-3 the same requests pass and are logged in detect mode; WAF-4 no public path reaches a backend without passing the firewall, and a direct dial to a node address fails (an address is judged only when a port that must be open there answers from the same place first; else it is not judged and fails); WAF-5 an exclusion whose expires is in the past is rejected at admission. With no object the record prints "no web application firewall in the path".'
   implementation: tests/acceptance/sovereign/internal/suite/check_waf.go
   implemented_by: NET-255
   delivered_by: NET-257
@@ -2063,7 +2075,7 @@ checks:
   destructive: false
   needs: []
   proof: running
-  asserts: For each region, the ExternalIP of its primary control-plane node (the region's name-server address, the contract output control_plane_ips_per_region) answers an SOA query for the Sovereign's domain over UDP and over TCP within 5 seconds, sent from the gate run's machine, outside every network of the Sovereign; no answer offers recursion, and a query for a name outside the Sovereign's zones gets no answer record; a region whose control-plane nodes have no ExternalIP is not measured and fails.
+  asserts: 'For each region, its name-server address (the region''s published edge address where the name servers run on the edge pool, else the outside address of its control plane: the Node''s ExternalIP or, where the Node states none, the installation''s own record) answers an SOA query for the Sovereign''s domain over UDP and over TCP within 5 seconds, sent from the gate run''s machine, outside every network of the Sovereign; no answer offers recursion, and a query for a name outside the Sovereign''s zones gets no answer record; a region with no such address is not measured and fails.'
   implementation: tests/acceptance/sovereign/internal/suite/check_name_servers.go
   delivered_by: NET-185
 - id: PRD-G01
@@ -2618,7 +2630,7 @@ checks:
   destructive: false
   needs: []
   proof: running
-  asserts: The name servers of the parent zone answer for the Sovereign's zone with a referral that names one name server per region, each with glue equal to the ExternalIP of that region's primary control-plane node; the public resolvers 1.1.1.1 and 9.9.9.9 each return the SOA and a probe record of the Sovereign's zone equal to the answer of the Sovereign's own name server within 60 seconds; the wildcard certificate of the Sovereign's zone is Ready, and the DNS-01 solver of its issuer is the webhook whose API host is the Sovereign's own PowerDNS.
+  asserts: 'The name servers of the parent zone answer for the Sovereign''s zone with a referral that names one name server per region, each with glue equal to the address the region''s provider publishes for its name servers (the region''s published edge address where the provider publishes one that serves port 53, whether or not the name servers run on the edge pool; else the outside address of the region''s control plane: the Node''s ExternalIP or, where the Node states none, the installation''s own record); the public resolvers 1.1.1.1 and 9.9.9.9 each return the SOA and a probe record of the Sovereign''s zone equal to the answer of the Sovereign''s own name server within 60 seconds; the wildcard certificate of the Sovereign''s zone is Ready, and the DNS-01 solver of its issuer writes to the region''s own PowerDNS, by the webhook in the one region that writes the zone and by a signed dynamic update, which that PowerDNS forwards to the writer, in every other region.'
   implementation: tests/acceptance/sovereign/internal/suite/check_zone_delegated.go
   implemented_by: SOV-310
   delivered_by: NET-200
@@ -2690,3 +2702,23 @@ checks:
   implementation: tests/acceptance/sovereign/internal/suite/check_svc_proofs.go
   implemented_by: SVC-125
   delivered_by: SVC-135
+- id: SVC-G07
+  title: A product's own notice arrives
+  owner: SVC
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a product's own service account sends a notice of a type that the product registered; the mail arrives with the caller's display name, and the same request from another service account is refused
+  delivered_by: SVC-612
+- id: SVC-G08
+  title: A notice leaves from the product's own sender domain
+  owner: SVC
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a notice of a product with a confirmed sender domain arrives from that domain with SPF, DKIM and DMARC passing, and a domain whose records are missing is not used
+  delivered_by: SVC-613

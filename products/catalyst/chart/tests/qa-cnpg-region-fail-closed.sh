@@ -68,7 +68,7 @@ echo "── #5639 class — qa-fixtures CNPG region fail-closed ──"
 # ─────────────────────────────────────────────────────────────────────────
 if render "$TMP/neg-unset.out"; then
   fail "region unset: render SUCCEEDED — the guard is gone (this is #5639)"
-  grep -n 'openova.io/region' "$TMP/neg-unset.out" | head -4 | sed 's/^/        /'
+  grep -n 'openova.io/region' "$TMP/neg-unset.out" | sed -n '1,4p' | sed 's/^/        /'
 else
   if grep -q 'qaFixtures.cnpgPrimaryRegion is REQUIRED' "$TMP/neg-unset.out"; then
     pass "region unset: render FAILS and names the missing key"
@@ -84,7 +84,7 @@ fi
 # ─────────────────────────────────────────────────────────────────────────
 if render "$TMP/neg-empty.out" --set qaFixtures.cnpgPrimaryRegion=""; then
   fail "region=\"\": render SUCCEEDED — an empty selector matches no node, ever"
-  grep -n 'openova.io/region' "$TMP/neg-empty.out" | head -4 | sed 's/^/        /'
+  grep -n 'openova.io/region' "$TMP/neg-empty.out" | sed -n '1,4p' | sed 's/^/        /'
 else
   pass "region=\"\": render FAILS instead of emitting an empty selector"
 fi

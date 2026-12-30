@@ -86,7 +86,7 @@ unnamed() {
 }
 UNNAMED_BEFORE="$(unnamed)"
 PODMAN=false
-if "$D" --version 2>/dev/null | grep -q -i podman; then PODMAN=true; fi
+if "$D" --version 2>/dev/null | grep -i podman >/dev/null; then PODMAN=true; fi
 TLS=()
 if $PODMAN; then TLS=(--tls-verify=false); fi
 
@@ -101,7 +101,7 @@ yq '.data."model_aliases.json"' "$TMP/cm.yaml" > "$TMP/hf-aliases.json"
 yq '.binaryData."function-test-sample"' "$TMP/cm.yaml" | base64 -d > "$TMP/sample.ogg"
 # The function test's script as Kubernetes hands it to the shell, with its /tmp moved under $TMP/ft.
 helm template speech . --namespace model-serving "${SERVE[@]}" --show-only templates/tests/function-test.yaml \
-  | yq '.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/ft/#g" > "$TMP/ft.sh"
+  | yq '.spec.template.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/ft/#g" > "$TMP/ft.sh"
 NAME="$(yq '.model.servedName' values.yaml)"
 SRC="$(yq '.model.source' values.yaml | sed 's#^hf://##')"
 REV="$(yq '.model.revision' values.yaml)"
@@ -191,7 +191,7 @@ judge() {
   code="$(curl -sS --max-time 300 -o "$TMP/answer.json" -w '%{http_code}' -F "file=@$TMP/sample.ogg;type=audio/ogg" -F "model=$NAME" -F language=en -F response_format=json "$url")"
   [ "$code" = "200" ] || { "$D" logs --tail 40 "$c" >&2 2>&1 || true; fail "$what: POST /v1/audio/transcriptions for $NAME answered $code: $(head -c 300 "$TMP/answer.json")"; }
   text="$(jq -r 'if (.text | type) == "string" then .text else "" end' "$TMP/answer.json")"
-  printf '%s' "$text" | tr '[:upper:]' '[:lower:]' | grep -q -F americans || fail "$what: the transcription lacks the sample's word (americans): $(head -c 300 "$TMP/answer.json")"
+  printf '%s' "$text" | tr '[:upper:]' '[:lower:]' | grep -F americans >/dev/null || fail "$what: the transcription lacks the sample's word (americans): $(head -c 300 "$TMP/answer.json")"
   echo "  $what: $NAME transcribed the sample in $((SECONDS - t0)) seconds, the model load included: $text"
   # The rendered function test, run as its Pod runs it, against this server: it must pass.
   mkdir -p "$TMP/ft"

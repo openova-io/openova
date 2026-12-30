@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,13 +18,14 @@ const (
 
 // fakeRegistry holds each version once, as an OCI registry with immutable tags does.
 type fakeRegistry struct {
-	versions map[string][]published
-	count    map[string]int
-	order    []string       // "<dir> <version>" of each publish, in the order they are made
-	signed   map[string]int // the versions signed again when used again
-	checkErr error          // what the start check's write returns
-	readOnly bool           // the token may read and not write: the start check's write fails
-	probes   int            // the start check's writes to the scratch repository
+	versions  map[string][]published
+	count     map[string]int
+	order     []string                   // "<dir> <version>" of each publish, in the order they are made
+	signed    map[string]int             // the versions signed again when used again
+	checkErr  error                      // what the start check's write returns
+	readOnly  bool                       // the token may read and not write: the start check's write fails
+	probes    int                        // the start check's writes to the scratch repository
+	onPublish func(worktree, dir string) // called before each publish
 }
 
 func (r *fakeRegistry) Check() (string, error) {
@@ -49,7 +51,15 @@ func (r *fakeRegistry) List(_, dir string) ([]published, error) {
 	return append([]published(nil), r.versions[dir]...), nil
 }
 
-func (r *fakeRegistry) Sign(_, dir, version string) error {
+var fakeDirs = map[string]string{"bp-app": appDir, "bp-catalyst-platform": umbrellaDir}
+
+func (r *fakeRegistry) Holds(name, version string) (held, error) {
+	h := r.hash(fakeDirs[name], version)
+	return held{there: h != "", hash: h}, nil
+}
+
+func (r *fakeRegistry) Sign(name, version string) error {
+	dir := fakeDirs[name]
 	if r.hash(dir, version) == "" {
 		return fmt.Errorf("%s %s is not published", dir, version)
 	}
@@ -57,7 +67,10 @@ func (r *fakeRegistry) Sign(_, dir, version string) error {
 	return nil
 }
 
-func (r *fakeRegistry) Publish(_, dir, version, hash string) error {
+func (r *fakeRegistry) Publish(worktree, dir, version, hash string) error {
+	if r.onPublish != nil {
+		r.onPublish(worktree, dir)
+	}
 	for _, p := range r.versions[dir] {
 		if p.Version == version {
 			return fmt.Errorf("%s %s is published already", dir, version)
@@ -115,6 +128,7 @@ func cutFixture(t *testing.T, pr map[string]string, appSeed string) *fixture {
 	t.Helper()
 	needTools(t, "python3")
 	setGitEnv(t)
+	t.Setenv(runnerPushMode, "") // these tests run on the repository's runner too
 	_, work := scratchRemote(t)
 	for name, text := range map[string]string{
 		appDir + "/Chart.yaml":                 "apiVersion: v2\nname: bp-app\nversion: 1.0.0\n",
@@ -482,6 +496,51 @@ func TestCutGuardFailureStopsBeforePush(t *testing.T) {
 	if pending := f.ref(t, "release/pending"); pending != f.d1 {
 		t.Errorf("release/pending is %s after a failing guard, want it untouched at %s", pending, f.d1)
 	}
+	if len(f.reg.order) != 0 {
+		t.Errorf("a refused cut published %v, want nothing", f.reg.order)
+	}
+}
+
+// The charts are published after the guards from a clean checkout of the commit: what a guard
+// leaves behind (built dependencies, a changed file) is in no package.
+func TestCutPublishesACleanCheckoutAfterTheGuards(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	o := f.options(t)
+	o.guards = []string{"mkdir -p " + appDir + "/charts && echo x > " + appDir + "/charts/left.tgz && echo x >> " + appDir + "/values.yaml"}
+	seen := 0
+	f.reg.onPublish = func(worktree, dir string) {
+		seen++
+		if left := mustGit(t, worktree, "status", "--porcelain", "--ignored"); left != "" {
+			t.Errorf("%s is packaged from a checkout that is not the commit:\n%s", dir, left)
+		}
+	}
+	if _, err := cut(o); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 2 {
+		t.Errorf("%d charts published, want 2", seen)
+	}
+}
+
+// A main that moved while the guards ran starts the cut again before anything is published: the
+// first attempt's commit could not have landed.
+func TestCutPublishesNothingForAMainThatMovedDuringTheGuards(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	o := f.options(t)
+	moved := false
+	o.fail = func(step string) error {
+		if step == "guards" && !moved {
+			moved = true
+			f.onMain(t, "feat: merged during the guards", map[string]string{appDir + "/templates/app.yaml": "kind: ConfigMap\nmetadata: {name: two}\n"})
+		}
+		return nil
+	}
+	if _, err := cut(o); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{appDir + " 1.0.1", umbrellaDir + " 1.4.1"}; strings.Join(f.reg.order, ", ") != strings.Join(want, ", ") {
+		t.Errorf("published %q, want %q: nothing of the attempt that could not land", f.reg.order, want)
+	}
 }
 
 // A dry run makes and judges the one commit, reads the registry, and changes no ref and no chart.
@@ -510,6 +569,76 @@ func TestCutDryRunPushesAndPublishesNothing(t *testing.T) {
 	}
 }
 
+// noGitIdentity takes away every git identity the process could have, as on a runner whose
+// checkout has no git identity configured: no author or committer variable, no EMAIL, no global
+// or system config, and no address guessed from the host's names (user.useConfigOnly).
+func noGitIdentity(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL":  os.DevNull,
+		"GIT_CONFIG_SYSTEM":  os.DevNull,
+		"HOME":               t.TempDir(),
+		"XDG_CONFIG_HOME":    t.TempDir(),
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "user.useConfigOnly",
+		"GIT_CONFIG_VALUE_0": "true",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+// wantReleaseWriter fails unless commit's author and committer are both releaseWriter.
+func wantReleaseWriter(t *testing.T, dir, commit, what string) {
+	t.Helper()
+	want := releaseWriter.name + " <" + releaseWriter.email + ">"
+	for _, format := range []string{"%an <%ae>", "%cn <%ce>"} {
+		if got := mustGit(t, dir, "log", "-1", "--format="+format, commit); got != want {
+			t.Errorf("%s %s: %s is %q, want %q", what, short(commit), format, got, want)
+		}
+	}
+}
+
+// The cut states the identity of its commits itself: with no git identity in the environment or
+// the config, a dry run and a pushed, signed cut both make their commits (the rounds, the cut's,
+// the drop of release/pending), and each carries releaseWriter as author and committer.
+func TestCutCommitsAsTheReleaseWriterWithNoGitIdentity(t *testing.T) {
+	t.Run("dry run", func(t *testing.T) {
+		f := cutFixture(t, appPR, "1.0.0")
+		o := f.options(t)
+		o.dry, o.reg = true, dryRegistry{registry: f.reg, w: logWriter{t}}
+		noGitIdentity(t)
+		sha, err := cut(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sha == f.p {
+			t.Fatalf("the dry run made no commit over %s", f.p)
+		}
+		wantReleaseWriter(t, f.work, sha, "the dry run's commit")
+	})
+	t.Run("pushed and signed", func(t *testing.T) {
+		f := cutFixture(t, appPR, "1.0.0")
+		f.writer(t)
+		o := f.signed(t)
+		noGitIdentity(t)
+		sha, err := cut(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main := f.ref(t, "main"); main != sha {
+			t.Fatalf("main is %s, want the cut %s", main, sha)
+		}
+		wantReleaseWriter(t, f.work, sha, "the cut on main")
+		wantReleaseWriter(t, f.work, f.ref(t, "release/pending"), "the drop of release/pending")
+	})
+}
+
 // An absent release/pending is not made by the cut; the first image move makes it.
 func TestCutLeavesAnAbsentPendingAbsent(t *testing.T) {
 	f := cutFixture(t, appPR, "1.0.0")
@@ -523,6 +652,36 @@ func TestCutLeavesAnAbsentPendingAbsent(t *testing.T) {
 	}
 	if pending := f.ref(t, "release/pending"); pending != "" {
 		t.Errorf("release/pending is %s after a cut without it, want it absent", pending)
+	}
+}
+
+// No git command of a hold or a cut leaves background maintenance behind: its worktree prune can
+// delete the entry of the cut's work tree while git worktree add still makes it.
+func TestCutStartsNoGitMaintenance(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	// The remote is a local folder, so the git that receives a push is in the trace too; its
+	// maintenance is the remote's and has no work tree of the cut.
+	mustGit(t, mustGit(t, f.work, "remote", "get-url", "origin"), "config", "receive.autogc", "false")
+	traces := t.TempDir()
+	t.Setenv("GIT_TRACE", filepath.Join(traces, "git.log"))
+	writeFile(t, f.work, appDir+"/values.yaml", appValues("1.2.5", "c"))
+	holdPins(t, f.work, "2026-12-18T01:00:00Z", "deploy: app 1.2.5", appDir+"/values.yaml")
+	if _, err := cut(f.options(t)); err != nil {
+		t.Fatal(err)
+	}
+	trace, err := fs.ReadFile(os.DirFS(traces), "git.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"git fetch ", "git worktree add "} {
+		if !strings.Contains(string(trace), want) {
+			t.Fatalf("the trace holds no %q: it did not see the cut's git", want)
+		}
+	}
+	for _, l := range strings.Split(string(trace), "\n") {
+		if strings.Contains(l, "maintenance run") || strings.Contains(l, "gc --auto") {
+			t.Errorf("a git command of the tool started maintenance: %s", l)
+		}
 	}
 }
 

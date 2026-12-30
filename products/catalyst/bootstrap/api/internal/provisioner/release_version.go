@@ -17,7 +17,8 @@
 // (CATALYST_RELEASE_CANDIDATES, off by default): elsewhere it is refused,
 // even though its signature verifies. For a candidate the parent writes the
 // address of that repository into the child's variables document as the kit
-// key CATALOG_URL.
+// key CATALOG_URL: the address it read itself, or, when the child cannot sign
+// in there, the one at the child's origin registry (catalogAtOrigin).
 //
 // Before it accepts, the parent reads what the registry holds: the kit's
 // manifest at the tag (its digest), and the cosign signature stored beside it
@@ -59,6 +60,22 @@ import (
 // parent writes it (a create request cannot set it: it is no settable kit key).
 const CatalogKitKey = "CATALOG_URL"
 
+// catalogAtOrigin is the address at which the child of v reads the kit that
+// catalog names at the registry host of its parent. That registry asks for a
+// login, and the child has none at first boot: the Secret with it comes from
+// the kit. So the child reads the kit where it reads every other name of host,
+// at its origin address and through the proxy project of host, which answers
+// without a login. An address at another registry, or at one without a proxy
+// project, stays as it is.
+func catalogAtOrigin(catalog, host string, v upstream.Variables) string {
+	path, atHost := strings.CutPrefix(catalog, "https://"+host+"/")
+	project, origin := v.ProxyProjects[host], v.OriginProxyEndpoints[host]
+	if !atHost || project == "" || origin == "" {
+		return catalog
+	}
+	return origin + "/" + project + "/" + path
+}
+
 // ReleaseSource is where this parent reads the release a create installs.
 type ReleaseSource struct {
 	// Scheme, Host and ReleasePath: the registry and the release repository
@@ -76,7 +93,8 @@ type ReleaseSource struct {
 	Running func(ctx context.Context) (string, error)
 	Client  *http.Client
 	// User and Password, when User is set, sign in to the token realm the
-	// registry names: a region's own registry keeps the release private.
+	// registry names, for a registry that keeps the release private. Neither
+	// is ever part of an error of this source.
 	User, Password string
 }
 
@@ -113,15 +131,25 @@ func RunningRelease(cs kubernetes.Interface) func(ctx context.Context) (string, 
 	}
 }
 
+// releasePullUser is the user name of the pull login a parent holds for the
+// registry of its releases, the one opentofu/docker-credential-catalyst-ghcr
+// signs in with.
+const releasePullUser = "openova-bot"
+
 // NewReleaseSource is the source of a parent described by legacyOwnVariables:
 // the registry and the release repository its children read, the committed
-// release key, the candidates repository candidates ("" for none) and the
-// reader of the release it runs.
-func NewReleaseSource(candidates string, running func(ctx context.Context) (string, error)) *ReleaseSource {
+// release key, the candidates repository candidates ("" for none), the pull
+// token the parent holds for that registry (blank: it reads without a login)
+// and the reader of the release it runs.
+func NewReleaseSource(candidates, pullToken string, running func(ctx context.Context) (string, error)) *ReleaseSource {
 	_, own, _ := legacyOwnVariables("https://console.parent.invalid")
 	key, _ := base64.StdEncoding.DecodeString(upstream.ReleasePublicKeyB64())
-	return &ReleaseSource{Scheme: "https", Host: own.LocalRegistryHost, ReleasePath: own.PathRelease, CandidatesPath: strings.Trim(strings.TrimSpace(candidates), "/"),
+	s := &ReleaseSource{Scheme: "https", Host: own.LocalRegistryHost, ReleasePath: own.PathRelease, CandidatesPath: strings.Trim(strings.TrimSpace(candidates), "/"),
 		PublicKey: key, Running: running, Client: &http.Client{Timeout: 30 * time.Second}}
+	if pullToken = strings.TrimSpace(pullToken); pullToken != "" {
+		s.User, s.Password = releasePullUser, pullToken
+	}
+	return s
 }
 
 // ReleaseRefusal is a create the release check refuses: the HTTP status, a
@@ -139,7 +167,8 @@ func refuse(status int, code, format string, args ...any) *ReleaseRefusal {
 
 // Resolve decides the release req installs and checks it at the registry. On
 // success req.ReleaseVersion holds it and, for a candidate, req.KitKeys holds
-// CATALOG_URL. On refusal req is unchanged and the error is a *ReleaseRefusal.
+// CATALOG_URL, the address it was checked at (childVariables writes the one
+// each region reads). On refusal req is unchanged and the error is a *ReleaseRefusal.
 func (s *ReleaseSource) Resolve(ctx context.Context, req *Request) error {
 	v := strings.TrimSpace(req.ReleaseVersion)
 	if v == "" {
@@ -282,8 +311,7 @@ func releaseKey(p []byte) (*ecdsa.PublicKey, error) {
 }
 
 // registryClient reads one repository of the registry of s with the
-// distribution API, taking an anonymous bearer token when the registry asks
-// for one.
+// distribution API, taking a bearer token when the registry asks for one.
 type registryClient struct {
 	s     *ReleaseSource
 	repo  string
@@ -327,7 +355,8 @@ func (c *registryClient) get(ctx context.Context, path string, manifest bool) (i
 
 var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// bearer takes an anonymous pull token from the realm a 401 names.
+// bearer takes a pull token from the realm a 401 names, with the login of the
+// source when it has one and without a login when it has none.
 func (c *registryClient) bearer(ctx context.Context, challenge string) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
 		return "", fmt.Errorf("the registry asks for %q, not a bearer token", challenge)

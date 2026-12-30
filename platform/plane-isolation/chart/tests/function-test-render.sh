@@ -23,7 +23,7 @@ helm template plane-isolation . --namespace catalyst-system --set renderUncondit
 python3 "$CHECK" --chart bp-plane-isolation --release plane-isolation < "$TMP/default.yaml"
 helm template plane-isolation . --namespace catalyst-system --api-versions cilium.io/v2 --show-only "$TEST" > "$TMP/default-test.yaml"
 sh "$CHART_DIR/../../../scripts/check-kube-access-rendered.sh" "$TMP/default-test.yaml" || fail "the test hook runs kubectl before it sets up its API access through kube-access-lib"
-grep -A1 -F -- '- name: TARGET_PORT' "$TMP/default-test.yaml" | grep -q -F 'value: "7800"' || fail "the test does not probe Keycloak's cluster transport, Pod port 7800 (8080, the issuer, is open to every source by design)"
+grep -A1 -F -- '- name: TARGET_PORT' "$TMP/default-test.yaml" | grep -F 'value: "7800"' >/dev/null || fail "the test does not probe Keycloak's cluster transport, Pod port 7800 (8080, the issuer, is open to every source by design)"
 grep -q -F 'resourceNames: ["keycloak"]' "$TMP/default-test.yaml" || fail "the test Role is not limited to the Endpoints keycloak"
 grep -q -F 'kind: CiliumNetworkPolicy' "$TMP/default-test.yaml" || fail "no egress policy for the test Pod"
 # helm-controller keys a release's test results by hook name, and Helm keeps the CiliumNetworkPolicy after the Pod: under
@@ -42,11 +42,11 @@ sys.exit(1)
 PY
 python3 - "$TMP/default.yaml" <<'PY' || fail "the test Pod is not in the namespace default, or its Role is not in keycloak"
 import sys, yaml
-want = {("Pod", "default"), ("ServiceAccount", "default"), ("Role", "keycloak"), ("RoleBinding", "keycloak")}
+want = {("Job", "", "default"), ("ServiceAccount", "-account", "default"), ("Role", "-role", "keycloak"), ("RoleBinding", "-rolebinding", "keycloak")}
 got = set()
 for d in yaml.safe_load_all(open(sys.argv[1])):
-    if d and d["metadata"].get("name") == "plane-isolation-function-test":
-        got.add((d["kind"], d["metadata"].get("namespace")))
+    if d and d["kind"] in {w[0] for w in want} and d["metadata"].get("name", "").startswith("plane-isolation-function-test"):
+        got.add((d["kind"], d["metadata"]["name"].removeprefix("plane-isolation-function-test"), d["metadata"].get("namespace")))
 sys.exit(0 if got == want else 1)
 PY
 
@@ -64,10 +64,8 @@ echo "[function-test] Case 4: enabled=false renders no test"
 helm template plane-isolation . --namespace catalyst-system --set enabled=false > "$TMP/off.yaml"
 python3 "$CHECK" --chart bp-plane-isolation --release plane-isolation --absent < "$TMP/off.yaml"
 
-echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/default-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template plane-isolation . --namespace catalyst-system --set functionTest.timeoutSeconds=1800 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 1800' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=1800 the test Pod does not end at 1800 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for a target that comes up late, fails one that never does, and still fails a target it reaches"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -75,7 +73,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a target 
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

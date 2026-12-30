@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 // hashAnnotation is the Chart.yaml annotation a chart version is published with: the content hash
@@ -18,12 +20,11 @@ import (
 const hashAnnotation = "openova.io/content-hash"
 
 var (
-	chartNameLine = regexp.MustCompile(`(?m)^name:[ \t]*["']?([^"'\s#]+)`)
-	hashLine      = regexp.MustCompile(`(?m)^[ \t]+["']?openova\.io/content-hash["']?:[ \t]*["']?([0-9a-f]{64})`)
-	digestLine    = regexp.MustCompile(`(?m)^Digest:[ \t]*(sha256:[0-9a-f]{64})[ \t]*$`)
-	semverTag     = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
-	dependencies  = regexp.MustCompile(`(?m)^dependencies:[ \t]*(#.*)?\n(?:[ \t]*(?:#.*)?\n)*[ \t]*- `)
-	annotations   = regexp.MustCompile(`(?m)^annotations:(.*)$`)
+	hashLine     = regexp.MustCompile(`(?m)^[ \t]+["']?openova\.io/content-hash["']?:[ \t]*["']?([0-9a-f]{64})`)
+	digestLine   = regexp.MustCompile(`(?m)^Digest:[ \t]*(sha256:[0-9a-f]{64})[ \t]*$`)
+	semverTag    = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	dependencies = regexp.MustCompile(`(?m)^dependencies:[ \t]*(#.*)?\n(?:[ \t]*(?:#.*)?\n)*[ \t]*- `)
+	annotations  = regexp.MustCompile(`(?m)^annotations:(.*)$`)
 )
 
 // runner starts a program in dir and returns what it printed, standard output and error together.
@@ -57,12 +58,20 @@ type ociRegistry struct {
 	syft    string // the syft program the SBOM is made with
 	tmp     string // where the packages and SBOMs are written
 	run     runner
+	log     io.Writer // where a wait for the registry is said; nil says nothing
 }
 
-func newOCIRegistry(repo, signKey string, keyless bool, syft, tmp string, run runner) (ociRegistry, error) {
+// newOCIRegistry checks the registry's name and the way a cut signs. A dry cut (dry) only reads the
+// registry, its versions and the hash of the top one; batch wraps it in dryRegistry, which says what
+// it would publish and sign and does neither, so it takes no key and no OIDC token: a dry cut that
+// demanded either refused before its first read (#11208).
+func newOCIRegistry(repo, signKey string, keyless, dry bool, syft, tmp string, run runner) (ociRegistry, error) {
 	host, org, ok := strings.Cut(strings.TrimPrefix(repo, "oci://"), "/")
 	if !strings.HasPrefix(repo, "oci://") || !ok || host != "ghcr.io" || org == "" || strings.Contains(org, "/") {
 		return ociRegistry{}, fmt.Errorf("the registry %q is not oci://ghcr.io/<org>: the versions are listed through the GitHub packages API", repo)
+	}
+	if dry {
+		return ociRegistry{repo: repo, org: org, syft: syft, tmp: tmp, run: run}, nil
 	}
 	if signKey == "" && !keyless {
 		return ociRegistry{}, errors.New("no way to sign: neither a release key nor an OIDC token (ACTIONS_ID_TOKEN_REQUEST_URL)")
@@ -76,7 +85,7 @@ func chartName(worktree, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m := chartNameLine.FindSubmatch(text)
+	m := publishedcharts.NameLine.FindSubmatch(text)
 	if m == nil {
 		return "", refuse("%s/Chart.yaml has no top-level name: line", dir)
 	}
@@ -93,18 +102,25 @@ var probeNow = time.Now
 // probeTag is the tag of a version the start check writes: 0.0.0-probe.<the Unix second it is made>.
 var probeTag = regexp.MustCompile(`^0\.0\.0-probe\.([0-9]+)$`)
 
+// versionID is the id the packages API gives a version of a package; it deletes a version by it.
+var versionID = regexp.MustCompile(`^[0-9]+$`)
+
+var errNoVersionIDs = errors.New("the list of its versions has no version ids to delete by")
+
 // Check proves that the login the cut publishes with may WRITE to the registry, with the smallest
 // real write it takes: a chart of one Chart.yaml, packaged and pushed to the scratch repository
 // <repo>/release-cut-probe at a version of this moment, then deleted again (the version, or the
 // package when no other version is left in it: GitHub refuses to delete a package's last version).
 // A token that may only read refuses the push, and the cut is refused before it writes.
 //
-// The probe never stays behind. The delete is deferred, so it runs on every path once the push is
-// tried, also when the push reports a failure (a push can store the version and fail after it, on a
-// timeout of the reply). A probe an earlier check left (a cut stopped between its push and its
-// delete, or a delete the API refused) is deleted by the next check: each check deletes every probe
-// version older than its own with its own. A delete that fails is a note to print, not a refusal:
-// the write was proven, and the next check deletes what is left.
+// The probe is deleted wherever the packages API gives the versions' ids. The repository's own
+// runner answers that list from the registry's tags, which have no id, and its token may not delete
+// a package: there the probe stays, and the note says so. The delete is deferred, so it runs on
+// every path once the push is tried, also when the push reports a failure (a push can store the
+// version and fail after it, on a timeout of the reply). A probe an earlier check left (a cut
+// stopped between its push and its delete, or a delete the API refused) is deleted by the next
+// check that has the ids: each check deletes every probe version older than its own with its own. A
+// delete that fails is a note to print, not a refusal: the write was proven.
 func (r ociRegistry) Check() (note string, err error) {
 	dir, err := os.MkdirTemp(r.tmp, "probe-")
 	if err != nil {
@@ -130,13 +146,15 @@ func (r ociRegistry) Check() (note string, err error) {
 		case err != nil:
 			// The push failed: what it may have stored is deleted when the API lets it; the
 			// refusal is the push's.
+		case errors.Is(derr, errNoVersionIDs):
+			note = fmt.Sprintf("the start check wrote %s/%s:%s and it stays there: %v; nothing installs it", r.repo, probeChart, version, derr)
 		case derr != nil:
 			note = fmt.Sprintf("the start check wrote %s/%s:%s and could not delete it (%v); the next start check deletes it", r.repo, probeChart, version, derr)
 		case !found:
 			note = fmt.Sprintf("the start check wrote %s/%s:%s and the packages API does not list it; the next start check deletes it", r.repo, probeChart, version)
 		}
 	}()
-	if _, err := r.run("", "helm", "push", filepath.Join(dir, probeChart+"-"+version+".tgz"), r.repo); err != nil {
+	if _, _, err := r.push("", filepath.Join(dir, probeChart+"-"+version+".tgz"), probeChart, version, ""); err != nil {
 		return "", fmt.Errorf("the push of %s/%s:%s: %v", r.repo, probeChart, version, err)
 	}
 	return "", nil
@@ -146,7 +164,8 @@ func (r ociRegistry) Check() (note string, err error) {
 // start check wrote at the second stamp or before (this check's own and any an earlier check left);
 // the package itself when no other version is in it (the API refuses to delete a package's last
 // version). A probe of a later second is another check's, running now, and is left to it. found is
-// whether this check's own version is listed; a package the API does not know holds nothing.
+// whether this check's own version is listed; a package the API does not know holds nothing. A list
+// that names a probe without the id of its version is errNoVersionIDs, and no delete is asked for.
 func (r ociRegistry) deleteProbes(stamp int64) (found bool, err error) {
 	pkg := "/orgs/" + r.org + "/packages/container/" + probeChart
 	out, err := r.run("", "gh", "api", pkg+"/versions", "--paginate", "--jq", `.[] | "\(.id) \(.metadata.container.tags | join(","))"`)
@@ -173,6 +192,9 @@ func (r ociRegistry) deleteProbes(stamp int64) (found bool, err error) {
 				continue
 			}
 			if at, perr := strconv.ParseInt(m[1], 10, 64); perr == nil && at <= stamp {
+				if !versionID.MatchString(f[0]) {
+					return false, errNoVersionIDs
+				}
 				found = found || at == stamp
 				ids = append(ids, f[0])
 				break
@@ -194,13 +216,8 @@ func (r ociRegistry) deleteProbes(stamp int64) (found bool, err error) {
 	return found, err
 }
 
-// List is every version tag of the chart; the highest carries the content hash it was published
-// with (the only one a cut can use again: a cut publishes above every version listed).
-func (r ociRegistry) List(worktree, dir string) ([]published, error) {
-	name, err := chartName(worktree, dir)
-	if err != nil {
-		return nil, err
-	}
+// tags are the tags of the chart's package, none when it was never published.
+func (r ociRegistry) tags(name string) ([]string, error) {
 	out, err := r.run("", "gh", "api", "/orgs/"+r.org+"/packages/container/"+name+"/versions",
 		"--paginate", "--jq", ".[].metadata.container.tags[]?")
 	if err != nil {
@@ -209,26 +226,91 @@ func (r ociRegistry) List(worktree, dir string) ([]published, error) {
 		}
 		return nil, err
 	}
+	return strings.Fields(out), nil
+}
+
+// Holds reads the version as an installation pulls it. The registry says "not found" for a version
+// of a package it has; for a package it has never held it may refuse the login instead, and then
+// the list of the package's tags tells the two apart. Any other failure is an error, never "absent".
+//
+// A version a cut published (it carries the content hash) is unsigned while the signature or the
+// attestation of its digest is not among the package's tags: the cut stopped between its push and
+// them. A version without the hash is none of a cut's: the cut does not vouch for it.
+func (r ociRegistry) Holds(name, version string) (held, error) {
+	out, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", version)
+	if err == nil {
+		h := held{there: true}
+		m := hashLine.FindStringSubmatch(out)
+		if m == nil {
+			return h, nil
+		}
+		h.hash = m[1]
+		digest := digestLine.FindStringSubmatch(out)
+		if digest == nil {
+			return held{}, fmt.Errorf("helm show chart %s %s printed no digest, so whether it is signed cannot be read", name, version)
+		}
+		tags, err := r.tags(name)
+		if err != nil {
+			return held{}, err
+		}
+		sig, att := signedTags(digest[1])
+		h.unsigned = !contains(tags, sig) || !contains(tags, att)
+		return h, nil
+	}
+	if strings.Contains(out, "/"+name+":"+version+": not found") {
+		return held{}, nil
+	}
+	if tags, terr := r.tags(name); terr == nil && len(tags) == 0 {
+		return held{}, nil
+	}
+	return held{}, err
+}
+
+// notAChart is what helm says of a tag that holds something else than a chart, a container image
+// pushed under the chart's name for example.
+const notAChart = "manifest does not contain minimum number of descriptors"
+
+// List is every version tag of the chart; the highest carries the content hash it was published
+// with (the only one a cut can use again: a cut publishes above every version listed). The tags are
+// read from the highest down to the first that is a chart: one above it that is no chart is no
+// version of the chart and is left out. A tag below it is not read.
+func (r ociRegistry) List(worktree, dir string) ([]published, error) {
+	name, err := chartName(worktree, dir)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := r.tags(name)
+	if err != nil {
+		return nil, err
+	}
 	var list []published
-	top := -1
-	for _, tag := range strings.Fields(out) {
+	for _, tag := range tags {
 		if !semverTag.MatchString(tag) {
 			continue // a signature or attestation tag
 		}
 		list = append(list, published{Version: tag})
-		if top < 0 || compareSemver(tag, list[top].Version) > 0 {
-			top = len(list) - 1
+	}
+	for len(list) > 0 {
+		top := 0
+		for i := range list {
+			if compareSemver(list[i].Version, list[top].Version) > 0 {
+				top = i
+			}
 		}
-	}
-	if top < 0 {
-		return list, nil
-	}
-	show, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", list[top].Version)
-	if err != nil {
-		return nil, err
-	}
-	if m := hashLine.FindStringSubmatch(show); m != nil {
-		list[top].Hash = m[1]
+		show, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", list[top].Version)
+		if err == nil {
+			if m := hashLine.FindStringSubmatch(show); m != nil {
+				list[top].Hash = m[1]
+			}
+			break
+		}
+		if !strings.Contains(show, notAChart) {
+			return nil, err
+		}
+		if r.log != nil {
+			say(r.log, "batch: %s %s in the registry is no chart; it is left out of the chart's versions\n", name, list[top].Version)
+		}
+		list = append(list[:top], list[top+1:]...)
 	}
 	return list, nil
 }
@@ -298,14 +380,16 @@ func keepTracked(worktree, dir string) (func() error, error) {
 }
 
 // Publish packages the chart folder of the checkout with the content-hash annotation, pushes it,
-// signs it and attests its SBOM. The checkout is left as it was.
+// signs it and attests its SBOM. The checkout is left as it was. Right before the push the registry
+// is read for that very version: one it holds with this content is signed and not pushed again, and
+// one it holds with any other content refuses the cut (a push would replace it under its tag).
 func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 	file := filepath.Join(worktree, dir, "Chart.yaml")
 	orig, err := os.ReadFile(filepath.Clean(file))
 	if err != nil {
 		return err
 	}
-	name := chartNameLine.FindSubmatch(orig)
+	name := publishedcharts.NameLine.FindSubmatch(orig)
 	if name == nil {
 		return refuse("%s/Chart.yaml has no top-level name: line", dir)
 	}
@@ -342,25 +426,30 @@ func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 	if _, err := os.Stat(tgz); err != nil {
 		return fmt.Errorf("helm package wrote no %s: %w", tgz, err)
 	}
-	out, err := r.run(worktree, "helm", "push", tgz, r.repo)
+	h, err := r.Holds(string(name[1]), version)
+	if err != nil {
+		return fmt.Errorf("whether the registry holds %s %s could not be read before its push: %w", name[1], version, err)
+	}
+	if h.there {
+		if h.hash != hash {
+			return heldTwice(string(name[1]), version, h.hash, hash)
+		}
+		return r.Sign(string(name[1]), version)
+	}
+	digest, held, err := r.push(worktree, tgz, string(name[1]), version, hash)
 	if err != nil {
 		return err
 	}
-	digest := digestLine.FindStringSubmatch(out)
-	if digest == nil {
-		return fmt.Errorf("helm push %s printed no digest: %s", tgz, strings.TrimSpace(out))
+	if held {
+		return r.Sign(string(name[1]), version)
 	}
-	return r.sign(strings.TrimPrefix(r.repo, "oci://")+"/"+string(name[1])+"@"+digest[1], tgz)
+	return r.sign(strings.TrimPrefix(r.repo, "oci://")+"/"+string(name[1])+"@"+digest, tgz)
 }
 
 // Sign signs again a version the registry holds and a cut uses again: a cut that stopped between
 // the push and the signature leaves no chart unsigned once it runs again (a second signature of a
 // signed chart is harmless).
-func (r ociRegistry) Sign(worktree, dir, version string) error {
-	name, err := chartName(worktree, dir)
-	if err != nil {
-		return err
-	}
+func (r ociRegistry) Sign(name, version string) error {
 	out, err := r.run("", "helm", "pull", r.repo+"/"+name, "--version", version, "--destination", r.tmp)
 	if err != nil {
 		return err
@@ -380,12 +469,12 @@ func (r ociRegistry) Sign(worktree, dir, version string) error {
 // both), then the SPDX SBOM of the package attested.
 func (r ociRegistry) sign(image, tgz string) error {
 	if r.keyless {
-		if _, err := r.run("", "cosign", "sign", "--yes", image); err != nil {
+		if err := r.cosign(image, "sign", "--yes"); err != nil {
 			return err
 		}
 	}
 	if r.signKey != "" {
-		if _, err := r.run("", "cosign", "sign", "--yes", "--key", r.signKey, "--tlog-upload=false", image); err != nil {
+		if err := r.cosign(image, "sign", "--yes", "--key", r.signKey, "--tlog-upload=false"); err != nil {
 			return err
 		}
 	}
@@ -407,8 +496,7 @@ func (r ociRegistry) sign(image, tgz string) error {
 	if !r.keyless {
 		args = append(args, "--key", r.signKey, "--tlog-upload=false")
 	}
-	_, err = r.run("", "cosign", append(args, "--type", "spdxjson", "--predicate", sbom, image)...)
-	return err
+	return r.cosign(image, append(args, "--type", "spdxjson", "--predicate", sbom)...)
 }
 
 // logRunner writes each program it starts to w.

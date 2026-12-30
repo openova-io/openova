@@ -24,7 +24,7 @@ openbao:
   # The platform's in-cluster address of OpenBao (platform/openbao/chart/values.yaml): the mount
   # driver and the registrar both use it. The registrar accepts plain http only to a Service of the
   # cluster (.svc, .svc.cluster.local) and https anywhere else.
-  addr: http://openbao.openbao.svc.cluster.local:8200
+  addr: https://openbao.openbao.svc.cluster.local:8202
   # The role of the database binding.
   role: workload
   # The role whose policy issues the serving certificate (pki-partner/issue/fingate-server).

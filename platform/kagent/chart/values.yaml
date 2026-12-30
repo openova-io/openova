@@ -61,7 +61,9 @@ harnessImages:
 # The controller's database. The URLs are in the ConfigMap kagent-database and
 # carry no password: the credential is a Pod Certificate per database user
 # (signer postgres.podcert.ate.dev/identity), kagent_owner_user and
-# kagent_readwrite_user. service is the read-write Service; namespace "" is the
+# kagent_readwrite_user. service is the read-write Service, <server name>-rw: a
+# server ordered through the platform carries the name of its Application;
+# namespace "" is the
 # Organization's namespace.
 database:
   service: postgres-rw
@@ -163,8 +165,8 @@ substrate-atelet:
   # The release of the Substrate, whose plain names the node agent uses.
   substrateReleaseName: substrate
   # The Substrate's object store (rustfs in ate-system), as upstream: the access
-  # key is read from the Secret kagent-rustfs-credentials, which the install of
-  # the runtime creates; this chart renders no Secret.
+  # key is read from the Secret kagent-rustfs-credentials, which the release of
+  # the Substrate writes from OpenBao (generatedSecrets below).
   objectStore:
     backend: s3
     endpoint: http://rustfs.ate-system.svc:9000
@@ -176,6 +178,39 @@ substrate-atelet:
     repository: proxy-ghcr/kagent-dev/substrate
     tag: ""
 
+# The database of the Substrate's API server (templates/postgres.yaml), one
+# CloudNativePG Cluster in each region.
+cnpg:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage and the
+  # region from the environment; the key pair is the reflected copy of that
+  # Secret in the release's namespace.
+  backup:
+    schedule: "0 0 2 * * *"
+    retentionPolicy: "30d"
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      secretName: object-storage
+  cluster:
+    instances: 1
+    image:
+      # In the registry of the Substrate's own images, substrate-podcert.image.registry.
+      repository: proxy-ghcr/cloudnative-pg/postgresql
+      tag: "16.4"
+    storage: 5Gi
+    # Empty: the cluster's default StorageClass.
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
 substrate-podcert:
   createNamespace: false
   postgresClientNamespace: ate-system
@@ -185,3 +220,51 @@ substrate-podcert:
     registry: harbor.openova.io
     repository: proxy-ghcr/kagent-dev/substrate
     tag: ""
+
+# The Job that makes the signer's CA pools in OpenBao
+# (templates/podcert-ca-pools-job.yaml), the one that makes the pools of the
+# actors (templates/actor-pools-job.yaml) and the one that makes the database's
+# client authority (templates/postgres-client-ca.yaml); all three render with the
+# Substrate.
+podcertCAPools:
+  image:
+    # In the registry of the signer it serves, substrate-podcert.image.registry.
+    repository: proxy-ghcr/openova-io/openova/sovereign-ops
+    # Moved by the image build (.github/workflows/build-sovereign-ops.yaml).
+    tag: "3fa92a2"  # sovereign-ops pin
+  # The reflected registry login every kit namespace holds.
+  imagePullSecrets:
+    - name: ghcr-pull
+
+# The tokens ate-api-server accepts from its callers: the issuer the API server
+# of the cluster states in a ServiceAccount token
+# (templates/ate-api-authentication.yaml).
+apiAuthentication:
+  issuer: https://kubernetes.default.svc.cluster.local
+
+# Born once in OpenBao by the secrets library (platform/secrets-lib) and written
+# as a Secret, because the object store, its bucket Job and the node agent read
+# the key only from environment variables
+# (scripts/secret-guard-baselines/secret-object-register.yaml). Rendered with
+# the Substrate (templates/generated-secrets.yaml).
+generatedSecrets:
+  kagent-rustfs-credentials:
+    delivery: synced
+    registerId: kagent-rustfs-credentials
+    epoch: 1
+    length: 32
+    # Each region's Substrate has its own object store.
+    sharedAcrossRegions: false
+    template:
+      type: Opaque
+      labels:
+        catalyst.openova.io/blueprint: bp-kagent
+        catalyst.openova.io/component: kagent
+      data:
+        AWS_ACCESS_KEY_ID: "substrate-store"
+        AWS_SECRET_ACCESS_KEY: "{{ .password }}"
+
+global:
+  # The stage of OpenBao's listener, which chooses the address the Job dials
+  # (secrets-lib, openova.openbao.address); the kit slot passes the Sovereign's.
+  openbaoListenerStage: ""

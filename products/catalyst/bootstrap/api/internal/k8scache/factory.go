@@ -52,6 +52,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -61,7 +63,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/transport"
 )
 
@@ -229,6 +230,7 @@ type Factory struct {
 	// /healthz handler reads.
 	mu       sync.RWMutex
 	clusters map[string]*clusterState
+	children func() []string // SetChildren (children.go); guarded by mu
 
 	// terminated — the set of DEPLOYMENT ids whose watch reflectors were
 	// torn down at a terminal-FAILED conclusion and must NOT be
@@ -279,7 +281,7 @@ type Factory struct {
 	// launched — pre-#4000 AddCluster only BUILT the informers and relied
 	// on Start()'s one-time per-cluster `cs.factory.Start`, which had
 	// already run, so every runtime-added cluster's informers stayed dead
-	// and List() returned no pods. That is the second hw174 root cause:
+	// and List() returned no pods. That is the second root cause:
 	// region-b's delivered kubeconfig registered in Clusters() but its
 	// informers never synced → placement saw an empty region-b pod list →
 	// false `singleton`. Guarded by mu.
@@ -352,11 +354,11 @@ type clusterState struct {
 	// discovery did not serve their GVR, keyed "<group>/<resource>"
 	// (optionalKey). An entry is removed when its informer starts.
 	skippedOptional map[string]Kind
-	informers     map[string]cache.SharedIndexInformer // keyed by Kind.Name
-	indexers      map[string]cache.Indexer             // keyed by Kind.Name
-	synced        map[string]bool                      // keyed by Kind.Name
-	lastEventAt   map[string]time.Time                 // keyed by Kind.Name
-	lastEventLock sync.RWMutex
+	informers       map[string]cache.SharedIndexInformer // keyed by Kind.Name
+	indexers        map[string]cache.Indexer             // keyed by Kind.Name
+	synced          map[string]bool                      // keyed by Kind.Name
+	lastEventAt     map[string]time.Time                 // keyed by Kind.Name
+	lastEventLock   sync.RWMutex
 
 	// stop — per-cluster shutdown channel passed into
 	// dynamicinformer.Factory.Start. Closing it tears down every
@@ -369,12 +371,15 @@ type clusterState struct {
 	stopOnce sync.Once
 }
 
-// subscriber — one SSE consumer.
+// subscriber — one consumer of the fanout: ch of Subscribe, or latest of
+// SubscribeLatest.
 type subscriber struct {
 	id    int64
 	kinds map[string]struct{} // canonical names; empty == all
 	user  string              // for SAR gating; empty == anonymous
 	ch    chan Event
+
+	latest *latestQueue // set by SubscribeLatest, then ch is nil
 }
 
 // LoadRegistry consults the optional ConfigMap referenced by
@@ -504,10 +509,15 @@ func LoadClustersFromDir(log *slog.Logger, dir string) ([]ClusterRef, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		// Validate the kubeconfig now so a malformed file fails
-		// loud at boot, not at first watch.
-		if _, err := clientcmd.LoadFromFile(path); err != nil {
-			log.Warn("k8scache: skipping unparseable kubeconfig",
+		// Validate the kubeconfig now so a malformed file, or one
+		// that names a program or a file, fails loud at boot, not
+		// at first watch.
+		raw, err := os.ReadFile(path) //nolint:gosec // a file of the listed kubeconfig folder
+		if err == nil {
+			_, err = kubeconfigrules.Load(raw)
+		}
+		if err != nil {
+			log.Warn("k8scache: skipping unusable kubeconfig",
 				"path", path, "err", err)
 			continue
 		}
@@ -568,15 +578,17 @@ func NewFactory(cfg Config) (*Factory, error) {
 	return f, nil
 }
 
-// optionalGVProbeTimeout bounds each distinct Optional-kind GroupVersion
-// discovery probe in AddCluster (#5352). Chosen at 3s: long enough for a
-// healthy apiserver to answer a single discovery GET, short enough that a
-// dead / unreachable Sovereign kubeconfig adds only a few seconds total to
-// startup (one timeout per distinct Optional GroupVersion — two today:
-// hcloud.crossplane.io/v1alpha1 and cilium.io/v2alpha1) instead of the
-// unbounded multi-minute hang the pre-#5352 synchronous probe caused. Only
-// Optional kinds are probed; universally-present kinds never touch the
-// network on the startup path. See kinds.go Kind.Optional.
+// optionalGVProbeTimeout bounds the Optional-kind GroupVersion discovery
+// probes in AddCluster (#5352). Chosen at 3s: long enough for a healthy
+// apiserver to answer a single discovery GET. The distinct Optional
+// GroupVersions are probed at the same time (probeGroupVersions), so a dead /
+// unreachable cluster — a decommissioned kubeconfig, or one region down in a
+// region-kill drill — adds ONE timeout to startup however many Optional
+// GroupVersions DefaultKinds carries, instead of one per GroupVersion (fifteen
+// of them cost 45 s, past the catalyst-api liveness window) or the unbounded
+// multi-minute hang the pre-#5352 synchronous probe caused. Only Optional
+// kinds are probed; universally-present kinds never touch the network on the
+// startup path. See kinds.go Kind.Optional.
 const optionalGVProbeTimeout = 3 * time.Second
 
 // gvProbe caches the outcome of one ServerResourcesForGroupVersion call so
@@ -603,7 +615,7 @@ func (p *gvProbe) served(resource string) bool {
 // never the underlying TCP-connect timeout (minutes). This is the bounded
 // re-introduction of the gate removed in the comment above the AddCluster
 // informer loop: it closes the original startup-hang (the old probe had no
-// timeout) while stopping the reflector churn that leaked memory on hw288.
+// timeout) while stopping the reflector churn that leaked memory.
 //
 // The result channel is buffered (size 1) so the detached goroutine never
 // leaks even when we return on timeout — its eventual send simply lands in
@@ -638,6 +650,37 @@ func probeGroupVersion(core kubernetes.Interface, groupVersion string, timeout t
 	case <-ctx.Done():
 		return &gvProbe{ok: false}
 	}
+}
+
+// probeGroupVersions probes each distinct GroupVersion of groupVersions once,
+// all at the same time, each bounded by timeout (probeGroupVersion), and
+// returns the outcome per GroupVersion. It returns when every probe has an
+// answer or has timed out, so the whole call costs about one timeout against
+// a cluster that does not answer, not one timeout per GroupVersion.
+func probeGroupVersions(core kubernetes.Interface, groupVersions []string, timeout time.Duration) map[string]*gvProbe {
+	distinct := make([]string, 0, len(groupVersions))
+	seen := make(map[string]bool, len(groupVersions))
+	for _, gv := range groupVersions {
+		if !seen[gv] {
+			seen[gv] = true
+			distinct = append(distinct, gv)
+		}
+	}
+	results := make([]*gvProbe, len(distinct))
+	var wg sync.WaitGroup
+	for i, gv := range distinct {
+		wg.Add(1)
+		go func(i int, gv string) {
+			defer wg.Done()
+			results[i] = probeGroupVersion(core, gv, timeout)
+		}(i, gv)
+	}
+	wg.Wait()
+	out := make(map[string]*gvProbe, len(distinct))
+	for i, gv := range distinct {
+		out[gv] = results[i]
+	}
+	return out
 }
 
 // AddCluster registers a Sovereign + spawns its informer set. Safe to
@@ -692,7 +735,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 		// mothership + the region-b node + the chroot each re-POST the
 		// same bytes. Each POST reached the rebuild path below, tore down
 		// the previous clusterState and built a fresh set of 42 informers
-		// for the SAME cluster id — measured on hw292 at ~2 rebuilds per
+		// for the SAME cluster id — measured at ~2 rebuilds per
 		// 5-minute cycle, each replaying a full ADD sweep over region-b's
 		// entire object graph (the per-kind ADDED counters in
 		// catalyst_k8scache_informer_events_total doubled inside one
@@ -719,7 +762,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 			return nil
 		}
 
-		restCfg, err = clientcmd.RESTConfigFromKubeConfig(raw)
+		restCfg, err = kubeconfigrules.RESTConfig(raw)
 		if err != nil {
 			return fmt.Errorf("parse kubeconfig %q: %w", c.KubeconfigPath, err)
 		}
@@ -772,19 +815,19 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// the architectural rationale. Every Kind in DefaultKinds now has a
 	// naturally-bounded population, so one unbounded factory is correct.
 	cs := &clusterState{
-		id:             c.ID,
-		kubeconfigPath: c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
-		kubeconfigSHA:  kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
-		dyn:            dyn,
-		core:           core,
-		restCfg:        restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
-		factory:     dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
+		id:              c.ID,
+		kubeconfigPath:  c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
+		kubeconfigSHA:   kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
+		dyn:             dyn,
+		core:            core,
+		restCfg:         restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
+		factory:         dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
 		skippedOptional: map[string]Kind{},
-		informers:   map[string]cache.SharedIndexInformer{},
-		indexers:    map[string]cache.Indexer{},
-		synced:      map[string]bool{},
-		lastEventAt: map[string]time.Time{},
-		stop:        make(chan struct{}),
+		informers:       map[string]cache.SharedIndexInformer{},
+		indexers:        map[string]cache.Indexer{},
+		synced:          map[string]bool{},
+		lastEventAt:     map[string]time.Time{},
+		stop:            make(chan struct{}),
 	}
 
 	// Spawn one informer per registered kind. AddCluster MUST stay
@@ -809,12 +852,27 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// original hang is closed by the per-GroupVersion context timeout;
 	// the reflector churn (an informer for a GVR the apiserver 404s
 	// hot-loops "Failed to watch → retry" forever, leaking memory
-	// until OOMKill — 62 restarts / 2.5d on hw288) is closed by
+	// until OOMKill — 62 restarts / 2.5d measured) is closed by
 	// skipping the informer when discovery reports the GVR absent.
 	// Non-optional kinds (namespace/pod/deployment/…) are universally
 	// present and register unconditionally with NO probe, preserving
 	// the synchronous-network-free startup fast path.
-	gvServedCache := map[string]*gvProbe{}
+	//
+	// The distinct Optional GroupVersions are probed together, before the
+	// loop, so an unreachable cluster costs one optionalGVProbeTimeout in
+	// total. Probed one after another inside the loop, each waited out its
+	// own timeout: with fifteen Optional GroupVersions a region whose API
+	// server was down held a restarting catalyst-api 45 s before it listened.
+	var optionalGVs []string
+	for _, k := range f.registry.All() {
+		if k.Optional {
+			optionalGVs = append(optionalGVs, k.GVR.GroupVersion().String())
+		}
+	}
+	gvServed := map[string]*gvProbe{}
+	if len(optionalGVs) > 0 {
+		gvServed = probeGroupVersions(cs.core, optionalGVs, optionalGVProbeTimeout)
+	}
 	for _, k := range f.registry.All() {
 		// TBD-V50 (#2125): no more per-Kind routing — every Kind uses the
 		// single unbounded factory because every Kind in DefaultKinds has
@@ -823,15 +881,11 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 		// query the apiserver directly. See kinds.go for the architectural
 		// rationale.
 		//
-		// #5352 Optional gate — probe discovery (bounded) once per distinct
-		// GroupVersion; skip the informer where the GVR is not served.
+		// #5352 Optional gate — discovery was probed (bounded) once per
+		// distinct GroupVersion above; skip the informer where the GVR is not
+		// served.
 		if k.Optional {
-			gv := k.GVR.GroupVersion().String()
-			p, cached := gvServedCache[gv]
-			if !cached {
-				p = probeGroupVersion(cs.core, gv, optionalGVProbeTimeout)
-				gvServedCache[gv] = p
-			}
+			p := gvServed[k.GVR.GroupVersion().String()]
 			if !p.served(k.GVR.Resource) {
 				f.log.Info("k8scache: skipping optional kind — GVR not served",
 					"cluster", c.ID, "kind", k.Name, "gvr", k.GVR.String())
@@ -882,7 +936,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// this cluster's objects. Pre-#4000 this was missing, so a delivered
 	// region-b kubeconfig registered in Clusters() but its informers never
 	// synced → the placement resolver saw an empty region-b pod list → every
-	// multi-region app collapsed to a false `singleton` (hw174). Clusters
+	// multi-region app collapsed to a false `singleton`. Clusters
 	// added by NewFactory before Start() are left for Start() to launch (the
 	// `!started` branch), preserving the new-then-start contract.
 	started := f.started
@@ -1261,8 +1315,8 @@ func (f *Factory) Start(ctx context.Context) error {
 // sync-watcher that flips cs.synced[kind] true once each informer's cache has
 // caught up. Extracted from Start (#4000) so AddCluster can run the SAME
 // startup for a cluster registered AFTER the factory started — the missing
-// piece that left every runtime-added cluster's informers dead (region-b on
-// hw174). Idempotent per dynamicinformer.Start contract (a second Start on an
+// piece that left every runtime-added cluster's informers dead (region-b
+// of a pair). Idempotent per dynamicinformer.Start contract (a second Start on an
 // already-running informer is a no-op).
 func (f *Factory) startClusterInformers(ctx context.Context, cs *clusterState) {
 	// Start with the per-cluster stop channel so RemoveCluster can tear down
@@ -1646,8 +1700,8 @@ func (f *Factory) RedactForKind(k Kind, u *unstructured.Unstructured) *unstructu
 // goroutines survived it. The closure captures `cs`, so ONE surviving
 // watcher pins the WHOLE superseded clusterState: all its informers, all
 // their Indexers, and therefore a full retained copy of that cluster's
-// object graph. That is the memory that was never reclaimed on hw292 (dep
-// 1c56518035a83e03): live heap +0.6 MB/s, RSS +1.26 MB/s, OOMKilled at
+// object graph. That is the memory that was never reclaimed, measured
+// on one Sovereign: live heap +0.6 MB/s, RSS +1.26 MB/s, OOMKilled at
 // the 4Gi limit on a ~60-minute metronome — restartCount 15 at filing, 22
 // on 2026-08-04, 66 by 2026-08-06.
 //
@@ -1752,15 +1806,16 @@ func (f *Factory) dispatch(cs *clusterState, k Kind, t EventType, obj any) {
 // payloads (the producer owns them).
 //
 // Concurrency: safe for concurrent callers; the underlying fanout
-// holds subMu while it sends, non-blocking, with the same drop-oldest
-// backpressure as informer events.
+// holds subMu while it sends, non-blocking, as for informer events.
 func (f *Factory) Publish(ev Event) {
 	f.fanout(ev)
 }
 
 // fanout — non-blocking send to each subscriber. On full channel we
 // drop the OLDEST event (drain one then push) so the consumer
-// catches up automatically without the producer waiting.
+// catches up automatically without the producer waiting. A consumer that
+// must miss no subject subscribes with SubscribeLatest: nothing is dropped
+// for it.
 //
 // CMP-024: subMu is held over the sends. An unsubscribe deletes its
 // subscriber and closes the channel under the same lock, so a fanout
@@ -1774,6 +1829,10 @@ func (f *Factory) fanout(ev Event) {
 	for _, s := range f.subscribers {
 		// Filter on subscribed kinds. Empty kinds map == all kinds.
 		if _, ok := s.kinds[ev.Kind]; len(s.kinds) != 0 && !ok {
+			continue
+		}
+		if s.latest != nil {
+			s.latest.put(ev)
 			continue
 		}
 		select {
@@ -1799,8 +1858,7 @@ func (f *Factory) fanout(ev Event) {
 
 // Dropped returns how many events the fanout dropped, since the factory was
 // made, for the subscribers of user: each an event a full buffer pushed out.
-// A consumer that keeps state from its events reads it to learn it lost some;
-// a producer that sends only what changed reads it to know what to send again.
+// It stays 0 for a consumer of SubscribeLatest.
 func (f *Factory) Dropped(user string) uint64 {
 	f.subMu.Lock()
 	defer f.subMu.Unlock()
@@ -2042,8 +2100,8 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 	}
 	if depID == "" {
 		// Post-cutover the chroot's catalyst-api typically has neither
-		// CATALYST_SELF_DEPLOYMENT_ID stamped (cutover step-07 patches
-		// CATALYST_GITOPS_REPO_URL only) nor a per-deployment record
+		// CATALYST_SELF_DEPLOYMENT_ID stamped (no cutover step
+		// stamps it) nor a per-deployment record
 		// imported into the local store (no cutover step POSTs the
 		// mother's record to /api/v1/internal/deployments/import).
 		// Earlier builds deferred chroot self-register here and left
@@ -2095,14 +2153,14 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 // HTTP transport force-refreshes the projected ServiceAccount token whenever
 // the apiserver answers 401 Unauthorized.
 //
-// Root cause (#5210, hw270 post-cutover): rest.InClusterConfig() returns a
+// Root cause (#5210, after the cutover): rest.InClusterConfig() returns a
 // config carrying BearerToken (the token file read ONCE at process start) plus
 // BearerTokenFile (the projected-token path). client-go's HasTokenAuth() branch
 // wraps that with a bearerAuthRoundTripper, which re-reads the token file on a
 // ~1-minute timer but NEVER resets its cache in response to a 401 — unlike the
 // tokenSourceTransport client-go installs for a ResettableTokenSource, which
 // calls ResetTokenOlderThan on every 401. After a cutover disruption (the
-// step-08 10-minute deny-egress hold and/or the step-04 registry-pivot node
+// egress-block-test 10-minute deny-egress hold and/or the registry-pivot node
 // rolls) interrupts the long-lived watch streams and the bound token rotates,
 // the reflector LIST/WATCH goroutines and the DynamicClientFor resource-GET can
 // pin a cached/expired token and 401-loop against the local apiserver even
@@ -2211,4 +2269,3 @@ func redactObject(k Kind, u *unstructured.Unstructured) *unstructured.Unstructur
 	}
 	return clone
 }
-

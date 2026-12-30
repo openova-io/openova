@@ -27,12 +27,12 @@ import (
 //     Organization (label openova.io/organization) passes the rule again on a
 //     server-side dry-run update; with none to replay, nothing was measured;
 //  5. inside an OpenBao server pod, a token of the identity of the store
-//     vault-region1 gets HTTP 403 on <kv>/data/catalyst/tofu-phase0-archive
-//     and no 403 on <kv>/data/sso/sec-g07-probe.
+//     vault-region1 gets HTTP 403 on <kv>/data/catalyst/tofu-phase0-archive and
+//     on a path below it, where its parts lie, and no 403 on <kv>/data/sso/sec-g07-probe.
 //
 // A dry run stores nothing. Step 5 asks the API server for a token of the
 // store's service account that lives 10 minutes, logs in to OpenBao with it
-// in the pod (`kubectl exec`, the script on standard input), reads the two
+// in the pod (`kubectl exec`, the script on standard input), reads the three
 // paths with their output thrown away, and revokes its OpenBao token.
 const secScopeID = "SEC-G07"
 
@@ -67,6 +67,7 @@ fi
 echo login=ok
 export BAO_TOKEN="$token"
 echo "archive=$(class "$(bao read "$kv/data/catalyst/tofu-phase0-archive" 2>&1 >/dev/null)")"
+echo "part=$(class "$(bao read "$kv/data/catalyst/tofu-phase0-archive/sec-g07-probe" 2>&1 >/dev/null)")"
 echo "sso=$(class "$(bao read "$kv/data/sso/sec-g07-probe" 2>&1 >/dev/null)")"
 if bao token revoke -self >/dev/null 2>&1; then echo revoked=yes; else echo revoked=no; fi
 `
@@ -222,17 +223,19 @@ func (c secScopeCheck) openbao(ctx context.Context, region kube.Region, ev Evide
 		return fmt.Errorf("the API server returned no token for %s/%s", saNS, sa)
 	}
 	script := "jwt=" + shellQuote(jwt) + "\nmount=" + shellQuote(mount) + "\nrole=" + shellQuote(role) + "\nkv=" + shellQuote(kv) + "\n" + secScopeScript
-	out, err = c.kubectl(region, ctx, strings.NewReader(script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = c.kubectl(region, ctx, strings.NewReader(secBaoEnv+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return err
 	}
 	v := parseProbe(out)
-	ev["login"], ev["archive"], ev["sso"], ev["revoked"] = v.one("login"), v.one("archive"), v.one("sso"), v.one("revoked")
+	ev["login"], ev["archive"], ev["part"], ev["sso"], ev["revoked"] = v.one("login"), v.one("archive"), v.one("part"), v.one("sso"), v.one("revoked")
 	switch {
 	case v.one("login") != "ok":
 		return fmt.Errorf("the token of %s/%s could not log in to OpenBao with role %s on mount %s", saNS, sa, role, mount)
 	case v.one("archive") != "denied":
 		return fmt.Errorf("reading %s/data/%s gave %q, not a 403", kv, secScopeArchive, v.one("archive"))
+	case v.one("part") != "denied":
+		return fmt.Errorf("reading %s/data/%s/%s gave %q, not a 403", kv, secScopeArchive, secScopeProbe, v.one("part"))
 	case v.one("sso") != "absent" && v.one("sso") != "read":
 		return fmt.Errorf("reading %s/data/sso/%s gave %q: the store cannot reach the prefix sso/", kv, secScopeProbe, v.one("sso"))
 	}

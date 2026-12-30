@@ -17,18 +17,18 @@ Rules (LIST: the workflows that may use the access):
   P2  a workflow of LIST has a trigger other than workflow_dispatch, workflow_call, pull_request,
       merge_group and schedule (pull_request_target and workflow_run would run the file of main
       with its secrets for a change of another ref).
-  P3  in a workflow of LIST, a job that names the secret or runs the Job script (any command of it
-      but --self-test, execution and recipe, which never reach the parent) has no environment
-      gate, has a permission other than contents read and packages read or write (its own, or else the
-      workflow's; none stated at all fails), or has an if that is not false on pull_request and on
-      merge_group, read as rule N2 of scripts/check-pr-jobs.py reads an if (github.event_name is
-      known, every other value is unknown, and an unknown if is not false).
+  P3  in a workflow of LIST, a job that names the secret or runs the Job script (any command of it but --self-test,
+      execution and recipe, which never reach the parent) has no environment gate, has a permission other than contents
+      read and packages read or write (its own, or else the workflow's; none stated at all fails), or has an if that is not
+      false on pull_request and on merge_group, read as rule N2 of scripts/check-pr-jobs.py reads an if (github.event_name
+      is known, every other value is unknown, and an unknown if is not false). A job that calls a workflow of LIST is held
+      to its if only: GitHub refuses an environment there, and the called jobs carry the environment and the permissions.
   P4  the job outside of foundation-gate.yaml has an environment or names a secret (secrets: of a
       call, or an expression that reads the context secrets, toJSON(secrets) included): its dial
       of NET-G02 must come from a hosted machine that holds nothing of the gate.
   P5  ACCESS holds anything but gate-egress and the objects of ROLES with exactly their rights (a RoleBinding: subjects and Role).
   P6  a NetworkPolicy differs from POLICIES: gate-egress is default deny with DNS only; the one the Job script
-      creates for a run allows TCP 6443 and 443, UDP and TCP 53 to each address as /32, for the Pods of the run's Job only
+      creates for a run allows TCP 6443, 443, 80, 8080 and 8443, UDP and TCP 53 to each address as /32, for the Pods of the run's Job only
       (another range, port, peer or selector fails).
 
 GitHub reads the names of secrets and environments in any letter case, so the guard does too. A
@@ -48,7 +48,7 @@ import tempfile
 
 import yaml
 
-LIST = (".github/workflows/foundation-gate.yaml", ".github/workflows/foundation-gate-standing.yaml", ".github/workflows/release-train.yaml")
+LIST = (".github/workflows/foundation-gate.yaml", ".github/workflows/foundation-gate-standing.yaml", ".github/workflows/release-flight.yaml", ".github/workflows/release-gate.yaml")
 SECRET = "ACCEPTANCE_PARENT_KUBECONFIG"
 SCRIPT = "gate-parent-job.sh"
 ENVIRONMENT = "gate"
@@ -67,8 +67,8 @@ RUN, GATE_EGRESS = ("gate-1-1-live-abcdef", "198.51.100.9", "203.0.113.7"), "Net
 POLICIES = {  # each NetworkPolicy exactly: any other range, port, peer or selector is a finding
     GATE_EGRESS: ({"podSelector": {}, "policyTypes": ["Ingress", "Egress"], "ingress": [], "egress": [DNS]}, "default deny with DNS only"),
     SCRIPT + " policy": ({"podSelector": {"matchLabels": {"batch.kubernetes.io/job-name": RUN[0]}}, "policyTypes": ["Egress"],
-                          "egress": [{"to": [{"ipBlock": {"cidr": a + "/32"}} for a in RUN[1:]], "ports": [{"protocol": t, "port": p} for t, p in (("TCP", 6443), ("TCP", 443), ("UDP", 53), ("TCP", 53))]}]},
-                         "TCP 6443 and 443, UDP and TCP 53 to each address of the install as /32, for the Pods of the run's Job only")}
+                          "egress": [{"to": [{"ipBlock": {"cidr": a + "/32"}} for a in RUN[1:]], "ports": [{"protocol": t, "port": p} for t, p in (("TCP", 6443), ("TCP", 443), ("UDP", 53), ("TCP", 53), ("TCP", 80), ("TCP", 8080), ("TCP", 8443))]}]},
+                         "TCP 6443, 443, 80, 8080 and 8443, UDP and TCP 53 to each address of the install as /32, for the Pods of the run's Job only")}
 
 
 def access(root):
@@ -200,13 +200,11 @@ def check(root, evaluate):
             if t not in TRIGGERS:
                 found.append("P2 %s: trigger %s" % (rel, t))
         for name, job in jobs(d):
-            if not isinstance(job, dict):
+            if not isinstance(job, dict) or not uses_access(job):
                 continue
-            if not uses_access(job):
-                continue
-            if not is_gate(environment_of(job)):
+            if not calls_list(job) and not is_gate(environment_of(job)):
                 found.append("P3 %s: job %s uses the access without environment %s" % (rel, name, ENVIRONMENT))
-            perms = job.get("permissions", d.get("permissions"))
+            perms = {} if calls_list(job) else job.get("permissions", d.get("permissions"))  # a call: its if only (rule P3)
             if perms is None:
                 found.append("P3 %s: job %s states no permissions, so the default token's apply" % (rel, name))
             elif not isinstance(perms, dict):
@@ -252,7 +250,7 @@ def main(argv):
 
 
 # ---- self-test
-GATE, STANDING, OTHER = re.split(r"(?m)^--- # fixture \w+\n", open(os.path.join(HERE, "check-gate-parent-access.fixtures.yaml"), encoding="utf-8").read())[1:]
+GATE, STANDING, OTHER, CALLER = re.split(r"(?m)^--- # fixture \w+\n", open(os.path.join(HERE, "check-gate-parent-access.fixtures.yaml"), encoding="utf-8").read())[1:]
 REGIONS_STEPS = "    steps: [{run: bash scripts/gate-parent-job.sh run --mode regions}]\n"
 
 
@@ -282,7 +280,7 @@ def self_test():
 
     def case(name, files, want):
         count[0] += 1
-        base = {LIST[0]: GATE, LIST[1]: STANDING, LIST[2]: STANDING, ".github/workflows/other.yaml": OTHER, ACCESS: MANIFEST, "scripts/" + SCRIPT: JOB}
+        base = {LIST[0]: GATE, LIST[1]: STANDING, LIST[2]: STANDING, LIST[3]: CALLER, ".github/workflows/other.yaml": OTHER, ACCESS: MANIFEST, "scripts/" + SCRIPT: JOB}
         base.update(files)
         got = run(base)
         ok = (not got) if want is None else bool(got) and all(f.startswith(want) for f in got)
@@ -316,6 +314,8 @@ def self_test():
          {LIST[1]: STANDING.replace("    if: github.event_name == 'workflow_dispatch'\n", "")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions may run on ")
     case("P3 a job that uses the access runs on merge_group",
          {LIST[0]: GATE.replace(" && github.event_name != 'merge_group'", "")}, "P3 .github/workflows/foundation-gate.yaml: job live may run on merge_group (its if is not false there)")
+    case("P3 a call of a gate workflow (no if) may run on pull_request", {LIST[3]: CALLER.replace("    if: ${{ github.event_name == 'workflow_dispatch' }}\n", "")}, "P3 %s: job gate may run on " % LIST[3])
+    case("P3 a job that names the secret and calls no gate workflow needs environment gate", {LIST[3]: CALLER.replace("foundation-gate.yaml", "other.yaml")}, "P3 %s: job gate " % LIST[3])
     case("P3 an if that cannot be read is not false",
          {LIST[1]: STANDING.replace("if: github.event_name == 'workflow_dispatch'", "if: inputs.go == 'yes'")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions may run on ")
     no_gate = "P3 %s: job regions uses the access without environment gate" % LIST[1]
@@ -355,7 +355,7 @@ def self_test():
          {LIST[0]: GATE.replace("dial x}", "dial x, env: {R: '${{ vars.GATE_PARENT_RESOURCES }}'}}")}, None)
     case("P4 the job outside is gone", {LIST[0]: GATE.replace("  outside:", "  outside2:")}, "P4 .github/workflows/foundation-gate.yaml: there is no job outside")
     sec, np, dns = "[secrets], verbs: [create, delete]}", "[networkpolicies], verbs: [create, get, delete]}", "egress:\n  - to: [{namespaceSelector"
-    std_p6, run_p6 = "P6 %s: %s is not exactly default deny" % (ACCESS, GATE_EGRESS), "P6 %s: %s policy is not exactly TCP 6443 and 443, UDP and TCP 53" % (SCRIPT, SCRIPT)
+    std_p6, run_p6 = "P6 %s: %s is not exactly default deny" % (ACCESS, GATE_EGRESS), "P6 %s: %s policy is not exactly TCP 6443, 443, 80, 8080 and 8443, UDP and TCP 53" % (SCRIPT, SCRIPT)
     case("P5 the Role of the gate may also read Secrets", {ACCESS: MANIFEST.replace(sec, "[secrets], verbs: [create, delete, get, list]}")}, "P5 %s: the Role" % ACCESS)
     case("P5 the Role of the gate cannot create the run's NetworkPolicy", {ACCESS: MANIFEST.replace(np, "[networkpolicies], verbs: [get, delete]}")}, "P5 %s: the Role" % ACCESS)
     case("P5 the Role of the gate may update NetworkPolicies", {ACCESS: MANIFEST.replace(np, np[:-2] + ", update]}")}, "P5 %s: the Role" % ACCESS)
@@ -364,7 +364,7 @@ def self_test():
     case("P6 the standing policy allows a port other than DNS", {ACCESS: MANIFEST.replace("{protocol: TCP, port: 53}", "{protocol: TCP, port: 22}")}, std_p6)
     case("P6 the standing policy selects some Pods only", {ACCESS: MANIFEST.replace("podSelector: {}", "podSelector: {matchLabels: {a: b}}")}, std_p6)
     case("P6 the run's policy allows a range wider than /32", {"scripts/" + SCRIPT: JOB.replace("$a/32", "$a/24")}, run_p6)
-    case("P6 the run's policy allows a port other than 443 and 6443", {"scripts/" + SCRIPT: JOB.replace('"port": 443}', '"port": 22}')}, run_p6)
+    case("P6 the run's policy allows a port no check dials", {"scripts/" + SCRIPT: JOB.replace('"port": 443}', '"port": 22}')}, run_p6)
     case("P6 the run's policy selects every Pod of the namespace", {"scripts/" + SCRIPT: JOB.replace('{"matchLabels": {"batch.kubernetes.io/job-name": "%s"}}', "{}")}, run_p6)
     case("P6 the Job script prints no policy", {"scripts/" + SCRIPT: JOB.replace("cmd_policy() {", "cmd_policy() { exit 0;")}, run_p6)
     print("gate-parent-access self-test: %d of %d cases passed" % (count[0] - fails[0], count[0]))

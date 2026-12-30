@@ -193,6 +193,8 @@ variable "qa_fixtures_enabled" {
 # less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
 # optional here, and an absent key keeps the back end upstream of the model
 # gateway off (kit slot 81 reads them with an empty and a false default).
+# ORIGIN_PARENT_NOTIFY_URL is optional too: absent, the parent offers no
+# notification service.
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.
@@ -614,6 +616,7 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = <<-EOT
     One entry per region, in the type of contract version 1
@@ -631,8 +634,14 @@ variable "regions" {
     two different codes.
   EOT
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry, and regions[0].role must be \"primary\" unless regions[0].index places it after the first region of the Sovereign."
+  }
+  # index is the position of the region in the whole Sovereign when more than
+  # one pack builds its regions; -1 is its place in this list.
+  validation {
+    condition     = alltrue([for r in var.regions : r.index == -1 || (r.index >= 0 && r.index <= 5 && floor(r.index) == r.index)]) && length(distinct([for i, r in var.regions : r.index >= 0 ? r.index : i])) == length(var.regions)
+    error_message = "regions[].index must be -1 or a whole number from 0 to 5, and no two regions may have the same position."
   }
   validation {
     condition     = alltrue([for r in var.regions : contains(["primary", "secondary"], r.role)])
@@ -868,7 +877,7 @@ variable "provisioner_cidrs" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades for security patches on Ubuntu. Default true; disable only for short-lived test sovereigns."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 
@@ -876,6 +885,29 @@ variable "enable_fail2ban" {
   type        = bool
   description = "Install + enable fail2ban with the sshd jail. Default true; disable only when an upstream WAF/IDS already covers the same surface."
   default     = true
+}
+
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
+  default     = false
 }
 
 # ── Hetzner Object Storage (Phase 0b — issue #371) ────────────────────────
@@ -1080,8 +1112,8 @@ variable "provider_api_cidrs" {
     tolerated the hold historically; operators MAY pin a range via
     tfvars if Hetzner ever publishes stable API CIDRs. Threads through
     cloudinit-control-plane.tftpl postBuild substitute
-    PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
-    (egressTest.allowProviderCIDRs).
+    PROVIDER_API_CIDRS_YAML, which the hold reads in each region
+    (SOV-679).
   EOT
   type        = list(string)
   default     = []
@@ -1096,4 +1128,33 @@ variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
   type        = number
   default     = 1
+}
+
+variable "region_count_total" {
+  type        = number
+  description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet."
+  default     = 0
+  validation {
+    condition     = var.region_count_total >= 0 && var.region_count_total <= 6 && floor(var.region_count_total) == var.region_count_total
+    error_message = "region_count_total must be a whole number from 0 to 6."
+  }
+}
+
+variable "peer_registry_json" {
+  type        = string
+  description = "The network registry entries (a JSON list of regions[] entries) of the regions of the same Sovereign that other packs build. Each region's firewall admits every peer address, egressAddresses and meshEndpoint.ips, one address each, never a range; an entry whose code is a region of this pack is skipped. Empty: no peer."
+  default     = ""
+  validation {
+    condition = var.peer_registry_json == "" || try(alltrue([
+      for a in flatten([for p in jsondecode(var.peer_registry_json) : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))]) :
+      !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
+    ]), false)
+    error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. Declared for the contract; this pack does not read it yet: its labels come from its own regions. Empty: the list of this pack's own regions."
+  default     = ""
 }

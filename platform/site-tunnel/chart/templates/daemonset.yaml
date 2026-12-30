@@ -1,0 +1,115 @@
+{{- if .Values.enabled }}
+{{- include "site-tunnel.validate" . }}
+# The site-tunnel agent: one Pod on every control-plane node. Each acts only
+# on the node whose address equals the tunnel object's nodeAddress (the
+# region's gateway node); on every other node it removes any old link.
+#
+# No Service of any type and no container port: the WireGuard socket
+# (listenPort/udp) is opened by the kernel in the host's network namespace.
+# Never a node port.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: site-tunnel
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "site-tunnel.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "site-tunnel.selectorLabels" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        {{- include "site-tunnel.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: site-tunnel
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The agent writes its status ConfigMap through the API server.
+      automountServiceAccountToken: true
+      # The link, its address and the routes to the peer region belong to
+      # the node, so the agent runs in the host's network namespace.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # The tunnel carries the region pair's control traffic.
+      priorityClassName: system-node-critical
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      # As cilium's clustermesh-proxy: run on control-plane nodes whatever
+      # their taints.
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: site-tunnel
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "site-tunnel.agentArgs" . | nindent 12 }}
+          # The kubelet runs `site-tunnel probe`, one measurement of the
+          # tunnel: exit 0 the tunnel answers (or this node is not the
+          # gateway), 1 it does not, 2 it cannot measure. The probe writes the
+          # status ConfigMap when it changed, so the pod's readiness and the
+          # status the parent reads come from the same run. The agent itself
+          # never polls. An exec probe: no listener, no port.
+          # No liveness probe: a peer that is down must not restart the agent.
+          readinessProbe:
+            exec:
+              command:
+                - /site-tunnel
+                - probe
+                {{- include "site-tunnel.agentArgs" . | nindent 16 }}
+            periodSeconds: {{ .Values.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.readiness.failureThreshold }}
+          env:
+            # The agent compares this with the object's nodeAddress.
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          # Not privileged. A node of this platform already forwards IPv4 (k3s
+          # requires net.ipv4.ip_forward=1 and the mesh routes Pods through
+          # the node), so the agent only READS that setting; /proc/sys stays
+          # read-only here. The image has no USER, so the agent runs as root,
+          # which owns the key folder on the node.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              # NET_ADMIN, the only capability: create and remove the
+              # WireGuard link, set its private key and peers (generic
+              # netlink), set its address, MTU and state, and add and remove
+              # the routes to the peer region's node and Pod ranges
+              # (rtnetlink). Every other capability is dropped.
+              add:
+                - NET_ADMIN
+              drop:
+                - ALL
+            # The image is one static program; it writes only the key folder
+            # (a hostPath).
+            readOnlyRootFilesystem: true
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/site-tunnel
+              readOnly: true
+            # The private key stays on the node: the agent creates
+            # private.key here on first start. Never a Secret.
+            - name: keys
+              mountPath: {{ .Values.keyDir }}
+      volumes:
+        - name: config
+          configMap:
+            name: site-tunnel-config
+        - name: keys
+          hostPath:
+            path: {{ .Values.keyDir }}
+            type: DirectoryOrCreate
+{{- end }}

@@ -59,14 +59,22 @@ func TestFrontDoorNames_MatchTheModule(t *testing.T) {
 
 	// The inputs of the names: the region codes in the order of var.regions
 	// (index 0 is the primary region), the prefix, and the region keys the
-	// kit carries to the controller.
+	// kit carries to the controller. The primary key is the region at
+	// position 0 of the whole Sovereign (regions_total): with no list given it
+	// is this pack's own list, labelled hw-<code>-rtz-prod, and a list given
+	// must carry each region of this pack at its position with that label, so
+	// the key is "hw-${var.regions[0].code}-rtz-prod" whenever this pack builds
+	// position 0 (a one-region Sovereign, the Huawei region of a pair it
+	// leads).
 	for _, line := range []string{
 		`region_keys = [for r in var.regions : r.code]`,
 		`fqdn_slug = replace(var.sovereign_fqdn, ".", "-")`,
 		`name_prefix = "catalyst-${local.fqdn_slug}-${substr(var.deployment_id, 0, 8)}"`,
 		`deployment_id = var.deployment_id`,
 		`sovereign_region_key = "hw-${r.code}-rtz-prod"`,
-		`primary_region_canonical_label = "hw-${var.regions[0].code}-rtz-prod"`,
+		`primary_region_canonical_label = local.regions_total[0].cloudRegion`,
+		`cloudRegion = "hw-${rr.code}-rtz-prod"`,
+		`try(local.regions_total[tonumber(k)].cloudRegion, "") == "hw-${rr.code}-rtz-prod"`,
 	} {
 		if !strings.Contains(flat, line) {
 			t.Fatalf("main.tf no longer holds %q: frontDoorNames and the controller's region keys are built on it", line)

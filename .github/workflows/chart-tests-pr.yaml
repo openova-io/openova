@@ -68,7 +68,7 @@ name: Chart tests (PR)
 # render, while every template/values edit now does fire. The predicate lives in
 # the Go command tools/guards/cmd/chart-suites (the script is its caller) rather
 # than in a `run:` block so it can be mutation-tested; `--self-test` runs its
-# table tests (30 git-fixture cases), and every rule is proven able to go red.
+# table tests (33 git-fixture cases), and every rule is proven able to go red.
 #
 # The single `*` mirrors blueprint-release.yaml (one Blueprint folder per dir).
 #
@@ -116,15 +116,20 @@ on:
       - '.github/workflows/services-build.yaml'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/internal/flip/flip.go'
+      - 'core/cmd/sovereign-ops/internal/nodehosts/nodehosts.go'
       - 'core/controllers/access/api/v1alpha1/types.go'
       - 'core/controllers/access/internal/broker/internal.go'
+      - 'core/controllers/organization/cmd/main.go'
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/org_tenant.go'
+      - 'core/controllers/organization/internal/gitops/testdata/vcluster-local-registry.yaml'
       - 'core/controllers/organization/internal/iacbootstrap/openbao_store.go'
       - 'core/controllers/pkg/offer/offer.go'
+      - 'core/controllers/pkg/upstream/upstream.go'
       - 'core/services/alert-relay/relay/relay.go'
-      - 'core/services/billing/handlers/tokenreview.go'
+      - 'core/services/notification/internal/caller/tokens.go'
       - 'core/services/rule-loader/loader/clients.go'
+      - 'core/services/shared/tokenreview/tokenreview.go'
       - 'core/services/shared/events/bridge_subscriber.go'
       - 'core/services/shared/events/nats.go'
       - 'docs/contracts/C3-event-subjects.yaml'
@@ -135,60 +140,19 @@ on:
       - 'infra/providers/*/workspaces/cloud-values.yaml'
       - 'infra/providers/*/day2/postgresinstance/outputs.tf'
       - 'infra/providers/*/tests/multi_region.tftest.hcl'
+      - 'infra/providers/*/pack.yaml'
+      - 'infra/providers/*/tests/not-offered.tftest.hcl'
+      - 'infra/providers/_contract/not-offered.tftest.body.hcl'
       - 'infra/providers/local/kit-exclude.txt'
       - 'keys/**'
-      - 'platform/bge/**'
-      - 'platform/bp-vcluster-helmrepo/**'
-      - 'platform/catalyst-edge-routes/**'
-      - 'platform/cert-manager-issuers/**'
-      - 'platform/cert-manager-powerdns-webhook/**'
-      - 'platform/cert-manager/**'
-      - 'platform/cilium/**'
-      - 'platform/cnpg-pair/**'
-      - 'platform/cnpg/**'
-      - 'platform/crossplane-claims/**'
-      - 'platform/crossplane/**'
-      - 'platform/dragonfly/**'
-      - 'platform/external-dns/**'
-      - 'platform/external-secrets-stores/**'
-      - 'platform/external-secrets/**'
-      - 'platform/flux/**'
-      - 'platform/gateway-api/**'
-      - 'platform/gitea/**'
-      - 'platform/grafana/**'
-      - 'platform/guacamole/**'
-      - 'platform/harbor/**'
-      - 'platform/kagent/**'
-      - 'platform/keycloak/**'
-      - 'platform/kured/**'
-      - 'platform/kyverno-policies/**'
-      - 'platform/machine-operations/**'
-      - 'platform/mimir/**'
-      - 'platform/model-gateway/**'
-      - 'platform/nats-jetstream/**'
-      - 'platform/network-policies/**'
-      - 'platform/object-bucket/**'
-      - 'platform/oidc-gate/**'
-      - 'platform/openbao/**'
-      - 'platform/opentelemetry/**'
-      - 'platform/plane-isolation/**'
-      - 'platform/postgres/**'
-      - 'platform/powerdns-admin/**'
-      - 'platform/powerdns/**'
-      - 'platform/reloader/**'
-      - 'platform/seaweedfs/**'
-      - 'platform/secrets-lib/**'
-      - 'platform/secrets-store-csi/**'
-      - 'platform/self-sovereign-cutover/**'
-      - 'platform/sovereign-tls-vars/**'
-      - 'platform/speech/**'
-      - 'platform/sso-bridge/**'
-      - 'platform/stalwart-sovereign/**'
-      - 'platform/storage-ready/**'
-      - 'platform/trivy/**'
-      - 'platform/valkey/**'
-      - 'platform/vllm/**'
-      - 'products/axon/**'
+      - 'platform/_capabilities/**'
+      - 'platform/postgres/blueprint.yaml'
+      - 'platform/vcluster/blueprint.yaml'
+      - 'platform/virtual-machine/blueprint.yaml'
+      - 'platform/wordpress-tenant/image/Dockerfile'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/axon/src/config.ts'
+      - 'products/axon/src/credential.ts'
       - 'products/catalyst/bootstrap/api/cmd/api/main.go'
       - 'products/catalyst/bootstrap/api/internal/accessintent/dispositions.go'
       - 'products/catalyst/bootstrap/api/internal/crossregion/inputs.go'
@@ -198,13 +162,14 @@ on:
       - 'products/catalyst/bootstrap/api/internal/k8scache/kinds.go'
       - 'products/catalyst/bootstrap/api/internal/machines/source/cloudaccount.go'
       - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
+      - 'products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go'
       - 'products/catalyst/bootstrap/api/internal/providers/**'
+      - 'products/catalyst/bootstrap/api/internal/regiontrust/regiontrust.go'
       - 'products/catalyst/bootstrap/api/internal/secretfile/secretfile.go'
-      - 'products/chargeback/**'
-      - 'products/continuum/**'
-      - 'products/cortex/**'
-      - 'products/fingate-sandbox/**'
-      - 'products/ops-records/**'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+      - 'products/chargeback/README.md'
+      - 'products/chargeback/cmd/chargeback/database.go'
+      - 'products/ops-records/internal/judge/fixer.go'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'scripts/check-kube-access-rendered.sh'
       - 'scripts/helm-dep.sh'
@@ -402,7 +367,7 @@ jobs:
           # v4.44.3. Print what we actually got, so a future divergence is one
           # grep away in the log rather than a forensic exercise.
           echo "yq in PATH: $(yq --version)  (release pin: ${{ steps.pins.outputs.yq }})"
-          yq --version | grep -qF "${{ steps.pins.outputs.yq }}" || {
+          yq --version | grep -F "${{ steps.pins.outputs.yq }}" >/dev/null || {
             echo "::error title=yq pin not honoured::Installed yq does not report ${{ steps.pins.outputs.yq }}."
             exit 1
           }
@@ -493,3 +458,25 @@ jobs:
             bash "$s" "$chart_dir"
           done
           echo "All chart-test scripts passed."
+
+      # The builder of the release, over this chart: it renders the chart with
+      # the values of every slot that installs it and asks the registries for
+      # every image, as release-train.yaml does over the published charts. A
+      # chart the release cannot take is found here, not at the cut. Its Go
+      # comes after the suite, which runs with the versions set up above.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+      - name: "The release takes the chart (sovereign-ops release-chart)"
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "${{ matrix.path }}/chart/Chart.yaml" ]; then
+            echo "No chart at ${{ matrix.path }}/chart: nothing to judge."
+            exit 0
+          fi
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/sovereign-ops" .)
+          "$RUNNER_TEMP/sovereign-ops" release-chart --tree "$GITHUB_WORKSPACE" --chart "${{ matrix.path }}/chart"

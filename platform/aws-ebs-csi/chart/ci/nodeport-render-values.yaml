@@ -1,0 +1,6 @@
+# Read by scripts/check-no-nodeports.sh. At its defaults this chart renders
+# nothing (enabled false), so the guard renders it a second time with these
+# values, the ones the release of bootstrap-kit slot 55d sets on an AWS
+# Sovereign: the driver, its classes and every Service it could carry.
+enabled: true
+defaultStorageClass: true

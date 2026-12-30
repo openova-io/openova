@@ -1,7 +1,7 @@
 // The two triggers of the network registry after the hand-over (#7938).
 //
 // The hand-over's adoption step writes the registry once. A Sovereign handed
-// over by a parent that predates the registry (hw307, 15 Nov) never gets the
+// over by a parent that predates the registry never gets the
 // ConfigMap: restoreFromStore resumes the secondary-kubeconfig delivery and
 // the spine on every start of the parent, not the registry. NetworkRegistry
 // runs ReconcileNetworkRegistry for a ready deployment, from two places:
@@ -24,19 +24,26 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // DeploymentRecord is what the registry reads of one deployment record.
+// Request is the deployment's request as the record restores it: its regions
+// and their providers give the deployment's provider groups, and so the
+// OpenTofu state of each group.
 type DeploymentRecord struct {
 	ID         string
 	Status     string
 	OwnerEmail string
+	Request    provisioner.Request
 }
 
 // DeploymentRecords reads the parent's deployment store. Load returns an
@@ -49,8 +56,10 @@ type DeploymentRecords interface {
 // NetworkRegistry holds what both triggers read. Records and Clusters are
 // asked at each use: either may be absent (nil, or an error) on a parent that
 // runs without its store or its cluster cache. StateDir is the OpenTofu work
-// directory; the state of a deployment is <StateDir>/<id>/terraform.tfstate,
-// the file the adoption step reads.
+// directory; the state of a deployment is the one the hand-over delivers
+// (providergroup.DeliveredState): <StateDir>/<id>/terraform.tfstate for a
+// deployment of one provider group, the merge of every group's state
+// (<StateDir>/<id>, <StateDir>/<id>~r<i>) for a deployment of several.
 type NetworkRegistry struct {
 	Log      *slog.Logger
 	Records  func() (DeploymentRecords, error)
@@ -76,13 +85,16 @@ func (n *NetworkRegistry) log() *slog.Logger {
 	return slog.Default()
 }
 
-// reconcile reads the deployment's state and runs the reconcile.
-func (n *NetworkRegistry) reconcile(ctx context.Context, id string, clusters Clusters) (string, []RegionResult, error) {
-	state, err := os.ReadFile(filepath.Clean(filepath.Join(n.StateDir(), id, "terraform.tfstate")))
+// reconcile reads the state of every provider group of the deployment, the
+// state the hand-over delivers, and runs the reconcile with it. A group whose
+// state the parent does not hold refuses the reconcile: the registry of the
+// other groups alone would drop that group's regions from every region.
+func (n *NetworkRegistry) reconcile(ctx context.Context, rec DeploymentRecord, clusters Clusters) (string, []RegionResult, error) {
+	state, _, err := providergroup.DeliveredState(n.StateDir(), rec.ID, rec.Request)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", errNoOpenTofuState, err)
 	}
-	return ReconcileNetworkRegistry(ctx, state, id, clusters)
+	return ReconcileNetworkRegistry(ctx, state, rec.ID, clusters)
 }
 
 // ReconcileReady is the start pass: every ready record, in id order, one log
@@ -101,21 +113,23 @@ func (n *NetworkRegistry) ReconcileReady(ctx context.Context) []string {
 		n.log().Warn("network-registry", "trigger", "start", "err", "read the deployment store: "+err.Error())
 		return nil
 	}
-	var ids []string
+	var ready []DeploymentRecord
 	for _, rec := range all {
 		if rec.Status == "ready" {
-			ids = append(ids, rec.ID)
+			ready = append(ready, rec)
 		}
 	}
-	sort.Strings(ids)
+	sort.Slice(ready, func(i, j int) bool { return ready[i].ID < ready[j].ID })
 	clusters := n.Clusters()
-	for _, id := range ids {
-		rev, regions, err := n.reconcile(ctx, id, clusters)
+	var ids []string
+	for _, rec := range ready {
+		ids = append(ids, rec.ID)
+		rev, regions, err := n.reconcile(ctx, rec, clusters)
 		if err != nil {
-			n.log().Warn("network-registry", "id", id, "trigger", "start", "err", err.Error())
+			n.log().Warn("network-registry", "id", rec.ID, "trigger", "start", "err", err.Error())
 			continue
 		}
-		n.log().Info("network-registry", "id", id, "trigger", "start", "revision", rev, "regions", regions)
+		n.log().Info("network-registry", "id", rec.ID, "trigger", "start", "revision", rev, "regions", regions)
 	}
 	return ids
 }
@@ -129,12 +143,16 @@ type networkRegistryResponse struct {
 
 // owns applies the ownership rule of the neighbouring deployment routes
 // (handler/ownership.go, the mothership arm; this route is mothership-only):
-// a record without an owner and a request without a session email pass;
-// otherwise the session email must be the owner's, ignoring case.
+// a record without an owner opens to a sovereign-admin only; a request without a
+// session email passes for an owned record; otherwise the session email must be
+// the owner's, ignoring case.
 func owns(r *http.Request, rec DeploymentRecord) bool {
 	owner := strings.TrimSpace(rec.OwnerEmail)
 	session := strings.TrimSpace(r.Header.Get("X-User-Email"))
-	return owner == "" || session == "" || strings.EqualFold(owner, session)
+	if owner == "" {
+		return auth.IsSovereignAdmin(auth.ClaimsFromContext(r.Context()))
+	}
+	return session == "" || strings.EqualFold(owner, session)
 }
 
 // Serve handles POST /api/v1/deployments/{id}/network-registry: the
@@ -143,8 +161,9 @@ func owns(r *http.Request, rec DeploymentRecord) bool {
 //	200 every region was read; regions[].written says where it wrote
 //	404 unknown id, or a session that does not own the deployment
 //	409 the deployment is not ready
-//	422 the parent holds no OpenTofu state or no registry in it, or its
-//	    cluster cache holds no cluster of the deployment
+//	422 the parent holds no OpenTofu state of a provider group of the
+//	    deployment, or no registry in the states, or its cluster cache holds
+//	    no cluster of the deployment
 //	502 a region could not be read or written; regions[].error says why
 //	503 the parent runs without its deployment store or its cluster cache
 func (n *NetworkRegistry) Serve(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +202,7 @@ func (n *NetworkRegistry) Serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cluster-cache-not-wired", "detail": err.Error()})
 		return
 	}
-	rev, regions, err := n.reconcile(r.Context(), rec.ID, clusters)
+	rev, regions, err := n.reconcile(r.Context(), rec, clusters)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "network-registry-not-delivered", "detail": err.Error()})
 		return

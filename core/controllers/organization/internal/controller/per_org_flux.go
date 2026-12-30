@@ -7,7 +7,7 @@
 // by API call, through the controller's own single-cluster client — so only
 // the region the controller runs in ever had them. Region B had no source, no
 // Kustomization and no Org namespace, and everything an Organization installed
-// was invisible there (verified on hw307, 2026-11-08).
+// was invisible there (verified on a two-region Sovereign, 2026-11-08).
 //
 // Now the hook RENDERS those Flux objects once per region of the Sovereign
 // (pkg/regions, the one registry) and commits each region's copy to the
@@ -611,7 +611,8 @@ func (r *Reconciler) deleteOrgCertificate(ctx context.Context, slug string) erro
 var keycloakReleaseFluxWait = 15 * time.Minute
 
 // TeardownConditionType is the Organization's condition while its deletion
-// waits for Flux.
+// waits: for Flux (reason WaitingForFlux) or for the agent-space Deployment
+// (reason AgentSpaceWaitReason).
 const TeardownConditionType = "Deleting"
 
 // fluxPruneWait is the teardown's answer while the Keycloak release is still
@@ -663,6 +664,13 @@ func (r *Reconciler) awaitKeycloakReleaseGone(ctx context.Context, org *orgapi.O
 // noteTeardownWait writes the wait into the Organization's status as the
 // condition TeardownConditionType. Best effort: a failed write only logs.
 func (r *Reconciler) noteTeardownWait(ctx context.Context, org *orgapi.Organization, msg string) {
+	r.noteTeardown(ctx, org, "WaitingForFlux", msg)
+}
+
+// noteTeardown writes condition TeardownConditionType with reason and msg.
+// patchStatus skips the write when neither changed, so a message that is the
+// same on every pass is written once.
+func (r *Reconciler) noteTeardown(ctx context.Context, org *orgapi.Organization, reason, msg string) {
 	desired := org.Status
 	conds := make([]orgapi.Condition, 0, len(org.Status.Conditions)+1)
 	for _, c := range org.Status.Conditions {
@@ -671,7 +679,7 @@ func (r *Reconciler) noteTeardownWait(ctx context.Context, org *orgapi.Organizat
 		}
 	}
 	desired.Conditions = append(conds, orgapi.Condition{Type: TeardownConditionType, Status: "True",
-		Reason: "WaitingForFlux", Message: msg, LastTransitionTime: metav1.NewTime(time.Now())})
+		Reason: reason, Message: msg, LastTransitionTime: metav1.NewTime(time.Now())})
 	if err := r.patchStatus(ctx, org, desired); err != nil {
 		r.Log.Info("could not write the teardown wait into the Organization's status",
 			"organization", org.Spec.Slug, "error", err.Error())

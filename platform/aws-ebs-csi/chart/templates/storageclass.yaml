@@ -1,0 +1,33 @@
+{{- /*
+The StorageClasses of the block storage of an AWS Sovereign. One class per
+entry of .Values.catalystStorageClasses; the first is the cluster's default
+when .Values.defaultStorageClass is true (slot 55d sets both on AWS only).
+The upstream subchart renders no class (aws-ebs-csi-driver.storageClasses is
+empty), so the names and the default mark are this chart's alone.
+*/ -}}
+{{- if .Values.enabled -}}
+{{- range $i, $sc := .Values.catalystStorageClasses }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $sc.name | quote }}
+  labels:
+    app.kubernetes.io/name: bp-aws-ebs-csi
+    app.kubernetes.io/component: storage-class
+    catalyst.openova.io/blueprint: bp-aws-ebs-csi
+    catalyst.openova.io/blueprint-version: {{ $.Chart.Version | quote }}
+  annotations:
+{{- if and $.Values.defaultStorageClass (eq $i 0) }}
+    storageclass.kubernetes.io/is-default-class: "true"
+{{- end }}
+provisioner: ebs.csi.aws.com
+reclaimPolicy: {{ $sc.reclaimPolicy | default "Delete" | quote }}
+volumeBindingMode: {{ $sc.volumeBindingMode | default "WaitForFirstConsumer" | quote }}
+allowVolumeExpansion: {{ $sc.allowVolumeExpansion | default true }}
+{{- with $sc.parameters }}
+parameters:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end -}}

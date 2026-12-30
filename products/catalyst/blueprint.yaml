@@ -11,7 +11,7 @@ spec:
   # This blueprint.yaml is the catalog-side declaration that catalyst-api
   # surfaces in the catalog UI and that the application-controller reads
   # for placement / topology / endpoints / sso / multi-instance per G117.
-  version: 1.4.2827
+  version: 1.4.2834
   card:
     title: Catalyst Platform
     summary: Umbrella Blueprint for the Catalyst control plane — console, marketplace, admin, catalog-svc, projector, provisioning, environment/blueprint controllers, billing. Once Ready the Sovereign is self-sufficient.
@@ -33,29 +33,15 @@ spec:
   #   bp-cnpg-pair `remote_apply` (sync) when active-hot-standby is in use;
   #   we declare both topologies and let the application-controller pick
   #   the variant matching Sovereign multi-region shape.
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-      - active-hot-standby
       - singleton
     defaults:
-      multi-region: active-hot-standby
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-hot-standby:
-        replication:
-          backend: cnpg-pair
-          mode: sync
-          lagSloSeconds: 0
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 30
-          rpoSeconds: 0
-        placement:
-          tier: ''
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

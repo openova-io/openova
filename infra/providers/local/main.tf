@@ -47,17 +47,17 @@ locals {
   region_node_cidr    = { for idx, r in var.regions : r.code => cidrsubnet(var.machine_cidr, 24 - tonumber(split("/", var.machine_cidr)[1]), idx + 1) }
   control_plane_ip    = { for r in var.regions : r.code => cidrhost(local.region_node_cidr[r.code], 10) }
   external_ip         = { for idx, r in var.regions : r.code => cidrhost(var.external_cidr, 10 + idx) }
-  region_pod_cidr     = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 42 + idx) }
-  region_service_cidr = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 96 + idx) }
-  pod_supernet        = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  region_pod_cidr     = { for r in var.regions : r.code => format("10.%d.0.0/16", 42 + local.region_position[r.code]) }
+  region_service_cidr = { for r in var.regions : r.code => format("10.%d.0.0/16", 96 + local.region_position[r.code]) }
+  pod_supernet        = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Mesh names and identifiers, as the other packs derive them.
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
-  mesh_name = { for idx, r in var.regions : r.code => (
-    idx == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
+  mesh_name = { for r in var.regions : r.code => (
+    local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
     trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-")
   ) }
-  mesh_id = { for idx, r in var.regions : r.code => local.primary_mesh_id + idx }
+  mesh_id = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
 
   # Machines. One control plane per region (contract version 1), then the
   # workers of the region.
@@ -265,7 +265,7 @@ locals {
     # 01-cilium.yaml). The front door of this pack is the control-plane
     # machine, so it carries the label (without the edge taint: it runs
     # every workload).
-    registry_mirror_yaml          = var.registry_mirror_yaml
+    registry_mirror_yaml          = local.registry_mirror_yaml
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
@@ -289,7 +289,17 @@ locals {
     provider_substitutes_yaml = ""
     # NET-131 — no peers: this pack brings its own mesh layer
     # (local.mesh_self_patch), so the shared template sets no mesh key.
-    mesh_peers_json = ""
+    mesh_peers_json            = ""
+    node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
+    parent_defaults_from_image = var.parent_defaults_from_image
+    firstboot_sources = {
+      registry_host          = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user     = "robot$openova-bot"
+      registry_pull_password = var.harbor_robot_token
+      k3s_node_region        = r.code
+      k3s_node_zone          = r.code
+      node_roles             = ["edge"]
+    }
   }) }
 
   # Each render after the comment strip that the other modules apply, and its
@@ -326,9 +336,36 @@ locals {
     k3s_token            = random_password.k3s_agent_token[m.region].result
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
+    registry_mirror_yaml = local.registry_mirror_yaml
     machine_resolver     = local.machine_resolver_step
   }) }
+}
+
+# ── The node registry file ───────────────────────────────────────────────────
+
+locals {
+  # While the Sovereign consumes its origin the file is the body given
+  # (registry_mirror_yaml). After the switch (the pivot writes
+  # SOVEREIGN_CONSUME local into the inputs) every address in it is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has two rules, the hosted
+  # project and proxy-ghcr, as in the other packs (#4049): containerd applies
+  # them in no fixed order, so no name may match both.
+  consume_local = lookup(var.variables, "SOVEREIGN_CONSUME", "origin") == "local"
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
 }
 
 # ── Machine image ────────────────────────────────────────────────────────────
@@ -549,4 +586,19 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+# The pack builds no firewall: it accepts var.peer_registry_json, whose
+# validation refuses a range, and gives the peers no rule.
+locals {
+  region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
+  region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 }

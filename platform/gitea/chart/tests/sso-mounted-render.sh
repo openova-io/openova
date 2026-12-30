@@ -5,7 +5,8 @@
 # Renders the chart as kit slot 10 renders it (release gitea, namespace gitea)
 # and asserts the values each clause names:
 #   1. No rendered document names the Secret gitea-oauth-source-credentials;
-#      the only ExternalSecret is the admin credential's gitea-admin-secret.
+#      the only ExternalSecrets are the two of generatedSecrets, the admin
+#      credential's and the provider pack reader's.
 #   2. Deployment gitea-sso-configure mounts volume openova-secrets, a CSI
 #      volume of SecretProviderClass gitea-sso, read-only at
 #      /var/run/secrets/openova, and has no Secret volume; its Role grants
@@ -66,8 +67,8 @@ check "0 the render holds the one Deployment gitea-sso-configure" \
   "$(q '[select(.kind == "Deployment" and .metadata.name == "gitea-sso-configure")] | length' "${f}")" 1
 
 check "1 no document names gitea-oauth-source-credentials" "$(grep -c -F gitea-oauth-source-credentials "${f}")" 0
-check "1 the only ExternalSecret is gitea-admin-secret" \
-  "$(q '[select(.kind == "ExternalSecret") | .metadata.name] | to_json(0)' "${f}")" '["gitea-admin-secret"]'
+check "1 the only ExternalSecrets are the two of generatedSecrets" \
+  "$(q '[select(.kind == "ExternalSecret") | .metadata.name] | to_json(0)' "${f}")" '["gitea-admin-secret","provider-pack-reader"]'
 
 check "2 volume openova-secrets is a CSI volume of SecretProviderClass gitea-sso" \
   "$(q "${pod}"' | .volumes[] | select(.name == "openova-secrets") | .csi.driver + " " + .csi.volumeAttributes.secretProviderClass + " " + (.csi.readOnly | tostring)' "${f}")" \
@@ -87,7 +88,7 @@ check "3 its spec is provider and parameters only (no secretObjects)" \
   "$(q "${spc}"' | .spec | keys | sort | to_json(0)' "${f}")" '["parameters","provider"]'
 check "3 its provider, role, audience and address" \
   "$(q "${spc}"' | .spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience + " " + .spec.parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 
 # 4: run the rendered script once with the files and once without. The two
 # absolute paths it writes and reads are moved below ${tmp}; nothing else changes.

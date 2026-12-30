@@ -5,7 +5,7 @@
 > **Authority**: PERMANENT canon. Reviewed PRs only. Reconciled into a single file on 2026-05-20 from the former ARCHITECTURE / PLATFORM-TECH-STACK / NAMING-CONVENTION / EPICS-1-6-unified-design / BOOTSTRAP-KIT-EXPANSION-PLAN set.
 >
 > **Pointers**:
-> - User-global engineering principles → `~/.claude/CLAUDE.md`
+> - Generic engineering principles → [`PRINCIPLES.md`](PRINCIPLES.md) Part IV; standards of a backend service → Part VI
 > - Inviolable engineering rules → [`docs/PRINCIPLES.md`](PRINCIPLES.md)
 > - 5-pillar Definition of Done → [`docs/DOD.md`](DOD.md)
 > - What exists in code today vs design → [`docs/STATUS.md`](STATUS.md)
@@ -139,7 +139,7 @@ graph TB
   end
   subgraph Mgt["Platform zone — Catalyst control plane (primary region only)"]
     API["catalyst-api: console · marketplace · projector"]
-    CTRL["controllers: organization / environment / application / blueprint / continuum / useraccess"]
+    CTRL["controllers: organization / environment / application / continuum / useraccess / access"]
     IDP["Keycloak · OpenBao · NATS JetStream · Gitea"]
   end
   subgraph Engine["GitOps + IaC engine (every region)"]
@@ -168,12 +168,11 @@ openova/
 ├── core/                   # Catalyst control-plane application (Go — one module per component)
 │   ├── console/            # per-Organization tenant console (`org-console`, Astro + Svelte)
 │   ├── marketplace/        # customer storefront + funnel (`org-marketplace`)
-│   ├── marketplace-api/    # marketplace REST API
 │   ├── controllers/        # CRD reconcilers: organization / environment / application /
-│   │                       # blueprint / continuum / useraccess
+│   │                       # continuum / useraccess / access
 │   ├── pool-domain-manager/# subdomain-pool reconciler (.omani.* etc.)
-│   ├── pkg/apis/           # CRD types: Sovereign, Organization, Environment, Application,
-│   │                       # Blueprint, EnvironmentPolicy, SecretPolicy, Runbook, Continuum
+│   ├── controllers/pkg/apis/ # compiled CRD types; the CRDs are written by hand in
+│   │                       # products/catalyst/chart/crds
 │   ├── cmd/                # per-binary entry points (main.go)
 │   ├── services/           # per-microservice scaffolding (e.g. catalog)
 │   └── admin/              # admin tooling
@@ -201,15 +200,17 @@ Each subfolder of `platform/` and `products/` is the **source of one Blueprint**
 
 ## §3 — Tech stack by layer
 
+This section is the one list of supported technologies. The short answer for a backend, the standards its code is checked against and the way a new technology gets in are in [`PRINCIPLES.md`](PRINCIPLES.md) Part VI.
+
 Components are categorized by where they run:
 
 | Category | Where it runs | Examples |
 |---|---|---|
 | **Catalyst control plane** | Host namespaces of the region clusters. `bp-catalyst-platform`, which carries the API, the console and most controllers, runs in the primary region only (§10.7). A region is one cluster, with no separate management cluster ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | console, marketplace, admin, projector, catalog-svc, provisioning, environment-controller, blueprint-controller, useraccess-controller, organization-controller, application-controller, continuum-controller, billing, gitea, nats-jetstream, openbao, keycloak, observability (Grafana stack) |
 | **Per-host-cluster infrastructure** | Every region's cluster, one host namespace per component ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | cilium, external-dns, powerdns, coraza, flux, crossplane, opentofu (Phase-0 only), sealed-secrets (Phase-0 only), cert-manager, external-secrets, kyverno, trivy, falco, sigstore, syft-grype, vpa, keda, reloader, seaweedfs, velero, harbor |
-| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, strimzi, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, neo4j, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
+| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, neo4j, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
 
-The **same upstream technology** can serve in multiple categories. For example: Valkey is **not** part of the control plane (JetStream KV replaces it there) but **is** available as an Application Blueprint when a User wants Redis-compatible caching. Similarly, Strimzi/Kafka is an Application Blueprint; the Catalyst control plane uses NATS JetStream for events.
+The **same upstream technology** can serve in multiple categories. For example: Valkey is **not** part of the control plane (JetStream KV replaces it there) but **is** available as an Application Blueprint when a User wants Redis-compatible caching. Similarly, NATS JetStream is the event spine of the control plane, and a product that needs events gets its own instance of `bp-nats-jetstream` in its own namespace, never the platform's ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md); target, not built: SVC-372).
 
 ### §3.1 Canonical stack — modern, community-adopted, cost / perf / reliability balanced
 
@@ -237,7 +238,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Mail | **Stalwart** | Modern, programmable; per-Org vCluster, not host-cluster |
 | AI runtime | **Knative** → **KServe** → **vLLM**; **bge** for embeddings, **llm-gateway** + **anthropic-adapter**, **nemo-guardrails** | KServe model serving on Knative serverless; vLLM inference; bge embeddings; LLM gateway for subscription proxy and adapter; guardrails for safety |
 | AI observability | **Langfuse** | CNPG-backed; OIDC via Keycloak |
-| Observability (general) | **Grafana Alloy** + **Loki** + **Mimir** + **Tempo** + **Grafana** | OTel-native, multi-tenant, cost-efficient at scale. SeaweedFS-backed |
+| Observability (general) | **OpenTelemetry Collector** + **Loki** + **Mimir** + **Tempo** + **Grafana** | OTel-native, multi-tenant, cost-efficient at scale. SeaweedFS-backed |
 | Container registry | **Harbor** | Per-host registry, proxy-cache for upstream, signature verification |
 | Sovereignty pivot | **bp-self-sovereign-cutover** | 9-tether pivot from mothership to local Gitea + local Harbor. ADR-0002. Principle #11 |
 | Failover | **Continuum** (custom CRD + controller) | Lease-based (Cloudflare KV witness or 3-DNS-quorum), low-TTL lua-record flip. Replaced README-only `failover-controller` per Phase 0 #11 |
@@ -253,12 +254,12 @@ Every component picks from this list; nothing else qualifies.
 | Store | Tech | Use |
 |---|---|---|
 | SQL | CNPG | Transactional state — Keycloak, PowerDNS, billing, PDM |
-| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes |
+| Document | FerretDB on CNPG | Marketplace catalog item specs, nested document shapes; the tenant service's Organization records (`tenants`) and the claims that let one process at a time change a record (`tenant_changes`, a row per running change, removed when it ends) |
 | KV / cache | Valkey | Sessions, rate-limit counters, idempotency keys, ephemeral pubsub |
 | Messaging | NATS JetStream | Audit log, billing events, cross-replica fan-out, cross-region Mirror streams |
 | Object | SeaweedFS | Bastion / pod session recordings, large blobs |
 
-No new MongoDB. No new MySQL. No Redis (Valkey substitutes). No Redpanda. No Kafka inside Catalyst itself (Strimzi is an opt-in Application Blueprint). No MinIO (SeaweedFS substitutes).
+No new MongoDB. No new MySQL. No Redis (Valkey substitutes). No Redpanda. No Kafka: it is not offered, neither inside Catalyst nor as a Blueprint for products ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)). No MinIO (SeaweedFS substitutes).
 
 ### §3.3 Autoscaling — four orthogonal layers
 
@@ -300,7 +301,7 @@ Every Catalyst control-plane component carries an open-source license that allow
 | `bp-cortex` | AI Hub — kserve, knative, vllm, milvus, neo4j, librechat, bge, llm-gateway, anthropic-adapter, nemo-guardrails, langfuse |
 | `bp-axon` | SaaS LLM Gateway (also a standalone managed gateway) |
 | `bp-fingate` | Open Banking — keycloak (FAPI mode), openmeter, ext_authz + 6 banking services |
-| `bp-fabric` | Data & Integration — strimzi, flink, temporal, debezium, iceberg, clickhouse, seaweedfs |
+| `bp-fabric` | Data & Integration — flink, temporal, debezium, iceberg, clickhouse, seaweedfs |
 | `bp-relay` | Communication — stalwart, livekit, stunner, matrix, guacamole |
 | `bp-agenity` | Per-Org **Agenity** workspace (Pillar 4) — auto-attaches `bp-openova-mcp` with full org knowledge |
 | `bp-openova-mcp` | RBAC-scoped OpenOva MCP server with mutating tools (e.g. `create_application`) — Pillar 4 |
@@ -532,7 +533,7 @@ flowchart LR
 
 **One spine (JetStream), one read model (JetStream KV), one consumer (projector), one stream (SSE).** The console never talks to k8s API or Git directly. This is the architectural lock that prevents the "App says installed in one tab, failed in another tab" class of bug.
 
-JetStream replaces an older Redpanda + Valkey pairing in the control plane: NATS is Apache 2.0 (no BSL risk), has native KV (fewer moving parts), and native multi-tenant Accounts (cleaner per-Org isolation). Application-layer event needs (e.g. TalentMesh's voice pipeline) remain free to choose Redpanda, Kafka, NATS, or anything else — that's an Application-level decision, not a control-plane one.
+JetStream replaces an older Redpanda + Valkey pairing in the control plane: NATS is Apache 2.0 (no BSL risk), has native KV (fewer moving parts), and native multi-tenant Accounts (cleaner per-Org isolation). A product that needs events (e.g. TalentMesh's voice pipeline) uses the same technology but not the same bus: it installs its own instance of `bp-nats-jetstream` in its own namespace, with its own streams and credential, and the platform's bus stays closed to it ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)). The chart values that make this possible are the work of SVC-372, which is not merged yet.
 
 ### §5.4 Catalyst CRDs
 
@@ -951,8 +952,8 @@ To change a logo:
 
 The 58 logo files currently in `public/component-logos/` (44 SVG + 14 PNG) are sourced from the canonical upstream:
 
-- **CNCF artwork repo** — cert-manager, cilium, cnpg (cloudnativepg), crossplane, envoy, external-secrets, falco, flux, harbor, keda, keycloak, knative, kserve, kyverno, litmus, opentelemetry, opentofu, sigstore, strimzi, vpa.
-- **Project repos** (each upstream's own brand page or repository) — alloy, clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, neo4j, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
+- **CNCF artwork repo** — cert-manager, cilium, cnpg (cloudnativepg), crossplane, envoy, external-secrets, falco, flux, harbor, keda, keycloak, knative, kserve, kyverno, litmus, opentelemetry, opentofu, sigstore, vpa.
+- **Project repos** (each upstream's own brand page or repository) — clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, neo4j, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
 - **OpenOva-curated** (no upstream brand) — axon, bge, continuum, specter. These ship as in-house marks under the OpenOva license.
 
 The catalog references one additional component (`powerdns`) whose catalog entry sets `logoUrl: null` — PowerDNS has no single-glyph upstream brand mark suitable for a square card tile, so the wizard renders the letter-mark fallback by design.
@@ -995,7 +996,6 @@ The table records the canonical upstream logo source for each component for re-v
 | cert-manager        | cert-manager          | https://github.com/cncf/artwork/tree/main/projects/cert-manager              | CNCF graduated |
 | grafana             | Grafana               | https://grafana.com/brand                                                    | AGPL-3.0; brand-guidelines apply |
 | opentelemetry       | OpenTelemetry         | https://github.com/cncf/artwork/tree/main/projects/opentelemetry             | CNCF graduated |
-| alloy               | Grafana Alloy         | https://grafana.com/brand                                                    | AGPL-3.0 |
 | loki                | Grafana Loki          | https://grafana.com/brand                                                    | AGPL-3.0 |
 | mimir               | Grafana Mimir         | https://grafana.com/brand                                                    | AGPL-3.0 |
 | tempo               | Grafana Tempo         | https://grafana.com/brand                                                    | AGPL-3.0 |
@@ -1005,7 +1005,6 @@ The table records the canonical upstream logo source for each component for re-v
 | specter             | Specter (in-house)    | OpenOva platform-curated                                                     | No upstream — text-mark fallback |
 | cnpg                | CloudNativePG         | https://cloudnative-pg.io/                                                   | Apache-2.0 |
 | valkey              | Valkey                | https://valkey.io/                                                           | Linux Foundation, BSD-3 |
-| strimzi             | Strimzi               | https://github.com/cncf/artwork/tree/main/projects/strimzi                   | CNCF |
 | debezium            | Debezium              | https://debezium.io/                                                          | Apache-2.0 |
 | flink               | Apache Flink          | https://flink.apache.org/                                                     | Apache-2.0 — Apache trademark policy applies |
 | temporal            | Temporal              | https://temporal.io/brand                                                     | MIT |
@@ -1058,7 +1057,6 @@ Optional and à la carte. Users install them as Applications when they need them
 | `bp-cnpg` | PostgreSQL operator | WAL streaming (async primary-replica) |
 | `bp-cnpg-pair` | **Active-hot-standby PG pair** — primary in region A, ReplicaCluster in region B over Cilium ClusterMesh. **Synchronous `remote_apply`** for zero-tx-loss multi-region (PR [#2071](https://github.com/openova-io/openova/pull/2071)). Pre-merge guards added by PRs [#2087](https://github.com/openova-io/openova/pull/2087) + [#2093](https://github.com/openova-io/openova/pull/2093). Orchestrated by `bp-continuum` | Synchronous |
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
-| `bp-strimzi` | Apache Kafka streaming | MirrorMaker2 |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
 | `bp-opensearch` | Search + hot SIEM backend | Cross-cluster replication |

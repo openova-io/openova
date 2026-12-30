@@ -11,7 +11,7 @@
 # neither issuer becomes Ready, on a Sovereign of one region too.
 #
 #   O1  both ClusterIssuers of the PKI dial the Service openbao in namespace
-#       openbao on port 8200, from the service account cert-manager of the
+#       openbao on the TLS listener port 8202, from the service account cert-manager of the
 #       namespace of kit slot 02.
 #   O2  openbao-default-deny, in namespace openbao, has an ingress rule that
 #       admits exactly that namespace on every port.
@@ -48,7 +48,7 @@ cm_ns="$(yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-cert-
 helm template cert-manager-issuers "$issuers_chart" --namespace "$cm_ns" --show-only templates/clusterissuer-openbao-internal.yaml > "$tmp/issuers.yaml"
 for i in openbao-internal sovereign-mesh-ca; do
   got="$(I="$i" yq ea -N 'select(.kind == "ClusterIssuer" and .metadata.name == strenv(I)) | .spec.vault.server + " " + .spec.vault.auth.kubernetes.serviceAccountRef.name' "$tmp/issuers.yaml")"
-  [ "$got" = "http://openbao.openbao.svc.cluster.local:8200 cert-manager" ] && pass "$i dials openbao.openbao:8200 as $cm_ns/cert-manager" || fail "$i: server and service account are '$got'"
+  [ "$got" = "https://openbao.openbao.svc.cluster.local:8202 cert-manager" ] && pass "$i dials openbao.openbao:8202 as $cm_ns/cert-manager" || fail "$i: server and service account are '$got'"
 done
 
 # admitted <render file>: the namespaces openbao-default-deny admits on every port, one per line.
@@ -57,7 +57,8 @@ admitted() {
 }
 
 echo "[bp-plane-isolation] O2: openbao-default-deny admits $cm_ns"
-yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" > "$tmp/slot-values.yaml"
+# The kit leaves the listener stage to the cluster variable; unset is stage tls.
+yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$tmp/slot-values.yaml"
 n="$(yq '.components | length' "$tmp/slot-values.yaml")"
 [ "$n" = 0 ] || die "kit slot 26b sets $n components of its own; this test reads the chart's"
 helm template plane-isolation "$chart_dir" --api-versions cilium.io/v2 --skip-tests -f "$tmp/slot-values.yaml" > "$tmp/render.yaml"

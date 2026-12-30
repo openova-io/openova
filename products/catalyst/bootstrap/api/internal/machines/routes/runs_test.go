@@ -479,7 +479,8 @@ func TestRequestRefusesAWindowTheControllersCannotRead(t *testing.T) {
 
 // TestRunsResolveTheClusterOfThePath: on a Sovereign a path id the cache does
 // not hold is the cluster the Sovereign registered for itself, else the first;
-// an id the cache holds is that cluster. The write and its record name it.
+// an id the cache holds is that cluster. The write and its record name it. The
+// id of a child whose cluster is not held is never the Sovereign's own.
 func TestRunsResolveTheClusterOfThePath(t *testing.T) {
 	for _, c := range []struct {
 		name, id string
@@ -502,6 +503,12 @@ func TestRunsResolveTheClusterOfThePath(t *testing.T) {
 		prCheck(t, c.name, status, got, 201, "", f.writes(), 1)
 		if !slices.Equal(used, []string{c.want}) || len(f.pub.events) != 2 || f.pub.events[0].SovereignID != c.want {
 			t.Errorf("%s: the route used %v and recorded %+v, want %s", c.name, used, f.pub.events, c.want)
+		}
+	}
+	rt := &Runs{FQDN: "t07.omani.works", IsChild: func(id string) bool { return id == "child1" }}
+	for id, want := range map[string]string{"child1": "child1", "own": "sovereign-t07.omani.works"} {
+		if got := rt.cluster(id, []string{"sovereign-t07.omani.works"}); got != want {
+			t.Errorf("a run for %s goes to %s, want %s", id, got, want)
 		}
 	}
 }

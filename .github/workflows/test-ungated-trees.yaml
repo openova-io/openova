@@ -57,14 +57,18 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'products/catalyst/chart/**'
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - 'tests/record-overlap/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -76,6 +80,7 @@ on:
       - 'platform/*-csi/chart/**'
       - 'platform/openbao/chart/**'
       - 'platform/powerdns/chart/**'
+      - 'platform/secrets-lib/chart/**'
       - 'platform/velero/chart/**'
   push:
     branches: [main]
@@ -88,14 +93,18 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'products/catalyst/chart/**'
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - 'tests/record-overlap/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -264,6 +273,77 @@ jobs:
       - name: test-run-push.sh
         run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-run-push.sh
 
+  # The queue of one check machine (queue.sh) and the choice of the machine for a host workflow
+  # (pick-host.sh, host-run.sh), the real scripts on scratch folders that stand in for the
+  # machines. Together about three minutes, most of it the waits the scripts themselves make.
+  runner-queue:
+    name: sh test — scripts/ci-runner (queue and host place)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: test-queue.sh
+        run: sh scripts/ci-runner/test-queue.sh
+      - name: test-host-place.sh
+        run: sh scripts/ci-runner/test-host-place.sh
+
+  # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
+  # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
+  # and go build in src/ownci; the go-modules entry above tests the same module inside the whole
+  # checkout, where a test that reads the repository around it (publish_test.go read
+  # ../../../.github/workflows, merged with #11196) or the machine passes and the deploy then
+  # refuses the release. This job runs the deploy's own build function (--build) into a folder
+  # outside the checkout, so such a test fails on the pull request.
+  runner-tool-as-deployed:
+    name: ownci built and tested as deploy-runner.sh does (scripts/ci-runner alone)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: deploy-runner.sh --build
+        run: sh scripts/ci-runner/deploy-runner.sh --build . HEAD "$(mktemp -d)/release"
+
+  # A check of the repository, not of the tool: every workflow under .github/workflows that
+  # publishes what a Sovereign pulls is a run line or a reasoned line of push-run.txt, and
+  # push-secrets.txt gives each only the names its own file declares (`ownci publishes`, which
+  # also fails when it reads no workflow that publishes). The tool's own tests check the rule on
+  # trees they write.
+  runner-publishes:
+    name: ownci publishes — every workflow that publishes is in push-run.txt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: ownci publishes on this checkout
+        run: >-
+          "$RUNNER_TEMP/bin/ownci" publishes -repo .
+          -list scripts/ci-runner/push-run.txt -secrets scripts/ci-runner/push-secrets.txt
+          -not-run scripts/ci-runner/not-run.txt -job-drop scripts/ci-runner/job-drop-push.txt
+
+  # The signing step of every image build and chart release, run with stand-in cosign and Syft
+  # commands, and the comparison with the runner's copy of the action. No key and no registry.
+  signing-step:
+    name: sh test — .github/actions/sign-and-attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet pyyaml
+      - name: Sign, attest and verify, against a registry that serves writes late
+        run: bash .github/actions/sign-and-attest/test-sign.sh
+
   pool-domain-manager:
     name: go test — core/pool-domain-manager (+ Postgres reservation integration)
     runs-on: ubuntu-latest
@@ -336,6 +416,58 @@ jobs:
           if [ "${rc}" -ne 0 ]; then
             echo "::error::core/pool-domain-manager go test exited ${rc} — see the FAIL output above."
             exit "${rc}"
+          fi
+
+  record-overlap:
+    name: go test — tests/record-overlap (+ document database on PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        # The same fixed image as the ops-records job below.
+        image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+        env:
+          POSTGRES_USER: overlap
+          POSTGRES_PASSWORD: overlap
+          POSTGRES_DB: overlap_test
+        options: >-
+          --health-cmd "pg_isready -U overlap"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      # The tests start the document database inside their own process, on this
+      # PostgreSQL, and skip without the variable.
+      RECORD_OVERLAP_TEST_DSN: postgres://overlap:overlap@localhost:5432/overlap_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/record-overlap/go.mod
+          cache: false
+
+      # No test may be skipped, as in the ops-records job below: a skip means
+      # that the database did not reach the tests.
+      - name: go test
+        working-directory: tests/record-overlap
+        run: |
+          set +e
+          go test -race -count=1 -v ./... 2>&1 | tee /tmp/out.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          n=$(grep -c '^--- PASS' /tmp/out.txt || true)
+          s=$(grep -c '^--- SKIP' /tmp/out.txt || true)
+          echo "::notice::tests/record-overlap ran ${n} test functions, skipped ${s}"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error::tests/record-overlap go test exited ${rc}; see the FAIL output above."
+            exit "${rc}"
+          fi
+          if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
+            echo "::error::tests/record-overlap ran ${n} and skipped ${s} test functions: the PostgreSQL service or the DSN is broken."
+            exit 1
           fi
 
   ops-records:

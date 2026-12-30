@@ -665,7 +665,8 @@ func TestTheJobMountsWhatTheCommandReads(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?m)^ +- name: ([A-Z_]+)$`).FindAllStringSubmatch(job, -1) {
 		names = append(names, m[1])
 	}
-	want := append([]string{}, envNames...)
+	// OPENBAO_CA_FILE is read by the production wiring, not by ConfigFrom.
+	want := append(append([]string{}, envNames...), "OPENBAO_CA_FILE")
 	sort.Strings(names)
 	sort.Strings(want)
 	same(t, "variables of the Job", names, want)

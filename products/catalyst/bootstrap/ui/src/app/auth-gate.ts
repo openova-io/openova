@@ -211,6 +211,47 @@ export function sanitizeNextParam(
   return raw
 }
 
+/** sessionStorage key holding the address asked for before a silent sign-in. */
+export const WANTED_PATH_KEY = 'catalyst:wanted-path'
+
+/**
+ * A wanted path is stricter than a `next`: only a path of this console,
+ * never a full address (not even of the same Sovereign), never a sign-in
+ * page, and not the bare root, which means "no particular page".
+ */
+function sanitizeWantedPath(raw: unknown): string | undefined {
+  const safe = sanitizeNextParam(raw)
+  if (!safe || !safe.startsWith('/')) return undefined
+  const pathname = canonicalisePath(safe.split(/[?#]/, 1)[0])
+  if (pathname === '/' || isPublicPath(pathname)) return undefined
+  return safe
+}
+
+/**
+ * Keep the address the person asked for across the round-trip to the
+ * identity provider, whose fixed redirect address cannot carry it.
+ */
+export function rememberWantedPath(path: string): void {
+  try {
+    const safe = sanitizeWantedPath(path)
+    if (safe) sessionStorage.setItem(WANTED_PATH_KEY, safe)
+    else sessionStorage.removeItem(WANTED_PATH_KEY)
+  } catch {
+    /* private browsing may throw */
+  }
+}
+
+/** Read the kept address once. Storage is not trusted: validated again. */
+export function takeWantedPath(): string | undefined {
+  try {
+    const raw = sessionStorage.getItem(WANTED_PATH_KEY)
+    sessionStorage.removeItem(WANTED_PATH_KEY)
+    return sanitizeWantedPath(raw)
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Synchronous best-effort check that the operator has a session marker
  * cached in JS-readable storage.

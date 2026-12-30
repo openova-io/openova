@@ -10,6 +10,7 @@
 package all
 
 import (
+	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/aws"
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/hetzner"
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/huawei"
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/local"

@@ -1,0 +1,15 @@
+# NodePool sample fixture (contract C6): a pool of a size whose family holds a
+# dash, as a writer commits it for a pack that names its sizes so.
+apiVersion: compose.openova.io/v1alpha1
+kind: NodePool
+metadata:
+  name: flex-a
+  namespace: catalyst-infra
+  labels:
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    catalyst.openova.io/change-id: sample-0002
+spec:
+  zone: ""
+  flavor: m7i-flex.large
+  replicas: 1

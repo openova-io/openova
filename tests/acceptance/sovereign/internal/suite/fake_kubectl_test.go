@@ -44,6 +44,14 @@ func TestMain(m *testing.M) {
 	// Every check test dials once per row; TestDialer_DialsAgainUntilTheNetworkWorks
 	// measures the wait for a Pod's network on its own.
 	dialNetworkWait = 0
+	// A binary built with -race sleeps one second at its exit. The fake kubectl
+	// starts thousands of times in a run, so its starts leave that second out;
+	// this process keeps it, and so does the report of a race.
+	if os.Getenv("GORACE") == "" {
+		if err := os.Setenv("GORACE", "atexit_sleep_ms=0"); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(m.Run())
 }
 
@@ -81,6 +89,9 @@ func fakeKubectl(scenario string, args []string) int {
 		text, ok := answers[question]
 		if !ok {
 			continue
+		}
+		if text == "" { // `get <name> --ignore-not-found` that finds nothing
+			return 0
 		}
 		if text == fakeNotServed {
 			fmt.Fprintf(os.Stderr, "error: the server doesn't have a resource type %q\n", resource)

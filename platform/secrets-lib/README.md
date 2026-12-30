@@ -46,9 +46,15 @@ member of group role `<database>_<mode>` and takes that role at login.
 It renders ConfigMap `<cluster>-openbao-db-roles` (one key per OpenBao role,
 its JSON object: the work list, readable by any other controller), the
 binder's identity `<release>-openbao-db-binder` (ServiceAccount, and Role and
-RoleBinding with get and list on pods and create on `pods/exec`) and Job
-`openbao-db-bind-<hash>`, whose name carries a hash of every input. The Job
-runs psql as the superuser inside the Cluster's primary instance (local
+RoleBinding with get and list on pods and create on `pods/exec`), the network
+rule `<cluster>-openbao-db-engine` (a CiliumNetworkPolicy, where the cluster
+has that API: the server pods of OpenBao, in `openova.secrets.openbaoNamespace`,
+default `openbao`, reach this Cluster's instances on 5432; it only adds and
+starts no default deny, so no calling chart has to open that flow) and Job
+`openbao-db-bind-<hash>`, whose name carries a hash of every input. A
+prerequisite that is not there yet ends the run, and kubelet starts it again
+in the same pod after its growing pause (at most 5 minutes) until it succeeds.
+The Job runs psql as the superuser inside the Cluster's primary instance (local
 socket: no Secret holds a superuser password), makes the management role
 `openbao_dbadmin` outside `managed.roles` with a new random password and only
 the ADMIN OPTION (INHERIT FALSE, SET FALSE) on the group roles and the static
@@ -91,6 +97,18 @@ the same path in every region (policy `workload` of bp-openbao reads it for the
 pod's own namespace and service account). From a rotation until a pod's file
 shows it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
 worst; a consumer fetches again when a login is refused (SEC-300).
+A consumer reads the files for each new connection, or Reloader replaces its
+Pods when the files change; `tools/guards/cmd/db-login-follows` holds a row for
+each. A static role deleted and written again has a new password, so the
+rotator deletes one only when another region is the primary: while the regions'
+views disagree (a second region just switched on has written none yet) the role
+stays, with its password.
+External Secrets reads the static role as a ServiceAccount of the database's
+namespace: for a consumer of another namespace the binder renders it, for a
+consumer of the database's own namespace it is the consumer's own. That one
+must be a lasting object of a release, never a Helm hook: while it is absent
+the copy's PushSecret is not Ready (`could not get source secret`) and the
+rotator does not rotate that role.
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
 the template renders for it: the Password, PushSecret and ExternalSecret,
@@ -149,7 +167,9 @@ generatedSecrets:
 ```
 
 - **mounted** — no Secret, ExternalSecret or PushSecret. The birth Job
-  (`secrets-birth-<hash of the plan>`, service account `<release>-secrets-birth`,
+  (`<release>-secrets-birth-<hash of the plan>`, service account `<release>-secrets-birth`,
+  found by the labels `secrets.openova.io/library=secrets-lib` and
+  `app.kubernetes.io/instance=<release>`,
   OpenBao role `secrets-birth`) writes the value at
   `mounted/<ns>/sa/<sa>/<name>/e<epoch>` or `mounted/<ns>/shared/<name>/e<epoch>`
   with create-only rights. A shared value is written by the primary region's
@@ -189,9 +209,18 @@ generatedSecrets:
   epoch of a seeded value writes the Secret's value again at the new path
   while that Secret exists: to rotate, drop `seedFrom` with the raise.
 - **synced** — Password generator and PushSecret (`IfNotExists`) into
-  SecretStore `openbao` at `openova/apps/<ns>/<name>/e<epoch>`, plus
-  ClusterSecretStore `vault-<peer>` per peer in the primary; ExternalSecret
-  `<name>` with the register id. The PushSecret has `deletionPolicy: None`:
+  SecretStore `openbao` at `openova/apps/<ns>/<name>/e<epoch>`; ExternalSecret
+  `<name>` with the register id. A shared value with peers is generated into the
+  primary's own store alone: a second PushSecret, `<name>-e<epoch>-peers`
+  (`Replace`), sends the value of Secret `<name>` to ClusterSecretStore
+  `vault-<peer>` per peer. One push with a generator source must not name two
+  stores: External Secrets makes a new value at each attempt, so a store that
+  was not reachable at the first attempt would get, and with `IfNotExists` keep,
+  another value than the first. The push reads the Secret's key
+  `password-e<epoch>`, so after an epoch raise it waits for the new value and
+  never sends the old one; in every region the Secret holds the key `epoch`, for
+  which the birth Job of a `mountedCopies` entry waits. No value joins such a
+  value (the render fails). Each PushSecret has `deletionPolicy: None`:
   no finalizer, and the born value stays in the store when the PushSecret is
   deleted (an epoch raise, a roll back, the namespace deleted); a later roll
   forward finds it. With `Delete` the finalizer sends a DELETE on the data
@@ -237,7 +266,7 @@ generatedSecrets:
   a new random value of `length` and `symbols` only when the Secret does not
   exist, a value the store holds never read against it or replaced). No
   Password and no PushSecret: a PushSecret beside it could write a random
-  value first. The seed Job `secrets-seed-<hash of its plan>` (the birth
+  value first. The seed Job `<release>-secrets-seed-<hash of its plan>` (the birth
   script, mount `secret/`, the same ServiceAccount, Role `<release>-secrets-birth-seed`
   and API token) is the value's one writer, create-only, at
   `openova/apps/<ns>/<name>/e<epoch>` (key `password`): here, and for a
@@ -310,6 +339,16 @@ generatedSecrets:
   refused: a reader's path has one value. Not per release: `serviceAccount`,
   `seedFrom` and the stores (`openova.secretStores`). Absent or `false`: as
   before, byte for byte.
+- **`onlyWithPeers: true`** — a value that only a Sovereign of two or more
+  regions has (a key one region signs with and another checks). A call whose
+  `peers` is empty renders nothing of it, as if the entry were not in the map;
+  a call that names peers renders it as any other value. So the chart keeps one
+  map, `.Values.generatedSecrets`, and passes that same map in both cases: a map
+  merged in the template would hide from a reader of the chart, and from the
+  guards, which values the library receives. A value that joins it is
+  `onlyWithPeers` too: without peers the join names a value that is not there
+  and the render fails. A synced value of it that the regions share is joined
+  by none. Absent or `false`: as before, byte for byte.
 - **The birth identity is always per release**: ServiceAccount
   `<release>-secrets-birth` (the birth and seed Jobs run as it) and, with a
   seed, Role and RoleBinding `<release>-secrets-birth-seed`, whatever
@@ -339,7 +378,7 @@ generatedSecrets:
 
 ```yaml
 generatedSecrets:
-  velero-objectstorage-credentials:
+  object-store-credentials:
     delivery: synced
     source: external
     registerId: <register entry>
@@ -385,7 +424,8 @@ generatedSecrets:
 The render fails on a missing or unknown `delivery`, a synced value without
 `registerId` (or a mounted one with it), a mounted `scope: sa` value without
 `serviceAccount`, `mountedCopies` on a mounted value, an epoch below 1, a
-name outside `[a-z0-9-]+`, a shared value for peers without `self`, `key` or
+name outside `[a-z0-9-]+`, a shared value for peers without `self`, a join of a
+generated synced value that is shared with peers, `key` or
 `placeholder` on a synced value, an empty or malformed `key`, a `placeholder`
 that is not a boolean, a placeholder with `length` or `symbols`, a
 `namespace` that is not a namespace name (a DNS label; an empty string too),
@@ -412,7 +452,8 @@ outside `[a-z0-9-]+`, keys that are empty, not Secret keys or repeated, a
 chart that is not a chart name, and one reader path for two values; and
 (SEC-264) a `perRelease` that is not a boolean, a per-release name (or a
 copy's) longer than 63 characters or outside `[a-z0-9-]`, one that is the
-name of another value, and `readers` on a per-release value; and (SEC-341)
+name of another value, and `readers` on a per-release value; an
+`onlyWithPeers` that is not a boolean; and (SEC-341)
 a `pushToPeers` that is not a boolean, and on a shared seeded value of
 `pushToPeers` `readers`, a value that joins it and template data whose
 `password` is not `{{ .password }}`.
@@ -489,7 +530,7 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   and the birth Job that only copies; R20 and F93 to F95 the birth identity
   per release; R22, F90, F96 and F97 the readers of a pushToPeers value
   (SEC-224): the primary's plan, the peer's reader step, a peer without
-  `birthReaders`.
+  `birthReaders`; R24, F99 and F100 `onlyWithPeers`.
 - `chart/tests/db-binder.sh` — `openova.dbBinder` (SEC-290): the roles
   ConfigMap, the binder's identity and Job, every refused input (B1 to B4,
   F1 to F14), and the Job's script run under stand-ins for kubectl and
@@ -511,6 +552,11 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   `x3_test.go` (T1 to T7) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again
   when the pin moves.
+- `chart/tests/eso-peer-push/run.sh <work directory>` — why a shared synced
+  value is pushed to the peers from the primary's own Secret:
+  `peer_push_test.go` (P1 to P4) runs the push controller of the pinned
+  External Secrets against a peer store that is not reachable at first, or
+  holds another value. No workflow runs it either.
 - `chart/tests/birth-live.sh` — the birth script against two real OpenBao
   servers configured by bp-openbao's own reconciler: present in every region
   after one run, a second run changes nothing, the create-only rights, the

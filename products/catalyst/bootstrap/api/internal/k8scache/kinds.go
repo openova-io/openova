@@ -314,22 +314,6 @@ var DefaultKinds = []Kind{
 	// Limit). EventsPanel's empty-state bug (G89 #2636) is fixed in
 	// the events handler + UI, not by registering this kind here.
 
-	// Crossplane managed resources — provider-hcloud's K8s projection
-	// of cloud-side objects (ADR-0001 §5: cloud + K8s data are
-	// pre-married before reaching Catalyst).
-	//
-	// Optional: true (#5352) — the hcloud.crossplane.io provider is
-	// installed ONLY on the Hetzner mothership. On a Huawei-hosted
-	// Sovereign these GVRs are not served, and an
-	// unconditionally-registered informer's reflector hot-loops
-	// "Failed to watch → retry" forever, leaking memory until
-	// catalyst-api OOMKills. The AddCluster discovery gate skips them
-	// where the provider is absent (see factory.go).
-	{Name: "server.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "servers"}, Namespaced: false, Optional: true},
-	{Name: "loadbalancer.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "loadbalancers"}, Namespaced: false, Optional: true},
-	{Name: "network.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "networks"}, Namespaced: false, Optional: true},
-	{Name: "volume.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "volumes"}, Namespaced: false, Optional: true},
-
 	// vCluster.io tenants.
 	{Name: "vcluster", GVR: schema.GroupVersionResource{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}, Namespaced: true},
 
@@ -736,6 +720,12 @@ var DefaultKinds = []Kind{
 	// event of the roll to 0.16.2, which serves v1, starts it
 	// (startOptionalOnDefinition).
 	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true, Optional: true},
+	// External-Secrets PushSecret — writes a generated value to the secret
+	// store; the CR names a generator or a Secret and inlines no value. The
+	// secrets signals of the Clusters view read its age (CMP-154). v1alpha1 is
+	// the version the secrets library writes. Optional for the same reason as
+	// externalsecret: a cluster without the definition starts no informer.
+	{Name: "pushsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1alpha1", Resource: "pushsecrets"}, Namespaced: true, Optional: true},
 	// CloudNativePG Cluster (CNPGClusterGVR). The registry Name is
 	// `cnpgcluster` (NOT `cluster`) deliberately: the cloud-side join
 	// already owns a "Cluster" concept, and the GVR's plural `clusters`

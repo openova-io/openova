@@ -1,0 +1,5 @@
+# Render values of scripts/check-no-nodeports.sh: the chart is off by
+# default, so the check renders it on, as the AWS overlay's slot 55e does.
+# It renders no Service at all: the service controller is off and the
+# upstream chart has no Service template.
+enabled: true

@@ -76,9 +76,9 @@ done
 # ── The invariant the gate exists to protect ──────────────────────────────
 # policy-then-role, in that order, in the source. If the role write ever moves
 # above the policy writes, every `continue` above becomes decorative.
-admin_line="$(grep -n 'bao_write sys/policies/acl/sso-operator-admin' "${render}" | head -1 | cut -d: -f1)"
-read_line="$(grep -n 'bao_write sys/policies/acl/sso-operator-read' "${render}" | head -1 | cut -d: -f1)"
-role_line="$(grep -n 'bao_write auth/oidc/role/operator' "${render}" | head -1 | cut -d: -f1)"
+admin_line="$(grep -n 'bao_write sys/policies/acl/sso-operator-admin' "${render}" | sed -n 1p | cut -d: -f1)"
+read_line="$(grep -n 'bao_write sys/policies/acl/sso-operator-read' "${render}" | sed -n 1p | cut -d: -f1)"
+role_line="$(grep -n 'bao_write auth/oidc/role/operator' "${render}" | sed -n 1p | cut -d: -f1)"
 
 [ -n "${role_line}" ] || fail "the auth/oidc/role/operator write is absent — the ordering invariant has no subject"
 

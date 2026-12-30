@@ -18,6 +18,10 @@ package bootstrapkit
 //   - every other slot is kept, unchanged: no field of the class file decides
 //     it. A slot new in the kit is therefore kept, and the test says so.
 //
+// One kept slot is patched: storage-ready waits for the storage driver's
+// release that a provider pack names (SOV-642). A managed service brings the
+// class itself, no such release comes, and the wait would never end.
+//
 // The profiles are written by
 //
 //	KIT_PROFILE_WRITE=1 go test -run TestKitProfile_CommittedIsGenerated
@@ -28,6 +32,7 @@ package bootstrapkit
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -68,13 +73,9 @@ const (
 // role: no field of the class file decides it, and every profile keeps it. A
 // slot file named here that the kit no longer lists fails the derivation.
 var kpRoles = map[string]kpRole{
-	"01-cilium.yaml":                             kpNetwork,      // Cilium
-	"01a-gateway-api.yaml":                       kpNetwork,      // the Gateway API CRDs that Cilium's operator reads at start
-	"50-cluster-autoscaler-source.yaml":          kpControlPlane, // the source of a node autoscaler
-	"55-bp-hcloud-ccm-source.yaml":               kpControlPlane, // the source of a cloud controller manager
-	"55a-bp-hcloud-csi-source.yaml":              kpStorage,      // the source of a disk driver
-	"55b-bp-huawei-evs-csi-source.yaml":          kpStorage,      // the source of a disk driver
-	"55c-bp-huawei-cloud-controller-source.yaml": kpControlPlane, // the source of a cloud controller
+	"01-cilium.yaml":                    kpNetwork,      // Cilium
+	"01a-gateway-api.yaml":              kpNetwork,      // the Gateway API CRDs that Cilium's operator reads at start
+	"50-cluster-autoscaler-source.yaml": kpControlPlane, // the source of a node autoscaler
 }
 
 // kpFate is what a profile does with one slot file of the kit.
@@ -252,6 +253,10 @@ func kpProfileOf(fsys fs.FS, c kpClass, roles map[string]kpRole) (kpProfile, err
 	return p, nil
 }
 
+// kpGateSlot is the storage gate, whose wait for the driver's release a profile
+// takes away.
+const kpGateSlot = "15b-storage-ready.yaml"
+
 // kpReason is the line of the header that says why a slot is not listed.
 func kpReason(p kpProfile, s string) string {
 	switch p.Fates[s] {
@@ -259,6 +264,9 @@ func kpReason(p kpProfile, s string) string {
 		return fmt.Sprintf("%s (%s): from the first boot", s, kpRoleOr(p.Roles[s]))
 	case kpLeftOut:
 		return fmt.Sprintf("%s (%s): left out", s, p.Roles[s])
+	}
+	if s == kpGateSlot {
+		return s + ": waits for no storage driver, the managed service brings the class"
 	}
 	return ""
 }
@@ -308,6 +316,19 @@ func kpText(p kpProfile) string {
 		if p.Fates[s] == kpKept {
 			lines = append(lines, "  - "+rel+s)
 		}
+	}
+	if p.Fates[kpGateSlot] == kpKept {
+		lines = append(lines,
+			"patches:",
+			"  - target:",
+			"      kind: HelmRelease",
+			"      name: "+spGate,
+			"    patch: |-",
+			"      - op: replace",
+			"        path: /spec/dependsOn",
+			"        value:",
+			"          - name: bp-flux",
+		)
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -539,7 +560,8 @@ func kpNodePorts(id string, v any) []string {
 				walk(fmt.Sprintf("%s[%d]", at, i), e)
 			}
 		case string:
-			if strings.Contains(x, "NodePort") {
+			// The key of the policy that forbids node ports is no node port.
+			if strings.Contains(strings.ReplaceAll(x, "forbidNodePortService:", ""), "NodePort") {
 				out = append(out, fmt.Sprintf("%s holds %q at %s: a node port", id, x, at))
 			}
 		}
@@ -747,7 +769,8 @@ func TestKitProfile_InstallsAsFlux(t *testing.T) {
 }
 
 // TestKitProfile_ReferenceInstallsKeepTheSameRules: the rules of
-// kpInstallProblems, run on the install of the reference class: the kit with
+// kpInstallProblems, run on the install of the reference class: the kit (a
+// pack's own reduced one where it has one) with
 // the overlay of each provider pack, as the Kustomizations bootstrap-kit and
 // provider-pack apply them side by side.
 func TestKitProfile_ReferenceInstallsKeepTheSameRules(t *testing.T) {
@@ -768,10 +791,57 @@ func TestKitProfile_ReferenceInstallsKeepTheSameRules(t *testing.T) {
 			t.Errorf("%s: %v", dir, err)
 			continue
 		}
-		for _, problem := range kpInstallProblems([][]map[string]any{kit, overlay}, nil) {
+		vars, err := ppReadDocs(tree, dir+"/variables/provider-variables.yaml")
+		if err != nil {
+			t.Errorf("%s: %v", dir, err)
+			continue
+		}
+		installed := kit
+		own := dir + "/kit"
+		if _, err := fs.Stat(tree, own+"/kustomization.yaml"); err == nil {
+			// This pack installs a kit of its own, a selection of the slots.
+			if installed, err = ppFluxBuild(ppMem(t, tree), "./"+own, nil, types.LoadRestrictionsNone); err != nil {
+				t.Errorf("%s: %v", own, err)
+				continue
+			}
+		}
+		named := kpNamedByThePack(installed, vars)
+		for _, problem := range kpInstallProblems([][]map[string]any{named, overlay}, nil) {
 			t.Errorf("the kit with %s: %s", dir, problem)
 		}
 	}
+}
+
+// kpNamedByThePack is docs with the names in spec.dependsOn that a pack's
+// variables fill, filled as Flux fills them before it applies the kit.
+func kpNamedByThePack(docs, variables []map[string]any) []map[string]any {
+	vars := map[string]string{}
+	for _, d := range variables {
+		data, _ := ppGet(d, "data").(map[string]any)
+		for k, v := range data {
+			vars[k] = fmt.Sprint(v)
+		}
+	}
+	out := make([]map[string]any, 0, len(docs))
+	for _, d := range docs {
+		deps, _ := ppGet(d, "spec", "dependsOn").([]any)
+		if len(deps) > 0 {
+			var named []any
+			for _, e := range deps {
+				m, _ := e.(map[string]any)
+				m = maps.Clone(m)
+				m["name"] = pgwSubstitute(kpStr(m["name"]), vars)
+				named = append(named, m)
+			}
+			spec, _ := d["spec"].(map[string]any)
+			spec = maps.Clone(spec)
+			spec["dependsOn"] = named
+			d = maps.Clone(d)
+			d["spec"] = spec
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // kpFixture is a small tree: a kit of six slots, a byo class with its first

@@ -226,7 +226,7 @@ func census5600Env(t *testing.T, depID string, snapshot *provisioner.Result, pri
 func getDeployment5600(t *testing.T, h *Handler, depID string) map[string]any {
 	t.Helper()
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+depID, nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+depID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", depID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))

@@ -44,17 +44,24 @@ const cldG14ID = "CLD-G14"
 // cldG14Provider is the provider the check proves.
 const cldG14Provider = "hetzner"
 
+// cldG14Check is the life cycle of one single-region Sovereign on one
+// provider. The gate that a run proves and its provider are values, so that
+// every cloud is judged by the same seven steps (CLD-G16 is another one).
 type cldG14Check struct {
+	id, provider string
+
 	get  func(kube.Region, context.Context, string, string, ...string) ([]kube.Object, error)
 	vars func(context.Context, kube.Region) (map[string]string, string, error)
 }
 
-func init() { RegisterCheck(cldG14Check{get: kube.Region.GetList, vars: sovereignVariables}) }
+func init() {
+	RegisterCheck(cldG14Check{id: cldG14ID, provider: cldG14Provider, get: kube.Region.GetList, vars: sovereignVariables})
+}
 
-func (cldG14Check) ID() string { return cldG14ID }
+func (c cldG14Check) ID() string { return c.id }
 
 func (c cldG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
-	checkStep(rec, cldG14ID, 1, "the run reaches exactly one region of the named deployment", func(ev Evidence) error {
+	checkStep(rec, c.id, 1, "the run reaches exactly one region of the named deployment", func(ev Evidence) error {
 		ids := []string{}
 		for _, r := range cc.Regions {
 			ids = append(ids, r.ID)
@@ -71,18 +78,18 @@ func (c cldG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	})
 	if len(cc.Regions) == 1 {
 		region := cc.Regions[0]
-		checkStep(rec, cldG14ID, 2, "region "+region.ID+" was provisioned on "+cldG14Provider, func(ev Evidence) error {
+		checkStep(rec, c.id, 2, "region "+region.ID+" was provisioned on "+c.provider, func(ev Evidence) error {
 			vars, source, err := c.vars(ctx, region)
 			if err != nil {
 				return err
 			}
 			ev["source"], ev["provider"] = source, vars["PROVIDER"]
-			if vars["PROVIDER"] != cldG14Provider {
-				return fmt.Errorf("PROVIDER of the %s of region %s is %q, not %q", source, region.ID, vars["PROVIDER"], cldG14Provider)
+			if vars["PROVIDER"] != c.provider {
+				return fmt.Errorf("PROVIDER of the %s of region %s is %q, not %q", source, region.ID, vars["PROVIDER"], c.provider)
 			}
 			return nil
 		})
-		checkStep(rec, cldG14ID, 3, "the Ready nodes of region "+region.ID+" equal the nodes requested, and no other region was requested", func(ev Evidence) error {
+		checkStep(rec, c.id, 3, "the Ready nodes of region "+region.ID+" equal the nodes requested, and no other region was requested", func(ev Evidence) error {
 			nodes, err := c.get(region, ctx, "nodes", "")
 			if err != nil {
 				return err
@@ -117,7 +124,7 @@ func (c cldG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 			}
 			return nil
 		})
-		checkStep(rec, cldG14ID, 4, "the Kustomizations provider-pack and bootstrap-kit of region "+region.ID+" are Ready at their current generation, and so is every release provider-pack applied", func(ev Evidence) error {
+		checkStep(rec, c.id, 4, "the Kustomizations provider-pack and bootstrap-kit of region "+region.ID+" are Ready at their current generation, and so is every release provider-pack applied", func(ev Evidence) error {
 			ks, err := c.get(region, ctx, cldG01Ks, "flux-system")
 			if err != nil {
 				return err
@@ -136,12 +143,12 @@ func (c cldG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		})
 	}
 	for i, j := range []struct{ journey, does string }{{"J1", "installed one Application"}, {"J5", "deleted that Application"}} {
-		checkStep(rec, cldG14ID, 5+i, "journey "+j.journey+" "+j.does+" and every one of its steps passed", func(ev Evidence) error {
+		checkStep(rec, c.id, 5+i, "journey "+j.journey+" "+j.does+" and every one of its steps passed", func(ev Evidence) error {
 			ev["journey"] = j.journey
 			return priorPassed(cc.Prior, func(s *Step) bool { return s.Journey == j.journey }, "journey "+j.journey, ev)
 		})
 	}
-	checkStep(rec, cldG14ID, 7, "the wipe of the previous deployment left no orphan", func(ev Evidence) error {
+	checkStep(rec, c.id, 7, "the wipe of the previous deployment left no orphan", func(ev Evidence) error {
 		return previousWipeClean(cc.Deploy, ev)
 	})
 	return nil

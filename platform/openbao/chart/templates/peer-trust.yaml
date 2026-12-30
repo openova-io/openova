@@ -8,7 +8,8 @@ Application pushes the shared material into EVERY region's OpenBao
 peer region). This file makes THIS region's OpenBao reachable from the peers:
 Service openbao-<self> (owner, ClusterMesh global, backend = this region's
 active OpenBao), plus a selector-less stub openbao-<peer> per peer so a dial
-to a peer reaches only that peer, and the two CiliumNetworkPolicies on 8200.
+to a peer reaches only that peer, and the two CiliumNetworkPolicies on the listener ports (8202; 8200 too
+while listenerStage is a both-clients stage, SEC-330).
 
 The OpenBao-side trust (this region's issuer, one jwt-peer-<peer> mount per
 peer, the scoped push policy, and per namespace of peerTrust.birthNamespaces
@@ -51,10 +52,12 @@ spec:
     component: server
     openbao-active: "true"
   ports:
-    - name: http
-      port: 8200
-      targetPort: 8200
+{{- range (include "openbao.listenerPorts" $ | fromJsonArray) }}
+    - name: {{ ternary "https" "http-roll" (eq (int .) 8202) }}
+      port: {{ . }}
+      targetPort: {{ . }}
       protocol: TCP
+{{- end }}
 {{- range $pt.peers }}
 ---
 # Selector-less stub of peer region {{ . }}'s openbao-<region-id> Service: no
@@ -75,15 +78,17 @@ metadata:
 spec:
   type: ClusterIP
   ports:
-    - name: http
-      port: 8200
-      targetPort: 8200
+{{- range (include "openbao.listenerPorts" $ | fromJsonArray) }}
+    - name: {{ ternary "https" "http-roll" (eq (int .) 8202) }}
+      port: {{ . }}
+      targetPort: {{ . }}
       protocol: TCP
+{{- end }}
 {{- end }}
 ---
 # bp-plane-isolation closes the openbao namespace (openbao-default-deny) and
 # Cilium evaluates its namespace selectors cluster-locally. Admit, from ANY
-# ClusterMesh cluster, on 8200 only:
+# ClusterMesh cluster, on the listener ports only:
 #   - ESO (a peer's primary pushing shared material into this OpenBao);
 #   - a peer's OpenBao + openbao-config reconciler (OIDC discovery of
 #     THIS region's issuer);
@@ -147,11 +152,13 @@ spec:
               operator: Exists
       toPorts:
         - ports:
-            - port: "8200"
+{{- range (include "openbao.listenerPorts" $ | fromJsonArray) }}
+            - port: {{ . | int | toString | quote }}
               protocol: TCP
+{{- end }}
 ---
 # Egress twin: this region's OpenBao (jwt-peer-<peer> key discovery) and the
-# reconciler (reachability probe) dial the peers' OpenBao on 8200.
+# reconciler (reachability probe) dial the peers' OpenBao on the listener ports.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -180,6 +187,8 @@ spec:
               operator: Exists
       toPorts:
         - ports:
-            - port: "8200"
+{{- range (include "openbao.listenerPorts" $ | fromJsonArray) }}
+            - port: {{ . | int | toString | quote }}
               protocol: TCP
+{{- end }}
 {{- end }}

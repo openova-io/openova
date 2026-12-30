@@ -21,8 +21,11 @@
 #       overwriting, listing and creating below another namespace;
 #   L4  a peer that lost the value: the run rewrites it there, fails with exit
 #       3 and names region B;
-#   L5  an unreachable peer: exit 1, names region B, and nothing is written in
-#       A either;
+#   L5  a peer that is not there yet: while nothing listens at B's address, and
+#       then while B's store does not know this region (a login mount without
+#       this role), the run logs on every try the region and its answer and
+#       writes nothing in A or B; once B accepts the login the same run writes
+#       one value in both (version 1), exit 0;
 #   L6  a namespace that peerTrust.birthNamespaces does not list (other): no
 #       identity token for the peers, exit 1, nothing is written in A;
 #   L7  a named key and a placeholder (SEC-201), after every run above: the
@@ -147,7 +150,8 @@ for _ in $(seq 40); do
 done
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 AURL="http://127.0.0.1:$PA"; BURL="http://127.0.0.1:$PB"
-host() { printf 'http://openbao-%s.openbao.svc.cluster.local:8200' "$1"; }
+# A peer is named by its TLS listener: a fresh install renders stage tls.
+host() { printf 'https://openbao-%s.openbao.svc.cluster.local:8202' "$1"; }
 
 # ── bp-openbao's desired state for each region ────────────────────────────
 (cd "$OB" && { ls charts/*.tgz >/dev/null 2>&1 || helm dependency build >/dev/null; }) || die "helm dependency build of bp-openbao failed"
@@ -191,13 +195,13 @@ helm template fx "$FX" --namespace acme > "$TMP/fx.yaml"
 block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ || /^[^ ]/) { exit } on { sub(/^    /, ""); print }' "${2:-$TMP/fx.yaml}"; }
 block birth.sh > "$TMP/birth.sh"
 block plan | grep . > "$TMP/plan"
-envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | head -n 1; }
+envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | sed -n 1p; }
 [ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
 # jobsa <render>: the account of the render's birth or seed Job, which
 # secrets-lib names per release, <release>-secrets-birth; the Job's token names it.
-jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | head -n 1; }
+jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | sed -n 1p; }
 JOBSA="$(jobsa "$TMP/fx.yaml")"
 [ "$JOBSA" = fx-secrets-birth ] || die "the rendered Job of release fx runs as '$JOBSA', not fx-secrets-birth"
 # The same chart, still released in acme, with the namespace input org-services (L9).
@@ -311,7 +315,7 @@ helm template fx "$FX15" --namespace acme > "$TMP/fx15.yaml" 2> "$TMP/fx15.err" 
 block birth.sh "$TMP/fx15.yaml" > "$TMP/birth15.sh"
 block plan "$TMP/fx15.yaml" | grep . > "$TMP/plan15all"
 # The same follower with a mountedCopies copy of its received value (L16): the
-# render's birth Job (ConfigMap and Job secrets-birth-*), not its seed Job, in fx16b.
+# render's birth Job (ConfigMap and Job <release>-secrets-birth-*), not its seed Job, in fx16b.
 FX16="$TMP/fx16"; cp -R "$FX15" "$FX16"
 cat > "$FX16/values.yaml" <<EOF
 self: $A
@@ -330,7 +334,7 @@ generatedSecrets:
       - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
 EOF
 helm template fx "$FX16" --namespace acme > "$TMP/fx16.yaml" 2> "$TMP/fx16.err" || die "the follower chart with a mounted copy does not render: $(cat "$TMP/fx16.err")"
-awk '/^---/ { if (k) printf "%s", b; b = ""; k = 0 } { b = b $0 "\n" } /^  name: secrets-birth-[0-9a-f]+$/ { k = 1 } END { if (k) printf "%s", b }' "$TMP/fx16.yaml" > "$TMP/fx16b.yaml"
+awk '/^---/ { if (k) printf "%s", b; b = ""; k = 0 } { b = b $0 "\n" } /^  name: [a-z0-9-]+-secrets-birth-[0-9a-f]+$/ { k = 1 } END { if (k) printf "%s", b }' "$TMP/fx16.yaml" > "$TMP/fx16b.yaml"
 block birth.sh "$TMP/fx16b.yaml" > "$TMP/birth16.sh"
 block plan "$TMP/fx16b.yaml" | grep . > "$TMP/plan16all"
 
@@ -363,10 +367,13 @@ setup() {  # $1 address $2 desired dir: what the self-initialisation leaves behi
 reconcile() {  # $1 address $2 desired dir
   mint openbao openbao-config > "$TMP/sa-config.jwt"
   BAO_ADDR="$1" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 MAX_TICKS=1 \
-    CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
+    BAO_CACERT="$TMP/listener-ca.crt" CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
     timeout 120 sh "$OB/files/openbao-config-reconcile.sh" >> "$TMP/reconcile.log" 2>&1 || true
 }
 mkdir -p "$TMP/home-a" "$TMP/home-b"
+# The dev servers listen plain on loopback, so the CA file the reconciler
+# requires is never read; the TLS path is the chart render's (pki-render).
+: > "$TMP/listener-ca.crt"
 HOME="$TMP/home-a" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
 HOME="$TMP/home-b" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
 for u in "$AURL" "$BURL"; do
@@ -390,7 +397,7 @@ run() {
   mkdir -p "$TMP/work"; mint "$1" "$(jobsa "$fxy")" > "$TMP/job.jwt"
   BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
     SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
-    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
+    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" BAO_CACERT="$TMP/listener-ca.crt" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
   return "$rc"
 }
 rd() { curl -s "${RT[@]}" "$1/v1/mounted/data/$2" | jq -r '.data.data.password // empty'; }
@@ -449,10 +456,40 @@ else fail "L4 rc=$rc: $(tr '\n' ' ' < "$TMP/run4.log")"; fi
 
 # ── L5 / L6 ───────────────────────────────────────────────────────────────
 printf 'acme/shared/fresh/e1 32 0 - all\n' > "$TMP/plan5"
-rc=0; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://127.0.0.1:$((PB + 5))" || rc=$?
-if [ "$rc" = 1 ] && grep -q "FATAL: region $B: " "$TMP/run5.log" && [ "$(ver "$AURL" acme/shared/fresh/e1)" = 0 ]; then
-  pass "L5 an unreachable peer: exit 1, region $B named, nothing written in A"
-else fail "L5 rc=$rc: $(tr '\n' ' ' < "$TMP/run5.log")"; fi
+# The curl in front of the birth script sends B's requests to the address in
+# file peer5: first a port where nothing listens, then B itself.
+l5=""; P5=acme/shared/fresh/e1
+REAL_CURL="$(command -v curl)"; export REAL_CURL
+mkdir -p "$TMP/late-peer"
+cat > "$TMP/late-peer/curl" <<'EOF'
+#!/bin/bash
+to="$(cat "$PEER5")"; a=()
+for x in "$@"; do a+=("${x/#http:\/\/peer.invalid/$to}"); done
+exec "$REAL_CURL" "${a[@]}"
+EOF
+chmod +x "$TMP/late-peer/curl"
+export PEER5="$TMP/peer5"
+# waits5 <text>: the run logs <text> three times and lives, and nothing is written.
+waits5() {
+  local n=0
+  for _ in $(seq 120); do n="$(grep -cF "$1" "$TMP/run5.log" 2>/dev/null || true)"; [ "${n:-0}" -ge 3 ] && break; sleep 0.5; done
+  kill -0 "$p5" 2>/dev/null && [ "${n:-0}" -ge 3 ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 00 ]
+}
+ROLE5="$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme"
+curl -sf "${RT[@]}" "$ROLE5" | jq -c .data > "$TMP/role5.json"
+curl -sf "${RT[@]}" -X DELETE "$ROLE5" || l5="$l5 role-kept"
+echo "http://127.0.0.1:$((PB + 5))" > "$PEER5"
+( export PATH="$TMP/late-peer:$PATH" LOGIN_WAIT_SECONDS=1; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://peer.invalid" ) & p5=$!; PIDS+=("$p5")
+waits5 "its store does not answer at http://peer.invalid" || l5="$l5 no-wait-unreachable"
+echo "$BURL" > "$PEER5.new"; mv "$PEER5.new" "$PEER5"
+waits5 "its store at http://peer.invalid answers HTTP 400 (" || l5="$l5 no-wait-refused"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d @"$TMP/role5.json" "$ROLE5" || l5="$l5 role-not-back"
+rc=0; wait "$p5" || rc=$?
+v5="$(rd "$AURL" $P5)"
+[ "$rc" = 0 ] && [ "${#v5}" = 32 ] && [ "$(rd "$BURL" $P5)" = "$v5" ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 11 ] || l5="$l5 after(rc=$rc)"
+grep -q "waiting for region $B, try 3: .*Nothing is written" "$TMP/run5.log" || l5="$l5 text"
+[ -z "$l5" ] && pass "L5 a peer that is not there yet: the run names region $B and its answer on every try, writes nothing, and once the peer accepts the login writes one value in A and B" \
+  || fail "L5$l5: $(tr '\n' ' ' < "$TMP/run5.log")"
 printf 'other/shared/fresh/e1 32 0 - all\n' > "$TMP/plan6"
 rc=0; PLAN="$TMP/plan6" run other "$TMP/run6.log" || rc=$?
 if [ "$rc" = 1 ] && grep -q "no identity token of role openbao-peer-birth-other for peer $B" "$TMP/run6.log" && [ "$(ver "$AURL" other/shared/fresh/e1)" = 0 ]; then
@@ -482,7 +519,8 @@ else fail "L8 rc=$rc $(docof "$AURL" $MC) v$(ver "$AURL" $MC): $(tr '\n' ' ' < "
 NS9=org-services/sa/auth/auth-signing/e1
 l9=""
 [ "$(cat "$TMP/plan9")" = "$NS9 32 0 - self" ] || l9="$l9 plan($(tr '\n' ';' < "$TMP/plan9"))"
-[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 3 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
+# Four objects: the three of the birth Job and its listener trust Certificate (SEC-330).
+[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 4 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
 rc=0; PLAN="$TMP/plan9" run acme "$TMP/run9a.log" || rc=$?
 [ "$rc" = 1 ] && grep -q "no create right on mounted/data/$NS9" "$TMP/run9a.log" && [ "$(ver "$AURL" $NS9)" = 0 ] \
   || l9="$l9 acme-job(rc=$rc v$(ver "$AURL" $NS9): $(tr '\n' ' ' < "$TMP/run9a.log"))"
@@ -588,8 +626,8 @@ D11=openova/apps/acme/db-owner/e1; F11=openova/apps/acme/api-key/e1; K11=openova
 for l in "$D11 32 0 seed:app-db/password all" "$F11 43 0 seed:never-made/api-key self" "$K11 32 0 seed:changed/password self"; do
   grep -qxF "$l" "$TMP/plan11" || die "the rendered seed plan lacks the line '$l': $(tr '\n' ';' < "$TMP/plan11")"
 done
-[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
-  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not secrets-seed-<hash> on mount secret with peer $B and three lines"
+[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
+  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not <release>-secrets-seed-<hash> on mount secret with peer $B and three lines"
 names11="$(sed -n 's/^    resourceNames: //p' "$TMP/fx11.yaml" | jq -r '.[]' | tr '\n' ' ')"
 [ "$names11" = "app-db changed never-made " ] || die "the rendered Role of L11 names: $names11"
 pol=""; for n in $names11; do [ "$n" = changed ] || pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done

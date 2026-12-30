@@ -25,9 +25,9 @@ name: mirror-tofu-providers
 #            the tag exists, the job fails when its digest differs from the list. A tag is never
 #            moved. It prints PUSHED or PRESENT <address>@<digest> per package.
 #
-# It runs on the pull request that changes the list, a pack's list, lock file or modules, the
-# unit module the offline init runs, the command or this file, so the origin holds a package before the change that
-# lists it merges, and again on main. The path filter leaves out the command's *_test.go files:
+# A pull request that changes the list, a pack's list, lock file or modules, the unit module the
+# offline init runs, the command or this file runs test and regenerate; the push of that change to
+# main and a dispatch also publish. The path filter leaves out the command's *_test.go files:
 # the generator registry counts a file's provider lines at its sources only when each source is
 # scanned or lies in a plug-in path, and the provider-leak scanner reads no test file. Those
 # tests run in tree-guards on every pull request. Event-driven only; the jobs contact no cluster.
@@ -100,6 +100,7 @@ jobs:
 
   publish:
     name: publish the listed packages
+    if: github.event_name != 'pull_request'
     needs: [test, regenerate]
     runs-on: ubuntu-latest
     timeout-minutes: 30

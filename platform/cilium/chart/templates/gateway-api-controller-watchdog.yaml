@@ -22,7 +22,7 @@ WHAT IS BROKEN (upstream, and not reachable from any chart value)
   `initGatewayAPIController` (cell.go:210-213) returns immediately without ever
   registering the controller. Nothing re-invokes it for the process lifetime.
 
-  Measured on hw296 (dep e689e3b34a75fdec, me-east-215-a / -b-1), 2026-08-13:
+  Measured on a two-region Sovereign, 2026-08-13:
   region B `Invoked duration=30.024306733s` + the error line; region A, same
   chart, same version, same boot, `Invoked duration=16.84419141s` and no error.
   Region B's own apiserver was `connection refused` for the first seconds of the
@@ -30,9 +30,9 @@ WHAT IS BROKEN (upstream, and not reachable from any chart value)
   where the apiserver comes back cold, is a NORMAL condition and not an error.
 
   Consequence: region B published 6 of the console Gateway's 10 listeners and
-  stopped reconciling the object. The console EIP pool spans both regions, so
+  stopped reconciling the object. The console public-IP pool spans both regions, so
   every per-Org customer door answered on exactly 50% of fresh TCP connections
-  (15/30 served, against a 27/30 control on the same EIP). UAT rows R16/87/90/95.
+  (15/30 served, against a 27/30 control on the same public IP). UAT rows R16/87/90/95.
 
 WHY A WATCHDOG AND NOT ORDERING
 

@@ -10,7 +10,10 @@
 #      zone, flavor, label values and taint values at most 63; flavor at least
 #      1; replicas an integer from 0 to 100; at most 32 labels and 16 taints;
 #      taints a list map keyed by key and effect whose items require both;
-#      taint keys at most 317; the three effects.
+#      taint keys at most 317; the three effects. The pattern of flavor
+#      accepts the sizes of every pack, also a family with a dash
+#      (m7i-flex.large) and the flavor of every NodePool fixture, and
+#      refuses a name with a path, shell or interpolation character.
 #
 # With --apiserver as the second argument it installs that CRD on a
 # throwaway API server, reached with the command in $KUBECTL (default
@@ -24,7 +27,7 @@
 #      labels {} and taints []; a pool with node.kubernetes.io/ and
 #      kubelet.kubernetes.io/ labels, two taints of one key and different
 #      effects and a PreferNoSchedule taint is created, and its taint without
-#      a value has value "".
+#      a value has value "". A pool of a size with a dash is created.
 #   4. Each create of the table below breaks one rule of the definition and is
 #      refused with that rule's sentence: one row per rule, in the order of
 #      the definition. A row that is created, or refused for another reason,
@@ -60,6 +63,22 @@ got="$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec | [
   (.properties.taints.items.properties.effect.enum | join(","))] | join(" ")' "$TMP/crd.yaml")"
 want="flavor,replicas 63 1 63 integer 0 100 32 63 16 map key,effect key,effect 317 63 NoSchedule,PreferNoSchedule,NoExecute"
 [ "$got" = "$want" ] || fail "the bounds of spec are '$got', want '$want'"
+# flavor_matches NAME: whether the definition's pattern of flavor accepts NAME.
+# yq and the API server judge a pattern by the same syntax (Go's regexp).
+flavor_matches() {
+  FLAVOR="$1" yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.flavor.pattern as $p | strenv(FLAVOR) | test($p)' "$TMP/crd.yaml"
+}
+for f in m7i-flex.large c7i-flex.large m7i.xlarge m7n.xlarge.8 small medium; do
+  [ "$(flavor_matches "$f")" = true ] || fail "the pattern of flavor refuses '$f'"
+done
+# shellcheck disable=SC2016 # the interpolations are the text under test
+for f in M7i-flex.large m7i_flex.large m7i/flex.large ../m7i.large 'm7i flex.large' 'm7i;x.large' '${x}.large' '$(x).large' m7i..large -m7i.large m7i-flex; do
+  [ "$(flavor_matches "$f")" = false ] || fail "the pattern of flavor accepts '$f'"
+done
+for file in tests/fixtures/nodepool-*sample.yaml; do
+  f="$(yq '.spec.flavor' "$file")"
+  [ "$(flavor_matches "$f")" = true ] || fail "the pattern of flavor refuses '$f' of $file"
+done
 echo "  PASS"
 
 [ "$MODE" = "--apiserver" ] || { echo "[nodepool-apiserver] render case passed; the API-server cases run with --apiserver"; exit 0; }
@@ -97,6 +116,7 @@ pool gpu-a '{"flavor":"m7n.xlarge.8","replicas":2,"zone":"me-east-215a","labels"
 got="$(k -n "$NS" get nodepools.compose.openova.io gpu-a -o jsonpath='{.spec.taints[1]}')"
 want='{"effect":"NoExecute","key":"workload.example.org/class","value":""}'
 [ "$got" = "$want" ] || fail "the taint without a value is '$got', want '$want'"
+pool flex-a '{"flavor":"m7i-flex.large","replicas":0}' | k create -f -
 echo "  PASS"
 
 echo "[nodepool-apiserver] case 4: creates that break a rule are refused"
@@ -115,8 +135,12 @@ refused no-replicas '{"flavor":"small"}' "spec.replicas: Required value"
 refused long-zone "{\"flavor\":\"small\",\"replicas\":1,\"zone\":\"$(rep a 64)\"}" "spec.zone: Too long"
 refused bad-zone '{"flavor":"small","replicas":1,"zone":"me east"}' "spec.zone in body should match"
 refused empty-flavor '{"flavor":"","replicas":1}' "spec.flavor in body should be at least 1 chars long"
-refused long-flavor "{\"flavor\":\"$(rep a 64)\",\"replicas\":1}" "spec.flavor: Too long"
+refused long-flavor "{\"flavor\":\"a.$(rep a 62)\",\"replicas\":1}" "spec.flavor: Too long"
 refused capital '{"flavor":"Small","replicas":1}' "spec.flavor in body should match"
+refused underscore '{"flavor":"m7i_flex.large","replicas":1}' "spec.flavor in body should match"
+refused path '{"flavor":"../m7i.large","replicas":1}' "spec.flavor in body should match"
+refused interp-flavor '{"flavor":"${x}.large","replicas":1}' "spec.flavor in body should match"
+refused no-size '{"flavor":"m7i-flex","replicas":1}' "spec.flavor in body should match"
 refused fraction '{"flavor":"small","replicas":1.5}' "spec.replicas in body must be of type integer"
 refused negative '{"flavor":"small","replicas":-1}' "spec.replicas in body should be greater than or equal to 0"
 refused over-max '{"flavor":"small","replicas":101}' "spec.replicas in body should be less than or equal to 100"

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-knative
 spec:
-  version: 1.0.0
+  version: 1.0.1
   card:
     title: Knative
     summary: |
@@ -25,9 +25,10 @@ spec:
         type: string
         description: |
           Domain root used by Knative Serving to template service URLs
-          (e.g. `<svc>.<ns>.<sovereign-fqdn>`). Required — Catalyst rule
-          per docs/INVIOLABLE-PRINCIPLES.md #4 forbids hardcoding a
-          fallback. Cluster overlays MUST set this to the Sovereign's
+          (e.g. `<svc>.<ns>.<sovereign-fqdn>`). Required when
+          `knativeServing.create` is true — Catalyst rule per
+          docs/INVIOLABLE-PRINCIPLES.md #4 forbids hardcoding a
+          fallback. Cluster overlays then set this to the Sovereign's
           FQDN (matches `var.sovereign_fqdn` in the OpenTofu module).
       ingressClass:
         type: string
@@ -41,11 +42,12 @@ spec:
         properties:
           create:
             type: boolean
-            default: true
+            default: false
             description: |
               Render the `operator.knative.dev/v1beta1.KnativeServing`
-              CR alongside the operator. Cluster overlays MAY set false
-              and author their own KnativeServing CR with bespoke
+              CR alongside the operator. Default false: the CR needs
+              `sovereignFqdn`, so set both together. Leave false to
+              author your own KnativeServing CR with bespoke
               high-availability / autoscaler tuning.
           scaleToZero:
             type: boolean

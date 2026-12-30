@@ -1,17 +1,12 @@
 package operations
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"net"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -30,6 +25,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // phaseEvent is the message the migration product publishes when machine vm of migration
@@ -270,7 +266,7 @@ func TestScanSkipsAMachineUnderMigration(t *testing.T) {
 	if cp1.Outcome != string(runresult.Refused) || cp1.Message != MessageMigrationInProgress || cp1.FinishedAt == nil || cp1.JobName != "" {
 		t.Fatalf("the machine under migration: %+v", cp1)
 	}
-	if jobs := w.jobs(); len(jobs) != 1 || jobs[0].Spec.Template.Spec.NodeName != "cp-2" || target(run, "cp-2").Outcome != "" {
+	if jobs := w.jobs(); len(jobs) != 1 || pinnedNode(jobs[0].Spec.Template.Spec) != "cp-2" || target(run, "cp-2").Outcome != "" {
 		t.Fatalf("%d Jobs; the other machine %+v", len(jobs), target(run, "cp-2"))
 	}
 
@@ -520,52 +516,13 @@ func (b *logbook) next(t *testing.T, parts ...string) {
 	}
 }
 
-// jetStreamServer runs nats-server v2.10.16 (the server of the chart, built once with go
-// install) with JetStream in a folder of the test, and returns its URL and the functions that
-// kill it and start it again on the same port and folder. A start returns once the server
-// logged "Server is ready".
+// jetStreamServer runs the server of the chart with JetStream in a folder of the test, and
+// returns its URL and the functions that kill it and start it again on the same port and
+// folder.
 func jetStreamServer(t *testing.T) (string, func(), func()) {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), "machine-ops-nats-server-2.10.16", "nats-server")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
-		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go install nats-server: %v\n%s", err, out)
-		}
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
-	store := t.TempDir()
-	var srv *exec.Cmd
-	start := func() {
-		srv = &exec.Cmd{Path: bin, Args: []string{bin, "-a", "127.0.0.1", "-p", port, "-js", "-sd", store}}
-		logs, err := srv.StderrPipe()
-		if err != nil || srv.Start() != nil {
-			t.Fatal("cannot start nats-server")
-		}
-		ready := make(chan struct{})
-		go func() {
-			for s := bufio.NewScanner(logs); s.Scan(); {
-				if strings.HasSuffix(s.Text(), "Server is ready") {
-					close(ready)
-				}
-			}
-		}()
-		select {
-		case <-ready:
-		case <-time.After(10 * time.Second):
-			t.Fatal("nats-server did not listen within 10 s")
-		}
-	}
-	kill := func() { _ = srv.Process.Kill(); _ = srv.Wait() }
-	start()
-	t.Cleanup(func() { kill() })
-	return url, kill, start
+	srv := natstest.Start(t, t.TempDir())
+	return srv.URL, srv.Kill, func() { t.Helper(); srv.Restart(t) }
 }
 
 // publishOn creates stream CATALYST_ORG on the server at url if it is not there and publishes

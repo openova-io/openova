@@ -35,6 +35,9 @@ func (h *Handler) Routes() http.Handler {
 	// Balance — current user's credit balance.
 	mux.HandleFunc("GET /billing/balance", h.GetBalance)
 
+	// The order an Organization has paid: its customer and a superadmin.
+	mux.HandleFunc("GET /billing/tenants/{id}/paid-order", h.PaidOrder)
+
 	// Admin — settings (Stripe keys).
 	mux.HandleFunc("GET /billing/admin/settings", h.GetAdminSettings)
 	mux.HandleFunc("PUT /billing/admin/settings", h.UpdateAdminSettings)
@@ -64,7 +67,7 @@ func (h *Handler) Routes() http.Handler {
 	// The debit port (BSS-124): the engine debits the wallet of the order
 	// that created the Organization; no overdraft; idempotent on
 	// metadata.request_id. Auth: the engine's projected ServiceAccount
-	// token, judged by a TokenReview (tokenreview.go); main.go serves this
+	// token, judged by a TokenReview (shared/tokenreview); main.go serves this
 	// path outside the session JWT check.
 	mux.HandleFunc("POST /billing/metering/record", h.RecordMetering)
 

@@ -45,7 +45,7 @@ spec:
   imageName: {{ include "chargeback.pivotImage" (dict "repo" (.Values.cnpg.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4") "tag" "" "root" .) | quote }}
   {{- if ge (int (.Values.cnpg.cluster.instances | default 1)) 2 }}
   affinity:
-    topologyKey: {{ (default dict .Values.cnpg.cluster.affinity).topologyKey | default "topology.kubernetes.io/region" | quote }}
+    topologyKey: {{ (default dict .Values.cnpg.cluster.affinity).topologyKey | default "kubernetes.io/hostname" | quote }}
     podAntiAffinityType: {{ (default dict .Values.cnpg.cluster.affinity).podAntiAffinityType | default "preferred" | quote }}
   {{- end }}
   storage:
@@ -80,4 +80,13 @@ spec:
       {{ $k }}: {{ $v | quote }}
       {{- end }}
   {{- end }}
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.cnpg.backup "name" (include "chargeback.cnpgClusterName" .) "namespace" .Release.Namespace) }}
+  {{- with include "chargeback.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "chargeback.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rules of the secret guards G1 to G7 and G9 (SEC-090).
+"""The rules of the secret guards G1 to G5, G7 and G9 (SEC-090).
 
 Each guard is a script scripts/check-<guard>.sh that runs this file with its
 guard name. The scripts are what CI runs and what the meta-guard
@@ -106,12 +106,9 @@ RANDOM_SECRET = re.compile(
 CREDENTIAL_WORD = re.compile(r"secret|password|token|seed|salt", re.IGNORECASE)
 SECRET_WRITE_CALL = re.compile(r"Secrets\([^)]*\)\.(Create|Update|Patch|Apply)\(")
 SECRET_KIND_IN_GO = re.compile(r"^\s*kind: Secret\s*$")
-REFLECT_NAMESPACES = re.compile(r'reflection-auto-namespaces"?\s*[:=]\s*(.*)$')
-EXTERNAL_OR_PUSH_KIND = re.compile(r"^\s*kind:\s*(ExternalSecret|PushSecret)\s*$")
 EXTERNAL_KIND = re.compile(r"^\s*kind:\s*ExternalSecret\s*$")
 PROVIDER_CLASS_KIND = re.compile(r"^\s*kind:\s*SecretProviderClass\s*$")
 SECRET_OBJECTS_KEY = re.compile(r"^\s*secretObjects:")
-LEGACY_STORE_NAME = re.compile(r"^\s*(-\s+)?name:.*vault-region1")
 MOUNTED_STORE_NAME = re.compile(r"^\s*(-\s+)?name:.*openbao-mounted")
 # Written in parts, so that this file does not hold the words it looks for.
 UNSEAL_WORDS = re.compile("openbao-unseal-" + "keys" + "|" + "generate-" + "root")
@@ -141,22 +138,6 @@ def derived_credentials(lines):
         if "sha256sum" in l and "checksum/" not in l:
             if any(CREDENTIAL_WORD.search(x) for x in lines[max(0, i - 4): i + 1]):
                 found.append(i + 1)
-    return found
-
-
-def wide_reflection(lines):
-    """G6 (a): a reflection-auto-namespaces value that is empty or holds a
-    pattern (.* or [a-z]), so that the reflector copies into every namespace."""
-    found = []
-    for i, l in enumerate(lines):
-        if is_comment(l):
-            continue
-        m = REFLECT_NAMESPACES.search(l)
-        if not m:
-            continue
-        v = m.group(1).strip().rstrip(",").strip()
-        if v in ("", '""', "''") or ".*" in v or "[a-z]" in v:
-            found.append(i + 1)
     return found
 
 
@@ -231,9 +212,7 @@ APPLY_INPUT_ELSEWHERE = {
     "infra/providers/_shared/cloudinit-control-plane.tftpl": {
         "/var/lib/catalyst/crossplane-provider.yaml":
             "the Provider and ProviderConfig a provider module injects; empty for every provider today",
-        "/var/lib/catalyst/gwapi.yaml":
-            "the Gateway API install manifest; oci_fetch writes it from the origin registry or its upstream release",
-        "/var/lib/catalyst/flux.yaml":
+        "flux.yaml":
             "the Flux install manifest; oci_fetch writes it from the origin registry or its upstream release"},
 }
 
@@ -431,12 +410,6 @@ GUARDS = {
         "rules": [(go_sources, lines_matching(SECRET_WRITE_CALL)),
                   (go_sources, lines_matching(SECRET_KIND_IN_GO))],
     },
-    "reflector-scope": {
-        "title": "G6: no new wide reflector scope and no new use of the legacy cluster-wide store",
-        "allow_list": True,
-        "rules": [(lambda f: under(f, ["infra", "clusters"]) + own_templates(f) + go_sources(f), wide_reflection),
-                  (own_templates, in_files_of_kind(EXTERNAL_OR_PUSH_KIND, LEGACY_STORE_NAME))],
-    },
     "openbao-no-unseal-secret": {
         "title": "G7: no new reference to the OpenBao unseal Secret or to root-token generation",
         "allow_list": True,
@@ -630,29 +603,6 @@ FIXTURES = {
         },
         "bad": [("a Secret write call", {"core/b/n.go": 'package b\n\nfunc u() { k.Secrets("x").Update(ctx, s, o) }\n'}),
                 ("a Secret manifest inside Go source", {"core/b/m.go": "package b\n\nconst m = `\nkind: Secret\n`\n"})],
-    },
-    "reflector-scope": {
-        "allowed": ("infra/p/t.tftpl", '  reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n'),
-        "extra_site": '  reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "org-.*"\n',
-        "controls": {
-            "clusters/c/ok.yaml": '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "a,b"\n',
-            "clusters/c/comment.yaml": '# reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n',
-            "platform/a/chart/Chart.yaml": CHART,
-            "platform/a/chart/templates/t.yaml": (
-                '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: {{ join "," . | quote }}\n'),
-            "platform/a/chart/templates/peer.yaml": "kind: ExternalSecret\nspec:\n  secretStoreRef:\n    name: vault-peer\n",
-            "platform/a/chart/templates/cm.yaml": "kind: ConfigMap\nmetadata:\n  name: vault-region1\n",
-            "docs/x.md": 'reflection-auto-namespaces: ""\n',
-        },
-        "bad": [("an empty reflector scope", {"clusters/d/n.yaml": '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n'}),
-                ("a [a-z] reflector scope", {"platform/a/chart/templates/r.yaml":
-                                             '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "[a-z][a-z0-9-]*"\n'}),
-                ("an ExternalSecret on the legacy store", {"platform/a/chart/templates/es.yaml":
-                                                           'kind: ExternalSecret\nspec:\n  secretStoreRef:\n'
-                                                           '    name: {{ .Values.store | default "vault-region1" }}\n'}),
-                ("a PushSecret on the legacy store", {"products/b/chart/Chart.yaml": CHART,
-                                                      "products/b/chart/templates/ps.yaml":
-                                                      "kind: PushSecret\nspec:\n  secretStoreRefs:\n    - name: vault-region1\n"})],
     },
     "openbao-no-unseal-secret": {
         "allowed": ("platform/o/chart/templates/j.yaml", "name: %s\n" % UNSEAL),

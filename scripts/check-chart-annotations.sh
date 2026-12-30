@@ -254,18 +254,10 @@ EOF
         --namespace "smoke-${chart_name}" \
         --api-versions "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy" \
         > "$render_out" 2> "$render_err"; then
-    # requires-overlay (2026-06-12): some Catalyst-authored charts FAIL
-    # default-values render BY DESIGN — Inviolable-Principle-4-style
-    # `required` guards demanding the per-cluster overlay supply a
-    # SHA-pinned tag / the Sovereign FQDN (bp-anthropic-adapter,
-    # bp-knative today). That fail-fast is the feature;
-    # GUARD 2 must not flag it. The annotation makes the intent
-    # explicit and keeps accidental render-breaks fatal for everyone
-    # else. (The empty-render sibling mode is `default-off` below.)
-    if [ "$smoke_mode" = "requires-overlay" ] && grep -qiE 'execution error|required' "$render_err"; then
-      echo "  ✓ $rel_path — GUARD 2: default-render fail-fast + smoke-render-mode:requires-overlay → OK (overlay-required by design)"
-      continue
-    fi
+    # No annotation excuses a failed render: the smoke render of
+    # blueprint-release.yaml refuses every one. A payload that needs an
+    # overlay value is off by default, and refuses only once it is turned
+    # on (`default-off` below).
     render_failed=$((render_failed + 1))
     cat >&2 <<EOF
 

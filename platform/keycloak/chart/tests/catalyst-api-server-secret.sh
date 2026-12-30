@@ -54,7 +54,7 @@ render() { # OUT [helm flags...]
 }
 # plan RENDER JOB: the lines of the plan of the Job secrets-<JOB>-<hash>
 plan() {
-  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
+  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
 }
 has() { # FILE LINE
   grep -q -x -F "$2" "$1"
@@ -95,7 +95,7 @@ has "$TMP/a.names" "PushSecret catalyst-api-server-e1" || fail "2: the primary d
 plan "$TMP/b.yaml" seed >"$TMP/seed-b"
 grep -F '/catalyst-api-server/' "$TMP/seed-b" >"$TMP/seed-b.api" || true
 [ "$(wc -l <"$TMP/seed-b.api")" = 3 ] || fail "2: the secondary's seed plan of catalyst-api-server has not three lines: $(tr '\n' '|' <"$TMP/seed-b.api")"
-head -1 "$TMP/seed-b.api" | grep -q -x -E 'openova/apps/keycloak/catalyst-api-server/e1 0 0 received:/etc/secrets-birth/copy-[0-9]+/password self' \
+head -1 "$TMP/seed-b.api" | grep -x -E 'openova/apps/keycloak/catalyst-api-server/e1 0 0 received:/etc/secrets-birth/copy-[0-9]+/password self' >/dev/null \
   || fail "2: the secondary does not first take catalyst-api-server from the value it received: $(tr '\n' '|' <"$TMP/seed-b.api")"
 tail -n +2 "$TMP/seed-b.api" | sort >"$TMP/seed-b.readers"
 printf '%s\n' "$READER_API" "$READER_SSO" | sort >"$TMP/readers.want"

@@ -467,7 +467,7 @@ export function BootstrapProgress({
 
       <SectionHeader
         title="Phase 0 · OpenTofu"
-        subtitle="Real cloud resources via the canonical infra/hetzner/ module"
+        subtitle="Real cloud resources via the provider's infra module"
         count={{ done: doneCount(OPENTOFU_PHASES), total: OPENTOFU_PHASES.length }}
       />
       {OPENTOFU_PHASES.map((phase) => {

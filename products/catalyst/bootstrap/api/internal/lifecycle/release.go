@@ -25,7 +25,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -33,6 +32,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -53,12 +53,12 @@ import (
 //     Then the cutover chart of the staged commit, verified to be the one the
 //     candidate pins, is rendered: the rest of the delivery runs the
 //     candidate's mechanism, never the installed one (release_job.go).
-//  2. prewarm: the candidate's cutover step 03, reading the pins of release/<id>, copies
+//  2. prewarm: the candidate's cutover step harbor-prewarm, reading the pins of release/<id>, copies
 //     every chart and image they declare into the Sovereign's registry and stops
 //     by name on any it cannot copy. Its upstream credential is the request's
 //     credential, with which the route signs in to the registry and which it
 //     keeps in the Secret it makes for the delivery (release_credential.go);
-//     the stage copies it into every follower region (step 03's follower leg
+//     the stage copies it into every follower region (harbor-prewarm's follower leg
 //     reads it there); every end of the delivery deletes it in every region,
 //     and a failed prewarm is recorded as phase failed with the step and its
 //     cause.
@@ -838,6 +838,7 @@ type registryGroup struct {
 	regions                  []string
 	from, key, pull          string // the region read from, its SOVEREIGN_REGION_KEY and REGISTRY_PULL_SECRET
 	own                      bool   // from is the region of the API's own cluster
+	open                     bool   // host is not from's REGISTRY_HOST but an origin registry (CATALOG_URL), which answers without a login
 }
 
 // registryLogin is a registry login and the chain its registry is trusted by,
@@ -884,7 +885,7 @@ func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interfa
 		g := groups[i]
 		g.regions = append(g.regions, d.id)
 		if g.key == "" || reg[3] == ownKey {
-			g.from, g.key, g.own = d.id, reg[3], reg[3] == ownKey
+			g.from, g.key, g.own, g.open = d.id, reg[3], reg[3] == ownKey, host != reg[1]
 			g.pull = cmp.Or(strings.TrimSpace(data["REGISTRY_PULL_SECRET"]), defaultPullSecret)
 		}
 	}
@@ -929,7 +930,9 @@ func ownRegionKey(ctx context.Context, cs kubernetes.Interface) (string, error) 
 // loginOf reads the login for g.host and the chain of region g.from's
 // cluster. The API's own cluster holds neither before its cutover, so there
 // the registry is read without them; any other region's registry is its own
-// Harbor, so a missing kubeconfig or login refuses, naming the region.
+// Harbor, so a missing kubeconfig or login refuses, naming the region. A kit
+// at an origin registry (g.open) is read without a login when there is none,
+// as first boot read it.
 func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g *registryGroup) (registryLogin, int, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, releaseReadTimeout)
 	defer cancel()
@@ -956,7 +959,7 @@ func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g 
 		return registryLogin{}, http.StatusBadGateway, "registry-login-unread", fmt.Sprintf("region %s: the Secret %s/%s holds no registry configuration", g.from, registryNamespace, g.pull)
 	}
 	entry := cfg.Auths[g.host]
-	if !g.own && entry.Username == "" {
+	if !g.own && !g.open && entry.Username == "" {
 		return registryLogin{}, http.StatusBadGateway, "registry-login-missing", fmt.Sprintf("region %s: the Secret %s/%s of its cluster holds no login for %s, the registry it reads releases from; nothing was committed", g.from, registryNamespace, g.pull, g.host)
 	}
 	chain := data[1][registryChainKey]
@@ -1003,7 +1006,7 @@ func kubeconfigClients(kubeconfig []byte) (kubernetes.Interface, error) {
 	}
 	// The parse above already refused a kubeconfig whose current context or
 	// its cluster is missing, so both lookups find their entry.
-	parsed, err := clientcmd.Load(kubeconfig)
+	parsed, err := kubeconfigrules.Load(kubeconfig)
 	if err != nil {
 		return nil, err
 	}

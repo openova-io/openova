@@ -1,0 +1,88 @@
+name: infra/aws — OpenTofu validate + test
+
+# Module-local guardrail for the Catalyst AWS OpenTofu module at
+# infra/providers/aws/ and its unit modules under day2/. Every PR touching
+# the pack re-runs `tofu fmt -check`, `tofu validate` and the modules' own
+# `.tftest.hcl` suites, which mock the cloud: no AWS API is called.
+#
+# Per CLAUDE.md "every workflow MUST be event-driven, NEVER scheduled":
+# this workflow is push-on-merge + pull-request-on-touch. There is no
+# `schedule:` trigger; ad-hoc reruns go through workflow_dispatch.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/providers/aws/**'
+      # The control-plane cloud-init is the shared cloud-agnostic template;
+      # a change to it must re-validate this provider's render.
+      - 'infra/providers/_shared/**'
+      # The contract file, its fixtures and the shared body of
+      # tests/contract.tftest.hcl.
+      - 'infra/providers/_contract/**'
+      # The node-image capture verifies the node content with a copy of this
+      # key; its test keeps that copy byte-equal, so a rotation re-runs it.
+      - 'keys/release-cosign.pub'
+      - 'infra/node-content/manifest.yaml'
+      - '.github/workflows/infra-aws-tofu.yaml'
+  pull_request:
+    paths:
+      - 'infra/providers/aws/**'
+      - 'infra/providers/_shared/**'
+      - 'infra/providers/_contract/**'
+      - 'keys/release-cosign.pub'
+      - 'infra/node-content/manifest.yaml'
+      - '.github/workflows/infra-aws-tofu.yaml'
+  workflow_dispatch:
+
+jobs:
+  validate-and-test:
+    name: validate + fmt + test
+    runs-on: ubuntu-latest
+    # Each day2 module step runs its own tofu init (a provider download) and
+    # its tests.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: infra/providers/aws
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          # The version of the sibling workflows of the other packs; the
+          # shared body of tests/contract.tftest.hcl calls functions in its
+          # variables block, which OpenTofu 1.8.5 refuses.
+          tofu_version: 1.11.6
+          # The plain binary, as the acceptance job of work-package.yaml.
+          tofu_wrapper: false
+
+      - name: tofu init (backend=false — no real state for module-local checks)
+        run: tofu init -backend=false
+
+      - name: tofu fmt -check
+        run: tofu fmt -check -recursive
+
+      - name: tofu validate
+        run: tofu validate
+
+      - name: tofu test (offline — mock_provider for aws)
+        run: tofu test
+
+      # CLD-203: the unit module day2/nodepool is its own root module.
+      - name: tofu validate and test of day2/nodepool (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/aws/day2/nodepool
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
+      # The capture of the node image is its own root module.
+      - name: tofu validate and test of node-image (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/aws/node-image
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

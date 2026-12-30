@@ -37,3 +37,20 @@ func TestOwnedLinesCheckRunsOnThePushToMain(t *testing.T) {
 		}
 	}
 }
+
+// The cut's commits carry releaseWriter whatever the checkout's config says; the push access the
+// workflows give the release writer configures the same name and e-mail for its other commits.
+func TestReleaseWriterIsTheIdentityTheReleaseChainConfigures(t *testing.T) {
+	text, err := fs.ReadFile(os.DirFS(repoRoot(t)), "scripts/ci/use-release-writer.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`git config user.name "` + releaseWriter.name + `"`,
+		`git config user.email "` + releaseWriter.email + `"`,
+	} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("scripts/ci/use-release-writer.sh lacks %s: the cut's commits and the release writer's other commits would differ", want)
+		}
+	}
+}

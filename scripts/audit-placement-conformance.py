@@ -35,6 +35,7 @@ Exit codes: 0 conformant / 1 violation / 2 usage-or-env error.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -57,11 +58,10 @@ SYSTEM_NAMESPACES = {
 
 def load_placement():
     with open(PLACEMENT) as f:
-        data = yaml.safe_load(f)
-    # Typed-document form (kind PlacementTable): table under spec; the
-    # bare legacy form stays accepted.
-    if data and "spec" in data and "slots" not in data:
-        data = data["spec"]
+        data = yaml.safe_load(f)["spec"]
+    for pack in sorted(glob.glob(os.path.join(KIT, "..", "providers", "*", "placement.yaml"))):
+        with open(pack) as f:
+            data["slots"] += yaml.safe_load(f)["spec"]["slots"]
     return data
 
 

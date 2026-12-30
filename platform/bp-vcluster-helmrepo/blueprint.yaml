@@ -5,14 +5,14 @@ metadata:
 spec:
   # 0.2.0 — adds the `vclusters.vcluster.com` CRD alongside the existing
   # HelmRepository + namespace pre-staging (issue #1945, TBD-A53).
-  version: 0.2.4
+  version: 0.2.6
   card:
     title: vCluster HelmRepository
     summary: Seeds the in-vCluster HelmRepository CR so per-Org Applications resolve their Blueprint charts against the Sovereign's local OCI registry post-cutover.
     icon: vcluster.svg
   visibility: unlisted              # mandatory bootstrap topology
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -29,7 +29,6 @@ spec:
   outputs:
     helmRepoName: loft
     helmRepoNamespace: vcluster-system
-    upstreamURL: https://charts.loft.sh
   topology:
     supported: [singleton]
     defaults:

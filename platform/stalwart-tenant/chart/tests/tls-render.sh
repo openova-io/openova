@@ -60,7 +60,7 @@ echo "[bp-stalwart-tenant] T2: the render does not depend on the cert-manager AP
 got="$(q "$CERT | .metadata.name" "$TMP/t2a.yaml")"
 if [ "$got" = "stalwart-tenant-bp-stalwart-tenant-tls" ] && cmp -s "$TMP/t2a.yaml" "$TMP/t2b.yaml"; then
   pass "T2 the render with cert-manager.io/v1/Certificate is the render without it, Certificate included"
-else fail "T2 Certificate '$got'; the renders differ: $(diff "$TMP/t2a.yaml" "$TMP/t2b.yaml" | head -5 | tr '\n' ' ')"; fi
+else fail "T2 Certificate '$got'; the renders differ: $(diff "$TMP/t2a.yaml" "$TMP/t2b.yaml" | sed -n '1,5p' | tr '\n' ' ')"; fi
 
 echo "[bp-stalwart-tenant] T3: the reader and the writer name one Secret"
 got="$(q "$TLSVOL" "$TMP/t1.yaml") $(q "$CERT | .spec.secretName" "$TMP/t3.yaml") $(q "$TLSVOL" "$TMP/t3.yaml")"

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-knative
-version: 1.0.0
+version: 1.0.1
 description: |
   Catalyst-curated Blueprint umbrella chart for Knative — serverless
   platform foundation for bp-kserve model serving and any application
@@ -35,6 +35,8 @@ dependencies:
     version: "v1.21.1"
     repository: "https://knative.github.io/operator"
 annotations:
-  # GUARD-2 contract: defaults fail-fast on required overlay values
-  # (SHA-pin / Sovereign FQDN) BY DESIGN — see scripts/check-chart-annotations.sh
-  catalyst.openova.io/smoke-render-mode: "requires-overlay"
+  # The Catalyst payload of this chart, the KnativeServing, is off by default:
+  # it needs the Sovereign's domain, and the chart ships no default for it. The
+  # default render is the operator and its CRDs. It must succeed: the chart
+  # checks and Blueprint Release render every chart at its defaults.
+  catalyst.openova.io/smoke-render-mode: "default-off"

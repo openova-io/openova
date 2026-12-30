@@ -67,6 +67,9 @@ spec:
             app.kubernetes.io/part-of: sovereign-ops
         spec:
           serviceAccountName: release-sync
+          # The node may hold no login for the registry of this image.
+          imagePullSecrets:
+            - name: ghcr-pull
           restartPolicy: Never
           securityContext:
             runAsNonRoot: true

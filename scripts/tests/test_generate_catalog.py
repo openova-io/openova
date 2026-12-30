@@ -128,27 +128,20 @@ class Tree(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, gc.OUT_JSON)))
         self.assertEqual(len(json.loads(self.read(gc.OUT_JSON, out))["blueprints"]), 2)
 
-    def assert_input_error(self, rel, text, words):
-        self.put(rel, text)
-        code, err = self.run_main()
-        self.assertEqual(code, 2)
-        self.assertIn(rel + ": " + words, err)
-        self.assertFalse(os.path.exists(os.path.join(self.root, gc.OUT_JSON)))
-
-    def test_not_yaml(self):
-        self.assert_input_error("platform/c/blueprint.yaml", "kind: [\n", "not YAML")
-
-    def test_not_a_blueprint(self):
-        self.assert_input_error("platform/c/blueprint.yaml", "kind: Chart\nmetadata:\n  name: bp-c\n", "not a Blueprint")
-
-    def test_bad_name(self):
-        self.assert_input_error("platform/c/blueprint.yaml", blueprint("other").replace("bp-other", "other"), "metadata.name")
-
-    def test_two_blueprints_with_one_name(self):
-        self.assert_input_error("products/a/blueprint.yaml", blueprint("a"), "Blueprint bp-a is also declared")
-
-    def test_missing_dependency(self):
-        self.assert_input_error("platform/c/blueprint.yaml", blueprint("c", depends="\n  - bp-none"), "depends names bp-none")
+    def test_wrong_blueprint_file(self):
+        for rel, text, words in (
+                ("platform/c/blueprint.yaml", "kind: [\n", "not YAML"),
+                ("platform/c/blueprint.yaml", "kind: Chart\nmetadata:\n  name: bp-c\n", "not a Blueprint"),
+                ("platform/c/blueprint.yaml", blueprint("other").replace("bp-other", "other"), "metadata.name"),
+                ("products/a/blueprint.yaml", blueprint("a"), "Blueprint bp-a is also declared"),
+                ("platform/c/blueprint.yaml", blueprint("c", depends="\n  - bp-none"), "depends names bp-none")):
+            with self.subTest(words=words):
+                self.setUp()
+                self.put(rel, text)
+                code, err = self.run_main()
+                self.assertEqual(code, 2)
+                self.assertIn(rel + ": " + words, err)
+                self.assertFalse(os.path.exists(os.path.join(self.root, gc.OUT_JSON)))
 
     def test_missing_input_folder(self):
         for d in ("platform", "products", gc.KIT):

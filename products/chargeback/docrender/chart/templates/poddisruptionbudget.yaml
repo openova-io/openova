@@ -4,6 +4,9 @@ A drain must be able to take one replica at a time and never both. maxUnavailabl
 every voluntary eviction — a node drain would hang forever waiting for a pod
 that is never allowed to go.
 
+A replica that is not Ready serves nothing, and evicting it never waits on the
+budget (unhealthyPodEvictionPolicy); the last Ready one is still kept.
+
 Rendered only when there is more than one replica: a PDB over a single pod
 either blocks the drain or does nothing, and both are worse than no PDB.
 */ -}}
@@ -19,6 +22,7 @@ metadata:
     {{- include "docrender.labels" . | nindent 4 }}
 spec:
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       {{- include "docrender.selectorLabels" . | nindent 6 }}

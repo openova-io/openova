@@ -58,7 +58,7 @@ spec:
   chart:
     spec:
       chart: bp-stalwart-sovereign
-      version: 0.1.4
+      version: 0.1.8
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -80,8 +80,19 @@ spec:
       # Both images through the registry proxy: after the hand-over the
       # admission policy refuses a pod whose image is not pulled through it.
       imageRegistry: ${REGISTRY_MIRROR:=harbor.openova.io}/proxy-dockerhub
+      # Where the setup Job finds OpenBao, when notifyDomain below is set.
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Sovereigns made before MAIL_MODE was a variable carry no such key.
     mailMode: ${MAIL_MODE:=local}
+    # Who else sends with the login the setup Job writes in catalyst-system:
+    # chargeback, and the storefront's auth and notification services, which
+    # mount it in org-services.
+    sovereignSMTPCredentialsMirror:
+      reflectionNamespaces: "chargeback,org-services"
+    # The sending domain of a Sovereign that offers notices to others
+    # (ADR-0044 N12). Empty, the default: the chart makes no such identity.
+    notifyDomain:
+      domain: "${NOTIFY_OFFER_DOMAIN:=}"
     certificate:
       issuerName: ${WILDCARD_CERT_ISSUER}
     service:

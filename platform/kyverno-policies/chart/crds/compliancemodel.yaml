@@ -291,7 +291,7 @@ spec:
                       status: {type: string, enum: [draft, reviewed]}
                       source: {type: string, minLength: 1, description: The publisher and edition.}
                       reviewedBy: {type: string, description: The named reviewer of a reviewed framework.}
-                      reviewedOn: {type: string, description: The date of the review, YYYY-MM-DD.}
+                      reviewedOn: {type: string, description: 'The date of the review, YYYY-MM-DD.'}
                       nativeReport: {type: string, description: 'native: metadata.name of the ClusterComplianceReport.'}
                       controlCount: {type: integer, minimum: 1, maximum: 5000, description: 'mapped: the controls of the edition; those not listed are not assessed.'}
                       notAssessed:

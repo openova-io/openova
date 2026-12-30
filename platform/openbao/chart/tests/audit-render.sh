@@ -53,7 +53,7 @@ else fail "A1 $(cat "$TMP/a1.txt")"; fi
 
 # A2
 yq 'select(.kind == "ConfigMap" and .metadata.name == "openbao-seal-config") | .data | keys | join(",")' "$TMP/off.yaml" > "$TMP/keys.txt"
-if [ "$(cat "$TMP/keys.txt")" = "seal.hcl,initialize.hcl" ]; then pass "A2 audit.enabled=false renders no audit.hcl"
+if [ "$(cat "$TMP/keys.txt")" = "seal.hcl,listener.hcl,initialize.hcl" ]; then pass "A2 audit.enabled=false renders no audit.hcl"
 else fail "A2 keys with audit off: $(cat "$TMP/keys.txt")"; fi
 
 # A3: every rendered object except ConfigMap openbao-seal-config, comments dropped, so

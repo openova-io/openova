@@ -75,7 +75,7 @@ fi
 pol="$(q "$DES | .[\"sys.policies.acl.openbao-snapshot.json\"]" "$TMP/on.yaml" | yq -p json '.policy')"
 role="$(q "$DES | .[\"auth.kubernetes.role.openbao-snapshot.json\"]" "$TMP/on.yaml")"
 q "$DES | .manifest" "$TMP/on.yaml" > "$TMP/manifest"
-first_role="$(grep -n ' auth/kubernetes/role/' "$TMP/manifest" | head -n 1 | cut -d: -f1)"
+first_role="$(grep -n ' auth/kubernetes/role/' "$TMP/manifest" | sed -n 1p | cut -d: -f1)"
 pol_line="$(grep -n -x 'write sys/policies/acl/openbao-snapshot' "$TMP/manifest" | cut -d: -f1)"
 b3=""
 [ "$(grep -c "^path " <<<"$pol")" = 1 ] && grep -q -x -F 'path "sys/storage/raft/snapshot" {' <<<"$pol" \

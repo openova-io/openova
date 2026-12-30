@@ -15,7 +15,10 @@
 #       every RoleBinding and ClusterRoleBinding binds a role of the render.
 #   K4  no hook object is that Secret or an ExternalSecret aimed at it.
 #   K5  no object of the render carries a reflection annotation
-#       (reflector.v1.k8s.emberstack.com/), its own or in a template.
+#       (reflector.v1.k8s.emberstack.com/), its own or in a template. A
+#       ConfigMap is left out: the reflector copies an object as its own kind,
+#       so a mirrored ConfigMap (the OpenBao listener CA, SEC-330) never
+#       writes a Secret.
 #   K6  no manifest of the repo sets a reflection annotation in a file that
 #       names the Secret: a reflected copy keeps its source's name.
 #   K7  K1 to K5 can fail: each finds the writer added to a copy of the
@@ -79,7 +82,7 @@ others() {
         | "K3 \(.kind)/\(.metadata.name) binds \(.roleRef.kind)/\(.roleRef.name), a role the render does not hold"),
       (.[] | select(hook) | select(((.kind == "Secret" or .kind == "ExternalSecret") and .metadata.name == $n) or .spec.target.name == $n)
         | "K4 hook \(.kind)/\(.metadata.name) writes it"),
-      (.[] | . as $o | [.. | objects | keys[] | select(startswith("reflector.v1.k8s.emberstack.com/"))] | select(length > 0)
+      (.[] | select(.kind != "ConfigMap") | . as $o | [.. | objects | keys[] | select(startswith("reflector.v1.k8s.emberstack.com/"))] | select(length > 0)
         | "K5 \($o.kind)/\($o.metadata.name) carries \(join(","))")
   ' "$1"
 }
@@ -111,7 +114,7 @@ n=keycloak-admin
 k7=""
 doctor() { # ID JQ-FILTER: the check ID must be in the findings of the doctored render
   jq -c --arg n "$n" "$2" "$TMP/one.json" >"$TMP/k7.json"
-  others "$TMP/k7.json" "$n" | grep -q "^$1 " || k7="$k7 $1($2)"
+  others "$TMP/k7.json" "$n" | grep "^$1 " >/dev/null || k7="$k7 $1($2)"
 }
 doctor K1 'map(if .kind == "ExternalSecret" and .metadata.name == $n then .spec.target.creationPolicy = "Merge" else . end)'
 doctor K1 '. + [{"kind": "ExternalSecret", "metadata": {"name": "second"}, "spec": {"target": {"name": $n}}}]'

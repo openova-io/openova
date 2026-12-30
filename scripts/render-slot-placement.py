@@ -30,6 +30,7 @@ Exit codes: 0 ok / 1 drift (check) or fix-failure / 2 usage.
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import sys
@@ -220,14 +221,13 @@ def strip_hostbridge(lines):
 
 def load_placement():
     with open(PLACEMENT) as f:
-        data = yaml.safe_load(f)
-    # Typed-document form (apiVersion placement.catalyst.openova.io,
-    # kind PlacementTable): the table lives under spec. The bare legacy
-    # form (top-level slots) stays accepted.
-    if data and "spec" in data and "slots" not in data:
-        data = data["spec"]
-    if not data or "slots" not in data:
-        sys.exit("placement.yaml malformed: needs slots: (optionally under spec:)")
+        data = yaml.safe_load(f)["spec"]
+    # The slots of one cloud only: the table of their provider pack.
+    for pack in sorted(glob.glob(os.path.join(REPO, "clusters/_template/providers/*/placement.yaml"))):
+        with open(pack) as f:
+            data["slots"] += yaml.safe_load(f)["spec"]["slots"]
+    if not data["slots"]:
+        sys.exit("placement.yaml malformed: spec.slots is empty")
     off_host = [f"{s['hr']} ({s['vcluster']})" for s in data["slots"] if s.get("vcluster", "host") != "host"]
     if off_host:
         sys.exit("placement.yaml: every slot runs on the host; refused, a slot declares a vcluster "

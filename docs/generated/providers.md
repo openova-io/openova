@@ -19,9 +19,36 @@ One row for each pack, in the order of the folder names.
 
 | Pack | Cloud | Lifecycle | Installation document | Regions | Flavors | Module | Overlay | Adapter |
 |---|---|---|---|---|---|---|---|---|
+| aws | Amazon Web Services | `unproven` | not required | 4 | 10 | `infra/providers/aws` | `clusters/_template/providers/aws` | `products/catalyst/bootstrap/api/internal/providers/aws` |
 | hetzner | Hetzner Cloud | `unproven` | not required | 5 | 20 | `infra/providers/hetzner` | `clusters/_template/providers/hetzner` | `products/catalyst/bootstrap/api/internal/providers/hetzner` |
 | huawei | Huawei Cloud Stack | `unproven` | required | from the installation | from the installation | `infra/providers/huawei` | `clusters/_template/providers/huawei` | `products/catalyst/bootstrap/api/internal/providers/huawei` |
 | local | Local machines | `unproven` | not required | 1 | 2 | `infra/providers/local` | `clusters/_template/providers/local` | `products/catalyst/bootstrap/api/internal/providers/local` |
+
+## Pack aws
+
+| File | Field | Value |
+|---|---|---|
+| pack.yaml | spec.contractVersion | `1` |
+| pack.yaml | spec.charts | `aws-ebs-csi`, `aws-cloud-controller` |
+| pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/aws`, `registry.opentofu.org/hashicorp/random` |
+| pack.yaml | spec.leakTokens | `amazonaws` |
+| profile.yaml | spec.contractVersion | `1` |
+| profile.yaml | spec.requiresInstallation | not set |
+| profile.yaml | spec.credentials.source | `user` |
+| profile.yaml | spec.credentials.fields | `aws_access_key` (secret, required), `aws_secret_key` (secret, required) |
+| profile.yaml | spec.compute.image | `ubuntu-24.04` |
+| profile.yaml | spec.compute.defaults | control plane `m6i.xlarge`, worker `m6i.xlarge` |
+| profile.yaml | spec.compute.minWorkerCount | `0` |
+| profile.yaml | spec.compute.minimumFlavor | not set |
+| profile.yaml | spec.storage.defaultClass | `gp3` |
+| profile.yaml | spec.storage.driver | `ebs.csi.aws.com` |
+| profile.yaml | spec.objectStorage.checksumAlgorithm | `CRC32` |
+| profile.yaml | spec.network.loadBalancer.mode | `external-hostport` |
+| profile.yaml | spec.seal.kind | `static-node-file` |
+| profile.yaml | spec.bootstrap.userDataLimitBytes | `16384` |
+| profile.yaml | spec.capabilities.multiRegion | `true` |
+| profile.yaml | spec.capabilities.multiCloudRegion | `false` |
+| profile.yaml | spec.day2.contracts | - |
 
 ## Pack hetzner
 
@@ -108,6 +135,10 @@ A pack whose profile lists no region has no row here; see the column Regions of 
 
 | Pack | Region | Label | Location | Zones | Default zone |
 |---|---|---|---|---|---|
+| aws | `us-east-1` | US East (N. Virginia) | Virginia, USA | `us-east-1a`, `us-east-1b`, `us-east-1c` | `us-east-1a` |
+| aws | `eu-central-1` | Europe (Frankfurt) | Frankfurt, Germany | `eu-central-1a`, `eu-central-1b`, `eu-central-1c` | `eu-central-1a` |
+| aws | `eu-west-1` | Europe (Ireland) | Dublin, Ireland | `eu-west-1a`, `eu-west-1b`, `eu-west-1c` | `eu-west-1a` |
+| aws | `me-central-1` | Middle East (UAE) | United Arab Emirates | `me-central-1a`, `me-central-1b`, `me-central-1c` | `me-central-1a` |
 | hetzner | `fsn1` | FSN1 | Falkenstein, Germany | `fsn1` | `fsn1` |
 | hetzner | `nbg1` | NBG1 | Nuremberg, Germany | `nbg1` | `nbg1` |
 | hetzner | `hel1` | HEL1 | Helsinki, Finland | `hel1` | `hel1` |
@@ -124,6 +155,16 @@ Price: for display only; the billing engine keeps the price book.
 
 | Pack | Flavor | vCPU | Memory GiB | Roles | Regions | Price |
 |---|---|---|---|---|---|---|
+| aws | `t3.large` | 2 | 8 | `control-plane`, `worker` | every region | 0.0832 USD per hour |
+| aws | `t3.xlarge` | 4 | 16 | `control-plane`, `worker` | every region | 0.1664 USD per hour |
+| aws | `m6i.large` | 2 | 8 | `control-plane`, `worker` | every region | 0.096 USD per hour |
+| aws | `m6i.xlarge` | 4 | 16 | `control-plane`, `worker` | every region | 0.192 USD per hour |
+| aws | `m6i.2xlarge` | 8 | 32 | `control-plane`, `worker` | every region | 0.384 USD per hour |
+| aws | `m6i.4xlarge` | 16 | 64 | `control-plane`, `worker` | every region | 0.768 USD per hour |
+| aws | `r6i.xlarge` | 4 | 32 | `control-plane`, `worker` | every region | 0.252 USD per hour |
+| aws | `r6i.2xlarge` | 8 | 64 | `control-plane`, `worker` | every region | 0.504 USD per hour |
+| aws | `m7i-flex.large` | 2 | 8 | `control-plane`, `worker` | every region | 0.09576 USD per hour |
+| aws | `c7i-flex.large` | 2 | 4 | `worker` | every region | 0.08479 USD per hour |
 | hetzner | `cx23` | 2 | 4 | `control-plane`, `worker` | every region | 3.99 EUR per month |
 | hetzner | `cx33` | 4 | 8 | `control-plane`, `worker` | every region | 6.49 EUR per month |
 | hetzner | `cx43` | 8 | 16 | `control-plane`, `worker` | every region | 11.99 EUR per month |

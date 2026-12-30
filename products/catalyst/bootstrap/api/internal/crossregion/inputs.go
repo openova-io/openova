@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regiontrust"
 )
 
 // Follower-region inputs (#7902 defects 3, 4, 5).
@@ -54,6 +55,10 @@ type CopiedSecret struct {
 	// Secret Namespace/Name holds. The copy then carries that data only: no
 	// label and no annotation of the source (they describe the source).
 	From *CopiedSecret
+	// Key, when set beside From, is the one key of the source that the copy
+	// holds. While the source has no value for it nothing is copied, so a
+	// good copy is never replaced by an empty one.
+	Key string
 }
 
 // source is the primary's Secret that cs is copied from.
@@ -67,6 +72,14 @@ func (cs CopiedSecret) source() CopiedSecret {
 // giteaAdmin is the Git server's admin credential (bp-gitea
 // templates/admin-secret.yaml, keys username and password).
 var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
+
+// giteaToken is the token of the primary's Git server that the primary's
+// platform chart mints
+// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml). No
+// copy may take this name in a follower: the chart keeps any token it finds
+// there and mints only when there is none, so a follower that becomes the
+// writer would keep a token its own Git server refuses.
+var giteaToken = CopiedSecret{Namespace: "catalyst-system", Name: "catalyst-gitea-token"}
 
 // CopiedSecrets lists them. Each entry says why the follower cannot make
 // the value itself.
@@ -108,6 +121,17 @@ var CopiedSecrets = []CopiedSecret{
 	// secret and the webhook path (a digest of the token) of the primary's
 	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
+	// The token Continuum reads and writes the WRITER region's Git server
+	// with (products/continuum/chart, continuum.git.writerTokenSecretName,
+	// mounted where the writer is another region). Continuum
+	// runs in every region; the token is a row of the writer's database, and
+	// the platform chart that mints it runs in no follower. Without the copy
+	// a follower's Continuum can read neither a region file nor a lease: it
+	// takes no part in a move of the Primary, and the writer region waits
+	// for it until the bound of the reboot gate. A name of its own, so that
+	// the region's own token (giteaToken) is never written here, and the key
+	// `token` alone: the source also holds the Git server's admin password.
+	{Namespace: giteaToken.Namespace, Name: "continuum-writer-gitea-token", From: &giteaToken, Key: "token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own
@@ -131,10 +155,10 @@ var CopiedSecrets = []CopiedSecret{
 
 // Follower is one follower region as the orchestrator reaches it.
 type Follower struct {
-	// Key is the region key ("me-east-215-b-1").
+	// Key is the region key: the cloud region and its number, joined by "-".
 	Key    string
 	Client kubernetes.Interface
-	// Dynamic builds the region's dynamic client; called once per pass.
+	// Dynamic builds the region's dynamic client.
 	Dynamic func() (dynamic.Interface, error)
 }
 
@@ -189,9 +213,11 @@ func (d *Deliveries) At(deploymentID, region, secret string) time.Time {
 type InputSync struct {
 	DeploymentID string
 	// Primary is the primary region's client: the source of every copy.
-	Primary   kubernetes.Interface
-	Followers []Follower
-	Copy      Copier
+	Primary kubernetes.Interface
+	// PrimaryDynamic builds the primary region's dynamic client.
+	PrimaryDynamic func() (dynamic.Interface, error)
+	Followers      []Follower
+	Copy           Copier
 	// Deliveries is shared across passes (a field of the handler).
 	Deliveries *Deliveries
 	// CallTimeout bounds each API call.
@@ -216,7 +242,19 @@ func (s InputSync) emit(level, message string) {
 	}
 }
 
-// Run copies CopiedSecrets to every follower, then looks at each follower:
+// exchangeTrust has the primary sign what a follower's certificate authority
+// waits for, first of all: the mesh, and with it every later input, needs it.
+func (s InputSync) exchangeTrust(ctx context.Context) {
+	x := regiontrust.Exchange{DeploymentID: s.DeploymentID, Primary: regiontrust.Region{Key: "primary", Client: s.Primary, Dynamic: s.PrimaryDynamic},
+		CallTimeout: s.CallTimeout, Log: s.Log, Emit: s.Emit}
+	for _, f := range s.Followers {
+		x.Followers = append(x.Followers, regiontrust.Region{Key: f.Key, Client: f.Client, Dynamic: f.Dynamic})
+	}
+	x.Run(ctx)
+}
+
+// Run exchanges the regions' trust (exchangeTrust), copies CopiedSecrets to
+// every follower, then looks at each follower:
 // failed Jobs that read a Secret whose bytes arrived after the Job began
 // are run again, and stalled releases get a fresh attempt (HealReleases).
 //
@@ -228,6 +266,7 @@ func (s InputSync) Run(ctx context.Context) {
 		return
 	}
 	startedAt := s.now()
+	s.exchangeTrust(ctx)
 
 	for _, cs := range CopiedSecrets {
 		from := cs.source()
@@ -240,11 +279,20 @@ func (s InputSync) Run(ctx context.Context) {
 			continue
 		}
 		if cs.From != nil {
+			data := src.Data
+			if cs.Key != "" {
+				if len(src.Data[cs.Key]) == 0 {
+					s.Log.Info("crossregion: follower input: the source Secret has no value for the copied key yet — skipping (best-effort, re-run converges)",
+						"id", s.DeploymentID, "namespace", from.Namespace, "secret", from.Name, "key", cs.Key)
+					continue
+				}
+				data = map[string][]byte{cs.Key: src.Data[cs.Key]}
+			}
 			src = &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: cs.Name, Namespace: cs.Namespace,
 					Labels: map[string]string{"catalyst.openova.io/copied-from": from.Namespace + "." + from.Name}},
 				Type: corev1.SecretTypeOpaque,
-				Data: src.Data,
+				Data: data,
 			}
 		}
 		changed := make([]string, 0, len(s.Followers))

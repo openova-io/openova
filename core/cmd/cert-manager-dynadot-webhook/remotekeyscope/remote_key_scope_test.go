@@ -98,6 +98,12 @@ func render(t *testing.T, cmd *exec.Cmd) (*admissionregistrationv1.ValidatingAdm
 // decode reads the policy and the binding of policyName from a multi-document YAML stream.
 func decode(t *testing.T, stream []byte) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 	t.Helper()
+	return decodeNamed(t, stream, policyName)
+}
+
+// decodeNamed reads the policy and the binding of policyName from a multi-document YAML stream.
+func decodeNamed(t *testing.T, stream []byte, policyName string) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+	t.Helper()
 	var pol *admissionregistrationv1.ValidatingAdmissionPolicy
 	var bind *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(stream), 4096)
@@ -188,6 +194,13 @@ var (
 	gvrExternalSecret = schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}
 	gvkPushSecret     = schema.GroupVersionKind{Group: "external-secrets.io", Version: "v1alpha1", Kind: "PushSecret"}
 	gvrPushSecret     = schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1alpha1", Resource: "pushsecrets"}
+	// resourceOf is the resource of each kind decide evaluates.
+	resourceOf = map[string]schema.GroupVersionResource{
+		gvkExternalSecret.Kind: gvrExternalSecret,
+		gvkPushSecret.Kind:     gvrPushSecret,
+		"Certificate":          {Group: "cert-manager.io", Version: "v1", Resource: "certificates"},
+		"CertificateRequest":   {Group: "cert-manager.io", Version: "v1", Resource: "certificaterequests"},
+	}
 )
 
 // externalSecret is an ExternalSecret in ns with one data entry per key and the given dataFrom entries.
@@ -256,9 +269,10 @@ func set(obj *unstructured.Unstructured, v any, field ...string) *unstructured.U
 // a failed evaluation wins, then the first refusal, else the admission.
 func decide(t *testing.T, c compiled, obj *unstructured.Unstructured) validating.PolicyDecision {
 	t.Helper()
-	gvk, gvr := gvkExternalSecret, gvrExternalSecret
-	if obj.GetKind() == gvkPushSecret.Kind {
-		gvk, gvr = gvkPushSecret, gvrPushSecret
+	gvk := obj.GroupVersionKind()
+	gvr, ok := resourceOf[gvk.Kind]
+	if !ok {
+		t.Fatalf("decide knows no resource of kind %q", gvk.Kind)
 	}
 	ns := obj.GetNamespace()
 	attr := admission.NewAttributesRecord(obj, nil, gvk, ns, obj.GetName(), gvr, "", admission.Create,

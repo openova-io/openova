@@ -78,9 +78,9 @@ singleton, byte-identical to pre-0.2.0.
 True ONLY when this install is an active-hot-standby REPLICA half — the
 single condition under which the data instance renders a follower Cluster
 instead of the primary/singleton Cluster + its Database/role/Secret
-machinery. Used to gate every primary-only template (the Database CRs,
-the managed roles, the hub Secrets, the Application CR placement) so the
-replica side renders ONLY the follower Cluster + its mesh stub + netpol.
+machinery. The primary-only templates (the Cluster, the Database CRs, the
+Application CR) gate on isReplicaSide instead: a replica side renders none of
+them before the pair is on either (SOV-649).
 */}}
 {{- define "bp-postgres.renderReplicaHalf" -}}
 {{- if and (include "bp-postgres.activeHotStandby" .) (eq (include "bp-postgres.side" .) "replica") -}}true{{- end -}}
@@ -92,11 +92,12 @@ cnpg-pair flip (crossRegion / active-hot-standby) has NOT landed on this region.
 
 This is the exact complement of renderReplicaHalf on the secondary side: the
 region is already stamped `secondary` from cloud-init, but $ahs is still false,
-so cluster.yaml renders the THROWAWAY placeholder singleton `<instance>` Cluster
-here (deliberate — #4460, #6016, #6114) and replica-cluster.yaml renders nothing
-yet. Every template that must treat "a local Cluster named `<instance>` exists on
-the secondary" differently from the post-flip shape keys off this helper. Named
-once so the predicate is not re-derived in prose at each use site.
+and this region runs NO database Cluster yet: cluster.yaml renders none on a
+replica side (SOV-649) and replica-cluster.yaml renders its Cluster at the flip.
+What needs a Cluster (the binder, the base backup, the function test's login)
+keys off this helper. A chart before SOV-649 ran a throwaway placeholder Cluster
+`<instance>` here; the upgrade removes it, and while its Pods still end the mesh
+stubs keep their extra selector term, which keys off this helper too.
 */}}
 {{- define "bp-postgres.preFlipSecondary" -}}
 {{- if and (eq (include "bp-postgres.side" .) "replica") (not (include "bp-postgres.activeHotStandby" .)) -}}true{{- end -}}
@@ -119,9 +120,9 @@ static roles.
 
 {{/*
 bp-postgres.staticRoles (SEC-292) — databaseCredentials.static, or none on a
-pre-flip secondary (bp-postgres.preFlipSecondary): that region's placeholder
-Cluster is thrown away at the cross-region flip and no consumer logs in to it
-(they read the copies the primary region writes into this region's store), so
+pre-flip secondary (bp-postgres.preFlipSecondary): that region runs no Cluster
+yet and its consumers log in to the primary region's (they read the copies the
+primary region writes into this region's store), so
 it gets no static role and no binder. As JSON {"static": [...]}.
 The list also holds bp-postgres.functionTestRole when there is one.
 */}}
@@ -728,7 +729,8 @@ s3-region, the keys of the Sovereign's object-storage Secret), or the render
 fails. The chart renders no Secret: the operator takes a static object-store
 key only as a Secret reference, and that Secret is the register entry
 database-backup-bucket. The write-ahead log is archived continuously to
-s3://<bucket>/database/<region>/<namespace>/<cluster>/, and a ScheduledBackup
+s3://<bucket>/database/<region>/<namespace>/<archive>/ (bp-postgres.cnpgArchiveName:
+one archive per life of the database), and a ScheduledBackup
 (templates/backup.yaml) takes a base backup on backup.schedule, kept for
 backup.retentionPolicy.
 */ -}}
@@ -757,14 +759,66 @@ backup.retentionPolicy.
 {{- required (printf "bp-postgres: backup.%s is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" .key) $v -}}
 {{- end -}}
 
-{{- /* The spec.backup block of the Cluster. */ -}}
+{{- /* The path every archive of this namespace lies under. */ -}}
+{{- define "bp-postgres.backupPath" -}}
+{{- printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) -}}
+{{- end -}}
+
+{{- /*
+The name of the archive, one per life of the database (one data directory). The
+operator refuses a non-empty archive for a new data directory, so a Cluster made
+again under its old name must not come back to its old archive: it would never
+archive, and PostgreSQL keeps every segment until the volume is full.
+  - The Cluster stands with an archive: that archive, whatever its name is. A
+    running database never changes it. (No serverName means the Cluster's name.)
+  - It does not stand, or stands without one: <cluster>-<UTC time of the render>.
+lookup is empty only when the object is not found; a refused or failed read
+fails the render, and the running objects stay as they are. The name is taken
+once per render and kept in the values block, so that every object carries it.
+*/ -}}
+{{- define "bp-postgres.cnpgArchiveName" -}}
+{{- $names := .Values.backup.archiveNames | default dict -}}
+{{- $namespace := include "bp-postgres.namespace" . -}}
+{{- $name := include "bp-postgres.backupCluster" . -}}
+{{- $key := printf "%s/%s" $namespace $name -}}
+{{- if not (hasKey $names $key) -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $name | default dict -}}
+{{- $store := dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- $archive := printf "%s-%s" $name (dateInZone "20060102t150405z" now "UTC") -}}
+{{- if $store -}}{{- $archive = $store.serverName | default $name -}}{{- end -}}
+{{- $_ := set $names $key $archive -}}
+{{- $_ := set .Values.backup "archiveNames" $names -}}
+{{- end -}}
+{{- get $names $key -}}
+{{- end -}}
+
+{{- /* The spec.env, spec.projectedVolumeTemplate and spec.backup blocks of the Cluster. The two variables of
+     the environment make the S3 client of the archiver send and check a checksum only
+     where the operation demands one: a newer client adds one to every upload, and an
+     S3-compatible object store of a cloud may refuse it, so that nothing is archived.
+     The projected volume makes an instance wait for the store's login: kubelet starts no
+     container before the Secret and its key are there, and tries again by itself. The
+     instance reads the login when it starts and not again until the Cluster changes, so
+     one that starts first never archives. Only the region is mounted, never the key. */ -}}
 {{- define "bp-postgres.backupSpec" -}}
 {{- $secret := include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.secretName") -}}
+env:
+  - name: AWS_REQUEST_CHECKSUM_CALCULATION
+    value: when_required
+  - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+    value: when_required
+projectedVolumeTemplate:
+  sources:
+    - secret:
+        name: {{ $secret | quote }}
+        items:
+          - key: s3-region
+            path: archive-login/region
 backup:
   retentionPolicy: {{ .Values.backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:
-    destinationPath: {{ printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) | quote }}
-    serverName: {{ include "bp-postgres.backupCluster" . | quote }}
+    destinationPath: {{ include "bp-postgres.backupPath" . | quote }}
+    serverName: {{ include "bp-postgres.cnpgArchiveName" . | quote }}
     endpointURL: {{ include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.endpoint") | quote }}
     s3Credentials:
       accessKeyId:
@@ -879,13 +933,27 @@ ClusterMesh-global write alias wherever the render emits one). */ -}}
 {{- end -}}
 
 {{- /*
+bp-postgres.bindingListenerTrust: the ConfigMap with the CA of OpenBao's TLS
+listener that the binding Jobs mount, a mirror of its own per release
+(openova.openbao.listenerTrust; capability-contexts.yaml renders it). Empty
+where a Job dials no such listener: at stage both-clients-plain, and at an
+address of capabilityBinding.openbao.addr, whose CA this chart does not know.
+*/ -}}
+{{- define "bp-postgres.bindingListenerTrust" -}}
+{{- if and (not .Values.capabilityBinding.openbao.addr) (hasPrefix "https://" (include "openova.openbao.address" .)) -}}
+{{- printf "%s-openbao-ca" (include "bp-postgres.bindingServiceAccount" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 bp-postgres.capabilityJob: the Job of one Context, which runs
 `capability-probe bind` or `capability-probe remove` (core/cmd/capability-probe,
 bind.go). Arguments: root (the chart context), ctx (an element of
 bp-postgres.capabilityContexts), mode (bind or remove), name, hook (a Helm
 hook or empty). Two projected tokens: one of audience openbao for the OpenBao
 login of role postgres-binding (platform/openbao), one for the Kubernetes API,
-through which the Job finds the primary and runs psql in it.
+through which the Job finds the primary and runs psql in it. A hook runs before
+the release's own objects, so it mounts a trust ConfigMap of its own (-hook).
 */ -}}
 {{- define "bp-postgres.capabilityJob" -}}
 {{- $root := .root -}}
@@ -893,6 +961,8 @@ through which the Job finds the primary and runs psql in it.
 {{- $b := $root.Values.capabilityBinding -}}
 {{- $inst := include "bp-postgres.instanceName" $root -}}
 {{- $ns := include "bp-postgres.namespace" $root -}}
+{{- $trust := include "bp-postgres.bindingListenerTrust" $root -}}
+{{- if and $trust .hook -}}{{- $trust = printf "%s-hook" $trust -}}{{- end -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -948,7 +1018,10 @@ spec:
             - --sslmode=require
             - --provider=bp-postgres
             {{- end }}
-            - --openbao-addr={{ $b.openbao.addr | trimSuffix "/" }}
+            - --openbao-addr={{ $b.openbao.addr | default (include "openova.openbao.address" $root) | trimSuffix "/" }}
+            {{- if $trust }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
+            {{- end }}
             - --openbao-auth-path={{ $b.openbao.kubernetesAuthPath }}
             - --openbao-role={{ $b.openbao.role }}
             - --wait={{ $b.wait }}
@@ -966,7 +1039,22 @@ spec:
             - name: kube-api
               mountPath: /var/run/secrets/kube
               readOnly: true
+            {{- if $trust }}
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if $trust }}
+        # The mirror holds no data until the reflector has copied the CA: the
+        # key is named, so the Pod waits for it.
+        - name: openbao-listener-ca
+          configMap:
+            name: {{ $trust }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         - name: openbao-token
           projected:
             sources:

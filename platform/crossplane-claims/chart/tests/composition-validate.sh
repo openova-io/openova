@@ -104,7 +104,7 @@ echo "[composition-validate] Case 2: render contains 6 XRDs"
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
 if [ "$XRD_COUNT" -ne 6 ]; then
   echo "FAIL: expected 6 XRDs, found $XRD_COUNT" >&2
-  grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
+  grep -E '^(kind|  name): ' "$TMP/render.yaml" | sed -n '1,40p' >&2
   exit 1
 fi
 if grep -q '^  name: xcloudadoptions.compose.openova.io$' "$TMP/render.yaml"; then
@@ -424,7 +424,7 @@ if [ ! -d "$FIXTURE_DIR" ]; then
   exit 1
 fi
 for fixture in "$FIXTURE_DIR"/*-sample.yaml; do
-  fixture_kind="$(grep '^kind:' "$fixture" | head -1 | awk '{print $2}')"
+  fixture_kind="$(grep '^kind:' "$fixture" | sed -n 1p | awk '{print $2}')"
   if ! grep -q "kind: $fixture_kind$" "$TMP/render.yaml"; then
     echo "FAIL: fixture $fixture references kind $fixture_kind which has no XRD" >&2
     exit 1

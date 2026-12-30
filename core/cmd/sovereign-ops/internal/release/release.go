@@ -4,9 +4,21 @@
 // parent still holds, in four sub-steps, each recorded in the status
 // ConfigMap as release.<sub-step>: done:
 //
-//	credential-revoke  the bootstrap cloud key is revoked with the own key as
-//	                   signer (mode minted) and a probe with it is rejected
-//	                   (both modes); revoke runs only after verify-new;
+//	credential-revoke  mode supplied: the Sovereign goes on with the key it was
+//	                   created with, so nothing moves and nothing is ended. The
+//	                   cloud must accept the own key, and the bootstrap Secret
+//	                   of every region of its provider must hold the own key or
+//	                   the bootstrap key. Mode minted:
+//	                   the bootstrap cloud key is recorded in the own store,
+//	                   the own key is written into the bootstrap Secret of
+//	                   every region of its provider and, where the object
+//	                   storage signs with the cloud key, given to the
+//	                   object storage (store), and the step waits until every
+//	                   bring-up driver, the registry and the backups of those
+//	                   regions run on it (propagate, package bringup); only
+//	                   then is the bootstrap key revoked with the own key as
+//	                   signer and a probe with it rejected; revoke runs only
+//	                   after verify-new;
 //	access-revoke      the handover-peer token of every peer region is
 //	                   re-issued and stored in the own OpenBao, then the
 //	                   parent-bootstrap ServiceAccount, its token and its
@@ -16,10 +28,15 @@
 //	                   repository of the regions, so the unit's managed
 //	                   Workspace removes the parent's rule;
 //	release-call       the parent is asked to release the Sovereign and purge
-//	                   what it holds; its custody report is stored;
+//	                   what it holds, once the custody bundle is seen to hold
+//	                   the state of every cloud of the Sovereign and the
+//	                   pivot's record says each is in the Sovereign's own
+//	                   bucket and planned there; its custody
+//	                   report is stored, and a key the parent uses itself, or
+//	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
-//	                   nothing: the bootstrap key is rejected, no
-//	                   parent-bootstrap object is left, every bootstrap
+//	                   nothing: in mode minted the bootstrap key is rejected,
+//	                   no parent-bootstrap object is left, every bootstrap
 //	                   unit's address list is empty, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The
@@ -52,7 +69,10 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -72,6 +92,9 @@ type config struct {
 	gitURL               string
 	repo                 string
 	gitTokenSecret       string
+	// How long and how often credential-revoke reads the bring-up drivers of
+	// every region before it revokes the bootstrap key.
+	propagateDeadline, propagateInterval time.Duration
 }
 
 // deps is what the step reaches outside itself; tests replace each.
@@ -95,7 +118,8 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	cfg := config{}
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the status ConfigMap of the cutover")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the working folder")
-	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "http://openbao.openbao.svc.cluster.local:8200", "the Sovereign's OpenBao")
+	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the Sovereign's OpenBao")
+	caFile := fs.String("openbao-ca-file", storetls.DefaultCAFile, "the listener CA of the Sovereign's OpenBao (ConfigMap openbao-listener-ca), trusted over https")
 	fs.StringVar(&cfg.openbaoRole, "openbao-role", "sovereign-ops", "the role of the Kubernetes auth method")
 	fs.StringVar(&cfg.jwtFile, "openbao-jwt", "/var/run/secrets/openbao/token", "the projected service account token")
 	fs.StringVar(&cfg.identityBin, "provider-identity", "provider-identity", "the provider-identity binary")
@@ -105,15 +129,25 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea ownership-pivot committed the Workspaces to, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
+	// The deadline covers a release interval of the bring-up slots (15
+	// minutes), should the watch label not render them at once, and a roll.
+	fs.DurationVar(&cfg.propagateDeadline, "propagate-deadline", 40*time.Minute, "how long credential-revoke waits for the bring-up drivers of every region to run on the own key")
+	fs.DurationVar(&cfg.propagateInterval, "propagate-interval", 30*time.Second, "how often credential-revoke reads the bring-up drivers")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !strings.Contains(cfg.bootSecret, "/") {
 		return nil, errors.New(usage)
+	}
+	// The chart passes the wait's bound (stepTimeouts.parentReleasePropagateSeconds)
+	// and sets the Job's deadline to it plus the step's other work, so the wait
+	// ends inside the Job; a bound of zero would end it before the first read.
+	if cfg.propagateDeadline <= 0 || cfg.propagateInterval <= 0 {
+		return nil, fmt.Errorf("--propagate-deadline (%s) and --propagate-interval (%s) must be above zero", cfg.propagateDeadline, cfg.propagateInterval)
 	}
 	c, ns, err := inCluster()
 	if err != nil {
 		return nil, err
 	}
 	cfg.statusNS = ns
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
 		cluster: c,
 		peers:   func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
@@ -148,12 +182,36 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 type kit struct {
 	provider, deploymentID, mode, parentURL, self, fqdn string
 	regions                                             []string
+	providers                                           map[string]string // the provider of each region, as SOVEREIGN_REGIONS_JSON names it
+	mailService                                         string            // own or parent (ADR-0044 N9)
+	sharedMark, sharedFor                               string            // whether something else uses the key of creation, and the fingerprint of the key that is said of
 }
 
 var (
 	safe     = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,~-]+$`)
 	packName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 )
+
+// mailService says whose notification service the Sovereign sends through:
+// parent (also after the release, ADR-0045) or own. The address of the parent's
+// service alone proves nothing, because the create gives it to a child in every
+// MAIL_MODE. The parent's service is used in the mode parent, and in the mode
+// local (the default) while the Sovereign offers no service itself: the
+// condition of api-deployment.yaml in the catalyst chart.
+func mailService(vals map[string]string) string {
+	if strings.TrimSpace(vals["ORIGIN_PARENT_NOTIFY_URL"]) == "" {
+		return "own"
+	}
+	switch strings.TrimSpace(vals["MAIL_MODE"]) {
+	case "parent":
+		return "parent"
+	case "", "local":
+		if strings.TrimSpace(vals["NOTIFY_OFFER_DOMAIN"]) == "" {
+			return "parent"
+		}
+	}
+	return "own"
+}
 
 func readKit(ctx context.Context, c cluster) (kit, error) {
 	vals := map[string]string{}
@@ -172,13 +230,15 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 	}
 	k := kit{provider: vals["PROVIDER"], deploymentID: vals["SOVEREIGN_DEPLOYMENT_ID"], mode: vals["CLOUD_CREDENTIAL_MODE"],
-		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"], fqdn: vals["SOVEREIGN_FQDN"]}
+		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"], fqdn: vals["SOVEREIGN_FQDN"],
+		sharedMark: vals["CLOUD_CREDENTIAL_SHARED"], sharedFor: vals["CLOUD_CREDENTIAL_FINGERPRINT"]}
 	for key, v := range map[string]string{"PROVIDER": k.provider, "SOVEREIGN_DEPLOYMENT_ID": k.deploymentID, "CLOUD_CREDENTIAL_MODE": k.mode,
 		"ORIGIN_PARENT_API_URL": k.parentURL, "SOVEREIGN_REGION_CANONICAL_LABEL": k.self, "SOVEREIGN_FQDN": k.fqdn} {
 		if v == "" || !safe.MatchString(v) {
 			return kit{}, fmt.Errorf("the Sovereign's variable %s is empty or not a plain value", key)
 		}
 	}
+	k.mailService = mailService(vals)
 	if k.mode != "minted" && k.mode != "supplied" {
 		return kit{}, fmt.Errorf("CLOUD_CREDENTIAL_MODE is %q, neither minted nor supplied", k.mode)
 	}
@@ -198,6 +258,9 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 			return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
 		}
 		k.regions = reg.IDs()
+		if k.providers, err = pivot.RegionProviders(raw); err != nil {
+			return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
+		}
 	}
 	found := false
 	for _, id := range k.regions {
@@ -252,6 +315,10 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			}
 			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{"rotation.lastError": msg})
 		}
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status, err), red.clean,
+			func(patch map[string]string) error {
+				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
+			})
 	}()
 	k, err := readKit(ctx, d.cluster)
 	if err != nil {
@@ -365,7 +432,7 @@ func (r *redactor) clean(s string) string {
 }
 
 // kinds are the errors a caller tells apart; a cleaned error keeps them.
-var kinds = []error{ops.ErrTransient, rotation.ErrOldCredentialStillValid, rotation.ErrNotVerified}
+var kinds = []error{ops.ErrTransient, rotation.ErrOldCredentialStillValid, rotation.ErrNotVerified, rotation.ErrRefused}
 
 func (r *redactor) error(err error) error {
 	e := cleanError{msg: r.clean(err.Error())}

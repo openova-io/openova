@@ -18,7 +18,7 @@
 // Hermetic: every /api/* call the steps make is answered here.
 
 import { test, expect, type Page } from '@playwright/test'
-import { failOffer, recordCatalogReads, stubOffer } from './offer-stub'
+import { failOffer, recordCatalogReads, stubOffer, stubPoolDomains } from './offer-stub'
 
 const NO_PACKAGE = 'No package is chosen. Please choose a package before you order.'
 const RESET = 'Your earlier selection is no longer offered. Please choose a package again.'
@@ -64,13 +64,16 @@ async function mockBackend(page: Page): Promise<void> {
   await page.route('**/api/auth/me', (route) =>
     route.fulfill(json({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } })),
   )
+  await stubPoolDomains(page)
   await page.route('**/api/tenant/check-slug/**', (route) => route.fulfill(json({ available: true })))
   await page.route('**/api/tenant/orgs', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill(json({ id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' }, 201))
       : route.fulfill(json([])),
   )
-  await page.route('**/api/billing/balance', (route) => route.fulfill(json({ credit_baisa: 0, entries: [] })))
+  // Billing settles an order from credit only, so the customer holds enough
+  // credit for the order: with less, Purchase stays disabled.
+  await page.route('**/api/billing/balance', (route) => route.fulfill(json({ credit_baisa: 100000, entries: [] })))
   // The server's quote for whatever package the request names.
   await page.route('**/api/billing/quote', (route) => {
     const req = route.request().postDataJSON() as { package_sku?: string; plan_id?: string }
@@ -81,7 +84,7 @@ async function mockBackend(page: Page): Promise<void> {
     }))
   })
   await page.route('**/api/billing/checkout', (route) =>
-    route.fulfill(json({ order_id: 'order-1', paid_by_credit: true, session_url: null })),
+    route.fulfill(json({ order_id: 'order-1', paid_by_credit: true })),
   )
   // The walk ends at the order: provisioning answers an error, so the page
   // stays on /checkout instead of leaving for the console.

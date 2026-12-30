@@ -46,7 +46,7 @@ echo "[shared-pg] Case 1: own-cluster default → bundled CNPG + sync Job + harb
   || fail "own-cluster: expected 1 bundled CNPG Cluster"
 grep -q 'name: harbor-database-secret-sync$' "$tmp/own.yaml" \
   || fail "own-cluster: sync Job missing"
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/own.yaml" | grep -q 'name: harbor-database-secret' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/own.yaml" | grep 'name: harbor-database-secret' >/dev/null \
   || fail "own-cluster: POSTGRESQL_PASSWORD must read harbor-database-secret"
 grep -q 'POSTGRESQL_HOST: "harbor-pg-rw.harbor.svc.cluster.local"' "$tmp/own.yaml" \
   || fail "own-cluster: DB host must be harbor-pg-rw.harbor"
@@ -70,12 +70,12 @@ echo "[shared-pg] Case 2: TRUE shared-pg → no bundled Cluster, no sync Job, re
 grep -q 'name: harbor-database-secret-sync$' "$tmp/shared.yaml" \
   && fail "SHARED: sync Job must NOT render (no harbor-pg-app to poll)" || true
 # placeholder harbor-database-secret Secret resource must NOT render in SHARED.
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep x >/dev/null; then
   fail "SHARED: placeholder harbor-database-secret Secret must NOT render"
 fi
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep -q 'name: harbor-database-secret' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep 'name: harbor-database-secret' >/dev/null \
   || fail "SHARED: POSTGRESQL_PASSWORD must read the reflected harbor-database-secret"
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep -q 'key: password' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep 'key: password' >/dev/null \
   || fail "SHARED: POSTGRESQL_PASSWORD key must be 'password'"
 grep -q 'POSTGRESQL_HOST: "shared-pg-rw.shared-data.svc.cluster.local"' "$tmp/shared.yaml" \
   || fail "SHARED: DB host must point at the shared engine -rw Service"
@@ -106,9 +106,29 @@ grep -q 'name: harbor-database-secret-sync$' "$tmp/hostbridge.yaml" \
 grep -q 'value: "harbor-pg-app"' "$tmp/hostbridge.yaml" \
   || fail "host-bridge: sync Job SOURCE_SECRET must be harbor-pg-app"
 # SEC-234: the Job is the one writer of harbor-database-secret; no placeholder.
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep x >/dev/null; then
   fail "host-bridge: the chart renders a Secret harbor-database-secret; since SEC-234 the sync Job creates it"
 fi
+echo "  PASS"
+
+# ADR-0048: a second region's own database publishes its credentials under a
+# name of its own, because the shared engine's Secret harbor-database-secret is
+# reflected into the same namespace.
+echo "[shared-pg] Case 4: a second region's own database → its Secret name reaches the renamer Job and Harbor alike"
+"$helm" template smoke "$chart_dir" --api-versions postgresql.cnpg.io/v1 \
+  --set harbor.database.external.existingSecret=harbor-region-database-secret \
+  > "$tmp/region.yaml" 2> "$tmp/region.err" || { cat "$tmp/region.err" >&2; fail "region render errored"; }
+dest="$(grep -A1 'name: DEST_SECRET' "$tmp/region.yaml" || true)"
+grep -q 'value: "harbor-region-database-secret"' <<<"$dest" \
+  || fail "region: the sync Job does not write harbor-region-database-secret"
+grep -qE '^ +name: harbor-region-database-secret$' "$tmp/region.yaml" \
+  || fail "region: Harbor does not read its password from harbor-region-database-secret"
+if grep -E '^ +name: harbor-database-secret$' "$tmp/region.yaml" >/dev/null; then
+  fail "region: an object still names the shared engine's Secret harbor-database-secret"
+fi
+dest="$(grep -A1 'name: DEST_SECRET' "$tmp/own.yaml" || true)"
+grep -q 'value: "harbor-database-secret"' <<<"$dest" \
+  || fail "default: the sync Job no longer writes harbor-database-secret"
 echo "  PASS"
 
 echo

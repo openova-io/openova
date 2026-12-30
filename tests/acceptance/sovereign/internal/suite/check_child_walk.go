@@ -21,7 +21,10 @@ package suite
 //     sends it, so a body without orgEmail takes the e-mail of the owner's
 //     session and a committed body names no person; a region of the body
 //     without cloudRegion takes the cloud region of the parent's region at
-//     the same place, so the body names no region of an installation;
+//     the same place, so the body names no region of an installation; a body
+//     without sovereignFQDN names the child <sovereignSubdomain>.<the parent's
+//     FQDN>, inside the parent's own zone, so the create needs no pool
+//     manager (the gate's body is byo with a label only);
 //  5. reads the child's kubeconfig from the parent and waits until the child is
 //     Independent with its cutover complete;
 //  6. checks that the child names the parent, signs the owner in to the child,
@@ -111,6 +114,9 @@ var (
 	// childWalkIndent finds the indent of the first key after data:.
 	childWalkIndent  = regexp.MustCompile(`^\n(?:[ \t]*\n)*([ \t]+)\S`)
 	childWalkComment = regexp.MustCompile(`[ \t]#`)
+	// childWalkLabel is one DNS label: the child's name inside the parent's
+	// zone when the request names no FQDN.
+	childWalkLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 type childWalkCheck struct {
@@ -719,11 +725,23 @@ func (w *childWalk) create(ctx context.Context) {
 // placed is the body of the request, with each region that names no
 // cloudRegion placed in the cloud region of the parent's region at the same
 // place (the base inputs of the writer): the child lives in the parent's cloud
-// account, and a committed body names no region of an installation.
+// account, and a committed body names no region of an installation. A body
+// that names no sovereignFQDN takes the name <sovereignSubdomain>.<the
+// parent's FQDN>: a name inside the parent's own zone, which the parent's DNS
+// delegates itself, so no pool manager, registrar or company host is asked.
 func (w *childWalk) placed(ctx context.Context, ev Evidence) ([]byte, error) {
 	var body map[string]any
 	if err := json.Unmarshal(w.body, &body); err != nil {
 		return nil, err
+	}
+	named := false
+	if s, _ := body["sovereignFQDN"].(string); strings.TrimSpace(s) == "" {
+		label, _ := body["sovereignSubdomain"].(string)
+		if !childWalkLabel.MatchString(label) {
+			return nil, fmt.Errorf("the request names no sovereignFQDN, and its sovereignSubdomain %q is not a DNS label to name the child inside the parent's zone", label)
+		}
+		body["sovereignFQDN"] = label + "." + w.fqdn
+		ev["child_fqdn"], named = body["sovereignFQDN"], true
 	}
 	regions, _ := body["regions"].([]any)
 	var open []int
@@ -737,6 +755,9 @@ func (w *childWalk) placed(ctx context.Context, ev Evidence) ([]byte, error) {
 		}
 	}
 	if len(open) == 0 {
+		if named {
+			return json.Marshal(body)
+		}
 		return w.body, nil
 	}
 	inputs, err := w.git().document(ctx, w.writer(), "sovereign-base-inputs", "inputs.auto.tfvars.json")

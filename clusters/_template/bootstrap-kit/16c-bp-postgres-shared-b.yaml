@@ -12,9 +12,13 @@
 #     (chart 0.1.5); slot 25's grafana.envFromSecrets picks it up once
 #     reflector pushes it into ns grafana. Grafana migrates its own
 #     schema on first boot, so the empty database is the correct start.
-#   - pdns (bp-powerdns, slot 11) — READY-TO-ADOPT. Database + role +
-#     hub Secret (`pdns-database-secret`) are declared here, but the
-#     consumer flip is a per-app follow-up: bp-powerdns applies the
+#   - pdns (bp-powerdns, slot 11) — NO USER (SEC-645). Database + role +
+#     hub Secret (`pdns-database-secret`) are declared here, but no
+#     installation uses them: slot 11 has no switch to this instance and
+#     bp-powerdns always runs its own Cluster pdns-pg
+#     (platform/powerdns/chart/tests/database-own-cluster.sh). A flip needs
+#     a static role here and a line in the retire gate below, and first a
+#     schema: bp-powerdns applies the
 #     gpgsql auth-5.0.3 schema via its own Cluster's initdb
 #     postInitApplicationSQL, and CNPG Database CRs have no schema hook —
 #     the flip needs a schema-bootstrap path in the bp-powerdns chart.
@@ -53,6 +57,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: shared-pg-b
   targetNamespace: shared-data
@@ -96,7 +103,7 @@ spec:
       # stays a byte-identical singleton. Lockstep bump with 16a/16d.
       # 0.2.1 (#3577, Refs #3572 #3322): consumer-ingress carve-out — the 0.2.0
       # primary NetworkPolicy default-denied every consumer's shared-pg-b-rw:5432
-      # (grafana/powerdns hub on hw144). Adds TCP 5432 from any in-cluster Pod;
+      # (grafana/powerdns hub on a test Sovereign). Adds TCP 5432 from any in-cluster Pod;
       # replication/own-cluster/operator carve-outs unchanged. Lockstep 16a/16d.
       # 0.2.4 (#3878, companion to #3876): the grafana binding declares
       # reflect.mangledTarget so grafana-database-env is delivered natively into
@@ -120,7 +127,7 @@ spec:
       # active-hot-standby replica half (autoPromote.hr.name above targets THIS HR,
       # bp-postgres-shared-b). sync-only fence. Lockstep 16a/16c/16d.
       # 0.2.23 (#6149, Refs #6148 #5623 #5245): region-A AUTOMATIC DR FAILBACK — the
-      # SYMMETRIC half of 0.2.18's promoter. hw293 G12 (2026-08-11) promoted all four
+      # SYMMETRIC half of 0.2.18's promoter. A test Sovereign's G12 (2026-08-11) promoted all four
       # DR pairs and only bp-cnpg-pair could come back (census: 4 promoters / 1
       # failback), leaving shared-pg + shared-pg-b permanently DUAL-WRITABLE on
       # divergent timelines with keycloak on one of them. Both actors now ride ONE
@@ -134,7 +141,7 @@ spec:
       #   admission CNP. The singleton operator-probe netpol opened :5432 via a
       #   k8s-NetworkPolicy namespaceSelector:{} (LOCAL identities only), so a
       #   region-B keycloak reaching this region-A primary over ClusterMesh was
-      #   DROPPED → JDBC acquisition timeout → ~50% of per-app SSO /auth 500 (hw304).
+      #   DROPPED → JDBC acquisition timeout → ~50% of per-app SSO /auth 500 (a test Sovereign).
       #   Adds the singleton mirror of #4846's identity CNP. Lockstep 16a/16c/16d.
       # 0.2.25 (#6753, Refs #6149 #3629 #4460): the consumer `-mesh`/`-mesh-rw`
       #   global aliases FOLLOW a #6149 automatic DR promotion. After the region-B
@@ -142,11 +149,11 @@ spec:
       #   aliases now select the promoted `shared-pg-b-replica` (not the demoted
       #   `shared-pg-b`), so THIS slot's region-A consumers — grafana, powerdns,
       #   powerdns-admin — resolve `shared-pg-b-mesh-rw` to region B's writable
-      #   survivor instead of NXDOMAIN-crashlooping (measured live hw305: 2000+
+      #   survivor instead of NXDOMAIN-crashlooping (measured live on a test Sovereign: 2000+
       #   restarts). Steady render byte-identical. Lockstep 16a/16c/16d.
       # 0.2.26 (#6796, Refs #4460 #6627 #6753 #5224): the PRE-FLIP secondary
       #   `shared-pg-b-mesh`/`-mesh-rw` stub selected region B's OWN #4460
-      #   placeholder singleton (hw307 live: B's shared-pg-b-mesh-rw endpoints =
+      #   placeholder singleton (live on a test Sovereign: B's shared-pg-b-mesh-rw endpoints =
       #   10.43.1.63, the local shared-pg-b-1), so `affinity: local` sent THIS
       #   slot's region-B consumers to the throwaway DB. In that window the stub
       #   now carries a selector term no Pod carries → zero local backends by
@@ -155,7 +162,7 @@ spec:
       # 0.2.28 (#6874 D2, Refs #5178 #5473 #5623): the region-B dr-promoter tells a
       #   CNPG LOCAL failover apart from a region kill. `shared-pg-b-mesh` is the
       #   primary-only alias (instanceRole=primary), so it went dark whenever
-      #   region A had no elected primary; on hw307 (2026-09-07 06:02Z) the sibling
+      #   region A had no elected primary; on a test Sovereign (2026-09-07 06:02Z) the sibling
       #   shared-pg lost one Pod of three inside a healthy region and the single
       #   120s hold cross-region-promoted before CNPG's own failover finished. New
       #   `shared-pg-b-mesh-any` all-instances alias (every multi-region shape,
@@ -167,7 +174,7 @@ spec:
       #   alias whenever THIS render publishes it (activeHotStandby OR the multi-
       #   region meshGlobalServices signal) instead of only after the late
       #   crossRegion flip — after a #6149 demotion the region-local `-rw` is a
-      #   read-only standby (hw307: `cannot execute ... in a read-only
+      #   read-only standby (a test Sovereign: `cannot execute ... in a read-only
       #   transaction` on the shared-pg sibling). The alias follows the writable
       #   side across demote/switchback. Single-region singleton byte-identical.
       #   Existing consumer Pods adopt the new host on their next restart.
@@ -177,7 +184,7 @@ spec:
       #   a consistent streaming replica again (replica.enabled=true +
       #   ConsistentSystemID=True + walreceiver streaming), and the actor
       #   releases its own stale suspend latch (un-suspend + dr-auto-promote*
-      #   annotations dropped) when no promotion drives this HR. hw307
+      #   annotations dropped) when no promotion drives this HR. A test Sovereign
       #   (2026-09-07): after the switchback the stale marker re-froze region B's
       #   HR within a tick of every un-suspend and blocked the chart upgrade. A
       #   latch on a promoted HR is never touched. Script-only; substitutes
@@ -187,11 +194,11 @@ spec:
       #   consumers on :5432 (`namespaceSelector: {}`), as the primary side
       #   already does. After a #6149 promote the promoted Cluster is the
       #   writable primary behind `-mesh-rw`, yet its policy admitted only the DR
-      #   actors, its own instances and peer-region identities — hw307 region-B
+      #   actors, its own Pods and peer-region identities — a test Sovereign's region-B
       #   keycloak-0 5,168 restarts, `Policy denied DROPPED` on :5432, region-B
       #   SSO dead for every app. Singleton + primary byte-identical; substitutes
       #   unchanged. Lockstep 16a/16c/16d.
-      version: 0.2.49
+      version: 0.2.55
       sourceRef:
         kind: HelmRepository
         name: bp-postgres
@@ -210,6 +217,10 @@ spec:
   # Ready (Flux 2.8 waits on them with kstatus). Why, in full: slot 16a. The
   # side is topology.side's below; the contract of valuesFrom names the same
   # side until a switchover, and by then every store holds every value.
+  # Nor does it wait on the Application that only mirrors this HelmRelease's
+  # own Ready: an upgrade would wait on itself (slot 16a, the third expression).
+  # Nor does it wait on a Continuum that names no Git region files: its
+  # controller never makes that one Ready (slot 16a, the fourth expression).
   healthCheckExprs:
     - apiVersion: external-secrets.io/v1alpha1
       kind: PushSecret
@@ -220,6 +231,16 @@ spec:
       kind: ExternalSecret
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: apps.openova.io/v1
+      kind: Application
+      current: >-
+        (spec.bootstrap == true && spec.helmRelease.name == 'bp-postgres-shared-b' && spec.helmRelease.namespace == 'flux-system')
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: dr.openova.io/v1
+      kind: Continuum
+      current: >-
+        !has(spec.transition) || !has(spec.transition.repo)
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 — the ONE per-region delta, delivered from Git. The
   # application-controller writes the openova.topology contract
@@ -251,7 +272,28 @@ spec:
       name: bp-postgres-shared-retired
       valuesKey: values.yaml
       optional: true
+    # The bucket of the scheduled backup and the archive (decision record 0036,
+    # B1 database row), from the Secret that slots 19 and 34 read. Not
+    # optional: without it the release waits, it does not install a database
+    # nobody backs up. The key pair is no value: the instances read it from the
+    # copy shared-data/object-storage (bootstrap-secrets/object-storage.yaml;
+    # register entry database-backup-bucket). Lockstep 16a/16c/16d.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: backup.objectStore.endpoint
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # The path of this region's backups: s3://<bucket>/database/<region>/
+    # shared-data, one server name per Cluster. The chart refuses a bucket
+    # without a region. Schedule and retention are the chart's defaults.
+    backup:
+      region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     # Same master gate as 16a — one switch for all three instances.
     enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
     # Bootstrap self-registration (#3370) — see 16a.
@@ -289,7 +331,7 @@ spec:
           name: bp-postgres-shared-b
       # -- Region-A automatic DR FAILBACK (#6149) ---------------------------
       # THE SYMMETRIC HALF of autoPromote, and not optional relative to it.
-      # On the hw293 G12 region-kill (2026-08-11, dep a0077ba47e3720e5) all four
+      # On a test Sovereign's G12 region-kill (2026-08-11, dep a0077ba47e3720e5) all four
       # DR pairs promoted and exactly ONE could come back: the census was 4
       # dr-promoters in region B against 1 dr-failback in region A
       # (bp-cnpg-pair's). shared-pg-b and its siblings were left DUAL-WRITABLE on
@@ -336,7 +378,7 @@ spec:
         # cluster instead. SOVEREIGN_PEER_CLUSTERMESH_NAMES is stamped by
         # catalyst-api (enableCNPGPairAfterFullMesh) with the peer region's mesh
         # name(s) at the post-mesh cnpg-pair flip, as a YAML flow-sequence e.g.
-        # [hw228-me-east-b]. Only consumed in active-hot-standby; DEFAULT [] →
+        # [<sovereign>-me-east-b]. Only consumed in active-hot-standby; DEFAULT [] →
         # singleton renders NO CiliumNetworkPolicy (byte-identical default).
         crossRegionPeerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
     # SEC-231: where the role passwords are born. The regions hold one
@@ -393,7 +435,10 @@ spec:
           # GF_DATABASE_* keys as the consumer-namespace copy.
           mangledTarget:
             vclusterNamespace: grafana
-      # pdns — READY-TO-ADOPT (schema-bootstrap follow-up, see header).
+      # pdns — no user in any installation (see header), so no static role.
+      # The entry stays: the owner's login ends with rolePasswords.retired
+      # only while the role is declared here (CNPG leaves a role that is no
+      # longer in managed.roles as it is).
       - name: pdns
         owner: pdns
         consumer:
@@ -458,6 +503,22 @@ spec:
 # kits of the local pack and of the hand-over scenario keep slot 16a without
 # this slot, and a release there would wait for ever on bp-postgres-shared-b,
 # which they do not hold.
+#
+# SEC-645, the other databases of the shared instances and who uses them:
+#   pdns (above)       nobody: PowerDNS always runs its own Cluster (slot 11).
+#   openova_flow (16d) nobody: the flow service is no longer in the kit.
+#   org_* (16d)        nobody by default: auth, billing and FerretDB of
+#                      namespace org-services run on their own Cluster org-pg.
+#                      The substitutes SOVEREIGN_ORG_PG_HOST, _SECRET and
+#                      _OWN_CLUSTER of slot 13 move them to 16d; nothing in the
+#                      platform writes them, only a sovereign-admin's own Git.
+# So none of the three has a static role. The gate names the three
+# org-services workloads all the same. ownDatabase is "true", and the entry
+# skipped, only with the own Cluster on and no host set. With either
+# changed the gate fails: those workloads log in as the owner `org`, whose
+# Secret the retirement removes, and stay up only while it does not happen.
+# static org_app is the login they have to have first (a static role in slot
+# 16d, read as a file by the three workloads).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -484,7 +545,7 @@ spec:
   chart:
     spec:
       chart: bp-postgres
-      version: 0.2.49
+      version: 0.2.55
       sourceRef:
         kind: HelmRepository
         name: bp-postgres
@@ -498,11 +559,16 @@ spec:
     remediation:
       retries: -1
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: false
     retireGate:
       enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
       consumers:
         - {namespace: keycloak, kind: StatefulSet, name: keycloak, secrets: [keycloak-database-secret], static: keycloak_app}
-        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app}
+        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app, ownDatabase: "${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=false}"}
         - {namespace: grafana, kind: Deployment, name: grafana, secrets: [grafana-database-env], static: grafana_app}
         - {namespace: powerdns-admin, kind: Deployment, name: powerdns-admin-bp-powerdns-admin, secrets: [pda-shared-database-secret], static: pda_app}
+        - {namespace: org-services, kind: Deployment, name: auth, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
+        - {namespace: org-services, kind: Deployment, name: billing, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}
+        - {namespace: org-services, kind: Deployment, name: ferretdb, secrets: [org-database-secret], static: org_app, ownDatabase: "${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}"}

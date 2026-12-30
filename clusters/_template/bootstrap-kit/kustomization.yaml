@@ -9,7 +9,7 @@ resources:
   # RETIRED. The platform planes are no longer vClusters: every component
   # runs in its OWN host namespace (placement.yaml vcluster: host), so NO HR
   # object lives in a plane namespace anymore — the host-namespace pre-creation
-  # the hw88 wedge needed is moot. The 3 vCluster runtime slots (54/58/59)
+  # the wedge of one Sovereign needed is moot. The 3 vCluster runtime slots (54/58/59)
   # are retired below in lockstep.
   - 01-cilium.yaml
   - 01a-gateway-api.yaml
@@ -18,7 +18,7 @@ resources:
   # Encrypt ClusterIssuers, split out of bp-cert-manager into their own
   # HelmRelease (dependsOn bp-cert-manager) to dodge the helm-controller
   # RESTMapper-cache CRD-ordering race that looped bp-cert-manager on
-  # InstallFailed (verified live hw157). MUST be registered here or Flux
+  # InstallFailed (verified live on one Sovereign). MUST be registered here or Flux
   # never creates the HR → the issuers never apply → the Cilium Gateway's
   # TLS Certificate never issues (the #3191 forgotten-slot wedge class).
   # Mirrors 15a-external-secrets-stores after 15-external-secrets.
@@ -53,7 +53,7 @@ resources:
   - 11-powerdns.yaml
   # 11a was authored but never added to this list → Flux never created the
   # bp-powerdns-admin HR (the exact forgotten-slot bug documented above for
-  # bp-sso-bridge on hw86). powerdns-admin is a G91 SSO opt-in. (#3150)
+  # bp-sso-bridge on one Sovereign). powerdns-admin is a G91 SSO opt-in. (#3150)
   - 11a-bp-powerdns-admin.yaml
   - 12-external-dns.yaml
   # bp-sovereign-tls-vars (slot 12a, #5187) — renders the sovereign-tls-vars
@@ -78,7 +78,7 @@ resources:
   # / G91.sandbox / G91.powerdns-admin / G91.catalyst-console-self-
   # grant) ships chart values with `sso.enabled: true` but the
   # reconciler never runs → no per-app Clients → no external login
-  # links → SSO is broken end-to-end. Caught live on hw86 2026-06-01
+  # links → SSO is broken end-to-end. Caught live on one Sovereign 2026-06-01
   # (founder walk: slot file existed at 13b-bp-sso-bridge.yaml but
   # kustomization.yaml didn't list it, so Flux never created the HR).
   - 13b-bp-sso-bridge.yaml
@@ -133,7 +133,7 @@ resources:
   # Both consumers dependsOn bp-postgres-shared UNCONDITIONALLY, so this
   # slot MUST be registered or the whole gitea→catalyst-platform chain
   # wedges (the #3191 regression: slot file authored but never listed
-  # here → HR never created → dangling dependsOn — caught live on hw124).
+  # here → HR never created → dangling dependsOn — caught live on one Sovereign).
   #
   # SAFE-BY-DEFAULT: the chart's master gate `enabled` is wired to
   # ${SOVEREIGN_ENABLE_SHARED_PG:=false} below. OFF → the chart renders
@@ -233,7 +233,7 @@ resources:
   # bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split (#2227).
   # Installs Operator + Instrumentation CRD BEFORE bp-opentelemetry (slot
   # 20) creates the Catalyst default Instrumentation CR. Eliminates the
-  # Helm-3-doesn't-install-subchart-CRDs-on-upgrade race that broke hw01
+  # Helm-3-doesn't-install-subchart-CRDs-on-upgrade race that broke one Sovereign
   # across Waves 5.36/5.38/5.39/5.40.
   - 19c-opentelemetry-operator.yaml
   - 20-opentelemetry.yaml
@@ -242,11 +242,11 @@ resources:
   - 24-tempo.yaml
   - 25-grafana.yaml
   # bp-network-policies (slot 26) — G101 zero-trust default-deny baseline
-  # (Refs #2650). The chart + slot file were authored to fix the hw86
-  # finding (ZERO zero-trust enforcement on every fresh prov) but the slot
+  # (Refs #2650). The chart + slot file were authored to fix the
+  # finding of one Sovereign (ZERO zero-trust enforcement on every fresh prov) but the slot
   # was NEVER listed here → the HR was never created → the G101 fix has
   # been INERT on every prov since (the SAME unregistered-slot class as the
-  # #3191 / hw124 wedge — surfaced by the new check-bootstrap-deps.sh
+  # #3191 wedge — surfaced by the new check-bootstrap-deps.sh
   # Phase-2.5 slot-registration guard). Registering it installs the
   # CiliumClusterwideNetworkPolicy default-deny + DNS-egress + system-ns
   # allow set on boot. dependsOn bp-cilium (slot 01) for the cilium.io CRDs.
@@ -257,6 +257,11 @@ resources:
   # tightens per-component). The micro-segmentation that replaces the
   # whole-plane vCluster NetworkPolicy.
   - 26b-bp-plane-isolation.yaml
+  # bp-site-tunnel (slot 26c) — the WireGuard link between the gateway node
+  # of this region and the gateway node of the paired region. dependsOn
+  # bp-cilium. One provider renders nothing: SITE_TUNNEL_ENABLED and
+  # SITE_TUNNEL_JSON default to false and [] when the parent writes neither.
+  - 26c-bp-site-tunnel.yaml
   - 27-kyverno.yaml
   - 27a-kyverno-policies.yaml
   - 28-reloader.yaml
@@ -287,20 +292,18 @@ resources:
   # installs proxy → gateway.
   - 51-bp-k8s-ws-proxy.yaml
   - 52-bp-guacamole.yaml
-  # Slots 50 (above), 55, 55a, 55b and 55c: the cloud's own node autoscaler,
-  # cloud controllers and block-storage drivers. Each slot file is split in two in
-  # this folder. The source part (<slot>-source.yaml: the HelmRepository, and
-  # for slot 50 its Namespace) is listed here and applied on every cloud. The
-  # release part (<slot>.yaml: the HelmRelease alone, with its labels and the
-  # prune-disabled annotation) is NOT listed here: the overlay of its provider
-  # pack lists it (clusters/_template/providers/<pack>/kustomization.yaml),
-  # and the Flux Kustomization provider-pack applies that overlay. No slot of
+  # Slot 50 (above), the cloud's own node autoscaler, is split in two files in
+  # this folder. The source part (<slot>-source.yaml: the HelmRepository and
+  # the Namespace) is listed here and applied on every cloud. The release part
+  # (<slot>.yaml: the HelmRelease alone, with its labels) is NOT listed here:
+  # the overlay of its provider pack lists it
+  # (clusters/_template/providers/<pack>/kustomization.yaml),
+  # and the Flux Kustomization provider-pack applies that overlay. The other
+  # slots of one cloud only (the cloud controllers and the block-storage
+  # drivers, slots 55 to 55e) are split the same way, and their pack lists
+  # both parts, the source parts through its folder sources/. No slot of
   # this kit depends on a release part; the stateful slots wait for
   # storage-ready (slot 15b).
-  - 55-bp-hcloud-ccm-source.yaml
-  - 55a-bp-hcloud-csi-source.yaml
-  - 55b-bp-huawei-evs-csi-source.yaml
-  - 55c-bp-huawei-cloud-controller-source.yaml
   # #4291 Workstream C — slots 58 + 59 (the plane vClusters)
   # RETIRED. The platform planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/

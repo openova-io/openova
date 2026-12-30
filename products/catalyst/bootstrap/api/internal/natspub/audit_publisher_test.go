@@ -16,11 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -29,50 +25,10 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
-
-// natsServerModule is the server the tests run: the appVersion of the nats
-// chart 1.2.0 that platform/nats-jetstream/chart/Chart.yaml depends on.
-const natsServerModule = "github.com/nats-io/nats-server/v2@v2.10.16"
 
 const testSource = "catalyst-api/sov.example/region-a"
-
-var (
-	natsBuild    sync.Once
-	natsBuildDir string
-	natsBuildErr error
-)
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if natsBuildDir != "" {
-		_ = os.RemoveAll(natsBuildDir)
-	}
-	os.Exit(code)
-}
-
-// natsServerBinary builds the server once per test binary and returns its path.
-func natsServerBinary(t *testing.T) string {
-	t.Helper()
-	natsBuild.Do(func() {
-		dir, err := os.MkdirTemp("", "natspub-nats-server-")
-		if err != nil {
-			natsBuildErr = err
-			return
-		}
-		natsBuildDir = dir
-		cmd := exec.Command("go", "install", natsServerModule)
-		cmd.Dir = dir // outside every module
-		cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			natsBuildErr = fmt.Errorf("go install %s: %v\n%s", natsServerModule, err, out)
-		}
-	})
-	if natsBuildErr != nil {
-		t.Fatalf("the NATS server could not be built: %v", natsBuildErr)
-	}
-	return filepath.Join(natsBuildDir, "nats-server")
-}
 
 // natsServer is one running server with JetStream.
 type natsServer struct {
@@ -84,37 +40,11 @@ type natsServer struct {
 // With stream set it creates CATALYST_ORG as the chart declares it.
 func startNATS(t *testing.T, stream bool) *natsServer {
 	t.Helper()
-	bin := natsServerBinary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	srv := natstest.Start(t, t.TempDir())
+	s := &natsServer{URL: srv.URL, stop: srv.Kill}
+	nc, err := nats.Connect(s.URL)
 	if err != nil {
 		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	var logs bytes.Buffer
-	cmd := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(port), "-sd", t.TempDir()},
-		Stdout: &logs, Stderr: &logs}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %s: %v", bin, err)
-	}
-	var once sync.Once
-	s := &natsServer{URL: fmt.Sprintf("nats://127.0.0.1:%d", port)}
-	s.stop = func() {
-		once.Do(func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		})
-	}
-	t.Cleanup(s.stop)
-
-	var nc *nats.Conn
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if nc, err = nats.Connect(s.URL, nats.Timeout(time.Second)); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the NATS server did not accept a connection: %v\n%s", err, logs.String())
-		}
 	}
 	defer nc.Close()
 	if stream {

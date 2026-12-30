@@ -492,6 +492,28 @@ func TestSSHJobProjectsTheTokenTheRunnerReads(t *testing.T) {
 	}
 }
 
+// Every container of the facts Job trusts the listener CA of OpenBao: the ConfigMap the
+// store writes is mounted read-only and its file is named where the shared loader reads it.
+func TestSSHJobMountsTheListenerCATheRunnerTrusts(t *testing.T) {
+	w := factsWorld(t, nil, vmObject("vm-1", nil), factsRun("f1"))
+	w.startFacts("f1")
+	pod := w.jobs()[0].Spec.Template.Spec
+	i := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == "openbao-listener-ca" })
+	if i < 0 || pod.Volumes[i].ConfigMap == nil || pod.Volumes[i].ConfigMap.Name != "openbao-listener-ca" {
+		t.Fatalf("the Pod has no volume of the listener CA: %+v", pod.Volumes)
+	}
+	for _, c := range pod.Containers {
+		j := slices.IndexFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "openbao-listener-ca" })
+		if j < 0 || !c.VolumeMounts[j].ReadOnly || c.VolumeMounts[j].MountPath+"/ca.crt" != runner.StoreCAPath {
+			t.Fatalf("container %s does not mount the listener CA read-only at %s: %+v", c.Name, runner.StoreCADir, c.VolumeMounts)
+		}
+		k := slices.IndexFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "CATALYST_OPENBAO_CA_FILE" })
+		if k < 0 || c.Env[k].Value != "/etc/openbao-listener-ca/ca.crt" {
+			t.Fatalf("container %s does not name the listener CA file: %+v", c.Name, c.Env)
+		}
+	}
+}
+
 // An identity quarantine that replaces a quarantine for another reason begins when it is
 // set, not when the other began; a mismatch seen again keeps that time.
 func TestIdentityQuarantineReplacesAnotherWithItsOwnTime(t *testing.T) {

@@ -8,6 +8,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -33,75 +34,34 @@ func TestCreateAndLaunchBodies_DecodeOverage(t *testing.T) {
 	}
 }
 
-func TestApplyLaunchCommerce_Overage(t *testing.T) {
+func TestLaunchCommerce_Overage(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		before     store.Tenant
-		req        launchRequest
-		wantMode   string
-		wantCeil   *events.GrowCeiling
-		wantLimit  string
-		wantDelta  store.Commerce
-		deltaEmpty bool
+		name string
+		req  launchRequest
+		want store.Commerce
 	}{
 		{
-			name:      "grow order sets mode, ceiling and limit",
-			before:    store.Tenant{ID: "t"},
-			req:       launchRequest{OverageMode: " Grow ", GrowCeiling: &growCeil, SpendLimitMonth: " 25.000 "},
-			wantMode:  "grow",
-			wantCeil:  &growCeil,
-			wantLimit: "25.000",
-			wantDelta: store.Commerce{OverageMode: "grow", GrowCeiling: &growCeil, SpendLimitMonth: "25.000"},
+			name: "grow order sets mode, ceiling and limit",
+			req:  launchRequest{OverageMode: " Grow ", GrowCeiling: &growCeil, SpendLimitMonth: " 25.000 "},
+			want: store.Commerce{OverageMode: "grow", GrowCeiling: &growCeil, SpendLimitMonth: "25.000", ClearGrow: true},
 		},
 		{
-			name:      "the order wins over a create-time grow: capped clears the grow fields",
-			before:    store.Tenant{ID: "t", OverageMode: "grow", GrowCeiling: &events.GrowCeiling{VCPU: 4}, SpendLimitMonth: "5.000"},
-			req:       launchRequest{OverageMode: "capped"},
-			wantMode:  "capped",
-			wantDelta: store.Commerce{OverageMode: "capped", ClearGrow: true},
+			name: "capped clears the grow fields of an earlier cart",
+			req:  launchRequest{OverageMode: "capped", GrowCeiling: &growCeil, SpendLimitMonth: "5.000"},
+			want: store.Commerce{OverageMode: "capped", ClearGrow: true},
 		},
 		{
-			name:      "capped on a record without grow fields clears nothing",
-			before:    store.Tenant{ID: "t"},
-			req:       launchRequest{OverageMode: "capped"},
-			wantMode:  "capped",
-			wantDelta: store.Commerce{OverageMode: "capped"},
+			name: "no mode leaves the record alone",
+			req:  launchRequest{GrowCeiling: &growCeil},
 		},
 		{
-			name:       "no mode on the body leaves the record alone",
-			before:     store.Tenant{ID: "t", OverageMode: "grow", GrowCeiling: &growCeil},
-			req:        launchRequest{},
-			wantMode:   "grow",
-			wantCeil:   &growCeil,
-			deltaEmpty: true,
-		},
-		{
-			name:       "an unknown mode is ignored",
-			before:     store.Tenant{ID: "t"},
-			req:        launchRequest{OverageMode: "unlimited", GrowCeiling: &growCeil},
-			deltaEmpty: true,
+			name: "an unknown mode is ignored",
+			req:  launchRequest{OverageMode: "unlimited", GrowCeiling: &growCeil},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tn := tc.before
-			delta := applyLaunchCommerce(&tn, tc.req)
-			if tn.OverageMode != tc.wantMode || tn.SpendLimitMonth != tc.wantLimit {
-				t.Errorf("record mode/limit = %q/%q, want %q/%q", tn.OverageMode, tn.SpendLimitMonth, tc.wantMode, tc.wantLimit)
-			}
-			if (tn.GrowCeiling == nil) != (tc.wantCeil == nil) || (tn.GrowCeiling != nil && *tn.GrowCeiling != *tc.wantCeil) {
-				t.Errorf("record ceiling = %+v, want %+v", tn.GrowCeiling, tc.wantCeil)
-			}
-			if tc.deltaEmpty {
-				if !delta.IsZero() {
-					t.Errorf("delta = %+v, want zero", delta)
-				}
-				return
-			}
-			if delta.OverageMode != tc.wantDelta.OverageMode || delta.SpendLimitMonth != tc.wantDelta.SpendLimitMonth ||
-				delta.ClearGrow != tc.wantDelta.ClearGrow ||
-				(delta.GrowCeiling == nil) != (tc.wantDelta.GrowCeiling == nil) ||
-				(delta.GrowCeiling != nil && *delta.GrowCeiling != *tc.wantDelta.GrowCeiling) {
-				t.Errorf("delta = %+v, want %+v", delta, tc.wantDelta)
+			if got := launchCommerce(tc.req); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("commerce = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

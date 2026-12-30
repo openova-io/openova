@@ -132,6 +132,7 @@ func TestStreamLogs_ReplaysOnCompletedDeployment(t *testing.T) {
 
 	// Now connect via the SSE handler exactly like the browser does.
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/logs", h.StreamLogs)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -181,6 +182,7 @@ func TestStreamLogs_ReplaysAndTailsLiveStream(t *testing.T) {
 	dep.recordEvent(provisioner.Event{Phase: "tofu-plan", Level: "info", Message: "Planning"})
 
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/logs", h.StreamLogs)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -247,6 +249,7 @@ func TestGetDeploymentEvents_ReturnsBufferedSlice(t *testing.T) {
 	finishDeployment(dep, "ready")
 
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/events", h.GetDeploymentEvents)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -290,6 +293,7 @@ func TestGetDeploymentEvents_ReturnsBufferedSlice(t *testing.T) {
 func TestGetDeploymentEvents_NotFound(t *testing.T) {
 	h := New(slog.Default())
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/events", h.GetDeploymentEvents)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -344,6 +348,7 @@ func TestRecordEvent_BufferEvictionAtCap(t *testing.T) {
 func TestStreamLogs_NotFound(t *testing.T) {
 	h := New(slog.Default())
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/logs", h.StreamLogs)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -373,6 +378,7 @@ func TestGetDeploymentEvents_ChrootFallback(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "sovereign-omantel.biz")
 	h := New(slog.Default())
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/events", h.GetDeploymentEvents)
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -408,6 +414,7 @@ func TestStreamLogs_ChrootFallback(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "sovereign-omantel.biz")
 	h := New(slog.Default())
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}/logs", h.StreamLogs)
 	srv := httptest.NewServer(r)
 	defer srv.Close()

@@ -644,13 +644,19 @@ func TestPendingPinsWithoutPendingKeepsMainsPins(t *testing.T) {
 	}
 }
 
-// F3 (C1, C4): chart-tests-pr and check-chart-annotations write the pending pins before they
-// render; pin-sync-audit reads main's, since release/pending moves image tags only.
+// F3 (C1, C4): every check that renders, installs or resolves a chart with the images it names
+// writes the pending pins first; pin-sync-audit reads main's, since release/pending moves image
+// tags only.
 func TestWorkflowsReadThePinsTheRuleSays(t *testing.T) {
 	const pending = `"$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"`
 	for _, c := range []struct{ file, before string }{
 		{"chart-tests-pr.yaml", "- name: Helm dependency build"},
 		{"check-chart-annotations.yaml", "- name: Run hollow-chart guards (GUARD 1 + GUARD 2)"},
+		{"check-controller-image-tag-freshness.yaml", "- name: Run controller-image-tag freshness check"},
+		{"check-image-pins-resolvable.yaml", "- name: Resolve every chart-pinned openova-io image in ghcr.io"},
+		{"conformance-local.yaml", "- name: Up (two regions)"},
+		{"test-bp-openbao-fresh-prov.yaml", "- name: Install bp-openbao (the slot's shape, one replica)"},
+		{"test-mesh-hermetic.yaml", "- name: Up (two regions)"},
 		{"test-bootstrap-kit.yaml", ""},
 	} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", c.file))

@@ -61,8 +61,8 @@ jobs:
           sh core/cmd/capability-probe/testdata/s3-server.sh start "$RUNNER_TEMP/s3" 8333 > "$RUNNER_TEMP/s3.env"
           cat "$RUNNER_TEMP/s3.env" >> "$GITHUB_ENV"
 
-      # The binder's SQL (state, apply, remove) runs in a real PostgreSQL: the platform's image,
-      # tag 16, pinned by digest and started as cortex-ci.yaml starts it, trusting user postgres,
+      # The binder's SQL (state, apply, remove) runs in a real PostgreSQL: the platform's image
+      # (instance.pgVersion of platform/postgres), pinned by digest and started as cortex-ci.yaml starts it, trusting user postgres,
       # and waited for with the container's own pg_isready. The job's own image carries no psql
       # client (the project's runner has none), so the psql the test runs, with the flags the
       # binder's exec uses, is the container's own, run with docker exec -i as
@@ -189,9 +189,17 @@ jobs:
 
       - name: Install yq
         run: |
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          set -euo pipefail
+          # This job runs on the machine itself, beside workflows that start yq: the program is
+          # never written in place ("Text file busy"), only renamed into place, and only when
+          # the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
 
       - name: Pin the image tag in values.yaml
         env:
@@ -247,3 +255,18 @@ jobs:
             --ref main \
             -f blueprint=capability-probe \
             -f tree=platform
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova/capability-probe:${{ needs.build.outputs.sha_short }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

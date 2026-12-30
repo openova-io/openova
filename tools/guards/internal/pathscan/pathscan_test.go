@@ -50,6 +50,62 @@ func TestScanOfAScript(t *testing.T) {
 	}
 }
 
+// The line of every function-test-render.sh: the walk up from the chart
+// folder names nothing (trimmed, it read the Blueprint folder platform/a);
+// the script after pwd is the read.
+func TestAWalkUpFromAVariableNamesNothing(t *testing.T) {
+	tr := NewTree(fstest.MapFS{
+		"platform/a/chart/tests/t.sh": {Data: []byte("x")},
+		"platform/a/README.md":        {Data: []byte("x")},
+		"scripts/check.py":            {Data: []byte("x")},
+	})
+	src := strings.Join([]string{
+		`CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"`,
+		`CHECK="$(cd "$CHART_DIR/../../.." && pwd)/scripts/check.py"`,
+		`cd "$(dirname "$0")/../.."`,
+	}, "\n")
+	if got, want := shown(tr.Scan("platform/a/chart/tests/t.sh", src, "#")), "2:scripts/check.py"; got != want {
+		t.Errorf("Scan:\n got %s\nwant %s", got, want)
+	}
+}
+
+// A read written from the chart folder: "$CHART_DIR/../blueprint.yaml" names
+// the Blueprint's file (the postgres and chargeback tests read so).
+func TestAWalkUpFromTheChartFolderIsRead(t *testing.T) {
+	tr := NewTree(fstest.MapFS{
+		"platform/a/chart/tests/t.sh": {Data: []byte("x")},
+		"platform/a/blueprint.yaml":   {Data: []byte("x")},
+		"platform/a/README.md":        {Data: []byte("x")},
+		"platform/ops/x.go":           {Data: []byte("x")},
+	})
+	src := strings.Join([]string{
+		`BP_YAML="$CHART_DIR/../blueprint.yaml"`,
+		`readme="$chart_dir/../README.md"`,
+		`sed -n 1p "$HERE/../../../ops/x.go"`,
+	}, "\n")
+	got := shown(tr.Scan("platform/a/chart/tests/t.sh", src, "#"))
+	if want := "1:platform/a/blueprint.yaml 2:platform/a/README.md 3:platform/ops/x.go"; got != want {
+		t.Errorf("Scan:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	for in, want := range map[string]string{
+		`see core/pkg/x/x.go.`:          "core/pkg/x/x.go",
+		`a core/pkg/x/x.go, b`:          "core/pkg/x/x.go",
+		`go test ./core/pkg/x/...`:      "./core/pkg/x",
+		`cd "$CHART_DIR/../../.."`:      "",
+		`cd "$HERE/../../ops/x.go"`:     "/../../ops/x.go",
+		`ls "$X/../.."`:                 "",
+		`ls core/pkg/..`:                "core/pkg/..",
+		`see core/pkg/x/x.go... and so`: "core/pkg/x/x.go",
+	} {
+		if got := strings.Join(Candidates(in), " "); got != want {
+			t.Errorf("Candidates(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestScanOfGoSource(t *testing.T) {
 	src := "package x\n\nconst v = \"platform/b/chart/values.yaml\" // platform/b/chart/templates/x.yaml\n// core/pkg/x/x.go\n"
 	got := shown(tree().Scan("core/pkg/x/x_test.go", src, "//"))

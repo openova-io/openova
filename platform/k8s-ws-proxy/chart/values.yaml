@@ -30,7 +30,7 @@ k8sWsProxy:
     # SHA-pinned per INVIOLABLE-PRINCIPLES #4a. CI populates this via
     # build-k8s-ws-proxy.yaml on every push to core/cmd/k8s-ws-proxy/**
     # or platform/k8s-ws-proxy/chart/**.
-    tag: "08a0bb3"
+    tag: "cf0f3cd"
     pullPolicy: IfNotPresent
   # ── The one listener: TLS (#5991 / UAT row 115) ────────────────
   # The access certificate (ACC-104) is the only credential: a session
@@ -38,7 +38,7 @@ k8sWsProxy:
   # urn:openova:access:exec:<ns>:<pod>:<container> is its whole scope.
   # The listener trusts the access authority alone (the Certificate
   # <workloadName>-access-trust of the ClusterIssuer openbao-internal,
-  # its ca.crt mounted optional: where pki/ holds no intermediate the
+  # its tls.crt mounted optional: where pki/ holds no intermediate the
   # proxy accepts no client). There is no plaintext listener.
   tls:
     # Renders the cert-manager objects that issue the listener's
@@ -75,9 +75,11 @@ k8sWsProxy:
   serviceAccount:
     create: true
     name: ""
+  # One Pod per machine, 1m CPU without a session; no CPU limit, so a session
+  # takes what the machine has free (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
   resources:
     requests:
-      cpu: 50m
+      cpu: 10m
       memory: 64Mi
     limits:
       memory: 256Mi

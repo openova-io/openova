@@ -93,7 +93,7 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
-        # NUMERIC uid/gid beside runAsNonRoot (#5114 hw256 lesson): the
+        # NUMERIC uid/gid beside runAsNonRoot (#5114 lesson from a test Sovereign): the
         # kubelet cannot prove a string USER non-root. 65532 = distroless
         # nonroot; the Containerfile pins the same numerically.
         runAsUser: 65532
@@ -104,7 +104,7 @@ spec:
       initContainers:
         # Holds the Pod until the database ACCEPTS CONNECTIONS: on a fresh
         # install the binary started while <fullname>-pg-rw had no ready
-        # endpoint and exited on `connection refused` (hw307, 19 Nov 2026: 4
+        # endpoint and exited on `connection refused` (a test Sovereign, 19 Nov 2026: 4
         # restarts in each Pod). pg_isready asks the server itself at the
         # chart's own address of the Cluster's -rw Service and sends no
         # credentials. `-U postgres` is load-bearing: the Pod's uid 65532 has
@@ -170,7 +170,11 @@ spec:
             - name: DATABASE_OPENBAO_ROLE
               value: {{ include "chargeback.dbRole" . | quote }}
             - name: OPENBAO_ADDR
-              value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+              value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) | quote }}
+            # SEC-330: the CA an https OPENBAO_ADDR is verified with, from the
+            # ConfigMap openbao-listener-ca bp-openbao writes and copies here.
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
             {{- with .Values.forwardAuth.header }}
             - name: TRUSTED_FORWARD_AUTH_HEADER
               value: {{ . | quote }}
@@ -341,6 +345,10 @@ spec:
             - name: openova-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            # The OpenBao listener CA (SEC-330).
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             {{- if eq $wallet "commerce" }}
             - name: billing-wallet-token
               mountPath: /var/run/secrets/billing-wallet
@@ -382,6 +390,12 @@ spec:
                   path: token
                   audience: openbao
                   expirationSeconds: 3600
+        # SEC-330: the listener CA, a public certificate; optional so the pod
+        # schedules on the plain stage before bp-openbao copies it here.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- if .Values.einvoice.signingKey.existingSecret }}
         # The e-invoice signing key (DESIGN.md §17.4). Mounted read-only and
         # owner-readable only; read once at start-up, never logged, never

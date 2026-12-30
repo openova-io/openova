@@ -9,7 +9,9 @@ app.kubernetes.io/component=sovereign-release (internal/lifecycle/release_job.go
 and files/release/release-run.sh of the cutover chart). No other pod of the
 cutover runs here: its day-two reconciler is deleted (SOV-540), and no rule
 of this file selects that component, so a pod given its label later gets the
-rules every pod gets and no outside host. Written from
+rules every pod gets and no outside host. The CronJob pack-push of kit slot 06c
+runs here too: it reads the provider pack of the running release and pushes it
+to the local Gitea. Written from
 the charts, the steps and the code, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In: nothing. No step renders a Service.
@@ -23,17 +25,22 @@ pushes of harbor-prewarm and the release, and the probes of the registry
 pivot) by its DNS name and through the gateway, the entities ingress, host
 and remote-node on 443; the API server.
 Out, by pod (the list pods): on 443, the origin registry that
-sovereign-ops closure-copy reads in harbor-prewarm and the release,
+sovereign-ops closure-copy reads in harbor-prewarm and the release, and
+pack-push until the cutover,
 closureCopy.originHost (ghcr.io), and the host its blobs
-redirect to, pkg-containers.githubusercontent.com; github.com for the release
+redirect to, pkg-containers.githubusercontent.com; for harbor-prewarm and the
+release also the public registries that copy reads the artifacts of other
+registries at, and the registry of a candidate's kit
+(network-policies.closureEgress); github.com for the release
 alone, whose release-region.sh fetches the upstream (upstream.repoURL);
 console.<sovereignFQDN>, the front-door samples of egress-block-test
 (egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server
 of the follower region: steps harbor-prewarm, upstream-flip (it waits until
 every Flux source and Crossplane package of the follower is Ready off the
-origin), parent-release and egress-block-test, and the release run kubectl
-with the kubeconfigs mounted at /secondary-kubeconfigs (03, 05, 07, 08 and
-release-base-configmap.yaml), whose server is the private address of the
+origin), ownership-pivot (it reads the Secrets of a region of another
+provider), parent-release and egress-block-test, and the release dial it
+with the kubeconfigs mounted at /secondary-kubeconfigs (03, 03x, 05, 07, 08
+and release-base-configmap.yaml), whose server is the private address of the
 follower's control-plane node (handler/cutover_secondary_kubeconfigs.go). No
 value of the kit holds that address (the provider modules derive the
 follower's subnet and do not pass it on); the node is a node of the
@@ -70,8 +77,16 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
+  - matchLabels: {app.kubernetes.io/name: pack-push}
+    egress:
+      - toFQDNs:
+          {{- range $origin }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: harbor-prewarm}
     egress:
+      {{- include "network-policies.closureEgress" . | nindent 6 }}
       - toFQDNs:
           {{- range $origin }}
           - matchName: {{ . | quote }}
@@ -86,7 +101,9 @@ pods:
   - matchLabels: {cutover.openova.io/step: ownership-pivot}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: parent-release}
     egress:
       - toEntities: [remote-node]
@@ -101,6 +118,7 @@ pods:
       {{- end }}
   - matchLabels: {app.kubernetes.io/component: sovereign-release}
     egress:
+      {{- include "network-policies.closureEgress" . | nindent 6 }}
       - toFQDNs:
           {{- range prepend $origin "github.com" }}
           - matchName: {{ . | quote }}

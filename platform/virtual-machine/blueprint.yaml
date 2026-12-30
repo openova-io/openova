@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-virtual-machine
 spec:
-  version: 0.1.0
+  version: 0.1.1
   class: infrastructure
   lifecycle: experimental
   # unlisted keeps it out of the catalogue a User picks from (ListedBlueprints keeps only

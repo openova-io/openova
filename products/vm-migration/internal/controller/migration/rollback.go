@@ -300,6 +300,14 @@ func (p *pass) handle(ctx context.Context, m *migrationv1alpha1.MachineStatus, a
 		// A decision written after the rollback ended is refused too.
 		p.decide(m, rb)
 	}
+	asked := toCancel(p.mig, m) || m.Phase == migrationv1alpha1.MachinePhaseRollingBack ||
+		(m.Phase == migrationv1alpha1.MachinePhaseLanded && accepting)
+	if asked && p.landingOff() && strings.TrimSpace(p.r.Config.ModuleSource) == "" {
+		// The landing rule admits a change of a landed Workspace only while
+		// the module source names the module that landed it.
+		p.moduleless = append(p.moduleless, m.ID)
+		return true, nil
+	}
 	switch {
 	case toCancel(p.mig, m):
 		return true, p.cancel(ctx, m)
@@ -307,7 +315,8 @@ func (p *pass) handle(ctx context.Context, m *migrationv1alpha1.MachineStatus, a
 		return true, p.rollback(ctx, m)
 	case m.Phase == migrationv1alpha1.MachinePhaseLanded && accepting:
 		return true, p.accept(ctx, m)
-	case m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover && p.mig.Spec.Rehearsal:
+	case m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover && p.mig.Spec.Rehearsal && !p.landingOff():
+		// With landing off the rehearsal waits, held by gather.
 		p.rehearse(m)
 		return true, nil
 	case m.Phase == migrationv1alpha1.MachinePhaseAccepted, m.Phase == migrationv1alpha1.MachinePhaseRolledBack,

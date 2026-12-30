@@ -61,6 +61,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // UserAccess CR group/version/resource (#322 shape — the Claim
@@ -199,6 +200,9 @@ func (h *Handler) HandleSovereignUsers(w http.ResponseWriter, r *http.Request) {
 // surface) and HandleSovereignUsers (chroot-prefix surface). Both return
 // userAccessListResponse byte-byte-identical.
 func (h *Handler) serveUserAccessList(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string) {
+	if !administersOrReads(h, w, r, dep) {
+		return
+	}
 	client, err := h.sovereignDynamicClient(dep)
 	if err != nil {
 		writeUserAccessUnavailable(w, err)
@@ -251,6 +255,10 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid-user-access", msg)
 		return
 	}
+	// An application role goes up to admin, which every caller here has.
+	if orgaccess.RefusesTier(w, r, body.Tier) {
+		return
+	}
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
 	var out intent.Outcome
 	if err == nil {
@@ -291,6 +299,10 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 	normalizeUserAccessErgonomicShape(&body, dep)
 	if msg, ok := validateUserAccess(body); !ok {
 		writeBadRequest(w, "invalid-user-access", msg)
+		return
+	}
+	// An application role goes up to admin, which every caller here has.
+	if orgaccess.RefusesTier(w, r, body.Tier) {
 		return
 	}
 	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))

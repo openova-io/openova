@@ -3,6 +3,9 @@
 //	ownci select  which pull-request workflows and jobs apply to a change, and how each runs
 //	ownci queue   posts pending for every selected job before it runs
 //	ownci watch   runs act, reads its JSON log, writes one log per job, posts a commit status per job
+//	ownci unrun   gives every job an ended workflow has not judged the final state error, with the reason (run-pr.sh; unrun.go)
+//	ownci ledger  the newest result of each job of a commit, kept on the home machine (ledger.go)
+//	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
@@ -10,6 +13,13 @@
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
 //	ownci fetch-logs  copies logs of another machine here, never over a newer file
 //	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
+//	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
+//	                 push-secrets.txt does not cover one (publish.go)
+//	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)
+//	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
+//	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
+//	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
+//	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -22,7 +32,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -33,6 +43,12 @@ func main() {
 		err = runWatch(os.Args[2:])
 	case "queue":
 		err = runQueue(os.Args[2:])
+	case "unrun":
+		err = runUnrun(os.Args[2:])
+	case "ledger":
+		err = runLedger(os.Args[2:])
+	case "settle":
+		err = runSettle(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "gate":
@@ -51,6 +67,18 @@ func main() {
 		err = runFetchLogs(os.Args[2:])
 	case "push-judge":
 		err = runPushJudge(os.Args[2:])
+	case "publishes":
+		err = runPublishes(os.Args[2:])
+	case "secrets":
+		os.Exit(runSecrets(os.Args[2:], os.Stdout, os.Stderr))
+	case "vars":
+		os.Exit(runVars(os.Args[2:], os.Stdout, os.Stderr))
+	case "timeout":
+		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
+	case "flight":
+		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "chain-judge":
+		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

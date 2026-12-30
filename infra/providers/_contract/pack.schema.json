@@ -41,7 +41,9 @@
             }
           }
         },
-        "leakTokens": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"}, "description": "Lower-case words that identify this cloud. Reader: leak scanner (CLD-211)."}
+        "leakTokens": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"}, "description": "Lower-case words that identify this cloud. Reader: leak scanner (CLD-211)."},
+        "rolesNotOffered": {"type": "array", "uniqueItems": true, "items": {"enum": ["control-plane"]}, "description": "Node roles the pack's module refuses at plan. control-plane: the module plans the network and the workers only, and refuses a region whose control_plane_size is not empty. Absent or empty: every role is offered. Readers: the shared contract test (contract.tftest.body.hcl), which plans such a pack with control_plane_size empty in every region, and the shared not-offered test (not-offered.tftest.body.hcl, in the pack's tests/not-offered.tftest.hcl), which plans it with a control-plane size in each region and expects the validation of var.regions to refuse the plan."},
+        "displayTerms": {"type": "object", "propertyNames": {"pattern": "^[a-z0-9]+$"}, "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9]+$"}, "description": "The casing a word of this cloud takes in a name built from a slug (a job name, an install tile), written in flow form on one line: {word: Term}. The API and the console read one table generated from every pack. Reader: tools/guards/cmd/display-terms (CLD-212)."}
       }
     }
   }

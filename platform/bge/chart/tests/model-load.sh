@@ -34,7 +34,7 @@ trap cleanup EXIT
 for tool in helm yq jq curl "$D"; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 "$D" info >/dev/null 2>&1 || fail "the container runtime $D does not answer"
 PODMAN=false
-if "$D" --version 2>/dev/null | grep -q -i podman; then PODMAN=true; fi
+if "$D" --version 2>/dev/null | grep -i podman >/dev/null; then PODMAN=true; fi
 TLS=()
 if $PODMAN; then TLS=(--tls-verify=false); fi
 

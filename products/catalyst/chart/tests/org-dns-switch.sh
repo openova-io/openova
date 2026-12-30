@@ -15,6 +15,9 @@
 #      and its first entry their TENANT_PARENT_DOMAIN when no org-pool entry
 #      sets it; without it a central render serves the seeded pool domains, a
 #      local one "" with the Sovereign's own zone as its TENANT_PARENT_DOMAIN.
+#      catalyst-api's CATALYST_ORG_POOL_DOMAINS (the console's Create
+#      Organization form) is the same set, the own zone on a local render
+#      without one; the parent's Kustomize install names the seeded ones.
 #   6. Kit slot 13 passes the kit keys ORG_DNS, WILDCARD_CERT_ISSUER,
 #      SOVEREIGN_MODE and ORG_POOL_DOMAINS to those values.
 #   7. No render (default, local, mothership) hands a writer the parent's
@@ -120,8 +123,18 @@ done
 echo "  PASS"
 
 echo "[org-dns-switch] Case 5: the org services serve the pool domains the parent recorded"
+# offered <want>: the file the storefront serves to its address step holds
+# exactly these domains, the default first, and the storefront mounts it.
+offered() {
+  local got
+  got="$(yq ea 'select(.kind == "ConfigMap" and .metadata.name == "marketplace-order-domains") | .data["order-domains.json"]' "$TMP/r.yaml")"
+  [ "$got" = "{\"domains\":$1}" ] || fail "the storefront offers '$got', want the domains $1"
+  got="$(yq ea 'select(.kind == "Deployment" and .metadata.name == "marketplace") | .spec.template.spec | .volumes[0].configMap.name + " " + .containers[0].volumeMounts[0].mountPath' "$TMP/r.yaml")"
+  [ "$got" = "marketplace-order-domains /etc/storefront" ] || fail "the storefront mounts '$got'"
+}
 render --set 'global.orgPoolDomains=omani.rest\,omani.homes'
-for d in "organizations organizations" "provisioning provisioning"; do
+offered '["omani.rest","omani.homes"]'
+for d in "organizations organizations" "provisioning provisioning" "domain domain"; do
   # shellcheck disable=SC2086
   [ "$(env $d TENANT_POOL_DOMAINS)" = "omani.rest,omani.homes" ] || fail "$d: TENANT_POOL_DOMAINS is '$(env $d TENANT_POOL_DOMAINS)'"
   # shellcheck disable=SC2086
@@ -130,21 +143,43 @@ done
 render --set 'global.orgPoolDomains=omani.rest\,omani.homes' --set orgServices.provisioning.tenantParentDomain=omani.homes
 # shellcheck disable=SC2086
 [ "$(env provisioning provisioning TENANT_PARENT_DOMAIN)" = "omani.homes" ] || fail "the apps pool of an org-pool entry is '$(env provisioning provisioning TENANT_PARENT_DOMAIN)'"
+offered '["omani.homes","omani.rest"]'
 render
-for d in "organizations organizations" "provisioning provisioning"; do
+offered '["omani.homes","omani.rest","omani.trade","omani.works"]'
+for d in "organizations organizations" "provisioning provisioning" "domain domain"; do
   # shellcheck disable=SC2086
   [ "$(env $d TENANT_POOL_DOMAINS)" = "omani.homes,omani.rest,omani.trade,omani.works" ] || fail "$d: TENANT_POOL_DOMAINS of a central render without a set is '$(env $d TENANT_POOL_DOMAINS)'"
   # shellcheck disable=SC2086
   [ -z "$(env $d TENANT_PARENT_DOMAIN)" ] || fail "$d: the apps pool of a render without a set is '$(env $d TENANT_PARENT_DOMAIN)'"
 done
 render --set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone
-for d in "organizations organizations" "provisioning provisioning"; do
+offered '["t1.omani.works"]'
+for d in "organizations organizations" "provisioning provisioning" "domain domain"; do
   # shellcheck disable=SC2086
   n="$(yq ea "select(.kind == \"Deployment\" and .metadata.name == \"${d%% *}\") | .spec.template.spec.containers[] | select(.name == \"${d##* }\") | .env[] | select(.name == \"TENANT_POOL_DOMAINS\") | .value | length" "$TMP/r.yaml")"
   [ "$n" = 0 ] || fail "$d: TENANT_POOL_DOMAINS of a local render without pool domains is not exactly one empty value ('$n')"
   # shellcheck disable=SC2086
   [ "$(env $d TENANT_PARENT_DOMAIN)" = "t1.omani.works" ] || fail "$d: the apps pool of a local render without pool domains is '$(env $d TENANT_PARENT_DOMAIN)', want the Sovereign's own zone"
 done
+# form <want> <helm flag>...: the domains catalyst-api of that render offers.
+form() {
+  local want="$1"
+  shift
+  render "$@"
+  # shellcheck disable=SC2086
+  [ "$(env $API CATALYST_ORG_POOL_DOMAINS)" = "$want" ] || fail "catalyst-api ($*): CATALYST_ORG_POOL_DOMAINS is '$(env $API CATALYST_ORG_POOL_DOMAINS)', want '$want'"
+}
+LOCAL="--set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone"
+SEEDED="$(yq '.orgServices.provisioning.seededPoolDomains' values.yaml)"
+# shellcheck disable=SC2086
+form t1.omani.works $LOCAL
+# shellcheck disable=SC2086
+form omani.rest,omani.homes $LOCAL --set 'global.orgPoolDomains=omani.rest\,omani.homes'
+form omani.rest,omani.homes --set 'global.orgPoolDomains=omani.rest\,omani.homes'
+form "$SEEDED"
+form "$SEEDED" --set global.sovereignMode=mothership
+got="$(yq ea 'select(.kind == "Deployment" and .metadata.name == "catalyst-api") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "CATALYST_ORG_POOL_DOMAINS") | .value' templates/api-deployment-kustomize.yaml)"
+[ "$got" = "$SEEDED" ] || fail "the parent's Kustomize install: CATALYST_ORG_POOL_DOMAINS is '$got', want '$SEEDED'"
 echo "  PASS"
 
 echo "[org-dns-switch] Case 6: kit slot 13 passes the kit keys"

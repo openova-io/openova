@@ -6,7 +6,7 @@
     {"name": "org_name", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "org_email", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "ssh_public_key", "type": "string", "required": true, "sensitive": false, "default": null},
-    {"name": "regions", "type": "list(object({ code = string, cloud_region = string, availability_zone = optional(string, \"\"), role = string, control_plane_size = string, worker_size = string, worker_count = number }))", "required": true, "sensitive": false, "default": null},
+    {"name": "regions", "type": "list(object({ code = string, cloud_region = string, availability_zone = optional(string, \"\"), role = string, control_plane_size = string, worker_size = string, worker_count = number, index = optional(number, -1) }))", "required": true, "sensitive": false, "default": null},
     {"name": "parent_domains_yaml", "type": "string", "required": false, "sensitive": false, "default": ""},
     {"name": "gitops_repo_url", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "gitops_branch", "type": "string", "required": false, "sensitive": false, "default": "main"},
@@ -31,7 +31,12 @@
     {"name": "enable_shared_pg", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "marketplace_enabled", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "qa_fixtures_enabled", "type": "string", "required": false, "sensitive": false, "default": "false"},
-    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"}
+    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"},
+    {"name": "region_count_total", "type": "number", "required": false, "sensitive": false, "default": 0},
+    {"name": "peer_registry_json", "type": "string", "required": false, "sensitive": false, "default": ""},
+    {"name": "regions_total_json", "type": "string", "required": false, "sensitive": false, "default": ""},
+    {"name": "node_content_digest", "type": "string", "required": false, "sensitive": false, "default": ""},
+    {"name": "node_content_version", "type": "string", "required": false, "sensitive": false, "default": ""}
   ],
   "outputs": [
     {"name": "contract_version", "type": "string"},

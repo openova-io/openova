@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 const (
@@ -37,11 +40,25 @@ type fakeTools struct {
 	attests     int
 	syftVersion string
 	noDigest    bool
-	loggedOut   bool // the packages API answers 401 and the registry refuses the push
-	readOnly    bool // a token that may read: the registry refuses every push
-	noDelete    bool // the packages API refuses a delete
-	pushFails   bool // the registry stores a push and its reply fails after (a timeout of the reply)
-	probes      int  // pushes to the scratch repository (probeChart), not counted in pushes
+	loggedOut   bool                       // the packages API answers 401 and the registry refuses the push
+	readOnly    bool                       // a token that may read: the registry refuses every push
+	noDelete    bool                       // the packages API refuses a delete
+	pushFails   bool                       // the registry stores a push and its reply fails after (a timeout of the reply)
+	probes      int                        // pushes to the scratch repository (probeChart), not counted in pushes
+	cosigned    map[string][]string        // chart name: the tags cosign stored
+	unlisted    map[string]map[string]bool // versions the list of a chart's tags leaves out
+	onPackage   func(name, version string) // called after each helm package
+	reader      string                     // what gh api ownci/capabilities prints; "" for an image without it
+	noIDs       bool                       // the versions are listed as the repository's own runner lists them: the tags, no id
+	unreadable  bool                       // the registry and the packages API answer every read with an error of the server
+	lateTags    int                        // so many pushes are answered with lateTag, nothing stored under the version
+	lateSigns   int                        // so many cosign calls are refused the package's pull token
+}
+
+// versionIDOf is the id the fake packages API gives a version.
+func versionIDOf(name, version string) string {
+	sum := sha256.Sum256([]byte(name + ":" + version))
+	return strconv.FormatUint(uint64(binary.BigEndian.Uint32(sum[:4])), 10)
 }
 
 func newFakeTools() *fakeTools {
@@ -51,6 +68,7 @@ func newFakeTools() *fakeTools {
 			"bp-catalyst-platform": {"1.4.0": []byte("apiVersion: v2\nname: bp-catalyst-platform\nversion: 1.4.0\n")},
 		},
 		pushes:      map[string]int{},
+		cosigned:    map[string][]string{},
 		syftVersion: "1.43.0",
 	}
 }
@@ -77,7 +95,7 @@ func digestOf(b []byte) string {
 }
 
 func nameVersion(text []byte) (string, string) {
-	n, v := chartNameLine.FindSubmatch(text), chartVersionLine.FindSubmatch(text)
+	n, v := publishedcharts.NameLine.FindSubmatch(text), chartVersionLine.FindSubmatch(text)
 	if n == nil || v == nil {
 		return "", ""
 	}
@@ -133,6 +151,9 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 			}
 		}
 		name, version := nameVersion(text)
+		if f.onPackage != nil {
+			f.onPackage(name, version)
+		}
 		return "Successfully packaged chart\n", os.WriteFile(filepath.Join(args[3], name+"-"+version+".tgz"), text, 0o600)
 	case len(args) == 3 && args[0] == "push" && args[2] == testRepo:
 		if f.loggedOut {
@@ -146,6 +167,10 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 			return "", err
 		}
 		name, version := nameVersion(text)
+		if f.lateTags > 0 {
+			f.lateTags--
+			return "Error: failed to perform \"Tag\" on destination: " + digestOf(text) + ": not found\n", failed
+		}
 		if f.packages[name] == nil {
 			f.packages[name] = map[string][]byte{}
 		}
@@ -163,10 +188,13 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 		}
 		return fmt.Sprintf("Pushed: ghcr.io/openova-io/%s:%s\nDigest: %s\n", name, version, digestOf(text)), nil
 	case len(args) == 5 && args[0] == "show" && args[1] == "chart" && args[3] == "--version":
-		if text, ok := f.lookup(args[2], args[4]); ok {
-			return string(text), nil
+		if f.unreadable {
+			return "Error: unexpected status from HEAD request: 503 Service Unavailable\n", failed
 		}
-		return "Error: not found\n", failed
+		if text, ok := f.lookup(args[2], args[4]); ok {
+			return "Pulled: " + strings.TrimPrefix(args[2], "oci://") + ":" + args[4] + "\nDigest: " + digestOf(text) + "\n" + string(text), nil // as helm 3 says it
+		}
+		return "Error: " + strings.TrimPrefix(args[2], "oci://") + ":" + args[4] + ": not found\n", failed // as helm 3 says it
 	case len(args) == 6 && args[0] == "pull" && args[2] == "--version" && args[4] == "--destination":
 		text, ok := f.lookup(args[1], args[3])
 		if !ok {
@@ -181,20 +209,37 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 	return "", fmt.Errorf("fake helm: unexpected %v", args)
 }
 
-// gh answers the packages API: the tags of a package's versions, each version's id (the fake's id
-// is "v" and the version) with its tags, and the delete of a version or of a package. As GitHub's
-// API does, it refuses to delete a package's last version, and answers 404 for a package it does
-// not hold.
+// gh answers the packages API: the tags of a package's versions, each version's id (versionIDOf)
+// with its tags, and the delete of a version or of a package. As GitHub's API does, it refuses to
+// delete a package's last version, and answers 404 for a package it does not hold.
 func (f *fakeTools) gh(args []string) (string, error) {
+	if f.unreadable {
+		return "gh: Service Unavailable (HTTP 503)\n", errors.New("exit status 1")
+	}
 	if f.loggedOut {
 		return "gh: Bad credentials (HTTP 401)\n", errors.New("exit status 1")
+	}
+	if len(args) == 2 && args[0] == "api" && args[1] == tagReaderPath {
+		if f.reader == "" {
+			return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
+		}
+		return f.reader + "\n", nil
 	}
 	const org = "/orgs/openova-io/packages/container/"
 	if len(args) == 4 && args[0] == "api" && args[1] == "--method" && args[2] == "DELETE" && strings.HasPrefix(args[3], org) {
 		if f.noDelete || f.readOnly {
 			return "gh: Must have admin rights to Repository. (HTTP 403)\n", errors.New("exit status 1")
 		}
-		name, version, one := strings.Cut(strings.TrimPrefix(args[3], org), "/versions/v")
+		name, id, one := strings.Cut(strings.TrimPrefix(args[3], org), "/versions/")
+		if one && !versionID.MatchString(id) {
+			return "gh: Invalid request. (HTTP 422)\n", errors.New("exit status 1")
+		}
+		version := ""
+		for v := range f.packages[name] {
+			if versionIDOf(name, v) == id {
+				version = v
+			}
+		}
 		if _, held := f.packages[name][version]; one && !held || len(f.packages[name]) == 0 {
 			return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
 		}
@@ -213,11 +258,15 @@ func (f *fakeTools) gh(args []string) (string, error) {
 		if len(f.packages[name]) == 0 {
 			return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
 		}
-		var out []string
+		var out, tags []string
 		for v := range f.packages[name] {
-			out = append(out, "v"+v+" "+v)
+			out, tags = append(out, versionIDOf(name, v)+" "+v), append(tags, v)
 		}
 		sort.Strings(out)
+		sort.Strings(tags)
+		if f.noIDs {
+			return "ownci: gh api answered by the runner from the registry's tag list\nnull " + strings.Join(tags, ",") + "\n", nil
+		}
 		return strings.Join(out, "\n") + "\n", nil
 	}
 	if len(args) != 5 || args[0] != "api" || args[2] != "--paginate" || args[3] != "--jq" || args[4] != ".[].metadata.container.tags[]?" {
@@ -227,9 +276,11 @@ func (f *fakeTools) gh(args []string) (string, error) {
 	if len(f.packages[name]) == 0 {
 		return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
 	}
-	tags := []string{"sha256-" + strings.Repeat("0", 64) + ".sig"}
+	tags := append([]string{"sha256-" + strings.Repeat("0", 64) + ".sig"}, f.cosigned[name]...)
 	for v := range f.packages[name] {
-		tags = append(tags, v)
+		if !f.unlisted[name][v] {
+			tags = append(tags, v)
+		}
 	}
 	sort.Strings(tags)
 	return strings.Join(tags, "\n") + "\n", nil
@@ -247,7 +298,14 @@ func (f *fakeTools) cosign(args []string) (string, error) {
 	if !held {
 		return "", fmt.Errorf("fake cosign: %s is no package the registry holds", image)
 	}
+	if f.lateSigns > 0 {
+		f.lateSigns--
+		return "Error: signing [" + image + "]: accessing entity: GET https://ghcr.io/token?scope=repository%3Aopenova-io%2F" + name +
+			"%3Apull&service=ghcr.io: UNAUTHORIZED: authentication required\n", errors.New("exit status 1")
+	}
+	sig, att := signedTags(digest)
 	if args[0] != "attest" {
+		f.cosigned[name] = append(f.cosigned[name], sig)
 		return "", nil
 	}
 	f.attests++
@@ -261,6 +319,7 @@ func (f *fakeTools) cosign(args []string) (string, error) {
 			}
 		}
 	}
+	f.cosigned[name] = append(f.cosigned[name], att)
 	return "", nil
 }
 
@@ -610,20 +669,27 @@ func TestRunBatchEndToEndRerunAfterAttestFails(t *testing.T) {
 
 func TestNewOCIRegistry(t *testing.T) {
 	for _, c := range []struct {
-		repo, key string
-		keyless   bool
-		ok        bool
+		repo, key    string
+		keyless, dry bool
+		ok           bool
 	}{
-		{testRepo, "env://RELEASE_KEY", false, true},
-		{testRepo, "", true, true},
-		{testRepo, "", false, false},
-		{"https://ghcr.io/openova-io", "k", false, false},
-		{"oci://docker.io/openova-io", "k", false, false},
-		{"oci://ghcr.io/openova-io/charts", "k", false, false},
-		{"oci://ghcr.io/", "k", false, false},
+		{testRepo, "env://RELEASE_KEY", false, false, true},
+		{testRepo, "", true, false, true},
+		{testRepo, "", false, false, false},
+		{"https://ghcr.io/openova-io", "k", false, false, false},
+		{"oci://docker.io/openova-io", "k", false, false, false},
+		{"oci://ghcr.io/openova-io/charts", "k", false, false, false},
+		{"oci://ghcr.io/", "k", false, false, false},
+		// A dry cut only reads the registry: it needs no way to sign, and its name is still checked.
+		{testRepo, "", false, true, true},
+		{"oci://docker.io/openova-io", "", false, true, false},
 	} {
-		if _, err := newOCIRegistry(c.repo, c.key, c.keyless, "syft", t.TempDir(), nil); (err == nil) != c.ok {
-			t.Errorf("newOCIRegistry(%q, %q, %v): %v, want ok %v", c.repo, c.key, c.keyless, err, c.ok)
+		r, err := newOCIRegistry(c.repo, c.key, c.keyless, c.dry, "syft", t.TempDir(), nil)
+		if (err == nil) != c.ok {
+			t.Errorf("newOCIRegistry(%q, %q, keyless %v, dry %v): %v, want ok %v", c.repo, c.key, c.keyless, c.dry, err, c.ok)
+		}
+		if err == nil && c.dry && (r.signKey != "" || r.keyless) {
+			t.Errorf("newOCIRegistry(%q, dry): signKey %q, keyless %v; a dry cut holds no way to sign", c.repo, r.signKey, r.keyless)
 		}
 	}
 }
@@ -657,6 +723,72 @@ func TestOCIRegistryList(t *testing.T) {
 	}
 }
 
+// A container image pushed under a chart's name is a version tag that helm cannot read as a chart:
+// it is no version of the chart. Any other failure of helm is an error.
+func TestOCIRegistryListForeignTag(t *testing.T) {
+	const image = "Error: manifest does not contain minimum number of descriptors (2), descriptors found: 0"
+	hash := strings.Repeat("ab", 32)
+	chart := []published{{"0.5.44", hash}}
+	for _, c := range []struct {
+		name    string
+		chart   bool              // the package holds the chart 0.5.44
+		fails   map[string]string // the tags helm fails on and what it says
+		want    []published
+		wantErr bool
+	}{
+		{"an image above the chart", true, map[string]string{"0.9.7": image}, chart, false},
+		{"two images above the chart", true, map[string]string{"0.9.7": image, "0.9.9": image}, chart, false},
+		{"an image and no chart", false, map[string]string{"0.9.7": image}, nil, false},
+		{"any other failure", true, map[string]string{"0.9.7": "Error: context deadline exceeded"}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, appDir+"/Chart.yaml", "apiVersion: v2\nname: bp-app\nversion: 0.5.44\n")
+			ft := newFakeTools() // its package listing holds a signature tag as well
+			ft.packages["bp-app"] = map[string][]byte{}
+			if c.chart {
+				ft.packages["bp-app"]["0.5.44"] = []byte("name: bp-app\nversion: 0.5.44\nannotations:\n  openova.io/content-hash: \"" + hash + "\"\n")
+			}
+			for tag := range c.fails {
+				ft.packages["bp-app"][tag] = nil
+			}
+			tools := ft.runner()
+			var log bytes.Buffer
+			reg := ociRegistry{repo: testRepo, org: "openova-io", log: &log, run: func(dir, name string, args ...string) (string, error) {
+				out, err := tools(dir, name, args...)
+				if says := c.fails[args[len(args)-1]]; name == "helm" && says != "" {
+					return says, errors.New("exit status 1: " + says)
+				}
+				return out, err
+			}}
+			list, err := reg.List(dir, appDir)
+			if c.wantErr {
+				if err == nil || !strings.Contains(err.Error(), c.fails["0.9.7"]) || list != nil || log.Len() != 0 {
+					t.Errorf("List = %v, %v, log %q; want helm's failure and nothing left out", list, err, log.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(list) != fmt.Sprint(c.want) {
+				t.Errorf("List = %v, want %v", list, c.want)
+			}
+			if n, want := ft.count("helm show chart "), len(c.fails)+len(c.want); n != want {
+				t.Errorf("%d tags read, want %d: from the highest down to the first chart", n, want)
+			}
+			for tag := range c.fails {
+				if !strings.Contains(log.String(), "bp-app "+tag+" ") {
+					t.Errorf("the log %q does not name the package and the tag %s", log.String(), tag)
+				}
+			}
+			if version, reused := chooseVersion(list, "0.5.44", strings.Repeat("cd", 32)); version != "0.5.45" || reused {
+				t.Errorf("chooseVersion = %s, %v; want 0.5.45, false", version, reused)
+			}
+		})
+	}
+}
+
 func TestOCIRegistryPublishLeavesTheCheckout(t *testing.T) {
 	setGitEnv(t)
 	dir := t.TempDir()
@@ -669,6 +801,7 @@ func TestOCIRegistryPublishLeavesTheCheckout(t *testing.T) {
 	ft := newFakeTools()
 	ft.noDigest = true
 	reg := ociRegistry{repo: testRepo, org: "openova-io", signKey: "env://RELEASE_KEY", syft: "syft", tmp: t.TempDir(), run: ft.runner()}
+	delete(ft.packages, "bp-catalyst-platform") // never published
 	err := reg.Publish(dir, umbrellaDir, "1.4.0", strings.Repeat("ef", 32))
 	if err == nil || !strings.Contains(err.Error(), "printed no digest") {
 		t.Fatalf("Publish = %v, want the missing digest", err)

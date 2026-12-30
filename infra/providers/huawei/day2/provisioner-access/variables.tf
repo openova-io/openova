@@ -16,11 +16,12 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = "The regions of the Sovereign, as the bootstrap module's variable: the unit opens the API port of each region's security group, and the provider's region is regions[0].cloud_region."
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry and regions[0].role must be \"primary\", unless regions[0].index places it after the first region of the Sovereign."
   }
 }
 

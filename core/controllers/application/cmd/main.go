@@ -44,6 +44,13 @@
 //	                       RetriesExceeded and the release never self-heals.
 //	CATALOG_SOURCE_REF     Flux source ref name when Blueprint omits one
 //	                       (default: openova-catalog)
+//	CATALYST_VCLUSTER_IMAGE_REGISTRY
+//	                       the origin's image registry host. After the cutover a
+//	                       release value that names it is written with the
+//	                       Sovereign's own host, which the controller reads from
+//	                       flux-system/sovereign-variables (no default:
+//	                       the hosts that document names are replaced with or
+//	                       without it)
 //	METRICS_ADDR           default :8080
 //	HEALTH_ADDR            default :8081
 //	LEADER_ELECT           true|false (default true)
@@ -74,6 +81,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 func main() {
@@ -116,6 +124,10 @@ func main() {
 	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
 
 	cfg := loadConfigFromEnv()
+	if err := checkListenerStage(cfg.OpenBaoListenerStage); err != nil {
+		logger.Error("the store's listener stage", "err", err)
+		os.Exit(1)
+	}
 	logger.Info("starting application-controller",
 		"giteaPublicURL", cfg.GiteaPublicURL,
 		"sourceNamespace", cfg.SourceNamespace,
@@ -200,6 +212,18 @@ func managerOptions(metricsAddr, probeAddr string, leaderElect bool, leaderElect
 	}
 }
 
+// checkListenerStage refuses a start without a known store listener stage
+// (SEC-330). Every release this controller renders is written the stage; with
+// none, each release's store clients would fall to their chart's own default
+// without anyone having chosen it, so the start fails and names the value.
+func checkListenerStage(stage string) error {
+	if stage == "" {
+		return errors.New("OPENBAO_LISTENER_STAGE is not set: the store's listener stage written into every Application release")
+	}
+	_, err := storetls.ServedPorts(stage)
+	return err
+}
+
 func loadConfigFromEnv() controller.Config {
 	return controller.Config{
 		GiteaPublicURL:             os.Getenv("GITEA_PUBLIC_URL"),
@@ -215,6 +239,9 @@ func loadConfigFromEnv() controller.Config {
 		HelmReleaseInstallRetries: envInt("HELMRELEASE_INSTALL_RETRIES", 3),
 		HelmReleaseUpgradeRetries: envInt("HELMRELEASE_UPGRADE_RETRIES", 3),
 		CatalogSourceRef:          env("CATALOG_SOURCE_REF", "openova-catalog"),
+		OriginImageRegistry:       env("CATALYST_VCLUSTER_IMAGE_REGISTRY", ""),
+		// SEC-330: the store's listener stage, handed to every release.
+		OpenBaoListenerStage: env("OPENBAO_LISTENER_STAGE", ""),
 		// qa-loop iter-8 Fix #42 bug 3: host-side Flux bootstrap so the
 		// per-Application manifests we commit to Gitea actually get
 		// pulled by Flux on the host cluster. Without these the

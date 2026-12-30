@@ -12,19 +12,18 @@
 //
 // Why this exists (D16 root cause):
 //
-//   The Sovereign Console's /dashboard?group_by=cluster handler reads
-//   ONE clusterID from the query string and lists pods from THAT cluster
-//   only — Layer-1=Cluster renders 1 bubble instead of 3 on a 3-region
-//   Sovereign. The fix requires the chroot to register the secondary
-//   regions' kubeconfigs in k8sCache so fan-out enumerates them.
+//   The dashboard of a Sovereign (/dashboard?group_by=cluster) shows only the
+//   clusters registered in k8sCache. The chroot registers its OWN by itself,
+//   but the kubeconfigs of the other regions live on the mothership's PVC.
+//   The mothership POSTs each one here at handover; the chroot writes it to
+//   disk and registers it, and the fan-out then enumerates every region.
 //
-//   The chroot has its OWN in-cluster kubeconfig auto-registered, but
-//   secondary kubeconfigs live on the mothership's PVC and aren't
-//   replicated to the chroot. This handler bridges that — mothership
-//   POSTs each secondary kubeconfig to the chroot's catalyst-api at
-//   handover, the chroot writes them to disk and registers each one.
-//
-// Auth: requires sovereign-admin role (matches /admin/* surface).
+// Auth: two machines call it, neither with a session. On a parent the caller is
+// a region's first-boot script, which proves itself with the bearer token of its
+// deployment (admitBearer). On a Sovereign the caller is the parent's hand-over,
+// whose signed token the route checks before this handler (internal/parentcall).
+// A Sovereign that is a parent itself has both callers: there the route marks
+// the call of a child's region (kubeconfigroute.AsChildRegion).
 //
 // Idempotent: re-POSTing the same {depID, region} overwrites the file
 // + AddCluster on a duplicate ID is a no-op per k8sCache contract.
@@ -39,11 +38,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 )
 
 // kubeconfigsDir is the canonical on-disk path FactoryFromEnv reads at
@@ -68,7 +68,7 @@ func kubeconfigsDir() string {
 // loads this same kubeconfig into its own k8sCache — sits outside both
 // per-region VPCs and can only reach the DNAT'd EIP. But the IN-CLUSTER
 // catalyst-api (the chroot) runs INSIDE region-a's VPC, where that EIP
-// is unroutable (HCS DNAT is external-only; verified live on hw173:
+// is unroutable (HCS DNAT is external-only; verified live in #3991:
 // region-a pod → EIP:6443 times out, region-a pod → peer private-IP:6443
 // is OPEN over the existing cross-VPC peering). So the chroot rewrites
 // the server host to this private IP, which IS region-a-routable via the
@@ -142,7 +142,7 @@ func isChroot() bool {
 // and regionKey. Both come from authenticated callers but defense-in-
 // depth — the filename is composed from these and written to a
 // shared-PVC directory.
-var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var safeIDPattern = kubeconfigroute.SafeName
 
 // persistSecondaryKubeconfig writes one region's kubeconfig into dir under its
 // canonical `<clusterID>.yaml` name and returns the path it wrote. The single
@@ -155,7 +155,7 @@ var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 //
 // #6112 named the two ways an unusable document can be sitting at one of these
 // paths when a reader fires — a truncated upload, or a TORN WRITE — and fixed
-// the readers, deliberately leaving the question of which produced the hw293
+// the readers, deliberately leaving the question of which produced the #6024
 // artefact open because its own fix did not depend on the answer. This closes
 // the second one at its source.
 //
@@ -166,8 +166,8 @@ var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // onDiskSecondaryKubeconfigKeys / orgConsoleTLSPoolRegions scan it. A reader
 // landing inside the truncate window sees a coherent-looking shell.
 //
-// Measured: hw293 (dep a0077ba47e3720e5) carried
-// `a0077ba47e3720e5-me-east-215-b-1.yaml` at 95 bytes — `apiVersion`, `kind`,
+// Measured: dep a0077ba47e3720e5 carried
+// `a0077ba47e3720e5-<region-b>-1.yaml` at 95 bytes — `apiVersion`, `kind`,
 // one `clusters[]` entry, then nothing, ending mid-token on `  name: c` with no
 // trailing newline — while the mothership's copy of the SAME region was 2959
 // bytes and carried all six top-level keys. A complete source and a prefix at
@@ -197,6 +197,8 @@ func persistSecondaryKubeconfig(dir, clusterID, raw string) (string, error) {
 // written 0o600 and the directory inherits 0o700 from FactoryFromEnv's
 // initial mkdir. The bytes never enter a logged struct.
 func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *http.Request) {
+	// The caller is a region of a child, or this Sovereign's own parent.
+	fromRegion := !isChroot() || kubeconfigroute.FromChildRegion(r)
 	if h.k8sCache == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "k8scache-unavailable",
@@ -228,8 +230,28 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
-	if val, ok := h.deployments.Load(body.DeploymentID); ok && refuseReleased(w, val.(*Deployment)) {
+	val, known := h.deployments.Load(body.DeploymentID)
+	if known && refuseReleased(w, val.(*Deployment)) {
 		return
+	}
+	if fromRegion {
+		if !known {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
+			return
+		}
+		dep := val.(*Deployment)
+		dep.mu.Lock()
+		hash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
+		dep.mu.Unlock()
+		if h.chrootServesDeployment(dep) {
+			hash = "" // its own regions come from its parent, never from a first boot
+		}
+		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
+			return
+		}
+		if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, body.RegionKey) {
+			return
+		}
 	}
 	raw := strings.TrimSpace(body.KubeconfigYAML)
 	if raw == "" {
@@ -240,11 +262,18 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		return
 	}
 
+	// The peer document is stored beside this one, so both are checked.
+	for _, doc := range []string{raw, strings.TrimSpace(body.PeerKubeconfig)} {
+		if doc != "" && kubeconfigroute.RefuseDocument(w, h.log, body.DeploymentID, body.RegionKey, []byte(doc)) {
+			return
+		}
+	}
+
 	// Completeness gate — validate BEFORE anything touches the disk.
 	//
 	// Pre-fix, non-empty was the whole contract: a 95-byte credential-less
 	// shell (no contexts, no users, no current-context) was persisted over
-	// region B's slot on hw293 and only THEN failed to parse at AddCluster,
+	// region B's slot on dep a0077ba47e3720e5 and only THEN failed to parse at AddCluster,
 	// leaving a 500 response and the unusable file both. See
 	// secondary_kubeconfig_completeness.go for the measured record.
 	//
@@ -288,8 +317,15 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	// A region of another provider is reached across providers (no VPC peering): its private address
+	// is unroutable, so neither the #3991 rewrite nor the #4000 self-heal runs and it keeps its public one.
+	owner, known := (custodyChildren{h}).dep(body.DeploymentID)
+	keepsPublicAddress := !fromRegion && known && owner != nil && providergroup.AcrossProviders(&owner.Request, body.RegionKey)
+	if keepsPublicAddress {
+		h.log.Info("secondary-kubeconfig: region of another provider; server host keeps its public address", "depId", body.DeploymentID, "region", body.RegionKey)
+	}
 	rewroteFromNodeIP := false
-	if nodeIP != "" && isChroot() {
+	if nodeIP != "" && !fromRegion && !keepsPublicAddress {
 		rewritten, n := rewriteKubeconfigServerHost(raw, nodeIP)
 		if n > 0 {
 			raw = rewritten
@@ -311,11 +347,11 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	// Skipped when the #3991 rewrite already fired (host is private + the
 	// probe would just confirm it). Best-effort: a no-op leaves the EIP
 	// exactly as the pre-#4000 path did.
-	if !rewroteFromNodeIP && isChroot() {
+	if !rewroteFromNodeIP && !fromRegion && !keepsPublicAddress {
 		healed, healedTo, reason := selfHealKubeconfigServer(raw)
 		if healedTo != "" {
 			raw = healed
-			h.log.Info("secondary-kubeconfig: self-healed server host EIP -> reachable private SAN (#4000)",
+			h.log.Info("secondary-kubeconfig: self-healed server host public IP -> reachable private SAN (#4000)",
 				"depId", body.DeploymentID,
 				"region", body.RegionKey,
 				"healedTo", healedTo,
@@ -349,12 +385,14 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	// The stored file changes the child's set of clusters, also when AddCluster fails below:
+	// renew its right to send notices, whose keys are read through every region's kubeconfig.
+	if owner != nil {
+		registerNotifyCaller(h, owner)
+	}
 
-	// #3991 — persist the private node IP as a sidecar so the mothership's
-	// handover forward (exportSecondaryKubeconfigsToChild) can replay it to
-	// the chroot, which is the consumer that must rewrite EIP→private-IP.
-	// Best-effort: a missing sidecar simply means the chroot keeps the EIP
-	// (the pre-#3991 behaviour), so a write failure must not fail the POST.
+	// #3991 — keep the private node IP as a sidecar: the handover forward (exportSecondaryKubeconfigsToChild)
+	// replays it to the chroot, which rewrites EIP→private-IP. Best-effort: without it the chroot keeps the EIP.
 	if nodeIP != "" {
 		sidecar := lifecycle.NodeIPPath(dir, clusterID)
 		if werr := os.WriteFile(sidecar, []byte(nodeIP), 0o600); werr != nil {
@@ -382,12 +420,10 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	)
 
 	// #6027 — a delivered file is not yet a usable credential. The controllers
-	// that write per-region surfaces (organization-controller's per-Org console
-	// listener pair, and the cutover step Jobs) read the peer region's
-	// kubeconfig from an in-cluster Secret, never from this PVC. Ask the
-	// level-triggered materializer for an immediate pass so the two converge in
-	// about a second rather than on its next tick. Non-blocking, and a no-op
-	// when no loop is running (mothership), so the response path is unchanged.
+	// that write per-region surfaces (organization-controller's per-Org console listener pair, and the
+	// cutover step Jobs) read the peer region's kubeconfig from an in-cluster Secret, never from this PVC.
+	// Ask the level-triggered materializer for an immediate pass so the two converge in about a second
+	// rather than on its next tick. Non-blocking, and a no-op when no loop is running (mothership).
 	h.kickSecondaryKubeconfigSecret()
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"status":    "registered",

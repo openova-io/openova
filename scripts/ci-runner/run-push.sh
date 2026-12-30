@@ -258,10 +258,20 @@ while [ -s "$chain" ]; do
       echo "    RUN  $wf ($reason)"
     else
       why="$(awk -v wf="$wf" '$1 == "#" && $2 == wf {$1 = ""; $2 = ""; sub(/^ +/, ""); print; exit}' "$here/push-run.txt")"
-      case "$reason" in
-        *"write contents"* | *"write packages"* | *",contents"* | *",packages"* | *"contents,"* | *"packages,"*) ;;
-        *) why="${why:-a check: it publishes and commits nothing, and push mode runs what releases}" ;;
-      esac
+      if [ -z "$why" ]; then
+        # Whether it publishes is judged on EVERY job by `ownci publishes` (publish.go), never on
+        # the first job's permissions in $reason: access-controller-build.yaml's first job (test)
+        # writes nothing and its second (build) pushes its image.
+        pub="$(ownci publishes -repo "$run/src" -workflow "$wf")" || pub=""
+        if [ -n "$pub" ]; then
+          why="it publishes (${pub%%; *}) and push-run.txt has no line for it"
+        else
+          case "$reason" in
+            *"write contents"* | *",contents"* | *"contents,"*) ;;
+            *) why="a check: it publishes and commits nothing, and push mode runs what releases" ;;
+          esac
+        fi
+      fi
       echo "    not run here: $wf ($reason)${why:+: $why}"
     fi
   done < "$run/selected.txt"
@@ -295,7 +305,7 @@ while [ -s "$chain" ]; do
     rc=0
     OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
       sh "$here/run-workflow.sh" "$run" "$wf" light 34600 > "$run/out-${wf%.y*ml}.txt" 2>&1 || rc=$?
-    ownci results -file "$run/results.tsv" -workflow "$wf" 2> /dev/null | awk -F'\t' '{print "  " $2 ": " $3}' 
+    ownci results -file "$run/results.tsv" -workflow "$wf" | awk -F'\t' '{print "  " $2 ": " $3}' 
     # The dispatches it recorded, and the release commits it pushed without [skip ci].
     for path in "$run"/dispatch/*.args; do
       [ -e "$path" ] || continue

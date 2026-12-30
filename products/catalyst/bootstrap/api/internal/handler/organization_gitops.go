@@ -14,11 +14,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"text/template"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgtenantrepos"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -31,6 +31,10 @@ type DefaultOrganizationGitOpsWriter struct {
 	// env at startup; the orchestrator caller is expected to provide
 	// non-empty values when wiring.
 	ChartVersions OrganizationChartVersions
+
+	// ImageRegistry answers the image registry for the configured host; nil
+	// reads the variables document of this cluster.
+	ImageRegistry func(configured string) (upstream.ImageRegistry, error)
 }
 
 // OrganizationChartVersions enumerates the SemVer strings the renderer
@@ -84,26 +88,14 @@ type orgTenantTemplateData struct {
 	IsBYO         bool
 	ChartVersions OrganizationChartVersions
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host the
-	// per-tenant app images pull THROUGH (proxy-cache). Default
-	// "harbor.openova.io".
-	//
-	// MIRROR-EVERYTHING (#3785, follow-up to #3761, Refs #3376): the
-	// bp-wordpress-tenant chart's main + wp-cli images default to the
-	// Docker Hub `wordpress` repository (platform/wordpress-tenant/chart/
-	// values.yaml). On a kyverno-Enforce Sovereign the `harbor-proxy-pull`
-	// ClusterPolicy DENIES any image not matching the `*/proxy-*/*` glob —
-	// so a raw `wordpress:6-php8.3-apache` pull is blocked and the
-	// customer's purchased app never starts (the funnel's terminal
-	// acceptance). #3761 re-tagged the per-Org vCluster images but left the
-	// APP images raw; this field closes that gap by feeding
-	// `global.imageRegistry: <registry>/proxy-dockerhub` into the WordPress
-	// HelmRelease so BOTH WordPress images route through the Sovereign
-	// Harbor proxy-cache, exactly like the CNPG image the chart already
-	// proxies through `<registry>/proxy-ghcr`. Per Inviolable Principle #4
-	// it's read from env (CATALYST_VCLUSTER_IMAGE_REGISTRY — the same knob
-	// the org-controller uses), never hardcoded; cutover Step-04 (ADR-0002)
-	// flips it to harbor.<sovereign-fqdn> post-handover.
+	// VClusterImageRegistry is the registry host the per-tenant app images
+	// pull through: the configured origin host
+	// (CATALYST_VCLUSTER_IMAGE_REGISTRY, the same setting the
+	// organization-controller has) until the cutover has moved the region to
+	// the Sovereign's own registry, that registry's host afterwards
+	// (imageRegistryOf). The WordPress release takes it as
+	// `global.imageRegistry: <registry>/proxy-dockerhub`: the policy
+	// harbor-proxy-pull denies an image outside `*/proxy-*/*` (#3785).
 	VClusterImageRegistry string
 
 	// Purchase — the ratio-sized resources of every container the customer's
@@ -113,9 +105,20 @@ type orgTenantTemplateData struct {
 	Purchase map[string]purchaseShape
 }
 
+// originImageRegistry stands for an unset CATALYST_VCLUSTER_IMAGE_REGISTRY.
+const originImageRegistry = "harbor.openova.io"
+
+// imageRegistryOf answers the image registry from the variables document of
+// this cluster; the argument is the configured host.
+var imageRegistryOf = sovvars.ImageRegistry // tests replace it
+
 // renderOrganizationOverlay turns a record into a map<filename, contents>:
 // one HelmRelease document per initial Application.
 func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions OrganizationChartVersions) (map[string]string, error) {
+	return renderOrganizationOverlayFor(rec, versions, imageRegistryOf)
+}
+
+func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, versions OrganizationChartVersions, registryOf func(configured string) (upstream.ImageRegistry, error)) (map[string]string, error) {
 	if strings.TrimSpace(rec.OrganizationID) == "" {
 		return nil, errors.New("render: org_tenant_id required")
 	}
@@ -143,20 +146,14 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 	mailHost := strings.Replace(host, "console.", "mail.", 1)
 	agenityHost := strings.Replace(host, "console.", "agenity.", 1)
 
-	// MIRROR-EVERYTHING (#3785): the Sovereign-local Harbor proxy host every
-	// per-tenant app image routes through. Same env knob + default the
-	// org-controller uses for the vCluster image (CATALYST_VCLUSTER_IMAGE_
-	// REGISTRY, default harbor.openova.io); cutover Step-04 flips it to
-	// harbor.<sovereign-fqdn> post-handover (ADR-0002). Read here so the
-	// WordPress HelmRelease's `global.imageRegistry` is never hardcoded
-	// (Inviolable Principle #4).
-	// #5439: cutover-aware. The chart ALWAYS stamps this env with the
-	// mothership literal, so re-emitting it after cutover would point the
-	// next Organization's Applications at the mothership Harbor. With no
-	// pivot fact present the resolver returns the input unchanged.
-	// See orgtenantrepos/vcluster_registry.go.
-	imageRegistry := orgtenantrepos.VClusterImageRegistry(os.Getenv,
-		strings.TrimSpace(envOr("CATALYST_VCLUSTER_IMAGE_REGISTRY", orgtenantrepos.MothershipVClusterImageRegistry)))
+	// MIRROR-EVERYTHING (#3785): the registry host every per-tenant app image
+	// routes through. An answer that cannot be known renders nothing: the
+	// configured host is the origin's for the life of the installation, and
+	// after the cutover it must not reach a new Organization.
+	registry, err := registryOf(envOr("CATALYST_VCLUSTER_IMAGE_REGISTRY", originImageRegistry))
+	if err != nil {
+		return nil, fmt.Errorf("render: image registry: %w", err)
+	}
 	data := orgTenantTemplateData{
 		TenantID:              rec.OrganizationID,
 		Subdomain:             rec.Subdomain,
@@ -174,7 +171,7 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 		BYODomain:             rec.BYODomain,
 		IsBYO:                 rec.DomainMode == store.OrganizationDomainBYO,
 		ChartVersions:         versions,
-		VClusterImageRegistry: imageRegistry,
+		VClusterImageRegistry: registry.Host,
 		Purchase:              purchaseShapes(),
 	}
 
@@ -459,21 +456,20 @@ spec:
     # Keycloak sovereign-realm SSO (silent via catalyst-pin), and seeds the
     # SPA bootstrap token (spaTokenSeed -> /app/?token=sso) so the User lands
     # on the workspace with NO paste. clientId is pinned per-Org so each Org
-    # registers a distinct KC client (matches the live agnstar
-    # agenity-agnstar). The chart derives the same agenity-<slug> from the
-    # hostname when clientId is empty; pinning it makes the contract explicit.
+    # registers a distinct KC client. allowedGroups admits the members of
+    # this Org only: the realm is the whole Sovereign's (workspacegate).
     oidcGate:
       enabled: true
       clientId: agenity-{{.Subdomain}}
+      allowedGroups:
+        - {{.Subdomain}}
       # #6314 — the gate's BROWSER-facing Keycloak issuer is auth.<issuerHost>,
       # and it must name the SOVEREIGN, not this Org's zone. Without this key
       # the chart falls back to sovereignFqdn (set two lines above to
       # <slug>.<pool> so the MCP catalyst-api URL reaches the ORG console), and
       # the gate rendered --oidc-issuer-url/--login-url against
-      # auth.<slug>.<pool> — a host with NO HTTPRoute on any Sovereign. Measured
-      # on hw296 2026-08-14: auth.walkthree.omani.trade → envoy 404 (bare, no
-      # Keycloak body) while auth.hw296.omani.works → 200, so the User's
-      # agenity console login dead-ended at the redirect and the workspace was
+      # auth.<slug>.<pool> — a host with NO HTTPRoute on any Sovereign, so the
+      # User's agenity console login ended at a 404 and the workspace was
       # unreachable in a browser (UAT row 219). The gate's BACK-channel already
       # dials the sovereign Keycloak Service + the sovereign realm, so this makes
       # the two channels agree. Proven live by the Application-CR install path,
@@ -525,14 +521,16 @@ spec:
 const orgTenantBPStalwart = `# bp-stalwart-tenant (#801, OIDC wiring #915) — dedicated mail server
 # per Organization with Keycloak OIDC SSO against the per-tenant Keycloak realm.
 #
-# OIDC contract (#915): the per-tenant Keycloak (bp-keycloak above)
-# registers a confidential client ` + "`stalwart`" + ` with redirect URI
-# ` + "`https://<MailHost>/*`" + `. The realm-config-cli writes the client
-# secret into the per-tenant ExternalSecret store under
-# ` + "`sovereign/<otech-fqdn>/stalwart/<tenant>/oidc`" + ` (property
-# OIDC_CLIENT_SECRET); this HelmRelease wires the chart's
-# ` + "`oidcExternalSecret.remoteRef.key`" + ` to that path so the chart
-# materialises the in-namespace Secret without operator hand-rolling.
+# OIDC contract (#915): the per-Organization Keycloak (bp-keycloak, written
+# by the Organization controller into the Organization namespace with
+# realmConfig.tenant) registers a confidential client ` + "`stalwart`" + `
+# with redirect URI ` + "`https://<MailHost>/*`" + `, generates its secret
+# and writes the SAME bytes into the Secret
+# ` + "`stalwart-oidc-client-secret`" + ` (keys client-secret and
+# OIDC_CLIENT_SECRET) in that namespace — the namespace this Application
+# is installed into. The mail chart reads that Secret by name and renders
+# no ExternalSecret and no copy of its own: the reasons, and the test that
+# holds this, are in internal/mailsignon.
 #
 # Stalwart's setup Job (mailbox-provision-job in the chart) then POSTs
 # the OIDC directory definition to its ` + "`/api/settings`" + ` admin
@@ -599,24 +597,22 @@ spec:
           enabled: true
           issuer: letsencrypt-prod
     adminEmail: {{.AdminEmail}}
-    # Keycloak OIDC SSO — same realm + ExternalSecret-store path
-    # convention as bp-wordpress-tenant above so the Organization's
-    # apps SSO against ONE tenant Keycloak with distinct
-    # client IDs. Realm-config-tenant (#910 C1) registers the
-    # ` + "`stalwart`" + ` client with redirect URIs covering the webmail
-    # host AND the OIDC callback path.
+    # Keycloak OIDC SSO — same realm and the same Secret convention as
+    # bp-wordpress-tenant above, so the Organization's apps sign on against
+    # ONE tenant Keycloak with distinct client IDs. Realm-config-tenant
+    # (#910 C1) registers the ` + "`stalwart`" + ` client and writes its
+    # secret into stalwart-oidc-client-secret in this namespace (the name is
+    # bp-keycloak's realmConfig.tenant.stalwart.clientSecretName default).
+    # Both chart paths that would write that Secret instead are off: the
+    # ExternalSecret (its chart default is on) and the generated fallback.
     keycloak:
       realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
       oidcExternalSecret:
-        enabled: true
-        secretStoreRef:
-          kind: ClusterSecretStore
-          name: vault-region1
-        remoteRef:
-          key: sovereign/{{.OTECHFQDN}}/stalwart/{{.TenantID}}/oidc
-          property: OIDC_CLIENT_SECRET
+        enabled: false
+      oidcAutoProvision:
+        enabled: false
     # No admin block (SEC-242): the chart's seed Job writes ADMIN_PASSWORD into
     # the store of this namespace and its ExternalSecret stalwart-admin writes
     # the Secret the StatefulSet reads; the chart reads no admin.* value.

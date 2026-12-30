@@ -49,7 +49,8 @@ func gatewayService(ns, name string, ports ...map[string]interface{}) *unstructu
 	return &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "v1", "kind": "Service",
 		"metadata": map[string]interface{}{"name": name, "namespace": ns},
-		"spec":     map[string]interface{}{"ports": ps},
+		"spec":     map[string]interface{}{"clusterIP": "10.43.0.7", "ports": ps},
+		"status":   lbStatus(map[string]interface{}{"ip": "192.0.2.11"}),
 	}}
 }
 
@@ -96,7 +97,7 @@ func TestProbeRoute_GoesThroughTheRegionGateway(t *testing.T) {
 	if len(fp.calls) != 1 {
 		t.Fatalf("prober called %d times, want 1", len(fp.calls))
 	}
-	want := Probe{Addr: "cilium-gateway-cilium-gateway.kube-system.svc.cluster.local:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
+	want := Probe{Addr: "192.0.2.11:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
 	if fp.calls[0] != want {
 		t.Fatalf("probe target = %+v, want %+v", fp.calls[0], want)
 	}
@@ -117,7 +118,8 @@ func TestProbeRoute_Verdicts(t *testing.T) {
 		inMsg  string
 	}{
 		{"5xx is not serving", good, &fakeProber{code: 503}, "False", ReasonEndpointNotServing, "HTTP 503"},
-		{"a transport error is not serving", good, &fakeProber{err: errors.New("dial tcp: i/o timeout")}, "False", ReasonEndpointNotServing, "i/o timeout"},
+		{"a failure on the standing connection is not serving", good, &fakeProber{err: errors.New("connection reset by peer")}, "False", ReasonEndpointNotServing, "connection reset by peer"},
+		{"no connection to the gateway is gateway unreachable", good, &fakeProber{err: &UnreachableError{Addr: "192.0.2.11:443", Err: errors.New("i/o timeout")}}, "Unknown", ReasonGatewayUnreachable, "the check could not reach the gateway from inside: no address answered: 192.0.2.11:443: i/o timeout"},
 		{"below 500 is serving", good, &fakeProber{code: 404}, "True", ReasonServing, "HTTP 404"},
 		{"no hostname is unverifiable", route("acme", "wp", nil, nil, mainGateway), &fakeProber{code: 200}, "Unknown", ReasonServingProbeUnverifiable, "no hostname"},
 		{"no parent is unverifiable", route("acme", "wp", nil, []interface{}{"wp.acme.omani.homes"}, nil), &fakeProber{code: 200}, "Unknown", ReasonServingProbeUnverifiable, "no parent Gateway"},
@@ -136,7 +138,7 @@ func TestProbeRoute_ParentWithoutNamespaceUsesTheRouteNamespace(t *testing.T) {
 	dyn := newDyn(gatewayService("acme", "cilium-gateway-own", map[string]interface{}{"port": int64(80)}))
 	fp := &fakeProber{code: 200}
 	v := ProbeRoute(context.Background(), dyn, fp, route("acme", "wp", nil, []interface{}{"wp.acme.omani.homes"}, map[string]interface{}{"name": "own"}), "/")
-	if v.Status != "True" || len(fp.calls) != 1 || fp.calls[0].Addr != "cilium-gateway-own.acme.svc.cluster.local:80" || fp.calls[0].TLS {
+	if v.Status != "True" || len(fp.calls) != 1 || fp.calls[0].Addr != "192.0.2.11:80" || fp.calls[0].TLS {
 		t.Fatalf("verdict = %+v calls = %+v, want a plain probe of acme/cilium-gateway-own:80", v, fp.calls)
 	}
 }
@@ -182,6 +184,13 @@ func TestWorst(t *testing.T) {
 	}
 	if v := Worst([]Verdict{tru("a"), unk}); v != unk {
 		t.Errorf("Unknown must beat True, got %+v", v)
+	}
+	gone := Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable, Message: "g"}
+	if v := Worst([]Verdict{unk, tru("a"), gone, unk}); v != gone {
+		t.Errorf("an unreachable gateway must not hide behind another Unknown, got %+v", v)
+	}
+	if v := Worst([]Verdict{gone, fls}); v != fls {
+		t.Errorf("False must beat an unreachable gateway, got %+v", v)
 	}
 	if v := Worst([]Verdict{tru("b"), tru("a")}); v.Status != "True" || v.Message != "a; b" {
 		t.Errorf("all True = %+v, want True with the messages sorted", v)

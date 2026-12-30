@@ -13,7 +13,7 @@ function DropdownMenuContent({ className, sideOffset = 6, ...props }: React.Comp
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          'z-50 min-w-48 rounded-[--radius-lg] bg-[--color-surface-2] border border-[--color-surface-border]',
+          'z-50 min-w-48 rounded-[var(--radius-lg)] bg-[var(--color-surface-2)] border border-[var(--color-surface-border)]',
           'p-1 shadow-xl',
           'data-[state=open]:animate-in data-[state=closed]:animate-out',
           'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
@@ -31,9 +31,9 @@ function DropdownMenuItem({ className, inset, ...props }: React.ComponentProps<t
   return (
     <DropdownMenuPrimitive.Item
       className={cn(
-        'relative flex cursor-pointer select-none items-center gap-2 rounded-[--radius-sm]',
+        'relative flex cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)]',
         'px-2 py-1.5 text-sm text-[oklch(80%_0.01_250)] outline-none transition-colors',
-        'focus:bg-[--color-surface-3] focus:text-[var(--color-text-strong)]',
+        'focus:bg-[var(--color-surface-3)] focus:text-[var(--color-text-strong)]',
         'data-[disabled]:pointer-events-none data-[disabled]:opacity-40',
         inset && 'pl-8',
         className

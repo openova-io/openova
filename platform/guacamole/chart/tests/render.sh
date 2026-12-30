@@ -155,7 +155,8 @@ same "the HelmRelease the Application names" \
   "$(yq -N 'select(.kind == "Application") | .spec.helmRelease.namespace + "/" + .spec.helmRelease.name' "$TMP/slot-render.yaml")" \
   "flux-system/bp-guacamole"
 
-# 3. The Deployment.
+# 3. The Deployment. Slot 52 sets the kit's default stage both-clients-plain
+# (SEC-330), so the store address is the plain one; section 12 renders each stage.
 yq 'select(.kind == "Deployment")' "$TMP/slot-render.yaml" > "$TMP/deploy.yaml"
 pod() { yq -N -o=json -I=0 ".spec.template.spec$1" "$TMP/deploy.yaml"; }
 same "the image" "$(pod '.containers[0].image')" "\"$REPO@$DIGEST\""
@@ -167,7 +168,8 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--token-issuer=https://auth.t1.omani.works/realms/sovereign","--token-audience=guacamole-gate",' \
   '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true",' \
   '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
-  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings",' \
+  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token",' \
+  '"--openbao-ca-file=/etc/openbao-listener-ca/ca.crt","--transit-key=access-recordings",' \
   '"--review-rules-file=/etc/access/review/rules.yaml","--review-address=:8082","--review-model-alias=",' \
   '"--review-model-namespace=model-gateway","--review-agent-namespace=","--review-agent-service-account=",' \
   '"--disposition-account=system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"]')"
@@ -213,10 +215,12 @@ same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
   '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-authority","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
   '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
   '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}},' \
+  '{"name":"openbao-listener-ca","configMap":{"name":"openbao-listener-ca","optional":true}},' \
   '{"name":"review-rules","configMap":{"name":"access-review-rules"}}]')"
 same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \
   '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
-  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
+  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"openbao-listener-ca","mountPath":"/etc/openbao-listener-ca","readOnly":true},' \
+  '{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
 # The review rules (ACC-202): the chart's rule file byte for byte at the key the
 # flag's file is, and its checksum on the pod, which rolls it on a change.
 yq 'select(.kind == "ConfigMap" and .metadata.name == "access-review-rules")' "$TMP/slot-render.yaml" > "$TMP/rules-cm.yaml"
@@ -224,7 +228,7 @@ same "the ConfigMap's rules.yaml is files/review-rules.yaml" \
   "$(yq -N ".data[\"rules.yaml\"] == load_str(\"$chart_dir/files/review-rules.yaml\")" "$TMP/rules-cm.yaml")" "true"
 same "the keys of the rules ConfigMap" "$(yq -N -o=json -I=0 '.data | keys' "$TMP/rules-cm.yaml")" '["rules.yaml"]'
 same "the pod's annotations" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/deploy.yaml")" \
-  "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\"}"
+  "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\",\"secrets.openova.io/recordings-binding\":\"mounted/data/guacamole/shared/binding-recordings/e2\"}"
 # The accounts each namespace may lend (ACC-222): empty by default (fails closed).
 rdp_of() { yq -N 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .data["accounts.yaml"]' "$1"; }
 same "the accounts.yaml of the values of slot 52" "$(rdp_of "$TMP/slot-render.yaml")" "{}"
@@ -273,7 +277,9 @@ REPOS=(guacd access-session-agent access-db-proxy access-tool-psql access-browse
 DIGESTS=("$GUACD" "$AGENT" "$DBPROXY" "$PSQL" "$BROWSER" "$DESKTOP")
 # ref <index> [registry]: the reference of that image the chart renders.
 ref() { echo "${2:-ghcr.io}/openova-io/openova/${REPOS[$1]}@${DIGESTS[$1]}"; }
-# envs [registry] <index>...: the controller's environment of those images, in that order.
+# envs [registry] <index>...: the controller's environment of those images, in
+# that order, and after them the pull secrets of the session pods (PULL).
+PULL=ghcr-pull
 envs() {
   local reg="$1" out="" sep="" i
   shift
@@ -281,6 +287,7 @@ envs() {
     out+="$sep{\"name\":\"ACCESS_IMAGE_${VARS[$i]}\",\"value\":\"$(ref "$i" "$reg")\"}"
     sep=","
   done
+  [ -z "$PULL" ] || out+="$sep{\"name\":\"ACCESS_SESSION_PULL_SECRETS\",\"value\":\"$PULL\"}"
   echo "[$out]"
 }
 render "$TMP/images.yaml"
@@ -290,6 +297,13 @@ same "the session images with global.imageRegistry" "$(env_of "$TMP/images-pivot
 render "$TMP/db-images-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works \
   --set access.session.images.guacd.digest= --set access.session.images.agent.digest= --set access.session.images.browser.digest=
 same "the images of kind database alone, with global.imageRegistry" "$(env_of "$TMP/db-images-pivot.yaml")" "$(envs registry.t1.omani.works 2 3 5)"
+# The pull secrets of the session pods: other names, in their order, and none.
+render "$TMP/session-pull.yaml" --set-json 'access.session.imagePullSecrets=[{"name":"own-registry"},{"name":"second"}]'
+same "the session pull secrets of another name" "$(env_of "$TMP/session-pull.yaml")" "$(PULL=own-registry,second && envs "" 0 1 2 3 4 5)"
+same "the controller's own pull secret beside them" \
+  "$(yq -N -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.imagePullSecrets' "$TMP/session-pull.yaml")" '[{"name":"ghcr-pull"}]'
+render "$TMP/session-no-pull.yaml" --set-json 'access.session.imagePullSecrets=[]'
+same "the environment with no session pull secret" "$(env_of "$TMP/session-no-pull.yaml")" "$(PULL='' && envs "" 0 1 2 3 4 5)"
 # A case for each image: with no digest of it the controller gets the other
 # five, and with its digest alone that one.
 for i in 0 1 2 3 4 5; do
@@ -524,12 +538,14 @@ same "the mount class of the recordings, but its objects" "$(yq -N -o=json -I=0 
 # The path slot 63 writes the binding to, for the Context of namespace guacamole.
 bucket_path="$(yq -N 'select(.kind == "HelmRelease") | .spec.values.buckets[] | select(.consumer.namespace == "guacamole") | .binding.path' \
   "$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml")"
-same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e1"
+same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e2"
 same "the files the mount class mounts" "$(yq -N '.spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/spc.yaml")" \
   "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $bucket_path $k"; done)"
-render "$TMP/binding-e2.yaml" --set access.recording.binding=binding-recordings/e2
-same "the paths with the binding's version e2" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e2.yaml" | LC_ALL=C sort -u)" \
-  "mounted/data/guacamole/shared/binding-recordings/e2"
+render "$TMP/binding-e3.yaml" --set access.recording.binding=binding-recordings/e3
+same "the paths with the binding's version e3" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e3.yaml" | LC_ALL=C sort -u)" \
+  "mounted/data/guacamole/shared/binding-recordings/e3"
+same "the controller's Pod rolls with the binding's version" "$(yq -N 'select(.kind == "Deployment" and .metadata.name == "access-controller") | .spec.template.metadata.annotations["secrets.openova.io/recordings-binding"]' "$TMP/binding-e3.yaml")" \
+  "mounted/data/guacamole/shared/binding-recordings/e3"
 for bad in binding-evidence/e1 binding-recordings/e0 binding-recordings/e1/x ../binding-recordings/e1 ""; do
   if render "$TMP/bad-binding.yaml" --set "access.recording.binding=$bad" 2> "$TMP/bad-binding.err"; then
     fail "the binding [$bad] rendered"
@@ -537,11 +553,18 @@ for bad in binding-evidence/e1 binding-recordings/e0 binding-recordings/e1/x ../
   grep -qF "access.recording.binding \"$bad\" is not binding-recordings/e<N>" "$TMP/bad-binding.err" || fail "the binding [$bad] failed for another reason: $(cat "$TMP/bad-binding.err")"
   echo "PASS: the binding [$bad] fails the render"
 done
-if render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= 2> "$TMP/no-bao.err"; then
-  fail "no OpenBao address rendered"
-fi
-grep -qF 'access.recording.openbaoAddress is empty' "$TMP/no-bao.err" || fail "no OpenBao address failed for another reason: $(cat "$TMP/no-bao.err")"
-echo "PASS: no OpenBao address fails the render"
+# An empty OpenBao address is the store's address at the listener stage (SEC-330),
+# in the mount class and in the controller's flag alike.
+bao_of() {
+  echo "$(yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "access-recordings") | .spec.parameters.openbaoAddress' "$1")" \
+    "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[].args[]? | select(test("^--openbao-address="))' "$1")"
+}
+render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= --set global.openbaoListenerStage=tls
+same "an empty OpenBao address at stage tls" "$(bao_of "$TMP/no-bao.yaml")" \
+  "https://openbao.openbao.svc.cluster.local:8202 --openbao-address=https://openbao.openbao.svc.cluster.local:8202"
+render "$TMP/plain-bao.yaml" --set access.recording.openbaoAddress= --set global.openbaoListenerStage=both-clients-plain
+same "an empty OpenBao address at stage both-clients-plain" "$(bao_of "$TMP/plain-bao.yaml")" \
+  "http://openbao.openbao.svc.cluster.local:8200 --openbao-address=http://openbao.openbao.svc.cluster.local:8200"
 
 # 13. The disposition of a finding (ACC-204): the broker takes it from the one
 # account catalyst-api runs as, in the namespace slot 13 installs it to, and
@@ -594,6 +617,8 @@ same "the renderer's image" "$(fr '.containers[0].image')" "\"ghcr.io/openova-io
 same "the renderer's flags" "$(fr '.containers[0].args')" \
   '["--address=:8090","--recording-binding-dir=/bindings/recordings","--caller=system:serviceaccount:guacamole:access-controller"]'
 same "the renderer's replicas and strategy" "$(yq -N '(.spec.replicas | tostring) + " " + .spec.strategy.type' "$TMP/frame-deploy.yaml")" "1 Recreate"
+same "the renderer's Pod rolls with the binding's version" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/frame-deploy.yaml")" \
+  '{"secrets.openova.io/recordings-binding":"mounted/data/guacamole/shared/binding-recordings/e2"}'
 same "the renderer's account" "$(fr '.serviceAccountName')" '"access-frame-renderer"'
 same "the renderer's memory limit" "$(fr '.containers[0].resources.limits.memory')" '"1Gi"'
 same "the renderer's container security" "$(fr '.containers[0].securityContext')" \
@@ -625,7 +650,8 @@ fi
 grep -qF 'access.frameRenderer.image.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-frame.err" || fail "the renderer's digest latest failed for another reason: $(cat "$TMP/bad-frame.err")"
 echo "PASS: the renderer's digest latest fails the render"
 # Its network rules (bp-network-policies): the controller and the kubelet in on
-# 8090, out to the S3 gateway alone; the S3 gateway lets in this pod of guacamole.
+# 8090, out to the S3 gateway alone; the S3 gateway lets in the controller, which writes
+# and seals the recordings, and this pod of guacamole, and no other of its pods.
 helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole,seaweedfs}" > "$TMP/allow-frame.yaml" \
   || fail "the network policies did not render for guacamole and seaweedfs"
 same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
@@ -635,7 +661,11 @@ same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name
     '"egress":[{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}]}')"
 same "who of guacamole reaches the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-seaweedfs") | .spec.ingress[] |
   select(.fromEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "guacamole") | .fromEndpoints' "$TMP/allow-frame.yaml")" \
-  '[{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+  '[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}},{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+same "the controller's way to the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
+  select(.endpointSelector.matchLabels["app.kubernetes.io/name"] == "access-controller") | .egress[] |
+  select(.toEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "seaweedfs")' "$TMP/allow-frame.yaml")" \
+  '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}'
 
 # 14. The nodes of the cluster (ACC-240).
 targets() { yq -N 'select(.kind == "AccessTarget") | .metadata.namespace + "/" + .metadata.name' "$1"; }

@@ -33,14 +33,16 @@
 # back end), bp-model-gateway-controller (slot 81a: the CRDs, the
 # controller and the Namespace) and bp-secrets-store-csi (slot 15b: the
 # driver that mounts the parent's key from OpenBao into the meter when the
-# back end upstream is on), each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
-# catalyst-api serves the signer key set: that release is suspended in every
-# other region (SECONDARY_HR_SUSPEND), so this one would never be Ready there
-# and the global Service model-gateway would never be made (the trap
-# 13d-bp-openova-mcp.yaml records). The install does not need catalyst-api: the
-# controller fetches the key set at run time and keeps it 5 minutes. The render
-# test (R11) fails on a dependency, direct or through another release, that the
-# kit suspends in some region or does not hold. The chart comes through the
+# back end upstream is on), each pinned to flux-system. Every one of them is
+# Ready in every region. And bp-catalyst-platform (slot 13), which brings the
+# definition the meter lists. That release is suspended in every other region
+# (SECONDARY_HR_SUSPEND) and never Ready there, so a plain dependency would keep
+# this one from ever starting there and the global Service model-gateway would
+# never be made (the trap 13d-bp-openova-mcp.yaml records). Its readyExpr takes
+# the suspended release as passed, where no meter runs, and asks for Ready of
+# the current generation where it is not suspended. The render test (R11) fails
+# on any other dependency, direct or through another release, that the kit
+# suspends in some region or does not hold. The chart comes through the
 # HelmRepository bp-flux of slot 03 (the same OCI registry).
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -67,23 +69,48 @@ spec:
       namespace: flux-system
     - name: bp-secrets-store-csi
       namespace: flux-system
+    - name: bp-catalyst-platform
+      namespace: flux-system
+      # helm-controller judges a readyExpr in place of its own Ready check, so
+      # the expression states that check itself.
+      readyExpr: >-
+        (has(dep.spec.suspend) && dep.spec.suspend) ||
+        (has(dep.status.observedGeneration) &&
+        dep.status.observedGeneration == dep.metadata.generation &&
+        has(dep.status.conditions) &&
+        dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'))
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.18
+      version: 0.1.21
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # The meter lists organizations.orgs.openova.io, a definition only
+  # bp-catalyst-platform (slot 13) brings, so this release starts after it
+  # (above). The install waits for its own workload only and is retried without
+  # end. tests/e2e/bootstrap-kit/later_definition_wait_test.go holds it.
   install:
-    timeout: 10m
+    timeout: 15m
     remediation:
-      retries: 5
+      retries: -1
   upgrade:
-    timeout: 10m
+    timeout: 15m
     remediation:
       retries: 3
+  # The function test: the meter is ready and the gateway judges a request.
+  # Its bound is the install timeout, stated once as
+  # values.functionTest.timeoutSeconds (docs/RUNBOOKS.md section 4.5).
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 15m
   values:
+    functionTest:
+      timeoutSeconds: 900
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     crdsAndController: false
     secondary: ${SECONDARY_HR_SUSPEND:=false}
     auth:
@@ -158,6 +185,27 @@ spec:
         upstreamModel: whisper-large-v3-turbo
         firstByteTimeoutSeconds: 120
         requestTimeoutSeconds: 120
+      # One model each by its name, for a caller that compares them (back end simulation only).
+      - name: opus
+        backend: simulation
+        upstreamModel: sim-opus
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: fable
+        backend: simulation
+        upstreamModel: sim-fable
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: sonnet
+        backend: simulation
+        upstreamModel: sim-sonnet
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: haiku
+        backend: simulation
+        upstreamModel: sim-haiku
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 600
     meter:
       replicas: 2
       spoolSize: 1Gi

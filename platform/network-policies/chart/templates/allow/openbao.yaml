@@ -7,20 +7,25 @@ page, the PKI bootstrap Job and the backup and restore-drill CronJobs.
 Ring 4; written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In, on 8200, the callers the openbao entry of bp-plane-isolation names with
-their lines (platform/plane-isolation/chart/values.yaml lines 100 to 216),
+their reasons (platform/plane-isolation/chart/values.yaml, allowIngressFrom),
 each of which has its egress rule in its own allow file or is not yet under
-default deny: catalyst-system, sso-bridge, cert-manager, org-services,
-seaweedfs, axon, powerdns, powerdns-admin, shared-data, crossplane-system
-and machine-ops (the two controllers' erase and the runner Jobs' read of an
+default deny: catalyst-system, notification, sso-bridge, cert-manager,
+org-services, seaweedfs, axon, powerdns-admin, shared-data, crossplane-system,
+platform (the setup Job of the mail server stores the login of the notice
+service's sender), ate-system (the birth Jobs of the agent platform, kit
+slot 86, write its CA and signing pools), model-gateway (the Job
+model-meter-upstream-key of slot 81), ops-records (the binder Job of slot 83),
+machine-ops (the two controllers' erase and the runner Jobs' read of an
 enrolment credential, INF-460; the controllers' egress rule is in
-allow/machine-ops.yaml) of this region; guacamole of this region, which that
-entry does not name (the
-access controller's login and SSH roles, bp-guacamole values.yaml line 131;
-its egress rule is the controller's pods entry of allow/guacamole.yaml);
+allow/machine-ops.yaml) and guacamole (the access controller's login, its
+signature of a recording's manifest, its SSH roles and its revocation of an
+ended session's token; its egress rule is the controller's pods entry of
+allow/guacamole.yaml) of this region;
 external-secrets-system, the OpenBao pods of the peer region
 (templates/peer-trust.yaml lines 83 to 151) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
-of either region; the Pods of the cutover's step ownership-pivot in namespace
+of either region; powerdns, of either region: the seed Job of the primary
+region logs in at every region's store for the zone-transfer key; the Pods of the cutover's step ownership-pivot in namespace
 catalyst (label cutover.openova.io/step=ownership-pivot; their egress rule is
 in allow/catalyst.yaml), which write the cloud's values into the store of
 every region (SOV-420; peer-trust.yaml lines 142 to 147 admit them from the
@@ -31,7 +36,8 @@ templates/_config.tpl line 915). The gateway serves bao.<sovereign FQDN>
 on 8200 and the landing page on 8080 (templates/httproute.yaml lines 78
 and 143); the kubelet probes 8200 (the server) and 8080 (the CSI provider,
 the landing page). cnpg-system, which the entry names "when used", has no
-line that dials OpenBao and no rule.
+line that dials OpenBao and no rule. tests/openbao-callers.sh holds this list
+against that entry.
 Out: the API server (the kubernetes auth method's TokenReview,
 templates/auth-delegator-rbac.yaml; the reconciler and the Jobs); OpenBao of
 the peer region on 8200 (the key discovery of jwt-peer-<peer>, peer-trust.yaml
@@ -50,27 +56,32 @@ app.kubernetes.io/name=openbao, component=server) read the discovery
 document of the realm at auth.<sovereign FQDN> through the gateway (the
 issuer the sign-on bridge writes, platform/sso-bridge/chart/templates/
 configmap-reconciler.yaml line 384, set by templates/
-sso-configure-deployment.yaml line 219).
+sso-configure-deployment.yaml line 219). The pods of the CronJob
+openbao-listener-ca (label app.kubernetes.io/name=openbao-listener-ca,
+templates/listener-ca.yaml, SEC-330) read each peer region's listener CA at
+https://bao-<peer>.<sovereign FQDN>/v1/pki/issuer/openbao-listener/pem
+through the peer's gateway on 443 (templates/httproute.yaml); the API server
+rule above covers their write of the two ConfigMaps.
 */ -}}
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
-      {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}
+      {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" "powerdns" }}
       - {matchLabels: {io.kubernetes.pod.namespace: {{ . }}}, matchExpressions: [{{ toJson $both }}]}
       {{- end }}
       - {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}, matchExpressions: [{{ toJson $both }}]}
       - {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {{ toJson $both }}]}
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEntities: [ingress, host, remote-node]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}, {port: "8080", protocol: TCP}]}]
 egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}, matchExpressions: [{{ toJson $both }}]}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
@@ -85,5 +96,13 @@ pods:
       {{- end }}
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: openbao-listener-ca}
+    egress:
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchPattern: {{ printf "*.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}

@@ -30,6 +30,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/rungroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/startgate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -71,6 +72,8 @@ type Handler struct {
 	loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
+	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
+	WiringGit crossregion.GitWiring
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +
@@ -128,6 +131,7 @@ type Handler struct {
 	// observable side effect is the persist. Join with WaitOrphanReleases.
 	restored startgate.Gate
 
+	Provisioning rungroup.Group // the provisioning runs a create or a retry starts; the SIGTERM drain and tests join them (Wait)
 	// pdm — pool-domain-manager client. Required in production; tests can
 	// inject a fake via NewWithPDM. The default URL points at the in-cluster
 	// service FQDN so a stock Catalyst-Zero deployment "just works" without
@@ -356,6 +360,10 @@ type Handler struct {
 	// exercised in milliseconds; production leaves both at zero.
 	clusterMeshStartupRetryInterval time.Duration
 	clusterMeshStartupRetryBudget   time.Duration
+
+	// convergedLateInterval: the pause between two passes of
+	// convergedLateLoop; zero = latehandover.DefaultInterval.
+	convergedLateInterval time.Duration
 
 	// handoverCertWaitTimeout / handoverCertPollInterval — runtime knobs
 	// for the loop that waits for the sovereign-wildcard-tls Certificate
@@ -885,6 +893,9 @@ func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 // user identity (default X-Forwarded-User).
 func (h *Handler) SetK8sCache(f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.k8sCache = f
+	if f != nil {
+		f.SetChildren(func() []string { return childDeployments(h) })
+	}
 	h.sarCache = sar
 	h.k8sUserHeader = userHeader
 	// The Job watch closes the runs of the Jobs page (internal/jobwatch).
@@ -939,6 +950,9 @@ func (h *Handler) GetHandoverSigner() *handoverjwt.Signer { return h.handoverSig
 // SetOpenovaKC wires the openova-realm Keycloak client (PIN auth, #688).
 // Called by main.go at startup when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
 func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
+
+// PowerDNSZones gives the client SetPowerDNSZoneClient wired, or nil.
+func PowerDNSZones(h *Handler) powerdnsZoneClient { return h.powerdnsZoneClient }
 
 // SetPowerDNSZoneClient wires the multi-zone PowerDNS client used by the
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at

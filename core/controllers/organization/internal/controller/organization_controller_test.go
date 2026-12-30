@@ -59,6 +59,9 @@ type fakeKeycloak struct {
 	groupID   string
 	groupPath string
 
+	members    map[string][]string // group id -> e-mails last given
+	membersErr error               // when set, EnsureGroupMembers returns it
+
 	// Per-Org realm surface (#3084 Part 2).
 	realms           map[string]bool // realm name -> exists
 	realmEnsureCalls int
@@ -83,6 +86,19 @@ type fakeKeycloak struct {
 	profileApplyCalls int
 	profiles          map[string]RealmProfile
 	profileApplyErr   error // when set, ApplyRealmProfile returns it
+}
+
+func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.membersErr != nil {
+		return f.membersErr
+	}
+	if f.members == nil {
+		f.members = map[string][]string{}
+	}
+	f.members[groupID] = emails
+	return nil
 }
 
 func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
@@ -599,6 +615,9 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
 		Offer:                     staticOffer{doc: offer.Default()},
+		Registry:                  &variablesDocument{},
+
+		OpenBaoListenerStage: "tls",
 	}
 	return r, gs, kc
 }
@@ -1174,14 +1193,22 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
 	// The handover rule (rule[1]) routes BOTH /auth/handover and
-	// /auth/org-handover to catalyst-api.
+	// /auth/org-handover to catalyst-api, and the browser step of the sign-in
+	// bridge, which reads the member's session on this host.
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
-	var sawOrgHandover bool
+	var sawOrgHandover, sawBridge bool
 	for _, m := range handoverMatches {
 		p, _, _ := unstructured.NestedString(m.(map[string]any), "path", "value")
+		kind, _, _ := unstructured.NestedString(m.(map[string]any), "path", "type")
 		if p == "/auth/org-handover" {
 			sawOrgHandover = true
 		}
+		if p == "/oidc/auth" && kind == "Exact" {
+			sawBridge = true
+		}
+	}
+	if !sawBridge {
+		t.Errorf("console route must route exactly /oidc/auth to catalyst-api, matches=%v", handoverMatches)
 	}
 	if !sawOrgHandover {
 		t.Errorf("console route MUST route /auth/org-handover to catalyst-api (#4182), matches=%v", handoverMatches)

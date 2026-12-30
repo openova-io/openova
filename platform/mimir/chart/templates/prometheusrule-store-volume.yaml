@@ -1,0 +1,43 @@
+{{- /*
+PrometheusRule: a volume of the metric store is filling.
+
+A full volume of the ingester does not heal by itself: the head can no longer
+be compacted, the write-ahead log is never cut, and the store refuses every
+sample from then on. So the alert fires at a share of the volume that leaves
+time to enlarge it (.Values.storeVolumeRules.threshold).
+
+The series are the kubelet's, read by the collector of each node
+(platform/opentelemetry/chart/values.yaml, job kubelet-volumes). The rule loader
+of this chart hands the rule to the ruler; the labels entity_kind and
+entity_name name the volume claim (ADR-0035 O7).
+*/ -}}
+{{- $r := .Values.storeVolumeRules -}}
+{{- if and $r.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "bp-mimir.fullname" . }}-store-volume
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: metric-store-volume
+      interval: 1m
+      rules:
+        - alert: MetricStoreVolumeFilling
+          expr: |
+            max by (namespace, persistentvolumeclaim) (
+              kubelet_volume_stats_used_bytes{namespace="{{ .Release.Namespace }}"}
+              /
+              kubelet_volume_stats_capacity_bytes{namespace="{{ .Release.Namespace }}"}
+            ) > {{ $r.threshold }}
+          for: {{ $r.for | quote }}
+          labels:
+            severity: {{ $r.severity | quote }}
+            entity_kind: PersistentVolumeClaim
+            entity_name: "{{ "{{" }} $labels.persistentvolumeclaim {{ "}}" }}"
+          annotations:
+            summary: "Volume {{ "{{" }} $labels.persistentvolumeclaim {{ "}}" }} of the metric store is filling"
+            description: "{{ "{{" }} $value | humanizePercentage {{ "}}" }} of the volume is in use. A full volume stops the store: enlarge the claim before it is full."
+{{- end }}

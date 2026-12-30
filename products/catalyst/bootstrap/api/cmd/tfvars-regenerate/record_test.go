@@ -29,6 +29,7 @@ var credentialFields = map[string]string{
 	"ObjectStorageAccessKey": "the Object Storage access key",
 	"ObjectStorageSecretKey": "the Object Storage secret key",
 	"ModelUpstreamKey":       "the virtual key of the parent's model gateway issued for the child",
+	"CredentialsByProvider":  "the cloud credentials of each provider the regions name: Validate folds the home provider's entry into Credentials, which the record redacts",
 }
 
 // readEachRun names the fields of provisioner.Request that a deployment record
@@ -36,14 +37,17 @@ var credentialFields = map[string]string{
 // reason: the record's JSON holds none of their values and they come back
 // unset.
 var readEachRun = map[string]string{
-	"OwnDoc": "the one read of the parent's own variables document of a create or a run (SOV-810): every run reads it again, so the record holds none of it",
+	"OwnDoc":   "the one read of the parent's own variables document of a create or a run (SOV-810): every run reads it again, so the record holds none of it",
+	"Recorded": "the regions and the directory that every wipe reads from the record's own regions for the provider group it destroys, so the record holds no second copy",
 }
 
 // notSetByRequest names the fields that request() cannot set, each with its
 // reason. TestTheRecordKeepsEveryFieldButTheCredentials covers them.
 var notSetByRequest = map[string]string{
-	"Installation": "the command reads no installation document (provisioner.ReadInstallation is not set in it), so a request that names one cannot be rebuilt",
-	"OwnDoc":       "rebuild sets the command's one read of the parent's document, not the record; TestRebuildGivesBackTheRequest checks it is that read",
+	"Installation":          "the command reads no installation document (provisioner.ReadInstallation is not set in it), so a request that names one cannot be rebuilt",
+	"OwnDoc":                "rebuild sets the command's one read of the parent's document, not the record; TestRebuildGivesBackTheRequest checks it is that read",
+	"Recorded":              "only an adapter's Wipe sets it, on the request of a destroy; this command destroys nothing",
+	"CredentialsByProvider": "a valid request names one provider, and Validate folds that provider's entry into Credentials and refuses an entry of any other, so the field is empty after Validate",
 }
 
 // filled sets v, and every exported field beneath it, to a value that is not
@@ -201,7 +205,7 @@ func TestRebuildGivesBackTheRequest(t *testing.T) {
 				}
 			}
 			doc := &provisioner.OwnDocResult{}
-			got, err := rebuild(context.Background(), rec, k, file, doc)
+			got, err := rebuild(context.Background(), rec, k, []map[string]any{file}, doc)
 			if err != nil {
 				t.Fatalf("rebuild: %v", err)
 			}

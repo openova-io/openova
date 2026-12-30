@@ -24,8 +24,8 @@ helm template sovereign-tls-vars . --namespace flux-system --set global.sovereig
 keys="$(python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print(" ".join(d["data"]))' "$TMP/configmap.yaml")"
 grep -q -F "value: \"$keys\"" "$TMP/fqdn.yaml" || fail "the test does not read exactly the keys the ConfigMap declares ($keys)"
 grep -q -F 'resourceNames: ["sovereign-tls-vars"]' "$TMP/fqdn.yaml" || fail "the test Role is not limited to the ConfigMap sovereign-tls-vars"
-python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); sys.exit(0 if all(v.startswith("[{") for v in d["data"].values()) else 1)' "$TMP/configmap.yaml" \
-  || fail "the rendered ConfigMap holds a key that is not a listener list"
+python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); sys.exit(0 if all(v.isdigit() if k == "SHARED_GATEWAY_HTTP_PORT" else v.startswith("[{") for k, v in d["data"].items()) else 1)' "$TMP/configmap.yaml" \
+  || fail "the rendered ConfigMap holds a key that is neither a listener list nor the plain-HTTP port"
 
 echo "[function-test] Case 2: no Sovereign FQDN renders no test"
 helm template sovereign-tls-vars . --namespace flux-system > "$TMP/nofqdn.yaml"

@@ -78,6 +78,17 @@ run "three_replicas" {
   }
 }
 
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot and stops those the stock image has already started.
+run "every_node_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = try(jsonencode(yamldecode(huaweicloud_compute_instance.node[0].user_data).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "A node does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+}
+
 # The join: the install line names the region's server, the join token, the
 # bootstrap module's k3s release, the pool's labels and taints after the
 # module's own (provider, region, role, pool, topology) and the 1.35 gates.
@@ -116,7 +127,7 @@ run "no_feature_gates_below_k3s_1_35" {
 }
 
 # The node registry file follows the variables document as on the bootstrap
-# workers: each proxy name lists the Sovereign's registry then its origin,
+# workers: each proxy name lists its origin then the Sovereign's registry,
 # with the rewrite to its project; the origin host and "*" have entries; the
 # robot logs in to the origin that serves a proxy project.
 run "node_registry_file" {
@@ -128,26 +139,92 @@ run "node_registry_file" {
       configs = { "registry.parent.example.test" = { auth = { username = "robot$openova-bot", password = "robottoken0123" } } }
       mirrors = {
         "*"                            = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                    = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "ghcr.io"                      = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
-        "registry.parent.example.test" = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"] }
+        "docker.io"                    = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "ghcr.io"                      = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "registry.parent.example.test" = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"] }
         "registry.sov.example.test"    = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"              = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"              = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "The node registry file does not follow the variables document as the bootstrap workers' file does."
   }
 }
 
+# SOV-677: a node born after the switch. The bootstrap's inputs still say
+# origin, the region says local, and that is enough: every address in the file
+# is the Sovereign's own registry and no login stands in it, so the login a pod
+# brings for a public name goes to no other registry.
+run "node_registry_file_after_the_switch" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+  }
+
+  assert {
+    condition = jsonencode(yamldecode(one([for f in yamldecode(huaweicloud_compute_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+      configs = {}
+      mirrors = {
+        "*"                         = { endpoint = ["https://registry.sov.example.test"] }
+        "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
+      }
+    })
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login of the origin."
+  }
+}
+
+# The other order: the inputs say local already (the ownership pivot wrote
+# them) and the region's value is still the one from before the switch, because
+# its Composition has not been applied again yet. The switch goes one way, so
+# the node asks no other registry.
+run "node_registry_file_while_the_region_still_says_origin" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "origin"
+    variables = {
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      SOVEREIGN_CONSUME            = "local"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+      ORIGIN_REGISTRY_SCHEME       = "https"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      ORIGIN_PROXY_ENDPOINTS_JSON  = "{\"xpkg.upbound.io\":\"https://xpkg.example.test\"}"
+      HANDOVER_AUTO                = "false"
+    }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(huaweicloud_compute_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
+  }
+}
+
+run "sovereign_consume_of_another_word_refused" {
+  command = plan
+  variables { sovereign_consume = "both" }
+  expect_failures = [var.sovereign_consume]
+}
+
 # The rule that builds the registry file is the bootstrap module's, to the
-# character: a change to one is a change to both.
+# character but for the region's own SOVEREIGN_CONSUME (sovereign_consume): a
+# change to one is a change to both. The mirrors template lies
+# beside this module because a Workspace fetches this folder alone; it is the
+# copy of the one the bootstrap modules read.
 run "node_registry_rule_is_the_bootstrap_modules" {
   command = plan
   variables { replicas = 0 }
 
   assert {
-    condition     = regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")) == regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf"))
+    condition     = replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")), "/../_shared/node-registry-mirrors.tftpl", "/node-registry-mirrors.tftpl") == replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf")), "var.sovereign_consume != \"local\" && ", "")
     error_message = "The node registry rule of this module differs from that of the bootstrap module (../../main.tf): copy it again."
+  }
+
+  assert {
+    condition     = file("${path.module}/node-registry-mirrors.tftpl") == file("${path.module}/../../../_shared/node-registry-mirrors.tftpl")
+    error_message = "node-registry-mirrors.tftpl of this module differs from infra/providers/_shared/node-registry-mirrors.tftpl: copy it again."
   }
 }
 

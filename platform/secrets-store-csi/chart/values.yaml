@@ -30,6 +30,12 @@ secrets-store-csi-driver:
     image:
       repository: harbor.openova.io/proxy-k8s/csi-secrets-store/driver
       tag: v1.6.2
+    # The driver uses 1m CPU; upstream asks 50m for it on every machine
+    # (rule and ceiling: tools/guards/cmd/kit-policies/agents.go). The rest are upstream's values.
+    driver:
+      resources:
+        requests: { cpu: 10m, memory: 100Mi }
+        limits: { cpu: 200m, memory: 200Mi }
     crds:
       enabled: true
       image:
@@ -57,4 +63,5 @@ secrets-store-csi-driver:
 # slot 15b; without it T is 300.
 functionTest:
   namespace: openbao
-  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  openbaoAddress: ""

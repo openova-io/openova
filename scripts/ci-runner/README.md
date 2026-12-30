@@ -35,19 +35,32 @@ are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seco
 since the last start. A light workflow first waits for the run of the same workflow that goes
 on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the install check
 `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
-on the machine itself, one at a time.
+on a machine itself, one at a time on each machine.
+
+**Where a host workflow runs.** All host workflows of a head queue at once, each on the machine
+where it starts soonest (`host-run.sh`, `pick-host.sh`: fewest host workflows running and waiting
+(a release chain that runs there counts as one, and so does a workflow of the same run that was just
+sent there), memory over the floor, no light workflow waiting, then the load; the head's own machine unless
+another is better). A machine with less than `OWNCI_MIN_DISK_GB` (40) of free disk is passed over.
+Choosing takes nothing: the one place of a machine is `host.lock`, taken by that
+machine's own admission, so a machine never runs two and the cleanup of the local pack's leftovers
+meets no other. A host workflow that waits looks every `OWNCI_HOST_REPICK` (120) seconds for a
+machine where it would start now; it then gives its ticket up itself (exit 77, nothing of it has
+run) and is placed again. Its age goes with it. Before each new placement there is a pause that grows to a
+minute, and after `OWNCI_HOST_MOVES` (20) moves the workflow ends with an error that says so.
 
 **Priority, light first (the install-after-merge rule: the install is judged on main after merges and gates no merge).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
-install starts only when no light workflow waits there, or when its own ticket has waited
-`OWNCI_HOST_MAX_WAIT` (1200) seconds (on 17 December the light queue was never empty and the
+install starts only when no light workflow waits there, or when the head's host work has waited
+`OWNCI_HOST_MAX_WAIT` (1200) seconds, once for all host workflows of the head (`OWNCI_HOST_SINCE`; on 17 December the light queue was never empty and the
 host workflows the merge gate needs waited for hours); up to 14 light workflows run on a
 machine without an install, 6 beside one. A heavy workflow (`heavy-workflows.txt`:
 `<workflow> <others>`; `test-bootstrap-api-integration.yaml` with 6) starts only when at most
 `<others>` light workflows run, and while it runs the machine takes no more than that; a light
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
-checks the gap between starts and both of these rules. `ci-gate` judges the light jobs alone and names the
+checks the gap between starts and both of these rules, `test-host-place.sh` the place of a host
+workflow. `ci-gate` judges the light jobs alone and names the
 install's state in its description (`ownci gate -exclude`); it is posted when the light
 workflows have ended, and again when the install has. Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -58,16 +71,87 @@ workflow runs for several pull requests at once; the steps read the original nam
 machine run no head and no install: `run-pr.sh` of the install machines hands it their light
 workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a
 unit of its own in that machine's queue, the priority file first, and its output, job logs and
-results come back; when it does not answer, the workflow runs where its head runs). Its limits
+results come back; when it does not answer, the workflow runs where its head runs). The unit there runs under a
+lease: every look of `light-remote.sh` renews it, and a unit whose lease nobody renewed for
+`OWNCI_LIGHT_LOST` (180) seconds ends by itself, so a run whose first machine is gone keeps no
+machine busy. The first machine gives up after the looks of the same time, which can take up to
+about 280 seconds; when the contact is back before that and the lease has ended the unit, the
+workflow runs again on the first machine too, and nothing of the ended one's results is taken. Its limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
-not started yet to it.
+not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
+that systemd has unloaded answers with status 0.
+
+**The newest result wins.** A workflow may run twice for one head: by name, while the head's whole
+run goes on, or on two machines. Each try writes its part of a check, with the time the try
+began, into the ledger of the first machine (`/var/lib/ci/ledger/`, `ownci ledger`); the state of a
+check is made from the newest try of each workflow that has a part in it, whoever posts, also at
+the end of a run (`ownci restate`), and is read again after the post until it is what the ledger
+says. `ownci gate` reads the head's statuses once more after its own post in the same way. A machine that
+cannot reach the ledger posts from what it knows itself: a watcher asks it for 5 seconds at most and,
+without an answer, not again. The end of the run asks afresh, records every result, compares the
+statuses of the commit with the results and posts what is missing, so a posting that failed is
+repeated, with the ledger or without it. A result that was posted after the try began and that the
+ledger does not have is left, because a newer run that could not reach the ledger may have posted
+it. A "pending" ends with the start of its try (`; try <Unix milliseconds>`): the result of that try
+or of a newer one covers it; at the end of a run that of an older one never does. (The watcher of an
+older run posts without that look; the mark below holds the gate meanwhile.) A green gives way at the
+end of a run when the newest result in the ledger is no green. A check that several workflows share
+is always written from its parts. The machines' clocks must agree: the time a try began decides
+which is newer.
+
+The ledger keeps the newest result and the newest waiting try as two entries. A later try that
+waits or runs shows the check as pending, and `ownci gate` counts it as not ended; it never erases
+the result, so an older green cannot come out over a newer red. The wait ends with the try's own
+result, with `ownci unrun` (`error`) when its workflow ended without one, or when the poll starts
+a lost run again. The entry of `ownci queue` is as old as its run, so that the error of a workflow
+that never started ends it; the time in its text is the time it was queued. A try that was killed with nobody left to report it ends after
+`OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
+the newest result counts again, or `error` where there is none.
+
+**A result that is not in the ledger.** When a try reports without the ledger, nobody can tell later
+whether an older run's green stands over its red. The commit then says so itself, in one status for
+each workflow, `ownci ledger (<workflow file>)`, which the gate judges like every other (for an
+install check it is left out, as the check is, unless another job of its workflow is selected too):
+
+| State | It means | What to do |
+|---|---|---|
+| `pending` | A try works without the ledger. `ci-gate` is not `success` until it ends, whatever an older run posts | Wait for the end of the run |
+| `success` | The end of the run reached the ledger: its results are recorded and posted from there | Nothing |
+| `error` "run this workflow again" | The run ended and the ledger did not answer then either. No check of that workflow can be trusted, also a green one | Look why the first machine does not answer (the run's output has "posting without the ledger:" and the reason), then run that workflow once more: `run-pr.sh <pr> <workflow file>`, or the whole head |
+
+One run again that reaches the ledger ends the error, green or red by its own results; the end of an
+older run never does. No run starts by itself for a mark: when one stays `error`, or `pending` while
+no run of the head is alive (a run by name was killed), a person runs that workflow once more with
+`run-pr.sh <pr> <workflow file>`. An `error` that `end-run.sh` wrote ends only with a run that began
+after it. The price of an outage that lasts to the end of a run is that one run again for
+each workflow that reported during it.
+
+**A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
+result of every job it was selected for. A job without one gets the status `error` "the workflow
+did not run:" with the first line of the workflow's output (or "the workflow ended (exit N)
+without judging this job:" with the last line, when act had begun), and the log of the run says
+that the workflow failed. Nothing is run again by itself. A run that was stopped is left as it is.
+A stopped workflow ends with 143 on every machine; one that was stopped on another machine while its
+run goes on gets `error` "the workflow was stopped on <machine>".
+
+**Programs of the machine.** The host workflows (`host-jobs.txt`) run on the machine, beside the
+light workflows of other pull requests. One that needs a program in `/usr/local/bin` writes it
+there under a name that starts with a dot and renames it into place, and only when the version is
+not there yet: a program that is open for writing cannot be started ("Text file busy").
 
 **Time limits.** A job that runs longer than its `timeout-minutes` (90 minutes when its workflow
 sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
 the runner", the run of its workflow is stopped and its other unfinished jobs get `error` too;
 the logs stay. `end-run.sh <pid> <sha> <description>` ends a run by hand, by its own process
-tree.
+tree. A whole run of one workflow ends after the machine's limit (`OWNCI_WORKFLOW_TIMEOUT`,
+4 hours when unset); in push mode a line of `push-run.txt` may state its workflow's own limit as
+a second field, `<workflow> timeout=<n><s|m|h|d>` (`ownci timeout`), in place of the machine's
+for that workflow only, at most 12 hours (`maxTimeout`: a flight is hours, not days). A limit of
+zero, above the bound, not a whole number or in another unit, or any other malformed line or a
+workflow listed twice, refuses the run and fails `ownci publishes`: both read the list with the
+one parser, `parseRunList`. A workflow whose line states none, and every pull-request run, keeps
+the machine's limit.
 
 ## Registry caches (`regcache.sh`)
 
@@ -103,8 +187,8 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    step left out of a workflow (run from a copy). `selection-all.tsv` gives every decision.
 3. Writes the `pull_request` event (`synchronize`) from the pull request object of the API.
 4. Posts `pending` for every selected job and for `ci-gate`, then runs each workflow under act:
-   light workflows in a job container (`ownci/ubuntu:24.04`), host workflows on the machine. A
-   workflow runs once at a time on the machine (act names a job's container after the
+   light workflows in a job container (`ownci/ubuntu:24.04`), host workflows on a machine
+   itself, theirs or another (`host-run.sh`). A workflow runs once at a time on the machine (act names a job's container after the
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
@@ -175,13 +259,60 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   (`release-build`, `seed-repo`, `sovereign-object`): `sovereign-ops release-sync` and cutover
   steps 03 `closure-copy`, 05 `upstream-flip` and 07 `parent-release` ended "unknown
   subcommand" with exit 1.
-  `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
-  rotation of the release key, `docs/RUNBOOKS.md` 2.16). Every other
-  selected workflow is listed with its reason; a workflow that writes nothing (a check) is not
-  run in push mode.
+  Every other image a Sovereign runs is rebuilt by a push to its own paths the same way (the
+  list after `build-sovereign-ops.yaml`: `build-bp-fingate.yaml` and twelve more); before this
+  list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
+  tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
+  chart ships it off).
+  Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
+  so a push to their paths ended "not run here" and their images stayed old. Four that publish
+  are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party
+  packages, not an image built here), `foundation-gate-standing.yaml`,
+  `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
+  list: it reads every job of every workflow (a `packages` or `write-all` permission, a
+  `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
+  `docker/build-push-action`, a local action or reusable workflow that does one of these) and
+  fails, naming the workflow, when one that publishes is neither a run line nor a `#` line with
+  a reason. It runs on this repository as the job `runner-publishes` of
+  `test-ungated-trees.yaml`, on every pull request that changes `.github/workflows/` or
+  `scripts/ci-runner/`; the tool's own tests check the rule on trees they write.
+  `run-push.sh` asks the same rule when it names why a selected workflow was not run, so a
+  workflow whose first job is a test and whose second pushes is no longer called a check.
+  `release-key-resign.yaml` has no push trigger and runs only by `-dispatch`: it signs what a
+  release of `main` lists and what does not verify yet with the release key; `all=true` signs
+  every row again (step 5 of a rotation of the release key, `docs/RUNBOOKS.md` 2.16). Its line
+  gives it 12 hours, for a full matrix. So do `cut-release-candidate.yaml`
+  (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
+  `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
+  start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>
+  confirm_wipe=<the id of the deployment it wipes>` is the real flight; anything else, no
+  `confirm_wipe` or any other value, is a rehearsal that runs every read and check up to the
+  wipe, says in one line why it stopped, wipes nothing and ends green) and
+  `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
+  it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
+  of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
+  So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
+  runs the cloud-init size gate, stages its release and signs what it staged, and installs
+  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
+  candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
+  jobs `verdict` and `publish` are left out (`job-drop-push.txt`).
+  `foundation-gate.yaml` is not run here by itself: it needs a Sovereign's kubeconfigs from a
+  caller (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
+  from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
+  fresh Sovereign pull. It runs by `-dispatch warmup-bastion-harbor.yaml ref=<ref>` (the cut's
+  commit carries `[skip ci]`, so the cut needs it between its two dispatches) and as the job
+  `warmup-bastion-harbor` of `catalyst-build.yaml` and `blueprint-release.yaml`. Every build of an
+  image of the bootstrap kit runs it as its last job, `copy-to-parent-registry`, for the images it
+  has just published (`with: images:`): their pin is held on `release/pending`, so no list of `main`
+  names them yet. So every image built on `main` reaches that Harbor without a hand step. Until 21 December the runner left it
+  out, and from 2 December, when GitHub's machines stopped, no new image reached that Harbor.
+  Every other selected workflow is listed with its reason; a workflow that writes nothing (a
+  check) is not run in push mode.
 - **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`
   `refs/heads/main`); no commit status is written on `main`. Jobs listed in `job-drop-push.txt`
-  are left out: `warmup-bastion-harbor` (it writes to the bastion's Harbor; never run here).
+  are left out (the jobs `verdict` and `publish` of `release-train.yaml`), and a line for a file
+  that is not a workflow fails `ownci publishes`.
 - **Follow-ons.** In push mode the job image's `gh` (`image/gh-dispatch.sh`) records
   `gh workflow run ...` instead of calling GitHub, and the runner starts that workflow next, as a
   `workflow_dispatch` on `main`'s head (umbrella-follow's release of `bp-catalyst-platform`, the
@@ -197,8 +328,55 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `helm registry login`) at `OWNCI_REGISTRY_TOKEN`; `GITHUB_TOKEN` (what `github.token` is) is
   the runner's API token. `RELEASE_WRITER_KEY` is the runner's own deploy key
   `release-writer (ci-runner-1)`; `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD` are the
-  runner's release signing key (rotated by pull request 9494). The leak check runs on every
+  runner's release signing key (rotated by pull request 9494), handed only to the workflows whose
+  own file declares them (one line per workflow, not `*`). `BASTION_HARBOR_ROBOT_TOKEN`
+  (`/etc/ownci/bastion-harbor-robot.token`) is the robot of the parent cluster's Harbor:
+  `cut-release-candidate.yaml` copies the images its commit pins to that Harbor and then reads
+  it, both with it in its check 5,
+  `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml`,
+  `blueprint-release.yaml` and each image build of the kit receive it to pass to their warm-up job (a called workflow receives
+  only what its caller passes); each refuses to start while the file is missing or empty. The
+  warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which every caller passes as well. A name the
+  file writes in small letters (`secrets.bastion_harbor_robot_token`) is the line of that name in
+  capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
+  `release-train.yaml` read that Harbor with it in the candidate's check 5. The other workflows
+  that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
+  `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
+  given to every workflow (`*`); a signing name is given per workflow, to those whose file names
+  it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
+  a workflow whose file does not declare it. A line of `cut-release-candidate.yaml` (the one
+  workflow with a `dry_run` input) may end with `unless-dry-run`: a dispatch whose input
+  `dry_run` is `true` is then not handed that secret and its file is not needed, so a dry run of
+  the cut, whose lines carry it, starts on a runner that holds none of the cut's own files. The
+  mark on any other line, a build's or a `*` line, refuses the list: an event with `dry_run` true
+  would start that workflow without the secret and never check its file. A workflow's own line
+  for a name stands in for the `*` line of that name, which is how the cut's marked
+  `GITHUB_TOKEN` line keeps the API token from a dry cut. A dry cut is handed
+  `OWNCI_REGISTRY_TOKEN` and nothing else: its chart registry login reads the versions the
+  registry holds, and every step that pushes, signs or writes a branch is skipped by its own
+  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. Any other
+  run without a listed file stops before it starts ("is missing").
+  `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
+  (`parseSecrets`). The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.
+- **Variables (`push-vars.txt`).** A push or dispatch run gets `vars.<NAME>` values from one
+  root-owned file on the machine, `/etc/ownci/vars` (`NAME=value` lines, not secret, not writable
+  by group or others), only the names its workflow's line names (one line per workflow, never
+  `*`); `ownci vars` hands them to act as `--var NAME=value`. A pull-request run gets none, and
+  act always gets `/dev/null` as its secret, env, variable and input file, so a run cannot supply
+  its own. A missing file or a missing named variable stops the run before any job and names it.
+- **Flight store (`ownci flight`).** The small facts a flight hands to the gate dispatch after
+  it are kept on the machine, in `/dev/shm/ownci-train/flight` (a folder only its owner reads,
+  each fact mode `0400`, in a folder no one else can write). The store belongs to one run:
+  `begin -run <id>` makes it and records the run's id and the time (`.run`); `put -run <id> -name
+  <fact> -from <file|->` keeps a fact only in a store that run began; `get -run <id> -name <fact>
+  -to <file>` (never to the output) takes one only from the store of the run it was told to follow;
+  `end` overwrites and removes every fact. A store already there when a run begins is refused,
+  never reused and never removed: a run that did not finish left it, the message names the store,
+  the run that began it and when, and `ownci flight end -store <store>` removes it once a person
+  has read it. `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
+  API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
+  that runs on the machine itself (a host job) reaches that folder.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
   the rotated public half and that action, the runner puts them in each push run's checkout and
@@ -208,6 +386,22 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `@v4` where a workflow names `@v7` (the inputs the repository uses mean the same in both).
 - **Logs.** `/var/lib/ci/push/<commit>/`: one log per job, `results.tsv`, the run folders
   (checkout, event, selection, `out-<workflow>.txt`).
+- **The table.** `results.tsv` is only appended to; every line carries its try, and `ownci results`
+  judges the latest try. A matrix job that was never expanded has a line without a name (its job's
+  id): it is no row, and it does not pass until the job has run. A try that ended green writes a
+  last line `end`: a combination that only an earlier try had is then history (the second attempt
+  of a workflow that lists what is still to do has a smaller matrix), unless it failed there: a
+  failure stands until a later try has a result of that same combination. One that started and had
+  no end when the workflow was run again has a line `error`, which stands in the same way. Without
+  the line `end` it is pending, so an attempt that was cut short does not pass.
+- **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
+  the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
+  stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
+  usage, an unreadable file, or more than one chain in the log. 3: the chain has not written its
+  last word. 4: ended, but a job has no result. Only 0 lets a release go on. A chain that was
+  killed never writes a last word, so its log gives 3 for ever: on 3 the caller asks whether the
+  process or unit that runs the chain still runs. If it does, ask again later; if not, read the
+  log once more, and a 3 is then a stop.
 
 ## Install on a fresh machine (Ubuntu 24.04)
 
@@ -226,13 +420,14 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 ```sh
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
+printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
 
 **More machines** (ci-runner-2, ci-runner-3: same size, image, network and security group).
-One queue, on the first machine: `poll.sh` gives each head to one machine, whole (its light
-workflows and its install; its statuses written there, once per job), starts it there over
+One queue, on the first machine: `poll.sh` gives each head to one machine (its run and its gate are
+there; its light and host workflows run where there is room), starts it there over
 ssh on the private network and copies its logs back when it ends; a run lost with its machine
 is queued again (see the header of `poll.sh`). A whole run of a head claims it first, on the
 first machine of `/etc/ownci/machines` (`ownci claim`, `/var/lib/ci/claims/<pr>-<sha>`), from
@@ -259,6 +454,13 @@ pip's system install, builds `ownci` (Go, standard library only) and the job ima
 opened: act's artifact and cache servers listen on 127.0.0.1, and the runner creates no
 Kubernetes Service of type NodePort.
 
+The workflows of a release take OpenTofu from this store and read no outside site for it: their
+step runs `stored-tofu.sh`, which copies `/usr/local/bin/tofu`, compares the copy with
+`TOFU_BIN_SHA256` of `versions.env` and is red when the program is missing or another one.
+`run-workflow.sh` mounts the program, read only, into the light jobs of a push or a dispatch; a
+pull request's job gets no mount. A new OpenTofu version changes all three `TOFU_` values and
+needs `install.sh` on every machine before the next release.
+
 ## Deploying a merged runner change (`deploy-runner.sh`)
 
 The machines run the runner of `main`. A change is made in a small pull request off `main`,
@@ -272,18 +474,32 @@ poller copies no script or binary and logs a machine that runs another release. 
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
 when no `ownci-push-*` unit runs, or check that chain's verdict after.
 
+**A change under `scripts/ci-runner/image/` needs `install.sh` as well, on every machine.**
+`deploy-runner.sh` replaces the scripts and `ownci`; it does not build the job image
+(`ownci/ubuntu:24.04`), so the light jobs go on in the old one, with the old `gh`. After the
+deploy run `sh /opt/ownci/src/install.sh` on each machine of `/etc/ownci/machines`. A program that
+depends on what the image's `gh` can do asks it first (`gh api ownci/capabilities`, one word a
+line): the release cut refuses to start on a machine whose `gh` does not answer
+`tags-every-page`, because the older one gave the first 1000 versions of a chart as all of them.
+Give a new ability of `image/gh-dispatch.sh` a word there when a program needs it.
+
+The release holds `scripts/ci-runner` of the commit and nothing else of the repository, and the
+tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads only its module,
+`scripts/ci-runner` and what it writes, never the repository around it or the machine's state.
+`deploy-runner.sh --build <git dir> <ref> <folder>` is that build alone; the job
+`runner-tool-as-deployed` of `test-ungated-trees.yaml` runs it on every pull request that changes
+`scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
+tests read `../../../.github/workflows` and refused the release of its merge).
+
 ## What it does not cover
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
   never hold these statuses; it is not run, and `ownci gate` posts `ci-gate` in its place.
-- **`mirror-tofu-providers.yaml`** is not run: its job `publish` pushes absent provider
-  packages to ghcr.io on a pull request (no condition on the event), so its `test` and
-  `regenerate` jobs do not run here either.
 - **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
   `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
   workflows are not.
 - **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
-  release keys are only in push mode; the Harbor robot token nowhere): every step that uses
+  release keys and the Harbor robot token are only in push mode): every step that uses
   them is conditioned on another event, except where noted in a workflow's own log.
 - **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
   active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.

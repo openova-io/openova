@@ -122,8 +122,14 @@ type Read struct {
 // from the file's own folder, in the order of its lines: a path named twice is
 // there twice, the file itself never. comment is the line comment of the
 // file's language: "#" for a script, "//" for Go.
+//
+// A word that walks up from a variable ("$CHART_DIR/../blueprint.yaml") is
+// resolved from the file's folder and, failing that, from the folder above
+// it: the variable of a chart test holds its own folder (tests) or the chart
+// folder, and a read written from the chart folder was not seen before.
 func (t *Tree) Scan(file, src, comment string) []Read {
 	bases := []string{path.Dir(file)}
+	up := []string{path.Dir(file), path.Dir(path.Dir(file))}
 	var out []Read
 	for i, raw := range strings.Split(src, "\n") {
 		text := strings.TrimSpace(raw)
@@ -136,7 +142,11 @@ func (t *Tree) Scan(file, src, comment string) []Read {
 			text = StripGoComment(text)
 		}
 		for _, cand := range Candidates(text) {
-			p, ok := t.Resolve(cand, bases, false)
+			from := bases
+			if strings.HasPrefix(cand, "/../") {
+				from = up
+			}
+			p, ok := t.Resolve(cand, from, false)
 			if !ok || p == file {
 				continue
 			}
@@ -179,15 +189,42 @@ func Candidates(text string) []string {
 				continue
 			}
 		}
-		w = strings.TrimRight(w, ".,")
-		w = strings.TrimSuffix(w, "/...")
-		w = strings.TrimRight(w, "/")
-		if !strings.Contains(w, "/") || strings.Contains(w, "//") {
+		w = strings.TrimSuffix(strings.TrimRight(w, ","), "/...")
+		w = strings.TrimRight(trimPunct(w), "/")
+		if !strings.Contains(w, "/") || strings.Contains(w, "//") || walksUp(w) {
 			continue
 		}
 		out = append(out, w)
 	}
 	return out
+}
+
+// trimPunct removes the sentence's commas and dots after a word, never the
+// dots of a last segment . or .. ("$CHART_DIR/../../.." stays whole: trimmed,
+// it lost a level and read the chart's own Blueprint folder).
+func trimPunct(w string) string {
+	for {
+		t := strings.TrimRight(w, ",")
+		if seg := t[strings.LastIndex(t, "/")+1:]; seg != "" && strings.Trim(seg, ".") == "" && len(seg) <= 2 {
+			return t
+		}
+		if t = strings.TrimSuffix(t, "."); t == w {
+			return t
+		}
+		w = t
+	}
+}
+
+// walksUp reports whether every segment is . or ..: a walk up from the folder
+// a variable holds ("$CHART_DIR/../../.."), which names no path of its own;
+// the path the line reads follows it ("$(cd ... && pwd)/scripts/x.py").
+func walksUp(w string) bool {
+	for _, s := range strings.Split(strings.Trim(w, "/"), "/") {
+		if s != "." && s != ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // StripGoComment removes a // comment outside a Go string or rune.

@@ -87,6 +87,10 @@ spec:
     # rides the pod network. bp-cilium (slot 01) provides both.
     - name: bp-cilium
       namespace: flux-system
+    # The bundled mysql and redis bind volumes: a dependsOn waits without holding
+    # one of helm-controller's places, an install that waits for a volume holds one.
+    - name: storage-ready
+      namespace: flux-system
   chart:
     spec:
       chart: bp-dragonfly
@@ -99,7 +103,7 @@ spec:
       # set in values below). Every workload + initContainer carries non-zero
       # resources.requests for the host-ns Kyverno resource-requests Enforce
       # policy.
-      version: 0.1.7
+      version: 0.1.9
       sourceRef:
         kind: HelmRepository
         name: bp-dragonfly
@@ -122,7 +126,7 @@ spec:
       remediateLastFailure: true
   # The scheduler pings its redis once at start and exits when it does not
   # answer. After a node restart its Pod is created again while the redis
-  # master is still away (hw307 region a, 29 Nov 2026: 4 restarts in 100 s,
+  # master is still away (measured 29 Nov 2026: 4 restarts in 100 s,
   # gate check FND-G04). The upstream chart has one init container for it
   # (wait-for-manager) and no seam for another, so this patch appends
   # wait-for-redis after the render: the redis image the chart already runs,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,9 +59,10 @@ const topicProvisionEvents = "org.provision.events"
 
 // staleProvisionTimeout (#3898) is how long an in-flight provision row may go
 // without an updated_at refresh before the dedup collision path treats it as
-// abandoned and reaps it. The workflow refreshes updated_at on every step and
-// its longest single wait is 10 minutes (waitForHelmRelease / waitForVclusterApp),
-// so 30 minutes leaves a comfortable margin: a healthy provision is never
+// abandoned and reaps it. The workflow refreshes updated_at on every step, and
+// its longest step waits three times in a row: for the vCluster (10 minutes),
+// its DNS (150 seconds) and its kubeconfig (5 minutes), 17.5 minutes together.
+// 30 minutes leaves 12.5 minutes of margin: a healthy provision is never
 // reaped, but a row stranded by a Pod crash/roll is recovered well before a
 // human would notice the tenant wedged out of the funnel.
 const staleProvisionTimeout = 30 * time.Minute
@@ -479,6 +481,7 @@ type tenantDeletedData struct {
 // handleTenantDeleted removes what a deleted tenant owns, then reports it
 // removed:
 //
+//  0. Refuse an id and a slug that are not one Organization (namesItsOwn).
 //  1. Preempt the in-flight day-2 waits of the tenant (issue #99).
 //  2. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
@@ -503,6 +506,15 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Warn("tenant.deleted rejected — missing or malformed slug",
 			"tenant_id", data.ID, "slug", data.Slug)
 		return nil // #105
+	}
+	own, err := h.namesItsOwn(ctx, data)
+	if err != nil {
+		return err
+	}
+	if !own {
+		slog.Error("tenant.deleted refused: the launches of this Organization have another slug; nothing is removed",
+			"tenant_id", data.ID, "slug", data.Slug)
+		return nil
 	}
 	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
 
@@ -540,6 +552,19 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	return nil
 }
 
+// namesItsOwn: the id and the slug of a deletion belong to one Organization. The
+// provision records of the id say so; an id without one, such as the slug that
+// the Organization controller sends as the id, says nothing against it.
+func (h *Handler) namesItsOwn(ctx context.Context, data tenantDeletedData) (bool, error) {
+	launches, err := h.provisions().ListProvisionsByTenant(ctx, data.ID)
+	if err != nil {
+		return false, fmt.Errorf("tenant.deleted: read the launches of the Organization: %w", err)
+	}
+	return len(launches) == 0 || slices.ContainsFunc(launches, func(p store.Provision) bool {
+		return p.Subdomain == data.Slug
+	}), nil
+}
+
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {
 	var data orderPlacedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
@@ -568,7 +593,7 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 		"apps", data.Apps,
 		"app_configs_keys", appConfigsKeys(data.AppConfigs),
 	)
-	_, err := h.startProvisioning(ctx, data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain)
+	_, err := h.startProvisioning(ctx, data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain, "")
 	return err
 }
 
@@ -589,8 +614,21 @@ func appConfigsKeys(m map[string]map[string]any) []string {
 }
 
 // startProvisioning creates the provision record and kicks off the workflow
-// goroutine. Steps are laid out up front so the UI knows what to render.
-func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
+// goroutine. Steps are laid out up front so the UI knows what to render. run is
+// the mark of a launch again and empty for the first launch; a launch that was
+// refused, replaced or already started gets no workflow (decidedLaunch).
+func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, planID string, apps []string, subdomain, run string) (*store.Provision, error) {
+	rows, err := h.provisions().ListProvisionsByTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	unstarted := h.takeUnstarted(rows, orderID, run)
+	if p := decidedLaunch(rows, orderID, run); p != nil && unstarted == nil {
+		slog.Info("no workflow started: the launch is already decided",
+			"tenant_id", tenantID, "order_id", orderID, "provision_id", p.ID, "refused", p.Refused)
+		return p, nil
+	}
+
 	appNames := h.resolveAppNames(ctx)
 	appSlugs := h.resolveAppSlugs(ctx, apps)
 
@@ -620,6 +658,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		Status:    "provisioning",
 		Steps:     steps,
 		Progress:  0,
+		LaunchRun: run,
 	}
 
 	// #3744 — dedup the provision-create entrypoint. A credit-covered
@@ -628,14 +667,19 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	// workflow and the two near-simultaneous Gitea commits race on the shared
 	// org-tenants branch ("cannot lock ref"), marking the tenant failed even
 	// though the Org CR + winning commit land. dedupProvisionCreate is backed by
-	// a partial unique index on (tenant_id, in-flight status), so the second
-	// trigger collides and we return the already-running provision without
-	// forking a duplicate workflow — mirroring CreateJobIfAbsent's #71 dedup for
-	// day-2 Jobs. The decision is extracted into a pure helper so the exact
+	// the unique key of the launch (store.LaunchKeyOf), so the second trigger
+	// collides and we return the already-running provision without forking a
+	// duplicate workflow — mirroring CreateJobIfAbsent's #71 dedup for day-2
+	// Jobs. The decision is extracted into a pure helper so the exact
 	// double-fire → single-provision semantics are unit-testable without Mongo.
 	// The helper also folds in the #3898 stale-in-flight reap so a crashed/rolled
 	// provisioning Pod can't permanently wedge a tenant out of the #3376 funnel.
-	result, err := dedupProvisionCreate(ctx, h.Store, provision, tenantID)
+	//
+	// A row that an earlier delivery left without a workflow is taken up as it is.
+	result := dedupDecision{provision: unstarted, fork: true}
+	if unstarted == nil {
+		result, err = dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
+	}
 	if err != nil {
 		slog.Error("provision-create dedup failed", "tenant_id", tenantID, "error", err)
 		return nil, err
@@ -645,9 +689,18 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		// one just terminated). Return the existing record WITHOUT forking a
 		// second workflow — this is the load-bearing guard that stops the
 		// self-race that marked stranger redeems failed.
+		if run != "" && (result.provision == provision || result.provision.LaunchRun != run) {
+			// The row in the way is an earlier launch's: the event comes again
+			// and takes its place, or this launch would have no workflow at all.
+			return nil, fmt.Errorf("tenant %s: an earlier launch still holds the provision", tenantID)
+		}
 		slog.Info("duplicate provision dispatch — not forking a second workflow",
 			"tenant_id", tenantID, "provision_id", result.provision.ID)
 		return result.provision, nil
+	}
+	provision = result.provision
+	if yielded, err := h.yieldToDecided(ctx, provision); err != nil || yielded {
+		return provision, err
 	}
 
 	h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
@@ -655,22 +708,22 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		"plan_id":      planID,
 	})
 
-	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(steps))
+	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(provision.Steps))
 
 	return provision, nil
 }
 
 // provisionDedupStore is the narrow store surface dedupProvisionCreate needs.
 // *store.Store satisfies it in production; tests inject a fake that simulates
-// the partial-unique-index collision without a live Mongo. Keeping the surface
+// the store's collision without a live Mongo. Keeping the surface
 // to exactly the two dedup methods means the test can model the double-fire
 // race deterministically.
 type provisionDedupStore interface {
 	CreateProvisionIfAbsent(ctx context.Context, p *store.Provision) error
 	GetInFlightProvisionByTenant(ctx context.Context, tenantID string) (*store.Provision, error)
 	// ReapStaleInFlightProvision (#3898) clears an abandoned in-flight row whose
-	// owning workflow goroutine died with its Pod, so the partial-unique index
-	// releases and a legitimate re-provision can proceed.
+	// owning workflow goroutine died with its Pod, and gives its launch key back,
+	// so a legitimate re-provision can proceed.
 	ReapStaleInFlightProvision(ctx context.Context, tenantID string, staleAfter time.Duration) (int, error)
 }
 
@@ -696,15 +749,15 @@ type dedupDecision struct {
 //     (#3898 — the prior owning Pod died; this re-provision legitimately forks)
 //   - collision, in-flight row found → {existing, fork:false}
 //   - collision, row already terminal → {provision, fork:false} (benign: the
-//     prior workflow owns the outcome; a later legitimate re-provision succeeds
-//     because the partial index only collides on in-flight statuses)
+//     prior workflow owns the outcome; another launch of the tenant succeeds
+//     later, because an ended row only collides with its own launch)
 func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision *store.Provision, tenantID string) (dedupDecision, error) {
 	if err := st.CreateProvisionIfAbsent(ctx, provision); err != nil {
 		if errors.Is(err, store.ErrProvisionExists) {
 			// #3898 — before surfacing the in-flight row, reap it if it is
 			// stale. A provisioning Pod crash/roll abandons the detached
 			// runProvisioningWorkflow goroutine, stranding the row at
-			// "provisioning" forever; the partial-unique index then wedges this
+			// "provisioning" forever; the in-flight check then wedges this
 			// tenant out of the funnel because every re-provision short-circuits
 			// on the dead row. A live workflow refreshes updated_at on every
 			// step, so only a genuinely abandoned row (no progress for
@@ -739,7 +792,7 @@ func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision
 			// Lost the in-flight row between the collision and the lookup (it
 			// just reached a terminal state). Treat as benign: return the
 			// provision we built without forking — the prior workflow owns the
-			// outcome. A subsequent legitimate re-provision will succeed.
+			// outcome. Another launch of the tenant will succeed.
 			return dedupDecision{provision: provision, fork: false}, nil
 		}
 		return dedupDecision{}, err
@@ -755,7 +808,7 @@ func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision
 func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain string, depSlugs, appSlugs []string, totalSteps int) {
 	ctx := context.Background()
 
-	prov, err := h.Store.GetProvision(ctx, provisionID)
+	prov, err := h.provisions().GetProvision(ctx, provisionID)
 	if err != nil || prov == nil {
 		slog.Error("failed to load provision for workflow", "provision_id", provisionID, "error", err)
 		return
@@ -859,9 +912,14 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		wg.Add(1)
 		go func(appSlug, stepName string, stepIdx int) {
 			defer wg.Done()
-			if err := h.waitForVclusterApp(ctx, hostNS, appSlug, 10*time.Minute); err != nil {
+			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, 10*time.Minute)
+			if err != nil {
 				failed.Store(true)
 				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, err.Error())
+				return
+			}
+			if refused != "" { // this app's part ends here, the order goes on
+				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, refused)
 				return
 			}
 			h.completeStep(ctx, provisionID, tenantID, stepIdx, stepName, totalSteps)
@@ -894,23 +952,7 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 	}
 	h.completeStep(ctx, provisionID, tenantID, healthStepIdx, prov.Steps[healthStepIdx].Name, totalSteps)
 
-	p, err := h.Store.GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for completion", "error", err)
-		return
-	}
-	p.Status = "completed"
-	p.Progress = 100
-	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
-		slog.Error("failed to mark provision as completed", "error", err)
-		return
-	}
-
-	h.publishEvent(ctx, "provision.completed", tenantID, map[string]string{
-		"provision_id": provisionID,
-	})
-
-	slog.Info("provisioning completed", "provision_id", provisionID, "tenant", subdomain)
+	h.completeProvision(ctx, provisionID, tenantID, subdomain)
 }
 
 // --- step tracking helpers ---
@@ -921,7 +963,7 @@ func (h *Handler) markStep(ctx context.Context, provisionID string, idx int, nam
 		Status:    status,
 		StartedAt: time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to update step", "step", idx, "status", status, "error", err)
 	}
 }
@@ -937,13 +979,13 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 		Message: message,
 		DoneAt:  time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to complete step", "step", idx, "error", err)
 	}
 
 	// Compute progress as completed-steps / total, so parallel completions
 	// roll up correctly.
-	p, err := h.Store.GetProvision(ctx, provisionID)
+	p, err := h.provisions().GetProvision(ctx, provisionID)
 	if err == nil && p != nil {
 		completed := 0
 		for _, s := range p.Steps {
@@ -985,7 +1027,7 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 		Message: customerFacingMessage(message),
 		DoneAt:  time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to mark step as failed", "step", idx, "error", err)
 	}
 	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
@@ -994,21 +1036,28 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 // failProvision marks a provision and its current step as failed, publishes
 // provision.failed so downstream services can react.
 func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID string, stepIndex int, message string) {
-	p, err := h.Store.GetProvision(ctx, provisionID)
+	p, err := h.provisions().GetProvision(ctx, provisionID)
 	if err != nil || p == nil {
 		slog.Error("failed to get provision for failure", "error", err)
 		return
 	}
 
 	markProvisionFailed(p, stepIndex, message)
-	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
+	ended, err := h.provisions().EndProvision(ctx, provisionID, p)
+	if err != nil {
 		slog.Error("failed to mark provision as failed", "error", err)
+	} else if !ended {
+		// The launch was refused or replaced: its owner already has the reason,
+		// and a second one would replace the true cause with a timeout.
+		slog.Info("provision failed after its end — not announced", "provision_id", provisionID, "error", message)
+		return
+	}
+	if h.overruled(ctx, p) {
+		slog.Info("provision failed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "error", message)
+		return
 	}
 
-	h.publishEvent(ctx, "provision.failed", tenantID, map[string]string{
-		"provision_id": provisionID,
-		"error":        message,
-	})
+	h.publishEvent(ctx, "provision.failed", tenantID, endOfLaunch(p, map[string]string{"error": message}))
 
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
 }
@@ -1032,12 +1081,9 @@ func completedStepProgress(steps []store.ProvisionStep) int {
 }
 
 func (h *Handler) updateProgress(ctx context.Context, provisionID string, progress int) {
-	p, err := h.Store.GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		return
+	if err := h.provisions().SetProgress(ctx, provisionID, progress); err != nil {
+		slog.Error("failed to record the progress", "provision_id", provisionID, "error", err)
 	}
-	p.Progress = progress
-	_ = h.Store.UpdateProvision(ctx, provisionID, p)
 }
 
 func (h *Handler) publishEvent(_ context.Context, eventType, tenantID string, data any) {

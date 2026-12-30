@@ -31,6 +31,13 @@
 #   G6  the window: the Secrets the retirement removes from a consumer
 #       namespace (slots 16a, 16c and 16d, rolePasswords.retired false, then
 #       true) are exactly the Secrets the gate checks for that namespace.
+#   G7  the users that are left (SEC-645): every namespace a copy goes to is
+#       one whose workloads the gate names, or one without a user (powerdns,
+#       catalyst-system), and no file of the kit or of a chart outside slots
+#       16* names that copy. The Organization services, on the shared instance
+#       by the substitutes of slot 13 alone, are named: with their own Cluster
+#       (the default) they are skipped, with the host set or the own Cluster
+#       off the gate checks all three and fails on each.
 #
 # Usage: bash tests/retire-gate.sh [CHART_DIR] (after the chart's dependencies
 # are built). Needs: helm, yq v4, jq. No cluster.
@@ -46,6 +53,7 @@ FAIL=0
 fail() { echo "  FAIL  $1"; FAIL=1; }
 pass() { echo "  ok    $1"; }
 G=shared-pg-retire-gate
+G0=$G
 FLAG='${SOVEREIGN_ENABLE_SHARED_PG:=false}'
 
 # kitvalues <slot file> <release> <flag value>: the release's values, the
@@ -296,6 +304,17 @@ row "the query takes an owner by its name" 1 'no "EXISTS (SELECT 1 FROM pg_catal
 row "the query holds a false condition" 1 "not the gate's owner-session query word for word" \
   sed -i 's/ GROUP BY r.rolname/ AND false GROUP BY r.rolname/' "$tmp/gate.sh"
 
+echo "[bp-postgres] G5b: a region whose Harbor has a database of its own (ADR-0048)"
+sed 's/ownDatabase: "\{0,1\}false"\{0,1\}/ownDatabase: "true"/' "$tmp/on.yaml" > "$tmp/own.yaml"
+cmp -s "$tmp/on.yaml" "$tmp/own.yaml" && fail "the kit's values carry no ownDatabase for Harbor"
+render "$tmp/own.out" shared-pg-retire -f "$tmp/own.yaml" || fail "the gate does not render with Harbor's own database"
+K=ConfigMap N=shared-pg-retire-gate yq e -N 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .data.consumers' "$tmp/own.out" > "$tmp/own.consumers"
+if [ "$(cat "$tmp/own.consumers")" = "$(grep -v '^harbor ' "$tmp/consumers")" ] && grep -q '^harbor ' "$tmp/consumers"; then
+  pass "the gate checks every consumer but Harbor, which does not use the shared database there"
+else
+  fail "with Harbor's own database the gate checks: $(tr '\n' ';' < "$tmp/own.consumers")"
+fi
+
 echo "[bp-postgres] G6: the window"
 for s in 16a-bp-postgres-shared 16c-bp-postgres-shared-b 16d-bp-postgres-shared-c; do
   n="${s#*-}"
@@ -314,6 +333,66 @@ for cns in grafana harbor keycloak powerdns-admin; do
   [ -n "$gone" ] && [ "$gone" = "$checked" ] && pass "namespace $cns loses $gone: the gate checks those" \
     || fail "namespace $cns loses '$gone' at the retirement, the gate checks '$checked'"
 done
+
+echo "[bp-postgres] G7: the users that are left"
+# orgvalues <own cluster> <host>: the gate's values with the substitutes set.
+orgvalues() {
+  N=bp-postgres-shared-retire yq e 'select(.kind == "HelmRelease" and .metadata.name == strenv(N)) | .spec.values' "$kit/16c-bp-postgres-shared-b.yaml" \
+    | sed "s/\${SOVEREIGN_ENABLE_SHARED_PG:=false}/true/g; s/\${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}/$1/g; s/\${SOVEREIGN_ORG_PG_HOST:=}/$2/g; s/\${[A-Z_0-9]*:[=-]\([^}]*\)}/\1/g"
+}
+ORG_WANT='org-services deployments auth org-database-secret org_app
+org-services deployments billing org-database-secret org_app
+org-services deployments ferretdb org-database-secret org_app'
+HOST=shared-pg-c-rw.shared-data.svc.cluster.local
+cp "$tmp/consumers" "$tmp/default.consumers"
+while read -r label own host want; do
+  [ "$host" = - ] && host=""
+  orgvalues "$own" "$host" > "$tmp/org.yaml"
+  render "$tmp/org.out" shared-pg-retire -f "$tmp/org.yaml" || { fail "$label: the gate does not render: $(tail -1 "$tmp/org.out.err")"; continue; }
+  K=ConfigMap N="$G0" yq e -N 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .data.consumers' "$tmp/org.out" > "$tmp/org.consumers"
+  got="$(grep '^org-services ' "$tmp/org.consumers" || true)"
+  [ "$want" = checked ] && w="$ORG_WANT" || w=""
+  [ "$got" = "$w" ] && pass "$label: the Organization services are $want" \
+    || fail "$label: the gate checks '$(printf '%s' "$got" | tr '\n' ';')' of org-services, want them $want"
+done <<ROWS
+own-cluster,no-host true - skipped
+own-cluster-off,host-set false $HOST checked
+own-cluster-off,no-host false - checked
+own-cluster-on,host-set true $HOST checked
+ROWS
+orgvalues false "$HOST" > "$tmp/org.yaml"
+render "$tmp/org.out" shared-pg-retire -f "$tmp/org.yaml" || fail "the gate does not render with the Organization services on the shared instance"
+K=ConfigMap N="$G0" yq e -N 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .data.consumers' "$tmp/org.out" > "$tmp/consumers"
+cp "$tmp/consumers" "$tmp/org.consumers"
+for w in auth billing ferretdb; do
+  grep -q "^org-services deployments $w " "$tmp/consumers" || { fail "the gate has no line for org-services/$w: its rows judge nothing"; continue; }
+  # As the chart renders it: the owner's Secret in two variables, no login named.
+  row "$w on the shared instance as the owner" 1 "the pod template of deployments org-services/$w does not name its static login org_app" \
+    edit "$tmp/fix/org-services.deployments.$w.json" 'del(.spec.template.metadata.annotations)'
+  row "$w still on its owner Secret" 1 "deployments org-services/$w still requires Secret org-database-secret" \
+    edit "$tmp/fix/org-services.deployments.$w.json" '.spec.template.spec.containers[0].env += [{name: "PG_PASSWORD", valueFrom: {secretKeyRef: {name: "org-database-secret", key: "password"}}}]'
+done
+cp "$tmp/default.consumers" "$tmp/consumers"
+# <copy> <namespace> of each Secret the retirement removes (the copies for a
+# vCluster repeat one of these under a mangled name).
+while read -r name nss; do
+  case "$name" in *-x-*) continue ;; esac
+  for cns in $(printf '%s' "$nss" | tr ',' ' '); do printf '%s %s\n' "$name" "$cns"; done
+done < "$tmp/gone" | sort -u > "$tmp/copies"
+unused=""
+while read -r name cns; do
+  if awk -v n="$cns" -v s="$name" '$1 == n && index("," $4 ",", "," s ",") {f = 1} END {exit !f}' "$tmp/org.consumers"; then
+    pass "Secret $cns/$name: the gate names its users"
+    continue
+  fi
+  unused="$unused $cns/$name"
+  users="$(grep -rlF --exclude-dir=node_modules -- "$name" "$kit" "$repo/platform" "$repo/products" \
+    | grep -E '\.(ya?ml|tpl)$' | grep -v -E '/chart/tests/|/bootstrap-kit/16[a-d]-bp-postgres-shared' || true)"
+  [ -z "$users" ] && pass "Secret $cns/$name: no user in the kit or in a chart" \
+    || fail "Secret $cns/$name goes at the retirement, the gate names no workload of $cns, and it is read in: $(printf '%s' "$users" | sed "s#$repo/##g" | tr '\n' ' ')"
+done < "$tmp/copies"
+[ "$unused" = " catalyst-system/openova-flow-database-secret powerdns/pdns-database-secret" ] && pass "the copies without a user are the two of PowerDNS and the flow service" \
+  || fail "the gate names no user of these copies:$unused; want only those of PowerDNS and the flow service. A new user needs its static role and its line in retireGate.consumers of slot 16c"
 
 [ "$FAIL" -eq 0 ] || { echo "[bp-postgres] retire-gate: FAILED"; exit 1; }
 echo "[bp-postgres] retire-gate: all checks passed"

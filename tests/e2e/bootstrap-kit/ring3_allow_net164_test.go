@@ -13,7 +13,7 @@ package bootstrapkit
 // test value (n164Render), and holds:
 //
 //  1. slot 26 passes providerAPICIDRs from PROVIDER_API_CIDRS_YAML, the key
-//     slot 06a gives the deny-egress hold, and parentDomains from
+//     the deny-egress hold reads in each region, and parentDomains from
 //     PARENT_DOMAINS_YAML, the key slot 11 reads; with the ring enforced each
 //     namespace has one allow object;
 //  2. every edge (n164Edges, and the edges step 6 reads from the values and
@@ -63,11 +63,15 @@ package bootstrapkit
 //     selects is denied.
 
 import (
+	"bytes"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -135,6 +139,7 @@ var n164Edges = []n164Edge{
 	{from: "keycloak", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080, peer: true},
 	{from: "keycloak", to: "shared-data", port: 5432, peer: true},
 	{from: "keycloak", to: "openbao", port: 8200},
+	{from: "keycloak", to: "openbao", port: 8202},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 443},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 6443},
 	{from: "keycloak", to: "org/fingate.openova.io/listener=authz", port: 8081, peer: true},
@@ -142,7 +147,8 @@ var n164Edges = []n164Edge{
 	{from: "entity:ingress", to: "oidc-gate", port: 4180},
 	{from: "entity:host", to: "oidc-gate", port: 4180},
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	// The name servers' admin page: its own gate alone, of either region.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-powerdns-admin", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	// ACC-107: the guacamole gate alone, to the access controller, of either
 	// region: on a pair of regions (ACC-250) it dials the global Service whose
@@ -155,11 +161,13 @@ var n164Edges = []n164Edge{
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	// sso-bridge: the reconciler.
 	{from: "sso-bridge", to: "openbao", port: 8200},
+	{from: "sso-bridge", to: "openbao", port: 8202},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 443},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 6443},
 	// cnpg: the pair streams and probes across the regions.
 	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
 	{from: "cnpg-system", to: "cnpg", port: 8000},
+	{from: "opentelemetry", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -172,8 +180,18 @@ var n164Edges = []n164Edge{
 	// instances and rotates the static roles of the consumers (SEC-292).
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
+	{from: "opentelemetry", to: "shared-data/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "shared-data", port: 8000},
+	// The archive and the scheduled backups, where the object store is the
+	// S3 gateway of SeaweedFS: the instance pods alone.
+	{from: "shared-data/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns-admin/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
+	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 6443},
 	// powerdns: the API and its callers, the name servers on 53.
@@ -184,13 +202,27 @@ var n164Edges = []n164Edge{
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
 	{from: "cert-manager", to: "powerdns", port: 8081},
+	// SVC-617: the setup Job of the mail server publishes the mail records of
+	// the installation's own domain.
+	{from: "platform", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
+	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "powerdns", port: 53},
 	{from: "entity:host", to: "powerdns", port: 8000},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
+	// The PowerDNS server of another region asks these name servers for the zone
+	// transfer and forwards signed updates to them. Its packets leave with an
+	// address of its node, which is remote-node once the mesh knows that node.
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
+	// cert-manager's controller sends its signed update to this region's server
+	// (Service port 53, server port 5353), which forwards it to the writer.
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "TCP"},
 	{from: "powerdns", to: "openbao", port: 8200},
+	{from: "powerdns", to: "openbao", port: 8202},
 	{from: "powerdns", to: "entity:kube-apiserver", port: 443},
 	{from: "powerdns", to: "entity:kube-apiserver", port: 6443},
 	// external-dns and reflector: the kubelet and the API server.
@@ -204,6 +236,22 @@ var n164Edges = []n164Edge{
 	// outside hosts of each Job, read from the cutover's values).
 	{from: "catalyst", to: "gitea", port: 3000},
 	{from: "catalyst", to: "harbor", port: 8080},
+	// The follower's copy in namespace harbor reads a candidate beside its kit,
+	// and the artifacts of other
+	// registries, which it reads at those registries, never at the parent's.
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:parent.example.test", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:registry-1.docker.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:auth.docker.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:mirror.gcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:quay.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:registry.k8s.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:prod-registry-k8s-io-eu-west-1.s3.dualstack.eu-west-1.cloud.example.test", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:gcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:public.ecr.aws", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:xpkg.upbound.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:nvcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:layers.nvcr.io", port: 443},
 	{from: "catalyst", to: "dns:registry." + n164FQDN, port: 443},
 	{from: "catalyst", to: "entity:ingress", port: 443},
 	{from: "catalyst", to: "entity:host", port: 443},
@@ -213,7 +261,9 @@ var n164Edges = []n164Edge{
 	// The pods of step ownership-pivot write the cloud's values into the
 	// store of OpenBao of every region (SOV-420).
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202, peer: true},
 	// catalyst-system: callers in, the control plane's dials out.
 	{from: "entity:ingress", to: "catalyst-system", port: 8080},
 	{from: "entity:host", to: "catalyst-system", port: 8080},
@@ -239,17 +289,33 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
 	{from: "catalyst-system", to: "openbao", port: 8200},
+	{from: "catalyst-system", to: "openbao", port: 8202},
 	{from: "catalyst-system", to: "mimir", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8082},
 	{from: "catalyst-system", to: "axon", port: 3001},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "notification", port: 8080, peer: true},
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone passes the Operations page through to ops-records and
+	// the Migrations page to the controller of machine migrations; the policy
+	// of each one's own chart admits it.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
+	// The serving probes of the Application controller and of the continuum
+	// observer dial the gateway at the load balancer addresses in its Service's
+	// status, a node's address among them, on either listener port
+	// (core/controllers/pkg/serving/gateway_address.go).
 	{from: "catalyst-system", to: "entity:ingress", port: 443},
+	{from: "catalyst-system", to: "entity:ingress", port: 8443},
+	{from: "catalyst-system", to: "entity:host", port: 443},
+	{from: "catalyst-system", to: "entity:host", port: 8443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 8443},
 	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
 	{from: "catalyst-system", to: "platform", port: 587},
@@ -261,6 +327,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "org-services", port: 8080},
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
+	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
 	{from: "entity:host", to: "org-services", port: 8083},
@@ -274,6 +341,7 @@ var n164Edges = []n164Edge{
 	{from: "org-services", to: "valkey", port: 6379},
 	{from: "org-services", to: "gitea", port: 3000},
 	{from: "org-services", to: "openbao", port: 8200},
+	{from: "org-services", to: "openbao", port: 8202},
 	{from: "org-services", to: "entity:kube-apiserver", port: 443},
 	{from: "org-services", to: "entity:kube-apiserver", port: 6443},
 	{from: "org-services", to: "dns:mail." + n164FQDN, port: 587},
@@ -317,12 +385,15 @@ var n164EgressOnly = []n164Edge{
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
 // cluster alone reaches it from outside guacamole); a pod
+// of the sign-on gate but the page's own, to the name servers' admin page; a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
 // name (ACC-250: only the gate of another region's host crosses the mesh); and
 // the plain pods of catalyst, to the stores of OpenBao, and the pods of step
 // ownership-pivot, to a pod of openbao that is not a server and to the
-// cluster port of a server (SOV-420: the step alone, on the API port alone).
+// cluster port of a server (SOV-420: the step alone, on the API port alone);
+// and another node, to a PowerDNS pod that is not a name server, and any peer
+// but cert-manager's controller of this cluster, to the server's port 5353.
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
@@ -351,6 +422,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
@@ -368,10 +441,22 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
-	{from: "catalyst", to: "dns:charts.loft.sh", port: 443},
 	{from: "catalyst", to: "entity:remote-node", port: 6443},
 	{from: "entity:world", to: "powerdns", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns", port: 53},
+	// Another node reaches the name servers alone, and the server's own port
+	// is open to cert-manager's controller of this region's cluster alone.
+	{from: "entity:remote-node", to: "powerdns", port: 53, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns", port: 53},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353},
+	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "default", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP", peer: true},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, peer: true},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns", port: 5353, proto: "UDP"},
 	{from: "powerdns", to: "dns:ns1.openova.io", port: 53},
 	{from: "org-services", to: "entity:ingress", port: 443},
 	{from: "org-services", to: "dns:console.acme.omani.homes", port: 443},
@@ -1032,14 +1117,61 @@ type n164CutoverValues struct {
 }
 
 // n164Also are the hosts a registry or a download answers from beside its
-// own: Docker Hub gives its token at auth.docker.io and its blobs from
-// production.cloudflare.docker.com; ghcr.io serves its blobs from
-// pkg-containers.githubusercontent.com.
+// own: Docker Hub gives its token at auth.docker.io and its blobs from three
+// hosts, and its images lie on mirror.gcr.io too; ghcr.io serves its blobs from
+// pkg-containers.githubusercontent.com; registry.k8s.io from a bucket per region.
 var n164Also = map[string][]string{
-	"docker.io":            {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"},
+	"docker.io": {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com",
+		"docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com", "mirror.gcr.io"},
+	"gcr.io":               {"storage.googleapis.com"},
+	"quay.io":              {"cdn.quay.io", "cdn01.quay.io"},
+	"registry.k8s.io":      n164K8sBuckets(),
+	"public.ecr.aws":       {"d5l0dvt14r5h8.cloudfront.net"},
 	"registry-1.docker.io": {"auth.docker.io", "production.cloudflare.docker.com"},
 	"index.docker.io":      {"auth.docker.io", "production.cloudflare.docker.com"},
 	"ghcr.io":              {"pkg-containers.githubusercontent.com"},
+	"xpkg.upbound.io":      {"d3qrbvrml4iuq4.cloudfront.net"},
+	"nvcr.io":              {"layers.nvcr.io"},
+}
+
+// n164K8sBuckets are the hosts registry.k8s.io redirects a blob to; the buckets
+// lie under the domain of the reader's cloud (CLOUD_API_DOMAIN).
+func n164K8sBuckets() []string {
+	out := []string{"us-west1-docker.pkg.dev", "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.cloud.example.test"}
+	for _, r := range strings.Fields(`af-south-1 ap-east-1 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-south-1 ap-south-2
+		ap-southeast-1 ap-southeast-2 ap-southeast-3 ap-southeast-4 ap-southeast-5 ap-southeast-6 ap-southeast-7 ca-central-1 ca-west-1
+		eu-central-1 eu-central-2 eu-north-1 eu-south-1 eu-south-2 eu-west-1 eu-west-3 il-central-1 me-central-1 mx-central-1
+		sa-east-1 us-east-1 us-east-2 us-west-1 us-west-2`) {
+		out = append(out, "prod-registry-k8s-io-"+r+".s3.dualstack."+r+".cloud.example.test")
+	}
+	return out
+}
+
+// n164Kit is CATALOG_URL on a Sovereign that was made from a candidate its
+// parent's registry serves.
+const n164Kit = "https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit"
+
+// n164Registries are the addresses the cutover's copy reads the artifacts of
+// other registries at: each registry the contract's fixture gives a project
+// (REGISTRY_PROXY_PROJECTS_JSON), and nvcr.io, the source of one image of the
+// release.
+func n164Registries(t *testing.T, root string) []string {
+	t.Helper()
+	var fixture struct {
+		Variables map[string]string `yaml:"variables"`
+	}
+	raw := n164Read(t, root, "infra", "providers", "_contract", "fixtures", "single-region.tfvars.json")
+	projects := map[string]string{}
+	if err := yaml.Unmarshal([]byte(raw), &fixture); err != nil {
+		t.Fatal(err)
+	} else if err := yaml.Unmarshal([]byte(fixture.Variables["REGISTRY_PROXY_PROJECTS_JSON"]), &projects); err != nil || len(projects) < 5 {
+		t.Fatalf("the fixture's REGISTRY_PROXY_PROJECTS_JSON names %d registries: %v", len(projects), err)
+	}
+	out := []string{"https://nvcr.io"}
+	for name := range projects {
+		out = append(out, "https://"+name)
+	}
+	return out
 }
 
 // n164CutoverDialers are the pods of namespace catalyst that dial the
@@ -1047,20 +1179,32 @@ var n164Also = map[string][]string{
 // of the key in the pod's template in brackets): the release fetches the
 // upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
 // release (which runs the candidate's step 03 as its prewarm) copy from the
-// origin registry with sovereign-ops closure-copy (closureCopy.originHost).
+// origin registry with sovereign-ops closure-copy (closureCopy.originHost), a
+// candidate beside its kit (closureCopy.candidateKit), and the artifacts of
+// other registries from those registries (closureCopy.proxyProjectsJSON).
+// The CronJob pack-push of the kit is no template of the cutover, but its pod
+// runs in the same namespace and reads the provider pack from the same origin
+// (ORIGIN_REGISTRY_HOST) until the cutover.
 // The day-two reconciler is deleted (SOV-540): no row names it, so a rule of
 // allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
-	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"upstream.repoURL":              {"app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost":        {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
+	"closureCopy.candidateKit":      {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.proxyProjectsJSON": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
 }
+
+// n164PackPush is the pod label by which allow-catalyst selects pack-push.
+const n164PackPush = "app.kubernetes.io/name=pack-push"
 
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
 var n164Reference = map[string]string{
-	"upstream.repoURL":       "upstream.repoURL",
-	"closureCopy.originHost": "closureCopy.originHost",
+	"upstream.repoURL":              "upstream.repoURL",
+	"closureCopy.originHost":        "bp-self-sovereign-cutover.closureCopyEnv",
+	"closureCopy.candidateKit":      "closureCopy.candidateKit",
+	"closureCopy.proxyProjectsJSON": "bp-self-sovereign-cutover.closureCopyEnv",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and
@@ -1133,7 +1277,7 @@ func n164Hold(t *testing.T, root, helmBin string, allowCIDRs []string) n164Polic
 		t.Fatal("08-egress-block-test-job.yaml holds no default-deny branch that writes /work/egress-deny.yaml: the hold is not judged")
 	}
 	cmd := exec.Command("sh", "-c", strings.Join(lines[start:end], "\n")) //nolint:gosec // G204: a block of a chart of this repository
-	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "PROVIDER_API_CIDRS="+n164Ranges, "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
+	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
 	doc, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("the default-deny branch of step egress-block-test does not run: %v", err)
@@ -1156,13 +1300,21 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	}
 
 	// 1. The slot's values and one allow object each.
-	if got, hold := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"), n164HelmValue(t, root, "06a-bp-self-sovereign-cutover.yaml", "egressTest", "allowProviderCIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" || got != hold {
-		t.Errorf("slot 26 sets providerAPICIDRs to %v and slot 06a the deny-egress hold's allowProviderCIDRs to %v; both must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got, hold)
+	if got := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" {
+		t.Errorf("slot 26 sets providerAPICIDRs to %v; it must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got)
 	}
 	if got, zones := n164HelmValue(t, root, "26-network-policies.yaml", "parentDomains"), n164HelmValue(t, root, "11-powerdns.yaml", "zones"); got != "${PARENT_DOMAINS_YAML:=[]}" || zones != "${PARENT_DOMAINS_YAML}" {
 		t.Errorf("slot 26 sets parentDomains to %v and slot 11 its zones to %v; both must read the kit key PARENT_DOMAINS_YAML", got, zones)
 	}
-	allow, enforced, failed := n164Render(t, root, helmBin, nil)
+	for _, slot := range [][]string{{"26-network-policies.yaml", "releaseKit"}, {"06a-bp-self-sovereign-cutover.yaml", "closureCopy", "candidateKit"}} {
+		if got := n164HelmValue(t, root, slot[0], slot[1:]...); got != "${CATALOG_URL:=}" {
+			t.Errorf("%s sets %v to %v; the copy and the rules that let it out must both read CATALOG_URL", slot[0], slot[1:], got)
+		}
+	}
+	if got := n164HelmValue(t, root, "26-network-policies.yaml", "cloudAPIDomain"); got != "${CLOUD_API_DOMAIN:=}" {
+		t.Errorf("slot 26 sets cloudAPIDomain to %v: the buckets of registry.k8s.io lie under CLOUD_API_DOMAIN", got)
+	}
+	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"releaseKit": n164Kit, "cloudAPIDomain": "cloud.example.test"})
 	if failed != "" {
 		t.Fatalf("helm template bp-network-policies with the ring enforced: %s", failed)
 	}
@@ -1206,8 +1358,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls := map[string][]string{
-		"upstream.repoURL":       {c.Upstream.RepoURL},
-		"closureCopy.originHost": {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
+		"upstream.repoURL":              {c.Upstream.RepoURL},
+		"closureCopy.originHost":        {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
+		"closureCopy.candidateKit":      {n164Kit},
+		"closureCopy.proxyProjectsJSON": n164Registries(t, root),
 	}
 	if c.ClosureCopy.OriginHost == "" || c.ClosureCopy.OriginScheme == "" {
 		urls["closureCopy.originHost"] = nil
@@ -1243,6 +1397,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the release Jobs (internal/lifecycle/release_job.go) no longer carry the pod label app.kubernetes.io/component=sovereign-release, by which allow-catalyst selects them")
 	}
 	podFile["app.kubernetes.io/component=sovereign-release"] = releaseGo
+	packPush := n164Read(t, root, "clusters", "_template", "release-sync", "pack-push.yaml")
+	if !regexp.MustCompile(`(?m)^      template:\n        metadata:\n          labels:\n            app\.kubernetes\.io/name: pack-push$`).MatchString(packPush) || !strings.Contains(packPush, "- name: ORIGIN_REGISTRY_HOST\n") {
+		t.Error("the pod of the CronJob pack-push (release-sync/pack-push.yaml) no longer carries the label app.kubernetes.io/name=pack-push, by which allow-catalyst selects it, or reads no ORIGIN_REGISTRY_HOST")
+	}
+	podFile[n164PackPush] = packPush
 	for key, pods := range n164CutoverDialers {
 		if len(urls[key]) == 0 {
 			t.Errorf("the cutover's values hold no %s: the outside sources it names are not checked", key)
@@ -1253,7 +1412,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 				t.Errorf("no template of the cutover gives a pod the label %s", pod)
 				continue
 			}
-			if pod != "app.kubernetes.io/component=sovereign-release" && !strings.Contains(text, n164Reference[key]) {
+			if pod != "app.kubernetes.io/component=sovereign-release" && pod != n164PackPush && !strings.Contains(text, n164Reference[key]) {
 				t.Errorf("the pod %s reads no %s (%s): it is not a dialer of that source", pod, key, n164Reference[key])
 			}
 			for _, u := range urls[key] {
@@ -1282,8 +1441,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 			dynamic = append(dynamic, n164Edge{from: "catalyst/" + pod, to: "entity:remote-node", port: 6443})
 		}
 	}
-	if follower != 5 {
-		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, parent-release and egress-block-test and the release do", follower)
+	if follower != 6 {
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, ownership-pivot, parent-release and egress-block-test and the release do", follower)
 	}
 	// The front door the test Job samples, and the hosts of the hold, which
 	// it must find closed.
@@ -1304,10 +1463,15 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
 	}
 	// The outside hosts other pods of namespace catalyst are granted (the
-	// release fetches github.com; harbor-prewarm and the release copy from
-	// ghcr.io): the pods of egress-block-test must find
+	// release fetches github.com; harbor-prewarm, the release and pack-push
+	// read ghcr.io, the first two also the registries of the artifacts of others):
+	// the pods of egress-block-test must find
 	// them closed too.
-	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
+	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com",
+		"xpkg.upbound.io", "d3qrbvrml4iuq4.cloudfront.net", "nvcr.io", "layers.nvcr.io", "gcr.io", "storage.googleapis.com",
+		"quay.io", "cdn.quay.io", "registry.k8s.io", "us-west1-docker.pkg.dev", "prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.cloud.example.test",
+		"public.ecr.aws", "d5l0dvt14r5h8.cloudfront.net"}
+	grantedElsewhere = append(grantedElsewhere, n164Also["docker.io"]...)
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
 		dynamicNot = append(dynamicNot, n164Edge{from: testJob, to: "dns:" + h, port: 443})
 		if !n164DeniedFor(denials, "catalyst", h, "egress-block-test") {
@@ -1350,7 +1514,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The labels the pods rules select by are the labels their charts give.
 	for _, l := range []struct{ file, text, what string }{
 		{"platform/powerdns/chart/templates/dnsdist.yaml", "app.kubernetes.io/name: dnsdist", "the dnsdist pods"},
-		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/_helpers.tpl", "\ncatalyst.openova.io/component: zone-bootstrap\n", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "      labels:\n        {{- include \"bp-powerdns.zoneJobPodLabels\" . | nindent 8 }}\n", "the pods of the zone-bootstrap Job (the helper of their labels)"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},
@@ -1729,12 +1894,12 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// gateway, the sign-on backchannel and the DNS API; and the API server of
 	// the four namespaces whose rule for it no other row dials.
 	for name, want := range map[string]string{
-		"keycloak-to-secrets-store":    "keycloak openbao/openbao:8200 allow",
+		"keycloak-to-secrets-store":    "keycloak openbao/openbao:8202 allow",
 		"sign-on-to-catalyst-api":      "keycloak catalyst-system/catalyst-api:8080 allow",
 		"gate-to-sign-on":              "oidc-gate keycloak/keycloak:80 allow",
 		"sso-bridge-to-sign-on":        "sso-bridge keycloak/keycloak:80 allow",
 		"cnpg-pair-to-api":             "cnpg default/kubernetes:443 allow",
-		"shared-data-to-secrets-store": "shared-data openbao/openbao:8200 allow",
+		"shared-data-to-secrets-store": "shared-data openbao/openbao:8202 allow",
 		"shared-data-to-api":           "shared-data default/kubernetes:443 allow",
 		"dns-sync-to-dns-api":          "external-dns powerdns/powerdns:8081 allow",
 		"dns-zone-jobs-to-api":         "powerdns default/kubernetes:443 allow",
@@ -1812,4 +1977,259 @@ func n164Atoms(r n164Rule, ingress bool) []n164Rule {
 func n164AtomString(r n164Rule) string {
 	b, _ := yaml.Marshal(r)
 	return strings.Join(strings.Fields(string(b)), " ")
+}
+
+// SEC-330: the TLS of OpenBao's listener changes the address the two internal
+// PKI issuers dial and the CA they check, never which issuer the mesh
+// authority sovereign-mesh-ca is. An earlier head made slot 08 depend on
+// bp-cert-manager-issuers; local-kit.py then put slot 02a in the local pack,
+// whose mesh test (case A) makes sovereign-mesh-ca of type ca, and
+// cert-manager refused it ("may not specify more than one issuer type"). This
+// test holds: the local pack's kit installs no bp-cert-manager-issuers, no
+// release depends on it, no object is a ClusterIssuer sovereign-mesh-ca; in
+// each cloud kit the tree's chart, rendered with slot 02a's values at every
+// listener stage, makes both issuers of type vault: main's spec where the
+// stage serves the plain address, plus only the https address and its CA
+// bundle where it does not. A kit is read as kustomize lists it, after Flux's
+// substitution; a patch that names these issuers or the stage fails the test.
+const (
+	meshIssuersChart = "bp-cert-manager-issuers"
+	meshAuthority    = "sovereign-mesh-ca"
+	meshStageKey     = "OPENBAO_LISTENER_STAGE"
+)
+
+var meshIssuerPaths = map[string]string{
+	"openbao-internal": "pki/sign/internal-server",
+	meshAuthority:      "pki/sign/mesh",
+}
+
+var meshCloudKits = []string{
+	"clusters/_template/bootstrap-kit",
+	"clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc",
+}
+
+func TestKitMeshAuthorityIssuerKeepsItsTypeAtEveryListenerStage(t *testing.T) {
+	repo := os.DirFS(repoRoot(t))
+
+	t.Run("local pack", func(t *testing.T) {
+		docs := meshKitDocs(t, repo, "clusters/_template/providers/local/kit", nil)
+		openbao := false
+		for _, d := range docs {
+			kind, name := kiString(d, "kind"), kiString(d, "metadata", "name")
+			if kind == "ClusterIssuer" && name == meshAuthority {
+				t.Errorf("the local pack's kit holds a ClusterIssuer %s: the mesh test makes that object itself", meshAuthority)
+			}
+			if kind != "HelmRelease" {
+				continue
+			}
+			if name == "bp-openbao" {
+				openbao = true
+			}
+			if name == meshIssuersChart || kiString(d, "spec", "chart", "spec", "chart") == meshIssuersChart {
+				t.Errorf("the local pack's kit installs %s (HelmRelease %s): its %s is of type vault and the mesh test's, of type ca, is refused", meshIssuersChart, name, meshAuthority)
+			}
+			deps, _ := kiAt(d, "spec.dependsOn").([]any)
+			for _, dep := range deps {
+				if kiString(dep, "name") == meshIssuersChart {
+					t.Errorf("HelmRelease %s of the local pack's kit depends on %s: the local pack's generator puts every release a kit release depends on into the pack", name, meshIssuersChart)
+				}
+			}
+		}
+		if !openbao {
+			t.Fatalf("the local pack's kit holds no HelmRelease bp-openbao: the test read the wrong kit (%d objects)", len(docs))
+		}
+	})
+
+	stages := []struct {
+		name  string
+		vars  map[string]string
+		https bool
+	}{
+		{"unset, the kit default", nil, false},
+		{"both-clients-plain", map[string]string{meshStageKey: "both-clients-plain"}, false},
+		{"both-clients-tls", map[string]string{meshStageKey: "both-clients-tls"}, true},
+		{"tls", map[string]string{meshStageKey: "tls"}, true},
+	}
+	chart := meshIssuersChartCopy(t, repo)
+	for _, kit := range meshCloudKits {
+		for _, st := range stages {
+			t.Run(kit+"/"+st.name, func(t *testing.T) {
+				values := meshIssuersValues(t, meshKitDocs(t, repo, kit, st.vars))
+				got := meshRenderIssuers(t, chart, values)
+				for name, pki := range meshIssuerPaths {
+					want := meshExpectedSpec(pki, st.https)
+					d, ok := got[name]
+					if !ok {
+						t.Fatalf("%s renders no ClusterIssuer %s", meshIssuersChart, name)
+					}
+					if !reflect.DeepEqual(d["spec"], want) {
+						gotYAML, _ := yaml.Marshal(d["spec"])
+						wantYAML, _ := yaml.Marshal(want)
+						t.Errorf("ClusterIssuer %s at stage %q:\ngot spec:\n%s\nwant spec:\n%s", name, st.name, gotYAML, wantYAML)
+					}
+					if l := kiAt(d, "metadata.labels"); !reflect.DeepEqual(l, map[string]any{"catalyst.openova.io/component": "cert-manager", "catalyst.openova.io/issuer-class": "openbao-pki"}) {
+						t.Errorf("ClusterIssuer %s at stage %q: labels %v, want component cert-manager and issuer-class openbao-pki only", name, st.name, l)
+					}
+				}
+			})
+		}
+	}
+}
+
+// meshExpectedSpec is main's spec of the issuer of the PKI path pki; on the
+// https listener the address is the TLS port and the issuer checks the
+// listener's CA.
+func meshExpectedSpec(pki string, https bool) map[string]any {
+	vault := map[string]any{"server": "http://openbao.openbao.svc.cluster.local:8200", "path": pki, "auth": map[string]any{
+		"kubernetes": map[string]any{"mountPath": "/v1/auth/kubernetes", "role": "cert-manager-pki",
+			"serviceAccountRef": map[string]any{"name": "cert-manager", "audiences": []any{"openbao"}}}}}
+	if https {
+		vault["server"] = "https://openbao.openbao.svc.cluster.local:8202"
+		vault["caBundleSecretRef"] = map[string]any{"name": "openbao-listener-ca", "key": "ca.crt"}
+	}
+	return map[string]any{"vault": vault}
+}
+
+// meshKitDocs reads the objects of the kustomization at dir of the repository:
+// each resource, a file or a folder with its own kustomization.yaml, after
+// Flux's post-build substitution with vars.
+func meshKitDocs(t *testing.T, repo fs.FS, dir string, vars map[string]string) []map[string]any {
+	t.Helper()
+	raw, err := fs.ReadFile(repo, path.Join(dir, "kustomization.yaml"))
+	if err != nil {
+		t.Fatalf("read the kit: %v", err)
+	}
+	var k struct {
+		Resources             []string `yaml:"resources"`
+		Components            []string `yaml:"components"`
+		Patches               []any    `yaml:"patches"`
+		PatchesStrategicMerge []any    `yaml:"patchesStrategicMerge"`
+	}
+	if uerr := yaml.Unmarshal(raw, &k); uerr != nil {
+		t.Fatalf("parse %s/kustomization.yaml: %v", dir, uerr)
+	}
+	for _, p := range append(k.Patches, k.PatchesStrategicMerge...) {
+		text, _ := yaml.Marshal(p)
+		if file := kiString(p, "path"); file != "" {
+			body, rerr := fs.ReadFile(repo, path.Join(dir, file))
+			if rerr != nil {
+				t.Fatalf("read the patch %s of %s: %v", file, dir, rerr)
+			}
+			text = append(text, body...)
+		}
+		for _, word := range []string{"cert-manager-issuers", meshAuthority, "openbaoListenerStage", meshStageKey} {
+			if strings.Contains(string(text), word) {
+				t.Fatalf("a patch of %s names %s: this test reads resources only and must learn to apply it", dir, word)
+			}
+		}
+	}
+	var docs []map[string]any
+	for _, r := range append(k.Resources, k.Components...) {
+		p := path.Join(dir, r)
+		info, serr := fs.Stat(repo, p)
+		if serr != nil {
+			t.Fatalf("resource %s of %s: %v", r, dir, serr)
+		}
+		if info.IsDir() {
+			docs = append(docs, meshKitDocs(t, repo, p, vars)...)
+			continue
+		}
+		body, rerr := fs.ReadFile(repo, p)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", p, rerr)
+		}
+		docs = append(docs, kiDocs(kiSubstitute(string(body), vars))...)
+	}
+	return docs
+}
+
+// meshIssuersValues is spec.values of the kit's one HelmRelease of
+// bp-cert-manager-issuers.
+func meshIssuersValues(t *testing.T, docs []map[string]any) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, d := range docs {
+		if kiString(d, "kind") == "HelmRelease" && kiString(d, "spec", "chart", "spec", "chart") == meshIssuersChart {
+			found = append(found, d)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the kit holds %d HelmReleases of %s, want 1", len(found), meshIssuersChart)
+	}
+	values, _ := kiAt(found[0], "spec.values").(map[string]any)
+	if values == nil {
+		t.Fatalf("HelmRelease %s has no spec.values: the kit sets the listener stage there", kiString(found[0], "metadata", "name"))
+	}
+	return values
+}
+
+// meshIssuersChartCopy copies the tree's bp-cert-manager-issuers to a folder
+// helm renders offline: a Chart.yaml of its name without the library
+// dependency (the two templates read no .Chart field), values.yaml and the
+// two templates of the internal PKI issuers.
+func meshIssuersChartCopy(t *testing.T, repo fs.FS) string {
+	t.Helper()
+	const src = "platform/cert-manager-issuers/chart"
+	dir := t.TempDir()
+	files := map[string][]byte{"Chart.yaml": []byte("apiVersion: v2\nname: " + meshIssuersChart + "\nversion: 0.0.0\n")}
+	for _, name := range []string{"values.yaml", "templates/_openbao-listener.tpl", "templates/clusterissuer-openbao-internal.yaml"} {
+		raw, rerr := fs.ReadFile(repo, path.Join(src, name))
+		if rerr != nil {
+			t.Fatalf("read %s: %v", name, rerr)
+		}
+		files[name] = raw
+	}
+	if merr := os.MkdirAll(filepath.Join(dir, "templates"), 0o700); merr != nil {
+		t.Fatalf("mkdir: %v", merr)
+	}
+	for name, raw := range files {
+		if werr := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), raw, 0o600); werr != nil {
+			t.Fatalf("write %s: %v", name, werr)
+		}
+	}
+	return dir
+}
+
+// meshRenderIssuers renders the chart copy with the release's values and
+// returns its ClusterIssuers by name.
+func meshRenderIssuers(t *testing.T, chart string, values map[string]any) map[string]map[string]any {
+	t.Helper()
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	bin, err := exec.LookPath(helmBin)
+	if err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+	raw, err := yaml.Marshal(values)
+	if err != nil {
+		t.Fatalf("marshal the values: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	if werr := os.WriteFile(file, raw, 0o600); werr != nil {
+		t.Fatalf("write the values: %v", werr)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := &exec.Cmd{
+		Path:   bin,
+		Args:   []string{"helm", "template", meshIssuersChart, chart, "--namespace", "cert-manager", "-f", file},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}
+	if rerr := cmd.Run(); rerr != nil {
+		t.Fatalf("helm template %s: %v\n%s", meshIssuersChart, rerr, stderr.String())
+	}
+	issuers := map[string]map[string]any{}
+	for _, d := range kiDocs(stdout.String()) {
+		if kiString(d, "kind") != "ClusterIssuer" {
+			continue
+		}
+		name := kiString(d, "metadata", "name")
+		if _, dup := issuers[name]; dup {
+			t.Fatalf("%s renders the ClusterIssuer %s twice", meshIssuersChart, name)
+		}
+		issuers[name] = d
+	}
+	return issuers
 }

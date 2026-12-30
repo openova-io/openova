@@ -1,4 +1,4 @@
-{{- if and .Values.wordpress.enabled .Values.oidc.enabled (include "bp-wordpress-tenant.multiRegion" .) (not (include "bp-wordpress-tenant.ssoFromIdentity" .)) }}
+{{- if and .Values.wordpress.enabled .Values.oidc.enabled (include "bp-wordpress-tenant.multiRegion" .) (not (include "bp-wordpress-tenant.ssoFromIdentity" .)) (not (include "bp-wordpress-tenant.ssoFromStore" .)) }}
 Sign-on: {{ include "bp-wordpress-tenant.ssoIdentityMissing" . }}.
 {{- if lookup "v1" "Secret" .Release.Namespace (include "bp-wordpress-tenant.oidcClientSecretName" .) }}
 This release was installed before that rule: it keeps the Secret {{ include "bp-wordpress-tenant.oidcClientSecretName" . }} each region minted for itself, so the regions' copies can differ and a region promoted to primary writes its own copy into the WordPress options.

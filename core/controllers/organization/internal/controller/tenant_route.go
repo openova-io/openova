@@ -55,8 +55,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,6 +105,37 @@ var httpRouteListGVK = schema.GroupVersionKind{
 // consoleGatewayNamespace helpers (env-overridable, Inviolable
 // Principle #4).
 const tenantRouteDefaultBackendPort = int32(80)
+
+// The condition ConsoleRouteReady: True when this pass wrote the console route,
+// with the browser step of the sign-in bridge (/oidc/auth) in it, in every
+// region. catalyst-api reads it (package orgconsole) before it sends a browser
+// to that step on the Organization's host. A True that no longer holds is
+// withdrawn by the pass that finds it (withdrawServing), whatever status that
+// pass writes later. A controller of an earlier release does not know the
+// condition and may keep one it finds, so catalyst-api reads the routes too.
+const (
+	consoleRouteReadyType       = "ConsoleRouteReady"
+	consoleRouteReasonWritten   = "RouteWritten"
+	consoleRouteReasonNotServed = "NotServedInEveryRegion"
+)
+
+// consoleRouteConditions is ConsoleRouteReady for the outcome of
+// reconcileTenantRoute; none for an Organization without a pool host, for
+// which no route is written.
+func consoleRouteConditions(org *orgapi.Organization, routeErr error) []orgapi.Condition {
+	if strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) == "" {
+		return nil
+	}
+	cond := orgapi.Condition{
+		Type: consoleRouteReadyType, Status: "True", Reason: consoleRouteReasonWritten,
+		Message:            "the console route is written in every region",
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	}
+	if routeErr != nil {
+		cond.Status, cond.Reason, cond.Message = "False", consoleRouteReasonNotServed, routeErr.Error()
+	}
+	return []orgapi.Condition{cond}
+}
 
 // reconcileTenantRoute creates or updates the per-Organization
 // HTTPRoute when `spec.tenantPublic.parentDomain` is set. Returns
@@ -174,7 +207,11 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 	}
 	// catalyst-api rules: health probes, BOTH handover endpoints (the
 	// mothership→Sovereign /auth/handover AND the marketplace→console
-	// /auth/org-handover #4182), and the /api/ + /catalyst/ surfaces the
+	// /auth/org-handover #4182), the browser step of the sign-in bridge
+	// (/oidc/auth: the member's session cookie belongs to this host alone, so
+	// only here can the bridge read it; Exact, as on the Sovereign's console:
+	// the bridge's other endpoints are for the sign-in server), and the
+	// /api/ + /catalyst/ surfaces the
 	// SPA's whoami + every authed fetch hit. The catch-all `/` →
 	// catalyst-ui rule is LAST so the more-specific prefixes win.
 	desiredSpec := map[string]any{
@@ -197,6 +234,7 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 				"matches": []any{
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/handover"}},
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/org-handover"}},
+					map[string]any{"path": map[string]any{"type": "Exact", "value": "/oidc/auth"}},
 				},
 				"backendRefs": apiBackendRefs,
 			},

@@ -24,6 +24,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 )
 
 // ── Test helpers ───────────────────────────────────────────────────
@@ -909,51 +910,6 @@ func TestPickEndpoint_FallbackToFirstSSOHttps(t *testing.T) {
 	}
 }
 
-func TestChooseTopology_OverrideRespected(t *testing.T) {
-	bp := &blueprintMeta{Topology: &topologyDecl{Supported: []string{"singleton", "active-active"}}}
-	got, err := chooseTopology(bp, "active-active", false)
-	if err != nil || got != "active-active" {
-		t.Fatalf("expected active-active, got %q err=%v", got, err)
-	}
-}
-
-func TestChooseTopology_OverrideRejectedWhenUnsupported(t *testing.T) {
-	bp := &blueprintMeta{Topology: &topologyDecl{Supported: []string{"singleton"}}}
-	_, err := chooseTopology(bp, "active-active", false)
-	if err == nil {
-		t.Fatal("expected error for unsupported override")
-	}
-}
-
-// TestChooseTopology_CanonicalisesEditorDialect (#3648) — the catalyst-ui
-// posts the placement-editor dialect (single-region / active-hotstandby)
-// while the Blueprint declares the canonical vocabulary (singleton /
-// active-hot-standby). chooseTopology must canonicalise the override so the
-// create / placement-change resolves instead of failing "not in supported"
-// (the founder's live postgres-create failure).
-func TestChooseTopology_CanonicalisesEditorDialect(t *testing.T) {
-	bp := &blueprintMeta{Topology: &topologyDecl{Supported: []string{"singleton", "active-hot-standby"}}}
-	cases := []struct {
-		override string
-		want     string
-	}{
-		{"active-hotstandby", "active-hot-standby"},  // the founder's failing case
-		{"active-hot-standby", "active-hot-standby"}, // already canonical
-		{"single-region", "singleton"},               // editor dialect → singleton
-		{"singleton", "singleton"},                   // already canonical
-	}
-	for _, c := range cases {
-		got, err := chooseTopology(bp, c.override, true)
-		if err != nil || got != c.want {
-			t.Fatalf("override %q: expected %q, got %q err=%v", c.override, c.want, got, err)
-		}
-	}
-	// An unknown value is still rejected against Supported.
-	if _, err := chooseTopology(bp, "active-active", true); err == nil {
-		t.Fatal("expected error: active-active not in [singleton active-hot-standby]")
-	}
-}
-
 // ── G117 W2.C2 — multi-instance admission gate integration tests ───
 
 // TestCreateInstance_MultiInstanceEnabled_3Instances exercises the
@@ -1152,28 +1108,6 @@ func TestCreateInstance_VClusterIsolation_NamingTemplateDefault(t *testing.T) {
 // ── G117.3d #2780 — topology multi-region detection from
 // Sovereign.spec.regions count, not env var.
 
-func TestChooseTopology_MultiRegionPicksMultiRegionDefault(t *testing.T) {
-	bp := &blueprintMeta{Topology: &topologyDecl{
-		Supported: []string{"singleton", "active-hot-standby", "active-active"},
-		Defaults:  topologyDefaults{MultiRegion: "active-hot-standby", SingleRegion: "singleton"},
-	}}
-	got, err := chooseTopology(bp, "", true)
-	if err != nil || got != "active-hot-standby" {
-		t.Fatalf("expected active-hot-standby (multi-region default), got %q err=%v", got, err)
-	}
-}
-
-func TestChooseTopology_SingleRegionPicksSingleRegionDefault(t *testing.T) {
-	bp := &blueprintMeta{Topology: &topologyDecl{
-		Supported: []string{"singleton", "active-hot-standby"},
-		Defaults:  topologyDefaults{MultiRegion: "active-hot-standby", SingleRegion: "singleton"},
-	}}
-	got, err := chooseTopology(bp, "", false)
-	if err != nil || got != "singleton" {
-		t.Fatalf("expected singleton (single-region default), got %q err=%v", got, err)
-	}
-}
-
 func TestDetectMultiRegion_CounterTakesPrecedenceOverEnv(t *testing.T) {
 	t.Setenv("SOVEREIGN_REGIONS", "a,b,c") // env says multi
 	h := &Handler{}
@@ -1321,7 +1255,7 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 	_, client := fakeEndpointDynamic(app)
 
 	t.Run("resolves by uid (primary)", func(t *testing.T) {
-		got, err := findApplicationByUID(context.Background(), client, "uid-qa-wp-123")
+		got, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "uid-qa-wp-123")
 		if err != nil {
 			t.Fatalf("uid lookup: unexpected error %v", err)
 		}
@@ -1331,7 +1265,7 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 	})
 
 	t.Run("resolves by name (fallback — the grid instance-card key)", func(t *testing.T) {
-		got, err := findApplicationByUID(context.Background(), client, "qa-wp")
+		got, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "qa-wp")
 		if err != nil {
 			t.Fatalf("name lookup: unexpected error %v — grid Open button would bypass SSO", err)
 		}
@@ -1340,14 +1274,14 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 		}
 		// The resolved CR must carry the org label so the launch-url builds
 		// the correct org-scoped hostname (not the empty-org HR fallback).
-		if org := extractOrgFromApp(got); org != "qa-omantel" {
+		if org := launchapp.OrgOf(got); org != "qa-omantel" {
 			t.Fatalf("name lookup: org %q, want qa-omantel", org)
 		}
 	})
 
 	t.Run("unknown key still errors", func(t *testing.T) {
-		if _, err := findApplicationByUID(context.Background(), client, "does-not-exist"); err == nil {
-			t.Fatal("expected errAppNotFound for an unknown uid/name")
+		if _, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "does-not-exist"); err == nil {
+			t.Fatal("expected launchapp.ErrNotFound for an unknown uid/name")
 		}
 	})
 }

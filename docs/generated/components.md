@@ -17,6 +17,8 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_capabilities | - | - | - | - |
 | platform/_catalog | - | - | - | - |
 | platform/_schemas | - | - | - | - |
+| platform/aws-cloud-controller | bp-aws-cloud-controller | bp-aws-cloud-controller | unlisted | 55e |
+| platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
 | platform/bge | bp-bge | bp-bge | listed | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
@@ -71,6 +73,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/nemo-guardrails | bp-nemo-guardrails | bp-nemo-guardrails | unlisted | - |
 | platform/netbird | bp-netbird | bp-netbird | unlisted | - |
 | platform/network-policies | bp-network-policies | bp-network-policies | unlisted | 26 |
+| platform/notification | bp-notification | bp-notification | unlisted | - |
 | platform/object-bucket | bp-object-bucket | bp-object-bucket | unlisted | 63 |
 | platform/object-bucket-managed | bp-object-bucket-managed | bp-object-bucket-managed | unlisted | - |
 | platform/oidc-gate | bp-oidc-gate | bp-oidc-gate | unlisted | 13c |
@@ -89,6 +92,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/secrets-lib | secrets-lib | - | - | - |
 | platform/secrets-store-csi | bp-secrets-store-csi | bp-secrets-store-csi | unlisted | 15b |
 | platform/self-sovereign-cutover | bp-self-sovereign-cutover | bp-self-sovereign-cutover | unlisted | 06a |
+| platform/site-tunnel | bp-site-tunnel | bp-site-tunnel | unlisted | 26c |
 | platform/sovereign-tls-vars | bp-sovereign-tls-vars | bp-sovereign-tls-vars | unlisted | 12a |
 | platform/speech | bp-speech | bp-speech | listed | 85 |
 | platform/sso-bridge | bp-sso-bridge | bp-sso-bridge | unlisted | 13b |
@@ -102,6 +106,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/topology-lib | topology-lib | - | - | - |
 | platform/trivy | bp-trivy | bp-trivy | unlisted | 30 |
 | platform/valkey | bp-valkey | bp-valkey | unlisted | 17 |
+| platform/vcluster | vcluster | bp-vcluster | unlisted | - |
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
 | platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
 | platform/vllm | bp-vllm | bp-vllm | listed | 39 |
@@ -113,7 +118,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | products/catalyst | bp-catalyst-platform | bp-catalyst-platform | unlisted | 13 |
 | products/catalyst-migrator | - | - | - | - |
 | products/chargeback | bp-chargeback, docrender (docrender/chart) | bp-chargeback | unlisted | 13f |
-| products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | listed | 62 |
+| products/continuum | bp-continuum | bp-continuum (chart/blueprint.yaml) | unlisted | 62 |
 | products/cortex | bp-cortex | bp-cortex | listed | - |
 | products/fingate | bp-fingate | bp-fingate | listed | - |
 | products/fingate-sandbox | bp-fingate-sandbox | bp-fingate-sandbox | listed | - |

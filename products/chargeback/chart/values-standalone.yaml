@@ -67,7 +67,7 @@ cnpg:
 # at `db`.
 openova:
   secrets:
-    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    openbaoAddress: https://openbao.openbao.svc.cluster.local:8202
     # The namespace of the OpenBao server pods (labels app.kubernetes.io/name:
     # openbao, component: server); the egress policy opens port 8200 to them.
     openbaoNamespace: openbao

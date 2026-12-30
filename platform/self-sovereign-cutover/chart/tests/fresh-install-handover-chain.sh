@@ -87,7 +87,7 @@ for v in single two; do
   fi
 done
 [ "${d6_bad}" = 0 ] && pass "no Helm hook and no hand-over poll in the single-region and the two-region render"
-if ls "${CHART_DIR}/templates" | grep -q 'auto-trigger'; then
+if ls "${CHART_DIR}/templates" | grep 'auto-trigger' >/dev/null; then
   fail "templates/ still holds an auto-trigger template"
 else
   pass "templates/ holds no auto-trigger template"
@@ -179,19 +179,19 @@ run_probe() {
     echo "${_pr_ok}:${_pr_i}"
   ) 2>&1 | tail -1
 }
-r=$(run_probe "${S03}" '_cip=10.96.22.235')
+r=$(run_probe "${S03}" '_pin_ips="10.96.22.234 10.96.22.235"')
 [ "${r}" = "1:3" ] && pass "primary: ready at the third probe, the first one whose lookup returns the pinned address (not at the first 401)" \
   || fail "primary: the readiness loop ended '${r}' (wanted ready at probe 3): a 401 over the public path counts as ready before CoreDNS serves the pin"
-r=$(run_probe "${S03}" 'unset _cip')
+r=$(run_probe "${S03}" 'unset _pin_ips')
 [ "${r}" = "1:1" ] && pass "primary, pin switched off: ready at the first 401, as before" || fail "primary, pin switched off: the readiness loop ended '${r}' (wanted 1:1)"
 SEC="${TMP}/two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm.sh"
-r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP=10.96.22.235')
+r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP="10.96.22.235 10.96.22.234"')
 [ "${r}" = "1:3" ] && pass "follower Job: ready only when its pod resolves the pinned address" \
   || fail "follower Job: the readiness loop ended '${r}' (wanted ready at probe 3)"
 r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP=')
 [ "${r}" = "1:1" ] && pass "follower Job, no pin address handed over: ready at the first 401, as before" || fail "follower Job, no pin address: the readiness loop ended '${r}' (wanted 1:1)"
 if has 'value: "__REGISTRY_PIN_IP__"' "${TMP}/two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm-job.yaml" \
-   && has 's/__REGISTRY_PIN_IP__/${_sec_cip:-}/g' "${TMP}/two/harbor-prewarm.sh"; then
+   && has 's/__REGISTRY_PIN_IP__/${_pin_ips:-}/g' "${TMP}/two/harbor-prewarm.sh"; then
   pass "the primary leg hands the follower Job the address it pinned"
 else
   fail "the follower Job never receives the pinned address (placeholder or its substitution is missing)"
@@ -202,18 +202,19 @@ echo "[fresh-install] D16: the hold lets in-mesh traffic through in every region
 S08="${TMP}/two/egress-block-test.sh"
 # The default-deny manifest writer and the secondary extension, as rendered.
 awk '/^    \{$/ && !d {f=1} f {print} f && /^    \} >\/work\/egress-deny\.yaml$/ {d=1; exit}' "${S08}" >"${TMP}/hold.sh"
-awk '/^  cp \/work\/egress-deny\.yaml \/work\/egress-deny-secondary\.yaml$/ {f=1} f {print} f && /^  fi$/ {exit}' "${S08}" >"${TMP}/hold-sec.sh"
+awk '/^  cp \/work\/egress-deny-common\.yaml \/work\/egress-deny-secondary\.yaml$/ {f=1} f {print} f && /^  fi$/ {exit}' "${S08}" >"${TMP}/hold-sec.sh"
 grep -q 'kind: CiliumClusterwideNetworkPolicy' "${TMP}/hold.sh" || fail "could not slice the hold manifest writer out of the rendered step-08 script"
 grep -q 'egress-deny-secondary.yaml' "${TMP}/hold-sec.sh" || fail "could not slice the secondary hold extension out of the rendered step-08 script"
 mkdir -p "${TMP}/work"
 (
   set -eu
-  ALLOW_CIDRS="10.42.0.0/16 10.96.0.0/12"; PROVIDER_API_CIDRS=""; SECONDARY_EXTRA_ALLOW_CIDRS=""
+  ALLOW_CIDRS="10.42.0.0/16 10.96.0.0/12"; SECONDARY_EXTRA_ALLOW_CIDRS=""
   DEFAULT_DENY_EGRESS=true; SOVEREIGN_FQDN="${FQDN}"; LOCAL_REGISTRY_HOST="registry.${FQDN}"
   FRONT_DOOR_HOSTS="console"
   getent() { case "$2" in "console.${FQDN}") echo "203.0.113.3 STREAM x" ;; "registry.${FQDN}"|"gitea.${FQDN}") echo "203.0.113.59 STREAM x" ;; esac; }
   # shellcheck source=/dev/null
   . <(sed "s#/work/#${TMP}/work/#g" "${TMP}/hold.sh")
+  cp "${TMP}/work/egress-deny.yaml" "${TMP}/work/egress-deny-common.yaml"
   # shellcheck source=/dev/null
   . <(sed "s#/work/#${TMP}/work/#g" "${TMP}/hold-sec.sh")
 ) >"${TMP}/hold.out" 2>&1 || fail "the hold manifest writer failed: $(tail -3 "${TMP}/hold.out")"

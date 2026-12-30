@@ -8,7 +8,7 @@
 # The database: one CloudNativePG instance of bp-postgres, acc-g09-pg, as in ACC-G08 (fixtures/access/db-target.yaml)
 # with the read-only entry of its binder alone, for the service account access-session of the session pods of a
 # target of kind database. The Organization's namespace carries openova.io/tier org from its controller, the tier
-# from which OpenBao may be reached on 8200 and to which it may send on 5432.
+# from which OpenBao may be reached on 8202 and to which it may send on 5432.
 #
 # The policy acc-g09-pg-from-sessions admits, on 5432, the session pods of EVERY namespace, not only of its own: the
 # database end does not fence the Organizations here, so the dial of the check from a session pod of the other

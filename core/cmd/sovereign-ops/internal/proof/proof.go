@@ -178,7 +178,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&c.CertNamespace, "cert-namespace", "cert-manager", "")
 	fs.DurationVar(&c.CertTimeout, "cert-timeout", 5*time.Minute, "")
 	fs.DurationVar(&c.MailTimeout, "mail-timeout", time.Minute, "")
-	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst.svc.cluster.local:8080", "")
+	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst-system.svc.cluster.local:8080", "")
 	fs.StringVar(&c.TokenFile, "token-file", "/var/run/secrets/kubernetes.io/serviceaccount/token", "")
 	fs.StringVar(&c.PlanSlug, "plan-slug", "s", "")
 	fs.DurationVar(&c.OrgTimeout, "org-timeout", 10*time.Minute, "")
@@ -433,6 +433,8 @@ func (p *Prober) removeCertificate(ctx context.Context, ns, name string) bool {
 // offers it, with the certificate checked against the host name the sender
 // checks, and logs in with the settings' user. A setting the sender refuses,
 // or one the reader finds incomplete, fails with the reader's reason as note.
+// With MAIL_MODE parent this Sovereign has no mail server: the parent sends its
+// notices (ADR-0044), so nothing is dialed and the evidence says so.
 func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
 	var relay map[string][]byte
 	src := mailsettings.Source{
@@ -458,6 +460,12 @@ func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
 	}
 	got := mailsettings.Read(ctx, src, mailsettings.Defaults())
 	switch {
+	case got.Parent && vars["ORIGIN_PARENT_NOTIFY_URL"] == "":
+		p.notes = append(p.notes, "proof.mail: MAIL_MODE is parent and ORIGIN_PARENT_NOTIFY_URL is empty")
+		return "fail:mail-settings-incomplete"
+	case got.Parent:
+		p.notes = append(p.notes, "mail: through the parent")
+		return "pass"
 	case got.Refused != nil:
 		p.notes = append(p.notes, "proof.mail: "+got.Refused.Error())
 		return "fail:mail-settings-refused"

@@ -24,6 +24,7 @@ import (
 	"github.com/google/cel-go/cel"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -247,22 +248,24 @@ func TestChartObjects(t *testing.T) {
 	docs := mustRender(t, "")
 	want := []string{
 		"CiliumNetworkPolicy/controller",
-		"CiliumNetworkPolicy/vm-migration-function-test",
+		"CiliumNetworkPolicy/vm-migration-function-test-egress",
 		"ClusterRole/vm-migration-controller",
 		"ClusterRoleBinding/vm-migration-controller",
 		"Deployment/vm-migration-controller",
-		"Pod/vm-migration-function-test",
+		"Job/vm-migration-function-test",
 		"Role/vm-migration-controller",
-		"Role/vm-migration-function-test",
+		"Role/vm-migration-function-test-role",
 		"RoleBinding/vm-migration-controller",
-		"RoleBinding/vm-migration-function-test",
+		"RoleBinding/vm-migration-function-test-rolebinding",
 		"Service/vm-migration-controller",
 		"ServiceAccount/vm-migration-controller",
-		"ServiceAccount/vm-migration-function-test",
+		"ServiceAccount/vm-migration-function-test-account",
 		"ServiceAccount/vm-migration-hook",
 		"ServiceAccount/vm-migration-worker",
 		"ValidatingAdmissionPolicy/vm-migration-landing-module",
+		"ValidatingAdmissionPolicy/vm-migration-landing-off",
 		"ValidatingAdmissionPolicyBinding/vm-migration-landing-module",
+		"ValidatingAdmissionPolicyBinding/vm-migration-landing-off",
 	}
 	if got := docs.keys(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("objects =\n%v\nwant\n%v", got, want)
@@ -287,15 +290,16 @@ func TestChartObjects(t *testing.T) {
 	}
 }
 
-// TestChartFunctionTestRunsTheControllerAsTheFunctionTest reads the Pod of
+// TestChartFunctionTestRunsTheControllerAsTheFunctionTest reads the Job of
 // `helm test`: it runs the controller's own image with the arguments of
 // functiontest.go, which the binary accepts and turns into the chart's pass
 // and fail lines, under a service account that may do exactly what the test
 // does.
 func TestChartFunctionTestRunsTheControllerAsTheFunctionTest(t *testing.T) {
 	docs := mustRender(t, "")
-	var pod corev1.Pod
-	docs.decode(t, "Pod/vm-migration-function-test", &pod)
+	var job batchv1.Job
+	docs.decode(t, "Job/vm-migration-function-test", &job)
+	pod := job.Spec.Template
 	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
 		t.Fatalf("containers %d, init containers %d; want 1 and 0", len(pod.Spec.Containers), len(pod.Spec.InitContainers))
 	}
@@ -321,14 +325,14 @@ func TestChartFunctionTestRunsTheControllerAsTheFunctionTest(t *testing.T) {
 	}
 
 	var role rbacv1.Role
-	docs.decode(t, "Role/vm-migration-function-test", &role)
+	docs.decode(t, "Role/vm-migration-function-test-role", &role)
 	wantRules := []rbacv1.PolicyRule{{APIGroups: []string{"migration.openova.io"}, Resources: []string{"sourceproviders"},
 		Verbs: []string{"create", "get", "delete"}}}
 	if !reflect.DeepEqual(role.Rules, wantRules) {
 		t.Fatalf("rules = %+v, want %+v", role.Rules, wantRules)
 	}
 	var binding rbacv1.RoleBinding
-	docs.decode(t, "RoleBinding/vm-migration-function-test", &binding)
+	docs.decode(t, "RoleBinding/vm-migration-function-test-rolebinding", &binding)
 	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != pod.Spec.ServiceAccountName ||
 		binding.Subjects[0].Namespace != chartNamespace || binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Fatalf("binding %+v does not give Role %s to the Pod's service account %q", binding, role.Name, pod.Spec.ServiceAccountName)
@@ -380,7 +384,7 @@ func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
 		t.Fatalf("the rendered environment is refused: %v", err)
 	}
 	want := config{Namespace: chartNamespace, WriterRegion: "region-a", RegistryHost: "registry.example.test", WorkerImage: ciImage,
-		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", Database: chartDatabase,
+		WorkerPool: "migration", OpenBaoAddress: "", Database: chartDatabase,
 		DeadlineSeconds: 86400, StaleAfterMinutes: 120}
 	got := cfg
 	got.Landing = landing{}
@@ -962,8 +966,15 @@ func forProvider(fields map[string]any) map[string]any {
 	return map[string]any{"forProvider": fields}
 }
 
-// admits evaluates the policy's variables in order, then its one validation.
+// admits evaluates the policy's variables in order, then its validations.
 func admits(t *testing.T, policy admissionv1.ValidatingAdmissionPolicy, operation string, object, oldObject map[string]any) bool {
+	t.Helper()
+	return refusal(t, policy, operation, object, oldObject) == ""
+}
+
+// refusal evaluates the policy's variables in order, then its validations,
+// and returns the message of the first that refuses the request: "" admits it.
+func refusal(t *testing.T, policy admissionv1.ValidatingAdmissionPolicy, operation string, object, oldObject map[string]any) string {
 	t.Helper()
 	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType),
 		cel.Variable("request", cel.DynType), cel.Variable("variables", cel.MapType(cel.StringType, cel.DynType)))
@@ -994,14 +1005,110 @@ func admits(t *testing.T, policy admissionv1.ValidatingAdmissionPolicy, operatio
 	for _, v := range policy.Spec.Variables {
 		variables[v.Name] = eval(v.Expression)
 	}
-	if len(policy.Spec.Validations) != 1 {
-		t.Fatalf("validations = %d, want 1", len(policy.Spec.Validations))
+	if len(policy.Spec.Validations) == 0 {
+		t.Fatal("the policy has no validation")
 	}
-	allowed, ok := eval(policy.Spec.Validations[0].Expression).(bool)
-	if !ok {
-		t.Fatal("the validation is not a bool")
+	for _, v := range policy.Spec.Validations {
+		allowed, ok := eval(v.Expression).(bool)
+		if !ok {
+			t.Fatalf("the validation %s is not a bool", v.Expression)
+		}
+		if v.Message == "" || v.Reason == nil || *v.Reason != "Forbidden" {
+			t.Fatalf("the validation %s says %q with reason %v; want a message and Forbidden", v.Expression, v.Message, v.Reason)
+		}
+		if !allowed {
+			return v.Message
+		}
 	}
-	return allowed
+	return ""
+}
+
+// TestChartLandingSwitchedOffRule: with landing switched off a new Migration
+// is refused at the door, and with landing.moduleSource empty as well, so is a
+// rollback, cancel or acceptance newly asked; each refusal says why. With
+// landing on the rule is not rendered.
+func TestChartLandingSwitchedOffRule(t *testing.T) {
+	const offMessage = "landing is switched off (landing.enabled is false): a new Migration lands no machine; switch landing on first"
+	const unknownMessage = "landing is switched off and landing.moduleSource is empty: the landing rule refuses every change of a landed Workspace, " +
+		"so a rollback, cancel or acceptance cannot run; set landing.moduleSource to the module that landed the machines"
+	migration := func(spec map[string]any) map[string]any {
+		return map[string]any{"apiVersion": "migration.openova.io/v1alpha1", "kind": "Migration",
+			"metadata": map[string]any{"name": "mig", "namespace": chartNamespace}, "spec": spec}
+	}
+	base := func() map[string]any { return map[string]any{"plan": "plan", "vms": []any{"vm-1"}} }
+	with := func(key string, value any) map[string]any {
+		s := base()
+		s[key] = value
+		return s
+	}
+	rollback := map[string]any{"requested": true, "reason": "the application does not start"}
+	type request struct {
+		name, operation string
+		object, old     map[string]any
+		want            string
+	}
+	shared := []request{
+		{"create of a Migration", "CREATE", migration(base()), nil, offMessage},
+		{"update that leaves the asks as they were", "UPDATE", migration(with("rollback", rollback)), migration(with("rollback", rollback)), ""},
+		{"update that withdraws a rollback", "UPDATE", migration(base()), migration(with("rollback", rollback)), ""},
+	}
+	asks := []struct {
+		name        string
+		object, old map[string]any
+	}{
+		{"update that asks a rollback", migration(with("rollback", rollback)), migration(base())},
+		{"update that asks a rollback withdrawn before", migration(with("rollback", rollback)), migration(with("rollback", map[string]any{"requested": false}))},
+		{"update that accepts the landing", migration(with("accept", true)), migration(base())},
+		{"update that cancels a machine", migration(with("cancel", []any{"vm-1"})), migration(base())},
+	}
+	for _, set := range []struct {
+		name, values string
+		refuseAsks   bool
+	}{
+		{"switched off with the module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", false},
+		{"switched off without the module", "", true},
+	} {
+		docs := mustRender(t, set.values)
+		var policy admissionv1.ValidatingAdmissionPolicy
+		var binding admissionv1.ValidatingAdmissionPolicyBinding
+		docs.decode(t, "ValidatingAdmissionPolicy/vm-migration-landing-off", &policy)
+		docs.decode(t, "ValidatingAdmissionPolicyBinding/vm-migration-landing-off", &binding)
+		wantRules := []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+			Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
+			Rule:       admissionv1.Rule{APIGroups: []string{"migration.openova.io"}, APIVersions: []string{"*"}, Resources: []string{"migrations"}},
+		}}}
+		if policy.Spec.FailurePolicy == nil || *policy.Spec.FailurePolicy != admissionv1.Fail || policy.Spec.MatchConstraints == nil ||
+			!reflect.DeepEqual(policy.Spec.MatchConstraints.ResourceRules, wantRules) {
+			t.Errorf("%s: the policy matches %+v", set.name, policy.Spec.MatchConstraints)
+		}
+		if binding.Spec.PolicyName != policy.Name || !reflect.DeepEqual(binding.Spec.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) ||
+			binding.Spec.MatchResources == nil || binding.Spec.MatchResources.NamespaceSelector == nil ||
+			!reflect.DeepEqual(binding.Spec.MatchResources.NamespaceSelector.MatchLabels, map[string]string{"kubernetes.io/metadata.name": chartNamespace}) {
+			t.Errorf("%s: binding = %+v", set.name, binding.Spec)
+		}
+		requests := append([]request(nil), shared...)
+		for _, a := range asks {
+			want := ""
+			if set.refuseAsks {
+				want = unknownMessage
+			}
+			requests = append(requests, request{a.name, "UPDATE", a.object, a.old, want})
+		}
+		for _, r := range requests {
+			t.Run(set.name+"/"+r.name, func(t *testing.T) {
+				if got := refusal(t, policy, r.operation, r.object, r.old); got != r.want {
+					t.Fatalf("refusal = %q, want %q", got, r.want)
+				}
+			})
+		}
+	}
+	on := mustRender(t, "landing:\n  enabled: true\n  moduleSource: \""+landingModule+"\"\n  image: img\n"+
+		"  machineImages:\n    img:\n      refs:\n        native: r\n")
+	for _, key := range on.keys() {
+		if strings.HasSuffix(key, "/vm-migration-landing-off") {
+			t.Errorf("with landing on the chart renders %s", key)
+		}
+	}
 }
 
 func TestChartLandingRule(t *testing.T) {
@@ -1013,6 +1120,19 @@ func TestChartLandingRule(t *testing.T) {
 	earlier := landingModule + "?ref=v1.0.0"
 	at := func(source, module, stage string) map[string]any {
 		return forProvider(map[string]any{"source": source, "module": module, "vars": []any{map[string]any{"key": "landing_stage", "value": stage}}})
+	}
+	// lookalike is another repository whose address begins with the landing
+	// module's repository address.
+	lookalike := "git::https://git.example.test/landing.git-other?ref=v1"
+	// landed is a Workspace that moved its machine to the server, with its
+	// power state and management policies: a rollback changes the one, then
+	// the other, before it deletes the Workspace.
+	keep := []any{"Observe", "Create", "Update", "LateInitialize"}
+	landed := func(module, power string, policies []any) map[string]any {
+		spec := forProvider(map[string]any{"source": "Remote", "module": module, "vars": []any{
+			map[string]any{"key": "landing_stage", "value": "server"}, map[string]any{"key": "power_state", "value": power}}})
+		spec["managementPolicies"] = policies
+		return spec
 	}
 	note := map[string]any{"crossplane.io/external-name": "landing-1"}
 	type request struct {
@@ -1039,6 +1159,11 @@ func TestChartLandingRule(t *testing.T) {
 		{"update from the module of an earlier release to another", "UPDATE", workspace(at("Remote", other, "server"), nil), workspace(at("Remote", earlier, "port"), nil), false},
 		{"update that keeps a module inline", "UPDATE", workspace(at("Inline", earlier, "server"), nil), workspace(at("Inline", earlier, "port"), nil), false},
 		{"update that makes a kept module inline", "UPDATE", workspace(at("Inline", earlier, "server"), nil), workspace(at("Remote", earlier, "port"), nil), false},
+		{"update that makes an inline module Remote", "UPDATE", workspace(at("Remote", earlier, "server"), nil), workspace(at("Inline", earlier, "port"), nil), false},
+		{"update that keeps a foreign module", "UPDATE", workspace(at("Remote", other, "server"), nil), workspace(at("Remote", other, "port"), nil), false},
+		{"update that keeps a module whose address begins with the landing module's repository", "UPDATE",
+			workspace(at("Remote", lookalike, "server"), nil), workspace(at("Remote", lookalike, "port"), nil), false},
+		{"rollback that stops a machine of an earlier release", "UPDATE", workspace(landed(earlier, "Stopped", keep), nil), workspace(landed(earlier, "Running", keep), nil), true},
 	}
 	disabled := []request{
 		{"create naming the empty module", "CREATE", workspace(remote(""), nil), nil, false},
@@ -1048,6 +1173,18 @@ func TestChartLandingRule(t *testing.T) {
 		{"update that removes spec", "UPDATE", workspace(nil, nil), workspace(remote(landingModule), nil), false},
 		{"update that keeps the module", "UPDATE", workspace(at("Remote", landingModule, "server"), nil), workspace(at("Remote", landingModule, "port"), nil), false},
 	}
+	// switchedOff is landing switched off after machines were landed: nothing
+	// new is landed, and a rollback still stops a landed machine and lets the
+	// provider destroy it, whichever release landed it.
+	switchedOff := []request{
+		disabled[1],
+		{"rollback that stops a landed machine", "UPDATE", workspace(landed(landingModule, "Stopped", keep), nil), workspace(landed(landingModule, "Running", keep), nil), true},
+		{"rollback that lets the provider destroy a landed machine", "UPDATE",
+			workspace(landed(landingModule, "Stopped", []any{"*"}), nil), workspace(landed(landingModule, "Stopped", keep), nil), true},
+		{"rollback that stops a machine of an earlier release", "UPDATE", workspace(landed(earlier, "Stopped", keep), nil), workspace(landed(earlier, "Running", keep), nil), true},
+		{"update that keeps a foreign module", "UPDATE", workspace(landed(other, "Stopped", []any{"*"}), nil), workspace(landed(other, "Stopped", keep), nil), false},
+		{"update that keeps a module inline", "UPDATE", workspace(at("Inline", earlier, "server"), nil), workspace(at("Inline", earlier, "port"), nil), false},
+	}
 	for _, set := range []struct {
 		name     string
 		values   string
@@ -1056,7 +1193,7 @@ func TestChartLandingRule(t *testing.T) {
 		{"enabled", "landing:\n  enabled: true\n  moduleSource: \"" + landingModule + "\"\n  image: img\n" +
 			"  machineImages:\n    img:\n      refs:\n        native: r\n", enabled},
 		{"disabled", "", disabled},
-		{"disabled with a module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", disabled[1:2]},
+		{"disabled with a module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", switchedOff},
 	} {
 		docs := mustRender(t, set.values)
 		var policy admissionv1.ValidatingAdmissionPolicy

@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/core/controllers/pkg/mailsettings"
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
@@ -236,10 +237,14 @@ func TestCheckRelay(t *testing.T) {
 	}
 	unnamed := append(append([]string{}, relayVariables[:8]...), "MAIL_RELAY_SECRET", "")
 	localOther := append(append([]string{}, other...), "MAIL_MODE", "local")
+	parentOther := append(append([]string{}, other...), "MAIL_MODE", "parent")
+	unknownOther := append(append([]string{}, other...), "MAIL_MODE", "pigeon")
 	for name, objs := range map[string][]runtime.Object{
 		"the mounted Secret":    {variablesDocument(relayVariables...)},
 		"no Secret named":       {variablesDocument(unnamed...)},
 		"local mode":            {variablesDocument(localOther...)},
+		"parent mode":           {variablesDocument(parentOther...)},
+		"unknown mode":          {variablesDocument(unknownOther...)},
 		"no variables document": nil,
 	} {
 		withClient(t, fake.NewSimpleClientset(objs...), nil)
@@ -250,6 +255,23 @@ func TestCheckRelay(t *testing.T) {
 	withClient(t, nil, errors.New("not in a cluster"))
 	if err := CheckRelay(context.Background()); err != nil {
 		t.Errorf("no in-cluster identity: CheckRelay = %v, want nil", err)
+	}
+}
+
+// TestResolve_ParentModeHasNoServer: MAIL_MODE parent names no mail server, also
+// where a local Secret and the environment name one. An unknown mode is refused
+// too, and is not taken for parent.
+func TestResolve_ParentModeHasNoServer(t *testing.T) {
+	withEnv(t, "env.example.test", "env-user", "env-pass")
+	for mode, parent := range map[string]bool{"parent": true, "pigeon": false} {
+		withClient(t, fake.NewSimpleClientset(variablesDocument("MAIL_MODE", mode), mailSecret(written)), nil)
+		got := Resolve(context.Background())
+		if got.Refused == nil || errors.Is(got.Refused, mailsettings.ErrParent) != parent {
+			t.Errorf("mode %s: refused = %v", mode, got.Refused)
+		}
+		if got.Host != "" || got.Pass != "" {
+			t.Errorf("mode %s: a mail server is still named: %q", mode, got.Host)
+		}
 	}
 }
 

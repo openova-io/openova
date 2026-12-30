@@ -45,7 +45,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ .Values.openbao.address | quote }}
+    openbaoAddress: {{ include "mgw.openbao.storeAddress" $ | quote }}
     roleName: workload
     audience: openbao
     objects: |

@@ -36,8 +36,15 @@ data:
     set -eu
     : "${HARBOR_USERNAME:=admin}"
     {{- /* An older sovereign-ops pin lacks the closure copy this step runs: it stops here, before anything is copied or deleted (tests/step03-closure-copy.sh). */}}
-    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-list-charts'; then
-      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --list-charts, so step 3 stops before it copies or deletes anything."
+    _cc_help=$(/ops/sovereign-ops closure-copy --help 2>&1 || true)
+    if [ "${_cc_help#*-whole-out}" = "${_cc_help}" ]; then
+      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --whole-out, so step 3 stops before it copies or deletes anything."
+      exit 1
+    fi
+    {{- /* Unless a delivery names its release, step 3 copies the running one alone: any other, or none known, would leave the nodes and Flux on registries without it. */}}
+    _running="$(kubectl -n flux-system get configmap sovereign-release -o jsonpath='{.data.RELEASE_RUNNING_VERSION}' 2>/dev/null || true)"
+    if [ -z "${CANDIDATE:-}" ] && { [ -z "${RELEASE_VERSION}" ] || [ "${_running}" != "${RELEASE_VERSION}" ]; }; then
+      echo "[harbor-prewarm] FATAL: the release to copy (closureCopy.version '${RELEASE_VERSION}') is not the release this Sovereign runs (RELEASE_RUNNING_VERSION '${_running}' of flux-system/sovereign-release), so step 3 stops before it copies or changes anything."
       exit 1
     fi
 
@@ -627,90 +634,81 @@ data:
      owned) /etc/hosts, and a pod `hostAliases` can't take a runtime IP. It
      instead patches the k3s-native `coredns-custom` ConfigMap — the same
      extension point cloud-init uses for the github-ipv4 pin — with a
-     SEPARATE `.server` block (registry.<fqdn> -> the gateway ClusterIP), so
-     CoreDNS (which every pod already queries at 10.96.0.10) answers
-     registry.<fqdn> authoritatively in-cluster. The ClusterIP is ALWAYS
-     allocated (even TYPE=ClusterIP with no VIP on the §854 ELB-direct model,
-     #5007 round 2 / 0.1.129); ClusterIP:443 terminates the wildcard TLS and
-     serves BOTH the /v2 challenge AND the /service/token realm (proven
-     #4637). Request host / SNI stay registry.<fqdn> so the bearer realm +
-     gateway HTTPRoute + wildcard cert all still match — ONLY resolution is
-     pinned. This reverses #4682's public-DNS assumption ONLY for the primary
-     cluster's CoreDNS + ONLY for the local registry name (a dedicated
-     `.server` block, never a `.override` — two `hosts` plugins in one block
-     crash CoreDNS, the #3804 trap); the NODE/containerd path is untouched
-     (step-04's /etc/hosts pin). FAIL-LOUD: if the pin is enabled but the
-     gateway ClusterIP can't be resolved, EXIT NON-ZERO rather than silently
-     push over the flaky public path. The existing readiness probe below is
-     the sync-confirm — it blocks until CoreDNS actually serves the override.
+     SEPARATE `.server` block for the one name (never a `.override`: two
+     `hosts` plugins in one block crash CoreDNS, the #3804 trap). Request host
+     and SNI stay registry.<fqdn>, so the bearer realm, the gateway HTTPRoute
+     and the wildcard cert still match; ONLY resolution is pinned. The
+     NODE/containerd path is untouched (step-04's /etc/hosts pin).
+
+     THE ADDRESS (ADR-0048) is the gateway Service's LOAD BALANCER address,
+     status.loadBalancer.ingress, never its ClusterIP: a gateway in
+     host-network mode has the one backend 127.0.0.1 behind its ClusterIP, so
+     that address answers a pod on a node that carries the gateway and times
+     out for every other pod of the cluster. The block holds no address: the
+     k8s_external plugin answers with the Service's present ingress addresses,
+     so it also follows a gateway node that is replaced. The function reads
+     them only to refuse a gateway without one and to tell the readiness probe
+     what the name must resolve to.
+
+     ONE function for this region (no argument) and for every follower (its
+     kubeconfig and its name). A gateway may get its address late: the function
+     waits up to ten minutes for it. FAIL-LOUD: a gateway without one exits
+     non-zero rather than push over the public path. The readiness probe is
+     the sync-confirm; the pod prefers a node without the gateway, so its
+     answer is the proof for the pods that need the pin.
     */}}
     install_coredns_registry_pin() {
+      _pin_kc="${1:-}"
+      _pin_who="${2:-this region}"
+      _pin_ips=""
       case "${LOCAL_REGISTRY_PIN_ENABLED:-true}" in
         true|True|TRUE|1|yes) : ;;
-        *) echo "[harbor-prewarm] local-registry CoreDNS pin DISABLED (LOCAL_REGISTRY_PIN_ENABLED=${LOCAL_REGISTRY_PIN_ENABLED:-}) — ${HARBOR_HOST} resolves via cluster DNS (public path)"; return 0 ;;
+        *) echo "[harbor-prewarm] ${_pin_who}: local-registry CoreDNS pin DISABLED (LOCAL_REGISTRY_PIN_ENABLED=${LOCAL_REGISTRY_PIN_ENABLED:-}) — ${HARBOR_HOST} resolves via cluster DNS (public path)"; return 0 ;;
       esac
       [ -n "${HARBOR_HOST}" ] || { echo "[harbor-prewarm] FATAL: HARBOR_PUBLIC_URL yielded an empty registry host — cannot pin (#5007)"; exit 1; }
-      _cip=""
       if [ -n "${GATEWAY_LB_SVC_NAME:-}" ]; then
         _pin_attempt=1
-        while [ "${_pin_attempt}" -le 5 ]; do
-          {{- /*
-           ClusterIP is allocated the moment the gateway Service exists (well
-           before step-03) in BOTH the LB and the §854 ELB-direct (TYPE=
-           ClusterIP) gateway models. `services get` RBAC is already granted.
-          */}}
-          _c=$(kubectl get svc "${GATEWAY_LB_SVC_NAME}" -n "${GATEWAY_LB_SVC_NAMESPACE}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
-          case "${_c}" in
-            ""|None) : ;;
-            *) _cip="${_c}"; break ;;
-          esac
-          echo "[harbor-prewarm] gateway Service ${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME} ClusterIP not resolved yet (attempt ${_pin_attempt}/5); retry in 3s"
+        while [ "${_pin_attempt}" -le 60 ]; do
+          _pin_ips=$(kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} get svc "${GATEWAY_LB_SVC_NAME}" -n "${GATEWAY_LB_SVC_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[*].ip}' 2>/dev/null || true)
+          [ -z "${_pin_ips}" ] || break
+          echo "[harbor-prewarm] ${_pin_who}: gateway Service ${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME} has no load balancer address yet (attempt ${_pin_attempt}/60); retry in 10s"
           _pin_attempt=$((_pin_attempt+1))
-          sleep 3
+          sleep 10
         done
       fi
-      if [ -z "${_cip}" ]; then
-        echo "[harbor-prewarm] FATAL: could not resolve the cilium-gateway Service ClusterIP (${GATEWAY_LB_SVC_NAMESPACE:-}/${GATEWAY_LB_SVC_NAME:-<unset>}). Refusing to push over the flaky public DNS path (#5007). Fix/name the gateway Service (registryPivot.localRegistryHostPin.gatewayServiceName), then re-trigger."
+      if [ -z "${_pin_ips}" ]; then
+        echo "[harbor-prewarm] FATAL: ${_pin_who}: the gateway Service ${GATEWAY_LB_SVC_NAMESPACE:-}/${GATEWAY_LB_SVC_NAME:-<unset>} publishes no load balancer address after 10 minutes: its status.loadBalancer.ingress is empty, or the Service does not exist. Its ClusterIP does not answer from every node, so it is not used. Refusing to push over the flaky public DNS path (#5007). Give the gateway Service an address, or name the right Service (registryPivot.localRegistryHostPin.gatewayServiceName), then re-trigger."
         exit 1
       fi
-      {{- /*
-       A SEPARATE `.server` block (NEVER `.override`): a single `hosts` plugin
-       scoped to the registry zone, mirroring cloud-init's github-ipv4 pin.
-      */}}
       _cdns_key="cutover-registry-pin.server"
-      _cdns_block=$(printf '%s {\n    hosts {\n        %s %s\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n' "${HARBOR_HOST}" "${_cip}" "${HARBOR_HOST}")
-      {{- /*
-       Idempotent: if kube-system/coredns-custom already carries our key with
-       THIS ClusterIP, nothing to do (avoids a needless CoreDNS reload on a
-       step re-run).
-      */}}
-      _cdns_cur=$(kubectl get cm coredns-custom -n kube-system -o json 2>/dev/null | jq -r --arg k "${_cdns_key}" '.data[$k] // ""' 2>/dev/null || true)
-      case "${_cdns_cur}" in
-        *"${_cip} ${HARBOR_HOST}"*)
-          echo "[harbor-prewarm] coredns-custom already pins ${HARBOR_HOST} -> ${_cip} (#5007)"
-          return 0 ;;
-      esac
+      {{- /* The same text as bp-harbor's registry-name-pin.yaml (crossRegion.regionLocal). */}}
+      _cdns_block=$(printf '%s:53 {\n    errors\n    cache 30\n    rewrite name exact %s %s.%s.gateway.internal\n    k8s_external gateway.internal\n    kubernetes cluster.local {\n        noendpoints\n    }\n}\n' "${HARBOR_HOST}" "${HARBOR_HOST}" "${GATEWAY_LB_SVC_NAME}" "${GATEWAY_LB_SVC_NAMESPACE}")
+      {{- /* Idempotent: the block already there needs no patch and no CoreDNS reload. */}}
+      _cdns_cur=$(kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} get cm coredns-custom -n kube-system -o json 2>/dev/null | jq -r --arg k "${_cdns_key}" '.data[$k] // ""' 2>/dev/null || true)
+      if [ "${_cdns_cur}" = "${_cdns_block}" ]; then
+        echo "[harbor-prewarm] ${_pin_who}: coredns-custom already pins ${HARBOR_HOST} to the gateway's load balancer (${_pin_ips})"
+        return 0
+      fi
       _cdns_patch=$(jq -cn --arg k "${_cdns_key}" --arg v "${_cdns_block}" '{data: {($k): $v}}')
       {{- /*
        MERGE-patch (never replace) so a co-resident github-ipv4.server key is
-       preserved; create the CM if it does not exist yet (Hetzner renders no
-       coredns-custom at boot); re-patch on a create race.
+       preserved; create the CM if it does not exist yet; re-patch on a create race.
       */}}
-      if kubectl patch configmap coredns-custom -n kube-system --type merge -p "${_cdns_patch}" >/dev/null 2>&1; then
+      if kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} patch configmap coredns-custom -n kube-system --type merge -p "${_cdns_patch}" >/dev/null 2>&1; then
         :
-      elif kubectl create configmap coredns-custom -n kube-system --from-literal="${_cdns_key}=${_cdns_block}" >/dev/null 2>&1; then
+      elif kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} create configmap coredns-custom -n kube-system --from-literal="${_cdns_key}=${_cdns_block}" >/dev/null 2>&1; then
         :
-      elif kubectl patch configmap coredns-custom -n kube-system --type merge -p "${_cdns_patch}" >/dev/null 2>&1; then
+      elif kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} patch configmap coredns-custom -n kube-system --type merge -p "${_cdns_patch}" >/dev/null 2>&1; then
         :
       else
-        echo "[harbor-prewarm] FATAL: could not install the coredns-custom ${HARBOR_HOST} -> ${_cip} override (kube-system/coredns-custom patch+create both failed). Refusing to push over the flaky public DNS path (#5007)."
+        echo "[harbor-prewarm] FATAL: ${_pin_who}: could not install the coredns-custom pin of ${HARBOR_HOST} (kube-system/coredns-custom patch+create both failed). Refusing to push over the flaky public DNS path (#5007)."
         exit 1
       fi
-      echo "[harbor-prewarm] installed coredns-custom pin ${HARBOR_HOST} -> ${_cip} (in-cluster; step-03 pushes + bearer-token flow bypass public DNS; #5007). Waiting for CoreDNS reload via the readiness probe below."
+      echo "[harbor-prewarm] ${_pin_who}: coredns-custom pins ${HARBOR_HOST} to the gateway's load balancer (${_pin_ips}); the readiness probe waits until CoreDNS serves it (#5007)"
     }
     install_coredns_registry_pin
 
-    echo "[harbor-prewarm] public-dest readiness probe: https://${HARBOR_HOST}/v2/ (want 401/200; registry.<fqdn> resolves via the in-cluster CoreDNS gateway-ClusterIP pin once CoreDNS reloads, #5007)"
+    echo "[harbor-prewarm] public-dest readiness probe: https://${HARBOR_HOST}/v2/ (want 401/200; registry.<fqdn> resolves via the in-cluster CoreDNS pin to the gateway's load balancer once CoreDNS reloads, #5007)"
     {{- /* A curl without an HTTP answer is ONE not-ready probe: a bare `_pr_code=$(curl …)` under
      `set -eu` ended two pods with exit 6 while CoreDNS reloaded the pin (20 Nov 2026). */}}
     {{- include "bp-self-sovereign-cutover.curlNoAnswer" . | nindent 4 }}
@@ -725,7 +723,7 @@ data:
        signs its own tokens, so those pushes were refused. Ready only when this
        pod resolves the pinned address.
       */}}
-      [ -z "${_cip:-}" ] || case " $(getent ahostsv4 "${HARBOR_HOST}" 2>/dev/null | awk '{print $1}' | tr '\n' ' ')" in *" ${_cip} "*) : ;; *) _pr_code="pin-not-served" ;; esac
+      {{- include "bp-self-sovereign-cutover.pinServed" "_pin_ips" | nindent 6 }}
       _pr_why="HTTP ${_pr_code:-none}"
       [ "${_pr_rc}" = 0 ] || { _pr_code=none; _pr_why=$(curl_no_answer "${_pr_rc}"); }
       if [ "${_pr_code}" = "401" ] || [ "${_pr_code}" = "200" ]; then
@@ -737,26 +735,19 @@ data:
       sleep 15
     done
     if [ "${_pr_ok}" != "1" ]; then
-      echo "[harbor-prewarm] FATAL: https://${HARBOR_HOST}/v2/ never became ready after 40 probes (10 min; last probe: ${_pr_why}) — cannot push. With the #5007 coredns-custom pin, registry.<fqdn> resolves to the in-cluster gateway ClusterIP once CoreDNS reloads; a persistent failure means either CoreDNS did not pick up the override (check kube-system/coredns-custom + the coredns Pod logs) OR the gateway is not serving the registry (Harbor down / HTTPRoute not Programmed / wildcard TLS not issued) — NOT a public-DNS flake. (If the pin is disabled via LOCAL_REGISTRY_PIN_ENABLED=false, also check the Sovereign DNS zone for registry.<fqdn>.)"
+      echo "[harbor-prewarm] FATAL: https://${HARBOR_HOST}/v2/ never became ready after 40 probes (10 min; last probe: ${_pr_why}) — cannot push. With the #5007 coredns-custom pin, registry.<fqdn> resolves to the gateway's load balancer address once CoreDNS reloads; a persistent failure means either CoreDNS did not pick up the override (check kube-system/coredns-custom + the coredns Pod logs) OR the gateway is not serving the registry (Harbor down / HTTPRoute not Programmed / wildcard TLS not issued) — NOT a public-DNS flake. (If the pin is disabled via LOCAL_REGISTRY_PIN_ENABLED=false, also check the Sovereign DNS zone for registry.<fqdn>.)"
       exit 1
     fi
 
     {{- /*
      ── The copy: `sovereign-ops closure-copy` ──
-     The origin credential is the ghcr-pull dockerconfig (decoded above), the
-     destination's is the Harbor admin login; both are files under /tmp written
-     with umask 077 and never printed. The release public key is
+     Its files and arguments: closureCopyArgs (_helpers.tpl). The release public key is
      closureCopy.publicKeyB64, else the key the Sovereign was installed with
-     (flux-system/release-signing-key, the same base64 text). A delivery copies
-     its candidate (CANDIDATE); otherwise closureCopy.version, else the channel.
-     Exit 75 is a transient failure: the step's retry runs it again.
+     (flux-system/release-signing-key). A delivery copies its version (CANDIDATE);
+     otherwise the release this Sovereign runs (closureCopy.version, a candidate
+     beside its candidateKit, on that kit's registry). Exit 75 is transient: retried.
     */}}
-    umask 077
-    printf '%s' "${dc_decoded}" > /tmp/auth.json
-    mkdir -p /tmp/login
-    printf '%s' "${HARBOR_USERNAME}" > /tmp/login/username
-    printf '%s' "${HARBOR_PASSWORD}" > /tmp/login/password
-    echo "[harbor-prewarm] origin credentials present for: $(jq -r '.auths // {} | keys | join(" ")' /tmp/auth.json 2>/dev/null || echo none)"
+    echo "[harbor-prewarm] origin credentials present for: $(printf '%s' "${dc_decoded}" | jq -r '.auths // {} | keys | join(" ")' 2>/dev/null || echo none)"
     if [ -z "${RELEASE_PUBLIC_KEY_B64:-}" ]; then
       RELEASE_PUBLIC_KEY_B64="$(kubectl -n flux-system get secret release-signing-key -o jsonpath='{.data.cosign\.pub}' 2>/dev/null || true)"
     fi
@@ -766,14 +757,35 @@ data:
     fi
     export RELEASE_PUBLIC_KEY_B64
     _cc_version="${CANDIDATE:-${RELEASE_VERSION}}"
-    set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
-      --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
-      --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login
-    if [ -n "${_cc_version}" ]; then set -- "$@" --version "${_cc_version}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
-    if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
-    if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
-    echo "[harbor-prewarm] closure-copy of release ${_cc_version:-on channel ${RELEASE_CHANNEL}} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE} into ${HARBOR_HOST}"
+    if [ -n "${CANDIDATE:-}" ]; then RELEASE_CANDIDATE=""; RELEASE_CANDIDATE_KIT=""; fi
+    {{- include "bp-self-sovereign-cutover.closureCopyArgs" "${_cc_version}" | nindent 4 }}
+    {{- /*
+     What the Sovereign runs, read in every region first: the platforms of its nodes, and every digest a node,
+     a Pod or a Pod's description in another object names (that image stays whole; the kinds with a group of
+     their own only where the region has them). A region that cannot be read stops the step.
+    */}}
+    : >/tmp/cc-platforms >/tmp/cc-held
+    runs_here() {
+      _rh_region="$1"; shift
+      _rh_kinds="nodes pods replicationcontrollers podtemplates deployments.apps statefulsets.apps daemonsets.apps replicasets.apps jobs.batch cronjobs.batch"
+      _rh_all=$(kubectl "$@" get customresourcedefinitions -o name) || _rh_kinds=customresourcedefinitions
+      for _rh_kind in ${_rh_kinds} $(printf '%s\n' "${_rh_all}" | sed -n 's,.*/\(revisions\.serving\.knative\.dev\|servingruntimes\.serving\.kserve\.io\|clusterservingruntimes\.serving\.kserve\.io\|inferenceservices\.serving\.kserve\.io\)$,\1,p'); do
+        if [ "${_rh_kind}" = customresourcedefinitions ] || ! kubectl "$@" get "${_rh_kind}" -A -o json >/tmp/cc-runs.json \
+          || ! jq -r '.items[] | del(.metadata) | .. | strings | scan("sha256:[0-9a-f]{64}")' /tmp/cc-runs.json >>/tmp/cc-held \
+          || { [ "${_rh_kind}" = nodes ] && ! jq -er '.items[].status.nodeInfo | .operatingSystem + "/" + .architecture' /tmp/cc-runs.json >>/tmp/cc-platforms; }; then
+          echo "[harbor-prewarm] FATAL: ${_rh_region}: its ${_rh_kind} cannot be read, so the platforms its nodes need and the images it runs are not known and nothing is copied" >&2
+          exit 1
+        fi
+      done
+    }
+    runs_here "this region"
+    {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
+    for skc in /secondary-kubeconfigs/*.yaml; do if [ -e "${skc}" ]; then runs_here "secondary region $(basename "${skc}" .yaml)" --kubeconfig "${skc}"; fi; done
+    {{- end }}
+    _cc_platforms=$(sort -u /tmp/cc-platforms | paste -sd, -)
+    set -- "$@" --platforms "${_cc_platforms}" --whole /tmp/cc-held --whole-out /tmp/cc-whole
+    echo "[harbor-prewarm] the nodes of every region run ${_cc_platforms}: an image of another registry is copied for these platforms, and whole when a node, a Pod or a workload names it by digest or the release does"
+    echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)"; exit "${_cc_rc}"; }
     echo "[harbor-prewarm] closure-copy complete: ${HARBOR_HOST} holds and serves the release's closure"
     {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
@@ -782,12 +794,11 @@ data:
      Each region runs bp-harbor and its HelmRepositories point at its own, so it
      must hold the release's closure (#5359). Per follower, through its admin
      kubeconfig (/secondary-kubeconfigs, optional: empty on a single region, a
-     no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway
-     ClusterIP; (2) its ghcr-pull dockerconfig copied into the harbor ns (a
-     secretKeyRef cannot cross namespaces) and its harbor-admin converged; (3) the
-     shared script, the release key and the version as a region-local ConfigMap
-     and the rendered Job (default SA in the harbor ns, the follower runs no
-     cutover release), whose closure-copy copies and verifies the same release.
+     no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway;
+     (2) its ghcr-pull dockerconfig in the harbor ns and its harbor-admin converged;
+     (3) a region-local ConfigMap (what the copy needs to know: 2c and 3 below) and
+     the rendered Job (default SA in the harbor ns, no cutover release there), whose
+     closure-copy copies and verifies the release.
     */}}
     echo "[harbor-prewarm] #6764 secondary-region Harbor prewarm leg (prewarmSecondaryHarbor=true)"
     sec_any="false"
@@ -799,42 +810,14 @@ data:
       echo "[harbor-prewarm] #6764 secondary region ${region}: prewarming its OWN local Harbor (ns ${SECONDARY_HARBOR_NAMESPACE})"
 
       {{- /*
-       (1) region-local CoreDNS pin — registry.<fqdn> -> THIS region's gateway
-       ClusterIP (the #5007 `.server` block, never `.override`). Read the
-       ClusterIP + patch coredns-custom through the region admin kubeconfig; the
-       in-region Job's readiness probe blocks until CoreDNS serves it.
+       (1) region-local CoreDNS pin by the same function as the primary's; the
+       in-region Job's readiness probe blocks until CoreDNS serves _pin_ips.
       */}}
-      case "${LOCAL_REGISTRY_PIN_ENABLED:-true}" in
-        true|True|TRUE|1|yes)
-          _sec_cip=""
-          for _sec_pa in 1 2 3 4 5; do
-            _sec_c=$(kubectl --kubeconfig "${skc}" get svc "${GATEWAY_LB_SVC_NAME}" -n "${GATEWAY_LB_SVC_NAMESPACE}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
-            case "${_sec_c}" in ""|None) : ;; *) _sec_cip="${_sec_c}"; break ;; esac
-            echo "[harbor-prewarm] #6764 secondary region ${region}: gateway Service ${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME} ClusterIP not resolved yet (attempt ${_sec_pa}/5); retry in 3s"
-            sleep 3
-          done
-          if [ -z "${_sec_cip}" ]; then
-            echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: could not resolve the cilium-gateway Service ClusterIP (${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME}). Refusing to push over the flaky public DNS path (#5007)." >&2
-            exit 1
-          fi
-          _sec_block=$(printf '%s {\n    hosts {\n        %s %s\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n' "${HARBOR_HOST}" "${_sec_cip}" "${HARBOR_HOST}")
-          _sec_patch=$(jq -cn --arg k "cutover-registry-pin.server" --arg v "${_sec_block}" '{data: {($k): $v}}')
-          if kubectl --kubeconfig "${skc}" patch configmap coredns-custom -n kube-system --type merge -p "${_sec_patch}" >/dev/null 2>&1; then :;
-          elif kubectl --kubeconfig "${skc}" create configmap coredns-custom -n kube-system --from-literal="cutover-registry-pin.server=${_sec_block}" >/dev/null 2>&1; then :;
-          elif kubectl --kubeconfig "${skc}" patch configmap coredns-custom -n kube-system --type merge -p "${_sec_patch}" >/dev/null 2>&1; then :;
-          else
-            echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: could not install the coredns-custom ${HARBOR_HOST} -> ${_sec_cip} override (patch+create both failed)." >&2
-            exit 1
-          fi
-          echo "[harbor-prewarm] #6764 secondary region ${region}: coredns-custom pins ${HARBOR_HOST} -> ${_sec_cip}"
-          ;;
-        *) echo "[harbor-prewarm] #6764 secondary region ${region}: CoreDNS pin DISABLED (LOCAL_REGISTRY_PIN_ENABLED=${LOCAL_REGISTRY_PIN_ENABLED:-}) — relying on this region's public DNS for ${HARBOR_HOST}" ;;
-      esac
+      install_coredns_registry_pin "${skc}" "#6764 secondary region ${region}"
 
       {{- /*
-       (2) copy THIS region's OWN ghcr dockerconfig into the harbor ns so the
-       in-region Job can secretKeyRef it (cross-namespace secretKeyRef forbidden).
-       Strip server-managed metadata; keep .type + .data.
+       (2) copy THIS region's OWN ghcr dockerconfig into the harbor ns (a
+       secretKeyRef cannot cross namespaces) without its server-managed metadata.
       */}}
       if ! kubectl --kubeconfig "${skc}" -n "${SECONDARY_GHCR_SOURCE_NAMESPACE}" get secret "${SECONDARY_GHCR_SOURCE_SECRET}" -o json 2>/dev/null \
         | jq --arg n "${SECONDARY_GHCR_DEST_SECRET}" --arg ns "${SECONDARY_HARBOR_NAMESPACE}" \
@@ -845,22 +828,20 @@ data:
       fi
 
       {{- /*
-       (2b) The secondary Harbor shares the PRIMARY's Harbor database, so its
-       admin account (and password) is the primary's. bp-harbor in the
-       secondary region generates its OWN random harbor-admin Secret on first
-       install, which that Harbor then rejects (401): on hw307 (2026-11-06)
-       all 70 secondary-region pushes failed with "unauthorized". Converge the
-       secondary's harbor-admin Secret on the primary's password (this Job
-       already holds it as HARBOR_PASSWORD); bp-harbor's lookup re-emits the
-       stored bytes on every reconcile and reflector mirrors the Secret into
-       catalyst, so the fix is durable.
+       (2b) The Sovereign has ONE Harbor admin password (SEC-234), also where
+       each region's registry keeps its own database (ADR-0048). The secondary's
+       bp-harbor generates its OWN random harbor-admin on first install, which a
+       Harbor on a shared database rejects (401; hw307, 2026-11-06: all 70 pushes).
+       Converge it on the primary's (HARBOR_PASSWORD); bp-harbor's lookup re-emits
+       the stored bytes and reflector mirrors them into catalyst, so it is durable.
       */}}
       if [ -n "${HARBOR_PASSWORD:-}" ]; then
         _sec_pw_b64=$(printf '%s' "${HARBOR_PASSWORD}" | base64 | tr -d '\n')
         if kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" get secret harbor-admin >/dev/null 2>&1; then
-          if kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" patch secret harbor-admin --type=merge \
-               -p "{\"data\":{\"HARBOR_ADMIN_PASSWORD\":\"${_sec_pw_b64}\"}}" >/dev/null 2>&1; then
-            echo "[harbor-prewarm] #6764 secondary region ${region}: harbor-admin converged on the primary's admin password (shared Harbor DB)"
+          if printf '{"data":{"HARBOR_ADMIN_PASSWORD":"%s"}}' "${_sec_pw_b64}" \
+               | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" patch secret harbor-admin --type=merge \
+               --patch-file=/dev/stdin >/dev/null 2>&1; then
+            echo "[harbor-prewarm] #6764 secondary region ${region}: harbor-admin converged on the primary's admin password (one per Sovereign)"
           else
             echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: could not converge ${SECONDARY_HARBOR_NAMESPACE}/harbor-admin on the primary's admin password — the region-local pushes would 401." >&2
             exit 1
@@ -868,20 +849,30 @@ data:
         fi
       fi
 
+      {{- /* (2c) SOV-660: the address of a candidate's kit, from the document this region's network rules are rendered from. */}}
+      if ! kubectl --kubeconfig "${skc}" -n flux-system get configmap sovereign-variables -o json >/tmp/sec-variables.json; then
+        echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: its ConfigMap flux-system/sovereign-variables cannot be read, so the address this region reads a candidate's kit at is not known and its copy is not started" >&2
+        exit 1
+      fi
+      sec_kit=$([ -z "${RELEASE_CANDIDATE}" ] || jq -r '.data.CATALOG_URL // ""' /tmp/sec-variables.json)
+
       {{- /*
-       (3) distribute the shared script, the release key and the version the
-       primary copied into a region-local ConfigMap, then (re)create the Job
-       (delete a prior attempt first — a Job pod template is immutable). Only
-       __REGION__ and __REGISTRY_PIN_IP__ are substituted.
+       (3) the region-local ConfigMap, then the Job anew (delete a prior attempt
+       first: a Job pod template is immutable), with step 03's platforms and the
+       images it kept whole: both regions hold one digest per image.
       */}}
-      echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version:-on channel ${RELEASE_CHANNEL}} into this region's registry"
+      echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version} into this region's registry"
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" create configmap cutover-secondary-harbor-prewarm \
         --from-file=secondary-harbor-prewarm.sh=/secondary-harbor-prewarm/secondary-harbor-prewarm.sh \
         --from-literal=release-public-key-b64="${RELEASE_PUBLIC_KEY_B64}" \
         --from-literal=release-version="${_cc_version}" \
+        --from-literal=release-candidate="${RELEASE_CANDIDATE}" \
+        --from-literal=release-candidate-kit="${sec_kit}" \
+        --from-literal=platforms="${_cc_platforms}" \
+        --from-file=whole-digests=/tmp/cc-whole \
         --dry-run=client -o yaml | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f -
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
-      sed "s/__REGION__/${region}/g; s/__REGISTRY_PIN_IP__/${_sec_cip:-}/g" /secondary-harbor-prewarm/secondary-harbor-prewarm-job.yaml >/tmp/sec-harbor-job.yaml
+      sed "s/__REGION__/${region}/g; s/__REGISTRY_PIN_IP__/${_pin_ips:-}/g" /secondary-harbor-prewarm/secondary-harbor-prewarm-job.yaml >/tmp/sec-harbor-job.yaml
       kubectl --kubeconfig "${skc}" apply -f /tmp/sec-harbor-job.yaml
 
       {{- /* (4) wait bounded, fail-loud with logs. */}}
@@ -919,6 +910,7 @@ data:
   podSpec: |
     serviceAccountName: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
     restartPolicy: Never
+    {{- include "bp-self-sovereign-cutover.awayFromGateway" . | nindent 4 }}
     activeDeadlineSeconds: {{ .Values.stepTimeouts.harborPrewarmSeconds }}
     initContainers:
       {{- /*
@@ -973,27 +965,16 @@ data:
            The release closure-copy copies: where it is signed and published, how
            the two registries are reached and which version (closureCopy, values.yaml).
           */}}
-          - name: ORIGIN_REGISTRY_HOST
-            value: {{ .Values.closureCopy.originHost | quote }}
-          - name: ORIGIN_REGISTRY_SCHEME
-            value: {{ .Values.closureCopy.originScheme | quote }}
-          - name: ORIGIN_REGISTRY_CA_B64
-            value: {{ .Values.closureCopy.originCAB64 | quote }}
-          - name: LOCAL_REGISTRY_SCHEME
-            value: {{ .Values.closureCopy.toScheme | quote }}
-          - name: LOCAL_REGISTRY_CA_B64
-            value: {{ .Values.closureCopy.toCAB64 | quote }}
-          - name: REGISTRY_PATH_RELEASE
-            value: {{ .Values.closureCopy.releasePath | quote }}
+          {{- include "bp-self-sovereign-cutover.closureCopyEnv" . | nindent 10 }}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
-          - name: RELEASE_CHANNEL
-            value: {{ .Values.closureCopy.channel | quote }}
+          - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}
+          - {name: RELEASE_CANDIDATE_KIT, value: {{ .Values.closureCopy.candidateKit | quote }}}
           - name: RELEASE_PUBLIC_KEY_B64
             value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /*
            #5007 — the in-cluster CoreDNS pin of the local registry host before the
-           copy: registry.<fqdn> resolves to the cilium-gateway Service ClusterIP,
+           copy: registry.<fqdn> resolves to the cilium-gateway Service's load balancer address,
            independent of the Sovereign zone and a stale public wildcard. The same
            gateway-Service values step 04's node pin reads.
           */}}

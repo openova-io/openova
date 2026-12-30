@@ -136,8 +136,8 @@ func renderList(union []entry) string {
 # crossplane-system/opentofu-providers (SOV-342): the OpenTofu provider packages the
 # OCI provider mirror holds, one line each: source address, version, digest of the
 # package's OCI index. The workflow mirror-tofu-providers publishes each one at
-# ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version> before the change
-# that lists it merges, and fails when a digest it builds or finds there differs.
+# ghcr.io/openova-io/tofu-providers/<namespace>/<type>:<version> when the change
+# that lists it is on main, and fails when a digest it builds or finds there differs.
 # The provider pod installs providers only from that mirror (opentofu-cli-config.yaml);
 # a version that is not listed is not installed, never fetched from the public registry.
 apiVersion: v1

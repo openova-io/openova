@@ -217,7 +217,18 @@ func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving
 		vs = append(vs, serving.ProbeRoutes(ctx, o.Dyn, o.prober(), ns, hrs[i].GetName(), path)...)
 		vs = append(vs, serving.SyncStandbys(ctx, o.Dyn, ns, releaseName(&hrs[i]), o.Standbys)...)
 	}
-	return serving.Worst(vs)
+	worst := serving.Worst(vs)
+	if ctx.Err() == nil {
+		return worst
+	}
+	// The time ran out. Worst keeps one verdict; the answer also says what was
+	// not checked beside it, in this release or in a later one.
+	for _, v := range vs {
+		if v.Status == "Unknown" && v.Message != worst.Message {
+			worst.Message += "; " + v.Message
+		}
+	}
+	return worst
 }
 
 func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberStatus {
@@ -257,7 +268,7 @@ func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberSt
 			ms.AppliedPrimary = ms.DB.TopologyPrimary
 		}
 	}
-	ms.Serving = o.observeServing(ctx, t)
+	ms.Serving, ms.ServingReason = o.observeServing(ctx, t)
 	return ms
 }
 
@@ -317,12 +328,12 @@ func DBStatusOf(c *unstructured.Unstructured) transition.DBStatus {
 }
 
 // observeServing reads the Application's own Serving condition for this
-// region (ADR-0015 D7). Unknown when the Application is not in this region's
-// API or reports no condition for it.
-func (o *Observer) observeServing(ctx context.Context, t Target) transition.Tri {
+// region (ADR-0015 D7) with its reason. Unknown without a reason when the
+// Application is not in this region's API or reports no condition for it.
+func (o *Observer) observeServing(ctx context.Context, t Target) (transition.Tri, string) {
 	app, err := o.Dyn.Resource(ApplicationGVR).Namespace(t.Namespace).Get(ctx, t.App, metav1.GetOptions{})
 	if err != nil {
-		return transition.Unknown
+		return transition.Unknown, ""
 	}
 	regions, _, _ := unstructured.NestedSlice(app.Object, "status", "regions")
 	for _, r := range regions {
@@ -336,15 +347,17 @@ func (o *Observer) observeServing(ctx context.Context, t Target) transition.Tri 
 			if !ok || cm["type"] != "Serving" {
 				continue
 			}
+			reason, _ := cm["reason"].(string)
 			switch cm["status"] {
 			case "True":
-				return transition.True
+				return transition.True, reason
 			case "False":
-				return transition.False
+				return transition.False, reason
 			}
+			return transition.Unknown, reason
 		}
 	}
-	return transition.Unknown
+	return transition.Unknown, ""
 }
 
 // Response is the GET /v1/observations body.
@@ -447,8 +460,8 @@ func (p Peers) Fetch(ctx context.Context, region string, targets []Target) (map[
 	return body.Members, body.Reboot, nil
 }
 
-// peerStandbyWait bounds one peer lookup made inside GET /v1/serving: the
-// asking application-controller waits 3 s for the whole answer.
+// peerStandbyWait bounds one peer lookup made inside GET /v1/serving, whose
+// whole answer has serving.AnswerBudget.
 const peerStandbyWait = 2 * time.Second
 
 // Standbys is this region's serving.StandbyLookup: a named synchronous
@@ -507,7 +520,9 @@ type ServingResponse struct {
 // ServingHandler serves this region's functional Serving verdict for one
 // member: GET /v1/serving?namespace=<ns>&app=<app>[&path=<healthPath>]
 // [&helmRelease=<ns>/<name>]. Read-only (lists, gets, one HTTP GET per route
-// through this region's own gateway).
+// through this region's own gateway). It answers within serving.AnswerBudget,
+// which the asking side outwaits. The message names what was not checked by
+// then, also beside a failure that was found; without one the status is Unknown.
 func ServingHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -531,8 +546,10 @@ func ServingHandler(o *Observer) http.Handler {
 			http.Error(w, "path must start with /", http.StatusBadRequest)
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), serving.AnswerBudget)
+		defer cancel()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(ServingResponse{Region: o.Region, Verdict: o.ServingOf(r.Context(), t, path)})
+		_ = json.NewEncoder(w).Encode(ServingResponse{Region: o.Region, Verdict: o.ServingOf(ctx, t, path)})
 	})
 }
 
@@ -540,7 +557,7 @@ func ServingHandler(o *Observer) http.Handler {
 // GET /v1/clusters?namespace=<ns>&name=<cluster>. It lets a peer region's
 // readiness probe confirm a cross-region synchronous standby it cannot see
 // through its own API server (ADR-0015 D1 removed cross-region kubeconfigs;
-// D7 Serving needs the standby's state — live hw307 2026-11-11, Refs #7067).
+// D7 Serving needs the standby's state, Refs #7067).
 // Read-only. found=false when the Cluster does not exist here.
 func ClusterHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

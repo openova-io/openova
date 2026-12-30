@@ -165,6 +165,7 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 			t.Errorf("Git file %s lacks the annotation %s: disabled: %s", f, substituteKey, b)
 		}
 	}
+	wantConsumeLocal(t, first)
 	kz, _, err := first.repo.Read(context.Background(), scope, repoFix, rootFix+"kustomization.yaml")
 	must(t, err)
 	for _, f := range append([]string{"namespace.yaml"}, baseFiles...) {
@@ -174,8 +175,8 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 	}
 	// Each reader path holds the own key's value, in both regions, and no more.
 	want := map[string]string{
-		cloudvalues.ReaderPath("velero/velero-objectstorage-credentials"): ownKeyFix["access_key"],
-		cloudvalues.ReaderPath("velero/s3-secret-key"):                    ownKeyFix["secret_key"],
+		cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential"): ownKeyFix["access_key"],
+		cloudvalues.ReaderPath("machine-ops/cloud-credential"):        ownKeyFix["secret_key"],
 	}
 	if len(first.peer) != len(want) {
 		t.Errorf("the peer region holds %d values, want %d: %v", len(first.peer), len(want), first.peer)
@@ -221,7 +222,8 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 	leaky := newWorld(t, "huawei", "supplied")
 	leaky.setOwnKey(ownKeyFix)
 	vars, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix, dynadotFix}})
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, settingAPIDomain: callFix[settingAPIDomain], settingInsecureTLS: callFix[settingInsecureTLS],
+		"regions": []map[string]string{{"code": selfFix, "cloud_region": callFix[settingRegion]}, {"code": dynadotFix}}})
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(vars)})
 	leaky.kv[custodyPath]["files"] = string(files)
@@ -243,7 +245,9 @@ func TestPushCases(t *testing.T) {
 		force   bool
 		refused string
 	}{
-		{"empty bucket: pushed", nil, 1, false, ""},
+		{"empty bucket: pushed", nil, 1, true, ""},
+		{"no lineage at a serial: refused", stateDoc("", 3, 0), 0, false, "a state without a lineage"},
+		{"no lineage with resources: refused", stateDoc("", 0, 2), 0, false, "a state without a lineage"},
 		{"same lineage, lower serial: pushed", stateDoc(lineageFix, 4, 1), 1, false, ""},
 		{"same lineage, same serial: kept", stateDoc(lineageFix, 9, 3), 0, false, ""},
 		{"same lineage, higher serial: kept", stateDoc(lineageFix, 12, 4), 0, false, ""},
@@ -277,32 +281,6 @@ func TestPushCases(t *testing.T) {
 			if st := w.status(); st[keyStateLineage] != remote.Lineage || st[keyStateSerial] != strconv.FormatUint(remote.Serial, 10) {
 				t.Errorf("the status says %s at %s and the bucket holds %s at %d", st[keyStateLineage], st[keyStateSerial], remote.Lineage, remote.Serial)
 			}
-		})
-	}
-}
-
-// TestSuppliedModeWaits: until the owner writes a key of the owner's own
-// account, the step fails as transient with CredentialRequired and does
-// nothing else; the bootstrap key written there does not count.
-func TestSuppliedModeWaits(t *testing.T) {
-	for name, set := range map[string]map[string]string{"no key": nil, "the bootstrap key": bootKey,
-		"a key without the secret": {"access_key": ownKeyFix["access_key"], "project_id": ownKeyFix["project_id"]}} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, "huawei", "supplied")
-			if set != nil {
-				w.setOwnKey(set)
-			}
-			_, err := w.run()
-			if err == nil || !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "CredentialRequired: ") ||
-				!strings.Contains(err.Error(), "access_key, project_id, secret_key") {
-				t.Fatalf("want a transient CredentialRequired naming the keys, got %v", err)
-			}
-			if len(w.tofuArgs) != 0 || len(w.rotates) != 0 || w.status()["pivot.credential-install"] != "" {
-				t.Errorf("a waiting run ran tofu %v, rotated %d times or marked the step", w.tofuArgs, len(w.rotates))
-			}
-			w.setOwnKey(ownKeyFix)
-			_, err = w.run()
-			must(t, err)
 		})
 	}
 }
@@ -353,7 +331,8 @@ func TestRefusals(t *testing.T) {
 		{"kit: not a pack", "supplied", kit("PROVIDER", "../huawei"), "is not the name of a provider pack"},
 		{"kit: no status ConfigMap", "supplied", func(w *world) { delete(w.cms, "catalyst/self-sovereign-cutover-status") }, "the cutover creates it before its first step"},
 		{"bundle: another deployment", "supplied", bundle("deploymentId", "dep-other"), `is of deployment "dep-other"`},
-		{"bundle: no state", "supplied", bundle("files", `{}`), "holds no file terraform.tfstate"},
+		{"bundle: no state", "supplied", func(w *world) { w.addCustody(map[string][]byte{"terraform.tfstate": nil}) }, "holds no file terraform.tfstate"},
+		{"bundle: no variables", "supplied", bundle("files", `{}`), "holds no file " + varsName},
 		{"bundle: files not JSON", "supplied", bundle("files", `x`), "is not a JSON object of files"},
 		{"bundle: not base64", "supplied", bundle("files", `{"terraform.tfstate":"%%"}`), "is not base64"},
 		{"bundle: none", "supplied", func(w *world) { delete(w.kv, custodyPath) }, "the parent stores it at the hand-over"},
@@ -391,7 +370,7 @@ func TestRefusals(t *testing.T) {
 // runs it again, and runs it a third time: the second converges, the third
 // does nothing, and the bucket never receives a second, different state.
 func TestResumeAfterAFailureAtEachPoint(t *testing.T) {
-	points := []string{"login", "rotate", "put-own-key", "patch:credential-install", "pull", "push", "push-written",
+	points := []string{"login", "rotate", "put-own-key", "patch:credential-install", "pull", "push-first", "push-first-written", "push", "push-written",
 		"pull-after-push", "patch:state-push", "init-module", "plan", "show", "patch:plan-gate", "git", "patch:base-inputs", "patch:base-commit"}
 	for _, point := range points {
 		t.Run(point, func(t *testing.T) {
@@ -533,10 +512,10 @@ func TestFlags(t *testing.T) {
 	cfg := config{}
 	fs, tofu, identity := flags(&cfg, &bytes.Buffer{})
 	must(t, fs.Parse(nil))
-	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "http://openbao.openbao.svc.cluster.local:8200",
-		baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
+	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "https://openbao.openbao.svc.cluster.local:8202",
+		caFile: "/etc/openbao-listener-ca/ca.crt", peerCAFile: "/etc/openbao-listener-peer-ca/ca.crt", baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
 		bootstrapCreds: "/var/run/secrets/openova/bootstrap-credential", gitURL: "http://gitea-http.gitea.svc.cluster.local:3000",
-		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token"}
+		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token", kubeconfigDir: "/secondary-kubeconfigs"}
 	if cfg != want || *tofu != "tofu" || *identity != "provider-identity" {
 		t.Errorf("defaults %+v %s %s, want %+v", cfg, *tofu, *identity, want)
 	}

@@ -32,10 +32,13 @@ on:
       - '.github/workflows/build-cert-manager-dynadot-webhook.yaml'
       - 'clusters/_template/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
+      - 'platform/cnpg/chart/**'
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/openbao/chart/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
+      - 'tests/acceptance/sovereign/fixtures/access/g14/**'
   workflow_dispatch:
 
 env:

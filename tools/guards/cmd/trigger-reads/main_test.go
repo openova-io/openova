@@ -199,6 +199,24 @@ jobs:
 	}
 }
 
+// A chart test reads its Blueprint's file from the chart folder
+// ("$CHART_DIR/../blueprint.yaml", as the postgres test did): dropping the
+// trigger line of that file fails; the line clears it.
+func TestADroppedLineWhoseReadFromTheChartFolderExistsFails(t *testing.T) {
+	wf := "name: charts\non:\n  pull_request:\n    paths:\n      - 'platform/*/chart/**'\n      - '.github/workflows/charts.yaml'\n" +
+		"jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo tests\n"
+	files := map[string]string{
+		".github/workflows/w.yaml":      strings.Replace(workflow, "      - 'scripts/check.sh'\n", "      - 'scripts/check.sh'\n      - 'docs/contracts/**'\n", 1),
+		".github/workflows/charts.yaml": wf,
+		"platform/a/chart/tests/t.sh":   "#!/bin/sh\nCHART_DIR=\"$(cd \"${1:-$(dirname \"$0\")/..}\" && pwd)\"\ngrep -q modes \"$CHART_DIR/../blueprint.yaml\"\n",
+		"platform/a/blueprint.yaml":     "modes: []\n",
+		registerPath:                    "runs:\n  - workflow: .github/workflows/charts.yaml\n    scripts: platform/*/chart/tests/*.sh\n    reason: a fixture\n",
+	}
+	expect(t, fixture(t, files), 1, "FAIL uncovered .github/workflows/charts.yaml: platform/a/blueprint.yaml is read by platform/a/chart/tests/t.sh:3")
+	files[".github/workflows/charts.yaml"] = strings.Replace(wf, "      - '.github/workflows/charts.yaml'\n", "      - '.github/workflows/charts.yaml'\n      - 'platform/a/blueprint.yaml'\n", 1)
+	expect(t, fixture(t, files), 0)
+}
+
 func TestAnIgnoreEntryForOneWorkflowClearsOnlyThatWorkflow(t *testing.T) {
 	v := strings.ReplaceAll(workflow, "w.yaml", "v.yaml")
 	reg := "ignore:\n  - workflow: .github/workflows/w.yaml\n    path: docs/contracts/keys.txt\n    reason: a fixture\n"

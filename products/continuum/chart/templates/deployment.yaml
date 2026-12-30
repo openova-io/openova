@@ -13,7 +13,15 @@ All configuration is env-driven (Inviolable Principle #4).
 {{- $region := include "continuum.region" . -}}
 {{- $writer := .Values.continuum.git.writerRegionID | default "" | trim -}}
 {{- $giteaURL := .Values.continuum.git.apiURL | default "" | trim -}}
-{{- if and (eq $giteaURL "") (ne $writer "") (ne $writer $region) -}}
+{{- /* A token is valid only on the Git server that minted it. The writer reads
+its own; every other region reads the copy of the writer's, which has a name of
+its own, so a region that becomes the writer mounts its own token again. */ -}}
+{{- $elsewhere := and (ne $writer "") (ne $writer $region) -}}
+{{- $gitTokenSecret := .Values.continuum.git.tokenSecret.name -}}
+{{- if $elsewhere -}}
+{{- $gitTokenSecret = .Values.continuum.git.writerTokenSecretName -}}
+{{- end -}}
+{{- if and (eq $giteaURL "") $elsewhere -}}
 {{- $giteaURL = printf "http://gitea-%s.gitea.svc.cluster.local:3000" $writer -}}
 {{- end -}}
 {{- if eq $giteaURL "" -}}
@@ -46,7 +54,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ $wb.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    openbaoAddress: {{ $wb.openbaoAddress | default (include "continuum.openbao.address" $) | quote }}
     roleName: workload
     audience: openbao
     objects: |
@@ -102,12 +110,8 @@ spec:
               value: {{ include "continuum.regionsJson" . | quote }}
             - name: GITEA_API_URL
               value: {{ $giteaURL | quote }}
-            - name: GITEA_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.continuum.git.tokenSecret.name | quote }}
-                  key: {{ .Values.continuum.git.tokenSecret.key | quote }}
-                  optional: true
+            - name: GITEA_TOKEN_FILE
+              value: "/var/run/continuum/git/token"
             - name: OBSERVATIONS_ADDR
               value: ":{{ .Values.continuum.observations.port }}"
             - name: PEER_URL_TEMPLATE
@@ -182,21 +186,36 @@ spec:
             capabilities:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
-          {{- if $lease }}
           volumeMounts:
+            - name: git-token
+              mountPath: /var/run/continuum/git
+              readOnly: true
+            {{- if $lease }}
             - name: witness
               mountPath: /var/run/continuum/witness
               readOnly: true
-          {{- end }}
-      {{- if $lease }}
+            {{- end }}
       volumes:
+        # The controller reads the token per request. The Secret may come, or
+        # get its value, after the Pod has started: in the primary region a Job
+        # of the platform chart writes the token, in a follower region the
+        # Sovereign's API copies it. The kubelet then updates the file, and no
+        # restart is needed. Only the token's key is mounted.
+        - name: git-token
+          secret:
+            secretName: {{ $gitTokenSecret | quote }}
+            optional: true
+            items:
+              - key: {{ .Values.continuum.git.tokenSecret.key | quote }}
+                path: token
+        {{- if $lease }}
         - name: witness
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: continuum-witness
-      {{- end }}
+        {{- end }}
       {{- with .Values.continuum.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

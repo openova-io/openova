@@ -1,21 +1,28 @@
 name: Build bp-kagent
 
 # Checks that the agent runtime chart (platform/kagent) still resolves upstream:
-# every upstream chart it depends on at its pinned version, and every image its
-# four releases render.
+# every upstream chart it depends on at its pinned version, and every third-party
+# image its four releases render.
 #
-# bp-kagent builds no image of its own. Every image is upstream kagent, Agent
-# Substrate, agentgateway, rustfs, aws-cli or busybox, named through the Harbor
+# bp-kagent builds no image of its own. Its images are upstream kagent, Agent
+# Substrate, agentgateway, rustfs, aws-cli and busybox, and one first-party
+# image, sovereign-ops, for the Job that makes the CA pools; all named through the Harbor
 # proxy (harbor.openova.io/proxy-ghcr/<path> is ghcr.io/<path>,
 # harbor.openova.io/proxy-dockerhub/<path> is docker.io/<path>): the images of the
 # Organization release by digest, those of the Substrate by the upstream tag of
 # its chart. This job builds the dependencies (scripts/helm-dep.sh, which fails
 # on a chart version that is not published), renders the releases substrate-crds,
 # substrate-atelet and substrate in ate-system and one Organization release,
-# collects every image they name, and asks the upstream registry for each: by
-# its digest when it has one, else by its tag. An image that does not resolve, a
-# render that names no image, or an image with neither tag nor digest fails the
-# job with the image's name.
+# collects every image they name, and asks the upstream registry for each
+# third-party one: by its digest when it has one, else by its tag. An image that
+# does not resolve, a render that names no image, or an image with neither tag
+# nor digest fails the job with the image's name.
+#
+# The rule for a first-party image: it is not upstream and this job signs in
+# nowhere, so it passes only at the `# sovereign-ops pin` of the chart's values,
+# which the release proves (the guard tools/guards/cmd/sovereign-ops-pin and
+# check 5 of scripts/check-train-coherent.sh, both run by
+# scripts/release-candidate.sh). See scripts/check-upstream-images.sh.
 #
 # It writes nothing and dispatches nothing: the merge of a change of
 # platform/kagent/chart starts blueprint-release.yaml (platform/*/chart/**),
@@ -30,6 +37,7 @@ on:
       - 'platform/kagent/**'
       - '.github/workflows/build-bp-kagent.yaml'
       - 'scripts/helm-dep.sh'
+      - 'scripts/check-upstream-images.sh'
   push:
     branches: [main]
     paths:
@@ -86,37 +94,8 @@ jobs:
           echo "${count} images:"
           cat "${out}/images.txt"
 
-      - name: Resolve every image upstream
-        run: |
-          set -euo pipefail
-          failed=0
-          while IFS= read -r image; do
-            case "${image}" in
-              harbor.openova.io/proxy-ghcr/*) ref="ghcr.io/${image#harbor.openova.io/proxy-ghcr/}" ;;
-              harbor.openova.io/proxy-dockerhub/*) ref="docker.io/${image#harbor.openova.io/proxy-dockerhub/}" ;;
-              *) echo "::error::${image}: not a path of the Harbor proxy"; failed=1; continue ;;
-            esac
-            # The last path segment holds the tag and the digest.
-            case "${ref##*/}" in
-              *@sha256:*)
-                # By the digest; a tag beside it is for the reader.
-                digest="${ref##*@}"
-                name="${ref%@*}"
-                case "${name##*/}" in *:*) name="${name%:*}" ;; esac
-                ref="${name}@${digest}"
-                ;;
-              *:*) ;;
-              *)
-                echo "::error::${image}: neither a tag nor a digest"
-                failed=1
-                continue
-                ;;
-            esac
-            if docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' > /dev/null; then
-              echo "resolves: ${image} (${ref})"
-            else
-              echo "::error::${image}: ${ref} does not resolve upstream"
-              failed=1
-            fi
-          done < "${RUNNER_TEMP}/kagent/images.txt"
-          exit "${failed}"
+      - name: Self-test of the image check
+        run: bash scripts/check-upstream-images.sh --self-test
+
+      - name: Resolve every third-party image upstream, name the proof of a first-party one
+        run: bash scripts/check-upstream-images.sh "${RUNNER_TEMP}/kagent/images.txt" "${CHART}/values.yaml"

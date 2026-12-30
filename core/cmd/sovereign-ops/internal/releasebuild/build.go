@@ -12,18 +12,28 @@
 // one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
-// pins; every image of each chart rendered with helm template once per value
+// pins, save an unlisted Blueprint that says its image is not built
+// (unbuilt.go); every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
 // and once more per value set with the values documents its valuesFrom reads
 // that the shared kit holds merged under them (layers.go: the mesh layer turns
 // on Cilium's mesh API server; a layer the shared kit does not hold fails the
 // build unless runtimeLayers names its writer, or the folder of each provider
-// pack that holds it), of its Chart.yaml annotation
-// artifacthub.io/images, of the kit's plain
-// manifests and of its image overrides; every Crossplane package of the kit;
+// pack that holds it), and with the values of each patch of the slot's release
+// over them (patches.go); a required targetPath of valuesFrom gets the value
+// of the Sovereign variable it reads, else a placeholder for the value only
+// the Sovereign holds (targets.go); every first-party image those renderings
+// hand to a container in an argument or an environment variable, which is the
+// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// every image of its Chart.yaml annotation
+// artifacthub.io/images, of the kit's plain manifests and of its image
+// overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
-// be fails the build, and all such are named. The value sets are KEY=VALUE
+// be fails the build, and all such are named. An OpenTofu provider package is
+// asked for at the origin the cutover copies it from, by its listed digest
+// (tofuorigin.go); --tofu-providers asks that alone, before a candidate
+// exists. The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
 // Two runs on one commit write the same bytes.
 package releasebuild
@@ -45,10 +55,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// defaultValueSets render the kit for one region and for the secondary
-// region of two (the sets of scripts/check-mothership-proxy-image-path.sh).
+// defaultValueSets render the kit for one region, for the secondary region of
+// two with the switches of a running pair, and for one region with the
+// capabilities a creation may switch on (the sets of
+// scripts/check-mothership-proxy-image-path.sh). A slot whose chart renders an
+// image only when such a key is set gives that image only here;
+// TestNoSwitchOfTheKitAddsAnImageTheReleaseLacks holds that none is left out.
 var defaultValueSets = []string{"tests/fixtures/variables/today.env",
-	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env"}
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env",
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env"}
 
 // registryKeys are the keys of the first value set a build needs.
 var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
@@ -66,6 +81,8 @@ type input struct {
 	valueSets, upgradeFrom                       []string
 	// kitOnly: write the kit artifact alone (kitOnlyBuild).
 	kitOnly bool
+	// tofuOnly: ask the origin for the listed provider packages alone (tofuOriginCheck).
+	tofuOnly bool
 	// outside: the paths outside the kit that it names (kitOutside).
 	outside []string
 }
@@ -75,7 +92,7 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers]"
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -95,8 +112,9 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	var sets, upgrade multiFlag
 	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
 	fs.BoolVar(&in.kitOnly, "kit-only", false, "write the kit artifact alone: no release.yaml, no chart, image or provider pack")
+	fs.BoolVar(&in.tofuOnly, "tofu-providers", false, "ask the origin for every listed OpenTofu provider package and write nothing")
 	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
-	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 {
+	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 || (in.kitOnly && in.tofuOnly) {
 		return nil, errors.New(usage)
 	}
 	in.valueSets, in.upgradeFrom = sets, upgrade
@@ -125,6 +143,9 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	defer func() { _ = os.RemoveAll(tree) }()
 	if in.commit, in.created, err = extract(ctx, "git", *repo, *commit, tree, keep); err != nil {
 		return nil, err
+	}
+	if in.tofuOnly {
+		return tofuOriginCheck(ctx, tree, d)
 	}
 	// SOV-510: the kit artifact also holds every file outside the kit that a
 	// kustomization.yaml of the kit names, at its path in the tree.
@@ -216,6 +237,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bps, err = withoutUnbuilt(in.tree, bps, kit.slots); err != nil {
+		return nil, err
+	}
 	jobs := map[string]*chartJob{}
 	for _, s := range kit.slots {
 		if jobs[s.chart.String()] == nil {
@@ -252,8 +276,14 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 	}
-	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
-	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
+	arts, problems = resolveAll(ctx, d, images, m.path, m.source, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), nil, release.KindXpkg, arts, problems)
+	packages, err := listedPackages(in.tree)
+	if err != nil {
+		return nil, err
+	}
+	absent, unread := askTofuOrigin(ctx, d, packages)
+	problems = append(append(problems, absent...), unread...)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
@@ -264,7 +294,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	kitDigest, err := writeKit(in, lay, v["REGISTRY_PATH_RELEASE"], note)
+	kitDigest, err := writeKit(in, lay, v, note)
 	if err != nil {
 		return nil, err
 	}
@@ -285,10 +315,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	for _, a := range rel.Artifacts {
 		count[a.Kind]++
 	}
-	return []string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
+	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack]),
-		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, nil
+		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
 }
 
 // chartImages fetches the chart of j and returns the images of its
@@ -319,11 +349,19 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	var todo []rendering
 	for _, s := range j.slots {
-		for si, values := range s.values {
+		for si, own := range s.values {
+			values, err := s.withTargets(si, own)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
 			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
 		}
 		for _, l := range s.layered {
-			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), l.values})
+			values, err := s.withTargets(l.set, l.values)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
+			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), values})
 		}
 	}
 	if len(j.slots) == 0 {
@@ -358,7 +396,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 
 // resolveAll parses, maps and resolves each reference of list once, and
 // appends one artifact to arts for each, or one problem to problems.
-func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
+func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), sourceOf func(ref) string, kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
 	seen := map[string]bool{}
 	for _, f := range list {
 		if seen[f.value] {
@@ -375,6 +413,9 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
+		if sourceOf != nil {
+			a.Source = sourceOf(r)
+		}
 		if r.Tag != "" {
 			a.Tags = []string{r.Tag}
 		}
@@ -394,13 +435,17 @@ func place(s string, pathOf func(ref) (string, error)) (ref, string, error) {
 	return r, p, err
 }
 
-// dedupe merges the artifacts with one path and digest; their tags join.
+// dedupe merges the artifacts with one path and digest; their tags join, and
+// of two sources, which hold the same bytes, the first by name stays.
 func dedupe(in []release.Artifact) []release.Artifact {
 	by := map[string]int{}
 	var out []release.Artifact
 	for _, a := range in {
 		if i, ok := by[a.Path+"@"+a.Digest]; ok {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
+			if out[i].Source == "" || (a.Source != "" && a.Source < out[i].Source) {
+				out[i].Source = a.Source
+			}
 			continue
 		}
 		by[a.Path+"@"+a.Digest] = len(out)

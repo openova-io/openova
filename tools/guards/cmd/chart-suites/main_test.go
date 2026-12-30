@@ -42,6 +42,15 @@ var fixture = map[string]string{
 		"grep -q z \"$REPO/platform/notests/chart/values.yaml\"\n",
 	"products/umbrella/chart/tests/vars.sh": "#!/usr/bin/env bash\nvars=\"$REPO/tests/fixtures/variables\"\n. \"$vars/today.env\"\n" +
 		"data=\"$REPO/tests/data/\"\ncat \"${data}seed.json\"\n",
+	// Case za: a read written from the test's folder, as the chargeback and
+	// agents-service-management tests read their Go code.
+	// Case zb: a read written from the chart folder. Case g: a folder read
+	// (docs) selects nothing.
+	"products/umbrella/chart/tests/rel.sh": "#!/usr/bin/env bash\nHERE=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n" +
+		"sed -n 1p \"$HERE/../../cmd/u/db.go\"\nCHART_DIR=\"$(cd \"${1:-$HERE/..}\" && pwd)\"\n" +
+		"grep -q modes \"$CHART_DIR/../blueprint.yaml\"\nls \"$REPO/docs\" > /dev/null\n",
+	"products/umbrella/cmd/u/db.go":      "package u\n",
+	"products/umbrella/blueprint.yaml":   "modes: []\n",
 	"docs/RUNBOOKS.md":                   "x\n",
 	"README.md":                          "x\n",
 	"platform/alpha/README.md":           "x\n",
@@ -53,8 +62,11 @@ var fixture = map[string]string{
 const (
 	none     = `{"include":[]}`
 	alpha    = `{"include":[{"path":"platform/alpha"}]}`
+	notests  = `{"include":[{"path":"platform/notests"}]}`
 	beta     = `{"include":[{"path":"platform/beta"}]}`
 	umbrella = `{"include":[{"path":"products/umbrella"}]}`
+
+	gammaBeta = `{"include":[{"path":"platform/gamma"},{"path":"platform/beta"}]}`
 )
 
 // Cases a to l2 are the 16 cases of the script's --self-test, by its labels;
@@ -66,7 +78,9 @@ const (
 // selected nothing), s a whole path whose folder has one segment (no folder
 // and name to fall back on). t to z are rule 3's: a folder of another chart,
 // the bump in such a folder and in a file read by name, a test's own chart,
-// a comment and an echo, and the byte order with rule 2.
+// a comment and an echo, and the byte order with rule 2. Until FND-609 a
+// chart without tests/ (notests, gamma) selected nothing itself; f2 holds what
+// is left of that rule.
 var cases = []struct {
 	id, label string
 	edit      map[string]string
@@ -88,8 +102,10 @@ var cases = []struct {
 		}, want: umbrella},
 	{id: "e", label: "tests-only edit still selects the chart (no regression)",
 		edit: map[string]string{"platform/alpha/chart/tests/t.sh": "#!/usr/bin/env bash\n# edited\n"}, want: alpha},
-	{id: "f", label: "chart without tests/ selects nothing",
-		edit: map[string]string{"platform/notests/chart/templates/c.yaml": "kind: ConfigMap\n# edited\n"}, want: none},
+	{id: "f", label: "chart without tests/ is selected: the release builder judges it",
+		edit: map[string]string{"platform/notests/chart/templates/c.yaml": "kind: ConfigMap\n# edited\n"}, want: notests},
+	{id: "f2", label: "a file under a chart folder without a Chart.yaml (a removed chart) selects nothing",
+		edit: map[string]string{"platform/removed/chart/values.yaml": "a: 1\n"}, want: none},
 	{id: "g", label: "non-chart change selects nothing",
 		edit: map[string]string{"docs/x.md": "x\n"}, want: none},
 	{id: "h", label: "a file a chart test names selects that chart",
@@ -124,29 +140,36 @@ var cases = []struct {
 	// vars.sh names tests/fixtures/variables and today.env, never day.env.
 	{id: "q", label: "a folder and a name inside a longer name select nothing",
 		edit: map[string]string{"tests/fixtures/variables/day.env": "y\n"}, want: none},
-	// names.sh of alpha reads the chart file; notests has no tests.
-	{id: "r", label: "a file of another chart a test reads selects the test's chart",
-		edit: map[string]string{"platform/notests/chart/values.yaml": "z\n"}, want: alpha},
+	// names.sh of alpha reads the chart file of notests.
+	{id: "r", label: "a file of another chart a test reads selects the test's chart after its own",
+		edit: map[string]string{"platform/notests/chart/values.yaml": "z\n"},
+		want: `{"include":[{"path":"platform/notests"},{"path":"platform/alpha"}]}`},
 	// names.sh reads etc/today.env; its folder etc has one segment.
 	{id: "s", label: "a two-segment path a test names selects the chart",
 		edit: map[string]string{"etc/today.env": "y\n"}, want: alpha},
-	{id: "t", label: "a file in a folder of another chart a test reads selects the test's chart",
-		edit: map[string]string{"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n"}, want: beta},
+	{id: "t", label: "a file in a folder of another chart a test reads selects the test's chart after its own",
+		edit: map[string]string{"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n"}, want: gammaBeta},
 	{id: "u", label: "a version bump in a folder of another chart a test reads selects nothing",
 		edit: map[string]string{"platform/gamma/chart/Chart.yaml": "version: 0.3.1\nappVersion: 0.3.1\nname: gamma\n"}, want: none},
-	{id: "v", label: "a Chart.yaml edit beyond version in a folder another chart's test reads selects that chart",
-		edit: map[string]string{"platform/gamma/chart/Chart.yaml": "version: 0.3.2\nappVersion: 0.3.2\nname: gamma\ndescription: g\n"}, want: beta},
+	{id: "v", label: "a Chart.yaml edit beyond version in a folder another chart's test reads selects that chart after its own",
+		edit: map[string]string{"platform/gamma/chart/Chart.yaml": "version: 0.3.2\nappVersion: 0.3.2\nname: gamma\ndescription: g\n"}, want: gammaBeta},
 	{id: "w", label: "a file of a chart another chart's test names only in a comment or an echo selects its own chart alone",
 		edit: map[string]string{"platform/alpha/chart/values.yaml": "a: 2\n"}, want: alpha},
 	{id: "x", label: "a version bump of a Chart.yaml a test of another chart reads by name selects the test's chart",
 		edit: map[string]string{"platform/notests/chart/Chart.yaml": "version: 0.1.1\nname: notests\n"}, want: beta},
 	{id: "y", label: "a version bump of a test's own Chart.yaml it reads by name selects nothing",
 		edit: map[string]string{"platform/beta/chart/Chart.yaml": "version: 0.2.1\nname: beta\n"}, want: none},
-	{id: "z", label: "the charts of rules 2 and 3 come in byte order",
+	{id: "z", label: "the charts of rules 2 and 3 come after the changed one, in byte order",
 		edit: map[string]string{
 			"core/pkg/shared/shared.go":             "package shared\nconst X = \"moved\"\n",
 			"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n",
-		}, want: `{"include":[{"path":"platform/beta"},{"path":"products/umbrella"}]}`},
+		}, want: `{"include":[{"path":"platform/gamma"},{"path":"platform/beta"},{"path":"products/umbrella"}]}`},
+	// za is rule 2 by the reads: until it, the file was a read trigger-reads
+	// judged covered by the workflow's paths, and no suite ran.
+	{id: "za", label: "a file a test reads from its own folder selects the chart",
+		edit: map[string]string{"products/umbrella/cmd/u/db.go": "package u\nconst X = 1\n"}, want: umbrella},
+	{id: "zb", label: "a file a test reads from the chart folder selects the chart",
+		edit: map[string]string{"products/umbrella/blueprint.yaml": "modes: [singleton]\n"}, want: umbrella},
 }
 
 func TestCases(t *testing.T) {

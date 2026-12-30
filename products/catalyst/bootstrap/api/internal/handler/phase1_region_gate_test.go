@@ -162,7 +162,7 @@ func TestRunPhase1Watch_NotReadyWhileFollowerRegionIsInstalling(t *testing.T) {
 	if fx.dep.Status == "ready" {
 		t.Fatalf("Status = ready while region %s has a release installing and one failed: ready must mean every region", gateFollowerRegion)
 	}
-	if fx.dep.Result.HandoverFiredAt != nil || fx.dep.Result.HandoverURL != "" {
+	if fx.dep.Result.HandoverFiredAt != nil {
 		t.Errorf("the hand-over fired (at %v) although the deployment is not ready", fx.dep.Result.HandoverFiredAt)
 	}
 	if got := fx.dep.Result.Phase1Outcome; got != helmwatch.OutcomeTimeout {
@@ -277,4 +277,121 @@ func TestRunConvergedLateRescue_FollowerRegionShortStaysFailed(t *testing.T) {
 		t.Errorf("status=%q, want ready: every region is installed", whole.Status)
 	}
 	whole.mu.Unlock()
+}
+
+// TestTheNetworkRegistryReachesEveryRegionBeforeThePrimaryIsInstalled: a
+// release of the primary region is still installing, and every region gets the
+// network registry all the same. The other regions' zones follow the registry,
+// the delegation needs their name servers, and the primary region's certificate
+// needs the delegation: a registry written once that region is ready would
+// never be written.
+func TestTheNetworkRegistryReachesEveryRegionBeforeThePrimaryIsInstalled(t *testing.T) {
+	fx, holdsRegistry := newRegistryFixture(t)
+
+	fx.h.runPhase1Watch(fx.dep)
+
+	fx.dep.mu.Lock()
+	status, active := fx.dep.Status, fx.dep.regionGateActive
+	fx.dep.mu.Unlock()
+	if status == "ready" || active {
+		t.Fatalf("status %q, cross-region marking %v after a watch whose primary region is not installed", status, active)
+	}
+	for _, region := range []string{"primary", "follower"} {
+		if !holdsRegistry(region) {
+			t.Errorf("the %s region holds no network registry although the primary region waits for it", region)
+		}
+	}
+}
+
+// TestTheRegionLinksStartWhenTheApplyEndsAfterTheFirstRegionReportedIn: the
+// kubeconfig of the primary region starts the watch while the apply of the
+// other provider group still runs. Nothing is linked until the apply is
+// complete; then the watch that already runs starts the links.
+func TestTheRegionLinksStartWhenTheApplyEndsAfterTheFirstRegionReportedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, afterApply string
+		linked           bool
+	}{
+		{"the apply succeeds", "phase1-watching", true},
+		{"the apply fails", "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx, holdsRegistry := newRegistryFixture(t)
+			setStatus := func(s string) {
+				fx.dep.mu.Lock()
+				defer fx.dep.mu.Unlock()
+				fx.dep.Status = s
+			}
+			setStatus("provisioning")
+
+			watch := make(chan struct{})
+			go func() { // PutKubeconfig
+				defer close(watch)
+				fx.h.runPhase1Watch(fx.dep)
+			}()
+			waiting := func() bool {
+				fx.dep.mu.Lock()
+				defer fx.dep.mu.Unlock()
+				return fx.dep.regionGateActive
+			}
+			for end := time.Now().Add(10 * time.Second); !waiting(); time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the watch never waited for the regions")
+				}
+			}
+			time.Sleep(200 * time.Millisecond)
+			if holdsRegistry("primary") || holdsRegistry("follower") {
+				t.Fatal("a region got the network registry before the apply was complete")
+			}
+
+			// The end of runProvisioning.
+			setStatus(tc.afterApply)
+			fx.h.runPhase1Watch(fx.dep)
+			<-watch
+
+			for _, region := range []string{"primary", "follower"} {
+				if got := holdsRegistry(region); got != tc.linked {
+					t.Errorf("the %s region holds the network registry: %v, want %v", region, got, tc.linked)
+				}
+			}
+		})
+	}
+}
+
+// newRegistryFixture is a deployment of two regions whose engine state holds a
+// network registry and whose primary region never finishes installing. The
+// function it returns says whether a region holds the registry.
+func newRegistryFixture(t *testing.T) (*gateFixture, func(region string) bool) {
+	t.Helper()
+	const id = "0123456789abcdef"
+	work := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", work)
+	if err := os.MkdirAll(filepath.Join(work, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := `{"version":4,"outputs":{"network_registry":{"value":"{\"regions\":[{\"code\":\"a\",\"edgeAddress\":\"192.0.2.20\"},{\"code\":\"b\",\"edgeAddress\":\"192.0.2.30\"}]}","type":"string"}},"resources":[]}`
+	if err := os.WriteFile(filepath.Join(work, id, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx := newGateFixture(t, id)
+	primary, follower := factsRegion(t, "t99-a", "1"), factsRegion(t, "t99-b", "2")
+	fx.h.k8sCache = newK8sCacheWithClusters(t, map[string]*dynamicfake.FakeDynamicClient{id: primary, id + "-" + gateFollowerRegion: follower})
+	fx.h.suppressPostHandoverHooks = false
+	fx.h.clusterMeshRetryBudget = time.Millisecond // the mesh loop ends at once: never meshed
+
+	// The primary region's own releases wait for what the registry brings, so
+	// it never becomes ready here and the gate behind its watch is not reached.
+	fx.h.dynamicFactory = func(string) (dynamic.Interface, error) {
+		return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(newFakeSchemeForHandler(),
+			map[schema.GroupVersionResource]string{helmwatch.HelmReleaseGVR: "HelmReleaseList"},
+			makeReadyHR("bp-cilium"), gateHR("bp-powerdns", "Unknown", "Progressing")), nil
+	}
+	fx.h.phase1WatchTimeout = 2 * time.Second
+
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	clients := map[string]*dynamicfake.FakeDynamicClient{"primary": primary, "follower": follower}
+	return fx, func(region string) bool {
+		_, err := clients[region].Tracker().Get(gvr, "flux-system", "sovereign-network-registry")
+		return err == nil
+	}
 }

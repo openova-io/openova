@@ -26,12 +26,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 // Env holds the places the runner reads and writes, and the clock of the waits of a
@@ -49,8 +51,22 @@ type Env struct {
 	TokenFile   string // SSH mode: the projected service-account token OpenBao logs in with
 	SSHPort     int    // SSH mode: the SSH port of the target; 0 is 22
 	WinRMPort   int    // winrm mode: the HTTPS remote-management port of the target; 0 is 5986
+	StoreCAFile string // SSH and winrm mode: the CA of the OpenBao listener; empty trusts the system roots only
 	clock       clock  // the clock of the waits of a patch; nil is the wall clock
 }
+
+// The CA of the OpenBao listener: the ConfigMap the store's CronJob writes into the
+// namespace of the Jobs, the folder an SSH-mode Job mounts it at and its file. The Job
+// names the file in openbao.CAFileEnv, as every other Go client of the store reads it.
+const (
+	StoreCAConfigMap = "openbao-listener-ca"
+	StoreCADir       = "/etc/openbao-listener-ca"
+	StoreCAPath      = StoreCADir + "/ca.crt"
+)
+
+// storeClient is the HTTP client of the calls to OpenBao: the shared loader of the
+// listener CA (openbao.NewHTTPClient) with the dial limit of the runner.
+func (e Env) storeClient() *http.Client { return openbao.NewHTTPClient(e.StoreCAFile, dialTimeout) }
 
 // The projected service-account token of an SSH-mode Job: the folder the Job mounts it
 // at and the file name of the projection. The operations controller builds the Job from
@@ -73,6 +89,7 @@ func NodeEnv() Env {
 		Nuclei:      "nuclei",
 		Templates:   "/content/nuclei-templates",
 		TokenFile:   TokenDir + "/" + TokenName,
+		StoreCAFile: os.Getenv(openbao.CAFileEnv),
 	}
 }
 

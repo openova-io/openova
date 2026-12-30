@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -40,7 +42,8 @@ func newCluster() *fakeCluster {
 		return map[string]interface{}{"name": name, "namespace": "flux-system", "uid": "u-1", "resourceVersion": "7",
 			"generation": int64(2), "finalizers": []interface{}{"finalizers.fluxcd.io"},
 			"managedFields": []interface{}{map[string]interface{}{"manager": "kubectl"}},
-			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}"}}
+			"labels":        map[string]interface{}{"kustomize.toolkit.fluxcd.io/name": "sovereign-root", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"},
+			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}", "kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent", "catalyst.openova.io/wiring-requested": "0123456789abcdef"}}
 	}
 	ks := func(name string) map[string]interface{} {
 		return map[string]interface{}{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": meta(name),
@@ -93,7 +96,8 @@ func TestSeedRepoWritesOnceThenNoop(t *testing.T) {
 			t.Fatalf("sovereign-variables.yaml lacks %q:\n%s", s, v)
 		}
 	}
-	for _, s := range []string{"status", "uid", "resourceVersion", "generation", "finalizers", "managedFields", "last-applied"} {
+	for _, s := range []string{"status", "uid", "resourceVersion", "generation", "finalizers", "managedFields", "last-applied",
+		"kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/name", "wiring-requested"} {
 		if strings.Contains(v+k, s) || !strings.HasSuffix(k, "path: ./clusters/_template/bootstrap-kit\n  postBuild: {}\n  prune: true\n") {
 			t.Fatalf("a committed object holds %q or lost its spec:\n%s\n%s", s, v, k)
 		}
@@ -128,14 +132,29 @@ func TestSeedRepoNeverOverwritesNewerCommit(t *testing.T) {
 	}
 }
 
+// inlineValue is the value of every refused inline key: no error may print it.
+const inlineValue = "value-never-printed"
+
+// setInline sets the inline postBuild.substitute of a root Kustomization.
+func setInline(c *fakeCluster, name string, substitute interface{}) {
+	c.objects["Kustomization/"+name]["spec"].(map[string]interface{})["postBuild"] = map[string]interface{}{
+		"substituteFrom": []interface{}{map[string]interface{}{"kind": "ConfigMap", "name": "sovereign-variables"}}, "substitute": substitute}
+}
+
 // TestSeedRepoRefusals: each refusal commits nothing and names its cause.
 func TestSeedRepoRefusals(t *testing.T) {
 	data := func(c *fakeCluster) map[string]interface{} {
 		return c.objects["ConfigMap/sovereign-variables"]["data"].(map[string]interface{})
 	}
 	for want, change := range map[string]func(*fakeCluster, *fake.Writer){
-		"Kustomization flux-system/sovereign-tls carries an inline postBuild.substitute map": func(c *fakeCluster, _ *fake.Writer) {
-			c.objects["Kustomization/sovereign-tls"]["spec"].(map[string]interface{})["postBuild"] = map[string]interface{}{"substitute": map[string]interface{}{}}
+		"the inline substitute key DNS_API_TOKEN of Kustomization flux-system/sovereign-tls names a secret value": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "sovereign-tls", map[string]interface{}{"CILIUM_MESH_ENABLED": "true", "DNS_API_TOKEN": inlineValue})
+		},
+		"the inline substitute key SITE_TUNNEL_JSON of Kustomization flux-system/bootstrap-kit is not a string": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "bootstrap-kit", map[string]interface{}{"SITE_TUNNEL_JSON": []interface{}{inlineValue}})
+		},
+		"the inline postBuild.substitute of Kustomization flux-system/bootstrap-kit is not a map": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "bootstrap-kit", inlineValue)
 		},
 		"the key POWERDNS_API_KEY of ConfigMap":         func(c *fakeCluster, _ *fake.Writer) { data(c)["POWERDNS_API_KEY"] = "x" },
 		"does not exist or has no value SOVEREIGN_FQDN": func(c *fakeCluster, _ *fake.Writer) { delete(data(c), "SOVEREIGN_FQDN") },
@@ -152,6 +171,9 @@ func TestSeedRepoRefusals(t *testing.T) {
 		_, err := seed(c, w)
 		if err == nil || !strings.Contains(err.Error(), want) || len(w.Commits()) != 0 {
 			t.Errorf("error %v, %d commits; want an error with %q and none", err, len(w.Commits()), want)
+		}
+		if err != nil && strings.Contains(err.Error(), inlineValue) {
+			t.Errorf("the error prints the value it refuses: %v", err)
 		}
 		w.Close()
 	}
@@ -255,5 +277,245 @@ func TestSeedRepoRegionWithoutTheKitArtifact(t *testing.T) {
 	delete(c.objects, "OCIRepository/catalog")
 	if _, err := seed(c, w); err != nil || len(w.Commits()) != 1 || strings.Contains(strings.Join(w.Commits()[0].Paths, " "), "catalog") {
 		t.Fatalf("error %v, commits %v", err, w.Commits())
+	}
+}
+
+// TestSeedRegionsKeepsTheInlineSubstitutes: the parent writes the site tunnel,
+// the mesh, the database pair and the follower's database hosts inline into the
+// root Kustomizations of a paired region. Each Kustomization is committed with
+// its own inline map and its substituteFrom unchanged, the two Kustomizations
+// of one region may differ, and no inline value moves into sovereign-variables.
+func TestSeedRegionsKeepsTheInlineSubstitutes(t *testing.T) {
+	inline := func(region, kustomization string) map[string]interface{} {
+		peer := map[string]string{"region-a": "mesh-b", "region-b": "mesh-a"}[region]
+		m := map[string]interface{}{"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster",
+			"CILIUM_MESH_PEERS_JSON": `[{"name":"` + peer + `","port":2379,"ips":["192.0.2.10"]}]`}
+		if kustomization == "sovereign-tls" {
+			return m
+		}
+		m["SITE_TUNNEL_ENABLED"] = "true"
+		m["SITE_TUNNEL_JSON"] = `[{"listenPort":51820,"peers":[{"name":"` + peer + `","publicKey":"cHVibGlj","keepalive":25}]}]`
+		m["SOVEREIGN_ENABLE_CNPG_PAIR"] = "true"
+		m["SOVEREIGN_PEER_CLUSTERMESH_NAMES"] = peer
+		if region == "region-b" {
+			m["SOVEREIGN_GITEA_PG_HOST"] = "shared-pg-mesh-rw.example.invalid"
+		}
+		return m
+	}
+	clusters := map[string]*fakeCluster{"region-a": regionCluster("a", "region-a"), "region-b": regionCluster("b", "region-b")}
+	for region, c := range clusters {
+		for _, name := range []string{"bootstrap-kit", "sovereign-tls"} {
+			setInline(c, name, inline(region, name))
+		}
+	}
+	w := fake.New()
+	defer w.Close()
+	if _, err := seedRegions(clusters["region-a"], []Peer{{Key: "b", Cluster: clusters["region-b"]}}, w, "region-b"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.Commits()); n != 1 {
+		t.Fatalf("%d commits, want both regions in one", n)
+	}
+	for region := range clusters {
+		committed := func(name string) map[string]interface{} {
+			b, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{region}), repo,
+				"clusters/"+fqdn+"/regions/"+region+"/platform/root/"+name+".yaml")
+			if err != nil {
+				t.Fatalf("%s: read %s: %v", region, name, err)
+			}
+			var obj map[string]interface{}
+			if err := yaml.Unmarshal(b, &obj); err != nil {
+				t.Fatalf("%s: %s: %v", region, name, err)
+			}
+			return obj
+		}
+		for _, name := range []string{"bootstrap-kit", "sovereign-tls"} {
+			want := map[string]interface{}{"substitute": inline(region, name),
+				"substituteFrom": []interface{}{map[string]interface{}{"kind": "ConfigMap", "name": "sovereign-variables"}}}
+			if got := committed(name)["spec"].(map[string]interface{})["postBuild"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: %s has postBuild %v, want %v", region, name, got, want)
+			}
+		}
+		data := committed("sovereign-variables")["data"].(map[string]interface{})
+		for k := range inline(region, "bootstrap-kit") {
+			if _, moved := data[k]; moved {
+				t.Errorf("%s: the inline key %s moved into sovereign-variables", region, k)
+			}
+		}
+	}
+}
+
+// TestSeedRegionsWaitsForTheSiteTunnel: the parent writes the site tunnel in
+// passes, the first with no peer, and the mesh keys only when the tunnel
+// answers in both directions. Until bootstrap-kit carries the mesh key the run
+// is transient and commits nothing, not even the region that is finished: Git
+// would keep putting the unfinished tunnel back. The next run then seeds the
+// finished values.
+func TestSeedRegionsWaitsForTheSiteTunnel(t *testing.T) {
+	const finished = `[{"listenPort":51820,"peers":[{"name":"mesh-a","publicKey":"cHVibGlj"}]}]`
+	kit := func(tunnel string) map[string]interface{} {
+		return map[string]interface{}{"SITE_TUNNEL_ENABLED": "true", "SITE_TUNNEL_JSON": tunnel}
+	}
+	done := func() map[string]interface{} {
+		m := kit(finished)
+		m["CILIUM_MESH_PEERS_JSON"] = `[{"name":"mesh-a","port":2379,"ips":["192.0.2.10"]}]`
+		return m
+	}
+	for name, unfinished := range map[string]map[string]interface{}{
+		"no peer yet":                     kit(`[{"listenPort":51820,"peers":[]}]`),
+		"a peer that does not answer yet": kit(finished),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := fake.New()
+			defer w.Close()
+			a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+			setInline(a, "bootstrap-kit", done())
+			setInline(b, "bootstrap-kit", unfinished)
+			peers := []Peer{{Key: "b", Cluster: b}}
+			_, err := seedRegions(a, peers, w, "region-b")
+			if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "the site tunnel of region region-b is not finished") {
+				t.Errorf("error = %v, want a transient one (exit 75, the Job retries) naming region-b", err)
+			}
+			if n := len(w.Commits()); n != 0 {
+				t.Fatalf("%d commits with an unfinished tunnel, want none", n)
+			}
+			setInline(b, "bootstrap-kit", done())
+			if _, err := seedRegions(a, peers, w, "region-b"); err != nil || len(w.Commits()) != 1 {
+				t.Fatalf("finished tunnel: error %v, %d commits, want one", err, len(w.Commits()))
+			}
+			file, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{"region-b"}), repo,
+				"clusters/"+fqdn+"/regions/region-b/platform/root/bootstrap-kit.yaml")
+			if err != nil || !strings.Contains(string(file), "publicKey") {
+				t.Fatalf("region-b: error %v, committed bootstrap-kit.yaml without the peer:\n%s", err, file)
+			}
+		})
+	}
+}
+
+// wire gives the cluster the ConfigMap sovereign-wiring as the parent writes it.
+func wire(c *fakeCluster, data map[string]interface{}) {
+	c.objects["ConfigMap/sovereign-wiring"] = map[string]interface{}{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]interface{}{"name": "sovereign-wiring", "namespace": "flux-system", "uid": "u-2", "resourceVersion": "9"},
+		"data":     data, "binaryData": map[string]interface{}{"x": "AA=="}}
+}
+
+// rootFile is one committed file of the root of region.
+func rootFile(t *testing.T, w *fake.Writer, region, name string) string {
+	t.Helper()
+	b, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{region}), repo,
+		"clusters/"+fqdn+"/regions/"+region+"/platform/root/"+name)
+	if err != nil {
+		t.Fatalf("%s: read %s: %v", region, name, err)
+	}
+	return string(b)
+}
+
+// finishedWiring is the wiring of a region whose site tunnel answers both ways.
+func finishedWiring(peer string) map[string]interface{} {
+	return map[string]interface{}{"SITE_TUNNEL_ENABLED": "true",
+		"SITE_TUNNEL_JSON":                 `[{"listenPort":51820,"peers":[{"name":"` + peer + `","publicKey":"cHVibGlj"}]}]`,
+		"CILIUM_MESH_ENABLED":              "true",
+		"CILIUM_MESH_PEERS_JSON":           `[{"name":"` + peer + `","port":2379,"ips":["192.0.2.10"]}]`,
+		"SOVEREIGN_PEER_CLUSTERMESH_NAMES": peer}
+}
+
+// TestSeedRegionsCarriesTheWiring: each region's root carries that region's own
+// sovereign-wiring.yaml, cleaned like sovereign-variables.yaml, listed in its
+// kustomization.yaml and in the one commit of the seed.
+func TestSeedRegionsCarriesTheWiring(t *testing.T) {
+	w := fake.New()
+	defer w.Close()
+	a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+	want := map[string]map[string]interface{}{"region-a": finishedWiring("mesh-b"), "region-b": finishedWiring("mesh-a")}
+	wire(a, want["region-a"])
+	wire(b, want["region-b"])
+	if _, err := seedRegions(a, []Peer{{Key: "b", Cluster: b}}, w, "region-b"); err != nil || len(w.Commits()) != 1 {
+		t.Fatalf("error %v, %d commits, want both regions in one", err, len(w.Commits()))
+	}
+	for region, data := range want {
+		if list := regionRoot(t, w, region); !strings.Contains(list, "- sovereign-variables.yaml\n- sovereign-wiring.yaml\n") {
+			t.Errorf("%s: kustomization.yaml does not list the wiring:\n%s", region, list)
+		}
+		file := rootFile(t, w, region, "sovereign-wiring.yaml")
+		var obj map[string]interface{}
+		if err := yaml.Unmarshal([]byte(file), &obj); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(obj["data"], data) {
+			t.Errorf("%s: data %v, want %v", region, obj["data"], data)
+		}
+		for _, s := range []string{"kustomize.toolkit.fluxcd.io/substitute: disabled", "app.kubernetes.io/managed-by: flux", "catalyst.openova.io/change-id: "} {
+			if !strings.Contains(file, s) {
+				t.Errorf("%s: sovereign-wiring.yaml lacks %q", region, s)
+			}
+		}
+		for _, s := range []string{"binaryData", "uid", "resourceVersion"} {
+			if strings.Contains(file, s) {
+				t.Errorf("%s: sovereign-wiring.yaml holds %q", region, s)
+			}
+		}
+	}
+}
+
+// TestSeedRegionsWaitsForTheTunnelInTheWiring: the run waits for a tunnel that
+// the ConfigMap wants and that has no mesh peers yet, and commits nothing.
+func TestSeedRegionsWaitsForTheTunnelInTheWiring(t *testing.T) {
+	w := fake.New()
+	defer w.Close()
+	a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+	wire(a, finishedWiring("mesh-b"))
+	unfinished := finishedWiring("mesh-a")
+	delete(unfinished, "CILIUM_MESH_PEERS_JSON")
+	wire(b, unfinished)
+	peers := []Peer{{Key: "b", Cluster: b}}
+	_, err := seedRegions(a, peers, w, "region-b")
+	if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "the site tunnel of region region-b is not finished") {
+		t.Errorf("error = %v, want a transient one naming region-b", err)
+	}
+	if n := len(w.Commits()); n != 0 {
+		t.Fatalf("%d commits with an unfinished tunnel, want none", n)
+	}
+	wire(b, finishedWiring("mesh-a"))
+	if _, err := seedRegions(a, peers, w, "region-b"); err != nil || len(w.Commits()) != 1 {
+		t.Fatalf("finished tunnel: error %v, %d commits, want one", err, len(w.Commits()))
+	}
+}
+
+// TestSeedRegionsWithoutWiring: a region without the ConfigMap gets no file and
+// no line.
+func TestSeedRegionsWithoutWiring(t *testing.T) {
+	w := fake.New()
+	defer w.Close()
+	a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+	wire(a, finishedWiring("mesh-b"))
+	if _, err := seedRegions(a, []Peer{{Key: "b", Cluster: b}}, w, "region-b"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(regionRoot(t, w, "region-a"), "sovereign-wiring.yaml") || strings.Contains(regionRoot(t, w, "region-b"), "sovereign-wiring") {
+		t.Errorf("want the wiring in the root of region-a alone")
+	}
+	for _, p := range w.Commits()[0].Paths {
+		if strings.Contains(p, "/region-b/") && strings.Contains(p, "wiring") {
+			t.Errorf("the commit writes %s", p)
+		}
+	}
+}
+
+// TestSeedRegionsRefusesASecretInTheWiring: a key that names a secret value
+// stops the seed of every region; the error names the key, never the value.
+func TestSeedRegionsRefusesASecretInTheWiring(t *testing.T) {
+	w := fake.New()
+	defer w.Close()
+	a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+	data := finishedWiring("mesh-a")
+	data["SITE_TUNNEL_PRIVATE_KEY"] = "never-printed"
+	wire(b, data)
+	_, err := seedRegions(a, []Peer{{Key: "b", Cluster: b}}, w, "region-b")
+	if err == nil || !strings.Contains(err.Error(), "the key SITE_TUNNEL_PRIVATE_KEY of ConfigMap flux-system/sovereign-wiring names a secret value") ||
+		strings.Contains(err.Error(), "never-printed") {
+		t.Errorf("error = %v, want one naming the key and not its value", err)
+	}
+	if n := len(w.Commits()); n != 0 {
+		t.Errorf("%d commits, want none", n)
 	}
 }

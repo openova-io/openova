@@ -42,7 +42,13 @@ spec:
   path: auth/token/create/tofu-state
   resultType: Auth
   provider:
-    server: http://openbao.openbao.svc.cluster.local:8200
+    # SEC-330: the address of the listener stage, from the ConfigMap
+    # openbao-client-vars of bp-openbao, and the listener's CA.
+    server: "${OPENBAO_CLIENT_ADDRESS}"
+    caProvider:
+      type: ConfigMap
+      name: openbao-listener-ca
+      key: ca.crt
     auth:
       kubernetes:
         mountPath: kubernetes

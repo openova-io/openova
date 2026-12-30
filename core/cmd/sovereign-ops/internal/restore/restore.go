@@ -40,6 +40,7 @@ const (
 	// probes is how often the drill asks the scratch OpenBao whether it is
 	// up, one pause apart.
 	probes = 50
+	ports  = 5 // the ports the scratch OpenBao is started on before a taken one is an error
 	pause  = 200 * time.Millisecond
 )
 
@@ -229,21 +230,11 @@ func openKey(ctx context.Context, bin, work, backup string, d deps) (bao, *child
 	if _, err := rand.Read(tok); err != nil {
 		return bao{}, nil, nil, err
 	}
-	token := hex.EncodeToString(tok)
-	addr, err := d.listen()
-	if err != nil {
-		return bao{}, nil, nil, fmt.Errorf("find a free loopback port: %w", err)
-	}
-	c, err := d.start(bin, work, addr, token)
-	if err != nil {
-		return bao{}, nil, nil, err
-	}
-	b := bao{addr: "http://" + addr, token: token, client: d.client}
-	n, err := b.ready(ctx, c, d.pause)
+	b, c, n, err := serve(ctx, bin, work, hex.EncodeToString(tok), d)
 	if err != nil {
 		return b, c, nil, err
 	}
-	evidence := []string{fmt.Sprintf("a scratch OpenBao in dev mode answers on %s after %d probes", addr, n)}
+	evidence := []string{fmt.Sprintf("a scratch OpenBao in dev mode answers on %s after %d probes", strings.TrimPrefix(b.addr, "http://"), n)}
 	if err := b.post(ctx, "sys/mounts/transit", map[string]string{"type": "transit"}); err != nil {
 		return b, c, evidence, fmt.Errorf("mount the transit engine of the scratch OpenBao: %w", err)
 	}
@@ -251,6 +242,40 @@ func openKey(ctx context.Context, bin, work, backup string, d deps) (bao, *child
 		return b, c, evidence, fmt.Errorf("restore the key backup: %w", err)
 	}
 	return b, c, append(evidence, "the key backup is restored as the transit key "+transitKey), nil
+}
+
+// serve starts the scratch OpenBao on a free loopback port and waits until it
+// answers. OpenBao takes an address, not an open socket, so the port is free
+// again between the choice and its own listen, and another process can take
+// it there: an OpenBao that ended because its port was taken is started again
+// on another one, at most ports times. Every other end is the caller's error.
+func serve(ctx context.Context, bin, work, token string, d deps) (bao, *child, int, error) {
+	for try := 1; ; try++ {
+		addr, err := d.listen()
+		if err != nil {
+			return bao{}, nil, 0, fmt.Errorf("find a free loopback port: %w", err)
+		}
+		c, err := d.start(bin, work, addr, token)
+		if err != nil {
+			return bao{}, nil, 0, err
+		}
+		b := bao{addr: "http://" + addr, token: token, client: d.client}
+		n, err := b.ready(ctx, c, d.pause)
+		if err == nil || try == ports || !c.portTaken() {
+			return b, c, n, err
+		}
+	}
+}
+
+// portTaken tells whether the child ended because another process held its
+// address (EADDRINUSE, in the words of the Go runtime OpenBao is built with).
+func (c *child) portTaken() bool {
+	select {
+	case <-c.done:
+		return strings.Contains(tail(c.log), "address already in use")
+	default:
+		return false
+	}
 }
 
 // s3Credentials is the shared credentials file of the bucket's key pair.

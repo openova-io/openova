@@ -7,10 +7,12 @@
 # the resources and the expected results are the same.
 # On the legacy kind the CLI reports an excluded resource as "Excluded" and
 # accepts that for any expected result; the ValidatingPolicy gives it a skip.
-# Cases 6, 8 and 10 had no result at all on the legacy kind (measured with
+# Cases 6 and 8 had no result at all on the legacy kind (measured with
 # kyverno apply: the rule's list held no container with env, so the rule gave
 # nothing), and the CLI reported them as "Excluded" too: the ValidatingPolicy
 # skips exactly those objects (match condition containers-with-env).
+# The legacy rule had no path for a CronJob, so case 10, a plaintext PASSWORD,
+# had no result either. A CronJob is now read at its own path and case 10 fails.
 #
 # policy.yaml is the render of the template with the chart defaults;
 # tests/suites-current.sh fails when it is not the current render.
@@ -83,7 +85,13 @@ results:
     kind: CronJob
     resources:
       - example/cron-plaintext
-    result: skip
+    result: fail
+  - policy: secret-not-in-env
+    isValidatingPolicy: true
+    kind: CronJob
+    resources:
+      - example/cron-secret-ref
+    result: pass
   - policy: secret-not-in-env
     isValidatingPolicy: true
     kind: DaemonSet

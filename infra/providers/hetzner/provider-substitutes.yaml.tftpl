@@ -6,14 +6,15 @@
 # reach a node: the template drops them before it packs the document.
 # Hetzner: hcloud-CCM allocates the clustermesh-apiserver LB +
 # the Gateway binds host 443/80 directly (the tofu hcloud LB
-# forwards 443→… to envoy). Suspend HCS-only HRs (bp-velero-hcs).
+# forwards 443→… to envoy).
 # #4765 — the clustermesh Service type is hardcoded LoadBalancer in
 # slot-01 (NodePort ABSOLUTELY FORBIDDEN), so the former
 # CLUSTERMESH_SERVICE_TYPE substitute is retired here.
+# CLD-202: the pack's fixed values (the dnsdist hostPort switch) are read
+# from Git, clusters/_template/providers/hetzner/variables; nothing here may
+# carry a value that is the same on every Sovereign of the pack.
 HCLOUD_LB_LOCATION: "${region}"
 SOVEREIGN_FQDN_SLUG: "${sovereign_fqdn_slug}"
-HUAWEI_HR_SUSPEND: "true"
-HCLOUD_HR_SUSPEND: "false"
 # CLD-144: the neutral keys of the pack profile (profile.yaml
 # spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
 # as literals because the provisioner stages only the module's *.tf and
@@ -43,9 +44,6 @@ CLOUD_OBJECT_CHECKSUM_ALGORITHM: "CRC32"
 # variable validation rejects "" and "local-path", so this substitute
 # can never render an empty or ephemeral class.
 SOVEREIGN_CNPG_STORAGE_CLASS: "${default_storage_class}"
-# #5086 Hetzner DNS front door: dnsdist hostPort:53 DaemonSet binds
-# node:53 (LB-IPAM anycast VIP dead here). hostPort, NEVER nodePort.
-POWERDNS_DNSDIST_HOSTPORT: "true"
 # The MTU given to Cilium (slot 01): the MTU of the node interface,
 # local.node_interface_mtu of main.tf, as it is. Cilium takes WireGuard's
 # 80 bytes off itself; tools/guards/cmd/cilium-mtu holds the two equal.

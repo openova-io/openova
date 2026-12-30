@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +18,7 @@ import (
 // added by SEC-162. In every region OpenBao runs as pod openbao-0 of namespace
 // openbao (bootstrap-kit slot 08). It opens itself with a key file of its
 // control-plane node (contract docs/contracts/c8-seal-provider.md) and
-// initialises itself; no Secret holds a key and no Job runs.
+// initialises itself; no Secret holds a key and no init Job runs.
 //
 // The names of the unseal-key Secret and of the root-generation path are
 // written in parts, as scripts/secret-guards.py writes them: guard G7 counts
@@ -31,9 +33,11 @@ import (
 // does not start k3s without it (exit code 96 of the node start-up). Then, per
 // region: none of the four Secrets of the old init flow (secSealSecrets:
 // unseal keys, root token, init trace, recovery seed) and no Job exists in namespace
-// openbao but those of the CronJobs openbao-backup and openbao-restore-drill; `bao status` in openbao-0 reports initialised, unsealed and a seal
-// type other than shamir; a token-free PUT of the root-generation attempt from
-// inside the cluster is refused with a 4xx answer; and after `delete pod
+// openbao but those of the CronJobs openbao-backup, openbao-restore-drill and
+// openbao-listener-ca, the install hook openbao-listener-ca and the function
+// tests of bp-openbao and bp-secrets-store-csi (secFunctionTests); `bao status`
+// in openbao-0 reports initialised, unsealed and a seal type other than shamir; a
+// token-free PUT of the root-generation attempt from inside the cluster is refused with a 4xx answer; and after `delete pod
 // openbao-0` the new pod is Ready and unsealed within 60 seconds. The
 // readiness probe of the server is `bao status`, which fails while sealed.
 //
@@ -46,12 +50,21 @@ import (
 // that container log. The check records the request identifier of the line.
 // A token-free check cannot list audit devices (sys/audit needs sudo); the
 // workflow test-bp-openbao-fresh-prov lists stdout/ with a test-only token.
+//
+// Every bao command names its address. The TLS listener is 8202 in every
+// listener stage of bp-openbao, while BAO_ADDR of the pod names https on 8200,
+// which is the plain listener until the last stage: without an address the
+// command gets no answer from a healthy server.
 const (
 	secSealID     = "SEC-G03"
 	secAuditID    = "SEC-G05"
 	secBaoNS      = "openbao"
 	secBaoPod     = "openbao-0"
 	secBaoBox     = "openbao"
+	secBaoAddress = "https://127.0.0.1:8202"
+	// secBaoEnv is the first line of a script that runs bao in the server pod:
+	// the same address for a script as -address gives a single command.
+	secBaoEnv     = "export BAO_ADDR=" + secBaoAddress + "\n"
 	secBaoRestart = 60 * time.Second
 )
 
@@ -60,10 +73,35 @@ const (
 var (
 	secSealSecrets  = []string{"openbao-unseal-" + "keys", "openbao-root-token", "openbao-init-trace", "openbao-recovery-seed"}
 	secGenerateRoot = "sys/generate-" + "root/attempt"
-	// The Jobs of the chart's CronJobs openbao-backup (SEC-180) and
-	// openbao-restore-drill (SEC-181) are no leftover of the old init flow.
-	secSealScheduledJob = regexp.MustCompile(`^job\.batch/(openbao-backup|openbao-restore-drill)-[0-9]+$`)
+	// The Jobs of the chart's CronJobs openbao-backup (SEC-180),
+	// openbao-restore-drill (SEC-181) and openbao-listener-ca (SEC-330), named
+	// <CronJob>-<digits>, and its post-install and post-upgrade hook Job, named
+	// openbao-listener-ca, are no leftover of the old init flow.
+	secSealChartJob = regexp.MustCompile(`^job\.batch/((openbao-backup|openbao-restore-drill|openbao-listener-ca)-[0-9]+|openbao-listener-ca)$`)
+	// The function-test Jobs that stay in the namespace after they ran, by
+	// name, each with what secPodFacts says of the pod its chart renders
+	// (platform/{openbao,secrets-store-csi}/chart/templates/tests/function-test.yaml;
+	// TestSecFunctionTestsAreTheCharts renders both and compares). Whoever makes
+	// a Job chooses its label, so the label functionTestLabel alone admits none.
+	secFunctionTests = map[string][]string{
+		"openbao-function-test": {
+			"serviceAccountName openbao-function-test-account",
+			secFunctionTestBox,
+			`volume {"emptyDir":{},"name":"tmp"}`,
+			`volume {"name":"openbao-ca","secret":{"items":[{"key":"ca.crt","path":"ca.crt"}],"secretName":"openbao-listener-tls"}}`,
+		},
+		"secrets-store-csi-function-test": {
+			"serviceAccountName eso-reader",
+			secFunctionTestBox,
+			`volume {"emptyDir":{},"name":"tmp"}`,
+			`volume {"configMap":{"name":"openbao-listener-ca"},"name":"listener-ca"}`,
+		},
+	}
 )
+
+// secFunctionTestBox is the one container of a function test: no root, no
+// added capability, no writable root file system.
+const secFunctionTestBox = `container function-test securityContext {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"runAsGroup":1001,"runAsNonRoot":true,"runAsUser":1001,"seccompProfile":{"type":"RuntimeDefault"}}`
 
 // secSealPod is the probe Pod of SEC-G03: the OpenBao user and group, no
 // capability, only the seal directory of its node, read-only.
@@ -144,7 +182,7 @@ func (c secSealCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		})
 		n++
 		checkStep(rec, secSealID, n, "a token-free PUT "+secGenerateRoot+" inside region "+region.ID+" is refused", func(ev Evidence) error {
-			out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "write", "-f", secGenerateRoot)
+			out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "write", "-address="+secBaoAddress, "-f", secGenerateRoot)
 			return judgeGenerateRoot(out, err, ev)
 		})
 		n++
@@ -185,19 +223,30 @@ func (c secSealCheck) noLeftovers(ctx context.Context, region kube.Region, ev Ev
 	if err != nil {
 		return err
 	}
-	jobs, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "get", "jobs", "-o", "name")
+	list, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "get", "jobs", "-o", "json")
 	if err != nil {
 		return err
 	}
-	secrets, found, scheduled := strings.Fields(string(out)), []string{}, []string{}
-	for _, j := range strings.Fields(string(jobs)) {
-		if secSealScheduledJob.MatchString(j) {
+	var jobs kube.List
+	if err := json.Unmarshal(list, &jobs); err != nil {
+		return fmt.Errorf("decode the Jobs of namespace %s: %w", secBaoNS, err)
+	}
+	if jobs.Items == nil {
+		return fmt.Errorf("the answer for the Jobs of namespace %s holds no list", secBaoNS)
+	}
+	secrets, found, scheduled, tests := strings.Fields(string(out)), []string{}, []string{}, []string{}
+	for _, job := range jobs.Items {
+		j := "job.batch/" + job.Name()
+		switch {
+		case secSealChartJob.MatchString(j):
 			scheduled = append(scheduled, j)
-		} else {
+		case secIsFunctionTest(job):
+			tests = append(tests, j)
+		default:
 			found = append(found, j)
 		}
 	}
-	ev["secrets"], ev["jobs"], ev["scheduled_jobs"] = secrets, found, scheduled
+	ev["secrets"], ev["jobs"], ev["scheduled_jobs"], ev["function_tests"] = secrets, found, scheduled, tests
 	faults := []string{}
 	if len(secrets) > 0 {
 		faults = append(faults, "Secrets exist: "+strings.Join(secrets, ", "))
@@ -209,6 +258,75 @@ func (c secSealCheck) noLeftovers(ctx context.Context, region kube.Region, ev Ev
 		return errors.New(strings.Join(faults, "; "))
 	}
 	return nil
+}
+
+// secIsFunctionTest says whether job is one of secFunctionTests as its chart
+// renders it: the name, the function-test label and the facts of its pod.
+func secIsFunctionTest(job kube.Object) bool {
+	facts, known := secFunctionTests[job.Name()]
+	return known && job.Str("metadata", "labels", functionTestLabel) == "true" &&
+		slices.Equal(secPodFacts(job), facts)
+}
+
+// secPodFacts says what the pod of job can reach: its account, the namespaces
+// of the host it shares, its containers with their security context, the
+// variables it takes from another object, and its volumes. A default the API
+// server writes into the object is no fact. Not said, because they differ
+// between correct installations: the image (its registry changes at the
+// cutover and functionTest.image overrides it, while the Job stays as it was
+// until the next upgrade), the script and the plain variables (address, stage
+// and time limit).
+func secPodFacts(job kube.Object) []string {
+	pod, _ := job.Get("spec", "template", "spec").(map[string]any)
+	spec := kube.Object(pod)
+	facts := []string{"serviceAccountName " + spec.Str("serviceAccountName")}
+	add := func(what string, v any) {
+		text, _ := json.Marshal(v) // v was decoded from JSON
+		facts = append(facts, what+" "+string(text))
+	}
+	for _, k := range []string{"hostNetwork", "hostPID", "hostIPC"} {
+		if v := spec.Get(k); v != nil && v != false {
+			add(k, v)
+		}
+	}
+	if m, _ := spec.Get("securityContext").(map[string]any); len(m) > 0 {
+		add("securityContext", m)
+	}
+	for _, box := range spec.Objects("initContainers") {
+		add("initContainer", box.Str("name"))
+	}
+	for _, box := range spec.Objects("containers") {
+		sc, _ := box.Get("securityContext").(map[string]any)
+		add("container "+box.Str("name")+" securityContext", secWithout(sc, "procMount", "Default"))
+		for _, from := range box.Objects("envFrom") {
+			add("envFrom", from)
+		}
+		for _, env := range box.Objects("env") {
+			if from := env.Get("valueFrom"); from != nil && env.Get("valueFrom", "fieldRef") == nil {
+				add("env "+env.Str("name"), from)
+			}
+		}
+	}
+	for _, volume := range spec.Objects("volumes") {
+		for _, source := range []string{"secret", "configMap"} {
+			if m, ok := volume[source].(map[string]any); ok {
+				volume = secWithout(volume, source, nil)
+				volume[source] = secWithout(m, "defaultMode", float64(0o644))
+			}
+		}
+		add("volume", volume)
+	}
+	return facts
+}
+
+// secWithout returns a copy of m without key when it holds value; a nil value
+// stands for any.
+func secWithout(m map[string]any, key string, value any) map[string]any {
+	out := maps.Clone(m)
+	if value == nil || out[key] == value {
+		delete(out, key)
+	}
+	return out
 }
 
 // baoStatus is what `bao status -format=json` prints, the fields the checks read.
@@ -223,7 +341,7 @@ type baoStatus struct {
 // output is read whatever the exit code.
 func (c secSealCheck) status(ctx context.Context, region kube.Region) (baoStatus, error) {
 	var s baoStatus
-	out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "status", "-format=json")
+	out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "status", "-address="+secBaoAddress, "-format=json")
 	if jerr := json.Unmarshal(out, &s); jerr != nil {
 		if err != nil {
 			return s, err
@@ -357,7 +475,7 @@ type auditLine struct {
 func (c secAuditCheck) audited(ctx context.Context, region kube.Region, ev Evidence) error {
 	path := "secret/data/sec-g05-" + strings.ToLower(c.run())
 	ev["path"] = path
-	_, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "read", path)
+	_, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "read", "-address="+secBaoAddress, path)
 	if err == nil {
 		return fmt.Errorf("a token-free read of %s was answered; want a refusal", path)
 	}

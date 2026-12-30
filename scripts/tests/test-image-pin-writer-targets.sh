@@ -367,7 +367,7 @@ images:
 YAML
   if bash "${BUMP}" "${V}" console 1a2b3c4 >/dev/null 2>&1 \
      && grep -q '^    tag: "1a2b3c4"$' "${V}" \
-     && grep -c '^    tag: "3c2f7e4"$' "${V}" | grep -qx 1; then
+     && grep -c '^    tag: "3c2f7e4"$' "${V}" | grep -x 1 >/dev/null; then
     pass "B1 bump moves images.console.tag and leaves images.admin.tag alone"
   else
     fail "B1 — bump did not move exactly one field. File now:"; cat "${V}" >&2

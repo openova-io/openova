@@ -1,0 +1,24 @@
+{{- if .Values.enabled }}
+# The address of the inventory controller's one answer: the version of the SSH
+# access key in the ConfigMap machine-access. The Plan node-ssh-trust of
+# bp-system-upgrade-controller asks it as its channel (nodeSSHTrust.channel).
+apiVersion: v1
+kind: Service
+metadata:
+  name: machine-controller-inventory
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inventory
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: bp-machine-operations
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: inventory
+  ports:
+    - name: access-channel
+      port: 8082
+      targetPort: access-channel
+      protocol: TCP
+{{- end }}

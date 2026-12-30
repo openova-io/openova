@@ -92,12 +92,12 @@ grep -q '^set -u$' "${TMP}/pivot.rendered.sh" && grep -q '^export HOST_PROJECT_M
 # The node's paths become the scratch directory; each line must be found once, or the test is stale.
 sed -e 's#^certs_d=/host/var/lib/rancher/k3s/agent/etc/containerd/certs.d$#certs_d="${T_DIR}/certs.d"#' \
   -e 's#^etc_hosts=/host/etc/hosts$#etc_hosts="${T_DIR}/hosts"#' \
-  -e 's#^token=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)$#token=test#' \
+  -e 's#^token_file=/var/run/secrets/kubernetes.io/serviceaccount/token$#token_file="${T_DIR}/token"#' \
   -e 's#^node_registries=/host/etc/rancher/k3s/registries.yaml$#node_registries="${T_DIR}/registries.yaml"#' \
   -e 's#^rendered_registries=/render/registries.yaml$#rendered_registries="${T_DIR}/rendered.yaml"#' \
   -e 's#^sovereign_ops=/render/sovereign-ops$#sovereign_ops=sovereign-ops#' \
   -e 's#touch /tmp/ready#touch "${T_DIR}/ready"#' "${TMP}/pivot.rendered.sh" >"${TMP}/pivot.sh"
-for l in 'certs_d="${T_DIR}/certs.d"' 'etc_hosts="${T_DIR}/hosts"' 'token=test' 'touch "${T_DIR}/ready"' \
+for l in 'certs_d="${T_DIR}/certs.d"' 'etc_hosts="${T_DIR}/hosts"' 'token_file="${T_DIR}/token"' 'touch "${T_DIR}/ready"' \
   'node_registries="${T_DIR}/registries.yaml"' 'rendered_registries="${T_DIR}/rendered.yaml"' 'sovereign_ops=sovereign-ops'; do
   [ "$(grep -cF "${l}" "${TMP}/pivot.sh")" = "1" ] || { echo "FAIL: pivot.sh no longer has the line this test turns into ${l}"; exit 1; }
 done
@@ -109,13 +109,19 @@ cat >"${TMP}/bin/curl" <<'EOF'
 # last PATCH wrote it (${T_DIR}/ack, every ack appended to ${T_DIR}/acks); the variables
 # document says ${T_DIR}/consume (origin when absent; nokey: no key; fail: not read); the
 # registry answers.
-m=GET; w=0; prev=""; u=""; d=""
+m=GET; w=0; k=0; prev=""; u=""; d=""
 for a in "$@"; do
   [ "${prev}" = "-X" ] && m="${a}"
   [ "${prev}" = "--data" ] && d="${a}"
   [ "${a}" = "-w" ] && w=1
+  [ "${prev}" = "-K" ] && [ "${a}" = "-" ] && k=1
+  case "${a}" in *made-up-token*) echo "$*" >>"${T_DIR}/token-in-arguments" ;; esac
   prev="${a}"; u="${a}"
 done
+# A call to the API server brings its token on standard input, or it is refused.
+case "${u}" in https://kubernetes.default.svc/*)
+  [ "${k}" = 1 ] && [ "$(cat)" = 'header = "Authorization: Bearer made-up-token"' ] || { echo "$*" >>"${T_DIR}/no-token"; exit 22; } ;;
+esac
 if [ "${w}" = "1" ]; then printf '200'; exit 0; fi
 if [ "${m}" = "PATCH" ]; then
   case "${u}" in */configmaps/"${STATUS_CONFIGMAP_NAME}") ;; *) exit 0 ;; esac
@@ -254,10 +260,13 @@ run_pod() {  # $1 = node directory: one Pod of the DaemonSet, until its scenario
   [ -e "$1/registries.yaml" ] || cp -p "${TMP}/node.orig/registries.yaml" "$1/registries.yaml"
   cp "${TMP}/rendered.yaml" "$1/rendered.yaml"
   : >"$1/ops.log"
+  printf '%s\n' made-up-token >"$1/token"
   T_DIR="$1" sh "${TMP}/play.sh" "$(head -n 1 "$1/scenario")" || fail "the first step of $1/scenario does not play"
   ( export T_DIR="$1" NODE_NAME=node-a HOST_IP=10.0.0.5 LOCAL_REGISTRY_PIN_ENABLED=false PATH="${TMP}/bin:${PATH}"
     timeout --foreground 60 sh "${TMP}/pivot.sh" >"$1/log" 2>&1 )
   [ "$?" != "124" ] || fail "pivot.sh did not reach the end of its scenario in 60s"
+  [ ! -e "$1/token-in-arguments" ] || fail "the token is an argument of curl: $(head -n 1 "$1/token-in-arguments")"
+  [ ! -e "$1/no-token" ] || fail "a call to the API server carries no token: $(head -n 1 "$1/no-token")"
 }
 acks() { tr '\n' ' ' <"$1" | sed 's/ $//'; }  # $1 = a snap.<n>.acks: the acks written so far, on one line
 calls() { grep -c "^$2 " "$1/ops.log"; }        # $1 = node directory, $2 = operation: how often it ran
@@ -305,7 +314,7 @@ for f in "${N}"/snap.2/*/hosts.toml; do
     case "${h}" in "[host.\"https://${LOCAL}\"]"|"[host.\"https://${LOCAL}/"*) ;; *) echo "${f#"${N}/snap.2/"}: ${h}" >>"${TMP}/bad" ;; esac
   done
 done
-[ -s "${TMP}/bad" ] && fail "an entry reaches beyond ${LOCAL}:$(sed 's/^/ /' "${TMP}/bad" | head -5 | tr '\n' ';')" \
+[ -s "${TMP}/bad" ] && fail "an entry reaches beyond ${LOCAL}:$(sed 's/^/ /' "${TMP}/bad" | sed -n '1,5p' | tr '\n' ';')" \
   || pass "every endpoint and server key is on ${LOCAL}"
 
 echo "[sov132] (5) a k3s restart after the cutover is followed by a sweep that pivots again"
@@ -335,7 +344,7 @@ run_pod "${F}"
 all_owned "${F}/snap.1" && pass "the first sweep pivoted (the case bites)" || fail "the first v2 sweep did not pivot"
 all_owned "${F}/snap.2" && pass "after the sweep whose read failed every managed name still has the pivot's file" \
   || fail "the sweep whose read failed removed the pivot's files"
-grep -q -- '-> v1\|registriesYaml=v1' "${F}/log" && fail "the failed read led to v1: $(grep -- '-> v1\|registriesYaml=v1' "${F}/log" | head -n 2 | tr '\n' ' ')" \
+grep -q -- '-> v1\|registriesYaml=v1' "${F}/log" && fail "the failed read led to v1: $(grep -- '-> v1\|registriesYaml=v1' "${F}/log" | sed -n '1,2p' | tr '\n' ' ')" \
   || pass "no state change to v1 and no v1 ack"
 all_owned "${F}/snap.3" && [ "$(grep -c 'state change' "${F}/log")" = 1 ] \
   && pass "the next good read finds the pivot in place: one state change in the whole run" || fail "the sweep after the failed read changed the state again"
@@ -361,7 +370,7 @@ done
   || fail "the log has $(grep -c 'WARN SOVEREIGN_CONSUME not known' "${K}/log") 'SOVEREIGN_CONSUME not known' lines, not 2"
 [ ! -s "${K}/snap.2.ops" ] && [ "$(grep -c 'state change' "${K}/log")" = 1 ] \
   && grep -q 'state change <none> -> v2' "${K}/log" && pass "no state change and no node-registries call before the read that says origin" \
-  || fail "a state change or an operation came before SOVEREIGN_CONSUME was known: $(grep 'state change' "${K}/log" | head -n 2 | tr '\n' ' ')"
+  || fail "a state change or an operation came before SOVEREIGN_CONSUME was known: $(grep 'state change' "${K}/log" | sed -n '1,2p' | tr '\n' ' ')"
 all_owned "${K}/snap.3" && [ "$(acks "${K}/snap.3.acks")" = v2 ] && pass "the read that says origin pivots and acks v2 (the case bites)" \
   || fail "the read that says origin did not pivot: acks '$(acks "${K}/snap.3.acks")'"
 

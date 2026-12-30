@@ -1,0 +1,8 @@
+# The source part of the slot 55d (the storage driver), which only an AWS
+# Sovereign runs. The overlay one folder up lists this folder, so the release
+# parts stay its only bootstrap-kit entries and the shared kit lists nothing
+# of the slot. Slot 55e has both its parts in ../variables.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml

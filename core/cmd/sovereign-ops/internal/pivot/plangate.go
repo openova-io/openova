@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
 // planVerdict is the plan gate's reading of one plan; why is the sentence of
@@ -79,25 +81,36 @@ func classify(exit int, show []byte, showErr error) planVerdict {
 	return v
 }
 
-func (p *pivot) planHolds(_ context.Context) (bool, string, error) {
+func (p *pivot) planHolds(ctx context.Context) (bool, string, error) {
 	if rev := p.status[keyPlanRevision]; rev != p.kit.revision {
 		return false, fmt.Sprintf("it was made at revision %q and the running revision is %s", rev, p.kit.revision), nil
 	}
 	if s := p.status[keyPlanSerial]; s != p.status[keyStateSerial] {
 		return false, fmt.Sprintf("it was made on serial %q of the state and the pushed serial is %q", s, p.status[keyStateSerial]), nil
 	}
-	return true, "made at revision " + p.kit.revision + " on serial " + p.status[keyStateSerial] + ": " + p.status[keyPlanSummary], nil
+	if p.status[KeyPlanKey] != cloudkey.Fingerprint(p.kit.provider, p.own) {
+		return false, "it was not made with the key the Sovereign has now", nil
+	}
+	ok, ev, err := p.groupPlansHold(ctx)
+	if err != nil || !ok {
+		return false, ev, err
+	}
+	return true, "made at revision " + p.kit.revision + " on serial " + p.status[keyStateSerial] + ": " + p.status[keyPlanSummary] + ev, nil
 }
+
+// varsName is the file of a bootstrap run that holds its variables.
+const varsName = "tofu.auto.tfvars.json"
 
 // planGate plans the bootstrap module of the running revision on the pushed
 // state, with the own key in place of the bootstrap key, and applies nothing.
-// It fetches the whole tree: a pack reads ${path.module}/../_shared, which a
-// fetch of the pack's folder alone leaves out.
+// It fetches the whole tree, which holds the packs of every cloud, each with
+// the files its module reads (releasebuild.PackTree). Each further cloud is planned
+// the same way (planGroup); one that does not pass stops the step with its name.
 func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error) {
 	if p.own == nil {
 		return "", nil, errors.New("the own key is not known: credential-install did not run")
 	}
-	raw, err := p.custodyFile(ctx, "tofu.auto.tfvars.json")
+	raw, err := p.custodyFile(ctx, varsName)
 	if err != nil {
 		return "", nil, err
 	}
@@ -110,35 +123,62 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), vars, 0o600); err != nil {
-		return "", nil, fmt.Errorf("write the variables: %w", err)
-	}
-	if err := p.configure(ctx, dir, stateKey); err != nil {
+	if err := p.initPack(ctx, dir, vars); err != nil {
 		return "", nil, err
 	}
-	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out=plan.bin")
+	summary, err := p.planModule(ctx, dir, p.status[keyStateSerial])
+	if err != nil {
+		return "", nil, err
+	}
+	facts := map[string]string{keyPlanSummary: summary,
+		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], KeyPlanKey: cloudkey.Fingerprint(p.kit.provider, p.own)}
+	ev := "passed: " + summary
+	groups, err := recordedGroups(p.status)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, g := range groups {
+		// A plan may outlive a token, so each has its own.
+		if err := p.logIn(ctx); err != nil {
+			return "", nil, err
+		}
+		said, err := p.planGroup(ctx, g, facts)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s: %w", g, err)
+		}
+		ev += "; " + said
+	}
+	facts[keyPlanGateAt] = p.d.now().UTC().Format("2006-01-02T15:04:05Z")
+	return ev, facts, nil
+}
+
+// planModule plans the module in dir, inited on the state of serial, and reads
+// the plan by classify. It returns the summary of a plan that passes; any other
+// is an error.
+func (p *pivot) planModule(ctx context.Context, dir, serial string) (string, error) {
+	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out="+p.planFile())
 	var show []byte
 	var showErr error
 	if perr == nil && code == 2 {
-		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", "plan.bin")
+		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", p.planFile())
 	}
 	v := classify(code, show, showErr)
 	if perr != nil {
 		v.why = "the plan is not known: " + perr.Error()
 	}
-	summary := fmt.Sprintf("add=%d change=%d destroy=%d revision=%s serial=%s", v.add, v.change, v.destroy, p.kit.revision, p.status[keyStateSerial])
+	summary := fmt.Sprintf("add=%d change=%d destroy=%d revision=%s serial=%s", v.add, v.change, v.destroy, p.kit.revision, serial)
 	if perr != nil || !v.pass {
-		return "", nil, fmt.Errorf("refused, nothing applied (%s): %s", summary, v.why)
+		return "", fmt.Errorf("refused, nothing applied (%s): %s", summary, v.why)
 	}
-	return "passed: " + summary, map[string]string{keyPlanGateAt: p.d.now().UTC().Format("2006-01-02T15:04:05Z"), keyPlanSummary: summary,
-		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial]}, nil
+	return summary, nil
 }
 
 // fetchTree fetches the tree of the running revision into the folder plan of
 // the run, once per run, and returns the folder of the pack's bootstrap
-// module.
+// module. The tree holds no credential, and the plan gate installs the
+// providers of the module in it: with --tree-dir it is on a disk.
 func (p *pivot) fetchTree(ctx context.Context) (string, error) {
-	tree := filepath.Join(p.work, "plan")
+	tree := filepath.Join(p.trees, "plan")
 	dir := filepath.Join(tree, "infra", "providers", p.kit.provider)
 	if p.treeReady {
 		return dir, nil

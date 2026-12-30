@@ -35,8 +35,9 @@
 # false), as slot 39 does for vllm: one writer of the namespace's rules.
 #
 # dependsOn: storage-ready (slot 15b): the weights claim binds a volume of the
-# default class. Nothing waits for this release: slot 81 does not, because the
-# release serves only where the key is true.
+# default class. The speech slot 85 waits for this release, which owns the
+# namespace both serve in; slot 81 does not, because the release serves only
+# where the key is true.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -57,21 +58,27 @@ spec:
   chart:
     spec:
       chart: bp-bge
-      version: 1.0.2
+      version: 1.0.4
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
   # The function test (one embedding of the declared length) runs after each
-  # install and upgrade; its bound T is the chart default of 300 seconds, so the
-  # install, upgrade and test timeouts are 5m (docs/RUNBOOKS.md section 4.5).
-  # Where the release serves nothing the chart renders no test.
+  # install and upgrade. Its bound T, values.functionTest.timeoutSeconds, is
+  # 1800 seconds and the install and upgrade timeouts are the same 30m
+  # (docs/RUNBOOKS.md section 4.5), because the first start pulls the server's
+  # image, 779 MB, and then fetches both models before the server can answer:
+  # at 2.3 MB/s, the rate one creation measured, the image alone takes 5.6
+  # minutes. A release that runs out of time is uninstalled and starts again,
+  # and slot 85 and the hand-over wait for it. The test itself runs against a
+  # started server: 5m. Where the release serves nothing the chart renders no
+  # test and no Pod to wait for.
   install:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 5
   upgrade:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 3
   test:
@@ -99,5 +106,7 @@ spec:
     image: harbor.openova.io/proxy-dockerhub/michaelf34/infinity:0.0.78-cpu@sha256:5401a057f16f82a7a1202369f674dc15695fe37d8517f3c0263fdfb88b2e2717
     cache:
       sizeGi: 10
+    functionTest:
+      timeoutSeconds: 1800
     networkPolicy:
       enabled: false

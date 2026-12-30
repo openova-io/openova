@@ -42,8 +42,9 @@
 #       /var/run/secrets/evidence-store; with openbao.address set (the
 #       default), also the projected token openbao-token (audience openbao,
 #       600 s, path token) mounted read-only at /var/run/secrets/openova-token,
-#       which erases the credential of an enrol run (INF-460); no other
-#       volume and no other mount. The command passes the NATS server of the
+#       which erases the credential of an enrol run (INF-460), and the
+#       ConfigMap openbao-listener-ca mounted read-only at
+#       /etc/openbao-listener-ca (SEC-330); no other volume and no other mount. The command passes the NATS server of the
 #       stream CATALYST_ORG last, whose migration phases hold a machine under
 #       migration from every Job (INF-495).
 #   R10 The operations ClusterRole and Role grant exactly the rules of
@@ -72,7 +73,10 @@
 #       create on configmaps and get and update on the ConfigMap
 #       machine-access, and its RoleBinding binds it to the service account
 #       machine-controller-inventory of the release namespace only; each
-#       Deployment passes the OpenBao address of the defaults once; the rules
+#       Deployment passes the OpenBao address of the defaults once, and its
+#       container names the listener CA in CATALYST_OPENBAO_CA_FILE and mounts
+#       the optional ConfigMap openbao-listener-ca read-only at
+#       /etc/openbao-listener-ca, the CA it trusts the store with; the rules
 #       of the operations roles that name serviceaccounts,
 #       ciliumnetworkpolicies or machinesources grant exactly create and get
 #       on serviceaccounts and create, get, patch and delete on
@@ -89,8 +93,13 @@
 #       the two objects catalyst-infra/nodes stay; with
 #       defaults.nodeScan.enabled=false both stay. R18 then takes the two
 #       objects out of the renders, and R3 to R15 judge the rest.
+#   R19 Switched on, judged with jq before R1 to R15: the Service
+#       machine-controller-inventory is rendered once, a ClusterIP with the one
+#       port 8082 and no node port, which reaches the pods of the Deployment of
+#       the same name, and of no other, at a container port 8082. R19 then takes
+#       the Service out of the render, and R3 to R15 judge the rest.
 #
-# Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
+# Tools: bash, helm, yq, jq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -145,13 +154,14 @@ helm template mo "$chart" --namespace "$ns" "${on[@]}" \
 
 # R17
 export acc=machine-controller-inventory-access ops=machine-controller-operations
-export ob=--openbao-address=http://openbao.openbao.svc.cluster.local:8200
+export ob=--openbao-address=https://openbao.openbao.svc.cluster.local:8202
 added='((.resources // []) | any_c(. == "serviceaccounts" or . == "ciliumnetworkpolicies" or . == "machinesources"))'
 r17() { # $1: a render switched on; prints a line per difference and fails on one
   local want got
   want="$(printf '%s\n' "object Role catalyst-infra" "object RoleBinding catalyst-infra" \
     "binding Role $acc: ServiceAccount $ns machine-controller-inventory" \
-    "openbao machine-controller-inventory 1" "openbao $ops 1" "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
+    "openbao machine-controller-inventory 1" "openbao $ops 1" "listener-ca machine-controller-inventory 1 1" "listener-ca $ops 1 1" \
+    "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
     "rule Role $acc |configmaps|create|" "rule Role $acc |configmaps|get|machine-access" \
     "rule Role $acc |configmaps|update|machine-access" "rule Role $ops |serviceaccounts|create|" \
     "rule Role $ops |serviceaccounts|get|" "rule Role $ops cilium.io|ciliumnetworkpolicies|"{create,get,patch,delete}"|" \
@@ -161,6 +171,12 @@ r17() { # $1: a render switched on; prints a line per difference and fails on on
       + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
     (select(.kind == "Deployment") | "openbao " + .metadata.name + " "
       + ([.spec.template.spec.containers[].command[] | select(. == env(ob))] | length | tostring)),
+    (select(.kind == "Deployment") | "listener-ca " + .metadata.name + " "
+      + ([.spec.template.spec.containers[] | select((.env // []) | any_c(.name == "CATALYST_OPENBAO_CA_FILE"
+          and .value == "/etc/openbao-listener-ca/ca.crt")) | select((.volumeMounts // []) | any_c(.name == "openbao-listener-ca"
+          and .mountPath == "/etc/openbao-listener-ca" and .readOnly == true))] | length | tostring) + " "
+      + ([.spec.template.spec.volumes[] | select(.name == "openbao-listener-ca" and .configMap.name == "openbao-listener-ca"
+          and .configMap.optional == true)] | length | tostring)),
     (select(.kind == "Role" or .kind == "ClusterRole") | . as $d | .rules[]
       | select($d.metadata.name == env(acc) or ($d.metadata.name == env(ops) and '"$added"'))
       | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v | ($r.resourceNames // [""])[] as $n
@@ -249,6 +265,50 @@ for f in on nosource nodefaults db; do
 done
 echo "R18: the scan of the virtual machines and its switch hold"
 
+# R19
+r19() { # $1: a render switched on; prints a line per difference and fails on one
+  local got
+  got="$(yq -o=json -I=0 '.' "$1" | jq -rs --arg ns "$ns" --arg name machine-controller-inventory '
+    def named($kind): map(select(. != null and .kind == $kind and .metadata.namespace == $ns and .metadata.name == $name));
+    named("Service") as $svc | named("Deployment") as $dep
+    | if ($svc | length) != 1 or ($dep | length) != 1
+      then "\($svc | length) Services and \($dep | length) Deployments \($name), want one of each"
+      else $svc[0].spec as $s | $dep[0].spec.template as $pod | ($pod.metadata.labels // {}) as $labels
+      | ($s.selector // {}) as $chosen
+      | [$pod.spec.containers[].ports[]? | select(.name != null)] as $named
+      | [$s.ports[]? | . as $p | [.port, ($named | map(select(.name == $p.targetPort)) | last | .containerPort), .nodePort]] as $ports
+      | (select(($s.type // "ClusterIP") != "ClusterIP" or $ports != [[8082, 8082, null]])
+          | "the Service is \($s.type) with [port, container port, node port] \($ports), want ClusterIP with [[8082,8082,null]]"),
+        (select($chosen["app.kubernetes.io/component"] != "inventory" or ($chosen | to_entries | any(.value != $labels[.key])))
+          | "the Service selects \($chosen), not the pods of the inventory controller alone")
+      end')" || { echo "FAIL R19: the render cannot be read"; return 1; }
+  [ -n "$got" ] || return 0
+  sed 's/^/FAIL R19: /' <<< "$got"
+  return 1
+}
+r19 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case19() { # $1: the case, $2: the words of its failure, $3: a yq edit of the render switched on
+    yq "$3" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r19 "$tmp/case.yaml" > "$tmp/case.out"; then echo "FAIL R19: did not fail when $1"; bad=1
+    elif ! grep -q -F "$2" "$tmp/case.out"; then echo "FAIL R19: another failure when $1: $(cat "$tmp/case.out")"; bad=1
+    else echo "ok   R19: fails when $1"; fi
+  }
+  case19 "the Service reaches the health port" "[[8082,8081,null]]" \
+    '(select(.kind == "Service") | .spec.ports[0].targetPort) = "health"'
+  case19 "the Service has a node port" "[[8082,8082,30082]]" '(select(.kind == "Service") | .spec.ports[0].nodePort) = 30082'
+  case19 "the Service is a LoadBalancer" "the Service is LoadBalancer" '(select(.kind == "Service") | .spec.type) = "LoadBalancer"'
+  case19 "the Service selects both controllers" "the Service selects" \
+    'del(select(.kind == "Service") | .spec.selector["app.kubernetes.io/component"])'
+  case19 "the Service selects a label the pods do not carry" "the Service selects" \
+    '(select(.kind == "Service") | .spec.selector["app.kubernetes.io/instance"]) = "another"'
+  case19 "the Service is missing" "0 Services" 'select(.kind != "Service")'
+  [ "$bad" = 0 ] || exit 1
+fi
+yq -i 'select((.kind == "Service" and .metadata.name == "machine-controller-inventory") | not)' "$tmp/on.yaml"
+echo "R19: the Service of the inventory controller holds"
+
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys
 import yaml
@@ -305,8 +365,8 @@ SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": 
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
                "schedule": "0 2 * * *", "jitter": "2h"}
 VOLUMES = [("evidence-store", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "evidence-store"}}, None),
-           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]})]
-MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True)]
+           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]}), ("openbao-listener-ca", None, None)]
+MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True), ("openbao-listener-ca", "/etc/openbao-listener-ca", True)]
 PROFILE = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}

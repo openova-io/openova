@@ -63,7 +63,9 @@ func stateDoc(l string, s, n int) []byte {
 // pack's names, and a secret that is no cloud key.
 func custodyTfvars() []byte {
 	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix}})
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, settingAPIDomain: callFix[settingAPIDomain], settingInsecureTLS: callFix[settingInsecureTLS],
+		"regions":   []map[string]string{{"code": selfFix, "cloud_region": callFix[settingRegion]}},
+		"variables": map[string]string{"SOVEREIGN_CONSUME": "origin", "LOCAL_REGISTRY_HOST": "registry.example.test"}})
 	return b
 }
 
@@ -84,7 +86,7 @@ func (m memStore) put(_ context.Context, path string, data map[string]interface{
 const (
 	variablesFix = "variable \"admin_seed\" {\n  type      = string\n  sensitive = true\n}\n\nvariable \"regions\" {\n  type = list(string)\n}\n"
 	baseFix      = "apiVersion: opentofu.m.upbound.io/v1beta1\nkind: Workspace\nmetadata:\n  name: sovereign-base\n  namespace: catalyst-infra\nspec:\n  managementPolicies: [\"Observe\"]\n  forProvider:\n    module: git::${GITOPS_REPO_URL}//infra/providers/huawei?ref=${GITOPS_REVISION}\n"
-	valuesFix    = "values:\n  - input: huawei_access_key\n    readers: [velero/velero-objectstorage-credentials]\n  - input: huawei_secret_key\n    readers: [velero/s3-secret-key]\n"
+	valuesFix    = "values:\n  - input: huawei_access_key\n    readers: [cluster-autoscaler/cloud-credential]\n  - input: huawei_secret_key\n    readers: [machine-ops/cloud-credential]\n"
 	kustomFix    = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n"
 )
 
@@ -102,14 +104,19 @@ type world struct {
 	pushes   [][]byte
 	tofuArgs [][]string
 	rotates  [][]byte
+	probes   [][]byte
+	refuse   map[string]bool // access keys the cloud refuses
+	silent   string          // the provider whose cloud does not answer a probe
 	envs     [][]string
 	failAt   string
 	pushed   bool
-	planExit int    // what tofu plan exits
-	planShow string // what tofu show -json prints
-	identity string // what provider-identity rotate answers
-	planVars []byte // the variables of the last tofu plan
-	planDir  string // the folder of the last tofu plan
+	planExit int                // what tofu plan exits
+	planShow string             // what tofu show -json prints
+	identity string             // what provider-identity rotate answers
+	planVars []byte             // the variables of the last tofu plan
+	planDir  string             // the folder of the last tofu plan
+	plans    map[string]planned // the last tofu plan on each state, by its key
+	shows    map[string]string  // what tofu plan finds on a state other than the base's, by its key
 	logins   int
 	repo     *fake.Writer
 	peer     memStore
@@ -121,6 +128,17 @@ type world struct {
 	units    []string                     // the bootstrap units of the pack's pack.yaml; nil: the pack has no pack.yaml
 	buckets  map[string][]byte            // the states of the bucket at a key other than the base's
 	unitPush map[string]int               // the pushes to each key other than the base's
+	up       map[string]*upRegion         // the regions' APIs of the bring-up stages of a rotation
+	upLog    []string                     // their writes and the cloud calls, in order
+	upFrozen string                       // the region whose releases do not render
+	packs    map[string]map[string]string // other providers' pack folders of the fetched tree: provider, then file, then body
+}
+
+// planned is one tofu plan: its folder, its variables and how often it ran.
+type planned struct {
+	dir  string
+	vars []byte
+	n    int
 }
 
 // The state of the bootstrap unit provisioner-access the parent ran, and the
@@ -209,7 +227,7 @@ func newWorld(t *testing.T, provider, mode string) *world {
 		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
 			"CLOUD_CREDENTIAL_MODE": mode, "OBJECT_STORAGE_BUCKET": "t42-state", "OBJECT_STORAGE_ENDPOINT": "https://obs.example.test",
 			"OBJECT_STORAGE_REGION": "me-east-215", "SOVEREIGN_REGION_CANONICAL_LABEL": selfFix,
-			"SOVEREIGN_REGIONS_JSON": `["` + selfFix + `","` + peerID + `"]`},
+			"SOVEREIGN_REGIONS_JSON": regionsFix(provider, provider)},
 		"flux-system/sovereign-release":       {"GITOPS_REVISION": "v1.4.0"},
 		"catalyst-infra/infrastructure-facts": {"facts.auto.tfvars.json": `{"vpc_id":"vpc-fixture"}`},
 	}
@@ -219,6 +237,14 @@ func newWorld(t *testing.T, provider, mode string) *world {
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
 	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
+	if provider != "huawei" { // no other pack declares the settings of a call
+		var vars map[string]interface{}
+		must(t, json.Unmarshal(custodyTfvars(), &vars))
+		delete(vars, settingAPIDomain)
+		delete(vars, settingInsecureTLS)
+		b, _ := json.Marshal(vars)
+		w.addCustody(map[string][]byte{varsName: b})
+	}
 	own, _ := json.Marshal(map[string]interface{}{"identity": "sovereign-" + deployment, "keyId": "key-1", "credentials": ownKeyFix})
 	w.identity = string(own)
 	return w
@@ -254,7 +280,13 @@ func (w *world) run() ([]string, error) {
 				return nil, "", errors.New("OpenBao POST auth/kubernetes/login: HTTP 403 permission denied")
 			}
 			return w, baoTokenFix, nil
-		}, git: w.git, peer: w.peerLogin})
+		}, git: w.git, peer: w.peerLogin, bringUp: w.upRegions(&w.upLog)})
+}
+
+// regionsFix is SOVEREIGN_REGIONS_JSON of the two regions, the own region of
+// provider self and the peer region of provider peer, as the packs write it.
+func regionsFix(self, peer string) string {
+	return `[{"cloudRegion":"` + selfFix + `","provider":"` + self + `"},{"cloudRegion":"` + peerID + `","provider":"` + peer + `"}]`
 }
 
 // lookPath is PATH of the world's image: provider-identity is on it unless
@@ -324,7 +356,7 @@ func (w *world) noSecret(text, what string) {
 
 func fixtureSecrets() []string {
 	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
-	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey} {
+	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey, awsKeyFix, awsOwnFix} {
 		for k, v := range m {
 			if k != "project_id" {
 				out = append(out, v)
@@ -439,6 +471,10 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 			must(w.t, err)
 			files[name] = string(b)
 		}
+		// The pack's own list of bring-up readers, which a run records.
+		if b, err := os.ReadFile(filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, "workspaces", "bring-up-readers.yaml"))); err == nil {
+			files["workspaces/bring-up-readers.yaml"] = string(b)
+		}
 		if w.base != "" {
 			files["workspaces/base.yaml"] = w.base
 		}
@@ -461,6 +497,14 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		for name, body := range files {
 			must(w.t, os.WriteFile(filepath.Join(pack, name), []byte(body), 0o600))
 		}
+		// The tree holds every provider's pack, not only the primary's.
+		for prov, fs := range w.packs {
+			for name, body := range fs {
+				p := filepath.Join(dir, "infra", "providers", prov, name)
+				must(w.t, os.MkdirAll(filepath.Dir(p), 0o700))
+				must(w.t, os.WriteFile(p, []byte(body), 0o600))
+			}
+		}
 		return nil, nil, 0, nil
 	case args[0] == "init":
 		for _, n := range []string{backendFile, encryptionFile} {
@@ -475,17 +519,31 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 			if w.hit("pull:" + key) {
 				return nil, leak, 1, nil
 			}
-			return w.buckets[key], nil, 0, nil
+			return pulled(w.buckets[key]), nil, 0, nil
 		}
 		if w.hit("pull") || (w.pushed && w.hit("pull-after-push")) {
 			return nil, leak, 1, nil
 		}
-		return w.bucket, nil, 0, nil
+		return pulled(w.bucket), nil, 0, nil
 	case len(args) > 1 && args[0] == "state" && args[1] == "push":
 		return f.push(w.keyOf(dir), args)
 	case args[0] == "plan":
 		w.planDir = dir
 		w.planVars, _ = os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
+		if w.plans == nil {
+			w.plans = map[string]planned{}
+		}
+		key := w.keyOf(dir)
+		w.plans[key] = planned{dir, w.planVars, w.plans[key].n + 1}
+		if key != stateKey {
+			if w.hit("plan:" + key) {
+				return nil, append(planLeak, " "+awsKeyFix["aws_secret_key"]...), 1, nil
+			}
+			if w.shows[key] != "" {
+				return nil, nil, 2, nil
+			}
+			return nil, nil, 0, nil
+		}
 		if w.hit("plan") {
 			return nil, planLeak, 1, nil
 		}
@@ -493,6 +551,9 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	case args[0] == "show":
 		if w.hit("show") {
 			return nil, planLeak, 1, nil
+		}
+		if s := w.shows[w.keyOf(dir)]; s != "" {
+			return []byte(s), nil, 0, nil
 		}
 		return []byte(w.planShow), nil, 0, nil
 	}
@@ -540,19 +601,35 @@ func (w *world) loginFile(env []string, src string) (string, bool) {
 
 // push takes the state as OpenTofu does: another lineage only with -force,
 // never a lower serial of the same lineage.
+// pulled is what OpenTofu prints for the object b of an s3 back end: without
+// an object a document with no lineage, serial 0 and no resource.
+func pulled(b []byte) []byte {
+	if b == nil {
+		return stateDoc("", 0, 0)
+	}
+	return b
+}
+
 func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 	w := f.w
+	b, err := os.ReadFile(args[len(args)-1])
+	must(w.t, err)
+	local, _ := parseState(b)
+	first := len(local.Resources) == 0 // the state before the bootstrap state, no push of it
 	point := "push"
+	if first {
+		point = "push-first"
+	}
 	if key != stateKey {
 		point += ":" + key
 	}
 	if w.hit(point) {
 		return nil, []byte("Error: the bucket did not answer"), 1, nil
 	}
-	b, err := os.ReadFile(args[len(args)-1])
-	must(w.t, err)
-	local, _ := parseState(b)
 	remote, _ := parseState(w.at(key))
+	if remote == nil { // OpenTofu gives a first object a lineage of its own, with or without -force
+		b = stateDoc("made-by-opentofu", 1, len(local.Resources))
+	}
 	force := strings.Contains(strings.Join(args, " "), "-force")
 	if remote != nil && !force && (remote.Lineage != local.Lineage || remote.Serial > local.Serial) {
 		return nil, []byte("Error: Failed to write state: cannot overwrite existing state with serial or lineage"), 1, nil
@@ -565,10 +642,14 @@ func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 			w.buckets, w.unitPush = map[string][]byte{}, map[string]int{}
 		}
 		w.buckets[key] = b
-		w.unitPush[key]++
+		if !first {
+			w.unitPush[key]++
+		}
 	} else {
-		w.bucket, w.pushed = b, true
-		w.pushes = append(w.pushes, b)
+		w.bucket = b
+		if !first {
+			w.pushed, w.pushes = true, append(w.pushes, b)
+		}
 	}
 	if w.hit(point + "-written") {
 		return nil, []byte("signal: terminated"), 1, nil
@@ -576,12 +657,48 @@ func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 	return nil, nil, 0, nil
 }
 
-// identityFake is provider-identity: rotate answers w.identity.
+// identityFake is provider-identity: rotate answers w.identity, and probe
+// accepts every key but the one a test has the cloud refuse.
 type identityFake struct{ w *world }
+
+func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, error) {
+	w := f.w
+	first, field := "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"], "access_key"
+	call := strings.Join(args, " ")
+	if call == "probe --provider aws" {
+		field = "aws_access_key"
+	}
+	if call != first && (call != "probe --provider aws" || w.packs["aws"] == nil) {
+		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
+	}
+	w.probes = append(w.probes, stdin)
+	creds := onlyKey(w.t, args[2], stdin)
+	if creds[field] == "" {
+		w.t.Errorf("provider-identity %v: the key is not one of that cloud", args)
+	}
+	switch {
+	case w.refuse[creds[field]]:
+		return []byte(`{"accepted":false}`), []byte("status 401: the key does not exist"), 3, nil
+	case w.silent == args[2]:
+		return nil, []byte("no answer"), 1, nil
+	case w.hit("probe-refused"):
+		return []byte(`{"accepted":false}`), nil, 3, nil
+	case w.hit("probe-unsupported"):
+		return nil, nil, 4, nil
+	case w.hit("probe-silent"):
+		return []byte(`{}`), nil, 0, nil
+	case w.hit("probe-down"):
+		return nil, []byte("no answer for " + ownKeyFix["secret_key"]), 1, nil
+	}
+	return []byte(`{"accepted":true}`), nil, 0, nil
+}
 
 func (f identityFake) run(_ context.Context, _ string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	w := f.w
 	w.envs = append(w.envs, env)
+	if len(args) > 0 && args[0] == "probe" {
+		return f.probe(stdin, args)
+	}
 	if strings.Join(args, " ") != "rotate --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}

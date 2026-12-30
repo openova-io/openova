@@ -8,8 +8,8 @@
 #       objects, and grants nothing outside the two namespaces.
 #   T3  At the defaults, and with sources.nodes.enabled false, the test renders
 #       nothing (check-function-test.py --absent).
-#   T4  The bound T: the Pod's activeDeadlineSeconds is functionTest.timeoutSeconds,
-#       300 without it, and the wait ends 60 seconds before T.
+#   T4  The bound T is functionTest.timeoutSeconds, 300 without it: the wait of
+#       one attempt ends 60 seconds before T.
 #   T5  Coverage rule 14, exactly where the source cloud-account renders. With
 #       sources.cloudAccount.enabled and provider.inventory: the render holds
 #       the source, passes check-function-test.py, the Role of catalyst-infra
@@ -58,7 +58,6 @@ for bound in default:300 600:600; do
   set_t=(); [ "${bound%%:*}" = default ] || set_t=(--set "functionTest.timeoutSeconds=${bound%%:*}")
   T="${bound#*:}"
   helm template machine-operations . --namespace machine-ops "${on[@]}" "${set_t[@]}" --show-only templates/tests/function-test.yaml > "$TMP/t4.yaml"
-  [ "$(yq ea 'select(.kind == "Pod") | .spec.activeDeadlineSeconds' "$TMP/t4.yaml")" = "$T" ] || fail "T4: with T $T the Pod's activeDeadlineSeconds is not $T"
   grep -q -F "deadline=\$(( \$(date +%s) + $((T - 60)) ))" "$TMP/t4.yaml" || fail "T4: with T $T the wait does not end at second $((T - 60))"
 done
 
@@ -98,7 +97,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'url="${*: -1}"' \
 chmod +x "$TMP/bin/curl"
 # run <render> <FAKE_GRP> <FAKE_CPC> <FAKE_SRC>: the output of the rendered script, with T 60 (no wait).
 run() {
-  yq ea 'select(.kind == "Pod") | .spec.containers[0].args[0]' "$1" > "$TMP/script.sh"
+  yq ea 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' "$1" > "$TMP/script.sh"
   PATH="$TMP/bin:$PATH" KUBERNETES_SERVICE_HOST=api.example KUBERNETES_SERVICE_PORT=443 FAKE_GRP="$2" FAKE_CPC="$3" FAKE_SRC="$4" \
     bash "$TMP/script.sh" 2> /dev/null || true
 }

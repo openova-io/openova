@@ -53,6 +53,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // orgHandoverClaims is the subset of the marketplace member-session token
@@ -159,6 +161,11 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, "missing email claim")
 		return
 	}
+	// The token proves who the person is, the host which Organization is
+	// meant. Whether the person belongs to it is the Organization's record.
+	if !admitToOrg(h, w, r, orgaccess.Scope(scope), email) {
+		return
+	}
 
 	// ── 4. Mint an RS256 Org-scoped catalyst_session ────────────────────
 	// Byte-for-byte the shape HandlePinVerify mints for an Org-scoped PIN
@@ -199,16 +206,15 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	// ── 5. Set the cookie + redirect to a clean /jobs ───────────────────
 	cookieMaxAge := int(pinSessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	// Derive the Domain from the REQUEST HOST (#4101) so the cookie is
-	// accepted by the Org pool-domain console (console.<slug>.<pool>) and
-	// covers console./api. of the same Org family — never the unrelated
-	// Sovereign zone (which the browser would reject for this host).
-	cookieDomain := sessionCookieDomain(r)
+	// The session stays on this Organization's console host: see
+	// sessionCookieDomain.
+	cookieDomain := sessionCookieDomain()
 
 	// Drop any stale Set-Cookie an upstream middleware may have appended so
 	// the freshly minted JWT is the ONLY catalyst_session the browser sees
 	// (same defence as HandlePinVerify, TBD-F7/#1730).
 	w.Header().Del("Set-Cookie")
+	expireWideSessionCookies(w, r, secure)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "catalyst_session",
 		Value:    accessToken,
@@ -223,7 +229,7 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	// carrying this Org's slug so the marketplace can bounce a returning
 	// customer to THEIR console rather than a generic one. No token, no
 	// claims — see session_hint.go. Emitted after the Del above.
-	setSessionHintCookie(w, scope.Org, cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, scope.Org, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("auth_org_handover: org session established",
 		"email", email, "org", scope.Org, "host", scope.Host)

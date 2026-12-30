@@ -65,6 +65,13 @@ const (
 	ReasonInSync          = "InSync"
 	ReasonCuttingOver     = "CuttingOver"
 	ReasonLanded          = "Landed"
+	// ReasonLandingOff: landing is switched off and a machine waits for a
+	// step that lands it; a rollback still runs.
+	ReasonLandingOff = "LandingOff"
+	// ReasonLandingModuleUnknown: landing is switched off with no module
+	// source, so the landing rule refuses every change of a landed Workspace
+	// and a rollback, cancel or acceptance cannot run.
+	ReasonLandingModuleUnknown = "LandingModuleUnknown"
 
 	// EventSnapshotLeftBehind is the alert raised when a cycle may have left
 	// its source snapshot behind and a clean-up Job is started.
@@ -220,7 +227,18 @@ type pass struct {
 
 	// wait is the soonest time the Migration must be looked at again.
 	wait time.Duration
+
+	// held are the machines a switched-off landing holds: each waits for a
+	// step that lands it. moduleless are the machines whose rollback, cancel
+	// or acceptance waits for the landing module source.
+	held, moduleless []string
 }
+
+// landingOff says landing is switched off.
+func (p *pass) landingOff() bool { return p.r.Config.LandingOff }
+
+// hold keeps m where it is: landing is switched off.
+func (p *pass) hold(m *migrationv1alpha1.MachineStatus) { p.held = append(p.held, m.ID) }
 
 // latest says the pass read the stored Migration (once, past the cache); a stale
 // pass acts on nothing and looks again soon.
@@ -280,6 +298,10 @@ func (p *pass) run(ctx context.Context) error {
 		}
 		switch m.Phase {
 		case migrationv1alpha1.MachinePhasePending:
+			if p.landingOff() {
+				p.hold(m)
+				break
+			}
 			err = p.prepare(ctx, m)
 		case migrationv1alpha1.MachinePhaseInitialCopy, migrationv1alpha1.MachinePhaseSyncing, migrationv1alpha1.MachinePhaseFinalSync,
 			migrationv1alpha1.MachinePhaseFencing, migrationv1alpha1.MachinePhaseConverting,
@@ -290,6 +312,8 @@ func (p *pass) run(ctx context.Context) error {
 			switch {
 			case p.plan == nil:
 				p.fail(m, "", fmt.Sprintf("the plan %q is gone", p.mig.Spec.Plan))
+			case p.landingOff():
+				p.hold(m)
 			case p.ready:
 				err = p.move(ctx, m)
 			default:
@@ -473,6 +497,8 @@ func (p *pass) conclude() {
 		reason, message = string(migrationv1alpha1.ReasonMachineBusy), "another Migration holds a machine: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
 			return m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy
 		}), ", ")
+	case len(p.moduleless) > 0:
+		reason, message = ReasonLandingModuleUnknown, "landing is switched off and landing.moduleSource is empty: the landing rule refuses every change of a landed Workspace, so the rollback, cancel or acceptance of "+strings.Join(p.moduleless, ", ")+" cannot run; set landing.moduleSource to the module that landed them"
 	case rollbackFailed(p.mig):
 		reason, message = ReasonRollbackFailed, "a rollback failed: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool { return failedRollback(&m) }), ", ")+" (each machine's error says what it saw and where the machine runs)"
 	case failed:
@@ -481,6 +507,8 @@ func (p *pass) conclude() {
 		}), ", ")
 	case st.Phase == migrationv1alpha1.MigrationPhaseRollingBack:
 		reason, message = ReasonRollingBack, "the machines are being rolled back to their sources"
+	case len(p.held) > 0:
+		reason, message = ReasonLandingOff, "landing is switched off (landing.enabled is false): no machine is prepared, copied or cut over; waiting: "+strings.Join(p.held, ", ")+"; roll the Migration back (spec.rollback) or switch landing on"
 	case st.Phase == migrationv1alpha1.MigrationPhaseAccepted:
 		status, reason, message = metav1.ConditionTrue, ReasonAccepted, "every machine was accepted where it landed"
 	case st.Phase == migrationv1alpha1.MigrationPhaseRolledBack:

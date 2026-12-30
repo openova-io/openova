@@ -55,6 +55,18 @@ export interface OrgUser {
   steps: OrgUserSteps
 }
 
+/** A person the Organization's own record lists, with the role it gives. */
+export interface OrgOwner {
+  email: string
+  role: string
+}
+
+/** Everyone of the Organization: its record's people and its added users. */
+export interface OrgPeople {
+  owners: OrgOwner[]
+  users: OrgUser[]
+}
+
 export interface OrgUserCreateRequest {
   email: string
   /** Optional app → role mapping; rendered by RolesPage. */
@@ -72,7 +84,7 @@ function orgScopeHeaders(): HeadersInit {
   }
 }
 
-export async function listOrgUsers(): Promise<OrgUser[]> {
+export async function listOrgPeople(): Promise<OrgPeople> {
   const res = await fetch(apiUrl(ORG_USERS_PATH), {
     method: 'GET',
     credentials: 'include',
@@ -81,8 +93,8 @@ export async function listOrgUsers(): Promise<OrgUser[]> {
   if (!res.ok) {
     throw new Error(`list org users: HTTP ${res.status}`)
   }
-  const body = (await res.json()) as { items?: OrgUser[] }
-  return body.items ?? []
+  const body = (await res.json()) as { owners?: OrgOwner[] | null; items?: OrgUser[] | null }
+  return { owners: body.owners ?? [], users: body.items ?? [] }
 }
 
 export async function createOrgUser(
@@ -256,10 +268,9 @@ const SOVEREIGN_PARENT_DOMAINS_PATH = '/v1/sovereign/parent-domains'
 /**
  * listSovereignParentDomains — GET /api/v1/sovereign/parent-domains.
  *
- * Backs the CreateOrganizationPage parent-domain dropdown. The endpoint is
- * the integration seam to MD-1 (#826) — until that lands, the back end
- * sources from the CATALYST_ORG_POOL_DOMAINS env stub, hardcoded to
- * `omani.works + omani.trade` per the #828 constraint.
+ * Backs the CreateOrganizationPage parent-domain dropdown. With
+ * role=org-pool the back end answers exactly the domains its create handler
+ * accepts: the pool zones this Sovereign was given, or its own domain.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 the URL is composed via
  * apiUrl(); never hardcode the prefix.

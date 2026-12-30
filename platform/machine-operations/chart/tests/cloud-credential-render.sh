@@ -21,8 +21,9 @@
 #       is the CSI volume of the driver secrets-store.csi.k8s.io, read-only, of
 #       the SecretProviderClass cloud-credential.
 #   C3  The render holds no Secret object, no SecretProviderClass with
-#       secretObjects, and the inventory container has no env and no envFrom:
-#       the key reaches the controller as a file only.
+#       secretObjects, and the inventory container has no envFrom and no env
+#       but the path of the listener CA (CATALYST_OPENBAO_CA_FILE, a literal
+#       path): the key reaches the controller as a file only.
 #   C4  At the chart's defaults, switched on with sources.cloudAccount off, and
 #       switched on with sources.cloudAccount set but provider.inventory at its
 #       default (the adapter lists no machines), no SecretProviderClass
@@ -77,7 +78,7 @@ expected() {
   cat <<EOF
 provider: openbao
 parameters:
-  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress: https://openbao.openbao.svc.cluster.local:8202
   roleName: machine-inventory
   audience: openbao
   objects: |
@@ -136,7 +137,8 @@ check() {
   if [ "$got" != 0 ]; then echo "C3: the render holds $got Secret objects"; bad=1; fi
   got="$(yq ea '[select(.kind == "SecretProviderClass" and .spec.secretObjects != null)] | length' "$w/on.yaml")"
   if [ "$got" != 0 ]; then echo "C3: $got SecretProviderClass objects carry secretObjects"; bad=1; fi
-  got="$(yq '[.containers[] | select(.env != null or .envFrom != null) | .name] | join(",")' "$w/pod.yaml")"
+  got="$(yq '[.containers[] | select(.envFrom != null or ((.env // []) | any_c(.name != "CATALYST_OPENBAO_CA_FILE"
+    or .value != "/etc/openbao-listener-ca/ca.crt" or .valueFrom != null))) | .name] | join(",")' "$w/pod.yaml")"
   if [ -n "$got" ]; then echo "C3: the inventory containers '$got' carry env or envFrom"; bad=1; fi
 
   for at in off defaults "on at the default inventory capability"; do

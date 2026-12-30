@@ -53,6 +53,10 @@
 #       holds the static role after each step's runs; each take-over waits
 #       until the view naming the new owner is 900 s old;
 #   S5  a failed OpenBao call: the status names it, the run exits 1;
+#   S7  a second region is switched on (SOV-653): the role that one region
+#       made (OpenBao's 720h timer) lives through the ticks before the peer's
+#       first view, through that view, and through a rollback to one region
+#       and a second switch-on, and its password is never set again;
 #   S6  the reaper: every combination of name form, mark, validity and
 #       dependencies, 24 cells, drops only a user of another region's mark
 #       whose validity passed and that owns nothing; a standby and a missing
@@ -115,7 +119,8 @@ else fail "R1 one region differs or renders an object of the regions"; fi
 # R2
 COPY=app-db-copy-$(printf '%s' acme.app.appdb | sha256sum | cut -c1-10)
 BASE=$(printf '%s' 'acme|app' | sha256sum | cut -c1-10)
-want_a="ConfigMap app-db-openbao-db-roles
+want_a="ConfigMap app-db-openbao-db-ca
+ConfigMap app-db-openbao-db-roles
 ConfigMap openbao-db-bind-HASH
 ConfigMap openbao-db-reap-$BASE
 ConfigMap openbao-db-rotate-$BASE
@@ -138,7 +143,7 @@ K=openova/apps/acme/db.static/acme/app/appdb
   && pass "R2 the copy's PushSecret writes username and password at $K into vault-region1 and vault-b, every minute, replacing, never deleting" \
   || fail "R2 copy PushSecret: $(ps "$TMP/a.yaml" "$COPY")"
 gen="$(one "$TMP/a.yaml" "select(.kind == \"VaultDynamicSecret\") | .spec | [.method, .path, .resultType, .provider.server, .provider.auth.kubernetes.mountPath, .provider.auth.kubernetes.role, .provider.auth.kubernetes.serviceAccountRef.name, (.provider.auth.kubernetes.serviceAccountRef.audiences | join(\",\"))] | join(\" \")")"
-[ "$gen" = "GET db/static-creds/acme.app.appdb Data http://openbao.openbao.svc.cluster.local:8200 kubernetes workload app openbao" ] \
+[ "$gen" = "GET db/static-creds/acme.app.appdb Data https://openbao.openbao.svc.cluster.local:8202 kubernetes workload app openbao" ] \
   && pass "R2 the copy's generator reads db/static-creds/acme.app.appdb of this region's store as service account app, audience openbao" \
   || fail "R2 generator: $gen"
 [ "$(ps "$TMP/a.yaml" app-db-region-view)" = "1m Replace None ClusterSecretStore/vault-region1,ClusterSecretStore/vault-b Fake/app-db-region-view primary>openova/apps/acme/db.regions/app/a#primary" ] \
@@ -147,7 +152,7 @@ gen="$(one "$TMP/a.yaml" "select(.kind == \"VaultDynamicSecret\") | .spec | [.me
   || fail "R2 view: $(ps "$TMP/a.yaml" app-db-region-view) $(one "$TMP/a.yaml" 'select(.kind == "Fake") | .spec.data.primary')"
 cj() { one "$1" "select(.kind == \"CronJob\" and .metadata.name == \"$2\") | .spec | [.schedule, .concurrencyPolicy, .jobTemplate.metadata.labels[\"app.kubernetes.io/managed-by\"], (.jobTemplate.spec.backoffLimit | tostring), .jobTemplate.spec.template.spec.serviceAccountName, (.jobTemplate.spec.template.spec.containers[0].env | map(.name + \"=\" + .value) | join(\",\")), (.jobTemplate.spec.template.spec.volumes | map(.name) | join(\",\"))] | join(\" \")"; }
 ENV_COMMON="KUBE_API=https://kubernetes.default.svc,KUBE_DIR=/var/run/secrets/openova-db-bind-kube,DB_NAMESPACE=acme,DB_CLUSTER=app-db,ROLES_DIR=/etc/openbao-db-bind/roles,WORK_DIR=/work,HOME=/work,KUBECACHEDIR=/cache"
-want_rot="*/10 * * * * Forbid flux 0 fx-openbao-db-binder BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200,BAO_K8S_AUTH_PATH=kubernetes,BAO_ROLE=db-binder,JWT_FILE=/var/run/secrets/openova-db-bind/jwt,PAIR_NAME=app,SELF_REGION=a,PRIMARY_REGION=a,PEER_REGIONS=b,ROTATE_EVERY=2592000,STATUS_NAME=app-openbao-db-rotation,$ENV_COMMON script,roles,jwt,kube,work,cache"
+want_rot="*/10 * * * * Forbid flux 0 fx-openbao-db-binder BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202,BAO_CACERT=/etc/openbao-listener/ca.crt,BAO_K8S_AUTH_PATH=kubernetes,BAO_ROLE=db-binder,JWT_FILE=/var/run/secrets/openova-db-bind/jwt,PAIR_NAME=app,SELF_REGION=a,PRIMARY_REGION=a,PEER_REGIONS=b,ROTATE_EVERY=2592000,STATUS_NAME=app-openbao-db-rotation,$ENV_COMMON script,roles,jwt,kube,work,cache,openbao-ca"
 [ "$(cj "$TMP/a.yaml" "openbao-db-rotate-$BASE")" = "$want_rot" ] && pass "R2 the rotator runs every 10 minutes as the binder's identity with exactly its environment, its Jobs labelled managed by Flux" \
   || fail "R2 rotator: $(cj "$TMP/a.yaml" "openbao-db-rotate-$BASE")"
 MARK_A=$(printf '%s' a | sha256sum | cut -c1-6)
@@ -159,7 +164,8 @@ rules="$(one "$TMP/a.yaml" 'select(.kind == "Role") | .rules[] | ((.apiGroups | 
   && pass "R2 the Role adds only get on pushsecrets, create on configmaps and get and patch on the status ConfigMap" || fail "R2 Role: $rules"
 
 # R3
-want_b="ConfigMap app-db-openbao-db-roles
+want_b="ConfigMap app-db-openbao-db-ca
+ConfigMap app-db-openbao-db-roles
 ConfigMap openbao-db-rotate-$BASE
 CronJob openbao-db-rotate-$BASE
 Fake app-db-region-view
@@ -204,16 +210,18 @@ EOF
 # curl: OpenBao grants every path; the body of each write to db/ is kept in $R/<path with _ for />.
 cat > "$B5/curl" <<'EOF'
 #!/bin/sh
-m=GET; data=""; url=""
+m=GET; data=""; url=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     -H|-w|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 p="${url#*/v1/}"; b=""
 case "$data" in @-|@/dev/stdin) b="$(cat)" ;; @*) b="$(cat "${data#@}")" ;; esac
 echo "$m $p" >> "$R/calls"
@@ -233,7 +241,7 @@ binder() {
     one "$1" "select(.kind == \"ConfigMap\" and .metadata.name == \"app-db-openbao-db-roles\") | .data[\"$k\"]" > "$R/roles/$k"
   done
   set +e
-  env R="$R" PATH="$B5:$PATH" BAO_ADDR=http://bao BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$R/jwt" \
+  env R="$R" PATH="$B5:$PATH" BAO_ADDR=http://bao BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$R/jwt" \
     KUBE_API=https://kube KUBE_DIR="$R/kube" DB_NAMESPACE=acme DB_CLUSTER=app-db ROLES_DIR="$R/roles" WORK_DIR="$R/work" HOME="$R/work" \
     sh "$R/bind.sh" > "$R/log" 2>&1
   echo $? > "$R/rc"
@@ -295,16 +303,18 @@ printf '%s\n' '#!/bin/sh' 'cat "$S/now"' > "$BIN/date"
 # readonly, fail-<call>; every call is logged in $S/calls.
 cat > "$BIN/curl" <<'EOF'
 #!/bin/sh
-m=GET; data=""; url=""
+m=GET; data=""; url=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     -H|-w|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 p="${url#*/v1/}"
 [ "$data" = "@-" ] && cat > /dev/null
 iso() { jq -n -r --argjson e "$1" '$e | todate | sub("Z$"; ".123456789Z")'; }
@@ -355,7 +365,7 @@ done
 rot() {
   local S="$1"; mkdir -p "$S/w"; : > "$S/calls"; rm -f "$S/status.json"
   set +e
-  env S="$S" PATH="$BIN:$PATH" BAO_ADDR=http://bao BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$TMP/jwt" \
+  env S="$S" PATH="$BIN:$PATH" BAO_ADDR=http://bao BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$TMP/jwt" \
     PAIR_NAME=app SELF_REGION="$2" PRIMARY_REGION="$3" PEER_REGIONS="$4" ROTATE_EVERY=2592000 STATUS_NAME=app-openbao-db-rotation \
     KUBE_API=https://kube KUBE_DIR="$TMP/kube" DB_NAMESPACE=acme DB_CLUSTER=app-db ROLES_DIR="$TMP/roles" WORK_DIR="$S/w" \
     sh "$TMP/rotate.sh" > "$S/log" 2>&1
@@ -392,7 +402,7 @@ for own in self other; do for peer in self other none; do for vage in settled fr
   else want=current; wev=""; fi
   gev="$(cat "$S/events")"
   held=no; [ -f "$S/role-acme.app.appdb" ] && held=yes
-  wheld=$have; case "$want" in not-owner|regions-disagree) wheld=no ;; taken-over) wheld=yes ;; esac
+  wheld=$have; case "$want" in not-owner) wheld=no ;; taken-over) wheld=yes ;; esac
   cells=$((cells + 1))
   if [ "$(state "$S")" != "$want" ] || [ "$gev" != "$wev" ] || [ "$held" != "$wheld" ] || [ "$(cat "$S/rc")" != 0 ]; then
     bad="$bad $own-$peer-$vage-$have-$copy-$due:$(state "$S")/$(echo "$gev" | tr '\n' ',')/$held/rc$(cat "$S/rc")"
@@ -403,8 +413,8 @@ S="$TMP/s1/self-self-settled-yes-failed-yes"
 grep -q -F "copy-pending $T0 the stores of a and b do not show the password set at $((T0 - 31 * DAY)) yet (PushSecret $COPY, Ready False: could not write secret openova/apps/acme/db.static/acme/app/appdb to store vault-b: connection refused); no rotation before they do" "$S/status.json" \
   && pass "S1 a failed write of a copy is reported in the status with External Secrets' message" || fail "S1 status of a failed write: $(cat "$S/status.json")"
 S="$TMP/s1/self-other-settled-yes-current-no"
-grep -q -F "regions-disagree $T0 region a names itself primary and region b names b, so neither region rotates; the static role is removed from this store, which rotates it no more" "$S/status.json" \
-  && pass "S1 when the regions disagree the status says so and the static role leaves this store" || fail "S1 disagree status: $(cat "$S/status.json")"
+grep -q -F "regions-disagree $T0 region a names itself primary and region b names b, so neither region rotates; the static role stays in this store and its password is unchanged" "$S/status.json" \
+  && pass "S1 when the regions disagree the status says so and the static role stays with its password" || fail "S1 disagree status: $(cat "$S/status.json")"
 S="$TMP/s1/self-self-fresh-no-current-no"
 grep -q -F "settling $T0 every region names a primary since $((T0 - 300)); this region takes the role over at $((T0 + 600)) at the earliest, once the former owner's copy writer and static role are gone" "$S/status.json" \
   && pass "S1 a take-over waits until the view naming this region is 900 s old, and the status says when" || fail "S1 settling status: $(cat "$S/status.json")"
@@ -501,15 +511,34 @@ step b-alone
 ALIVE_A=yes; VA=b; step a-returns     # a comes back following b and drops its stale role
 step b-settles
 step b-takes-over-again
-[ -z "$viol" ] && [ "$s4" = " start=10 a-demotes=00 b-promotes=00 b-takes-over=01 b-steady=01 b-demotes=00 a-promotes=00 a-takes-over=10 a-gone=00 b-alone=00 a-returns=00 b-settles=00 b-takes-over-again=01" ] \
+VA=a; step a-promotes-first           # a switch whose new owner's file moves first: b holds on
+VB=a; step b-follows                  # and lets go once its own file names a
+step a-settles
+step a-takes-over-last
+[ -z "$viol" ] && [ "$s4" = " start=10 a-demotes=00 b-promotes=00 b-takes-over=01 b-steady=01 b-demotes=00 a-promotes=00 a-takes-over=10 a-gone=00 b-alone=00 a-returns=00 b-settles=00 b-takes-over-again=01 a-promotes-first=01 b-follows=00 a-settles=00 a-takes-over-last=10" ] \
   && pass "S4 a switch both ways and a failover: never two stores rotate, a store rotates only when both views name it, one holder at most" \
   || fail "S4 holders$s4 violations:$viol"
+
+# S7: one region becomes a pair, the upgrade is rolled back and comes again.
+S="$TMP/s7"; mkdir -p "$S"; : > "$S/events"; echo "$T0" > "$S/now"
+L=$((T0 - DAY)); s7=""
+tick() { rot "$S" a a b; s7="$s7 $(state "$S")"; echo $(( $(cat "$S/now") + 600 )) > "$S/now"; }
+echo "$L 2592000" > "$S/role-acme.app.appdb"                     # as the binder of one region leaves it
+tick; tick                                                       # the peer has written no view yet
+[ -f "$S/role-acme.app.appdb" ] && echo "$L 2592000" > "$S/role-acme.app.appdb"  # the rollback's binder: an update
+tick                                                             # switched on again
+echo a > "$S/view-b"; cat "$S/now" > "$S/view-b.at"; pstat "$S" True $((T0 + 60)) ""
+tick; tick; tick                                                 # the peer's first view, and past the 900 s
+! grep -q rotate "$S/events" && [ "$(cat "$S/role-acme.app.appdb" 2>/dev/null)" = "$L 315360000" ] \
+  && [ "$s7" = " regions-disagree regions-disagree regions-disagree current current current" ] \
+  && pass "S7 switching a second region on, a rollback and a second switch-on leave the role and its password" \
+  || fail "S7 states:$s7 role: $(cat "$S/role-acme.app.appdb" 2>/dev/null || echo gone) events: $(tr '\n' ',' < "$S/events")"
 
 # S5
 S="$TMP/s5"; mkdir -p "$S"; : > "$S/events"; echo "$T0" > "$S/now"; echo b > "$S/view-b"
 echo "$T0 315360000" > "$S/role-acme.app.appdb"; touch "$S/fail-DELETE"
-rot "$S" a a b
-[ "$(cat "$S/rc")" = 1 ] && grep -q -F 'error 1800000000 region a names itself primary and region b names b, so neither region rotates, but removing db/static-roles/acme.app.appdb failed (HTTP 500)' "$S/status.json" \
+rot "$S" a b b
+[ "$(cat "$S/rc")" = 1 ] && grep -q -F 'error 1800000000 the topology of region a names b as primary, but removing db/static-roles/acme.app.appdb failed (HTTP 500)' "$S/status.json" \
   && pass "S5 a failed call of OpenBao: the status names it and the run exits 1" || fail "S5 rc $(cat "$S/rc") $(cat "$S/status.json" 2>/dev/null)"
 
 # ---------------------------------------------------------------- the reaper

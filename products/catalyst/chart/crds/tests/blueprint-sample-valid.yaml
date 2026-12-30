@@ -135,16 +135,16 @@ spec:
     namingTemplate: '{{.AppName}}-{{.InstanceID}}'
     isolationLevel: namespace
 ---
-# Legacy v1alpha1 form with manifests.chart short-form must also pass.
-apiVersion: catalyst.openova.io/v1alpha1
+# The short form of the manifests block (manifests.chart) must also pass.
+apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
-  name: bp-legacy-test
+  name: bp-short-form-test
 spec:
   version: 0.5.2
   card:
-    title: Legacy
-    summary: Legacy short-form blueprint.
+    title: Short form
+    summary: Blueprint with the short form of the manifests block.
   visibility: unlisted
   manifests:
     chart: ./chart

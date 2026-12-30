@@ -99,6 +99,9 @@ spec:
     metadata:
       labels:
         {{- include "bp-guacamole.frameRendererLabels" . | nindent 8 }}
+      annotations:
+        # The store path of the mounted recordings binding: raising its epoch rolls the Pod.
+        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.recordingsBindingPath" . | quote }}
     spec:
       serviceAccountName: access-frame-renderer
       {{- with $f.imagePullSecrets }}

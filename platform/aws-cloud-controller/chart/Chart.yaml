@@ -1,0 +1,31 @@
+apiVersion: v2
+name: bp-aws-cloud-controller
+version: 1.0.2
+description: |
+  Catalyst Blueprint for the AWS cloud controller manager. It runs the node
+  controller, which keeps each node's addresses from the machine it runs on,
+  and, when the release turns it on with the region's pod range, the route
+  controller, which writes each node's pod range into the route table the
+  pack tags with the cluster id (the control plane's), so the control plane
+  reaches pods on workers in another zone. The service
+  controller is off: no Service ever gets a cloud load balancer through
+  this chart (the platform's front doors are served directly). The
+  controller works with the node's own cloud identity (the instance profile
+  of the AWS provider pack), never with a static key.
+type: application
+keywords:
+  - aws
+  - cloud-controller-manager
+  - catalyst-blueprint
+maintainers:
+  - name: openova
+    url: https://openova.io
+dependencies:
+  - name: aws-cloud-controller-manager
+    version: "0.0.12"
+    repository: https://kubernetes.github.io/cloud-provider-aws
+    condition: enabled
+annotations:
+  # Disabled by default: the chart renders nothing until the AWS overlay's
+  # slot 55e sets enabled: true. ci/nodeport-render-values.yaml renders it on.
+  catalyst.openova.io/smoke-render-mode: "default-off"

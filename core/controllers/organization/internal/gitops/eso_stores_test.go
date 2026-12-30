@@ -1,12 +1,15 @@
 package gitops
 
 import (
+	"errors"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // SEC-205 — the External Secrets reader of an Organization namespace
@@ -42,11 +45,18 @@ type esoAuth struct {
 	Kubernetes esoKubernetesAuth `json:"kubernetes"`
 }
 
+type esoCAProvider struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
 type esoVault struct {
-	Server  string  `json:"server"`
-	Path    string  `json:"path"`
-	Version string  `json:"version"`
-	Auth    esoAuth `json:"auth"`
+	Server     string         `json:"server"`
+	CAProvider *esoCAProvider `json:"caProvider"`
+	Path       string         `json:"path"`
+	Version    string         `json:"version"`
+	Auth       esoAuth        `json:"auth"`
 }
 
 type esoProvider struct {
@@ -64,10 +74,25 @@ type esoSecretStore struct {
 	Spec       esoStoreSpec `json:"spec"`
 }
 
+type esoTrustMeta struct {
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+// esoTrustConfigMap is the mirror of the listener CA: no data field, so a
+// strict decode fails on any key the render would write itself.
+type esoTrustConfigMap struct {
+	APIVersion string       `json:"apiVersion"`
+	Kind       string       `json:"kind"`
+	Metadata   esoTrustMeta `json:"metadata"`
+}
+
 func esoRender(t *testing.T, slug, plan string) map[string][]byte {
 	t.Helper()
 	out, err := Render(Inputs{Slug: slug, DisplayName: "Org " + slug, Tier: "org", PlanSlug: plan,
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4"})
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(%s, %s): %v", slug, plan, err)
 	}
@@ -107,9 +132,10 @@ func wantOpenBaoStore(slug string) esoSecretStore {
 			"openova.io/managed-by":   "catalyst",
 		}},
 		Spec: esoStoreSpec{Provider: esoProvider{Vault: esoVault{
-			Server:  "http://openbao.openbao.svc.cluster.local:8200",
-			Path:    "secret",
-			Version: "v2",
+			Server:     "https://openbao.openbao.svc.cluster.local:8202",
+			CAProvider: &esoCAProvider{Type: "ConfigMap", Name: "openbao-listener-trust", Key: "ca.crt"},
+			Path:       "secret",
+			Version:    "v2",
 			Auth: esoAuth{Kubernetes: esoKubernetesAuth{
 				MountPath:         "kubernetes",
 				Role:              "eso-ns",
@@ -119,16 +145,114 @@ func wantOpenBaoStore(slug string) esoSecretStore {
 	}
 }
 
-// The file holds exactly two documents, the ServiceAccount and the
-// SecretStore, each equal to its expected value, in the namespace named by
-// the slug. No store for mount mounted/ is rendered.
+func wantListenerTrust(slug string) esoTrustConfigMap {
+	return esoTrustConfigMap{
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Metadata: esoTrustMeta{Name: "openbao-listener-trust", Namespace: slug, Labels: map[string]string{
+			"openova.io/organization":     slug,
+			"openova.io/managed-by":       "catalyst",
+			"app.kubernetes.io/component": "openbao-listener-trust",
+		}, Annotations: map[string]string{
+			"reflector.v1.k8s.emberstack.com/reflects": "openbao/openbao-listener-ca",
+		}},
+	}
+}
+
+// SEC-330: the store of an Organization namespace dials the address the
+// controller is given, or the address of the stage when it is given the
+// stage alone; given neither, the render fails (no default).
+func TestStoreDialsTheStageAddress(t *testing.T) {
+	t.Parallel()
+	const tls = "https://openbao.openbao.svc.cluster.local:8202"
+	const plain = "http://openbao.openbao.svc.cluster.local:8200"
+	for _, tc := range []struct{ stage, given, want string }{
+		{"", tls, tls},
+		{"", plain, plain},
+		{"tls", "", tls},
+		{"both-clients-tls", "", tls},
+		{"both-clients-plain", "", plain},
+	} {
+		out, err := Render(Inputs{Slug: "acme", DisplayName: "Org acme", Tier: "org", PlanSlug: "m",
+			SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4",
+			OpenBaoAddr: tc.given, OpenBaoListenerStage: tc.stage})
+		if err != nil {
+			t.Fatalf("Render(stage %q, OpenBaoAddr %q): %v", tc.stage, tc.given, err)
+		}
+		docs := esoDocs(t, out, SharedHostAppsDir+"/"+esoStoresDoc)
+		var store esoSecretStore
+		if err := yaml.UnmarshalStrict([]byte(docs[1]), &store); err != nil {
+			t.Fatalf("stage %q, OpenBaoAddr %q: second document does not decode strictly as a SecretStore: %v", tc.stage, tc.given, err)
+		}
+		if got := store.Spec.Provider.Vault.Server; got != tc.want {
+			t.Errorf("stage %q, OpenBaoAddr %q: the store dials %q, want %q", tc.stage, tc.given, got, tc.want)
+		}
+	}
+	out, err := Render(Inputs{Slug: "acme", DisplayName: "Org acme", Tier: "org", PlanSlug: "m",
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4"})
+	if !errors.Is(err, storetls.ErrNoListener) {
+		t.Fatalf("Render with neither the stage nor the address = %d files, %v; want storetls.ErrNoListener", len(out), err)
+	}
+}
+
+// SEC-330: the store of an Organization namespace dials the TLS listener and
+// trusts the listener CA. Its caProvider names the ConfigMap rendered beside
+// it, the reflector's mirror of openbao/openbao-listener-ca, so the CA it
+// reads exists in the same namespace and no certificate of the listener's
+// issuer is held there; no store of the tree dials plain http.
+func TestStoreManifestsCarryTheListenerCA(t *testing.T) {
+	t.Parallel()
+	for _, slug := range []string{"acme", "globex"} {
+		out := esoRender(t, slug, "m")
+		docs := esoDocs(t, out, SharedHostAppsDir+"/"+esoStoresDoc)
+		if len(docs) != 3 {
+			t.Fatalf("slug %s: %s holds %d documents, want 3", slug, esoStoresDoc, len(docs))
+		}
+		var store esoSecretStore
+		if err := yaml.UnmarshalStrict([]byte(docs[1]), &store); err != nil {
+			t.Fatalf("slug %s: second document does not decode strictly as a SecretStore: %v", slug, err)
+		}
+		vault := store.Spec.Provider.Vault
+		if !strings.HasPrefix(vault.Server, "https://") || !strings.HasSuffix(vault.Server, ":8202") {
+			t.Errorf("slug %s: the store dials %q, want the TLS listener https://...:8202", slug, vault.Server)
+		}
+		var trust esoTrustConfigMap
+		if err := yaml.UnmarshalStrict([]byte(docs[2]), &trust); err != nil {
+			t.Fatalf("slug %s: third document does not decode strictly as the mirror ConfigMap: %v", slug, err)
+		}
+		if vault.CAProvider == nil {
+			t.Fatalf("slug %s: the store carries no caProvider", slug)
+		}
+		if trust.Kind != "ConfigMap" || vault.CAProvider.Type != "ConfigMap" || vault.CAProvider.Name != trust.Metadata.Name || vault.CAProvider.Key != "ca.crt" {
+			t.Errorf("slug %s: caProvider %+v does not read ca.crt of the mirror %s %q", slug, *vault.CAProvider, trust.Kind, trust.Metadata.Name)
+		}
+		if trust.Metadata.Namespace != slug || trust.Metadata.Annotations["reflector.v1.k8s.emberstack.com/reflects"] != "openbao/openbao-listener-ca" {
+			t.Errorf("slug %s: the ConfigMap is not the namespace's mirror of openbao/openbao-listener-ca: %+v", slug, trust)
+		}
+		for path, raw := range out {
+			if strings.Contains(string(raw), "name: openbao-listener-ca") {
+				t.Errorf("slug %s: %s references the listener's issuer outside the store's namespace", slug, path)
+			}
+		}
+		for path, raw := range out {
+			if strings.Contains(string(raw), "http://openbao.") {
+				t.Errorf("slug %s: %s dials the store over plain http", slug, path)
+			}
+		}
+	}
+}
+
+// The file holds exactly three documents, the ServiceAccount, the SecretStore
+// and the ConfigMap that mirrors the listener CA, each equal to its
+// expected value, in the namespace named by the slug. No store for mount
+// mounted/ is rendered.
 func TestESOStores_ExactObjects(t *testing.T) {
 	t.Parallel()
 	for _, slug := range []string{"acme", "globex"} {
 		out := esoRender(t, slug, "m")
 		docs := esoDocs(t, out, SharedHostAppsDir+"/"+esoStoresDoc)
-		if len(docs) != 2 {
-			t.Fatalf("slug %s: %s holds %d documents, want 2 (ServiceAccount eso-reader, SecretStore openbao)\n%s",
+		if len(docs) != 3 {
+			t.Fatalf("slug %s: %s holds %d documents, want 3 (ServiceAccount eso-reader, SecretStore openbao, ConfigMap openbao-listener-trust)\n%s",
 				slug, esoStoresDoc, len(docs), out[SharedHostAppsDir+"/"+esoStoresDoc])
 		}
 		var sa esoServiceAccount
@@ -147,6 +271,13 @@ func TestESOStores_ExactObjects(t *testing.T) {
 		}
 		if want := wantOpenBaoStore(slug); !reflect.DeepEqual(store, want) {
 			t.Errorf("slug %s: SecretStore:\n got %+v\nwant %+v", slug, store, want)
+		}
+		var trust esoTrustConfigMap
+		if err := yaml.UnmarshalStrict([]byte(docs[2]), &trust); err != nil {
+			t.Fatalf("slug %s: third document does not decode strictly as the mirror ConfigMap: %v\n%s", slug, err, docs[2])
+		}
+		if want := wantListenerTrust(slug); !reflect.DeepEqual(trust, want) {
+			t.Errorf("slug %s: ConfigMap:\n got %+v\nwant %+v", slug, trust, want)
 		}
 	}
 }

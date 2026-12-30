@@ -11,10 +11,10 @@
 //	REGISTRY_HOST    the Sovereign's own registry
 //	WORKER_IMAGE     the vmcopy image, by digest
 //	WORKER_POOL      the node pool worker pods select
-//	LANDING_JSON     the chart's landing values as JSON; the Migration
-//	                 reconciler runs only when landing is enabled, and
-//	                 landing enabled without landing.image is refused at
-//	                 start
+//	LANDING_JSON     the chart's landing values as JSON; with landing off
+//	                 the Migration reconciler lands no new machine and
+//	                 still rolls back what landed, and landing enabled
+//	                 without landing.image is refused at start
 //	OPENBAO_ADDRESS  the OpenBao service (default the in-cluster service)
 //	DATABASE_NAME_PATTERN  the regular expression of database machine names
 //	                 (default validate.DefaultDatabasePattern)
@@ -256,11 +256,10 @@ func registerReconcilers(mgr ctrl.Manager, cfg config, disc discovery.DiscoveryI
 			return fmt.Errorf("migration wave definition reconciler: %w", err)
 		}
 	}
-	// The Migration reconciler lands machines through the landing module; it
-	// runs only when landing is on and names the image the module boots.
-	if !cfg.Landing.Enabled || cfg.Landing.Image == "" {
-		return nil
-	}
+	// The Migration reconciler runs whatever the landing switch says: with
+	// landing off it lands no new machine and still rolls back, cancels and
+	// accepts what landed (landing on without its image never gets here:
+	// loadConfig refuses it).
 	migrations := migrationReconciler(mgr, cfg)
 	migrations.WavesLater = !served
 	if err := migrations.SetupWithManager(mgr); err != nil {
@@ -300,6 +299,7 @@ func migrationConfig(cfg config) migration.Config {
 		Image:               cfg.Landing.Image,
 		MachineImages:       cfg.Landing.MachineImages,
 		FixedAddress:        cfg.Landing.FixedAddress,
+		LandingOff:          !cfg.Landing.Enabled,
 	}
 }
 

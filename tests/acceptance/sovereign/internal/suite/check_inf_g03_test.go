@@ -526,7 +526,7 @@ func TestINFG03Walk(t *testing.T) {
 		{name: "no cloudId on the local pack", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.noCloudID = true },
 			errs: []string{timedOut, `cloudId "", providerId "local:"`}},
 		{name: "the console refuses the install", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.installStatus = http.StatusInternalServerError },
-			errs: []string{`POST /catalyst/v1/apps/instances g03-`, `HTTP 500 (want 201)`}},
+			errs: []string{`POST /catalyst/v1/apps/instances g03-`, `HTTP 500 (want 201 or 202)`}},
 		{name: "no private address", pack: "local", want: "PFSSSPPP", world: func(w *g03World) { w.noAddress = true },
 			errs: []string{timedOut, `privateAddress ""`}},
 		{name: "TCP 22 refuses", pack: "huawei", want: "PFSSSPSP", world: func(w *g03World) { w.refused = true },
