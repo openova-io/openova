@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/dnsitems"
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 )
 
 // failoverZone is a PowerDNS that holds rrsets in every zone and keeps what is
@@ -28,6 +32,7 @@ type failoverZone struct {
 	status  int
 	gets    int
 	patches [][]string
+	sent    []poolDNSRRSet
 }
 
 func (z *failoverZone) reconciler(t *testing.T, items client.Reader) *Reconciler {
@@ -56,6 +61,7 @@ func (z *failoverZone) reconciler(t *testing.T, items client.Reader) *Reconciler
 		for _, set := range body.RRSets {
 			sent = append(sent, set.ChangeType+" "+set.Type+" "+set.Name)
 		}
+		z.sent = append(z.sent, body.RRSets...)
 		z.patches = append(z.patches, sent)
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -79,11 +85,36 @@ func claiming(hosts ...string) client.Reader {
 	for _, h := range hosts {
 		records = append(records, `{"hostname":"`+h+`","door":"console"}`)
 	}
-	return dnsItemsOf(map[string]string{dnsItemsKey: `{"geoFailover":{"records":[` + strings.Join(records, ",") + `]}}`})
+	return dnsItemsOf(map[string]string{dnsItemsKey: fmt.Sprintf(`{"geoFailover":{"count":%d,"records":[%s]}}`, len(records), strings.Join(records, ","))})
 }
 
-func luaSet(name string) string {
-	return `{"name":"` + name + `","type":"LUA","ttl":60,"records":[{"content":"A \"ifportup(443, {{'192.0.2.1'}, {'192.0.2.2'}})\"","disabled":false}]}`
+// luaSet is a record set the engine's hook wrote for the Organization acme.
+func luaSet(name string) string { return luaSetOf("acme", name) }
+
+// luaSetOf is one with the mark of org, or without a mark for "".
+func luaSetOf(org, name string) string {
+	return `{"name":"` + name + `","type":"LUA","ttl":60,"records":[{"content":"A \"ifportup(443, {{'192.0.2.1'}, {'192.0.2.2'}})\"","disabled":false}]` + markOf(org) + `}`
+}
+
+// aSetOf is an A record set as the step writes it, with the mark of org.
+func aSetOf(org, name, address string) string {
+	return `{"name":"` + name + `","type":"A","ttl":300,"records":[{"content":"` + address + `","disabled":false}]` + markOf(org) + `}`
+}
+
+func markOf(org string) string {
+	if org == "" {
+		return ""
+	}
+	return `,"comments":[{"content":"` + dnsitems.OwnerMark + `","account":"` + org + `","modified_at":1}]`
+}
+
+// sixSets are the A record sets of acme as the step wrote them, with the mark of org.
+func sixSets(org string) string {
+	out := []string{}
+	for _, p := range orgdns.Prefixes {
+		out = append(out, aSetOf(org, p+".acme.omani.homes.", "198.51.100.7"))
+	}
+	return strings.Join(out, ",")
 }
 
 func replaced(prefixes ...string) []string {
@@ -102,8 +133,8 @@ func TestTenantDNS_OneWriterPerName(t *testing.T) {
 	five := replaced("console", "*", "openclaw", "mail", "keycloak")
 	six := replaced("console", "*", "wordpress", "openclaw", "mail", "keycloak")
 	foreign := strings.Join([]string{
-		luaSet("wordpress.other.omani.homes."),
-		luaSet("wordpress.notacme.omani.homes."),
+		luaSetOf("other", "wordpress.other.omani.homes."),
+		luaSetOf("notacme", "wordpress.notacme.omani.homes."),
 		`{"name":"x.acme.omani.homes.","type":"LUA","ttl":60,"records":[{"content":"A \"pickrandom({'192.0.2.1'})\"","disabled":false}]}`,
 	}, ",")
 	for name, tc := range map[string]struct {
@@ -115,7 +146,7 @@ func TestTenantDNS_OneWriterPerName(t *testing.T) {
 	}{
 		"no items on the Sovereign":               {dnsItemsOf(nil), luaSet(wp + "."), six, 0, "6 names of acme.omani.homes written"},
 		"claimed, the engine has not written yet": {claiming(wp), "", five, 1, "5 names of acme.omani.homes written"},
-		"claimed, the engine's record stands": {claiming("WordPress.acme.omani.homes."), luaSet(wp + "."),
+		"claimed, the engine's record stands": {claiming("WordPress.acme.omani.homes."), luaSet(wp+".") + "," + sixSets("acme"),
 			append(append(append([]string{}, five[:2]...), "DELETE A "+wp+"."), five[2:]...), 1, "1 names follow their Application's Primary"},
 		"the item went": {claiming("shop.other.omani.homes"), luaSet(wp + "."), append([]string{"DELETE LUA " + wp + "."}, six...), 1, "6 names of acme.omani.homes written"},
 		"the item of a name of the wildcard went": {claiming(), luaSet("shop.acme.omani.homes."),
@@ -130,6 +161,11 @@ func TestTenantDNS_OneWriterPerName(t *testing.T) {
 			}
 			if !reflect.DeepEqual(z.patches, [][]string{tc.want}) || z.gets != tc.gets {
 				t.Fatalf("PATCHes %q after %d reads, want one of %q after %d", z.patches, z.gets, tc.want, tc.gets)
+			}
+			for _, set := range z.sent {
+				if set.ChangeType == "REPLACE" && !reflect.DeepEqual(set.Comments, []poolDNSComment{{Content: dnsitems.OwnerMark, Account: "acme"}}) {
+					t.Errorf("%s written with the comments %v, want the mark of acme", set.Name, set.Comments)
+				}
 			}
 		})
 	}
@@ -152,11 +188,18 @@ func TestTenantDNS_UnknownItemsWriteNothing(t *testing.T) {
 		"the key is missing":       {dnsItemsOf(map[string]string{"other": "x"}), 0, dnsReasonItemsUnknown},
 		"the values are no YAML":   {dnsItemsOf(map[string]string{dnsItemsKey: "geoFailover: ["}), 0, dnsReasonItemsUnknown},
 		"an item names no host":    {claiming(""), 0, dnsReasonItemsUnknown},
+		"the value is empty":       {dnsItemsOf(map[string]string{dnsItemsKey: ""}), 0, dnsReasonItemsUnknown},
+		"the value is null":        {dnsItemsOf(map[string]string{dnsItemsKey: "null"}), 0, dnsReasonItemsUnknown},
+		"the value holds nothing":  {dnsItemsOf(map[string]string{dnsItemsKey: "{}"}), 0, dnsReasonItemsUnknown},
+		"the list is missing":      {dnsItemsOf(map[string]string{dnsItemsKey: "geoFailover: {}"}), 0, dnsReasonItemsUnknown},
+		"the list is null":         {dnsItemsOf(map[string]string{dnsItemsKey: "geoFailover: {count: 0, records: null}"}), 0, dnsReasonItemsUnknown},
+		"the list is cut short":    {dnsItemsOf(map[string]string{dnsItemsKey: "geoFailover: {count: 1, records: []}"}), 0, dnsReasonItemsUnknown},
+		"empty without saying so":  {dnsItemsOf(map[string]string{dnsItemsKey: "geoFailover: {records: []}"}), 0, dnsReasonItemsUnknown},
 		"the zone is not readable": {claiming("wordpress.acme.omani.homes"), http.StatusInternalServerError, dnsReasonPowerDNSError},
 		"the zone is not served":   {claiming("wordpress.acme.omani.homes"), http.StatusNotFound, dnsReasonZoneNotServed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			z := &failoverZone{status: tc.status}
+			z := &failoverZone{status: tc.status, rrsets: luaSet("shop.acme.omani.homes.") + "," + sixSets("acme")}
 			r := z.reconciler(t, tc.items)
 			cond, _ := r.tenantDNS(context.Background(), customerOrg())
 			if cond.Status != "False" || cond.Reason != tc.reason {
@@ -174,7 +217,7 @@ func TestTenantDNS_UnknownItemsWriteNothing(t *testing.T) {
 
 // The names of an Organization go with it, also the ones the engine wrote.
 func TestTeardownTenantDNS_RemovesTheFailoverRecords(t *testing.T) {
-	z := &failoverZone{rrsets: luaSet("wordpress.acme.omani.homes.") + "," + luaSet("wordpress.other.omani.homes.")}
+	z := &failoverZone{rrsets: luaSet("wordpress.acme.omani.homes.") + "," + luaSetOf("other", "wordpress.other.omani.homes.") + "," + sixSets("acme")}
 	r := z.reconciler(t, claiming("wordpress.acme.omani.homes"))
 	if _, err := r.teardownTenantDNS(context.Background(), customerOrg()); err != nil {
 		t.Fatal(err)
@@ -248,11 +291,166 @@ func TestTenantDNS_ReleasesTheNamesOfAnOrganizationWithoutAParentDomain(t *testi
 func TestTenantDNS_AnInternalOrganizationTakesItsNameBack(t *testing.T) {
 	org := internalOrg()
 	name := "shop." + org.Spec.Slug + "." + org.Spec.SovereignRef + "."
-	z := &failoverZone{rrsets: luaSet(name)}
+	z := &failoverZone{rrsets: luaSetOf(org.Name, name)}
 	if _, err := z.reconciler(t, claiming()).tenantDNS(context.Background(), org); err != nil {
 		t.Fatal(err)
 	}
 	if len(z.patches) != 1 || z.patches[0][0] != "DELETE LUA "+name {
 		t.Fatalf("PATCHes %q, want the stale record removed first", z.patches)
+	}
+}
+
+// A record set is deleted only when it is this Organization's: its mark names
+// it, or it has none and equals what the step writes. Every other one below its
+// domain stays, by a pass, by the teardown and by the pass of an Organization
+// without a parent domain, and is named for a person when it has no mark.
+func TestTenantDNS_DeletesOnlyTheOrganizationsOwnRecords(t *testing.T) {
+	hand := `{"name":"files.acme.omani.homes.","type":"LUA","ttl":60,"records":[{"content":"A \"ifportup(8443, {'203.0.113.5'})\""}]`
+	for name, tc := range map[string]struct {
+		rrsets string
+		named  string // what DNSReady says of it, "" for nothing
+	}{
+		"a label with the same beginning":                         {luaSetOf("acme-dev", "shop.acme-dev.omani.homes."), ""},
+		"an A record written by hand":                             {aSetOf("", "shop.acme.omani.homes.", "192.0.2.9"), ""},
+		"the records of the zone itself":                          {`{"name":"omani.homes.","type":"SOA","records":[{"content":"x"}]},` + luaSetOf("", "omani.homes.") + "," + luaSetOf("", "*.omani.homes.") + "," + luaSetOf("", "console.omani.homes."), ""},
+		"the Organization's own domain":                           {luaSetOf("", "acme.omani.homes."), ""},
+		"a failover record without mark":                          {hand + `}`, "files.acme.omani.homes. LUA (no owner's mark)"},
+		"a comment that is not the mark":                          {hand + `,"comments":[{"content":"mine","account":"acme"}]}`, "files.acme.omani.homes. LUA (no owner's mark)"},
+		"the AAAA form without mark":                              {`{"name":"six.acme.omani.homes.","type":"LUA","ttl":60,"records":[{"content":"AAAA \"ifportup(443, {'2001:db8::1'})\""}]}`, "six.acme.omani.homes."},
+		"the record of an Organization whose label ends the same": {luaSetOf("dev.acme", "shop.dev.acme.omani.homes."), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			z := &failoverZone{rrsets: tc.rrsets}
+			r := z.reconciler(t, claiming("shop.other.omani.homes"))
+			cond, err := r.tenantDNS(context.Background(), customerOrg())
+			if err != nil || cond.Status != "True" || !strings.Contains(cond.Message, tc.named) || strings.Contains(cond.Message, "delete them by hand") != (tc.named != "") {
+				t.Errorf("condition %+v, err %v; want True naming %q", cond, err, tc.named)
+			}
+			if _, err := r.teardownTenantDNS(context.Background(), customerOrg()); err != nil {
+				t.Errorf("teardown: %v", err)
+			}
+			for _, set := range z.sent {
+				if set.ChangeType == "DELETE" {
+					t.Errorf("deleted %s %s", set.Type, set.Name)
+				}
+			}
+		})
+	}
+	t.Run("without a parent domain", func(t *testing.T) {
+		org := customerOrg()
+		org.Spec.TenantPublic.ParentDomain, org.Spec.SovereignRef = "", "omani.homes"
+		z := &failoverZone{rrsets: hand + `}`}
+		r := z.reconciler(t, claiming())
+		cond, err := r.tenantDNS(context.Background(), org)
+		if err != nil || !strings.Contains(cond.Message, "files.acme.omani.homes. LUA (no owner's mark)") {
+			t.Errorf("condition %+v, err %v; want the record named", cond, err)
+		}
+		if changed, err := r.teardownTenantDNS(context.Background(), org); changed || err != nil || len(z.patches) != 0 {
+			t.Errorf("teardown changed %v, %v; PATCHes %q, want none", changed, err, z.patches)
+		}
+	})
+}
+
+// At a name the step writes itself: whose A-record goes beside the engine's
+// record and with the Organization, and what is written where a failover record
+// stands that is not the Organization's.
+func TestTenantDNS_TheOwnerOfItsOwnNames(t *testing.T) {
+	const wp = "wordpress.acme.omani.homes."
+	const drop = "DELETE A " + wp
+	for name, tc := range map[string]struct {
+		a       string
+		deleted bool
+	}{
+		"its own mark, another address":                 {aSetOf("acme", wp, "192.0.2.77"), true},
+		"no mark and what the step writes":              {aSetOf("", wp, "198.51.100.7"), true},
+		"no mark and another address":                   {aSetOf("", wp, "192.0.2.77"), false},
+		"no mark, the address and another one":          {`{"name":"` + wp + `","type":"A","ttl":300,"records":[{"content":"198.51.100.7"},{"content":"192.0.2.77"}]}`, false},
+		"no mark, the address and another time to live": {`{"name":"` + wp + `","type":"A","ttl":60,"records":[{"content":"198.51.100.7"}]}`, false},
+		"the mark of another Organization":              {aSetOf("other", wp, "198.51.100.7"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			z := &failoverZone{rrsets: luaSet(wp) + "," + tc.a}
+			r := z.reconciler(t, claiming(wp))
+			cond, err := r.tenantDNS(context.Background(), customerOrg())
+			if err != nil || cond.Status != "True" {
+				t.Fatalf("condition %+v, err %v", cond, err)
+			}
+			if got := slices.Contains(z.patches[0], drop); got != tc.deleted || strings.Contains(cond.Message, wp+" A (") == tc.deleted {
+				t.Errorf("PATCHes %q, condition %q; want deleted %v, else named", z.patches, cond.Message, tc.deleted)
+			}
+			z.patches = nil
+			if _, err := r.teardownTenantDNS(context.Background(), customerOrg()); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(z.patches[0], drop); got != tc.deleted || !slices.Contains(z.patches[0], "DELETE LUA "+wp) {
+				t.Errorf("the teardown PATCHed %q, want the engine's record and deleted %v", z.patches, tc.deleted)
+			}
+		})
+	}
+	for name, owner := range map[string]string{"no mark": "", "another Organization": "other"} {
+		t.Run("a failover record nobody claims, "+name, func(t *testing.T) {
+			z := &failoverZone{rrsets: luaSetOf(owner, wp)}
+			cond, err := z.reconciler(t, claiming()).tenantDNS(context.Background(), customerOrg())
+			if err != nil || !strings.Contains(cond.Message, "5 names of acme.omani.homes written") || strings.Count(cond.Message, wp+" LUA (") != 1 {
+				t.Errorf("condition %+v, err %v; want 5 names written and the record named once", cond, err)
+			}
+			if want := replaced("console", "*", "openclaw", "mail", "keycloak"); !reflect.DeepEqual(z.patches, [][]string{want}) {
+				t.Errorf("PATCHes %q, want %q", z.patches, want)
+			}
+		})
+	}
+}
+
+// An answer that is not the whole zone deletes nothing, and the key of the
+// PowerDNS stands in no message.
+func TestTenantDNS_APartOfTheZoneDeletesNothing(t *testing.T) {
+	for name, body := range map[string]string{
+		"an empty object": "{}", "no record sets": `{"rrsets":[]}`, "an empty body": "",
+		"cut short": `{"rrsets":[` + luaSet("shop.acme.omani.homes."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, body)
+					return
+				}
+				raw, _ := io.ReadAll(r.Body)
+				sent += string(raw)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+			localSwitch(t, srv.URL, "k-only-in-the-header")
+			r := &Reconciler{Log: logr.Discard(), TenantConsoleLBIPv4: "198.51.100.7", DNSItemsReader: claiming()}
+			cond, err := r.tenantDNS(context.Background(), customerOrg())
+			_, derr := r.teardownTenantDNS(context.Background(), customerOrg())
+			if strings.Contains(sent, "DELETE") {
+				t.Errorf("deleted: %s", sent)
+			}
+			if strings.Contains(fmt.Sprint(cond, err, derr), "k-only-in-the-header") {
+				t.Error("the key stands in a message")
+			}
+		})
+	}
+}
+
+// A label is one DNS label: with a dot the names would lie below the domain of
+// another Organization, so nothing is written or deleted and DNSReady says why.
+func TestTenantDNS_ALabelWithADotIsRefused(t *testing.T) {
+	for _, parent := range []string{"omani.homes", ""} {
+		org := customerOrg()
+		org.Spec.TenantPublic.ParentDomain, org.Spec.TenantPublic.Subdomain = parent, "dev.acme"
+		z := &failoverZone{rrsets: luaSet("shop.dev.acme.omani.homes.")}
+		r := z.reconciler(t, claiming())
+		cond, err := r.tenantDNS(context.Background(), org)
+		if err != nil || cond.Status != "False" || cond.Reason != dnsReasonLabel || !strings.Contains(cond.Message, `"dev.acme" holds a dot`) {
+			t.Errorf("condition %+v, err %v; want False with %s", cond, err, dnsReasonLabel)
+		}
+		if changed, err := r.teardownTenantDNS(context.Background(), org); changed || err != nil {
+			t.Errorf("teardown changed %v, %v", changed, err)
+		}
+		if len(z.patches) != 0 {
+			t.Errorf("PATCHed %q", z.patches)
+		}
 	}
 }

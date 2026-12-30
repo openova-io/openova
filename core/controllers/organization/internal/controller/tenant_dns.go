@@ -94,6 +94,14 @@ type poolDNSRRSet struct {
 	TTL        int             `json:"ttl"`
 	ChangeType string          `json:"changetype"`
 	Records    []poolDNSRecord `json:"records"`
+	// Comments carry the mark of the owner (ownerMark). A REPLACE with comments
+	// replaces them too, a DELETE removes them with the records.
+	Comments []poolDNSComment `json:"comments,omitempty"`
+}
+
+type poolDNSComment struct {
+	Content string `json:"content"`
+	Account string `json:"account"`
 }
 
 type poolDNSRecord struct {
@@ -113,7 +121,8 @@ type poolDNSRecord struct {
 //     KeyNotReadable (the key of its own PowerDNS is not readable yet), NoConsoleAddress,
 //     ZoneNotServed (that PowerDNS does not hold the zone: the pool domain was
 //     not given to it), DNSItemsUnknown (which names the DNS engine writes is
-//     not readable, tenant_dns_items.go) or PowerDNSError;
+//     not readable, tenant_dns_items.go), LabelNotAllowed (the label of the
+//     Organization holds a dot) or PowerDNSError;
 //   - Unknown, NotAttempted: the Organization has no names of its own, or the
 //     pass stopped before the step. Never True from a step that did not write.
 const (
@@ -126,7 +135,17 @@ const (
 	dnsReasonZoneNotServed  = "ZoneNotServed"
 	dnsReasonPowerDNSError  = "PowerDNSError"
 	dnsReasonItemsUnknown   = "DNSItemsUnknown"
+	dnsReasonLabel          = "LabelNotAllowed"
 )
+
+// dottedLabel says why an Organization whose label holds a dot has no names:
+// they would lie below the domain of another Organization. "" for any other.
+func dottedLabel(o orgdns.Org) string {
+	if label := orgdns.Label(o); strings.Contains(label, ".") {
+		return fmt.Sprintf("the label %q holds a dot; the label of an Organization's names (spec.tenantPublic.subdomain, or spec.slug) is one DNS label", label)
+	}
+	return ""
+}
 
 // orgNamesStayInParentZone is what the refusal and the teardown say of names
 // that are not local (SOV-311): a controller before SOV-311 wrote them into
@@ -182,14 +201,18 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 	o := tenantDNSOrg(org)
 	parentDomain, _ := orgdns.Parent(o)
 	names := orgdns.RecordSetNames(o)
+	if refused := dottedLabel(o); refused != "" {
+		return dnsCondition("False", dnsReasonLabel, refused+": nothing is written"), nil
+	}
 	if parentDomain == "" || len(names) == 0 {
 		// Feature disabled — Org has no pool-parent public hostname. The
 		// Sovereign-wide `*.<sovFQDN>` apex wildcard covers single-domain Orgs.
-		if _, reason, err := r.releaseFailoverNames(ctx, org.Name, o, false); err != nil {
+		_, left, reason, err := r.releaseFailoverNames(ctx, org.Name, o, false)
+		if err != nil {
 			return dnsCondition("False", reason, err.Error()), err
 		}
 		return dnsCondition("Unknown", dnsReasonNotAttempted,
-			"the Organization has no host names of its own (no spec.tenantPublic.parentDomain): nothing to write"), nil
+			"the Organization has no host names of its own (no spec.tenantPublic.parentDomain): nothing to write"+left), nil
 	}
 	subdomain := orgdns.Label(o)
 
@@ -232,26 +255,18 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 	// current console-ELB IP.
 	// The names come from core/controllers/pkg/orgdns, the function the wipe of
 	// the parent's engine uses to release them.
-	rrsets := make([]poolDNSRRSet, 0, len(names))
-	for _, fqdn := range names {
-		rrsets = append(rrsets, poolDNSRRSet{
-			Name:       fqdn,
-			Type:       "A",
-			TTL:        poolDNSTTL,
-			ChangeType: "REPLACE",
-			Records:    []poolDNSRecord{{Content: consoleIP, Disabled: false}},
-		})
-	}
+	rrsets := ownRecordSets(org.Name, names, consoleIP)
 
 	// A name a DNS item claims has the DNS engine as its one writer (CTL-824).
 	claimed, hasItems, err := r.claimedNames(ctx)
 	if err != nil {
 		return dnsCondition("False", dnsReasonItemsUnknown, err.Error()), err
 	}
+	var left []string
 	if hasItems {
-		var standing map[string]bool
-		if standing, err = r.failoverNames(ctx, local, zone, subdomain+"."+parentDomain); err == nil {
-			rrsets = withoutClaimedNames(rrsets, claimed, standing)
+		var held zoneSets
+		if held, err = r.readZoneSets(ctx, local, zone, subdomain+"."+parentDomain); err == nil {
+			rrsets, left = besideTheEngine(org.Name, rrsets, claimed, held)
 		}
 	}
 	if err == nil && len(rrsets) > 0 {
@@ -270,40 +285,69 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 		"console_host", fmt.Sprintf("console.%s.%s", subdomain, parentDomain),
 		"target", consoleIP,
 		"zone", zone)
-	own := 0
-	for _, fqdn := range names {
-		if !claimed[canonicalName(fqdn)] {
+	own, follow := 0, 0
+	for _, set := range rrsets {
+		if set.ChangeType == "REPLACE" {
 			own++
+		}
+	}
+	for _, fqdn := range names {
+		if claimed[canonicalName(fqdn)] {
+			follow++
 		}
 	}
 	message := fmt.Sprintf("%d names of %s.%s written into the zone %s of the Sovereign's own PowerDNS, pointing at %s",
 		own, subdomain, parentDomain, poolZoneCanonical(zone), consoleIP)
-	if left := len(names) - own; left > 0 {
-		message += fmt.Sprintf("; %d names follow their Application's Primary and are written by the DNS engine", left)
+	if follow > 0 {
+		message += fmt.Sprintf("; %d names follow their Application's Primary and are written by the DNS engine", follow)
 	}
-	return dnsCondition("True", dnsReasonWritten, message), nil
+	return dnsCondition("True", dnsReasonWritten, message+leftStanding(left)), nil
+}
+
+// ownRecordSets are the A-records of the DNS step of org, with its mark.
+func ownRecordSets(org string, names []string, consoleIP string) []poolDNSRRSet {
+	rrsets := make([]poolDNSRRSet, 0, len(names))
+	for _, fqdn := range names {
+		rrsets = append(rrsets, poolDNSRRSet{
+			Name:       fqdn,
+			Type:       "A",
+			TTL:        poolDNSTTL,
+			ChangeType: "REPLACE",
+			Records:    []poolDNSRecord{{Content: consoleIP, Disabled: false}},
+			Comments:   ownerMark(org),
+		})
+	}
+	return rrsets
 }
 
 // teardownTenantDNS removes the per-Org A-records the up-path wrote into the
 // Sovereign's own PowerDNS (`console.<slug>.<parentDomain>`,
 // `*.<slug>.<parentDomain>` and the Application hosts) when the Organization
 // is deleted — otherwise the stale records survive the Org and a later
-// re-prov of the same slug points at a DEAD console-ELB IP (#4459). Uses PATCH
-// changetype=DELETE, the canonical PowerDNS rrset removal (it does NOT need
-// the record content, so no console-IP env is required for the delete).
+// re-prov of the same slug points at a DEAD console-ELB IP (#4459). It reads
+// the zone first and deletes (PATCH changetype=DELETE) only what carries this
+// Organization's mark, or no mark and exactly what the step would write; the
+// log names every other record set it finds below the Organization's domain.
 // Returns (changed, err). An Org without a pool parentDomain has only the
 // records of the DNS engine to remove. No-op (false, nil) when the names are
 // not local: this Sovereign holds no key to the
 // parent's PowerDNS (SOV-311), so names an older controller wrote into the
 // parent's zone stay there, are the parent's to remove, and the teardown
-// completes. Idempotent: deleting an already-absent rrset is a 2xx no-op on
-// PowerDNS.
+// completes. Idempotent: with nothing of the Organization's in the zone
+// nothing is sent.
 func (r *Reconciler) teardownTenantDNS(ctx context.Context, org *orgapi.Organization) (bool, error) {
 	o := tenantDNSOrg(org)
+	if refused := dottedLabel(o); refused != "" {
+		r.Log.Info("tenant-dns teardown: "+refused+": it has no names to delete", "organization", org.Name)
+		return false, nil
+	}
 	parentDomain, _ := orgdns.Parent(o)
 	names := orgdns.RecordSetNames(o)
 	if parentDomain == "" || len(names) == 0 {
-		released, _, err := r.releaseFailoverNames(ctx, org.Name, o, true)
+		released, left, _, err := r.releaseFailoverNames(ctx, org.Name, o, true)
+		if left != "" {
+			r.Log.Info("tenant-dns teardown"+left, "organization", org.Name)
+		}
 		return released, err
 	}
 	subdomain := orgdns.Label(o)
@@ -318,26 +362,21 @@ func (r *Reconciler) teardownTenantDNS(ctx context.Context, org *orgapi.Organiza
 	}
 	zone := orgdns.LocalZone(o)
 
-	rrsets := make([]poolDNSRRSet, 0, len(names))
-	for _, fqdn := range names {
-		rrsets = append(rrsets, poolDNSRRSet{
-			Name:       fqdn,
-			Type:       "A",
-			TTL:        poolDNSTTL,
-			ChangeType: "DELETE",
-		})
-	}
-	// The records of the DNS engine go with the Organization, claimed or not.
-	_, hasItems, err := r.claimedNames(ctx)
-	if err != nil {
+	// The records of the DNS engine go with the Organization, claimed or not;
+	// but as long as the items are unknown, none is deleted.
+	if _, _, err := r.claimedNames(ctx); err != nil {
 		return false, err
 	}
-	if hasItems {
-		standing, err := r.failoverNames(ctx, local, zone, subdomain+"."+parentDomain)
-		if err != nil {
-			return false, fmt.Errorf("read pool zone %q for %q: %w", parentDomain, subdomain, err)
-		}
-		rrsets = withoutClaimedNames(rrsets, nil, standing)
+	held, err := r.readZoneSets(ctx, local, zone, subdomain+"."+parentDomain)
+	if err != nil {
+		return false, fmt.Errorf("read pool zone %q for %q: %w", parentDomain, subdomain, err)
+	}
+	rrsets, left := ownSets(org.Name, ownRecordSets(org.Name, names, r.tenantConsoleLBIPv4()), held)
+	if len(left) > 0 {
+		r.Log.Info("tenant-dns teardown"+leftStanding(left), "organization", org.Name)
+	}
+	if len(rrsets) == 0 {
+		return false, nil
 	}
 	if err := r.patchPoolZone(ctx, local.url, local.key, zone, rrsets); err != nil {
 		return false, fmt.Errorf("delete pool zone rrsets %q for %q: %w", parentDomain, subdomain, err)
