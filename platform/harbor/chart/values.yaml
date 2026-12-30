@@ -18,7 +18,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: harbor
-    version: "1.18.6"
+    version: "1.20.0"
     repo: "https://helm.goharbor.io"
 
 # ─── Upstream chart values (subchart key: harbor) ────────────────────────
@@ -113,7 +113,11 @@ harbor:
       redis:
         existingClaim: ""
         storageClass: ""
-        subPath: ""
+        # The directory of Valkey's own dump. Harbor 2.14 ran Redis in the root
+        # of the volume, and Redis refuses a dump that Valkey 9 wrote (other
+        # signature, format 80): after a rollback the store would not start and
+        # every pull would answer 503. With a directory each, both start.
+        subPath: "valkey"
         accessMode: ReadWriteOnce
         size: 1Gi
       trivy:
@@ -180,17 +184,29 @@ harbor:
       coreDatabase: "registry"
       existingSecret: "harbor-database-secret"   # ESO-projected from CNPG
       sslmode: "disable"
+    # Never started here (type external); pinned like the others, see "Image pin".
+    internal:
+      image:
+        repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-db
+        tag: "v2.16.0"
     maxIdleConns: 100
     maxOpenConns: 900
     podAnnotations: {}
 
-  # ─── Redis (internal — for solo Sovereign; HA overlay swaps to Valkey) ─
+  # ─── Session store, job queue and cache: Valkey ────────────────────────
+  # Upstream's own image of the store, Valkey from Harbor 2.15 on (redis-photon
+  # is not built any more). The key keeps upstream's name `redis`, as do the
+  # Service, the StatefulSet and the volume. The tag is one index; the Valkey in
+  # it may differ between the two architectures (arm64 is built from a pinned
+  # source, amd64 comes from the distribution's package), and the pin fixes both.
+  # An ARM node needs a kernel with 4K pages: this release's arm64 image does not
+  # start on 64K pages (goharbor/harbor issue 24445).
   redis:
     type: internal
     internal:
       image:
-        repository: harbor.openova.io/proxy-dockerhub/goharbor/redis-photon
-        tag: "v2.14.6"
+        repository: harbor.openova.io/proxy-dockerhub/goharbor/valkey-photon
+        tag: "v2.16.0"
       resources:
         requests:
           memory: 64Mi
@@ -207,7 +223,7 @@ harbor:
 
   # ─── Image pin (per docs/INVIOLABLE-PRINCIPLES.md #4) + Harbor
   # proxy-cache pull (#3296, #3267 class) ────────────────────────────────
-  # Every component image is pinned to appVersion 2.14.6 AND pulled
+  # Every component image is pinned to appVersion 2.16.0 AND pulled
   # THROUGH the Harbor proxy-cache. Bare `goharbor/*` refs match NEITHER
   # kyverno `harbor-proxy-pull` (Enforce) glob (`*/proxy-*/*`,
   # `*/openova-io/*`); original pods are admitted pre-enforcement during
@@ -215,10 +231,16 @@ harbor:
   # converged env — live on hw128 the 1.2.28 roll's replacement
   # ReplicaSets had every pod denied (harbor-registry FailedCreate) and
   # the rollback timed out. proxy-dockerhub is a read-through cache of
-  # the same bytes. The exporter (metrics off) and internal database
-  # (external CNPG) stay at upstream defaults — they never render pods
-  # here.
-  #
+  # the same bytes. The exporter (metrics off) and the internal database
+  # (external CNPG) render no pod here; they are pinned the same way, so
+  # that switching one on starts no image outside the proxy-cache. Each tag
+  # is an index of linux/amd64 and linux/arm64
+  # (tests/image-architectures.sh reads all of them).
+  exporter:
+    image:
+      repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-exporter
+      tag: "v2.16.0"
+
   # SOV-138: no single Pod on the registry's pull path. After the
   # sovereignty cutover every node pulls only from this registry, through
   # the front (nginx), the core and the registry. Each of the three runs two
@@ -243,7 +265,7 @@ harbor:
   nginx:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/nginx-photon
-      tag: "v2.14.6"
+      tag: "v2.16.0"
     replicas: 2
     topologySpreadConstraints:
       - maxSkew: 1
@@ -271,7 +293,7 @@ harbor:
   portal:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-portal
-      tag: "v2.14.6"
+      tag: "v2.16.0"
     replicas: 1
     resources:
       requests:
@@ -284,7 +306,7 @@ harbor:
   core:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-core
-      tag: "v2.14.6"
+      tag: "v2.16.0"
     # SOV-138: two copies on two nodes, see nginx above.
     replicas: 2
     topologySpreadConstraints:
@@ -322,7 +344,7 @@ harbor:
   jobservice:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-jobservice
-      tag: "v2.14.6"
+      tag: "v2.16.0"
     replicas: 1
     resources:
       requests:
@@ -340,7 +362,7 @@ harbor:
     registry:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/registry-photon
-        tag: "v2.14.6"
+        tag: "v2.16.0"
       resources:
         requests:
           memory: 256Mi
@@ -351,7 +373,7 @@ harbor:
     controller:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-registryctl
-        tag: "v2.14.6"
+        tag: "v2.16.0"
       resources:
         requests:
           memory: 64Mi
@@ -379,7 +401,7 @@ harbor:
     enabled: false
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/trivy-adapter-photon
-      tag: "v2.14.6"
+      tag: "v2.16.0"
     replicas: 1
     resources:
       requests:
@@ -808,10 +830,10 @@ postgres:
     storageSize: 5Gi
     storageClass: ""  # #3971 — empty ⇒ cluster-default durable cloud CSI; local-path FORBIDDEN
     # CNPG postgres image. Defaults to the mothership Harbor proxy cache
-    # (harbor.openova.io/proxy-ghcr) so fresh-prov bootstrap pulls the
+    # (project proxy-ghcr) so fresh-prov bootstrap pulls the
     # ~300MB image through Harbor instead of throttling on anonymous ghcr
     # (#3058). PUBLIC image → proxy-ghcr serves it cred-free. Post-cutover
-    # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
+    # Step-04's containerd mirror redirects that host → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
     pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
@@ -863,6 +885,24 @@ postgres:
 # database's data instance (templates/database-static.yaml).
 sharedDatabase:
   namespace: shared-data
+  # The CloudNativePG Cluster there: the backup before an upgrade is asked of it,
+  # in the second region of its follower <clusterName>-replica
+  # (templates/upgrade-guard.yaml).
+  clusterName: shared-pg
+
+# ─── Backup before an upgrade of Harbor (INF-638) ─────────────────────────
+# An upgrade to another Harbor version migrates the database one way. Before it
+# starts, the chart takes one backup of the database and waits until it is
+# completed; without one the upgrade ends and the old release runs on
+# (templates/upgrade-guard.yaml, README.md "Upgrade of an installed registry").
+upgradeBackup:
+  # false only for one upgrade, when a backup was taken by hand and read back.
+  enabled: true
+  # Longest wait for the backup. The Job gets two minutes more to start; both
+  # stay below the upgrade timeout of the HelmRelease (kit slot 19: 15m), or the
+  # upgrade ends before the backup is judged.
+  # The Job runs the image of the pull robot's (pullRobot.image).
+  timeoutSeconds: 600
 
 objectStorage:
   # When false, no credentials Secret is rendered (contabo, local dev,
