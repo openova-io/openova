@@ -283,6 +283,9 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 	if said, err := time.Parse(time.RFC3339, q.Since); err != nil || !said.Equal(since) || q.Released != released {
 		return fmt.Errorf("the report counts from %q with the parent released: %t; the cutover status says %q and %t", q.Since, q.Released, begin, released)
 	}
+	if q.Called != nil && !released {
+		return errors.New("the report holds a call of the parent after its release before the parent was released")
+	}
 	if q.Proof != nil && !released {
 		return errors.New("the report holds a proof of the parent's silence before the parent was released")
 	}
@@ -313,5 +316,6 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 	if count > q.Count || accepted > q.Accepted || !cut && (count != q.Count || accepted != q.Accepted) {
 		return fmt.Errorf("the report counts %d request(s) of the parent, %d taken; the log holds %d, %d taken", q.Count, q.Accepted, count, accepted)
 	}
-	return c.same(rep, q.accessFact, accepted > 0 || q.Accepted > 0 || !released, ev)
+	recorded := q.Called != nil && q.Called.Accepted > 0 // it outlives the log
+	return c.same(rep, q.accessFact, accepted > 0 || q.Accepted > 0 || recorded || !released, ev)
 }

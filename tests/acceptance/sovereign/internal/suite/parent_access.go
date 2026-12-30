@@ -38,8 +38,8 @@ const (
 	accessClockSlack = 2 * time.Minute
 
 	// accessWait is how long part two waits for a report whose facts are all
-	// read: the log of the API needs parentSilentWindow after the release
-	// before it shows a silence.
+	// read: the log of the API needs parentSilentWindow after the release, or
+	// after a start of the API, before it shows a silence.
 	accessWait  = parentSilentWindow + 5*time.Minute
 	accessEvery = 30 * time.Second
 )
@@ -70,9 +70,18 @@ type accessRequests struct {
 	Count       int    `json:"count"`
 	Accepted    int    `json:"accepted"`
 	Last        string `json:"last"`
+	// Called is a call the installation has seen since the release, as the
+	// cutover's record holds it, whatever became of the log.
+	Called *accessCalled `json:"called"`
 	// Proof is what the cutover's record holds of the silence. The API wrote
 	// it once, when its log still went back to the release.
 	Proof *accessProof `json:"proof"`
+}
+
+type accessCalled struct {
+	Last     string `json:"last"`
+	Count    int    `json:"count"`
+	Accepted int    `json:"accepted"`
 }
 
 type accessProof struct {
@@ -236,10 +245,13 @@ func (a *partTwoAccess) pullSecrets(id string, ev Evidence) error {
 
 // requests asks for more than the word out, which the installation also gives
 // when it refused what the parent sent: no request at all since the release.
-// It judges two things together: the proof, which was written when the log still
-// went back to the release, and the log that is there now. Without the proof
-// nothing shows the time right after the release. Where the present log begins
-// after the proof's end, the time between the two is named in the evidence.
+// A call on the cutover's record fails, let in or refused, whatever else is said.
+// Then it judges two things together: the proof, which was written when the log
+// still went back to the release, and the log that is there now, which has to
+// hold parentSilentWindow or more: one that has just begun shows nothing of now.
+// Without the proof nothing shows the time right after the release. Where the
+// present log begins after the proof's end, the time between the two is named in
+// the evidence.
 func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	r, err := a.region(id)
 	if err != nil {
@@ -248,6 +260,10 @@ func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	q := r.Requests
 	ev["since"], ev["covered_from"], ev["covered_to"] = q.Since, q.CoveredFrom, q.CoveredTo
 	ev["count"], ev["accepted"], ev["last"] = q.Count, q.Accepted, q.Last
+	if c := q.Called; c != nil {
+		ev["called_count"], ev["called_accepted"], ev["called_last"] = c.Count, c.Accepted, c.Last
+		return fmt.Errorf("the cutover's record holds %d request(s) that the parent sent after its release, %d of them let in, the last at %s", c.Count, c.Accepted, c.Last)
+	}
 	if err := a.released(q.accessFact, a.now, a.ended, ev); err != nil {
 		return err
 	}
@@ -273,8 +289,12 @@ func (a *partTwoAccess) requests(id string, ev Evidence) error {
 		return fmt.Errorf("the parent sent %d request(s) between its release and %s", *q.Proof.Count, q.Proof.Until)
 	}
 	from, err1 := time.Parse(time.RFC3339, q.CoveredFrom)
-	if _, err2 := time.Parse(time.RFC3339, q.CoveredTo); err1 != nil || err2 != nil {
+	to, err2 := time.Parse(time.RFC3339, q.CoveredTo)
+	if err1 != nil || err2 != nil {
 		return notJudged(fmt.Sprintf("the report does not say what the present log holds: from %q to %q", q.CoveredFrom, q.CoveredTo))
+	}
+	if covered := to.Sub(from); covered < parentSilentWindow {
+		return notJudged(fmt.Sprintf("the present log holds %s, from %s to %s; asked for are %s", covered, q.CoveredFrom, q.CoveredTo, parentSilentWindow))
 	}
 	if from.After(until) {
 		ev["not_known_between"] = q.Proof.Until + " and " + q.CoveredFrom

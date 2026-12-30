@@ -3,25 +3,35 @@ package parentaccess
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 )
 
-// The proof of the parent's silence. The API's log lives as long as its
-// container, so the log alone can say for a short time only that the parent did
-// not call after its release. In the reading that shows it, the log still going
-// back to the release and Window having passed since, this package writes it
-// into the cutover's record, one key per region.
+// What the cutover's record keeps of the parent's calls. The API's log lives as
+// long as its container, so the log alone can say for a short time only what
+// the parent did after its release. Two things are kept, one key each per
+// region:
 //
-// It is written by the console API alone, with the right it already has on that
-// record, and once: an entry that counts is never written over. A reading that
-// does not itself show the silence writes nothing, and an entry that is not
-// whole, or is of another release, counts for nothing: neither makes Out of
-// what is not known.
+//   - the silence, in the reading that shows it: the log still goes back to the
+//     release and Window has passed since;
+//   - a call, in the first reading that sees one. Without it a call that was
+//     seen would be forgotten with the log.
+//
+// They are written by the console API alone, with the right it already has on
+// that record, and once: an entry that counts is never written over, but by the
+// first call that was let in after calls that were all refused. An entry that is
+// not whole, or is of another release, counts for nothing. A reading that does
+// not itself show the silence writes none, so Out is never made of what is not
+// known. A call that no reading saw before its log was gone is not known either.
 
-// silenceKey begins the key of a region's proof in the cutover's record.
-const silenceKey = "parentSilence."
+const (
+	// silenceKey begins the key of a region's proof in the cutover's record.
+	silenceKey = "parentSilence."
+	// calledKey begins the key of a region's first seen call there.
+	calledKey = "parentCalled."
+)
 
 // settleLimit ends the tries of Settle: a log that no longer goes back to the
 // release will not do so again.
@@ -55,10 +65,42 @@ func (r record) silence(region string, now time.Time) *Silence {
 	return s
 }
 
-// write puts s on record and gives what the record then holds, nil when it
-// holds nothing. The record is read again first: the proof is written once, and
-// only for the release that the reading was of.
-func write(ctx context.Context, cutover cutoverreconcile.Ops, of record, region string, s Silence, now time.Time) *Silence {
+// Called says that the parent called the API after Since, its release. It is
+// what the log held in the reading that first saw a call, or first saw one that
+// was let in; later calls do not change it.
+type Called struct {
+	Since string `json:"since"`
+	// Last is the time of the last call seen then.
+	Last  string `json:"last"`
+	Count int    `json:"count"`
+	// Accepted are those of Count that the API did not refuse.
+	Accepted int `json:"accepted"`
+}
+
+// called is the call on record for the region, nil when there is none that
+// counts for the present release.
+func (r record) called(region string) *Called {
+	raw, there := r.status[calledKey+region]
+	if !r.released || !there {
+		return nil
+	}
+	c := &Called{Accepted: -1}
+	if json.Unmarshal([]byte(raw), c) != nil || c.Accepted < 0 || c.Count < max(1, c.Accepted) {
+		return nil
+	}
+	since, err1 := time.Parse(time.RFC3339, c.Since)
+	_, err2 := time.Parse(time.RFC3339, c.Last)
+	if err1 != nil || err2 != nil || !since.Equal(r.since) {
+		return nil
+	}
+	return c
+}
+
+// write puts v on record under key and gives what the record then holds, nil
+// when it holds nothing. The record is read again first: held gives the entry
+// there that v may not write over, and v is written only for the release that
+// the reading was of.
+func write[T any](ctx context.Context, cutover cutoverreconcile.Ops, of record, key string, v T, held func(record) *T) *T {
 	if cutover.Read == nil || cutover.Record == nil {
 		return nil
 	}
@@ -70,14 +112,45 @@ func write(ctx context.Context, cutover cutoverreconcile.Ops, of record, region 
 	if !rec.released || !rec.since.Equal(of.since) {
 		return nil
 	}
-	if old := rec.silence(region, now); old != nil {
+	if old := held(rec); old != nil {
 		return old
 	}
-	raw, err := json.Marshal(s)
-	if err != nil || cutover.Record(ctx, map[string]string{silenceKey + region: string(raw)}) != nil {
+	raw, err := json.Marshal(v)
+	if err != nil || cutover.Record(ctx, map[string]string{key: string(raw)}) != nil {
 		return nil
 	}
-	return &s
+	return &v
+}
+
+// remember rests q on the cutover's record and adds to it what q shows for the
+// first time: a call, or the silence fresh. shared says that another region
+// gives the same name. No silence is written or taken under such a name, for
+// nothing says whose it is; a call is, for it only ever says In.
+func (q *Requests) remember(ctx context.Context, cutover cutoverreconcile.Ops, rec record, region string, fresh *Silence, shared bool, now time.Time) {
+	q.Called = rec.called(region)
+	weaker := func(c *Called) bool { return c == nil || c.Accepted == 0 && q.Accepted > 0 }
+	if q.Released && q.Count > 0 && weaker(q.Called) {
+		c := Called{Since: q.Since, Last: q.Last, Count: q.Count, Accepted: q.Accepted}
+		if kept := write(ctx, cutover, rec, calledKey+region, c, func(on record) *Called {
+			if old := on.called(region); !weaker(old) {
+				return old
+			}
+			return nil
+		}); kept != nil {
+			q.Called = kept
+		}
+	}
+	if q.Called != nil && q.Called.Accepted > 0 && q.State != In {
+		q.State, q.Why = In, fmt.Sprintf("the parent called after its release and was let in %d time(s), last at %s or before: the cutover's record keeps it", q.Called.Accepted, q.Called.Last)
+	}
+	if shared {
+		return
+	}
+	proof := rec.silence(region, now)
+	if proof == nil && fresh != nil && q.State != In {
+		proof = write(ctx, cutover, rec, silenceKey+region, *fresh, func(on record) *Silence { return on.silence(region, now) })
+	}
+	q.stand(proof, now)
 }
 
 // stand rests q on the proof s and says what the present log knows of the time

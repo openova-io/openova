@@ -275,7 +275,7 @@
         "requests": {
           "type": "object",
           "additionalProperties": false,
-          "description": "From the access log of the region's API. After the release: out only when the log goes back to the release and shows ten minutes or more without a call that was let in, or when proof says so and the present log holds no such call; else not-read.",
+          "description": "From the access log of the region's API. After the release: in when the log or called holds a call that was let in; out only when the log goes back to the release and shows ten minutes or more without such a call, or when proof says so and neither the present log nor called holds one; else not-read.",
           "required": [
             "state",
             "readAt",
@@ -311,7 +311,7 @@
             "coveredFrom": {
               "type": "string",
               "format": "date-time",
-              "description": "The begin of the API's log as it was read, rounded up to the second. It is asked for from ten minutes before since on. After since: what came between is not known."
+              "description": "The begin of the API's log as it was read, rounded up to the second. It is asked for from ten minutes before since on. Where the API's container was started again after since, the log of the container before it is read as part of it. After since: what came between is not known."
             },
             "coveredTo": {
               "type": "string",
@@ -332,6 +332,39 @@
               "type": "string",
               "format": "date-time",
               "description": "The last of them."
+            },
+            "called": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "A call of the parent after its release as the cutover's record holds it; it outlives the log. The console's API writes it once per region, in the reading that first sees a call, and writes over it only when a call was let in after calls that were all refused.",
+              "required": [
+                "since",
+                "last",
+                "count",
+                "accepted"
+              ],
+              "properties": {
+                "since": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "The release of the parent."
+                },
+                "last": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "The last call seen by then. Later ones do not change it."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "The calls seen by then."
+                },
+                "accepted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Those of count that the API did not refuse. Above 0 the state is in."
+                }
+              }
             },
             "proof": {
               "type": "object",

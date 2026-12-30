@@ -236,30 +236,6 @@ func tryOldLogin(ctx context.Context, dir, region, digest string, sleep sleeper,
 	return login.try(ctx, sleep, ev)
 }
 
-// workingLogin returns the digest of the login file name of dir when its server
-// takes the login, and else why not; both are empty when there is no such file.
-func workingLogin(ctx context.Context, dir, name string, sleep sleeper) (digest, why string) {
-	if dir == "" {
-		return "", ""
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- a file of the folder that the run names
-	if errors.Is(err, os.ErrNotExist) {
-		return "", ""
-	}
-	if err != nil {
-		return "", "its file cannot be read"
-	}
-	login, err := parseOldLogin(raw)
-	if err != nil {
-		return "", err.Error()
-	}
-	if outcome, why := login.try(ctx, sleep, Evidence{}); outcome != loginAccepted {
-		return "", "the region did not take it: " + why
-	}
-	sum := sha256.Sum256(raw)
-	return "sha256:" + hex.EncodeToString(sum[:]), ""
-}
-
 // removeOldLogins deletes the login files of dir, and only them.
 func removeOldLogins(dir string) error {
 	if dir == "" {

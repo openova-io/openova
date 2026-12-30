@@ -44,6 +44,7 @@ func TestTheContractNamesEveryField(t *testing.T) {
 		"requests":    {reflect.TypeFor[Requests](), region.Properties["requests"]},
 		"rows":        {reflect.TypeFor[Rows](), region.Properties["rows"]},
 		"handover":    {reflect.TypeFor[Fact](), region.Properties["handoverAccount"]},
+		"called":      {reflect.TypeFor[Called](), region.Properties["requests"].Properties["called"]},
 		"proof":       {reflect.TypeFor[Silence](), region.Properties["requests"].Properties["proof"]},
 		"sinceThen":   {reflect.TypeFor[Fact](), region.Properties["requests"].Properties["sinceThen"]},
 	} {

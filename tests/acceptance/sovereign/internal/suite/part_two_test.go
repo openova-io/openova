@@ -55,7 +55,7 @@ func TestPartTwoJudgesACleanEnd(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"part", "logins", "region_ips", "organization_namespaces", "peer_logins"} {
+	for _, k := range []string{"part", "logins", "region_ips", "organization_namespaces"} {
 		if _, there := doc[k]; there {
 			t.Errorf("the record carries the field %s of the partial record", k)
 		}
@@ -96,6 +96,10 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 			}
 		})
 	}
+	// called is a call on record, as the report gives it.
+	called := func(accepted int) map[string]any {
+		return map[string]any{"since": "2030-01-01T00:00:00Z", "last": "2030-01-01T00:01:00Z", "count": 1, "accepted": accepted}
+	}
 	const (
 		units    = "no unit of the first boot"
 		accounts = "region rb no longer holds the account"
@@ -119,6 +123,13 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		{"says out and counts a login", pulls, Fail, "counts 1 pull", fact(1, "pullSecrets", "count", 1)},
 		{"a request of the parent was taken", requests, Fail, "not out", fact(1, "requests", "state", "in", "count", 1, "accepted", 1)},
 		{"a request of the parent was refused", requests, Fail, "sent 1 request", fact(1, "requests", "count", 1)},
+		{"a recorded request that was let in", requests, Fail, "holds 1 request(s) that the parent sent after its release, 1 of them let in", fact(1, "requests", "called", called(1))},
+		{"a recorded request that was refused", requests, Fail, "0 of them let in", fact(1, "requests", "called", called(0))},
+		{"a recorded request, and nothing else was read", requests, Fail, "0 of them let in", fact(1, "requests", "state", "not-read", "why", "x", "proof", nil, "called", called(0))},
+		{"a present log of five seconds", requests, Skip, "the present log holds 5s", report(func(w *partTwoWorld, rep map[string]any) {
+			q := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)
+			q["coveredFrom"], q["coveredTo"] = at(w.clk.Add(-5*time.Second)), at(w.clk)
+		})},
 		{"requests counted from another time", requests, Skip, "not from the end", fact(1, "requests", "since", "2026-01-01T00:00:00Z")},
 		{"a request of the parent is in the proof", requests, Fail, "sent 2 request", proof("count", 2)},
 		{"no proof of the silence", requests, Skip, "no proof of the silence", fact(1, "requests", "proof", nil)},
@@ -184,11 +195,6 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		{"region down for the session", "region rb refuses the session", Skip, "session of now", func(w *partTwoWorld) { w.regionDown["198.51.100.2"] = true }},
 		{"old login accepted", "API server of region ra refuses", Fail, "HTTP 200", func(w *partTwoWorld) { w.apiStatus, w.apiBody = 200, `{"kind":"NamespaceList"}` }},
 		{"old login known but forbidden", "API server of region rb refuses", Fail, "HTTP 403", func(w *partTwoWorld) { w.apiStatus = 403 }},
-		{"second login accepted", "refuses the login the parent had for the first region", Fail, "HTTP 200", func(w *partTwoWorld) { w.peerStatus = 200 }},
-		{"second login not given to the gate", "refuses the login the parent had for the first region", Skip, "is not given to this gate", func(w *partTwoWorld) {
-			w.editPartial(func(d map[string]any) { delete(d, "peer_logins") })
-			w.seal()
-		}},
 		{"the parent's console hands the code out", "names no hold", Fail, "the code itself", func(w *partTwoWorld) { w.echo = "console.parent.test" }},
 		{"401 that is not the API server's", "API server of region ra refuses", Skip, "not an answer of an API server", func(w *partTwoWorld) { w.apiBody = "<html>" }},
 		{"probe failed", "the probe " + independenceProbes[0], Fail, "not pass", set(independenceProbes[0], "7:fail")},
@@ -642,21 +648,5 @@ func TestNamesConsole(t *testing.T) {
 		if got := namesConsole(text, base); got != want {
 			t.Errorf("%q: %t", text, got)
 		}
-	}
-}
-
-// A login is recorded only when the region takes it.
-func TestWorkingLogin(t *testing.T) {
-	w := newPartTwoWorld(t)
-	sleep := func(context.Context, time.Duration) error { return nil }
-	for status, want := range map[int]bool{http.StatusOK: true, http.StatusForbidden: true, http.StatusUnauthorized: false, http.StatusBadGateway: false} {
-		w.peerStatus = status
-		digest, why := workingLogin(context.Background(), w.cfg.OldLogins, "rb.peer.kubeconfig", sleep)
-		if (digest != "") != want || (why == "") != want {
-			t.Errorf("HTTP %d: digest %q, %q", status, digest, why)
-		}
-	}
-	if digest, why := workingLogin(context.Background(), w.cfg.OldLogins, "ra.peer.kubeconfig", sleep); digest != "" || why != "" {
-		t.Errorf("no file: %q %q", digest, why)
 	}
 }

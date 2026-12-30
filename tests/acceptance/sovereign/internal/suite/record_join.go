@@ -59,19 +59,12 @@ type partialRecord struct {
 type partialFacts struct {
 	// OrganizationNamespaces are the namespaces of Organizations.
 	OrganizationNamespaces map[string][]string `json:"organization_namespaces"`
-	// PeerLogins is the SHA-256 of the login each further region gave out for the
-	// first one, recorded only when the region took it. No flight gives that
-	// login to the gate, so it is empty there and part two does not judge it.
-	PeerLogins map[string]string `json:"peer_logins"`
 }
-
-// peerLoginSuffix ends the name of such a login's file: <region id>.peer.kubeconfig.
-const peerLoginSuffix = ".peer" + oldLoginSuffix
 
 // partialFacts reads them. What cannot be read is left out and said: part two
 // then excuses nothing in that region.
 func (r *runner) partialFacts(ctx context.Context, out io.Writer) partialFacts {
-	f := partialFacts{OrganizationNamespaces: map[string][]string{}, PeerLogins: map[string]string{}}
+	f := partialFacts{OrganizationNamespaces: map[string][]string{}}
 	for _, region := range r.regions() {
 		list, err := region.GetList(ctx, "namespaces", "", "-l", kube.OrganizationLabel)
 		if err != nil {
@@ -82,11 +75,6 @@ func (r *runner) partialFacts(ctx context.Context, out io.Writer) partialFacts {
 				names = append(names, ns.Name())
 			}
 			f.OrganizationNamespaces[region.ID] = names
-		}
-		if digest, why := workingLogin(ctx, r.cfg.OldLogins, region.ID+peerLoginSuffix, zeroTouchHandoverSleep); digest != "" {
-			f.PeerLogins[region.ID] = digest
-		} else if why != "" {
-			_, _ = fmt.Fprintf(out, "region %s: %s is not recorded: %s\n", region.ID, region.ID+peerLoginSuffix, why)
 		}
 	}
 	return f

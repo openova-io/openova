@@ -35,6 +35,8 @@ type cluster struct {
 	node    time.Time         // the time on its node's state
 	peer    bool              // the first login of the hand-over account is there
 	log     string
+	started time.Time // the API's container was started again then
+	before  string    // the log of the container before it; empty when the kubelet has none
 	noPod   bool
 	status  int           // an answer for everything
 	hang    chan struct{} // answers wait for it
@@ -127,14 +129,28 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		object("PartialObjectMetadata", c.secret != nil, map[string]any{"metadata": c.secret})
 	case p == "catalyst-system/pods":
 		items := []any{}
+		status := map[string]any{"phase": "Running"}
+		if !c.started.IsZero() {
+			status["containerStatuses"] = []any{map[string]any{"name": "catalyst-api", "restartCount": 1, "state": map[string]any{"running": map[string]any{"startedAt": stamp(c.started)}}}}
+		}
 		if !c.noPod {
 			items = append(items, map[string]any{"metadata": map[string]any{"name": "old", "creationTimestamp": stamp(testNow.Add(-time.Hour))}, "status": map[string]any{"phase": "Succeeded"}},
-				map[string]any{"metadata": map[string]any{"name": "api-1", "creationTimestamp": stamp(testNow.Add(-2 * time.Hour))}, "status": map[string]any{"phase": "Running"}})
+				map[string]any{"metadata": map[string]any{"name": "api-1", "creationTimestamp": stamp(testNow.Add(-2 * time.Hour))}, "status": status})
 		}
 		answer(http.StatusOK, map[string]any{"kind": "PodList", "apiVersion": "v1", "items": items})
 	case p == "catalyst-system/pods/api-1/log":
 		if q := r.URL.Query(); q.Get("container") != "catalyst-api" || q.Get("timestamps") != "true" || q.Get("sinceTime") == "" {
 			c.t.Errorf("the log was asked for with %s", r.URL.RawQuery)
+		} else if q.Get("previous") == "true" {
+			if c.started.IsZero() {
+				c.t.Error("the log of a container before the first one was asked for")
+			}
+			if c.before == "" {
+				refuse(http.StatusBadRequest, "BadRequest")
+				return
+			}
+			_, _ = w.Write([]byte(c.before))
+			return
 		}
 		_, _ = w.Write([]byte(c.log))
 	default:

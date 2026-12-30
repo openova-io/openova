@@ -158,22 +158,29 @@ func TestReaderJoin(t *testing.T) {
 	}
 }
 
-// The second login of a further region is not given to the gate: not judged.
-func TestReader2NoPeerLoginFile(t *testing.T) {
+// The gate is never given the second login of a further region. SOV-G05 and the
+// record pass without it, and the step that answers for it names the region, the
+// account and whose word it is.
+func TestPartTwoPassesWithTwoRegions(t *testing.T) {
 	w := newPartTwoWorld(t)
-	w.editPartial(func(d map[string]any) { d["peer_logins"] = map[string]any{} })
-	w.seal()
 	run, _, err := w.run()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := w.step(run, "refuses the login the parent had for the first region")
-	if s.Status != Skip || !strings.Contains(s.Error, "is not known") {
-		t.Errorf("without the file the clause is %s: %s, want NOT JUDGED", s.Status, s.Error)
+	for _, s := range run.Steps {
+		if s.Status != Pass {
+			t.Errorf("%s is %s: %s", s.Name, s.Status, s.Error)
+		}
 	}
-	if run.Result != Fail {
-		t.Errorf("a clause that is not judged leaves the record %s", run.Result)
+	for _, c := range run.Checks {
+		if c.ID == parentHoldsNothingID && c.Status != Pass {
+			t.Errorf("%s is %s", c.ID, c.Status)
+		}
 	}
+	if run.Result != Pass {
+		t.Errorf("the record is %s", run.Result)
+	}
+	w.step(run, "by the installation's own report, region rb no longer holds the first login of its hand-over account (kube-system/handover-peer)")
 }
 
 // No step fails, some required checks are not judged: the record is FAIL.

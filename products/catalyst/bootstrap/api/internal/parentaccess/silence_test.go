@@ -15,6 +15,11 @@ func entry(since, until string, count int) string {
 	return string(raw)
 }
 
+func calls(since, last time.Time, count, accepted int) string {
+	raw, _ := json.Marshal(Called{Since: stamp(since), Last: stamp(last), Count: count, Accepted: accepted})
+	return string(raw)
+}
+
 // The silence is put on record in the reading that shows it, for each region,
 // and holds after the log is gone.
 func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
@@ -22,7 +27,7 @@ func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 	w.b.log += call(ago(1), Routes[2], 401)
 	rep := w.report(t)
 	want := entry(stamp(ago(30)), stamp(ago(1)), 1)
-	if w.writes != 2 || w.status[silenceKey+"rb"] != want || w.status[silenceKey+"ra"] == "" {
+	if w.writes != 3 || w.status[silenceKey+"rb"] != want || w.status[silenceKey+"ra"] == "" {
 		t.Fatalf("%d writes, on record %q, want %q", w.writes, w.status[silenceKey+"rb"], want)
 	}
 	if q := rep.Regions[1].Requests; q.Proof == nil || q.SinceThen == nil || q.SinceThen.State != Out {
@@ -45,6 +50,7 @@ func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 	if q := w.report(t).Regions[1].Requests; q.State != In || q.SinceThen.State != In {
 		t.Errorf("a call after the proof: %+v", q)
 	}
+	kept[calledKey+"rb"] = calls(ago(30), ago(0).Add(40*time.Second), 1, 1)
 	// Nothing after the first writing changes the record.
 	w.b.log = quietLog(ago(31), 31)
 	w.report(t)
@@ -113,12 +119,15 @@ func TestWriteReadsTheRecordFirst(t *testing.T) {
 	of := recordOf(maps.Clone(w.status))
 	first := Silence{Since: stamp(ago(30)), Until: stamp(ago(15))}
 	w.status[silenceKey+"rb"] = entry(first.Since, first.Until, 0)
-	got := write(context.Background(), w.cutover(), of, "rb", Silence{Since: first.Since, Until: stamp(ago(1)), Count: 7}, testNow)
+	put := func(region string, s Silence) *Silence {
+		return write(context.Background(), w.cutover(), of, silenceKey+region, s, func(on record) *Silence { return on.silence(region, testNow) })
+	}
+	got := put("rb", Silence{Since: first.Since, Until: stamp(ago(1)), Count: 7})
 	if got == nil || *got != first || w.writes != 0 {
 		t.Errorf("%+v, %d writes", got, w.writes)
 	}
 	w.status[releaseStep+"finishedAt"] = stamp(ago(12))
-	if got := write(context.Background(), w.cutover(), of, "ra", first, testNow); got != nil || w.writes != 0 {
+	if got := put("ra", first); got != nil || w.writes != 0 {
 		t.Errorf("a proof of an earlier release was written: %+v", got)
 	}
 }

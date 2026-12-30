@@ -75,8 +75,8 @@ type Config struct {
 	Part, Partial, PartialSHA256 string
 	// OwnerMailbox is the file of the gate's own mailbox (owner_signin.go) and
 	// OldLogins the folder with the logins the parent had, one *.kubeconfig per
-	// region, found by the digest part one sealed (old_login.go). Part one reads
-	// only the peer logins there (record_join.go). Both are paths, never a value.
+	// region, found by the digest part one sealed (old_login.go). Both are paths,
+	// never a value.
 	OwnerMailbox, OldLogins string
 	// ParentConsole is the address of the parent's console with its path
 	// prefix. Part two signs in there as the owner to read the custody report.

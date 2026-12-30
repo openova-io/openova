@@ -157,6 +157,7 @@ func TestAccessTruthFindsEachDifference(t *testing.T) {
 		"nothing on the hand-over account": {parentHoldsNothingID, truthOut, "says nothing about the hand-over account", func(w *truthWorld) {
 			delete(w.report["regions"].([]any)[1].(map[string]any), "handoverAccount")
 		}},
+		"a call on record too early":        {parentSilentID, truthOut, "before the parent was released", set(1, "requests", "called", map[string]any{"since": "x", "last": "x", "count": 1, "accepted": 0})},
 		"a proof before the release":        {parentSilentID, truthOut, "before the parent was released", set(1, "requests", "proof", map[string]any{"since": "x", "until": "x", "count": 0})},
 		"says out, the address is there":    {parentHoldsNothingID, truthOut, `the report says "out"`, set(0, "addresses", "state", "out")},
 		"counts other addresses":            {parentHoldsNothingID, truthOut, "counts the addresses", set(0, "addresses", "units", map[string]int{"provisioner-access": 2})},

@@ -44,6 +44,12 @@ function silence(q: RequestsFact): string {
   return `no call was let in from ${when(q.since)}, proven until ${when(q.proof.until)}${refused(q.proof.count)}; since then: ${then}`
 }
 
+/** A refused call on record that the present log and the proof no longer show. */
+function recorded(q: RequestsFact): string {
+  if (!q.called || q.state === 'in' || q.count > 0) return ''
+  return `; the cutover's record keeps ${q.called.count} refused call(s) of the parent, the last on ${when(q.called.last)}`
+}
+
 function Row({ name, fact, children }: { name: string; fact: AccessFact; children: string }) {
   return (
     <div className="flex flex-wrap gap-x-2">
@@ -76,7 +82,7 @@ function RegionFacts({ facts }: { facts: RegionAccess }) {
           {sentence(pullSecrets, pull, "a login of the parent's registry is still kept") +
             (pullSecrets.names.length > 0 ? ` (${pullSecrets.names.join(', ')})` : '')}
         </Row>
-        <Row name="Calls of the parent" fact={requests}>{sentence(requests, silence(requests), 'the parent still calls')}</Row>
+        <Row name="Calls of the parent" fact={requests}>{sentence(requests, silence(requests), 'the parent called and was let in') + recorded(requests)}</Row>
       </dl>
       {rows.state === 'current' ? null : (
         <p className="mt-1" data-testid={`parent-access-rows-${facts.region}`}>

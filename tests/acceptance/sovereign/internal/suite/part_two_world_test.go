@@ -75,7 +75,6 @@ type partTwoWorld struct {
 	deletes      int
 	apiStatus    int // the answer of the regions' API servers
 	apiBody      string
-	peerStatus   int // the same for the second login of a further region
 	secrets      []string
 	cfg          Config
 	access       func(map[string]any) // changes the report about the parent's access
@@ -119,7 +118,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 			"found": []string{}, "notKnown": []string{}, "failed": []string{}},
 		custodyCode: http.StatusOK,
 		record:      map[string]any{"id": worldDep, "startedAt": at(now.Add(-3 * time.Hour)), "retryCalls": []any{}},
-		regionDown:  map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized, peerStatus: http.StatusUnauthorized,
+		regionDown:  map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized,
 		apiBody: `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Unauthorized","code":401}`,
 		secrets: []string{worldPassword},
 	}
@@ -143,11 +142,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer old-login-of-") {
 			w.t.Error("the old login was not shown to the region")
 		}
-		if strings.HasSuffix(r.Header.Get("Authorization"), "-peer") {
-			rw.WriteHeader(w.peerStatus)
-		} else {
-			rw.WriteHeader(w.apiStatus)
-		}
+		rw.WriteHeader(w.apiStatus)
 		_, _ = rw.Write([]byte(w.apiBody))
 	}))
 	t.Cleanup(api.Close)
@@ -168,10 +163,6 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 	var regions []kube.Region
 	for _, id := range w.regions {
 		regions = append(regions, kube.Region{ID: id, Kubeconfig: login(id+".kubeconfig", "old-login-of-"+id)})
-	}
-	peer, err := fileDigest(login("rb.peer.kubeconfig", "old-login-of-rb-peer"))
-	if err != nil {
-		t.Fatal(err)
 	}
 	w.cfg = Config{Env: "stand-in", Console: "https://console." + worldFQDN, Part: runPartTwo, RunIn: string(RunInCloud), ParentConsole: worldParent,
 		CandidateID: "candidate-1", OldLogins: logins, Record: true, RecordDir: records, Blueprint: "bp-wordpress", Environment: "env",
@@ -194,7 +185,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 			{Region: "rb", Namespace: "flux-system", Release: "one", Version: "1.2.3"}}}}
 	one.Finalize(nil)
 	path, err := writePartial(filepath.Join(dir, "partial"), one, regions, map[string][]string{"ra": {"198.51.100.1"}, "rb": {"198.51.100.2"}},
-		partialFacts{OrganizationNamespaces: map[string][]string{"ra": {"own"}, "rb": {"own"}}, PeerLogins: map[string]string{"rb": peer}})
+		partialFacts{OrganizationNamespaces: map[string][]string{"ra": {"own"}, "rb": {"own"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,9 @@ const (
 	// API is asked for its health several times a minute, so that each stretch
 	// of this length holds a line.
 	logMargin = 10 * time.Minute
+	// startSlack: a log whose first line is this near to the start of its
+	// container has not been cut since.
+	startSlack = time.Minute
 )
 
 // unitInputs names, for each unit of the first boot, the input that lists the
@@ -118,9 +121,9 @@ func (r reader) notRead(what string, err error) Fact {
 
 var errContent = errors.New("unexpected content")
 
-// region also gives the silence that this reading proves and that is not on
-// record yet, or nil.
-func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold, *Silence) {
+// region also gives the silence that this reading shows, or nil, and whether
+// the region says its own name: only then can the record speak of it.
+func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold, *Silence, bool) {
 	out := Region{Region: name, Primary: primary, Account: r.account(ctx), Rows: r.rows(ctx)}
 	q, fresh := r.requests(ctx)
 	out.Requests = q
@@ -130,16 +133,9 @@ func (r reader) region(ctx context.Context, name string, primary bool) (Region, 
 		f := r.notRead("the installation's variables", err)
 		out.PullSecrets = PullSecrets{Fact: f, Names: []string{}}
 		hold.NotRead = f.Why
-		fresh = nil // nothing says whose silence it is
 	} else {
 		if key := vars["SOVEREIGN_REGION_KEY"]; key != "" {
 			out.Region = key
-			if s := r.rec.silence(key, r.at); s != nil {
-				fresh = nil // it is written once
-				out.Requests.stand(s, r.at)
-			}
-		} else {
-			fresh = nil
 		}
 		out.PullSecrets = r.pullSecrets(ctx, vars)
 		if v := vars["HANDOVER_HOLD_SECONDS"]; v != "" {
@@ -155,7 +151,7 @@ func (r reader) region(ctx context.Context, name string, primary bool) (Region, 
 		f := r.handoverAccount(ctx)
 		out.HandoverAccount = &f
 	}
-	return out, hold, fresh
+	return out, hold, fresh, vars["SOVEREIGN_REGION_KEY"] != ""
 }
 
 func (r reader) configMap(ctx context.Context, ns, name string) (map[string]string, error) {
@@ -348,9 +344,8 @@ func (r reader) rows(ctx context.Context) Rows {
 	return out
 }
 
-// requests counts the parent's calls in the present log. Where that log goes
-// back to the release and shows its silence for Window, it also gives the
-// silence to be put on record.
+// requests counts the parent's calls in the log. Where the log goes back to the
+// release and shows its silence for Window, it also gives that silence.
 func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	if r.rec.since.IsZero() {
 		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}, nil
@@ -373,28 +368,32 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 		out.Fact = r.fact(NotRead, what+" could not be read: no API runs in this region")
 		return out, nil
 	}
-	// A line from before the release shows that the log goes back to it.
-	since := metav1.NewTime(r.rec.since.Add(-logMargin))
-	log, err := r.core.CoreV1().Pods(apiNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: apiName, Timestamps: true, SinceTime: &since}).Stream(ctx)
-	if err != nil {
+	log, err := r.log(ctx, pod.Name, false)
+	if began := startedAgain(pod); err == nil && r.rec.released && began.After(r.rec.since) && !log.reaches(r.rec.since) {
+		before, err := r.log(ctx, pod.Name, true)
+		// The two are one log only when nothing is missing between them.
+		log = log.after(before, err == nil && !log.began.IsZero() && log.began.Before(began.Add(startSlack)))
+	}
+	out.Count, out.Accepted = log.calls, log.accepted
+	if log.calls > 0 {
+		out.Last = stamp(log.lastCall)
+	}
+	if err != nil && log.accepted == 0 {
 		out.Fact = r.notRead(what, err)
 		return out, nil
 	}
-	defer func() { _ = log.Close() }()
-	first, last, err := out.count(log, r.rec.since)
-	if err != nil && out.Accepted == 0 {
-		out.CoveredFrom, out.CoveredTo = "", ""
-		out.Fact = r.notRead(what, err)
-		return out, nil
+	if !log.first.IsZero() {
+		out.CoveredFrom = stamp(log.first.Add(time.Second - 1)) // never earlier than the log began
+		out.CoveredTo = stamp(log.last)
 	}
-	switch covered := last.Sub(r.rec.since); {
+	switch covered := log.last.Sub(r.rec.since); {
 	case out.Accepted > 0:
 		out.Fact = r.fact(In, fmt.Sprintf("the parent called %d time(s), last at %s", out.Accepted, out.Last))
 	case !r.rec.released:
 		out.Fact = r.fact(In, "the parent has not been released yet")
-	case first.IsZero():
+	case log.first.IsZero():
 		out.Fact = r.fact(NotRead, what+" holds no line since the release")
-	case first.After(r.rec.since):
+	case !log.reaches(r.rec.since):
 		out.Fact = r.fact(NotRead, fmt.Sprintf("%s begins at %s, after the release at %s: what came between is not known", what, out.CoveredFrom, out.Since))
 	case covered < Window:
 		out.Fact = r.fact(NotRead, fmt.Sprintf("the log covers %s since the release, less than %s", covered.Truncate(time.Second), Window))
@@ -405,17 +404,73 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	return out, nil
 }
 
+// startedAgain is when the API's present container was started, when it is not
+// the first one of its Pod.
+func startedAgain(pod *corev1.Pod) time.Time {
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.Name == apiName && c.RestartCount > 0 && c.State.Running != nil {
+			return c.State.Running.StartedAt.Time
+		}
+	}
+	return time.Time{}
+}
+
+// span is what a log held: its first line of any kind, its first and last
+// request, and the parent's calls since the release among them.
+type span struct {
+	began, first, last time.Time
+	calls, accepted    int
+	lastCall           time.Time
+}
+
+func (s span) reaches(t time.Time) bool { return !s.first.IsZero() && !s.first.After(t) }
+
+// after adds what the log before s held: its calls always, for a call seen is a
+// call, and its time only when the two are whole together.
+func (s span) after(before span, whole bool) span {
+	s.calls += before.calls
+	s.accepted += before.accepted
+	if s.lastCall.IsZero() {
+		s.lastCall = before.lastCall
+	}
+	if whole && !before.first.IsZero() {
+		s.first = before.first
+		if s.last.IsZero() {
+			s.last = before.last
+		}
+	}
+	return s
+}
+
+// log reads the log of the API's container, or of the one that ran before it in
+// the same Pod.
+func (r reader) log(ctx context.Context, pod string, previous bool) (span, error) {
+	// A line from before the release shows that the log goes back to it.
+	since := metav1.NewTime(r.rec.since.Add(-logMargin))
+	log, err := r.core.CoreV1().Pods(apiNS).GetLogs(pod, &corev1.PodLogOptions{Container: apiName, Timestamps: true, SinceTime: &since, Previous: previous}).Stream(ctx)
+	if err != nil {
+		return span{}, err
+	}
+	defer func() { _ = log.Close() }()
+	return count(log, r.rec.since)
+}
+
 // count reads the log line by line; it never holds the whole of it. The parent's
-// requests count from since on; first and last are of the whole of what was read.
-func (q *Requests) count(log io.Reader, since time.Time) (first, last time.Time, err error) {
+// requests count from since on; the times are of the whole of what was read.
+func count(log io.Reader, since time.Time) (span, error) {
+	var s span
 	in := bufio.NewReaderSize(log, 64*1024)
 	for {
 		line, long, err := in.ReadLine()
 		if errors.Is(err, io.EOF) {
-			return first, last, nil
+			return s, nil
 		}
 		if err != nil {
-			return first, last, err
+			return s, err
+		}
+		if s.began.IsZero() {
+			word, _, _ := bytes.Cut(line, []byte(" "))
+			s.began, _ = time.Parse(time.RFC3339Nano, string(word))
 		}
 		m := accessLine.FindSubmatch(line)
 		for long && err == nil { // the rest of a line longer than the buffer
@@ -428,19 +483,17 @@ func (q *Requests) count(log io.Reader, since time.Time) (first, last time.Time,
 		if err != nil {
 			continue
 		}
-		if first.IsZero() {
-			first = at
-			q.CoveredFrom = stamp(at.Add(time.Second - 1)) // never earlier than the log began
+		if s.first.IsZero() {
+			s.first = at
 		}
-		last = at
-		q.CoveredTo = stamp(at)
+		s.last = at
 		if at.Before(since) || !slices.Contains(Routes, string(m[2])) {
 			continue
 		}
-		q.Count++
-		q.Last = stamp(at)
+		s.calls++
+		s.lastCall = at
 		if code := string(m[3]); code != "401" && code != "403" {
-			q.Accepted++
+			s.accepted++
 		}
 	}
 }

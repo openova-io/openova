@@ -236,14 +236,6 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 			return notJudged(why)
 		})
 	}
-	for _, region := range p.one.Regions {
-		if p.clusters[p.r.dep+"-"+region] != region {
-			continue // the first region: the others reach it, it reaches them
-		}
-		p.judge(id, "the API server of region "+region+" refuses the login the parent had for the first region", func(ev Evidence) error {
-			return p.peerLogin(ctx, region, ev)
-		})
-	}
 	p.judgeAccess(id, "the installation's report about its parent's access speaks of every region", func(a *partTwoAccess, ev Evidence) error {
 		return a.everyRegion(p.one.Regions, ev)
 	})
@@ -255,34 +247,14 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 			return a.account(region, ev)
 		})
 	}
+	// The second login the parent had to a further region is not given to the
+	// gate, so nothing tries it: its Secret has to be gone.
 	for _, region := range p.one.Regions[1:] {
-		p.judgeAccess(id, "region "+region+" no longer holds the first login of its hand-over account, which the parent had too", func(a *partTwoAccess, ev Evidence) error {
+		p.judgeAccess(id, "by the installation's own report, region "+region+" no longer holds the first login of its hand-over account (kube-system/handover-peer), which the parent had too", func(a *partTwoAccess, ev Evidence) error {
 			return a.handoverAccount(region, ev)
 		})
 	}
 	return nil
-}
-
-// peerLogin tries the second login the parent had to a further region: the one
-// that region gave out at its first boot for the first region to reach it with
-// (kube-system/handover-peer). That login is not given to the gate, so the
-// clause ends as not judged. Where a caller does give it, part one records its
-// digest only after the region took it: the refusal of a login that never worked
-// proves nothing.
-func (p *partTwo) peerLogin(ctx context.Context, region string, ev Evidence) error {
-	digest := p.one.PeerLogins[region]
-	if digest == "" {
-		return notJudged("the login the parent had for the first region is not given to this gate, so whether it still works is not known")
-	}
-	outcome, why := tryOldLogin(ctx, p.r.cfg.OldLogins, region, digest, p.sleep, ev)
-	ev["outcome"] = string(outcome)
-	switch outcome {
-	case loginRefused:
-		return nil
-	case loginAccepted:
-		return errors.New(why)
-	}
-	return notJudged(why)
 }
 
 func judgeCustodyWhole(c *partTwoCustody, releaseBegan string, ev Evidence) error {

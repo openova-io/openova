@@ -21,6 +21,7 @@ export interface RequestsFact extends AccessFact {
   coveredTo?: string
   count: number // refused ones too
   last?: string
+  called?: { last?: string; count: number; accepted: number } // the first call on record; it outlives the log
   proof?: { until: string; count: number } // the silence as it is on record
   sinceThen?: AccessFact // beside proof: the time after it
 }
@@ -57,16 +58,20 @@ function factOf(v: unknown): AccessFact {
 
 function requestsOf(v: unknown): RequestsFact {
   const q = obj(v)
+  const called = obj(q.called)
+  const n = (v: unknown): number => (typeof v === 'number' ? v : 0)
+  const fact = factOf(q)
   const proof = obj(q.proof)
   const until = text(proof.until)
   const proven = until !== undefined && typeof proof.count === 'number' ? { until, count: proof.count } : undefined
   return {
-    ...factOf(q),
+    ...(n(called.accepted) > 0 && fact.state !== 'in' ? { state: 'in' as const } : fact),
     since: text(q.since),
     coveredFrom: text(q.coveredFrom),
     coveredTo: text(q.coveredTo),
     count: typeof q.count === 'number' ? q.count : 0,
     last: text(q.last),
+    called: q.called === undefined || q.called === null ? undefined : { last: text(called.last), count: n(called.count), accepted: n(called.accepted) },
     proof: proven,
     sinceThen: proven && factOf(q.sinceThen),
   }

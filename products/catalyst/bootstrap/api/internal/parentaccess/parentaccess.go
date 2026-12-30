@@ -83,9 +83,12 @@ type PullSecrets struct {
 // Requests counts the requests on the routes that only the parent calls, in
 // the access log of the region's API. The log begins with the API's container
 // and is cut when it grows long: CoveredFrom and CoveredTo say what it held.
+// Where the container was started again after the release, the log of the one
+// before it is read too, while the kubelet has it.
 //
 // After the release it is Out for one of two reasons: the log goes back to the
-// release, or Proof says that it did when it was read then.
+// release, or Proof says that it did when it was read then. It is In when the
+// log or Called holds a call that was let in.
 type Requests struct {
 	Fact
 	// Since is the release of the parent; before it, the start of the cutover.
@@ -97,8 +100,11 @@ type Requests struct {
 	// Accepted are those of Count that the API did not refuse.
 	Accepted int    `json:"accepted"`
 	Last     string `json:"last,omitempty"`
-	// Proof is the silence as the cutover's record holds it (silence.go), and
-	// SinceThen what the present log says of the time after it.
+	// Called is the first call seen after the release, as the cutover's record
+	// holds it: it outlives the log (silence.go).
+	Called *Called `json:"called,omitempty"`
+	// Proof is the silence as the cutover's record holds it, and SinceThen what
+	// the present log says of the time after it.
 	Proof     *Silence `json:"proof,omitempty"`
 	SinceThen *Fact    `json:"sinceThen,omitempty"`
 }
@@ -253,6 +259,7 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 		seen = in.Nodes()
 	}
 	fresh := make([]*Silence, len(regions))
+	named := make([]bool, len(regions))
 	rep := &Report{ReadAt: stamp(now), Regions: make([]Region, len(regions)), NotRead: missing,
 		EgressHold: Hold{ReadAt: stamp(now), NotRead: "no region was read"}}
 	var wg sync.WaitGroup
@@ -260,16 +267,22 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 		wg.Go(func() {
 			r := reader{core: src.Core, rec: rec, seen: seen, at: now}
 			var hold Hold
-			rep.Regions[i], hold, fresh[i] = r.region(ctx, src.Name, i == 0)
+			rep.Regions[i], hold, fresh[i], named[i] = r.region(ctx, src.Name, i == 0)
 			if i == 0 {
 				rep.EgressHold = hold
 			}
 		})
 	}
 	wg.Wait()
-	for i, s := range fresh {
-		if s != nil {
-			rep.Regions[i].Requests.stand(write(ctx, in.Cutover, rec, rep.Regions[i].Region, *s, now), now)
+	regionsOf := map[string]int{}
+	for i, r := range rep.Regions {
+		if named[i] {
+			regionsOf[r.Region]++
+		}
+	}
+	for i := range rep.Regions {
+		if r := &rep.Regions[i]; named[i] {
+			r.Requests.remember(ctx, in.Cutover, rec, r.Region, fresh[i], regionsOf[r.Region] > 1, now)
 		}
 	}
 	rep.State = stateOf(rep)
