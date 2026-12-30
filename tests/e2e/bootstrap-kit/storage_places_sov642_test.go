@@ -53,13 +53,13 @@ const (
 // spVolumes are the releases of the kit whose chart writes a volume claim, a
 // template of one, or a database cluster that asks for one.
 var spVolumes = []string{
-	"bp-bge", "bp-catalyst-platform", "bp-chargeback", "bp-cnpg-pair",
+	"bp-catalyst-platform", "bp-chargeback", "bp-cnpg-pair",
 	"bp-dragonfly", "bp-gitea", "bp-grafana",
 	"bp-harbor", "bp-kagent", "bp-keycloak", "bp-loki", "bp-mimir",
 	"bp-model-gateway", "bp-nats-jetstream", "bp-openbao", "bp-ops-records",
 	"bp-postgres-shared", "bp-postgres-shared-b", "bp-postgres-shared-c",
 	"bp-powerdns", "bp-powerdns-admin", "bp-seaweedfs",
-	"bp-speech", "bp-stalwart-sovereign", "bp-tempo", "bp-valkey", "bp-vllm",
+	"bp-stalwart-sovereign", "bp-tempo", "bp-valkey", "bp-vllm",
 }
 
 // spHooks names, for a release whose hook waits for the work of another
