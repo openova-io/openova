@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgboundary"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -299,7 +300,7 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 		// #5501 — carry the OBSERVED boundary phase straight off the CR, so a
 		// CR-derived row's substrate-side steps report what the org-controller
 		// reports instead of whatever the state ladder implies.
-		BoundaryPhase: boundaryPhaseFromCR(obj),
+		BoundaryPhase: orgboundary.PhaseFromCR(obj),
 		CreatedAt:     obj.GetCreationTimestamp().Time,
 		UpdatedAt:     obj.GetCreationTimestamp().Time,
 	}

@@ -68,6 +68,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgboundary"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -612,7 +613,7 @@ func orgTenantRecordToResponse(rec store.OrganizationProvisionRecord) orgTenantR
 	// observed-Ready boundary (runOrganizationPipeline step 7), and a
 	// STSFailed record's per-step failure detail comes from last_error.
 	if rec.State != store.STSDone && rec.State != store.STSFailed {
-		observed := boundaryStepFor(rec.BoundaryPhase)
+		observed := orgboundary.StepFor(rec.BoundaryPhase)
 		if observed != "done" {
 			if steps.VCluster == "done" {
 				steps.VCluster = observed
