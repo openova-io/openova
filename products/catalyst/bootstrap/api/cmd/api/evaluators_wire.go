@@ -11,8 +11,7 @@
 //     again when it fires. When it starts it evaluates once what the
 //     cache of every cluster already holds.
 //   - Each evaluator emits zero or more SyntheticReport rows; the engine
-//     publishes a row only when it is new or changed (or the fanout
-//     dropped events for the aggregator since, Factory.Dropped), and the
+//     publishes a row only when it is new or changed, and the
 //     Publisher sends each on the fanout as an event of kind
 //     compliance-evaluator whose object is the report's JSON, the shape
 //     the compliance read model's evaluator adapter reads. A row of a
@@ -21,7 +20,7 @@
 // Adapter layout:
 //
 //   - resolveSnapshot — per-clusterID closure over Factory.List; for "" the ids of Factory.Clusters
-//   - subscribe       — converts each k8scache.Event of Factory.Subscribe into an evaluators.Event
+//   - subscribe       — converts each k8scache.Event of Factory.SubscribeLatest into an evaluators.Event
 //   - publisher       — bridges evaluators.SyntheticReport → Factory.Publish
 //
 // Failure modes: any wire-up error is non-fatal — the caller logs +
@@ -34,12 +33,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache/evaluators"
 )
@@ -48,15 +45,14 @@ import (
 // running k8scache.Factory. Returns nil on success. On error, caller
 // logs and continues without custom evaluators. aggregatorReady returns
 // once the compliance aggregator has subscribed to the fanout
-// (ComplianceHandler.WaitReady); the engine runs after it, or after 10s.
+// (ComplianceHandler.WaitReady); the engine runs after it, however
+// long it takes: a row sent earlier would reach nobody.
 func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scache.Factory, aggregatorReady func(context.Context) error) error {
 	if factory == nil {
 		return fmt.Errorf("nil factory")
 	}
 
-	// Dropped: a row the fanout dropped for the aggregator is sent again at
-	// its subject's next evaluation (the engine sends a row only when it changed).
-	cfg := evaluators.Config{Logger: log, Dropped: func() uint64 { return factory.Dropped(compliance.AggregatorSubscriber) }}
+	cfg := evaluators.Config{Logger: log}
 	evals := evaluatorSet(cfg)
 
 	// resolveSnapshot: Engine asks for cluster X's Snapshot; adapter
@@ -71,24 +67,30 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 	}
 
 	// subscribe: Engine asks for an event channel; adapter wires
-	// Factory.Subscribe + converts each k8scache.Event to evaluators.Event.
+	// Factory.SubscribeLatest + converts each k8scache.Event to
+	// evaluators.Event. A dropped event would leave its subject unjudged
+	// until its next event.
 	subscribe := func(kinds map[string]struct{}) (<-chan evaluators.Event, func()) {
-		// Factory.Subscribe takes a `user` for SAR-based RBAC filtering;
+		// SubscribeLatest takes a `user` for SAR-based RBAC filtering;
 		// the evaluator engine runs server-side so we use a sentinel
 		// internal user that bypasses tenant filtering.
-		src, cancel := factory.Subscribe("system:catalyst-evaluator", kinds)
-		out := make(chan evaluators.Event, cap(src))
+		src, cancel := factory.SubscribeLatest("system:catalyst-evaluator", kinds)
+		out := make(chan evaluators.Event)
 		go func() {
 			defer close(out)
 			for ev := range src {
 				if ev.Object == nil {
 					continue
 				}
-				out <- evaluators.Event{
+				select {
+				case out <- evaluators.Event{
 					Cluster: ev.Cluster,
 					Kind:    ev.Kind,
 					Object:  ev.Object,
 					Deleted: ev.Type == k8scache.EventDeleted,
+				}:
+				case <-ctx.Done():
+					return
 				}
 			}
 		}()
@@ -102,15 +104,13 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 		return fmt.Errorf("NewEngine: %w", err)
 	}
 
-	// The engine's first judgement goes out once the aggregator listens: a
-	// row sent before its subscription reaches nobody.
-	readyCtx, readyCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := aggregatorReady(readyCtx); err != nil {
-		log.Warn("compliance: aggregator not subscribed before the evaluator engine starts", "err", err)
-	}
-	readyCancel()
-
 	go func() {
+		// The engine's first judgement goes out once the aggregator listens:
+		// a row sent before its subscription reaches nobody.
+		if err := aggregatorReady(ctx); err != nil {
+			log.Warn("compliance: the evaluator engine does not start, the aggregator never subscribed", "err", err)
+			return
+		}
 		if err := engine.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Warn("evaluators: engine.Run returned error", "err", err)
 		}
