@@ -2030,7 +2030,7 @@ STUB
   done
   [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, a missing check and a PASS that part one did not give are refused$u"
   # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
-  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep
+  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep logins
   step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
   refuse="$(step_body 'Refuse a store of another flight')" keep="$(step_body 'Shred the parent kubeconfig and end the flight store')"
   facts() { rm -rf "$gs"; mkdir -p "$gs/keys"; echo flight-1 > "$gs/.run"; touch "$gs/keys/parent-kubeconfig"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
@@ -2055,6 +2055,22 @@ STUB
   ended two || u="$u two"
   facts "${flight[@]}"; ended '' || u="$u whole"
   [ -z "$u" ]; ok $? "release-gate: only a sealed part one keeps the store and the parent kubeconfig; every other end shreds both$u"
+  logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
+  named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
+    rm -rf "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
+    ( export PART="$T/part/two" PARTIAL="$T/part/logins.json" KA KB KP MAILBOX
+      KA="$(printf one | base64)" KB="$(printf two | base64)" KP="$(printf p | base64)" MAILBOX="$(printf m | base64)"
+      bash --noprofile --norc -eo pipefail -c "$logins" ) > "$T/part/out" 2>&1
+  }
+  local one two; one="sha256:$(printf one | sha256sum | cut -d ' ' -f 1)" two="sha256:$(printf two | sha256sum | cut -d ' ' -f 1)"
+  u=''
+  [ -n "$logins" ] || u="$u no-text"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\"}}" && [ "$(cat "$T/part/two/key/old/r-1.kubeconfig")$(cat "$T/part/two/key/old/r-2.kubeconfig")" = onetwo ] || u="$u named"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"sha256:0\"}}" && u="$u another-login"
+  named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\", \"r-3\": \"$two\"}}" && u="$u one-login-twice"
+  named "{\"logins\": {\"../r\": \"$one\", \"r-2\": \"$two\"}}" && u="$u a-path"
+  named '{}' && u="$u no-logins"
+  [ -z "$u" ]; ok $? "foundation-gate: part two names each old login by the region part one read with it, and refuses a login part one did not use$u"
   # The same states in a discovery run (GATE_DISCOVERY=true, the input discovery of the workflow), with the
   # deadline of 180 minutes and a status that reads complete from its second reading on: the status is read
   # once and nothing pauses, the suite runs at once with its inputs of today in every state but unreachable,

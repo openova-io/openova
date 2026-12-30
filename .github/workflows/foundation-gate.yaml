@@ -1472,14 +1472,21 @@ jobs:
           KB: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
           KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
           MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+          PARTIAL: ${{ steps.sealed.outputs.partial }}
         run: |
           set -euo pipefail
           for v in KA KB KP MAILBOX; do
             if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
           umask 077; mkdir -p "$PART/key/old"
-          printf '%s' "$KA" | base64 -d > "$PART/key/old/a.kubeconfig"
-          printf '%s' "$KB" | base64 -d > "$PART/key/old/b.kubeconfig"
+          # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
+          for v in KA KB; do
+            printf '%s' "${!v}" | base64 -d > "$PART/key/login"
+            sum="sha256:$(sha256sum < "$PART/key/login" | cut -d ' ' -f 1)"
+            id="$(jq -r --arg s "$sum" '[(.logins // {}) | to_entries[] | select(.value == $s) | .key] | if length == 1 then .[0] else "" end' "$PARTIAL")"
+            if ! [[ "$id" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then echo "::error::Part one read no region, or not exactly one, with the login $v: it proves nothing about this installation."; exit 2; fi
+            mv "$PART/key/login" "$PART/key/old/$id.kubeconfig"
+          done
           printf '%s' "$KP" | base64 -d > "$PART/key/parent.yaml"
           printf '%s' "$MAILBOX" | base64 -d > "$PART/key/mailbox"
       - name: "Part two: wait as the owner for the end of the cutover, judge it and join the parts"

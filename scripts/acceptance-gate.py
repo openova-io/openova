@@ -1296,7 +1296,7 @@ def self_test():
     check("rule 1: a record whose candidate ref points elsewhere does not count", why is not None and "origin/rc/" in why, why)
     why = not_counting(r2, FakeFacts({commit}, {}))
     check("rule 1: a record whose candidate ref is gone does not count", why is not None, why)
-    r = counting_records([("hw900-a.partial.json", r2)], facts)
+    r = counting_records([(f"{r2['env']}-a.partial.json", r2)], facts)
     check("rule 1: a record in a file of a partial record does not count, whatever its fields say", r == [], r)
     check("CONTROL: the record of the pair counts", not_counting(r2, facts) is None, not_counting(r2, facts))
     check("CONTROL: a record of a provision that was not fresh counts", not_counting(u2, facts) is None, not_counting(u2, facts))
