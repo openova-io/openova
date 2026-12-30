@@ -152,8 +152,9 @@ func (r *Record) End(ctx context.Context, s Session) error {
 	return r.put(ctx, sessionKey(s.ID), "1", left+skew)
 }
 
-// EndPerson ends every session that the person holds now. A sign-in after it
-// gives a session that is accepted.
+// EndPerson ends every session of the person whose token was issued up to now.
+// A token issued later is accepted: after a new sign-in, and also when the
+// realm renews a session of its own.
 func (r *Record) EndPerson(ctx context.Context, person string) error {
 	if r == nil {
 		return nil
