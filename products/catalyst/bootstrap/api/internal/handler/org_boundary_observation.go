@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -105,18 +106,22 @@ func boundaryPhaseFromCR(obj *unstructured.Unstructured) string {
 }
 
 // observeOrgBoundary reads back the canonical Organization CR for rec and
-// reports (phase, ready).
+// reports (phase, ready, vclusterReady).
 //
 //   - ready is true ONLY for an observed Ready boundary.
+//   - vclusterReady is true for a Ready boundary, and for one whose vCluster is
+//     up while another part is missing (Ready=False ProvisioningIncomplete,
+//     intent.VClusterReady): the certificate of its hosts comes minutes later,
+//     and its Applications need not wait for it (NET-632).
 //   - phase is "" whenever the substrate could not be observed at all (no
 //     in-cluster dynamic client — CI / out-of-cluster catalyst-api — or the
 //     Get errored). An absent CR is a real observation, not an unknown: the
 //     pipeline mints the CR before calling this, so a missing object means
 //     the mint did not land, and the boundary is reported Pending.
-func (h *Handler) observeOrgBoundary(ctx context.Context, rec store.OrganizationProvisionRecord) (string, bool) {
+func (h *Handler) observeOrgBoundary(ctx context.Context, rec store.OrganizationProvisionRecord) (phase string, ready, vclusterReady bool) {
 	slug := strings.ToLower(strings.TrimSpace(rec.Subdomain))
 	if slug == "" {
-		return "", false
+		return "", false, false
 	}
 	deps, err := h.sovereignDepsFor()
 	if err != nil || deps == nil || deps.dyn == nil {
@@ -124,18 +129,20 @@ func (h *Handler) observeOrgBoundary(ctx context.Context, rec store.Organization
 		// header.
 		h.log.Info("org-tenant: boundary unobserved — no in-cluster dynamic client; holding non-terminal",
 			"slug", slug, "org_tenant_id", rec.OrganizationID, "err", err)
-		return "", false
+		return "", false, false
 	}
 	obj, err := deps.dyn.Resource(organizationGVR()).Get(ctx, slug, metav1.GetOptions{})
 	if err != nil || obj == nil {
 		h.log.Warn("org-tenant: boundary unobserved — Organization CR read failed; holding non-terminal",
 			"slug", slug, "org_tenant_id", rec.OrganizationID, "err", err)
-		return "", false
+		return "", false, false
 	}
-	if phase := boundaryPhaseFromCR(obj); obj.GetDeletionTimestamp() == nil {
-		return phase, phase == boundaryPhaseReady
+	if obj.GetDeletionTimestamp() == nil {
+		phase = boundaryPhaseFromCR(obj)
+		ready = phase == boundaryPhaseReady
+		return phase, ready, ready || intent.VClusterReady(obj)
 	}
-	return "Deleting", false // a CR being deleted is never a Ready boundary, whatever its status says
+	return "Deleting", false, false // a CR being deleted is never a Ready boundary, whatever its status says
 }
 
 // boundaryStepFor maps an observed boundary phase onto the wire step value

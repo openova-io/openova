@@ -108,6 +108,13 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # NET-632: the TLS step asks cert-manager for a failed issuance again by
+  # setting the condition Issuing on the Certificate's status, as
+  # `cmctl renew` does (tenant_tls_repeat.go). `update` only.
+  # tests/org-console-tls-rbac.sh fails without it.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates/status"]
+    verbs: ["update"]
   # CTL-204: the TLS step of the controller, the one writer of an
   # Organization's console certificate, says TLSReady=False IssuerNotFound when
   # the ClusterIssuer its Certificate names does not exist (tenant_tls.go). It

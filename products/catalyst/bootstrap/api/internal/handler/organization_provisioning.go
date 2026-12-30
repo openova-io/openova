@@ -1407,9 +1407,9 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// orgpromote) re-runs this step on each Organization or namespace
 		// event while the Org's CR exists; both finalisers above are
 		// idempotent, so each pass simply re-ensures them.
-		phase, ready := h.observeOrgBoundary(ctx, rec)
+		phase, ready, vclusterReady := h.observeOrgBoundary(ctx, rec)
 		rec.BoundaryPhase = phase
-		if !ready {
+		if !vclusterReady {
 			h.log.Info("org-tenant: holding non-terminal — boundary not observed Ready",
 				"slug", rec.Subdomain, "org_tenant_id", rec.OrganizationID,
 				"boundary_phase", phase, "state", string(rec.State))
@@ -1429,7 +1429,10 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
 			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "refused", apps.Refused, "err", appsErr)
 		}
-		if !appsReady {
+		// NET-632 — the Applications are asked for as soon as the vCluster is
+		// up; done waits for the whole boundary, the certificate of the
+		// Organization's hosts with it.
+		if !ready || !appsReady {
 			rec.LastError = ""
 			return persist(rec)
 		}

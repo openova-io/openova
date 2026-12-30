@@ -472,6 +472,8 @@ If the operator re-provisioned the same FQDN >5 times in 7 days (LE "Duplicate C
 2. Browser will warn; acceptable for in-window operator testing.
 3. When the limit expires, switch back to `letsencrypt-prod`; Certificate renews automatically.
 
+**An Organization's certificate that the authority did not deliver.** An Order that failed with `404 urn:ietf:params:acme:error:malformed: Certificate not found` was issued, but the replica of the authority that answered the download did not hold it yet. cert-manager takes the answer as final and pauses for an hour, then two, four and so on; no release up to v1.22.0 repairs it (cert-manager issue 8939). For the console certificate of an Organization the organization-controller asks again by itself, 1, 3 and 10 minutes after each failure and at most three times, because a try that failed this way still used one of the five certificates of the week. `kubectl get organization <slug> -o jsonpath='{.status.conditions}'` shows it: `TLSReady` is `False` with the reason `CertificateNotDelivered` and the number of the try, and `Ready` is `False` with the reason `ProvisioningIncomplete` until the certificate is served. Do not delete the Certificate to force a new try: that clears cert-manager's count, and with it the bound. Any other certificate is asked for again with `cmctl renew -n <namespace> <certificate>`, after counting the week's tries.
+
 ### 2.6 StorageClass missing (legacy)
 
 **Symptom:** fresh Sovereign reaches `flux-bootstrap`, bootstrap-kit Kustomization stuck `Ready=False` 10+ min, every PVC `Pending` with `no persistent volumes available for this claim and no storage class is set`.

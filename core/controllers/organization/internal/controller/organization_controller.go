@@ -713,8 +713,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
+	// An issuance that failed on the authority's 404 is asked for again
+	// (NET-632); the time until it is due bounds the requeue of this pass.
+	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
+		res, err := r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
+		return requeueWithin(res, tlsRepeatIn), err
 	}
 	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
 
@@ -1158,6 +1162,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	postconditions := provisioningPostconditions{}
 	if vcReady {
 		postconditions = r.verifyProvisioned(ctx, &org)
+		// NET-632 — a listener with no certificate resets every connection:
+		// an Organization whose hosts cannot be served is not Ready.
+		postconditions.addTLS(tlsCond)
 		for _, u := range postconditions.Unverifiable {
 			// NOT evidence of absence (RBAC not yet rolled out, apiserver blip,
 			// CRD absent on a Catalyst-Zero install). Log + requeue; never
@@ -1262,7 +1269,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// applies enqueues the Organization (organization_watches.go).
 	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
-		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
 	// #6971 - a BSS spend-limit stop in force lifts at a known instant (the
 	// next billing-period start). Nothing else would wake this Org then, so
