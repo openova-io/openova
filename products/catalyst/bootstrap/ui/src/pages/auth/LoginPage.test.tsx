@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 
 const navigateSpy = vi.fn<(opts: unknown) => void>()
 const searchState: { current: Record<string, string | undefined> } = { current: {} }
@@ -156,11 +156,8 @@ describe('LoginPage — the return address is never shown', () => {
 
   it('still forwards the return address unchanged to the code page', async () => {
     searchState.current = { next: OIDC_NEXT }
-    vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ ok: true, requestId: 'req-abc' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    vi.spyOn(global, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true, requestId: 'req-abc' }),
     )
     render(<LoginPage />)
     const email = screen.getByTestId('login-email') as HTMLInputElement
@@ -173,6 +170,48 @@ describe('LoginPage — the return address is never shown', () => {
     const navArg = navigateSpy.mock.calls[0]![0] as { search: Record<string, string> }
     expect(navArg.search.next).toBe(OIDC_NEXT)
   })
+
+  it('names the application the server knows, and asks with the state alone', async () => {
+    searchState.current = { next: OIDC_NEXT }
+    const fetchSpy = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => Response.json({ name: 'Agenity' }))
+    render(<LoginPage />)
+    await waitFor(() => {
+      expect(screen.getByTestId('login-from-application').textContent).toBe(
+        'After you sign in, you continue to Agenity.',
+      )
+    })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const asked = new URL(String(fetchSpy.mock.calls[0]![0]), 'https://console.env.example.test')
+    expect(asked.pathname).toMatch(/\/api\/v1\/auth\/application$/)
+    expect([...asked.searchParams]).toEqual([['state', `${'s'.repeat(180)}.tab.client`]])
+  })
+
+  it.each([
+    ['knows no name', async () => Response.json({ name: '' })],
+    ['answers something else', async () => Response.json({ name: { text: 'Agenity' } })],
+    ['refuses', async () => Response.json({ name: 'Agenity' }, { status: 502 })],
+    ['answers with a page', async () => new Response('<html>')],
+    ['is out of reach', async () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('names nothing when the server %s', async (_name, answer: () => Promise<Response>) => {
+    searchState.current = { next: OIDC_NEXT }
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(answer)
+    render(<LoginPage />)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    await act(() => new Promise((done) => setTimeout(done, 20)))
+    expect(screen.getByTestId('login-from-application').textContent).toBe(FROM_APPLICATION)
+  })
+
+  it.each([undefined, '/jobs/timeline?state=a.b.c', '/oidc/auth?client_id=x'])(
+    'does not ask the server when no application can be known: %s',
+    (next) => {
+      searchState.current = { next }
+      const fetchSpy = vi.spyOn(global, 'fetch')
+      render(<LoginPage />)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('LoginPage — a malformed address is not sent', () => {

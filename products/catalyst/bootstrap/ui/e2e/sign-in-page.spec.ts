@@ -67,6 +67,16 @@ for (const width of [1280, 390]) {
       expect(text).not.toMatch(/call-this-number|made-up-state|oidc/)
     })
 
+    test('names the application by the name the server knows', async ({ page }) => {
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity' } }),
+      )
+      await openSignIn(page, `?next=${encodeURIComponent('/oidc/auth?state=made-up-state')}`)
+      await expect(page.getByTestId('login-from-application')).toHaveText(
+        'After you sign in, you continue to Agenity.',
+      )
+    })
+
     test('says that the code is on its way, and then that its mail failed', async ({ page }) => {
       await openSignIn(page)
       let failed = false

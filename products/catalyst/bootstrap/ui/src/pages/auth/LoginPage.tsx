@@ -7,7 +7,7 @@
  * keeps state. The PIN itself never enters the URL.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
@@ -30,14 +30,39 @@ interface IssueReply {
 }
 
 /**
- * True when an application of this Sovereign sent the visitor here: the
- * trusted return address is the platform's own authorize route. Only this
- * yes or no leaves the function; no part of the address reaches the page.
+ * The state value of the request when an application of this Sovereign sent
+ * the visitor here: the trusted return address is the platform's own
+ * authorize route. Null when none did. The value is for the server alone,
+ * which finds the application by it; it never reaches the page.
  */
-function cameFromApplication(next: string | undefined): boolean {
+function applicationRequest(next: string | undefined): string | null {
   const trusted = sanitizeNextParam(next)
-  if (!trusted) return false
-  return new URL(trusted, window.location.origin).pathname === '/oidc/auth'
+  if (!trusted) return null
+  const url = new URL(trusted, window.location.origin)
+  return url.pathname === '/oidc/auth' ? (url.searchParams.get('state') ?? '') : null
+}
+
+/**
+ * The registered name of the application behind a request, as the server
+ * knows it. Empty until it answers, when it knows none, and when it cannot be
+ * reached: the page is complete without the name.
+ */
+function useApplicationName(request: string | null): string {
+  const [name, setName] = useState('')
+  useEffect(() => {
+    if (!request) return
+    const aborter = new AbortController()
+    fetch(`${API_BASE}/v1/auth/application?state=${encodeURIComponent(request)}`, {
+      signal: aborter.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { name?: unknown } | null) => {
+        if (!aborter.signal.aborted && typeof body?.name === 'string') setName(body.name)
+      })
+      .catch(() => {})
+    return () => aborter.abort()
+  }, [request])
+  return name
 }
 
 export function LoginPage() {
@@ -45,6 +70,8 @@ export function LoginPage() {
   const search = useSearch({ strict: false }) as Record<string, string | undefined>
   const next = search['next']
   const initialError = search['error']
+  const request = applicationRequest(next)
+  const application = useApplicationName(request)
 
   const [email, setEmail] = useState('')
   const [state, setState] = useState<State>('idle')
@@ -131,12 +158,12 @@ export function LoginPage() {
           <p className="text-[15px] text-[var(--color-text-dim)]">
             Enter your email to receive a 6-digit code.
           </p>
-          {cameFromApplication(next) && (
+          {request !== null && (
             <p
               data-testid="login-from-application"
               className="text-[15px] text-[var(--color-text-dim)]"
             >
-              After you sign in, you continue to the application you opened.
+              After you sign in, you continue to {application || 'the application you opened'}.
             </p>
           )}
           {/*
@@ -164,9 +191,9 @@ export function LoginPage() {
           {/*
             The return address (`next`) is never shown, in no part: anyone
             can write a link to this page, so text taken from it would be
-            text a stranger chose. It names no product either: its client_id
-            is always the platform's own identity broker. The one thing it
-            decides is whether the fixed sentence above appears.
+            text a stranger chose. It decides whether the sentence above
+            appears, and the name in it is the one the application was
+            registered with, from the server.
           */}
         </div>
 
