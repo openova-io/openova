@@ -57,7 +57,7 @@ func describedFor(t Tool, id *identity.Identity) Tool {
 		t.Description += fmt.Sprintf(" LIMIT OF THIS AGENT: it works for the project %q alone. What it creates belongs to that project, and it can change no Application that does not; such a request is refused and changes nothing."+
 			" Of the parameters it may set, change or remove only those that the Blueprint's configSchema declares as a number, a boolean or one of a list of values, or marks x-catalyst-agent-settable. A name, a host, a reference, a list and any other text are a person's to set: leave them out. A refusal names the parameter and lists those the agent may set.", id.Project)
 		if t.Name == "create_application" {
-			t.Description += " The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor the name of an Application outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused."
+			t.Description += " The name it gives is 1 to 40 small letters, digits and hyphens, a letter first. Neither it nor the name of an Application outside the project may begin with the other and a hyphen: beside \"wiki\" the names \"wiki-db\" and \"wiki-rtz-a\" are refused. A Blueprint that does not declare multiInstance runs once in an Organization: a second Application of it is refused under any name."
 		}
 	}
 	return t

@@ -79,8 +79,9 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	w := fake.New()
 	t.Cleanup(w.Close)
-	// A Blueprint whose one parameter an agent may set, in an open schema.
-	wordpress := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"configSchema": map[string]any{
+	// A Blueprint whose one parameter an agent may set, in an open schema, and
+	// of which an Organization may have several Applications.
+	wordpress := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"multiInstance": map[string]any{"enabled": true}, "configSchema": map[string]any{
 		"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
 	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
 }

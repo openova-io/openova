@@ -28,6 +28,9 @@
 //	                          sibling's, so no value of an agent may name one
 //	403 name-refused          the name of a new Application can be that of a
 //	                          sibling's object (nameRefusal)
+//	403 multi-instance-disabled, max-per-org-exceeded
+//	                          the Blueprint allows no further Application in
+//	                          the Organization: its objects would be the same
 //	400 invalid-body          a body of other fields than those named here
 //	404 application-not-found no such Application runs in the Organization
 //	409 conflict              the file moved since the caller read it
@@ -192,13 +195,13 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
 			}
-			refused, err := nameRefusal(r.Context(), d, org, claims.Project.Name, body.Name)
+			code, refused, err := nameRefusal(r.Context(), d, org, claims.Project.Name, body.BlueprintRef.Name, body.Name)
 			if err != nil {
 				intent.WriteRefusal(w, err)
 				return
 			}
-			if refused != "" {
-				g.refuse(w, claims, body.Name, "name-refused", refused)
+			if code != "" {
+				g.refuse(w, claims, body.Name, code, refused)
 				return
 			}
 			g.run(w, r, claims, "create", body.Name, body, "", next)

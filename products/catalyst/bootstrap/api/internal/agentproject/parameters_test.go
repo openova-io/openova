@@ -74,7 +74,7 @@ func TestNoParameterNamesASiblingsObject(t *testing.T) {
 }
 
 // TestWhatAnAgentSetsOnThePublishedBlueprints: the counts and the choices that
-// these Blueprints declare pass, on a create and beside what stands.
+// these Blueprints declare pass, on the first create and beside what stands.
 func TestWhatAnAgentSetsOnThePublishedBlueprints(t *testing.T) {
 	for dir, params := range map[string][2]string{
 		"postgres":         {`{"topology":{"mode":"singleton","instances":2}}`, `{"instance":{"name":"web"},"topology":{"mode":"singleton","instances":2}}`},
@@ -85,10 +85,10 @@ func TestWhatAnAgentSetsOnThePublishedBlueprints(t *testing.T) {
 		mine := app("web", bp.GetName(), shopMark, map[string]any{"instance": map[string]any{"name": "web"}})
 		r := newRig(t)
 		r.live["blueprint//"+bp.GetName()] = bp
-		r.put(t, mine, mine)
 		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"`+bp.GetName()+`","version":"1.0.0"},"name":"web2","parameters":`+params[0]+`}`); code != http.StatusOK {
 			t.Errorf("%s: create %d %v", dir, code, out)
 		}
+		r.put(t, mine, mine)
 		if code, out := r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"parameters":`+params[1]+`}`); code != http.StatusOK || r.calls != 2 {
 			t.Errorf("%s: update %d %v", dir, code, out)
 		}

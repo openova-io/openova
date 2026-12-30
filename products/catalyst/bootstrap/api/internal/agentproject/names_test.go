@@ -90,6 +90,53 @@ func TestNamesOfANewApplication(t *testing.T) {
 	}
 }
 
+// TestOneApplicationOfABlueprintThatAllowsOne: the chart of bp-temporal calls
+// its database bp-temporal-pg in every Application, so a second one would take
+// over the first one's, whatever its name is. The published Blueprints say
+// which of them an Organization can have more than once.
+func TestOneApplicationOfABlueprintThatAllowsOne(t *testing.T) {
+	for _, c := range []struct {
+		dir    string
+		labels map[string]string // of the Application that runs
+		live   bool              // false: it stands in Git alone
+		want   string
+	}{
+		{"temporal", nil, true, "multi-instance-disabled"},
+		{"temporal", nil, false, "multi-instance-disabled"},
+		{"temporal", shopMark, true, "multi-instance-disabled"}, // the project's own
+		{"langfuse", nil, true, "multi-instance-disabled"},
+		{"postgres", nil, true, ""},
+		{"wordpress-tenant", nil, true, ""},
+	} {
+		bp := published(t, platformFile(c.dir))
+		r := newRig(t)
+		r.live["blueprint//"+bp.GetName()] = bp
+		body := `{"blueprintRef":{"name":"` + bp.GetName() + `","version":"1.0.0"},"name":"orders"}`
+		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, body); code != http.StatusOK {
+			t.Errorf("%s: the first one is %d %v, want it to reach the route", c.dir, code, out)
+		}
+		first := app("flows", bp.GetName(), c.labels, nil)
+		r.put(t, first, first)
+		if !c.live {
+			delete(r.live, "application/acme/flows")
+		}
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, body)
+		if c.want == "" && (code != http.StatusOK || r.calls != 2) || c.want != "" && (code != http.StatusForbidden || out["error"] != c.want || r.calls != 1) {
+			t.Errorf("%s, beside one with %v: %d %v, %d runs; want %q", c.dir, c.labels, code, out, r.calls, c.want)
+		}
+	}
+
+	r := newRig(t)
+	_ = unstructured.SetNestedField(r.live["blueprint//bp-wordpress"].Object, int64(2), "spec", "multiInstance", "maxPerOrg")
+	for _, name := range []string{"one", "two"} {
+		r.put(t, app(name, "bp-wordpress", nil, nil), app(name, "bp-wordpress", nil, nil)) // in Git and live: counted once
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"web"}`)
+		if want := map[string]string{"two": "max-per-org-exceeded"}[name]; out["error"] != want || (want == "") != (code == http.StatusOK) {
+			t.Errorf("after %s of at most two: %d %v, want %q", name, code, out, want)
+		}
+	}
+}
+
 // noList is a cache that cannot list.
 type noList struct{ intent.ObjectCache }
 

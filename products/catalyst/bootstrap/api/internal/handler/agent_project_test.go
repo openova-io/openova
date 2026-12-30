@@ -51,6 +51,7 @@ func newProjectRig(t *testing.T) *projectRig {
 	}
 	_ = unstructured.SetNestedMap(bp.Object, map[string]any{"type": "object", "properties": map[string]any{
 		"domain": map[string]any{"type": "string", agentproject.SettableKey: true}, "replicas": map[string]any{"type": "integer"}}}, "spec", "configSchema")
+	_ = unstructured.SetNestedField(bp.Object, true, "spec", "multiInstance", "enabled")
 	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
