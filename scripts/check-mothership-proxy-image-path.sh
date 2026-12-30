@@ -90,7 +90,10 @@
 #      of that map, `robot$openova-bot` (read from MIRROR_TF; HARBOR_ROBOT_USER
 #      overrides it) with HARBOR_ROBOT_TOKEN from the environment, else the
 #      `.harbor_robot_token` of HW_TFVARS. Without it the check refuses to run
-#      (exit 2): an anonymous read is not what a node does.
+#      (exit 2): an anonymous read is not what a node does. As on a node it is
+#      sent only to the parent's addresses: the endpoints of the names the map
+#      rewrites into a project of the origin, and the origin itself. A name that
+#      keeps its own registry is read without a login.
 #   4. Per image (tools/guards/cmd/image-path probe): the manifest of the tag,
 #      the linux/amd64 child, then the config AND every layer by HEAD.
 #        - a blob of a PROXY project that answers 404 is "not cached yet". Two
@@ -120,6 +123,17 @@
 #          image the list does not hold (never probed: this check passes, and
 #          at the fire its Pod stays in ImagePullBackOff when one of its blobs
 #          is one only a GET fills);
+#        - a blob the cache does not hold yet is answered only when the cache has
+#          fetched it whole: minutes for a large layer. That request is HELD, never
+#          cut and sent again (a cut can throw the fetch away), up to
+#          PROBE_FILL_WAIT an image; the PASS line then says "was still filling".
+#          A blob that answered 404 is then read again for up to once more that
+#          time. No answer by then is STILL FILLING, which is not the same as not
+#          served: the line names a blob that answered 404, or says that nothing
+#          is known to be missing; run the check again. After the first
+#          such image the others wait only PROBE_TIMEOUT, so a cache that answers
+#          nobody ends the run instead of holding it for hours. A registry that
+#          cannot be reached, and one that answers "not there", are named at once;
 #        - an index served with its linux/amd64 child unknown is a DAMAGED CACHE
 #          ENTRY, the repository named. Only a registry-side repair helps
 #          (story SOV-162); this check deletes nothing;
@@ -133,14 +147,37 @@
 #   HW_TFVARS=<tofu.auto.tfvars.json> [HARBOR_ROBOT_TOKEN=...] scripts/check-mothership-proxy-image-path.sh
 #   scripts/check-mothership-proxy-image-path.sh --images <file>      # a targeted list (still needs HW_TFVARS)
 #   scripts/check-mothership-proxy-image-path.sh --list-only [--first-party] [--root <dir>] [--sources "kit raw org k3s phase0"]
+#   scripts/check-mothership-proxy-image-path.sh --release <candidate id> [--list-only] [--root <dir>]
+#                                                                     # the list signed with that candidate
+#   scripts/check-mothership-proxy-image-path.sh --list-only --release-list <candidate id> [--root <dir>]
+#                                                                     # the list as the release train signs it
+#   HARBOR_ROBOT_TOKEN=... scripts/check-mothership-proxy-image-path.sh --fill --release <candidate id> --root <dir>
+#                                                                     # no installation yet: see --fill below
 #   scripts/check-mothership-proxy-image-path.sh --resolve <ref>      # the node's resolution of one ref
 #   scripts/check-mothership-proxy-image-path.sh --self-test          # stand-in registry and a fixture kit
 # Needs bash, jq, yq (v4), helm and Go (the list and the probe), curl (self-test).
-# Env: PROBE_PARALLEL (4), PROBE_TIMEOUT (25s), PROBE_FILL_WAIT (10m),
+# Env: PROBE_PARALLEL (4), PROBE_TIMEOUT (25s: an answer later than this was a fill), PROBE_FILL_WAIT (10m),
 #      PROBE_FILL_EVERY (20s), PROBE_FILL_MAX_BYTES (16777216),
 #      ORIGIN_REGISTRY_URL (https://harbor.openova.io),
 #      MIRROR_TF, CLOUDINIT, HARBOR_ROBOT_USER,
-#      KIT_VALUE_SETS (see check-freshprov-image-registry.sh).
+#      KIT_VALUE_SETS (see check-freshprov-image-registry.sh);
+#      with --release: RELEASE_ORIGIN (ghcr.io), RELEASE_CANDIDATES
+#      (openova-io/release-candidates), ORAS and COSIGN (the programs, else PATH).
+# --release (SOV-638): the train builds the list of a candidate once and signs it
+# with the release key (tools/guards/cmd/release-publish, stage and images); this
+# reads it instead of building it anew. It must verify with
+# keys/release-cosign.pub, be the list of that candidate, and name the commit
+# that --root stands on. A list that does not is refused (exit 2) and never
+# replaced by one built here. A candidate staged before the train wrote lists has
+# none: the run says so and builds the list, from a tree of that candidate alone.
+# --fill (SOV-639): the same walk before any installation exists, run by the job
+# fill of release-train.yaml. Asking the cache for a layer is what fills it, so a
+# release that was walked once lies ready for the first create. The address is the
+# one the tree of --root gives a new installation (projectRegistry of its
+# provider's adapter); the variables document is the one of the module's test with that
+# address in it. A name without a proxy at the parent keeps its own registry.
+# The login is the pull-only one of a node; any other user name is refused (exit
+# 2), so that a robot that may push never travels this way.
 # Exit: 0 every image resolved whole; 1 at least one failed; 2 nothing could be
 #       judged (no credential, no variables document, a source without image
 #       or with a line that is none, a list that could not be built).
@@ -157,6 +194,7 @@ PROBE_FILL_EVERY="${PROBE_FILL_EVERY:-20s}"
 PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
+CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/$(basename "$(dirname "$MIRROR_TF")")/origin_registry.go"
 # shellcheck source=scripts/lib/image-origin.sh
 . "${SCRIPT_DIR}/lib/image-origin.sh"
 FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
@@ -165,22 +203,33 @@ FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
 # a flow collection or an unfilled placeholder is none.
 IMAGE_REF_RE='^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 
-IMAGES_FILE=""; MODE="probe"; RESOLVE_REF=""; FIRST_PARTY=0; LIST_ROOT="$REPO_ROOT"
-LIST_SOURCES="kit raw org k3s phase0"
+IMAGES_FILE=""; MODE="probe"; RESOLVE_REF=""; FIRST_PARTY=0; FILL=0; LIST_ROOT="$REPO_ROOT"
+LIST_SOURCES="kit raw org k3s phase0"; RELEASE=""; RELEASE_LIST=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --images) IMAGES_FILE="${2:?--images needs a file}"; shift 2 ;;
     --parallel) PROBE_PARALLEL="${2:?--parallel needs N}"; shift 2 ;;
     --list-only) MODE="list"; shift ;;
     --first-party) FIRST_PARTY=1; shift ;;
+    --fill) FILL=1; shift ;;
     --root) LIST_ROOT="$(cd "${2:?--root needs a folder}" && pwd)" || exit 2; shift 2 ;;
     --sources) LIST_SOURCES="${2:?--sources needs a list}"; shift 2 ;;
+    --release) RELEASE="${2:?--release needs a candidate id}"; shift 2 ;;
+    --release-list) RELEASE_LIST="${2:?--release-list needs a candidate id}"; shift 2 ;;
     --resolve) MODE="resolve"; RESOLVE_REF="${2:?--resolve needs an image ref}"; shift 2 ;;
     --self-test) MODE="self-test"; shift ;;
     -h|--help) sed -n '2,100p' "$0"; exit 0 ;;
     *) echo "usage error: unknown argument '$1' (see --help)" >&2; exit 2 ;;
   esac
 done
+# The list of a release is whole: no option that reduces or replaces it goes with it.
+if [ -n "${RELEASE}${RELEASE_LIST}" ]; then
+  if { [ -n "$RELEASE" ] && [ -n "$RELEASE_LIST" ]; } || { [ -n "$RELEASE_LIST" ] && [ "$MODE" != "list" ]; } \
+     || { [ "$MODE" != "list" ] && [ "$MODE" != "probe" ]; } \
+     || [ -n "$IMAGES_FILE" ] || [ "$FIRST_PARTY" = "1" ] || [ "$LIST_SOURCES" != "kit raw org k3s phase0" ] || [ -n "${KIT_VALUE_SETS:-}" ]; then
+    echo "usage error: --release goes with --list-only and --root alone, --release-list with --list-only (not with --images, --sources, --first-party or KIT_VALUE_SETS: the list of a release is whole)" >&2; exit 2
+  fi
+fi
 CLOUDINIT="${CLOUDINIT:-${LIST_ROOT}/infra/providers/_shared/cloudinit-control-plane.tftpl}"
 VALUE_SETS="${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}"
 
@@ -230,6 +279,13 @@ hosted_rewrites() {
        r && /^    "[^"]*" = \{$/ {h = $1; next}
        r && /^      "/ {s = $0; sub(/^ +/, "", s); i = index(s, "\" "); v = substr(s, i + 1); sub(/^ *= */, "", v); print "[" h "," substr(s, 1, i) "," v "]"}' "$1" \
     | jq -s -e 'reduce .[] as $x ({}; .[$x[0]][$x[1]] = $x[2])'
+}
+
+# fill_document <document.json> <address> — the document of a new installation
+# whose machines pull through the cache at <address>.
+fill_document() {
+  jq -e --arg a "$2" '(.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson) as $e | ($e["ghcr.io"] // error("no ghcr.io")) as $parent
+    | .ORIGIN_PROXY_ENDPOINTS_JSON = ($e | with_entries(.value = (if .value == $parent then $a else "https://" + .key end)) | tojson)' "$1"
 }
 
 # node_map <document.json> <main.tf> [1] — the node registry map (`mirrors`)
@@ -420,6 +476,41 @@ leave_to_origin() {
   [ "$n" -eq 0 ] || echo "  ℹ not carried by the parent registry, fetched at their origin: ${n} image(s) above the size limit:${names}"
 }
 
+# release_commit <candidate id> — the commit --root stands on, which must be the
+# candidate's: its id ends in the first seven characters.
+release_commit() {
+  local head
+  head="$(git -C "$LIST_ROOT" rev-parse HEAD 2>/dev/null)" \
+    || { echo "IMAGE-PATH FAIL 0/0: the commit of the tree given by --root cannot be read, so the candidate ${1} cannot be held against it" >> "${WORK}/counts"; return 2; }
+  [ "${1##*-}" = "${head:0:7}" ] \
+    || { echo "IMAGE-PATH FAIL 0/0: the tree given by --root is at the commit ${head}, not at the one of the candidate ${1}" >> "${WORK}/counts"; return 2; }
+  echo "$head"
+}
+
+# take_image_list <out> — the list of the run: the signed one of --release, else
+# (no --release, or a candidate that has none) the one built here. 2 on a refusal.
+take_image_list() {
+  local out="$1" bin="${WORK}/release-publish" head got
+  if [ -z "$RELEASE" ]; then build_image_list "$out"; return $?; fi
+  : > "${WORK}/counts"
+  head="$(release_commit "$RELEASE")" || return 2
+  if ! ( cd "${REPO_ROOT}/tools/guards" && go build -o "$bin" ./cmd/release-publish ) >"${WORK}/build.log" 2>&1; then
+    { echo "IMAGE-PATH FAIL 0/0: cannot build tools/guards/cmd/release-publish (needs Go):"; sed 's/^/  /' "${WORK}/build.log"; } >> "${WORK}/counts"; return 2
+  fi
+  if ! got="$("$bin" images -candidate "$RELEASE" -origin "${RELEASE_ORIGIN:-ghcr.io}" -candidates "${RELEASE_CANDIDATES:-openova-io/release-candidates}" \
+       -key "${REPO_ROOT}/keys/release-cosign.pub" -oras "${ORAS:-oras}" -cosign "${COSIGN:-cosign}" -dest "$out" 2>"${WORK}/release.log")"; then
+    echo "IMAGE-PATH FAIL 0/0: the image list of the candidate ${RELEASE} is refused: $(tail -n 1 "${WORK}/release.log" | sed 's/^::error:://')" >> "${WORK}/counts"; return 2
+  fi
+  case "$got" in
+    "commit=${head}")
+      echo "  ℹ the image list signed with the candidate ${RELEASE}: $(wc -l < "$out") image(s), $(grep -cE "$FIRST_PARTY_RE" "$out") first-party" >> "${WORK}/counts" ;;
+    commit=none)
+      build_image_list "$out" || return 2
+      echo "  ℹ the candidate ${RELEASE} has no signed image list: built here from its tree" >> "${WORK}/counts" ;;
+    *) echo "IMAGE-PATH FAIL 0/0: the image list of the candidate ${RELEASE} is of another commit (${got#commit=}) than the tree given by --root (${head})" >> "${WORK}/counts"; return 2 ;;
+  esac
+}
+
 # probe <list> — the walk of every image; the summary line is the tool's.
 run_probe() {
   PROBE_USER="$1" PROBE_TOKEN="$2" "$TOOL" probe -parallel "$PROBE_PARALLEL" -timeout "$PROBE_TIMEOUT" \
@@ -508,6 +599,25 @@ if [ "$MODE" = "self-test" ]; then
   expect "  the /v2/ ping the old check trusted answers 200 all the same" 0 0 "^200$" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${fport}/v2/")"
   out="$(pr ghcr.io/filling/app:1)"; rc=$?
   expect "layers not cached yet, then filled -> PASS, and it says so" 0 "$rc" "^PASS ghcr.io/filling/app:1 .*(was not cached yet: filled after" "$out"
+  out="$(PROBE_TIMEOUT=500ms pr ghcr.io/slowfill/app:1)"; rc=$?
+  expect "a layer answered only once the cache fetched it -> held, PASS, and it says so" 0 "$rc" "^PASS ghcr.io/slowfill/app:1 .*(was still filling: answered after" "$out"
+  out="$(PROBE_TIMEOUT=500ms PROBE_FILL_WAIT=1s pr ghcr.io/neveranswer/app:1)"; rc=$?
+  expect "a layer not answered within the fill time -> STILL FILLING" 1 "$rc" "^IMAGE-PATH FAIL 1/1: ghcr.io/neveranswer/app:1 (STILL FILLING)$" "$out"
+  fr="${WORK}/fill-root"; mkdir -p "$fr/$(dirname "$CACHE_SOURCE")"
+  fill() { printf '%s\n' "$@" > "${WORK}/fill-images"
+    env -u HW_TFVARS HARBOR_ROBOT_USER='robot$openova-bot' HARBOR_ROBOT_TOKEN=stub-node-token bash "$0" --fill --root "$fr" --images "${WORK}/fill-images" 2>&1; }
+  echo "const projectRegistry = \"http://127.0.0.1:${fport}\"" > "$fr/$CACHE_SOURCE"
+  out="$(fill ghcr.io/healthy/app:16)"; rc=$?
+  expect "--fill walks the cache the tree names, without a document of an installation" 0 "$rc" "^IMAGE-PATH PASS 1 images" "$out"
+  out="$(fill ghcr.io/healthy/app:16 ghcr.io/openova-io/openova/gone:1)"; rc=$?
+  expect "  an image that the origin lacks is refused and named" 1 "$rc" "^IMAGE-PATH FAIL 1/2: ghcr.io/openova-io/openova/gone:1 (MISSING AT THE ORIGIN)$" "$out"
+  expect "  a name without a proxy at the parent keeps its own registry" 0 0 "^https://xpkg.upbound.io http://c.example.test$" \
+    "$(fill_document "$HWDOC" http://c.example.test | jq -r '.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson | .["xpkg.upbound.io"] + " " + .["quay.io"]')"
+  out="$(env -u HW_TFVARS HARBOR_ROBOT_USER='robot$openova-warmup' HARBOR_ROBOT_TOKEN=stub-node-token bash "$0" --fill --root "$fr" --images "${WORK}/fill-images" 2>&1)"; rc=$?
+  expect "  a login other than the node's pull-only one -> exit 2, nothing is read" 2 "$rc" "^IMAGE-PATH FAIL 0/0: --fill reads with the node's pull-only login" "$out"
+  echo "package fixture" > "$fr/$CACHE_SOURCE"
+  out="$(fill ghcr.io/healthy/app:16)"; rc=$?
+  expect "  a tree that names no cache -> exit 2, no pass" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no address of the cache" "$out"
   out="$(PROBE_FILL_WAIT=2s pr ghcr.io/neverfill/app:1)"; rc=$?
   expect "layers not cached yet and never filled -> FAIL" 1 "$rc" "^IMAGE-PATH FAIL 1/1: ghcr.io/neverfill/app:1 (NEVER FILLED)$" "$out"
   out="$(PROBE_FILL_WAIT=1s pr ghcr.io/getfill/app:1)"; rc=$?
@@ -820,21 +930,109 @@ YAML
   notimg kit "clusters/_template/bootstrap-kit/02-fixture-base.yaml" "---"
   cp "${WORK}/base.keep" "$F/clusters/_template/bootstrap-kit/02-fixture-base.yaml"
 
+  echo "== self-test: the parts of a chart are fetched once for all sets of values =="
+  # A helm in front of the real one that logs each fetch. `part` can be built, `gone` cannot.
+  RH="$(command -v helm)"; mkdir -p "${WORK}/hbin" "$F/platform/part/lib/templates" "$F/platform/part/chart/templates" "$F/platform/gone/chart/templates"
+  printf '#!/usr/bin/env bash\nif [ "${1:-} ${2:-}" = "dependency build" ]; then echo "${PWD##*/platform/}" >> "%s"; fi\nexec "%s" "$@"\n' "${WORK}/fetches" "$RH" > "${WORK}/hbin/helm"; chmod +x "${WORK}/hbin/helm"
+  printf 'apiVersion: v2\nname: part-lib\nversion: 1.0.0\n' > "$F/platform/part/lib/Chart.yaml"
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: part-lib\n' > "$F/platform/part/lib/templates/cm.yaml"
+  printf 'apiVersion: v2\nname: bp-part\nversion: 1.0.0\ndependencies:\n  - name: part-lib\n    version: 1.0.0\n    repository: file://../lib\n' > "$F/platform/part/chart/Chart.yaml"
+  sed 's/bp-part/bp-gone/; s#file://../lib#file://../absent#' "$F/platform/part/chart/Chart.yaml" > "$F/platform/gone/chart/Chart.yaml"
+  for img in part gone; do
+    # shellcheck disable=SC2059
+    printf "${pod}"'    - image: ghcr.io/openova-io/openova/fixture-%s:1\n' "$img" > "$F/platform/$img/chart/templates/pod.yaml"
+    # The value `set` differs from set to set: a chart with the same values in both is rendered once.
+    sed "s/bp-fixture/bp-$img/g; s/fixture-base/fixture-$img/g; s/^    enabled: true\$/&\n    set: \"\${FIXTURE_ENABLED:-false}\"/" "$F/clusters/_template/bootstrap-kit/02-fixture-base.yaml" > "$F/clusters/_template/bootstrap-kit/9-$img.yaml"
+  done
+  cp "$F/clusters/_template/bootstrap-kit/kustomization.yaml" "${WORK}/kust.keep"; : > "${WORK}/fetches"
+  echo '  - 9-part.yaml' >> "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+  out="$(PATH="${WORK}/hbin:$PATH" ls1)"; rc=$?
+  expect "a chart with a part renders for both sets" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-part:1$" "$out"
+  expect "  and its part is fetched once" 0 "$rc" "^1$" "$(grep -c '^part/chart$' "${WORK}/fetches")"
+  echo '  - 9-gone.yaml' >> "$F/clusters/_template/bootstrap-kit/kustomization.yaml"; : > "${WORK}/fetches"
+  out="$(PATH="${WORK}/hbin:$PATH" ls1)"; rc=$?
+  expect "a part that cannot be fetched FAILS the list" 2 "$rc" "its dependencies could not be built" "$out"
+  expect "  and is not fetched again for the second set (one fetch, and one more with the repositories added)" 2 "$rc" "^2$" "$(grep -c '^gone/chart$' "${WORK}/fetches")"
+  { cat "${WORK}/kust.keep"; echo '  - 9-part.yaml'; } > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+
+  echo "== self-test: the list signed with a release is read, and one that does not fit is refused =="
+  git -C "$F" init -q && git -C "$F" -c user.name=fixture -c user.email=fixture@example.test -c commit.gpgsign=false commit -q --allow-empty -m fixture
+  at="$(git -C "$F" rev-parse HEAD)"; RC_ID="20260101T000000Z-${at:0:7}"; SR="${WORK}/signed"; mkdir -p "$SR"
+  ls1 2>/dev/null | grep -v '^  ℹ ' | LC_ALL=C sort -u > "$SR/built"
+  # Stand-ins: an origin that serves what $SR holds, and a cosign that finds the one
+  # manifest named in $SR/good signed, and only by the public key of this repository.
+  cat > "$SR/oras" <<'EOF'
+#!/usr/bin/env bash
+d="$(dirname "$0")"
+case "$1" in
+  resolve) [ -s "$d/manifest" ] || { echo "Error: failed to resolve digest: $2: not found" >&2; exit 1; }; echo "sha256:$(sha256sum < "$d/manifest" | cut -d' ' -f1)" ;;
+  manifest) cat "$d/manifest" ;;
+  blob) cat "$d/images" ;;
+  *) exit 9 ;;
+esac
+EOF
+  cat > "$SR/cosign" <<'EOF'
+#!/usr/bin/env bash
+d="$(dirname "$0")"
+[ "$1 $2" = "verify --key" ] && [[ "$3" = */keys/release-cosign.pub ]] && [ "${*: -1}" = "ghcr.io/openova-io/release-candidates/catalyst-images@$(cat "$d/good")" ]
+EOF
+  chmod +x "$SR/oras" "$SR/cosign"
+  put() { # put: $SR/images becomes the candidate's list at the stand-in origin
+    printf '{"layers":[{"digest":"sha256:%s"}]}' "$(sha256sum < "$SR/images" | cut -d' ' -f1)" > "$SR/manifest"
+  }
+  sign() { echo "sha256:$(sha256sum < "$SR/manifest" | cut -d' ' -f1)" > "$SR/good"; }
+  rel() { ORAS="$SR/oras" COSIGN="$SR/cosign" PATH="${WORK}/hbin:$PATH" ls1 "$@"; }
+  out="$(ls1 --release-list "$RC_ID" 2>/dev/null | grep -v '^  ℹ ')"; rc=$?
+  expect "the list as the train signs it names its candidate" 0 "$rc" "^# candidate ${RC_ID}$" "$out"
+  expect "  and its commit" 0 "$rc" "^# commit ${at}$" "$out"
+  expect "  and below its three lines it is the list built here" 0 0 "^same$" "$(tail -n +4 <<< "$out" | cmp -s - "$SR/built" && echo same)"
+  printf '%s\n' "$out" > "$SR/images"; put; sign; : > "${WORK}/fetches"
+  rm -rf "$F/platform/part/chart/charts" "$F/platform/part/chart/Chart.lock"
+  out="$(rel --release "$RC_ID")"; rc=$?
+  expect "the signed list is read" 0 "$rc" "^  ℹ the image list signed with the candidate ${RC_ID}: $(wc -l < "$SR/built") image(s)" "$out"
+  expect "  and is identical to the one built here" 0 0 "^same$" "$(grep -v '^  ℹ ' <<< "$out" | cmp -s - "$SR/built" && echo same)"
+  expect "  and nothing is fetched or built for it" 0 "$rc" "^0$" "$(grep -c . "${WORK}/fetches")"
+  sed -i '4i ghcr.io/aaa/forged:1' "$SR/images"; put
+  out="$(rel --release "$RC_ID")"; rc=$?
+  expect "a list the release key did not sign is REFUSED" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the image list of the candidate ${RC_ID} is refused: .*does not verify with the release key" "$out"
+  lacks "  and none is built in its place" "source kit" "$out"
+  out="$(ls1 --release-list "$RC_ID" 2>/dev/null | grep -v '^  ℹ ' | sed '2s/20260101/20250101/')"; printf '%s\n' "$out" > "$SR/images"; put; sign
+  out="$(rel --release "$RC_ID")"; rc=$?
+  expect "a signed list of another candidate is REFUSED" 2 "$rc" "^IMAGE-PATH FAIL 0/0: .* is the image list of the candidate \"20250101T000000Z-${at:0:7}\", not of ${RC_ID}" "$out"
+  sed -i -e "2s/20250101/20260101/" -e "3s/.*/# commit ${at:0:7}$(printf '0%.0s' {1..33})/" "$SR/images"; put; sign
+  out="$(rel --release "$RC_ID")"; rc=$?
+  expect "a signed list of another commit than the tree's is REFUSED" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the image list of the candidate ${RC_ID} is of another commit" "$out"
+  out="$(rel --release 20260101T000000Z-0000000)"; rc=$?
+  expect "a tree that is not the candidate's is REFUSED" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the tree given by --root is at the commit ${at}, not at the one of the candidate" "$out"
+  rm "$SR/manifest"
+  out="$(rel --release "$RC_ID")"; rc=$?
+  expect "a candidate without a list has it built here, and the run says so" 0 "$rc" "^  ℹ the candidate ${RC_ID} has no signed image list: built here from its tree$" "$out"
+  expect "  the whole list" 0 0 "^same$" "$(grep -v '^  ℹ ' <<< "$out" | LC_ALL=C sort -u | cmp -s - "$SR/built" && echo same)"
+  out="$(rel --release "$RC_ID" --sources kit)"; rc=$?
+  expect "a reduced list of a release is a usage error" 2 "$rc" "^usage error: --release goes with" "$out"
+
   rm "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
   out="$(ls1)"; rc=$?
   expect "a source that yields no image FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'k3s' yielded no image" "$out"
   echo ""
   if [ "$st_fail" -ne 0 ]; then echo "SELF-TEST FAILED — the image-path check is broken." >&2; exit 1; fi
-  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, lists one image of each source, and fails a list that holds a line that is not an image reference."
+  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet and holds the request of one the cache is still fetching, walks the cache of a new installation before one exists, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, lists one image of each source, and fails a list that holds a line that is not an image reference, fetches the parts of a chart once for all sets of values, and reads the list signed with a release, refusing one whose signature, candidate or commit does not fit."
   exit 0
 fi
 
 # ─── List only ────────────────────────────────────────────────────────────
 LIST="${WORK}/images.txt"
 if [ "$MODE" = "list" ]; then
-  build_image_list "$LIST"; rc=$?
+  take_image_list "$LIST"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$RELEASE_LIST" ]; then head="$(release_commit "$RELEASE_LIST")"; rc=$?; fi
   cat "${WORK}/counts" >&2
   [ "$rc" -eq 0 ] || exit 2
+  if [ -n "$RELEASE_LIST" ]; then
+    # The form release-publish reads: its order is the one of the bytes.
+    printf '# catalyst-images/v1\n# candidate %s\n# commit %s\n' "$RELEASE_LIST" "$head"
+    LC_ALL=C sort -u "$LIST"
+    exit 0
+  fi
   cat "$LIST"
   exit 0
 fi
@@ -842,6 +1040,16 @@ fi
 # ─── The node's resolution table ──────────────────────────────────────────
 # The map the module builds from the installation's own variables document,
 # in its pre-fire view.
+if [ "$FILL" = "1" ]; then
+  [ "${HARBOR_ROBOT_USER:-$(node_user "$MIRROR_TF")}" = "$(node_user "$MIRROR_TF")" ] \
+    || { echo "IMAGE-PATH FAIL 0/0: --fill reads with the node's pull-only login ($(node_user "$MIRROR_TF")), HARBOR_ROBOT_USER names another one"; exit 2; }
+  cache="$(sed -n -E 's/^const projectRegistry = "(https?:\/\/[^"\/]+)"$/\1/p' "${LIST_ROOT}/${CACHE_SOURCE}" 2>/dev/null)"
+  [ -n "$cache" ] || { echo "IMAGE-PATH FAIL 0/0: no address of the cache (projectRegistry) in ${CACHE_SOURCE} of the tree given by --root"; exit 2; }
+  tftest_document "$(dirname "$MIRROR_TF")/tests/multi_region.tftest.hcl" > "${WORK}/module-doc.json" \
+    && fill_document "${WORK}/module-doc.json" "$cache" | jq -s -e '{variables: (.[0] | objects)}' > "${WORK}/fill.json" \
+    || { echo "IMAGE-PATH FAIL 0/0: could not build the variables document of a new installation from the module's test"; exit 2; }
+  HW_TFVARS="${WORK}/fill.json"
+fi
 [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ] \
   || { echo "IMAGE-PATH FAIL 0/0: no variables document (set HW_TFVARS to the installation's tofu.auto.tfvars.json; the node registry map is built from its .variables)"; exit 2; }
 jq -e '.variables | objects' "$HW_TFVARS" > "${WORK}/variables.json" 2>/dev/null \
@@ -859,7 +1067,7 @@ if [ -n "$IMAGES_FILE" ]; then
   sed '/^$/d' "$IMAGES_FILE" | sort -u > "$LIST"
   leave_to_origin "$LIST" || exit 2
 else
-  build_image_list "$LIST"; rc=$?
+  take_image_list "$LIST"; rc=$?
   cat "${WORK}/counts"
   [ "$rc" -eq 0 ] || exit 2
 fi
