@@ -63,9 +63,12 @@ RUN git init -q \
 # ─── Stage 1: build the Agenity web UI (mirrors public Containerfile S1) ───
 FROM docker.io/library/node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web-builder
 WORKDIR /build/web
-COPY --from=agenity-src /src/web/package.json /src/web/package-lock.json ./
+# npm ci runs the install scripts of the packages: never as root.
+RUN chown node:node /build/web
+USER node
+COPY --from=agenity-src --chown=node:node /src/web/package.json /src/web/package-lock.json ./
 RUN npm ci --prefer-offline
-COPY --from=agenity-src /src/web/ ./
+COPY --from=agenity-src --chown=node:node /src/web/ ./
 # Build with production API path (no proxy prefix needed — same-origin).
 RUN npm run build
 
@@ -108,12 +111,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" \
     -o /usr/local/bin/agent-model-trial ./cmd/agent-model-trial
 
 # ─── Stage 4: runtime image (mirrors public Containerfile S3) ──────────────
+# In three parts: the base, the programs of the agents installed on it by a user without
+# rights, and the image itself, which takes only their folder.
 # ubuntu 22.04 + podman (rootless-in-pod ContainerRuntime) + the chepherd
 # daemon binary + the Astro web UI + the catalog, then overlay openova-mcp.
 # ENTRYPOINT is chepherd-entrypoint and ports 8080/9090 are EXPOSEd — the
 # bp-agenity chart's StatefulSet (`chepherd run --headless --listen ...`)
 # depends on exactly this contract.
-FROM docker.io/library/ubuntu:jammy-20261214.1@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+FROM docker.io/library/ubuntu:jammy-20261214.1@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS runtime-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -163,15 +168,26 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
 # OpenCode comes as its "baseline" program, by name. The package @opencode/cli would choose
 # in its install script by the processor of the machine that BUILDS the image, and the
 # program for newer processors (AVX2) does not start on an older one. The baseline runs on both.
+#
+# npm ci runs the install script of claude-code. It runs as nobody and in a stage of its
+# own, so it can change nothing in the image but its own folder.
+FROM runtime-base AS agent-tools
+RUN chown nobody:nogroup /opt/agent-tools
+USER nobody
+ENV HOME=/tmp/nobody
 COPY products/agenity/agent-tools/package.json products/agenity/agent-tools/package-lock.json /opt/agent-tools/
-RUN cd /opt/agent-tools \
- && npm ci --omit=optional --no-audit --no-fund \
- # agentcatalog's claude-code row expects the binary at /usr/bin/claude.
- && ln -sf /opt/agent-tools/node_modules/.bin/claude /usr/bin/claude \
- && ln -sf /opt/agent-tools/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode \
- && /usr/bin/claude --version \
- && HOME=/tmp/try opencode --version \
- && rm -rf /tmp/try
+RUN cd /opt/agent-tools && npm ci --omit=optional --no-audit --no-fund \
+ && node_modules/.bin/claude --version \
+ && node_modules/@opencode/cli-linux-x64-baseline/bin/opencode --version
+
+FROM runtime-base
+# A copy from a stage keeps the owner that the file has there, and the user 1000 of the page's
+# stage is the user of the agents here. So every copy gives its files to root: an agent can start
+# its programs and not change them, nor the page that the daemon serves to a person's browser.
+COPY --chown=0:0 --from=agent-tools /opt/agent-tools /opt/agent-tools
+# agentcatalog's claude-code row expects the binary at /usr/bin/claude.
+RUN ln -sf /opt/agent-tools/node_modules/.bin/claude /usr/bin/claude \
+ && ln -sf /opt/agent-tools/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode
 # Neither replaces itself by a newer one at run time: the agents get the daemon's environment.
 ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
 
@@ -183,19 +199,19 @@ RUN useradd -m -u 1000 -s /bin/bash chepherd \
     && echo "chepherd:100000:65536" >> /etc/subuid \
     && echo "chepherd:100000:65536" >> /etc/subgid
 
-COPY --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
-COPY --from=web-builder /build/web/dist          /app/web/dist
-COPY --from=go-builder  /build/catalog            /app/catalog
-COPY --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
-COPY --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
+COPY --chown=0:0 --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
+COPY --chown=0:0 --from=web-builder /build/web/dist          /app/web/dist
+COPY --chown=0:0 --from=go-builder  /build/catalog            /app/catalog
+COPY --chown=0:0 --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
+COPY --chown=0:0 --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
 # The help and the messages of the program name the command agenity.
 RUN chmod +x /usr/local/bin/chepherd-entrypoint \
  && ln -s chepherd /usr/local/bin/agenity
 
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).
-COPY --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
-COPY --from=mcp-builder /usr/local/bin/agent-model-trial /usr/local/bin/agent-model-trial
+COPY --chown=0:0 --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
+COPY --chown=0:0 --from=mcp-builder /usr/local/bin/agent-model-trial /usr/local/bin/agent-model-trial
 
 # Podman storage config for rootless inside container.
 RUN mkdir -p /home/chepherd/.config/containers && \
@@ -211,7 +227,8 @@ VOLUME ["/home/chepherd/.local/state/chepherd"]
 
 EXPOSE 8080 9090
 
-# Run as root inside the container — chepherd-entrypoint chowns the state
-# volume, optionally loads the agent image into the in-pod podman storage,
-# then `exec`s the daemon (`chepherd run …`).
+# The user chepherd, by number, so that Kubernetes can tell it is not root. The
+# entrypoint needs no root: it loads an agent image where one is mounted (never in
+# a Pod of the chart), then `exec`s the daemon (`chepherd run …`).
+USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/chepherd-entrypoint"]

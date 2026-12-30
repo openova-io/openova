@@ -545,17 +545,6 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Run the daemon + the forked claude-code agents as the SAME non-root uid so the
-# agent can read the per-session .mcp.json the daemon writes (#4111). chepherd
-# forks agents as uid 1000 (the "chepherd" user); pinning the pod there avoids
-# the root-owned-0700 session-dir EACCES that otherwise kills every spawn.
-# fsGroup makes the CSI state/repo PVCs group-writable for the non-root daemon.
-podSecurityContext:
-  runAsNonRoot: true
-  runAsUser: 1000
-  runAsGroup: 1000
-  fsGroup: 1000
-
 # ── The model trial ───────────────────────────────────────────────────────
 # Measures open models of the model gateway as the model of the coding agent:
 # the same tasks with each, and a table of the share solved, the time and the
