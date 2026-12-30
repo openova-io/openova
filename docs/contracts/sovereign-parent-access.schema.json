@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The parent's access, as an installation reports it to its owner",
-  "description": "The field parentAccess of GET /api/v1/sovereign/cutover/status. The installation reads these facts about itself with its own service account. The field is absent before the cutover began; the event stream never carries it. A fact that could not be read is not-read with its reason in why, never out: a reader treats a missing region, a missing fact and a value it does not know as not-read. The report is the installation's own word; the acceptance suite holds it against the clusters while a login to them exists. Readers ignore a field they do not know; a field is only ever added.",
+  "description": "The field parentAccess of GET /api/v1/sovereign/cutover/status. The installation reads these facts about itself with its own service account. The field is absent before the cutover began; the event stream never carries it. A fact that could not be read is not-read with its reason in why, never out: a reader treats a missing region, a missing fact and a value it does not know as not-read. The report is the installation's own word; the acceptance suite holds it against the clusters while a login to them exists. Readers ignore a field they do not know; a field is only ever added. This schema is closed (additionalProperties: false) so that the producer's test finds every field in it: a reader does not validate an answer with it as a closed schema, because a newer installation may send more.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -90,7 +90,46 @@
         "account": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The account that the parent signs in with.",
+          "description": "The account that the parent signs in with, parent-bootstrap.",
+          "required": [
+            "state",
+            "readAt"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "in",
+                "out",
+                "not-read"
+              ]
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When this fact was read."
+            },
+            "why": {
+              "type": "string",
+              "description": "In plain words, what stands behind a state that is not out (or current)."
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not-read"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "why"
+            ]
+          }
+        },
+        "handoverAccount": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Each further region, never the first one: the first login of the account handover-peer, which the region made for the first region at its first boot and which the parent was given too. in: it is there, and so it is good. Judged by the Secret's name alone. An answer about a further region without this fact is to be read as not-read.",
           "required": [
             "state",
             "readAt"
@@ -129,7 +168,7 @@
         "addresses": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The first region only.",
+          "description": "The first region only. The addresses of the parent that the units of the first boot are set to let in: the setting as it was committed, not the cloud's firewall, which this fact does not measure.",
           "required": [
             "state",
             "readAt"
@@ -158,6 +197,11 @@
                 "minimum": 0
               },
               "description": "Per unit of the first boot, how many addresses of the parent it lets in."
+            },
+            "setAt": {
+              "type": "string",
+              "format": "date-time",
+              "description": "When the newest of these settings reached the cluster."
             }
           },
           "if": {
@@ -176,7 +220,7 @@
         "pullSecrets": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Pull Secrets that count as holding a login of the parent's registry: how many and their names. Judged by metadata; no Secret's data is read.",
+          "description": "Whether the region's pull Secret counts as holding a login of the parent's registry. One Secret is looked at, the one that secret names; the copies in other namespaces follow it. No other Secret is looked at. Judged by metadata; no Secret's data is read.",
           "required": [
             "state",
             "readAt",
@@ -199,6 +243,10 @@
             "why": {
               "type": "string",
               "description": "In plain words, what stands behind a state that is not out (or current)."
+            },
+            "secret": {
+              "type": "string",
+              "description": "The Secret that was looked at, as namespace/name. Absent where there is none to look at."
             },
             "count": {
               "type": "integer",
@@ -227,7 +275,7 @@
         "requests": {
           "type": "object",
           "additionalProperties": false,
-          "description": "From the access log of the region's API.",
+          "description": "From the access log of the region's API. After the release: out only when the log goes back to the release and shows ten minutes or more without a call that was let in, or when proof says so and the present log holds no such call; else not-read.",
           "required": [
             "state",
             "readAt",
@@ -263,11 +311,12 @@
             "coveredFrom": {
               "type": "string",
               "format": "date-time",
-              "description": "The first and the last line that the API's log still held."
+              "description": "The begin of the API's log as it was read, rounded up to the second. It is asked for from ten minutes before since on. After since: what came between is not known."
             },
             "coveredTo": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "description": "The last line of the log as it was read."
             },
             "count": {
               "type": "integer",
@@ -283,6 +332,72 @@
               "type": "string",
               "format": "date-time",
               "description": "The last of them."
+            },
+            "proof": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The silence after the release as the cutover's record holds it. The console's API writes it once per region, in the reading that shows it, and never writes over it.",
+              "required": [
+                "since",
+                "until",
+                "count"
+              ],
+              "properties": {
+                "since": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "The release of the parent."
+                },
+                "until": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "The end of the log that showed the silence, ten minutes or more after since."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The parent's requests in that time. Each of them was refused."
+                }
+              }
+            },
+            "sinceThen": {
+              "description": "Beside proof only: what the present log says of the time after proof.until. not-read: the log that is there now begins later. in: the parent was let in.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "readAt"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "in",
+                    "out",
+                    "not-read"
+                  ]
+                },
+                "readAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "When this fact was read."
+                },
+                "why": {
+                  "type": "string",
+                  "description": "In plain words, what stands behind a state that is not out (or current)."
+                }
+              },
+              "if": {
+                "properties": {
+                  "state": {
+                    "const": "not-read"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "why"
+                ]
+              }
             }
           },
           "if": {

@@ -2,6 +2,7 @@ package parentaccess
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,9 @@ import (
 const (
 	accountNS   = "kube-system"
 	accountName = "parent-bootstrap"
+	// peerToken is the first login of the account handover-peer, made at the
+	// first boot of a further region. It is good for as long as it is there.
+	peerToken = "handover-peer-token" // #nosec G101 -- the name of a Secret
 
 	varsNS   = "flux-system"
 	varsName = "sovereign-variables"
@@ -44,13 +48,19 @@ const (
 	// dropSlack is the clock difference between the writer of the annotation
 	// and the API server that dates the write.
 	dropSlack = 2 * time.Minute
+	// logMargin is how much of the log before the release is asked for. The
+	// API is asked for its health several times a minute, so that each stretch
+	// of this length holds a line.
+	logMargin = 10 * time.Minute
 )
 
 // unitInputs names, for each unit of the first boot, the input that lists the
 // addresses the parent reaches the installation's cloud from.
 var unitInputs = map[string]string{"provisioner-access": "provisioner_cidrs"}
 
-// Routes are the routes of the API that only the parent calls (parentcall).
+// Routes are the routes of the API that only the parent calls (parentcall). The
+// hand-over sign-in is not one of them: a person's browser opens it with a
+// token that the parent signed, and from the release on it answers 401.
 var Routes = []string{
 	"/api/v1/internal/deployments/import",
 	"/api/v1/internal/jobs/import",
@@ -67,10 +77,11 @@ type record struct {
 	units    string
 	since    time.Time // the release of the parent, or before it the start of the cutover
 	released bool
+	status   map[string]string
 }
 
 func recordOf(status map[string]string) record {
-	r := record{units: status[unitsKey]}
+	r := record{units: status[unitsKey], status: status}
 	if at, err := time.Parse(time.RFC3339, status[releaseStep+"finishedAt"]); err == nil && status[releaseStep+"result"] == "success" {
 		r.since, r.released = at, true
 	} else if at, err := time.Parse(time.RFC3339, status["cutoverStartedAt"]); err == nil {
@@ -107,17 +118,28 @@ func (r reader) notRead(what string, err error) Fact {
 
 var errContent = errors.New("unexpected content")
 
-func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold) {
-	out := Region{Region: name, Primary: primary, Account: r.account(ctx), Requests: r.requests(ctx), Rows: r.rows(ctx)}
+// region also gives the silence that this reading proves and that is not on
+// record yet, or nil.
+func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold, *Silence) {
+	out := Region{Region: name, Primary: primary, Account: r.account(ctx), Rows: r.rows(ctx)}
+	q, fresh := r.requests(ctx)
+	out.Requests = q
 	hold := Hold{ReadAt: stamp(r.at)}
 	vars, err := r.configMap(ctx, varsNS, varsName)
 	if err != nil {
 		f := r.notRead("the installation's variables", err)
 		out.PullSecrets = PullSecrets{Fact: f, Names: []string{}}
 		hold.NotRead = f.Why
+		fresh = nil // nothing says whose silence it is
 	} else {
 		if key := vars["SOVEREIGN_REGION_KEY"]; key != "" {
 			out.Region = key
+			if s := r.rec.silence(key, r.at); s != nil {
+				fresh = nil // it is written once
+				out.Requests.stand(s, r.at)
+			}
+		} else {
+			fresh = nil
 		}
 		out.PullSecrets = r.pullSecrets(ctx, vars)
 		if v := vars["HANDOVER_HOLD_SECONDS"]; v != "" {
@@ -129,8 +151,11 @@ func (r reader) region(ctx context.Context, name string, primary bool) (Region, 
 	if primary {
 		a := r.addresses(ctx)
 		out.Addresses = &a
+	} else {
+		f := r.handoverAccount(ctx)
+		out.HandoverAccount = &f
 	}
-	return out, hold
+	return out, hold, fresh
 }
 
 func (r reader) configMap(ctx context.Context, ns, name string) (map[string]string, error) {
@@ -152,6 +177,19 @@ func (r reader) account(ctx context.Context) Fact {
 	return r.fact(In, "the account that the parent signs in with is still there")
 }
 
+// handoverAccount asks whether the first login of the region's hand-over
+// account is still there: its name and metadata, never the login itself.
+func (r reader) handoverAccount(ctx context.Context) Fact {
+	_, err := r.secretMeta(ctx, accountNS, peerToken)
+	switch {
+	case apierrors.IsNotFound(err):
+		return r.fact(Out, "")
+	case err != nil:
+		return r.notRead("the hand-over account of this region", err)
+	}
+	return r.fact(In, "the first login of this region's hand-over account, which the parent was given too, is still good")
+}
+
 func (r reader) addresses(ctx context.Context) Addresses {
 	var units []string
 	if json.Unmarshal([]byte(r.rec.units), &units) != nil || units == nil {
@@ -159,27 +197,37 @@ func (r reader) addresses(ctx context.Context) Addresses {
 	}
 	counts := map[string]int{}
 	open := 0
+	var set time.Time
 	for _, u := range units {
 		input, known := unitInputs[u]
 		if !known {
 			return Addresses{Fact: r.fact(NotRead, "nothing says where the unit "+u+" lists its addresses")}
 		}
-		data, err := r.configMap(ctx, unitNS, u+"-inputs")
+		cm, err := r.core.CoreV1().ConfigMaps(unitNS).Get(ctx, u+"-inputs", metav1.GetOptions{})
 		if err != nil {
 			return Addresses{Fact: r.notRead("the settings of the unit "+u, err)}
 		}
 		var inputs map[string]json.RawMessage
 		var list []any
-		if json.Unmarshal([]byte(data[unitKey]), &inputs) != nil || json.Unmarshal(inputs[input], &list) != nil || list == nil {
+		if json.Unmarshal([]byte(cm.Data[unitKey]), &inputs) != nil || json.Unmarshal(inputs[input], &list) != nil || list == nil {
 			return Addresses{Fact: r.notRead("the address list of the unit "+u, errContent)}
 		}
 		counts[u] = len(list)
 		open += len(list)
+		for _, m := range cm.ManagedFields {
+			if m.Time != nil && m.Time.After(set) && m.FieldsV1 != nil && bytes.Contains(m.FieldsV1.GetRawBytes(), []byte(`"f:data"`)) {
+				set = m.Time.Time
+			}
+		}
+	}
+	out := Addresses{Fact: r.fact(Out, ""), Units: counts}
+	if !set.IsZero() {
+		out.SetAt = stamp(set)
 	}
 	if open > 0 {
-		return Addresses{Fact: r.fact(In, fmt.Sprintf("%d address(es) of the parent are still let in", open)), Units: counts}
+		out.Fact = r.fact(In, fmt.Sprintf("the settings still let in %d address(es) of the parent", open))
 	}
-	return Addresses{Fact: r.fact(Out, ""), Units: counts}
+	return out
 }
 
 // secretMeta is what is asked of a Secret: its metadata. Of the annotations
@@ -230,16 +278,20 @@ func (r reader) pullSecrets(ctx context.Context, vars map[string]string) PullSec
 	if name == "" {
 		name = "ghcr-pull"
 	}
+	out := PullSecrets{Secret: varsNS + "/" + name, Names: none}
 	meta, err := r.secretMeta(ctx, varsNS, name)
 	if apierrors.IsNotFound(err) {
-		return PullSecrets{Fact: r.fact(Out, ""), Names: none}
+		out.Fact = r.fact(Out, "")
+		return out
 	}
 	if err != nil {
-		return PullSecrets{Fact: r.notRead("the pull Secret "+name, err), Names: none}
+		out.Fact = r.notRead("the pull Secret "+name, err)
+		return out
 	}
 	dropped := meta.Metadata.Annotations.DroppedAt
 	if dropped == "" {
-		return PullSecrets{Fact: r.fact(In, "no removal of the login of the parent's registry is recorded on it"), Count: 1, Names: []string{name}}
+		out.Fact, out.Count, out.Names = r.fact(In, "no removal of the login of the parent's registry is recorded on it"), 1, []string{name}
+		return out
 	}
 	at, err := time.Parse(time.RFC3339, dropped)
 	written := time.Time{}
@@ -250,11 +302,13 @@ func (r reader) pullSecrets(ctx context.Context, vars map[string]string) PullSec
 	}
 	switch {
 	case err != nil || written.IsZero():
-		return PullSecrets{Fact: r.fact(NotRead, "nothing shows when the pull Secret "+name+" was last written"), Names: none}
+		out.Fact = r.fact(NotRead, "nothing shows when the pull Secret "+name+" was last written")
 	case written.After(at.Add(dropSlack)):
-		return PullSecrets{Fact: r.fact(NotRead, "the pull Secret "+name+" was written again at "+stamp(written)+", after the login of the parent's registry was removed"), Names: none}
+		out.Fact = r.fact(NotRead, "the pull Secret "+name+" was written again at "+stamp(written)+", after the login of the parent's registry was removed")
+	default:
+		out.Fact = r.fact(Out, "")
 	}
-	return PullSecrets{Fact: r.fact(Out, ""), Names: none}
+	return out
 }
 
 // rows holds the API's copy of the region's nodes against the region.
@@ -294,16 +348,19 @@ func (r reader) rows(ctx context.Context) Rows {
 	return out
 }
 
-func (r reader) requests(ctx context.Context) Requests {
+// requests counts the parent's calls in the present log. Where that log goes
+// back to the release and shows its silence for Window, it also gives the
+// silence to be put on record.
+func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	if r.rec.since.IsZero() {
-		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}
+		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}, nil
 	}
 	out := Requests{Since: stamp(r.rec.since), Released: r.rec.released}
 	const what = "the access log of the API"
 	pods, err := r.core.CoreV1().Pods(apiNS).List(ctx, metav1.ListOptions{LabelSelector: apiSelector})
 	if err != nil {
 		out.Fact = r.notRead(what, err)
-		return out
+		return out, nil
 	}
 	var pod *corev1.Pod
 	for i := range pods.Items {
@@ -314,34 +371,42 @@ func (r reader) requests(ctx context.Context) Requests {
 	}
 	if pod == nil {
 		out.Fact = r.fact(NotRead, what+" could not be read: no API runs in this region")
-		return out
+		return out, nil
 	}
-	since := metav1.NewTime(r.rec.since)
+	// A line from before the release shows that the log goes back to it.
+	since := metav1.NewTime(r.rec.since.Add(-logMargin))
 	log, err := r.core.CoreV1().Pods(apiNS).GetLogs(pod.Name, &corev1.PodLogOptions{Container: apiName, Timestamps: true, SinceTime: &since}).Stream(ctx)
 	if err != nil {
 		out.Fact = r.notRead(what, err)
-		return out
+		return out, nil
 	}
 	defer func() { _ = log.Close() }()
 	first, last, err := out.count(log, r.rec.since)
-	if err != nil {
+	if err != nil && out.Accepted == 0 {
+		out.CoveredFrom, out.CoveredTo = "", ""
 		out.Fact = r.notRead(what, err)
-		return out
+		return out, nil
 	}
-	switch covered := last.Sub(first); {
+	switch covered := last.Sub(r.rec.since); {
 	case out.Accepted > 0:
 		out.Fact = r.fact(In, fmt.Sprintf("the parent called %d time(s), last at %s", out.Accepted, out.Last))
 	case !r.rec.released:
 		out.Fact = r.fact(In, "the parent has not been released yet")
+	case first.IsZero():
+		out.Fact = r.fact(NotRead, what+" holds no line since the release")
+	case first.After(r.rec.since):
+		out.Fact = r.fact(NotRead, fmt.Sprintf("%s begins at %s, after the release at %s: what came between is not known", what, out.CoveredFrom, out.Since))
 	case covered < Window:
 		out.Fact = r.fact(NotRead, fmt.Sprintf("the log covers %s since the release, less than %s", covered.Truncate(time.Second), Window))
 	default:
 		out.Fact = r.fact(Out, "")
+		return out, &Silence{Since: out.Since, Until: out.CoveredTo, Count: out.Count}
 	}
-	return out
+	return out, nil
 }
 
-// count reads the log line by line; it never holds the whole of it.
+// count reads the log line by line; it never holds the whole of it. The parent's
+// requests count from since on; first and last are of the whole of what was read.
 func (q *Requests) count(log io.Reader, since time.Time) (first, last time.Time, err error) {
 	in := bufio.NewReaderSize(log, 64*1024)
 	for {
@@ -360,16 +425,16 @@ func (q *Requests) count(log io.Reader, since time.Time) (first, last time.Time,
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, string(m[1]))
-		if err != nil || at.Before(since) {
+		if err != nil {
 			continue
 		}
 		if first.IsZero() {
 			first = at
-			q.CoveredFrom = stamp(at)
+			q.CoveredFrom = stamp(at.Add(time.Second - 1)) // never earlier than the log began
 		}
 		last = at
 		q.CoveredTo = stamp(at)
-		if !slices.Contains(Routes, string(m[2])) {
+		if at.Before(since) || !slices.Contains(Routes, string(m[2])) {
 			continue
 		}
 		q.Count++

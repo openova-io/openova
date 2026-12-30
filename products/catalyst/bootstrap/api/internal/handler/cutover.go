@@ -2991,7 +2991,7 @@ func (h *Handler) HandleCutoverStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := buildCutoverStatusResponseFromMap(status, stepNames)
-	resp.ParentAccess = h.parentAccess.Report(r.Context(), status, parentaccess.SourcesOf(pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)), parentaccess.NodesOf(h.k8sCache))
+	resp.ParentAccess = h.parentAccess.Report(r.Context(), status, parentAccessOf(h, deps))
 	writeJSON(w, http.StatusOK, resp)
 }
 

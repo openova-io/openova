@@ -3,7 +3,9 @@ package parentaccess
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
@@ -30,6 +33,7 @@ type cluster struct {
 	units   map[string]string // ConfigMap name -> its inputs
 	secret  map[string]any    // metadata of the pull Secret; nil without one
 	node    time.Time         // the time on its node's state
+	peer    bool              // the first login of the hand-over account is there
 	log     string
 	noPod   bool
 	status  int           // an answer for everything
@@ -63,7 +67,7 @@ func released(t *testing.T, key string) *cluster {
 		vars:   map[string]string{"SOVEREIGN_REGION_KEY": key, "ORIGIN_REGISTRY_HOST": "origin.test", "REGISTRY_PULL_SECRET": "pull", "HANDOVER_HOLD_SECONDS": "900"},
 		units:  map[string]string{"provisioner-access-inputs": `{"provisioner_cidrs":[]}`},
 		secret: dropped(testNow.Add(-10*time.Minute), testNow.Add(-10*time.Minute)),
-		log:    quietLog(testNow.Add(-29*time.Minute), 28)}
+		log:    quietLog(testNow.Add(-31*time.Minute), 30)}
 }
 
 func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,10 +113,16 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		object("ConfigMap", c.vars != nil, map[string]any{"data": c.vars})
 	case strings.HasPrefix(p, "catalyst-infra/configmaps/"):
 		in, ok := c.units[strings.TrimPrefix(p, "catalyst-infra/configmaps/")]
-		object("ConfigMap", ok, map[string]any{"data": map[string]string{unitKey: in}})
-	case strings.HasPrefix(p, "flux-system/secrets/"):
-		if r.Header.Get("Accept") != metadataOnly || p != "flux-system/secrets/pull" {
+		object("ConfigMap", ok, map[string]any{"data": map[string]string{unitKey: in}, "metadata": map[string]any{"managedFields": []any{
+			map[string]any{"manager": "flux", "time": stamp(testNow.Add(-40 * time.Minute)), "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:data": map[string]any{}}},
+			map[string]any{"manager": "other", "time": stamp(testNow), "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:metadata": map[string]any{}}}}}})
+	case strings.Contains(p, "/secrets/"):
+		if r.Header.Get("Accept") != metadataOnly || p != "flux-system/secrets/pull" && p != "kube-system/secrets/handover-peer-token" {
 			c.t.Errorf("a Secret was asked for with its data, or another one: %s, Accept %q", p, r.Header.Get("Accept"))
+		}
+		if strings.HasPrefix(p, "kube-system/") {
+			object("PartialObjectMetadata", c.peer, map[string]any{"metadata": map[string]any{"name": "handover-peer-token"}})
+			return
 		}
 		object("PartialObjectMetadata", c.secret != nil, map[string]any{"metadata": c.secret})
 	case p == "catalyst-system/pods":
@@ -149,13 +159,39 @@ type world struct {
 	status  map[string]string
 	missing []string
 	copied  map[types.UID]time.Time // the API's copy of the nodes
+	writes  int
+	refuse  bool // the record takes no write
+}
+
+// cutover is the cutover's record of the world.
+func (w *world) cutover() cutoverreconcile.Ops {
+	return cutoverreconcile.Ops{
+		Read: func(context.Context) (map[string]string, error) { return maps.Clone(w.status), nil },
+		Record: func(_ context.Context, m map[string]string) error {
+			if w.refuse {
+				return errors.New("refused")
+			}
+			w.writes++
+			maps.Copy(w.status, m)
+			return nil
+		},
+	}
+}
+
+func (w *world) installation() Installation {
+	srcs := []Source{w.a.source("primary"), w.b.source("rb-file")}
+	return Installation{Cutover: w.cutover(), Regions: func(context.Context) ([]Source, []string) { return srcs, w.missing }, Nodes: func() map[types.UID]time.Time { return w.copied }}
+}
+
+func newWorld(t *testing.T) *world {
+	return &world{a: released(t, "ra"), b: released(t, "rb"), status: releasedStatus(),
+		copied: map[types.UID]time.Time{"node-ra": testNow.Add(-2 * time.Minute), "node-rb": testNow.Add(-7 * time.Minute)}}
 }
 
 func (w *world) report(t *testing.T) *Report {
 	t.Helper()
-	srcs := []Source{w.a.source("primary"), w.b.source("rb-file")}
 	c := &Cache{now: func() time.Time { return testNow }}
-	return c.Report(context.Background(), w.status, func(context.Context) ([]Source, []string) { return srcs, w.missing }, func() map[types.UID]time.Time { return w.copied })
+	return c.Report(context.Background(), maps.Clone(w.status), w.installation())
 }
 
 func TestReport(t *testing.T) {
@@ -172,6 +208,12 @@ func TestReport(t *testing.T) {
 		}},
 		{"the parent's account is there in the second region", func(w *world) { w.b.account = true }, In, func(r *Report) (any, any) {
 			return r.Regions[1].Account.State + r.Regions[0].Account.State, In + Out
+		}},
+		{"the first login of a further region's hand-over account is there", func(w *world) { w.b.peer = true }, In, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[0].HandoverAccount == nil, r.Regions[1].HandoverAccount.State), "truein"
+		}},
+		{"the settings say when they were set and the pull Secret which it is", func(*world) {}, Out, func(r *Report) (any, any) {
+			return r.Regions[0].Addresses.SetAt + " " + r.Regions[1].PullSecrets.Secret, stamp(at(-40)) + " flux-system/pull"
 		}},
 		{"a unit still lets an address in", func(w *world) {
 			w.a.units["provisioner-access-inputs"] = `{"provisioner_cidrs":["192.0.2.1/32"]}`
@@ -207,9 +249,15 @@ func TestReport(t *testing.T) {
 		}},
 		{"a call before the release is not counted", func(w *world) { w.b.log = call(at(-31), Routes[0], 201) + w.b.log }, Out, nil},
 		{"a line longer than the buffer is passed over", func(w *world) { w.b.log = strings.Repeat("x", 200_000) + "\n" + w.b.log }, Out, nil},
-		{"the log covers too little", func(w *world) { w.b.log = quietLog(at(-9), 8) }, NotRead, func(r *Report) (any, any) {
+		{"the log covers too little", func(w *world) {
+			w.status[releaseStep+"finishedAt"] = stamp(at(-9))
+		}, NotRead, func(r *Report) (any, any) {
 			return r.Regions[1].Requests.Why, "the log covers 8m0s since the release, less than 10m0s"
 		}},
+		{"the log begins after the release", func(w *world) { w.b.log = quietLog(at(-12), 11) }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[1].Requests.Why, "the access log of the API begins at 2026-12-06T12:48:00Z, after the release at 2026-12-06T12:30:00Z: what came between is not known"
+		}},
+		{"the log ends before the release", func(w *world) { w.b.log = quietLog(at(-45), 5) }, NotRead, nil},
 		{"the log is empty", func(w *world) { w.b.log = "" }, NotRead, nil},
 		{"no API in the second region", func(w *world) { w.b.noPod = true }, NotRead, nil},
 		{"the parent is not released yet", func(w *world) { delete(w.status, "step.parent-release.result") }, In, func(r *Report) (any, any) {
@@ -241,8 +289,7 @@ func TestReport(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w := &world{a: released(t, "ra"), b: released(t, "rb"), status: releasedStatus(),
-				copied: map[types.UID]time.Time{"node-ra": testNow.Add(-2 * time.Minute), "node-rb": testNow.Add(-7 * time.Minute)}}
+			w := newWorld(t)
 			c.change(w)
 			rep := w.report(t)
 			text, _ := json.Marshal(rep)
@@ -263,6 +310,12 @@ func TestReport(t *testing.T) {
 				if r.Addresses != nil {
 					facts = append(facts, r.Addresses.Fact)
 				}
+				if r.HandoverAccount != nil {
+					facts = append(facts, *r.HandoverAccount)
+				}
+				if r.Primary == (r.HandoverAccount != nil) {
+					t.Errorf("region %s: the hand-over account is a fact of each further region, and of no other", r.Region)
+				}
 				for _, f := range facts {
 					if f.ReadAt == "" || (f.State != Out) != (f.Why != "") {
 						t.Errorf("a fact without its time or its reason: %+v", f)
@@ -274,7 +327,7 @@ func TestReport(t *testing.T) {
 }
 
 func TestReportWithoutACutover(t *testing.T) {
-	if rep := new(Cache).Report(context.Background(), map[string]string{}, nil, nil); rep != nil {
+	if rep := new(Cache).Report(context.Background(), map[string]string{}, Installation{}); rep != nil {
 		t.Errorf("a report without a cutover: %+v", rep)
 	}
 }
@@ -289,7 +342,7 @@ func TestCacheAgesAndRenews(t *testing.T) {
 		mu.Lock()
 		now = now.Add(later)
 		mu.Unlock()
-		return c.Report(context.Background(), releasedStatus(), func(context.Context) ([]Source, []string) { return []Source{src}, nil }, nil)
+		return c.Report(context.Background(), releasedStatus(), Installation{Regions: func(context.Context) ([]Source, []string) { return []Source{src}, nil }})
 	}
 	report(0)
 	a.mu.Lock()
@@ -315,7 +368,7 @@ func TestAHangingRegionIsNotRead(t *testing.T) {
 	c := &Cache{now: func() time.Time { return testNow }}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	rep := c.Report(ctx, releasedStatus(), func(context.Context) ([]Source, []string) { return []Source{src}, nil }, nil)
+	rep := c.Report(ctx, releasedStatus(), Installation{Regions: func(context.Context) ([]Source, []string) { return []Source{src}, nil }})
 	close(a.hang)
 	if rep.State != NotRead || len(rep.NotRead) != 1 || rep.EgressHold.NotRead == "" {
 		t.Errorf("a reading that has not ended says %+v", rep)

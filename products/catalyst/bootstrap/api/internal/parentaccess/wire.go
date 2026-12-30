@@ -8,9 +8,16 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 )
+
+// InstallationOf reads the regions that the cutover itself proves, and the copy
+// that the console's lists are answered from.
+func InstallationOf(cutover cutoverreconcile.Ops, regions registrypivot.RegionsFunc, lists *k8scache.Factory) Installation {
+	return Installation{Cutover: cutover, Regions: SourcesOf(regions), Nodes: NodesOf(lists)}
+}
 
 // SourcesOf reads the regions that the cutover itself proves.
 func SourcesOf(regions registrypivot.RegionsFunc) Sources {

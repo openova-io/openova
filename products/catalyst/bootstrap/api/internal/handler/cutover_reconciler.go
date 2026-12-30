@@ -11,65 +11,52 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
-//
 // Two events start the cutover, each fired once: the Helm post-install hook of
 // bp-self-sovereign-cutover (source="internal") and the handover-seal path
 // (ReceiveTofuArchive, source="handover"). If either loses its timing race or
 // the engine crashes mid-run, neither fires again.
 //
-// This reconciler closes the gap: it ensures the cutover engine is running
-// whenever the cause (phase HandedOver) exists and the effect (the durable
-// cutover-complete seal) does not. A FAILED step is repeated only within a
-// bounded budget (SOV-242); a step that waits for the owner uses none of it.
-//
-// Safety: spawnCutoverEngine is fully idempotent — it no-ops when the
-// durable cutover-complete seal exists (#3667), when a run is already in
-// flight on this Pod, and (for source="internal") when handover is not yet
-// sealed. We fire with source="reconcile", which is NOT the internal arm,
-// so the handover-gate is skipped — but runCutoverReconcilePass only fires
-// AFTER confirming the seal exists itself, so the engine never half-pivots
-// the registry pre-handover. A redundant pass is a cheap no-op.
+// This reconciler closes the gap (package cutoverreconcile). spawnCutoverEngine
+// does nothing when the cutover is sealed complete (#3667) or a run is in flight
+// on this Pod; source="reconcile" skips its handover gate, so the pass confirms
+// the handover seal itself first.
 
 const defaultCutoverReconcileInterval = 2 * time.Minute
 
-// Warmup lets the handover-seal path in ReceiveTofuArchive (which also fires
-// the engine) run first on a new Pod. A double fire is harmless; this keeps the
-// logs clean. A variable only so that a test need not wait.
+// Warmup lets the handover-seal path in ReceiveTofuArchive (which also fires the
+// engine) run first on a new Pod. A variable only so that a test need not wait.
 var cutoverReconcileWarmup = 90 * time.Second
 
-// StartCutoverReconciler launches the level-triggered cutover reconciler in
-// a background goroutine; ctx cancellation stops the loop. Run from main.go
-// after the handler + OpenBao client are wired.
+// StartCutoverReconciler launches the reconciler in the background until ctx
+// ends. Run from main.go after the handler + OpenBao client are wired.
 //
-// Gated to Sovereigns configured to auto-cut-over: when
-// CATALYST_FIRE_CUTOVER_ON_HANDOVER=false (the #4061 default on a PERMANENT
-// customer Sovereign, where the cutover is a deliberate operator action via
-// the BSS CTA) the reconciler stays dormant — it would otherwise re-fire a
-// cutover the operator has not chosen to start. Disable with
-// CATALYST_CUTOVER_RECONCILER_ENABLED=false. In both cases one thing stays: a
-// cutover that rests in the hold before the parent lets go goes on by itself
-// at the hold's end (releasehold.Pass, ADR-0061).
+// It is dormant when CATALYST_FIRE_CUTOVER_ON_HANDOVER=false (the #4061 default
+// on a PERMANENT customer Sovereign: a person starts the cutover) and disabled
+// with CATALYST_CUTOVER_RECONCILER_ENABLED=false. In both cases a cutover in the
+// hold before the parent lets go goes on by itself at the hold's end
+// (releasehold.Pass, ADR-0061), and the parent's silence is put on record.
 func (h *Handler) StartCutoverReconciler(ctx context.Context) {
 	interval := durationEnv("CATALYST_CUTOVER_RECONCILE_INTERVAL", defaultCutoverReconcileInterval)
-	afterHold := func(ctx context.Context) { releasehold.Pass(ctx, cutoverOps(h), h.log) }
-	if os.Getenv("CATALYST_CUTOVER_RECONCILER_ENABLED") == "false" {
+	pass := func(ctx context.Context) {
+		releasehold.Pass(ctx, cutoverOps(h), h.log)
+		settleParentAccess(ctx, h)
+	}
+	switch {
+	case os.Getenv("CATALYST_CUTOVER_RECONCILER_ENABLED") == "false":
 		h.log.Info("[CUTOVER-RECONCILE] disabled via CATALYST_CUTOVER_RECONCILER_ENABLED=false")
-		go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, afterHold, h.log)
-		return
-	}
-	if !fireCutoverOnHandover() {
+	case !fireCutoverOnHandover():
 		h.log.Info("[CUTOVER-RECONCILE] dormant: fireCutoverOnHandover=false (operator-gated Sovereign; cutover fires via the BSS CTA, #4061)")
-		go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, afterHold, h.log)
-		return
+	default:
+		pass = h.runCutoverReconcilePass
+		h.log.Info("[CUTOVER-RECONCILE] starting (level-triggered; a failed step is repeated within a bounded budget)",
+			"intervalSec", int(interval.Seconds()), "warmupSec", int(cutoverReconcileWarmup.Seconds()))
 	}
-
-	h.log.Info("[CUTOVER-RECONCILE] starting (level-triggered; a failed step is repeated within a bounded budget)",
-		"intervalSec", int(interval.Seconds()), "warmupSec", int(cutoverReconcileWarmup.Seconds()))
-	go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, h.runCutoverReconcilePass, h.log)
+	go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, pass, h.log)
 }
 
 // runCutoverReconcilePass performs one idempotent reconcile pass. The decision
@@ -78,6 +65,19 @@ func (h *Handler) runCutoverReconcilePass(ctx context.Context) {
 	ops := cutoverOps(h)
 	releasehold.Restore(ctx, ops, h.log) // the hand-over seal lies in the status that may be gone
 	cutoverreconcile.Pass(ctx, ops, time.Now(), cutoverreconcile.DefaultPolicy, h.log)
+	settleParentAccess(ctx, h)
+}
+
+// settleParentAccess puts the parent's silence after its release on record.
+func settleParentAccess(ctx context.Context, h *Handler) {
+	if deps, err := h.cutoverDepsFor(); err == nil {
+		h.parentAccess.Settle(ctx, parentAccessOf(h, deps))
+	}
+}
+
+// parentAccessOf hands package parentaccess what its report needs.
+func parentAccessOf(h *Handler, deps *cutoverDeps) parentaccess.Installation {
+	return parentaccess.InstallationOf(cutoverOps(h), pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory), h.k8sCache)
 }
 
 // cutoverOps answers the engine's operations for one pass or one request: Read

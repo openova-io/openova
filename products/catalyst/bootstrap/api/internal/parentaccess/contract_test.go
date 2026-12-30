@@ -43,6 +43,9 @@ func TestTheContractNamesEveryField(t *testing.T) {
 		"pullSecrets": {reflect.TypeFor[PullSecrets](), region.Properties["pullSecrets"]},
 		"requests":    {reflect.TypeFor[Requests](), region.Properties["requests"]},
 		"rows":        {reflect.TypeFor[Rows](), region.Properties["rows"]},
+		"handover":    {reflect.TypeFor[Fact](), region.Properties["handoverAccount"]},
+		"proof":       {reflect.TypeFor[Silence](), region.Properties["requests"].Properties["proof"]},
+		"sinceThen":   {reflect.TypeFor[Fact](), region.Properties["requests"].Properties["sinceThen"]},
 	} {
 		var fields, always, named []string
 		for _, f := range reflect.VisibleFields(c.typ) {

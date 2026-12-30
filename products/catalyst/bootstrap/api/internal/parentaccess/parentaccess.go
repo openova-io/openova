@@ -20,6 +20,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 )
 
 // The states of a fact and of the whole report.
@@ -58,23 +60,32 @@ type Fact struct {
 	Why    string `json:"why,omitempty"`
 }
 
-// Addresses: how many addresses the units of the first boot still let in.
+// Addresses: how many addresses the units of the first boot are set to let in.
+// It is the setting that was committed, not the cloud's firewall.
 type Addresses struct {
 	Fact
 	Units map[string]int `json:"units,omitempty"`
+	// SetAt is when the newest of these settings reached the cluster.
+	SetAt string `json:"setAt,omitempty"`
 }
 
 // PullSecrets names the pull Secrets that count as holding a login of the
 // parent's registry. Names only.
 type PullSecrets struct {
 	Fact
-	Count int      `json:"count"`
-	Names []string `json:"names"`
+	// Secret is the one Secret that was looked at, as namespace/name. The
+	// copies in other namespaces follow it; no other Secret is looked at.
+	Secret string   `json:"secret,omitempty"`
+	Count  int      `json:"count"`
+	Names  []string `json:"names"`
 }
 
 // Requests counts the requests on the routes that only the parent calls, in
 // the access log of the region's API. The log begins with the API's container
 // and is cut when it grows long: CoveredFrom and CoveredTo say what it held.
+//
+// After the release it is Out for one of two reasons: the log goes back to the
+// release, or Proof says that it did when it was read then.
 type Requests struct {
 	Fact
 	// Since is the release of the parent; before it, the start of the cutover.
@@ -86,6 +97,10 @@ type Requests struct {
 	// Accepted are those of Count that the API did not refuse.
 	Accepted int    `json:"accepted"`
 	Last     string `json:"last,omitempty"`
+	// Proof is the silence as the cutover's record holds it (silence.go), and
+	// SinceThen what the present log says of the time after it.
+	Proof     *Silence `json:"proof,omitempty"`
+	SinceThen *Fact    `json:"sinceThen,omitempty"`
 }
 
 // Rows says whether the lists of the console still follow the region. They are
@@ -100,13 +115,16 @@ type Rows struct {
 
 // Region holds the facts of one region.
 type Region struct {
-	Region      string      `json:"region"`
-	Primary     bool        `json:"primary"`
-	Account     Fact        `json:"account"`
-	Addresses   *Addresses  `json:"addresses,omitempty"` // the first region only: the units live there
-	PullSecrets PullSecrets `json:"pullSecrets"`
-	Requests    Requests    `json:"requests"`
-	Rows        Rows        `json:"rows"`
+	Region  string `json:"region"`
+	Primary bool   `json:"primary"`
+	Account Fact   `json:"account"`
+	// HandoverAccount is the login of the account that a further region made
+	// at its first boot for the first region; the parent was given it too.
+	HandoverAccount *Fact       `json:"handoverAccount,omitempty"`
+	Addresses       *Addresses  `json:"addresses,omitempty"` // the first region only: the units live there
+	PullSecrets     PullSecrets `json:"pullSecrets"`
+	Requests        Requests    `json:"requests"`
+	Rows            Rows        `json:"rows"`
 }
 
 // Hold is the length this installation sets for the deny-egress hold of its
@@ -142,13 +160,23 @@ type Sources func(context.Context) ([]Source, []string)
 // the node put on its state last. nil where the API keeps no copy.
 type Nodes func() map[types.UID]time.Time
 
+// Installation is what the report needs of the API it runs in.
+type Installation struct {
+	// Cutover reads the cutover's record and writes a key of it; a write
+	// comes after a read.
+	Cutover cutoverreconcile.Ops
+	Regions Sources
+	Nodes   Nodes
+}
+
 // Cache keeps the last report. Its zero value is ready.
 type Cache struct {
-	mu   sync.Mutex
-	last *Report
-	at   time.Time
-	busy chan struct{}
-	now  func() time.Time
+	mu     sync.Mutex
+	last   *Report
+	at     time.Time
+	busy   chan struct{}
+	proven time.Time // the release whose silence is on record for every region
+	now    func() time.Time
 }
 
 func (c *Cache) clock() time.Time {
@@ -162,7 +190,7 @@ func (c *Cache) clock() time.Time {
 // renewed; the call waits for it for a moment only, so a region that hangs
 // costs the owner's page seconds and never its answer. status is the cutover's
 // record; without a cutover there is nothing to say, and the answer is nil.
-func (c *Cache) Report(ctx context.Context, status map[string]string, sources Sources, nodes Nodes) *Report {
+func (c *Cache) Report(ctx context.Context, status map[string]string, in Installation) *Report {
 	if status["cutoverStartedAt"] == "" {
 		return nil
 	}
@@ -172,7 +200,7 @@ func (c *Cache) Report(ctx context.Context, status map[string]string, sources So
 		c.busy = done
 		rec := recordOf(status)
 		// The reading outlives the call that began it.
-		go c.read(context.WithoutCancel(ctx), rec, sources, nodes, done)
+		go c.read(context.WithoutCancel(ctx), rec, in, done)
 	}
 	busy := c.busy
 	c.mu.Unlock()
@@ -196,14 +224,17 @@ func (c *Cache) Report(ctx context.Context, status map[string]string, sources So
 	return &out
 }
 
-func (c *Cache) read(ctx context.Context, rec record, sources Sources, nodes Nodes, done chan struct{}) {
+func (c *Cache) read(ctx context.Context, rec record, in Installation, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
 	// The age counts from the begin: a fact is at least as new as it says.
 	began := c.clock()
-	rep := read(ctx, rec, sources, nodes, began)
+	rep := read(ctx, rec, in, began)
 	c.mu.Lock()
 	c.last, c.at, c.busy = rep, began, nil
+	if proven(rep) {
+		c.proven = rec.since
+	}
 	c.mu.Unlock()
 	close(done)
 }
@@ -212,15 +243,16 @@ func (c *Cache) read(ctx context.Context, rec record, sources Sources, nodes Nod
 // which may name an address.
 var errText = regexp.MustCompile(`( cannot be read| gives no client): .*`)
 
-func read(ctx context.Context, rec record, sources Sources, nodes Nodes, now time.Time) *Report {
-	regions, missing := sources(ctx)
+func read(ctx context.Context, rec record, in Installation, now time.Time) *Report {
+	regions, missing := in.Regions(ctx)
 	for i, m := range missing {
 		missing[i] = errText.ReplaceAllString(m, "$1")
 	}
 	var seen map[types.UID]time.Time
-	if nodes != nil {
-		seen = nodes()
+	if in.Nodes != nil {
+		seen = in.Nodes()
 	}
+	fresh := make([]*Silence, len(regions))
 	rep := &Report{ReadAt: stamp(now), Regions: make([]Region, len(regions)), NotRead: missing,
 		EgressHold: Hold{ReadAt: stamp(now), NotRead: "no region was read"}}
 	var wg sync.WaitGroup
@@ -228,13 +260,18 @@ func read(ctx context.Context, rec record, sources Sources, nodes Nodes, now tim
 		wg.Go(func() {
 			r := reader{core: src.Core, rec: rec, seen: seen, at: now}
 			var hold Hold
-			rep.Regions[i], hold = r.region(ctx, src.Name, i == 0)
+			rep.Regions[i], hold, fresh[i] = r.region(ctx, src.Name, i == 0)
 			if i == 0 {
 				rep.EgressHold = hold
 			}
 		})
 	}
 	wg.Wait()
+	for i, s := range fresh {
+		if s != nil {
+			rep.Regions[i].Requests.stand(write(ctx, in.Cutover, rec, rep.Regions[i].Region, *s, now), now)
+		}
+	}
 	rep.State = stateOf(rep)
 	return rep
 }
@@ -245,6 +282,12 @@ func stateOf(rep *Report) string {
 	states := []string{}
 	for _, r := range rep.Regions {
 		states = append(states, r.Account.State, r.PullSecrets.State, r.Requests.State)
+		switch {
+		case r.HandoverAccount != nil:
+			states = append(states, r.HandoverAccount.State)
+		case !r.Primary:
+			states = append(states, NotRead)
+		}
 		if r.Addresses != nil {
 			states = append(states, r.Addresses.State)
 		}
