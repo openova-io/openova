@@ -862,11 +862,7 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		// CNAME against any parent in the pool below at the DNS step.
 		parent = ""
 	}
-	domains := []string{}
-	for _, p := range append(h.poolDomainsForOrgCreate(deps), h.ParentDomainsForOrgCreate()...) {
-		domains = append(domains, p.Name)
-	}
-	if msg := orgslug.Refusal(subdomain, parent, otech, domains...); msg != "" { // SEC-648
+	if msg := orgslug.Refusal(subdomain, parent, otech, h.routeOwners(subdomain).Parents...); msg != "" { // SEC-648
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "subdomain-reserved", "detail": msg})
 		return
 	}
