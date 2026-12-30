@@ -52,6 +52,7 @@ on:
       # deploys a new image, and a chart change does not change the binary.
       - 'clusters/_template/bootstrap-kit/09-keycloak.yaml'
       - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
+      - 'platform/kagent/chart/templates/_helpers.tpl'
       - 'platform/kagent/chart/values.yaml'
       - 'platform/secrets-lib/chart/templates/_generated-secrets.tpl'
       - 'platform/stalwart-tenant/chart/templates/deployment.yaml'
