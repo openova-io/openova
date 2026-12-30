@@ -62,8 +62,8 @@ being deleted is not judged, so its finalizers can go.
 tests/route-host-ownership holds the suite. Reading the Gateways needs
 templates/rbac-gateway-read.yaml.
 */}}
-{{- with .Values.compliancePolicies.routeHostOwnership }}
-{{- if .enabled -}}
+{{- if .Values.compliancePolicies.routeHostOwnership.enabled -}}
+{{- with .Values.compliancePolicies.routeHostOwnership -}}
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:

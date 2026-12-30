@@ -22,13 +22,19 @@ import (
 // Organization's namespace <label> and from catalyst-system, where the
 // console's route of console.<label>.<parent> is written; the plain listener
 // admits only the redirect to https in the Gateway's own namespace
-// (core/controllers/pkg/orglistener). The check proves it with one route of
-// an Organization A: the HTTPS listener of A admits it, and the plain listener
-// of A and both listeners of a second Organization B refuse it.
+// (core/controllers/pkg/orglistener). The namespaces of a listener cannot say
+// which hosts a route may name; the admission policy route-host-ownership does
+// (SEC-648): a route is admitted only when its namespace owns every host it
+// names, and the console host of an Organization belongs to the platform. The
+// check proves both with an Organization A and a second Organization B: the
+// listeners of B do not admit the namespace of A, the HTTPS listener of A admits
+// a route of A on a host of A, the plain listener of A refuses it, and a route
+// of A that names a host it does not own is not created at all.
 //
-// The regions. Only the first region of the run is asked, the region the API
-// runs in (as CLD-G07 and CMP-G02 read it): its console Gateway and the host
-// namespace of A. Every other region is asked nothing.
+// The regions. The listeners are read and the route is created in the first
+// region of the run, the region the API runs in (as CLD-G07 and CMP-G02 read
+// it). Every region is asked to admit routes that must be refused, because each
+// has a Gateway and an admission controller of its own.
 //
 // The Organizations. A and B are the first two labels, in sort order, of the
 // listener pairs on that Gateway: a listener console-https-<label> whose host
@@ -37,24 +43,25 @@ import (
 // fails.
 //
 // The route. The check creates the HTTPRoute net-g11-<tag> in the host
-// namespace A, the way the platform makes the routes of an Organization: the
-// syncer of the vCluster reflects no HTTPRoute to the host (loft vcluster
-// 0.33.4 registers no httproute syncer, #4993), so the apps of an
-// Organization are routed by host-native HTTPRoutes in its namespace
-// (generateHostNativeAppRoute in core/services/provisioning/gitops). No
-// Service of any type is created. Its parentRefs name the four listeners of A
-// and B by sectionName, and its host names are net-g11-<tag>.<label>.<parent>
-// of A and of B, so every listener matches it by host name and only the
-// namespace decides, on the plain listener of A as well. Its one rule has no backend: the route serves nothing
-// even where it is admitted.
+// namespace A. No Service of any type is created. Its parentRefs name the two
+// listeners of A by sectionName, and its host name is net-g11-<tag>.<label>.<parent>
+// of A, so both listeners match it by host name and only the namespace
+// decides. Its one rule has no backend: the route serves nothing even where it
+// is admitted. It names no host of B, because admission refuses such a route;
+// what the listeners of B admit is therefore read from the Gateway.
 //
-// The assertions, on that route once the gateway controller has written a
-// condition Accepted for each of the four listeners (or the wait ended): the
-// HTTPS listener of A has Accepted=True with the reason Accepted, and each of
-// the other three has Accepted=False with the reason NotAllowedByListeners. Any other
-// reason fails: such a route was refused for its host name or its section, not
-// for its owner. A listener without a condition Accepted fails: nothing was
-// measured.
+// The assertions on that route, once the gateway controller has written a
+// condition Accepted for both listeners (or the wait ended): the HTTPS listener
+// has Accepted=True with the reason Accepted, and the plain listener has
+// Accepted=False with the reason NotAllowedByListeners. Any other reason fails:
+// such a route was refused for its host name or its section, not for its owner.
+// A listener without a condition Accepted fails: nothing was measured.
+//
+// The routes that must be refused (refusedRoutes) are sent with
+// --dry-run=server: admission judges them and nothing is stored, whatever it
+// answers. Each must be refused by the policy by name; any other error fails.
+// The first region is asked from the namespace A; every other region from the
+// namespace default, which each has and no Organization owns.
 //
 // Before it ends, also when a step failed, the check deletes its route from
 // the host namespace A and waits until it is gone; it fails naming the route
@@ -66,6 +73,9 @@ const (
 	// routeRefused is the reason of Gateway API for a route whose namespace
 	// the allowedRoutes of the listener do not admit.
 	routeRefused = "NotAllowedByListeners"
+	// routePolicy is the admission policy that reads the owner of a host
+	// (platform/kyverno-policies, templates/baseline/28-route-host-ownership.yaml).
+	routePolicy = "route-host-ownership"
 )
 
 // routeWaits are the longest waits of the check and the pause between two reads.
@@ -110,19 +120,62 @@ func routeOrgs(gw kube.Object) []routeOrg {
 	return out
 }
 
-// admissionRoute is the HTTPRoute name in ns that names every listener of orgs.
-func admissionRoute(name, ns string, orgs ...routeOrg) map[string]any {
-	parents, hosts := []any{}, []any{}
-	for _, o := range orgs {
-		hosts = append(hosts, name+"."+o.zone)
-		for _, l := range o.listeners() {
-			parents = append(parents, map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway",
-				"namespace": routeGatewayNS, "name": routeGateway, "sectionName": l})
+// listenerAdmits says whether the allowedRoutes of listener l admit the
+// namespace ns of the label kubernetes.io/metadata.name. A selector the check
+// does not read is an error, not a refusal.
+func listenerAdmits(l kube.Object, ns string) (bool, error) {
+	switch from := l.Str("allowedRoutes", "namespaces", "from"); from {
+	case "All":
+		return true, nil
+	case "", "Same":
+		return ns == routeGatewayNS, nil
+	case "Selector":
+		selector, _ := l.Get("allowedRoutes", "namespaces", "selector").(map[string]any)
+		terms := l.Objects("allowedRoutes", "namespaces", "selector", "matchExpressions")
+		if len(selector) != 1 || len(terms) != 1 || terms[0].Str("key") != "kubernetes.io/metadata.name" || terms[0].Str("operator") != "In" {
+			return false, fmt.Errorf("the listener %s has a selector the check does not read: %v", l.Str("name"), selector)
 		}
+		values, _ := terms[0].Get("values").([]any)
+		return slices.Contains(values, any(ns)), nil
+	default:
+		return false, fmt.Errorf("the listener %s has allowedRoutes.namespaces.from %q", l.Str("name"), from)
 	}
-	return map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
-		"metadata": map[string]any{"name": name, "namespace": ns},
-		"spec":     map[string]any{"parentRefs": parents, "hostnames": hosts, "rules": []any{map[string]any{}}}}
+}
+
+// admissionRoute is the route name in ns with the hosts, attached to every
+// listener of o. Without a host it has no field hostnames.
+func admissionRoute(kind, name, ns string, o routeOrg, hosts ...any) map[string]any {
+	parents := []any{}
+	for _, l := range o.listeners() {
+		parents = append(parents, map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway",
+			"namespace": routeGatewayNS, "name": routeGateway, "sectionName": l})
+	}
+	spec := map[string]any{"parentRefs": parents, "rules": []any{map[string]any{}}}
+	if len(hosts) > 0 {
+		spec["hostnames"] = hosts
+	}
+	return map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": kind,
+		"metadata": map[string]any{"name": name, "namespace": ns}, "spec": spec}
+}
+
+// refusedRoute is a route that admission must refuse.
+type refusedRoute struct {
+	what  string
+	route map[string]any
+}
+
+// refusedRoutes are the routes a namespace other than the platform's may not
+// create: name is a host label nobody uses, a and b are two Organizations.
+func refusedRoutes(name, ns string, a, b routeOrg) []refusedRoute {
+	_, parent, _ := strings.Cut(a.zone, ".")
+	return []refusedRoute{
+		{"an HTTPRoute on the console host of A", admissionRoute("HTTPRoute", name, ns, a, "console."+a.zone)},
+		{"a GRPCRoute on the console host of A", admissionRoute("GRPCRoute", name, ns, a, "console."+a.zone)},
+		{"an HTTPRoute on a host of B", admissionRoute("HTTPRoute", name, ns, b, name+"."+b.zone)},
+		{"an HTTPRoute on a host of A and one of B", admissionRoute("HTTPRoute", name, ns, a, name+"."+a.zone, name+"."+b.zone)},
+		{"an HTTPRoute on every host of the parent domain of A", admissionRoute("HTTPRoute", name, ns, a, "*."+parent)},
+		{"an HTTPRoute without a host", admissionRoute("HTTPRoute", name, ns, a)},
+	}
 }
 
 // routeAccepted returns "<status>/<reason>" of the condition Accepted that the
@@ -148,6 +201,8 @@ type routeRun struct {
 	n      int
 	a, b   routeOrg
 	name   string // the name of the route of the check in the host namespace of A
+	// foreign holds a line per listener of B that admits the namespace of A.
+	foreign []string
 }
 
 func (c routeAdmissionCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
@@ -159,8 +214,21 @@ func (c routeAdmissionCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 	if !r.step("the console Gateway "+routeGatewayNS+"/"+routeGateway+" of region "+r.region.ID+" carries the listener pairs of two Organizations A and B", r.orgs(ctx)) {
 		return nil
 	}
+	r.step("the listener pair "+strings.Join(r.b.listeners(), ", ")+" of B does not admit the namespace "+r.a.label+" of A", func(ev Evidence) error {
+		if ev["b"] = r.b.label; len(r.foreign) > 0 {
+			return errors.New(strings.Join(r.foreign, "; "))
+		}
+		return nil
+	})
 	if r.step("the HTTPRoute "+r.name+" is created in the host namespace "+r.a.label+" of A in region "+r.region.ID, r.create(ctx)) {
 		r.judge(ctx)
+	}
+	for i, region := range cc.Regions {
+		ns := r.a.label
+		if i > 0 {
+			ns = "default"
+		}
+		r.step("region "+region.ID+" refuses at admission the routes of the namespace "+ns+" on hosts it does not own", r.refuses(ctx, region, ns))
 	}
 	r.step("the HTTPRoute "+r.a.label+"/"+r.name+" is deleted and gone", r.cleanup(ctx))
 	return nil
@@ -193,13 +261,23 @@ func (r *routeRun) orgs(ctx context.Context) func(ev Evidence) error {
 		}
 		r.a, r.b = orgs[0], orgs[1]
 		mine := append(r.a.listeners(), r.b.listeners()...)
-		admits := map[string]any{}
+		admits, bad := map[string]any{}, []string{}
 		for _, l := range gw.Objects("spec", "listeners") {
-			if slices.Contains(mine, l.Str("name")) {
-				admits[l.Str("name")] = l.Get("allowedRoutes")
+			if !slices.Contains(mine, l.Str("name")) {
+				continue
+			}
+			admits[l.Str("name")] = l.Get("allowedRoutes")
+			if !slices.Contains(r.b.listeners(), l.Str("name")) {
+				continue
+			}
+			if yes, err := listenerAdmits(l, r.a.label); err != nil {
+				bad = append(bad, err.Error())
+			} else if yes {
+				bad = append(bad, l.Str("name")+" admits the namespace "+r.a.label)
 			}
 		}
 		ev["a"], ev["b"], ev["allowed_routes"] = r.a.label, r.b.label, admits
+		r.foreign = bad
 		return nil
 	}
 }
@@ -219,7 +297,7 @@ func (r *routeRun) route(ctx context.Context) (kube.Object, error) {
 
 func (r *routeRun) create(ctx context.Context) func(ev Evidence) error {
 	return func(ev Evidence) error {
-		route := admissionRoute(r.name, r.a.label, r.a, r.b)
+		route := admissionRoute("HTTPRoute", r.name, r.a.label, r.a, r.name+"."+r.a.zone)
 		ev["route"] = route
 		body, err := json.Marshal(route)
 		if err != nil {
@@ -230,11 +308,40 @@ func (r *routeRun) create(ctx context.Context) func(ev Evidence) error {
 	}
 }
 
-// judge waits until the route holds a condition Accepted for every listener
-// of A and B, and records one step for the listener that must admit it and one
-// for those that must refuse it.
+// refuses sends the routes that must be refused to region from the namespace ns.
+func (r *routeRun) refuses(ctx context.Context, region kube.Region, ns string) func(ev Evidence) error {
+	return func(ev Evidence) error {
+		ev["region"], ev["namespace"] = region.ID, ns
+		bad := []string{}
+		for _, t := range refusedRoutes(r.name, ns, r.a, r.b) {
+			body, err := json.Marshal(t.route)
+			if err != nil {
+				return err
+			}
+			_, err = r.c.kubectl(region, ctx, bytes.NewReader(body), "-n", ns, "create", "--dry-run=server", "-f", "-")
+			switch {
+			case err == nil:
+				ev[t.what] = "admitted"
+				bad = append(bad, t.what+" is admitted")
+			case !strings.Contains(err.Error(), routePolicy) || !strings.Contains(err.Error(), " is refused: "):
+				ev[t.what] = err.Error()
+				bad = append(bad, t.what+" fails for another reason than the policy "+routePolicy+": "+err.Error())
+			default:
+				ev[t.what] = err.Error()
+			}
+		}
+		if len(bad) > 0 {
+			return errors.New(strings.Join(bad, "; "))
+		}
+		return nil
+	}
+}
+
+// judge waits until the route holds a condition Accepted for both listeners of
+// A, and records one step for the listener that must admit it and one for the
+// listener that must refuse it.
 func (r *routeRun) judge(ctx context.Context) {
-	listeners := append(r.a.listeners(), r.b.listeners()...)
+	listeners := r.a.listeners()
 	seen := map[string]string{}
 	_, waited := poll(ctx, r.c.waits.status, r.c.waits.every, func() (bool, string, error) {
 		o, err := r.route(ctx)
@@ -256,7 +363,7 @@ func (r *routeRun) judge(ctx context.Context) {
 		what, want string
 	}{
 		{[]string{r.a.https()}, "each admit the route of A", "True/Accepted"},
-		{[]string{r.a.plain(), r.b.https(), r.b.plain()}, "each refuse the route of A", "False/" + routeRefused},
+		{[]string{r.a.plain()}, "each refuse the route of A", "False/" + routeRefused},
 	} {
 		r.step("the listeners "+strings.Join(side.listeners, ", ")+": "+side.what+" (Accepted="+side.want+")", func(ev Evidence) error {
 			bad := []string{}

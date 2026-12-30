@@ -13,11 +13,13 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// routeFake is the first region for check NET-G11: a console Gateway with the
+// routeFake is the installation for check NET-G11: a console Gateway with the
 // apex listener of the console and the listener pairs of the Organizations
-// acme and beta, the host namespace acme, and a gateway controller that judges
+// acme and beta, the host namespace acme, a gateway controller that judges
 // each parent of a route by its Gateway, the host name and the allowedRoutes
-// of its listener, as Gateway API defines them.
+// of its listener, as Gateway API defines them, and an admission that refuses a
+// route by the hosts it names, as the policy route-host-ownership does. The
+// second region has only the admission.
 type routeFake struct {
 	t     *testing.T
 	admit func(label string) any // the allowedRoutes of the HTTPS listener of label
@@ -25,7 +27,8 @@ type routeFake struct {
 	fault string
 	route map[string]any // the route of the check in the namespace acme; nil when there is none
 	asked map[string]bool
-	calls []string // the writes, in order
+	calls []string       // the writes, in order
+	tried map[string]int // the routes sent with --dry-run=server, per region and namespace
 }
 
 // net191Admits is the allowedRoutes of the HTTPS listener (orglistener.AllowedRoutes).
@@ -80,7 +83,7 @@ func (f *routeFake) judge(ns string, hosts []any, ref map[string]any) obj {
 		}
 		switch {
 		case !slices.ContainsFunc(hosts, func(h any) bool { return strings.HasSuffix(h.(string), zone) }),
-			f.fault == "other-reason" && strings.HasSuffix(l.Str("name"), "-beta"):
+			f.fault == "other-reason" && strings.HasPrefix(l.Str("name"), "console-http-"):
 			reason = "NoMatchingListenerHostname"
 		case from != "All" && (from != "Selector" || !ok):
 			reason = routeRefused
@@ -105,9 +108,39 @@ func (f *routeFake) read() []byte {
 	return b
 }
 
+// admission is the answer of the policy route-host-ownership in region to a route of ns.
+func (f *routeFake) admission(region, ns string, route kube.Object) error {
+	hosts, _ := route.Get("spec", "hostnames").([]any)
+	owned := len(hosts) > 0
+	for _, h := range hosts {
+		label, zone, _ := strings.Cut(h.(string), ".")
+		owned = owned && label != "console" && label != "*" && zone == ns+".omani.homes"
+	}
+	switch {
+	case owned, f.fault == "no-policy", f.fault == "no-policy-b" && region == "region-b",
+		f.fault == "http-only" && route.Str("kind") != "HTTPRoute":
+		return nil
+	case f.fault == "webhook-down":
+		return errors.New(`failed calling webhook "vpol.validate.kyverno.svc-fail": context deadline exceeded`)
+	}
+	return errors.New(`admission webhook "vpol.validate.kyverno.svc-fail" denied the request: Policy route-host-ownership failed: ` +
+		route.Str("kind") + " " + ns + "/" + route.Str("metadata", "name") + " is refused: the namespace " + ns + " does not own the host")
+}
+
 func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
-	f.asked[r.ID] = true
 	call := strings.Join(args, " ")
+	if ns := map[string]string{"region-a": "acme", "region-b": "default"}[r.ID]; call == "-n "+ns+" create --dry-run=server -f -" {
+		var route kube.Object
+		if err := json.NewDecoder(stdin).Decode(&route); err != nil {
+			f.t.Fatalf("the route is not JSON: %v", err)
+		}
+		if route.Str("metadata", "namespace") != ns {
+			f.t.Errorf("a route of the namespace %s is sent to %s", route.Str("metadata", "namespace"), ns)
+		}
+		f.tried[r.ID+"/"+ns]++
+		return nil, f.admission(r.ID, ns, route)
+	}
+	f.asked[r.ID] = true
 	name := ""
 	if f.route != nil {
 		name = kube.Object(f.route).Str("metadata", "name")
@@ -131,6 +164,9 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 		if f.fault == "refused" {
 			return nil, errors.New(`admission webhook "validate.gateway.networking.k8s.io" denied the request`)
 		}
+		if err := f.admission(r.ID, "acme", o); err != nil {
+			return nil, err
+		}
 		f.route = route
 		return nil, nil
 	case r.ID == "region-a" && strings.HasPrefix(call, "-n acme get httproutes.gateway.networking.k8s.io net-g11-") && strings.HasSuffix(call, " --ignore-not-found -o json"):
@@ -150,11 +186,12 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 }
 
 // TestRouteAdmissionCheck: the route of acme is admitted by the HTTPS listener
-// of acme and refused by its plain listener and by those of beta; with a plain
-// listener that admits the Organization, with the listeners before NET-191, and
-// on every other fault, the check fails. Only
-// the first region is asked, and the route of the check is created in the
-// host namespace acme and deleted there.
+// of acme and refused by its plain listener, the listeners of beta do not admit
+// acme, and each region refuses the routes on hosts the namespace does not own;
+// with a plain listener that admits the Organization, with the listeners before
+// NET-191, without the policy, with one that judges HTTPRoutes only, and on
+// every other fault, the check fails. Only the first region is read, and the
+// route of the check is created in the host namespace acme and deleted there.
 func TestRouteAdmissionCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, fault, want string
@@ -162,17 +199,28 @@ func TestRouteAdmissionCheck(t *testing.T) {
 	}{
 		{"the listeners of the platform", "", "", net191Admits, redirectOnly},
 		{"the plain listener admits the Organization", "", "console-http-acme has Accepted=True/Accepted", net191Admits, net191Admits},
-		{"the listeners before NET-191", "", "console-http-acme has Accepted=True/Accepted; console-https-beta has Accepted=True/Accepted; console-http-beta has Accepted=True/Accepted", allAdmits, allAdmits},
+		{"the listeners before NET-191", "", "console-https-beta admits the namespace acme; console-http-beta admits the namespace acme", allAdmits, allAdmits},
 		{"the listeners admit only the console", "", "console-https-acme has Accepted=False/NotAllowedByListeners", func(string) any { return net191Admits("catalyst-system") }, redirectOnly},
-		{"refused for another reason", "other-reason", "console-https-beta has Accepted=False/NoMatchingListenerHostname", net191Admits, redirectOnly},
+		{"refused for another reason", "other-reason", "console-http-acme has Accepted=False/NoMatchingListenerHostname", net191Admits, redirectOnly},
 		{"no condition written", "no-status", "console-https-acme wrote no condition Accepted: nothing was measured", net191Admits, redirectOnly},
 		{"the route is not created", "refused", `admission webhook "validate.gateway.networking.k8s.io" denied the request`, net191Admits, redirectOnly},
 		{"the route is left", "stuck", "the HTTPRoute acme/net-g11-", net191Admits, redirectOnly},
-		{"one Organization", "one-org", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits, redirectOnly},
+		{"no policy", "no-policy", "an HTTPRoute on the console host of A is admitted; a GRPCRoute on the console host of A is admitted; an HTTPRoute on a host of B is admitted; an HTTPRoute on a host of A and one of B is admitted; an HTTPRoute on every host of the parent domain of A is admitted; an HTTPRoute without a host is admitted", net191Admits, redirectOnly},
+		{"no policy in the second region", "no-policy-b", "an HTTPRoute on the console host of A is admitted", net191Admits, redirectOnly},
+		{"a policy for HTTPRoutes only", "http-only", "a GRPCRoute on the console host of A is admitted", net191Admits, redirectOnly},
+		{"refused by a webhook that does not answer", "webhook-down", "fails for another reason than the policy route-host-ownership", net191Admits, redirectOnly},
+		{"a selector the check does not read", "", "the listener console-https-beta has a selector the check does not read", func(l string) any {
+			if l == "acme" {
+				return net191Admits(l)
+			}
+			return obj{"namespaces": obj{"from": "Selector", "selector": obj{"matchLabels": obj{"team": "x"}}}}
+		}, redirectOnly},
+		{"one Organization",
+			"one-org", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits, redirectOnly},
 		{"a listener without its twin", "half-pair", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits, redirectOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &routeFake{t: t, admit: tc.admit, plain: tc.plain, fault: tc.fault, asked: map[string]bool{}}
+			f := &routeFake{t: t, admit: tc.admit, plain: tc.plain, fault: tc.fault, asked: map[string]bool{}, tried: map[string]int{}}
 			c := routeAdmissionCheck{kubectl: f.kubectl, waits: routeWaits{status: 50 * time.Millisecond, gone: 50 * time.Millisecond, every: time.Millisecond}}
 			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 			cc := &CheckContext{Regions: []kube.Region{{ID: "region-a", Kubeconfig: "a"}, {ID: "region-b", Kubeconfig: "b"}}}
@@ -189,9 +237,13 @@ func TestRouteAdmissionCheck(t *testing.T) {
 					t.Errorf("step %s %q after a refused create; want no verdict on a route that does not exist", s.ID, s.Name)
 				}
 			}
-			want := []string{}
+			want, tried := []string{}, 0
 			if tc.fault != "one-org" && tc.fault != "half-pair" {
+				tried = 6
 				want = []string{"-n acme create -f -", "-n acme delete httproutes.gateway.networking.k8s.io "}
+			}
+			if f.tried["region-a/acme"] != tried || f.tried["region-b/default"] != tried {
+				t.Errorf("routes tried %v; want %d in each region", f.tried, tried)
 			}
 			ok := len(f.calls) == len(want)
 			for i := range want {
