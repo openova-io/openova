@@ -3,7 +3,8 @@
 # THREE-INSTANCE MODEL (founder NS-2, Refs #3188): instance C of three.
 # A third install of the SAME bp-postgres chart (slot 16a header has the
 # full model): CNPG Cluster `shared-pg-c` in shared-data carrying the
-# Organization microservice mesh (bp-catalyst-platform, slot 13) — READY-TO-ADOPT.
+# Organization microservice mesh (bp-catalyst-platform, slot 13) — READY-TO-ADOPT,
+# with no user in an installation the platform wrote (SEC-645, slot 16c's gate).
 #
 # The Organization mesh today bootstraps its own `org-pg` Cluster (products/
 # catalyst/chart/templates/org-services/cnpg-cluster.yaml) with the
@@ -391,7 +392,11 @@ spec:
     # adoption flip is a host+secret swap, not a rename.
     # SEC-292: the function test (spec.test) logs in as its own static role of
     # OpenBao's database engine, function_test, before and after the owners
-    # retire (lockstep 16a/16c/16d); no consumer here has a static role yet.
+    # retire (lockstep 16a/16c/16d). SEC-645: no consumer has a static role
+    # here because none uses this instance: the Organization services run on
+    # their own Cluster org-pg unless a sovereign-admin sets SOVEREIGN_ORG_PG_*
+    # by hand, and the flow service is no longer in the kit. The retire gate of
+    # slot 16c names the Organization services for the hand-set case.
     databaseCredentials:
       functionTest: true
     databases:
@@ -429,12 +434,11 @@ spec:
         consumer:
           blueprint: bp-catalyst-platform
           mode: shared
-      # openova-flow (#3370 §5 target shared-pg-c set): the
-      # catalyst-system openova-flow consumer today embeds its own
-      # `openova-flow-pg` Cluster (§4 violation). Its Context here
-      # (isolated `openova_flow` database + `openova_flow` role +
-      # reflected secret into ns catalyst-system) lets it adopt
-      # shared-pg-c. READY-TO-ADOPT.
+      # openova-flow — no user in any installation: the flow service left the
+      # kit and the repository (CTL-346, CTL-347), so no static role. The entry
+      # stays: the owner's login ends with rolePasswords.retired only while the
+      # role is declared here (CNPG leaves a role that is no longer in
+      # managed.roles as it is).
       - name: openova_flow      # openova-flow primary DB
         owner: openova_flow
         consumer:

@@ -5,15 +5,18 @@
 # each Pod of region a, 2 in region b).
 #
 # Asserts on the rendered Deployment, and RUNS the rendered wait script with
-# a stand-in pg_isready:
+# a file in the place of the connection to the database:
 #   1. the powerdns Pod's first init container is wait-for-database;
 #   2. it asks the Cluster's read-write Service (<cluster>-rw, port 5432),
 #      the host CNPG writes into the <cluster>-app Secret the pdns container's
 #      gpgsql backend reads; the gate itself reads no Secret;
-#   3. its image is the image the pdns-pg Cluster itself runs;
+#   3. its image and pull policy are those of the pdns container, so a node
+#      that runs the server needs no registry to start it;
 #   4. requests == limits, non-root, no privilege escalation;
-#   5. run: refused twice then accepting -> exit 0, every attempt logged, and
-#      pg_isready is given a user name (without one it exits 3 for the uid);
+#   5. run: refused, then "starting up" (57P03), then a request for a password
+#      -> exit 0 on the third attempt, every refused attempt logged, and the
+#      database is sent a startup packet with a user name; a refused login
+#      counts as accepting, a connection closed without an answer does not;
 #   6. run: never accepting within the budget -> exit 1, loud.
 #
 # Usage: tests/waits-for-database.sh [chart_dir]
@@ -46,61 +49,70 @@ host="$(yq ea "$gate | .env[] | select(.name == \"PGHOST\") | .value" "$TMP/r.ya
 [ "$(yq ea "$gate | .env[] | select(.name == \"PGPORT\") | .value" "$TMP/r.yaml")" = "5432" ] || fail "PGPORT is not 5432"
 [ "$(yq ea "$gate | [.env[] | select(.valueFrom.secretKeyRef)] | length" "$TMP/r.yaml")" = "0" ] || fail "the gate reads a Secret; it needs none"
 
-cluster_image="$(yq ea "$cluster | .spec.imageName" "$TMP/r.yaml")"
-[ "$(yq ea "$gate | .image" "$TMP/r.yaml")" = "$cluster_image" ] || fail "wait-for-database image is not the pdns-pg Cluster image $cluster_image"
+server="$(yq ea "$pod | .containers[0] | .image + \" \" + .imagePullPolicy" "$TMP/r.yaml")"
+[ "$(yq ea "$gate | .image + \" \" + .imagePullPolicy" "$TMP/r.yaml")" = "$server" ] || fail "wait-for-database does not run the image of the pdns container: $server"
 [ "$(yq ea "$gate | (.resources.requests | to_json) == (.resources.limits | to_json)" "$TMP/r.yaml")" = "true" ] || fail "wait-for-database requests != limits"
 [ "$(yq ea "$gate | .securityContext.runAsNonRoot" "$TMP/r.yaml")" = "true" ] || fail "wait-for-database may run as root"
 [ "$(yq ea "$gate | .securityContext.allowPrivilegeEscalation" "$TMP/r.yaml")" = "false" ] || fail "wait-for-database allows privilege escalation"
 
-# ── run the rendered script with a stand-in pg_isready ───────────────────
-# The stand-in does what libpq does for the Pod's uid (953), which has no
-# passwd entry in the CNPG image: with no user name (-U or PGUSER) it gives
-# up before connecting and pg_isready exits 3 ("no attempt"). The run gets
-# the PGUSER the chart renders. sleep and date share a fake clock, so a gate
-# that never succeeds fails the test at once.
+# ── run the rendered script against a stand-in for the database ──────────
+# The gate opens /dev/tcp/$PGHOST/$PGPORT, writes one packet and reads the
+# answer. Here it opens the file $PEER, which holds as many bytes as the
+# packet has, then the answer: what it writes lands on the first, what it
+# reads is the second. The n-th attempt gets answer n of the run, the last one
+# again after that; "refused" makes $PEER a directory, which bash cannot open.
+# sleep and date share a fake clock, so a gate that never succeeds fails the
+# test at once.
 mkdir -p "$TMP/bin"
-cat > "$TMP/bin/pg_isready" <<'STUB'
+cat > "$TMP/bin/next" <<'STUB'
 #!/bin/sh
-case " $* " in
-  *" -U"?*|*" --username"*) ;;
-  *) [ -n "${PGUSER:-}" ] || { echo "NO-USER $*" >> "$STUB_LOG"; exit 3; } ;;
-esac
-echo "$PGHOST:$PGPORT $*" >> "$STUB_LOG"
 n=$(cat "$STUB_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_COUNT"
-[ "$n" -gt "$STUB_FAILS" ]
+rm -rf "$PEER"
+set -- $STUB_ANSWERS
+while [ "$n" -gt 1 ] && [ "$#" -gt 1 ]; do shift; n=$((n - 1)); done
+pad=.........................................
+case "$1" in
+  refused) mkdir "$PEER" ;;
+  closed)  printf '%s' "$pad" > "$PEER" ;;
+  password) printf '%sR\000\000\000\010\000\000\000\003' "$pad" > "$PEER" ;;
+  starting) printf '%sE\000\000\000\100SFATAL\000VFATAL\000C57P03\000Mthe database system is starting up\000\000' "$pad" > "$PEER" ;;
+  nologin)  printf '%sE\000\000\000\100SFATAL\000VFATAL\000C28000\000Mno entry for this host\000\000' "$pad" > "$PEER" ;;
+esac
 STUB
 cat > "$TMP/bin/sleep" <<'STUB'
 #!/bin/sh
 t=$(cat "$STUB_CLOCK" 2>/dev/null || echo 0); echo $((t + $1)) > "$STUB_CLOCK"
+next
 STUB
 cat > "$TMP/bin/date" <<'STUB'
 #!/bin/sh
 cat "$STUB_CLOCK" 2>/dev/null || echo 0
 STUB
-chmod +x "$TMP/bin/pg_isready" "$TMP/bin/sleep" "$TMP/bin/date"
-yq ea "$gate | .command[2]" "$TMP/r.yaml" > "$TMP/gate.sh"
-pguser="$(yq ea "$gate | .env[] | select(.name == \"PGUSER\") | .value" "$TMP/r.yaml")"
+chmod +x "$TMP/bin/next" "$TMP/bin/sleep" "$TMP/bin/date"
+[ "$(yq ea "$gate | .command[0]" "$TMP/r.yaml")" = "/bin/bash" ] || fail "the gate does not run bash: no other shell opens /dev/tcp"
+yq ea "$gate | .command[2]" "$TMP/r.yaml" > "$TMP/gate.real"
+[ "$(grep -cF '/dev/tcp/$PGHOST/$PGPORT' "$TMP/gate.real" || true)" = "1" ] || fail "the gate does not connect to PGHOST:PGPORT"
+sed 's|/dev/tcp/$PGHOST/$PGPORT|$PEER|' "$TMP/gate.real" > "$TMP/gate.sh"
 
-run_gate() { # fails-before-success, budget -> exit code
-  rm -f "$TMP/count" "$TMP/calls" "$TMP/clock"
-  set +e
-  PGHOST=pdns-pg-rw PGPORT=5432 PGUSER="$pguser" WAIT_BUDGET_SECONDS="$2" STUB_LOG="$TMP/calls" STUB_COUNT="$TMP/count" \
-    STUB_CLOCK="$TMP/clock" STUB_FAILS="$1" PATH="$TMP/bin:$PATH" sh "$TMP/gate.sh" > "$TMP/out" 2> "$TMP/err"
-  local rc=$?
-  set -e
-  if grep -q '^NO-USER' "$TMP/calls" 2>/dev/null; then
-    fail "pg_isready got no user name (-U or PGUSER): libpq exits 3 'no attempt' for the Pod's uid, which has no passwd entry in the CNPG image"
-  fi
-  return "$rc"
+run_gate() { # answers, budget -> exit code
+  rm -rf "$TMP/count" "$TMP/clock" "$TMP/peer"
+  export PEER="$TMP/peer" STUB_ANSWERS="$1" STUB_COUNT="$TMP/count" STUB_CLOCK="$TMP/clock"
+  PATH="$TMP/bin:$PATH" next
+  PGHOST=pdns-pg-rw PGPORT=5432 WAIT_BUDGET_SECONDS="$2" PATH="$TMP/bin:$PATH" \
+    bash "$TMP/gate.sh" > "$TMP/out" 2> "$TMP/err"
 }
 
-run_gate 2 900 || fail "the database accepted on the 3rd attempt but the gate exited non-zero: $(cat "$TMP/err")"
-[ "$(cat "$TMP/count")" = "3" ] || fail "pg_isready asked $(cat "$TMP/count") times, want 3"
-grep -q '^pdns-pg-rw:5432 ' "$TMP/calls" || fail "pg_isready did not see PGHOST/PGPORT"
+run_gate "refused starting password" 900 || fail "the database accepted on the 3rd attempt but the gate exited non-zero: $(cat "$TMP/err")"
+[ "$(cat "$TMP/count")" = "3" ] || fail "the database was asked $(cat "$TMP/count") times, want 3"
 [ "$(grep -c 'waiting for database pdns-pg-rw:5432' "$TMP/out")" = "2" ] || fail "each refused attempt is not logged: $(cat "$TMP/out")"
 grep -q 'accepts connections' "$TMP/out" || fail "success is not logged"
+# The startup packet: its length (41), protocol 3.0, user and database.
+printf '\000\000\000\051\000\003\000\000user\000postgres\000database\000postgres\000\000' > "$TMP/packet"
+head -c 41 "$TMP/peer" | cmp -s - "$TMP/packet" || fail "the database was not sent the startup packet: $(head -c 41 "$TMP/peer" | od -c)"
 
-if run_gate 1000000 1; then fail "the gate exited 0 although the database never accepted"; fi
+run_gate "nologin" 900 || fail "a refused login is an answer of a database that accepts connections, but the gate exited non-zero"
+if run_gate "closed" 1; then fail "the gate exited 0 on a connection closed without an answer"; fi
+if run_gate "refused" 1; then fail "the gate exited 0 although the database never accepted"; fi
 grep -q 'did not accept connections within 1s' "$TMP/err" || fail "an exhausted budget is not reported: $(cat "$TMP/err")"
 
 echo "PASS: powerdns waits for pdns-pg (bounded, logged) before pdns_server starts"

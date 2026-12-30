@@ -22,8 +22,9 @@
 #       namespace, name) as the default render, and none named for a deleted step;
 #   (d) control: the comparison of (c) reports an extra step ConfigMap when one is appended to a
 #       copy of the render, so (c) cannot pass vacuously;
-#   (e) the ClusterRole grants nothing only a deleted step used (blueprints, nodes/proxy,
-#       customresourcedefinitions, cronjobs), with a control that appends one such grant.
+#   (e) the ClusterRole grants nothing only a deleted step used (blueprints, nodes/proxy, and of
+#       customresourcedefinitions and cronjobs anything but the list step 03 reads), with a
+#       control that appends one such grant.
 # Before the change the default render had seven step ConfigMaps: (a) fails there.
 #
 # Usage: bash tests/deleted-steps-stay-deleted.sh [CHART_DIR]
@@ -126,17 +127,18 @@ fi
 
 echo "[deleted-steps] (e) no grant only a deleted step used"
 gone_rights() { # the grants of the chart's ClusterRoles that only deleted steps used
-  yq -r 'select(.kind == "ClusterRole") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(","))' "$1" \
-    | grep -v '^---$' | grep -E "${GONE}"
+  yq -r 'select(.kind == "ClusterRole") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(","))' "$1" \
+    | grep -v '^---$' | grep -E "${GONE}" | grep -vE "${READ}"
 }
-GONE='(^| |,)(blueprints|nodes/proxy|customresourcedefinitions|cronjobs)(,|$)'
+GONE='(^| |,)(blueprints|nodes/proxy|customresourcedefinitions|cronjobs)(,| )'
+READ='^[^ ]+ (replicationcontrollers|podtemplates|cronjobs|customresourcedefinitions|revisions|servingruntimes|clusterservingruntimes|inferenceservices|,)+ list$'
 if [ "$(yq -r 'select(.kind == "ClusterRole") | .rules | length' "${TMP}/default.yaml" | grep -v '^---$' | awk '{s += $1} END {print s + 0}')" -lt 10 ]; then
   fail "the default render's ClusterRoles have under 10 rules"
 fi
 if gone_rights "${TMP}/default.yaml" >"${TMP}/gone.txt"; then
   fail "the ClusterRole still grants: $(paste -sd';' - <"${TMP}/gone.txt")"
 else
-  pass "no blueprints, nodes/proxy, customresourcedefinitions or cronjobs grant"
+  pass "no blueprints or nodes/proxy grant, and no more than list of customresourcedefinitions and cronjobs"
 fi
 cp "${TMP}/default.yaml" "${TMP}/control-rbac.yaml"
 printf '%s\n' '---' 'apiVersion: rbac.authorization.k8s.io/v1' 'kind: ClusterRole' 'metadata:' '  name: control' \
