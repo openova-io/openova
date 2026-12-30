@@ -1,18 +1,21 @@
 package parentcall
 
 import (
+	"context"
 	"crypto/rsa"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
 const own = "child.example.test"
@@ -34,7 +37,7 @@ func newSigner(t *testing.T) *handoverjwt.Signer {
 func receiver(t *testing.T, name string, key func() (*rsa.PublicKey, error)) (url string, served *int) {
 	t.Helper()
 	served = new(int)
-	v := Verifier{OwnFQDN: func() string { return name }, ParentKey: key}
+	v := Verifier{OwnFQDN: func() string { return name }, ParentKey: key, Gate: func(context.Context) error { return nil }}
 	srv := httptest.NewServer(v.Only(JobsImport)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { *served++ })))
 	t.Cleanup(srv.Close)
 	return srv.URL, served
@@ -78,6 +81,81 @@ func TestClientOpensOnlyItsOwnRoute(t *testing.T) {
 				t.Fatalf("status %d served %d, want %d; body=%s", status, *served, tc.want, body)
 			}
 		})
+	}
+}
+
+// held serves a route for JobsImport whose gate is gate, and gives the parent's
+// client, whose body is what the test writes into the pipe.
+func held(t *testing.T, gate func(context.Context) error) (send func() (int, string), body *io.PipeWriter, got *string) {
+	t.Helper()
+	s := newSigner(t)
+	got = new(string)
+	v := Verifier{OwnFQDN: func() string { return own }, ParentKey: s.PublicRSAKey, Gate: gate}
+	srv := httptest.NewServer(v.Only(JobsImport)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		*got = "served:" + string(b)
+	})))
+	t.Cleanup(srv.Close)
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	return func() (int, string) {
+		resp, err := Client(&http.Client{}, s, own, JobsImport).Post(srv.URL, "application/json", pr)
+		if err != nil {
+			t.Error(err)
+			return 0, ""
+		}
+		defer resp.Body.Close() //nolint:errcheck // the body of a test answer
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}, pw, got
+}
+
+// TestTheGateIsAskedAgainAfterTheBody: a call whose body arrives after the
+// release is refused, though it began before it; one that is whole before the
+// release reaches the handler with its body.
+func TestTheGateIsAskedAgainAfterTheBody(t *testing.T) {
+	for name, after := range map[string]error{"still open": nil, "released": released.ErrReleased, "not known": errors.New("no answer")} {
+		t.Run(name, func(t *testing.T) {
+			asked := make(chan struct{}, 2)
+			var state atomic.Pointer[error]
+			send, body, got := held(t, func(context.Context) error {
+				defer func() { asked <- struct{}{} }()
+				if err := state.Load(); err != nil {
+					return *err
+				}
+				return nil
+			})
+			go func() {
+				<-asked // the first answer: open
+				_, _ = io.WriteString(body, "before,")
+				state.Store(&after)
+				_, _ = io.WriteString(body, "after")
+				_ = body.Close()
+			}()
+			status, answer := send()
+			want := map[string]struct {
+				status       int
+				body, served string
+			}{
+				"still open": {http.StatusOK, "", "served:before,after"},
+				"released":   {http.StatusUnauthorized, "released-from-parent", ""},
+				"not known":  {http.StatusServiceUnavailable, "release-state-unavailable", ""},
+			}[name]
+			if status != want.status || !strings.Contains(answer, want.body) || *got != want.served {
+				t.Fatalf("status %d body %q, the handler saw %q", status, answer, *got)
+			}
+		})
+	}
+}
+
+// TestABodyThatDoesNotArrive: the call ends by itself and serves nothing.
+func TestABodyThatDoesNotArrive(t *testing.T) {
+	defer func(d time.Duration) { bodyTime = d }(bodyTime)
+	bodyTime = 200 * time.Millisecond
+	send, body, got := held(t, func(context.Context) error { return nil })
+	go func() { _, _ = io.WriteString(body, "half") }()
+	if status, answer := send(); status != http.StatusRequestTimeout || !strings.Contains(answer, "body-incomplete") || *got != "" {
+		t.Fatalf("status %d body %q, the handler saw %q", status, answer, *got)
 	}
 }
 

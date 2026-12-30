@@ -1,4 +1,5 @@
-package handler
+// Package cutoverlogs follows the output of a cutover step's Job into the step's log panel.
+package cutoverlogs
 
 import (
 	"bufio"
@@ -9,35 +10,26 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
-// cutoverStepLogSink receives the live output lines of a cutover step's
-// batch/v1 Job. The activity bridge implements it; tests substitute a
-// recorder.
-type cutoverStepLogSink interface {
+// Sink receives the live output lines of a cutover step's batch/v1 Job. The
+// activity bridge implements it; tests substitute a recorder.
+type Sink interface {
 	AppendStepLog(slug string, lines []jobs.LogLine) error
 }
 
-// tailCutoverStepJobLogs follows the logs of the Pod(s) the step's Job
-// runs and appends each line to the step's projected Execution, so the
-// /jobs log panel shows what the step is actually doing. It returns when
-// ctx ends. Best-effort: a missing bridge, an unscheduled Pod or a
-// broken stream never fails the step — the Job's own condition decides
-// that.
-func (h *Handler) tailCutoverStepJobLogs(ctx context.Context, deps *cutoverDeps, stepSlug, jobName string) {
-	ab := h.cutoverActivityBridge()
-	if ab == nil || deps == nil || deps.core == nil {
-		return
-	}
-	tailCutoverJobLogsTo(ctx, deps, ab, stepSlug, jobName)
-}
-
-func tailCutoverJobLogsTo(ctx context.Context, deps *cutoverDeps, sink cutoverStepLogSink, stepSlug, jobName string) {
+// Tail follows the logs of the Pod(s) the step's Job runs and appends each
+// line to the step's projected Execution, so the /jobs log panel shows what
+// the step is actually doing. It returns when ctx ends. Best-effort: an
+// unscheduled Pod or a broken stream never fails the step; the Job's own
+// condition decides that.
+func Tail(ctx context.Context, core kubernetes.Interface, ns string, sink Sink, stepSlug, jobName string) {
 	followed := map[string]bool{}
 	for {
-		pods, err := deps.core.CoreV1().Pods(deps.ns).List(ctx, metav1.ListOptions{
+		pods, err := core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 			LabelSelector: "job-name=" + jobName,
 		})
 		if err == nil {
@@ -46,7 +38,7 @@ func tailCutoverJobLogsTo(ctx context.Context, deps *cutoverDeps, sink cutoverSt
 					continue
 				}
 				followed[p.Name] = true
-				streamPodLogLines(ctx, deps, sink, stepSlug, p.Name)
+				streamPodLogLines(ctx, core, ns, sink, stepSlug, p.Name)
 			}
 		}
 		select {
@@ -63,8 +55,8 @@ func podHasStarted(p *corev1.Pod) bool {
 
 // streamPodLogLines follows one Pod's log until it ends or ctx is done,
 // flushing lines to the sink in small batches.
-func streamPodLogLines(ctx context.Context, deps *cutoverDeps, sink cutoverStepLogSink, stepSlug, podName string) {
-	rc, err := deps.core.CoreV1().Pods(deps.ns).GetLogs(podName, &corev1.PodLogOptions{Follow: true}).Stream(ctx)
+func streamPodLogLines(ctx context.Context, core kubernetes.Interface, ns string, sink Sink, stepSlug, podName string) {
+	rc, err := core.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{Follow: true}).Stream(ctx)
 	if err != nil {
 		return
 	}
@@ -72,7 +64,7 @@ func streamPodLogLines(ctx context.Context, deps *cutoverDeps, sink cutoverStepL
 	pumpLogLines(rc, sink, stepSlug)
 }
 
-func pumpLogLines(r io.Reader, sink cutoverStepLogSink, stepSlug string) {
+func pumpLogLines(r io.Reader, sink Sink, stepSlug string) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -82,15 +74,15 @@ func pumpLogLines(r io.Reader, sink cutoverStepLogSink, stepSlug string) {
 		}
 		_ = sink.AppendStepLog(stepSlug, []jobs.LogLine{{
 			Timestamp: time.Now().UTC(),
-			Level:     cutoverLogLevel(line),
+			Level:     logLevel(line),
 			Message:   line,
 		}})
 	}
 }
 
-// cutoverLogLevel maps the step scripts' plain-text markers onto the
+// logLevel maps the step scripts' plain-text markers onto the
 // panel's level filter so FATAL/ERROR/WARN lines are findable.
-func cutoverLogLevel(line string) string {
+func logLevel(line string) string {
 	u := strings.ToUpper(line)
 	switch {
 	case strings.Contains(u, "FATAL"), strings.Contains(u, "ERROR"):

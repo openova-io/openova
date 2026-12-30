@@ -354,17 +354,17 @@ refused() {  # $1 the message the render must fail with, rest: helm flags
 # C1, the one legacy policy LEGACY_POLICIES leaves out: external-secrets-read,
 # compared here as its exact text (shell, yq and jq). It reads three prefixes
 # and is denied the hand-over archive (SEC-080): its index, and the parts below
-# it (SOV-655).
+# it (SOV-655), and what the hand-over keeps below catalyst/tofu/ (SOV-728).
 {
   for p in 'sso' 'catalyst' 'openova/apps'; do
     printf 'path "secret/data/%s/*" {\n  capabilities = ["read"]\n}\npath "secret/metadata/%s/*" {\n  capabilities = ["read", "list"]\n}\n' "$p" "$p"
   done
-  for p in 'tofu-phase0-archive' 'tofu-phase0-archive/*'; do
+  for p in 'tofu-phase0-archive' 'tofu-phase0-archive/*' 'tofu/*'; do
     printf 'path "secret/data/catalyst/%s" {\n  capabilities = ["deny"]\n}\npath "secret/metadata/catalyst/%s" {\n  capabilities = ["deny"]\n}\n' "$p" "$p"
   done
 } > "$TMP/want-es-read.hcl"
 for f in default nocapi; do
-  check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it" \
+  check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it, and catalyst/tofu/" \
     same_policy "$TMP/$f.yaml" external-secrets-read "$TMP/want-es-read.hcl"
 done
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \

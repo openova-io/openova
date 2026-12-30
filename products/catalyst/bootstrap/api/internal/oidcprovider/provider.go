@@ -4,41 +4,41 @@
 //
 // Purpose (G113 #2725 Option B — session-bridge):
 //
-//   After a successful PIN verify on `/api/v1/auth/pin/verify`,
-//   catalyst-ui redirects the operator's browser through Keycloak's
-//   identity-broker endpoint:
+//	After a successful PIN verify on `/api/v1/auth/pin/verify`,
+//	catalyst-ui redirects the operator's browser through Keycloak's
+//	identity-broker endpoint:
 //
-//     https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login
-//       ?redirect_uri=<console-url>
+//	  https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login
+//	    ?redirect_uri=<console-url>
 //
-//   Keycloak's broker plugin then does a standard OIDC authorization-code
-//   roundtrip AGAINST THIS PROVIDER:
+//	Keycloak's broker plugin then does a standard OIDC authorization-code
+//	roundtrip AGAINST THIS PROVIDER:
 //
-//     1. KC 302s the browser to /oidc/auth on catalyst-api with
-//        client_id=catalyst-pin&redirect_uri=auth.<sov>/realms/sovereign/broker/catalyst-pin/endpoint&state=...
-//     2. /oidc/auth reads the catalyst_session cookie (proves PIN-verified
-//        within the last 10min), mints a one-time `code`, 302s back to
-//        the broker endpoint with `code` + `state`.
-//     3. KC (server-side) calls /oidc/token with the `code` to exchange
-//        for an id_token + access_token. The id_token carries the
-//        operator's email and groups. The access_token is the same
-//        catalyst handover JWT used elsewhere.
-//     4. KC validates the id_token signature against the JWKS at
-//        /oidc/certs (which exposes the handoverSigner public key the
-//        chart already mounts at /etc/catalyst/handover-jwt-public/).
-//     5. KC's broker auto-provisions the user record (mirroring the email
-//        + groups) and DROPS A KEYCLOAK REALM SESSION COOKIE in the
-//        operator's browser on auth.<sov-fqdn>.
-//     6. KC redirects the browser to console.<sov-fqdn>/auth/callback
-//        with a one-time KC code; AuthCallbackPage.tsx exchanges it for
-//        the catalyst-ui PKCE session as today.
+//	  1. KC 302s the browser to /oidc/auth on catalyst-api with
+//	     client_id=catalyst-pin&redirect_uri=auth.<sov>/realms/sovereign/broker/catalyst-pin/endpoint&state=...
+//	  2. /oidc/auth reads the catalyst_session cookie (proves PIN-verified
+//	     within the last 10min), mints a one-time `code`, 302s back to
+//	     the broker endpoint with `code` + `state`.
+//	  3. KC (server-side) calls /oidc/token with the `code` to exchange
+//	     for an id_token + access_token. The id_token carries the
+//	     operator's email and groups. The access_token is the same
+//	     catalyst handover JWT used elsewhere.
+//	  4. KC validates the id_token signature against the JWKS at
+//	     /oidc/certs (which exposes the handoverSigner public key the
+//	     chart already mounts at /etc/catalyst/handover-jwt-public/).
+//	  5. KC's broker auto-provisions the user record (mirroring the email
+//	     + groups) and DROPS A KEYCLOAK REALM SESSION COOKIE in the
+//	     operator's browser on auth.<sov-fqdn>.
+//	  6. KC redirects the browser to console.<sov-fqdn>/auth/callback
+//	     with a one-time KC code; AuthCallbackPage.tsx exchanges it for
+//	     the catalyst-ui PKCE session as today.
 //
-//   Net effect: the operator enters PIN once at console.<sov-fqdn>,
-//   then `auth.<sov-fqdn>` has a real realm session cookie. Every
-//   subsequent click into Grafana / Gitea / Harbor / OpenBao does a
-//   silent OIDC roundtrip through KC (the cookie satisfies KC's
-//   prompt-none semantics) and lands authenticated — no second login
-//   form.
+//	Net effect: the operator enters PIN once at console.<sov-fqdn>,
+//	then `auth.<sov-fqdn>` has a real realm session cookie. Every
+//	subsequent click into Grafana / Gitea / Harbor / OpenBao does a
+//	silent OIDC roundtrip through KC (the cookie satisfies KC's
+//	prompt-none semantics) and lands authenticated — no second login
+//	form.
 //
 // Security model:
 //   - The `code` minted at /oidc/auth is single-use, expires in 60s,
@@ -135,8 +135,8 @@ const ConsoleParam = "openova_console"
 
 // Signer is the minimal contract this package needs from handoverjwt.Signer.
 type Signer interface {
-	SignCustomClaims(claims jwt.Claims) (string, error)
-	PublicJWK() ([]byte, error)
+	SignCustomClaimsWithKeyID(claims jwt.Claims) (string, error)
+	PublicJWKWithKeyID() ([]byte, error)
 }
 
 type codeEntry struct {
@@ -324,7 +324,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request) {
 	if entry.nonce != "" {
 		idClaims["nonce"] = entry.nonce
 	}
-	idToken, err := p.Signer.SignCustomClaims(idClaims)
+	idToken, err := p.Signer.SignCustomClaimsWithKeyID(idClaims)
 	if err != nil {
 		writeTokenError(w, http.StatusInternalServerError, "server_error", "id_token signing failed")
 		return
@@ -340,7 +340,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request) {
 		"typ":   "Bearer",
 		"scope": "openid email profile groups",
 	}
-	accessToken, err := p.Signer.SignCustomClaims(accessClaims)
+	accessToken, err := p.Signer.SignCustomClaimsWithKeyID(accessClaims)
 	if err != nil {
 		writeTokenError(w, http.StatusInternalServerError, "server_error", "access_token signing failed")
 		return
@@ -398,15 +398,17 @@ func (p *Provider) Userinfo(w http.ResponseWriter, r *http.Request) {
 // Certs implements GET /oidc/certs (the JWKS endpoint).
 //
 // Keycloak's broker fetches this on first use + after `jwks-cache-ttl`
-// to validate id_token / access_token signatures.
+// to validate id_token / access_token signatures. The key and the tokens name
+// their key identifier, so a verifier that meets a renewed key reads this set
+// again instead of refusing the token.
 func (p *Provider) Certs(w http.ResponseWriter, r *http.Request) {
-	jwk, err := p.Signer.PublicJWK()
+	jwk, err := p.Signer.PublicJWKWithKeyID()
 	if err != nil {
 		http.Error(w, "jwks unavailable", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	// PublicJWK returns a single JWK; wrap into a JWKS envelope.
+	// PublicJWKWithKeyID returns a single JWK; wrap into a JWKS envelope.
 	var single map[string]any
 	if err := json.Unmarshal(jwk, &single); err != nil {
 		http.Error(w, "jwks parse error", http.StatusInternalServerError)

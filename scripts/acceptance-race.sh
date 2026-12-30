@@ -26,13 +26,16 @@ run_part() {
     return 1
   fi
   echo "part $part of $parts: $(wc -l <<< "$names") tests of $suite"
+  # 30m: the limit is for a test that hangs, not for a slow machine. Under the detector a part of the suite
+  # was ended at 15m on a check machine with a load of four times its cores, with no test at fault (the one
+  # running test was 84 seconds old).
   if ((part == 1)); then
     others=$(go list ./...)
     others=$(awk '!/\/internal\/suite$/' <<< "$others")
     # shellcheck disable=SC2086 # one word per package
-    go test -race -count=1 -timeout 15m $others
+    go test -race -count=1 -timeout 30m $others
   fi
-  go test -race -count=1 -timeout 15m -run "^($(paste -sd'|' <<< "$names"))\$" "$suite"
+  go test -race -count=1 -timeout 30m -run "^($(paste -sd'|' <<< "$names"))\$" "$suite"
 }
 
 self_test() {

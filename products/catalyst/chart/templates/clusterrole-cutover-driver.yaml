@@ -889,3 +889,13 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "update", "delete"]
+  # ───────────────────────────────────────────────────────────────
+  # THE REPORT OF THE PARENT'S ACCESS (SOV-727).
+  # GET /cutover/status tells the owner whether the account that the parent
+  # signs in with is still there. It asks for that one name: no list, no
+  # watch, no other account, no write.
+  # ───────────────────────────────────────────────────────────────
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["parent-bootstrap"]
+    verbs: ["get"]

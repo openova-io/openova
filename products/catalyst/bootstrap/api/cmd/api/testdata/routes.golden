@@ -234,6 +234,8 @@ POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 2
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
 POST /api/v1/internal/organizations/{org}/products/{product}/items productdoor.(*Door).HandleItem-fm 1
+POST /api/v1/internal/region-logins/renew crossregion.(*LoginRoute).HandleRenew-fm 1
+POST /api/v1/internal/session-key/renew sessionkey.(*Route).HandleRenew-fm 1
 POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 3
 POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 3
 POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3

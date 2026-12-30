@@ -327,6 +327,12 @@ func TestRestoreFromStore_KicksClusterMeshOnComponentCensusFailure6040(t *testin
 	}
 	dep := val.(*Deployment)
 
+	// Converged, the loop heals on; end it while this test's seams still stand.
+	defer func() {
+		sov340Release(t, h, dep)
+		h.WaitOrphanReleases()
+	}()
+
 	waitForClusterMeshEvent(t, dep, 10*time.Second, "info", "fully meshed (2/2 regions)", "reconcile loop complete")
 
 	for kcPath, dyn := range dynClients {

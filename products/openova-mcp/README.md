@@ -90,6 +90,8 @@ ships:
 | `OPENOVA_MCP_CONTEXT` | `organization` \| `sovereign` — pins the instance context per the topology table (empty = derive per-token) |
 | `OPENOVA_MCP_VERIFY` | `rs256` (default) \| `hs256` \| `insecure` — bearer verification mode |
 | `OPENOVA_MCP_RS256_PUBKEY_PEM` | PEM of the RS256 public key (Sovereign handover-jwt pubkey) when verify=rs256 |
+| `OPENOVA_MCP_RS256_PUBKEY_SET` | the published signer key set (JWKS). Where it is set it is the only source of verify keys, and `OPENOVA_MCP_RS256_PUBKEY_PEM` is not used |
+| `OPENOVA_MCP_RS256_PUBKEY_SET_FILE` | stdio transport only: a file holding that set, read at every call, so a renewed key set (replaced by rename) counts from the next call on with no restart |
 | `OPENOVA_MCP_HS256_SECRET` | HS256 shared secret when verify=hs256 |
 | `OPENOVA_MCP_BEARER_FILE` | stdio transport only: a file holding the bearer of a `tools/call` or `tools/list` that omits the `_auth.token` argument, read at every call, so a bearer replaced in the file (by rename) is used from the next call on with no restart. Unset, or a missing or empty file, means no such bearer; no bearer is read from the environment. The HTTP transport reads the `Authorization` header alone |
 | `OPENOVA_MCP_EXPECTED_ISSUER` | optional exact `iss` claim pin — the instance-level trusted-realm boundary (#3988 §4.3) |

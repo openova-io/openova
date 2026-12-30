@@ -42,10 +42,14 @@ import (
 // (SOV-343): it names at least one OCI mirror (repository_template) and no other
 // installation method (direct, network_mirror, filesystem_mirror, dev_overrides);
 // when the ConfigMap catalyst/self-sovereign-cutover-status says
-// cutoverComplete=true every mirror is the Sovereign's registry (registry. or
-// harbor. before SOVEREIGN_FQDN of flux-system/sovereign-variables, then
-// /openova-io/tofu-providers/), before it the origin
-// (ghcr.io/openova-io/tofu-providers/). A configuration that is absent is a
+// step.upstream-flip.result=success or cutoverComplete=true every mirror is the
+// Sovereign's registry (registry. or harbor. before SOVEREIGN_FQDN of
+// flux-system/sovereign-variables, then /openova-io/tofu-providers/), before
+// that the origin (ghcr.io/openova-io/tofu-providers/). That step sets the
+// registry the configuration is rendered with, so its recorded success asks for
+// the own registry at once, not only when the whole chain is complete: a chain
+// can stand in its pause before the parent's release for hours, and an origin
+// that is still named then is a finding. A configuration that is absent is a
 // finding: tofu init then takes the implied configuration, which installs from
 // the public registry.
 //
@@ -54,6 +58,10 @@ import (
 // package references, so one run cannot say which registry is right. The check
 // only reads: it runs `kubectl get` and nothing else.
 const crossplaneID = "CLD-G06"
+
+// crossplaneFlipKey is the recorded result of the hand-over step that moves the
+// Sovereign to its own registry.
+const crossplaneFlipKey = "step.upstream-flip.result"
 
 // The OpenTofu CLI configuration of the provider pod, and the mirror paths it
 // may name.
@@ -200,8 +208,13 @@ func crossplaneCLIConfig(ctx context.Context, region kube.Region, ev Evidence) [
 	if err != nil {
 		return []string{"the cutover state cannot be read, so " + where + " cannot be judged: " + err.Error()}
 	}
-	cut := stringValues(status.Get("data"))["cutoverComplete"] == "true"
-	ev["cutover_complete"] = cut
+	data := stringValues(status.Get("data"))
+	complete, flipped := data["cutoverComplete"] == "true", data[crossplaneFlipKey] == "success"
+	cut, state := complete || flipped, fmt.Sprintf("cutoverComplete=%t", complete)
+	if flipped && !complete {
+		state = crossplaneFlipKey + "=success"
+	}
+	ev["cutover_complete"], ev["upstream_flipped"] = complete, flipped
 	want := []string{crossplaneTofuOrigin}
 	if cut {
 		vars, _, err := sovereignVariables(ctx, region)
@@ -237,7 +250,7 @@ func crossplaneCLIConfig(ctx context.Context, region kube.Region, ev Evidence) [
 			ok = ok || strings.HasPrefix(m, w)
 		}
 		if !ok {
-			bad = append(bad, fmt.Sprintf("%s names the mirror %s; with cutoverComplete=%t it may name only %s", where, m, cut, strings.Join(want, " or ")))
+			bad = append(bad, fmt.Sprintf("%s names the mirror %s; with %s it may name only %s", where, m, state, strings.Join(want, " or ")))
 		}
 	}
 	return bad

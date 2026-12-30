@@ -368,7 +368,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   wipe, says in one line why it stopped, wipes nothing and ends green) and
   `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
-  of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
+  of another flight; an installation that pauses before its release gets two dispatches, `part=one` and
+  `part=two`, and the store stays between them: `docs/RUNBOOKS.md` section 0.9), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
   runs the cloud-init size gate, stages its release and signs what it staged, asks the cache the
   machines pull from for every image of its list (the job `fill`), and installs nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
@@ -435,7 +436,12 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `GITHUB_TOKEN` line keeps the API token from a dry cut. A dry cut is handed
   `OWNCI_REGISTRY_TOKEN` and nothing else: its chart registry login reads the versions the
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
-  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. Any other
+  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
+  `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file; and
+  `unless-whole` leaves the gate's mailbox file out of one whose `part` is empty, a whole run. `address-only`,
+  on a line of `release-flight.yaml` only, hands the flight the address in the gate's mailbox file and
+  nothing else of it (`ownci secrets -address-of`). Any other
   run without a listed file stops before it starts ("is missing").
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every
@@ -455,7 +461,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `end` overwrites and removes every fact. A store already there when a run begins is refused,
   never reused and never removed: a run that did not finish left it, the message names the store,
   the run that began it and when, and `ownci flight end -store <store>` removes it once a person
-  has read it. `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
+  has read it. `expire`, at the start of every workflow on the machine and at every poll of the first
+  machine, shreds the logins of a flight and the gate's mailbox file that lay there for 72 hours, says
+  so, and leaves the store's other facts.
+  `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
   API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
   that runs on the machine itself (a host job) reaches that folder.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with

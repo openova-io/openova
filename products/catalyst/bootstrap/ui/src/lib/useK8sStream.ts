@@ -36,6 +36,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE } from '@/shared/config/urls'
 import { loadTokens } from '@/shared/lib/oidc'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 /* ── Wire types ──────────────────────────────────────────────────── */
 
@@ -212,7 +213,7 @@ export function useK8sStream<T extends K8sObject = K8sObject>(
     const connect = () => {
       if (cancelled) return
       const url = buildStreamURL(sovereignId, kinds, initialState)
-      es = new EventSource(url)
+      es = openEventSource(url)
 
       es.onopen = () => {
         if (cancelled) return

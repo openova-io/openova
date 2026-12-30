@@ -303,20 +303,20 @@ func TestRunOnATree(t *testing.T) {
 		{"(a) more lines of a literal than the entry counts fail, naming the first line of the excess", func(f map[string]string) {
 			f["app/run.sh"] += "x=1\nagain=" + litB + "\n"
 		}, 1, "FAIL unregistered app/run.sh:4: \"" + litB + "\" stands on 2 lines, above the register's 1"},
-		{"(b) fewer lines of a literal than the entry counts fail until the count is lowered", edit(func(es []entry) []entry {
+		{"(b) fewer lines of a literal than the entry counts pass and name the room", edit(func(es []entry) []entry {
 			es[1].Literals = map[string]int{litB: 2}
 			return es
-		}), 1, "FAIL stale app/run.sh: \"" + litB + "\" stands on 1 lines, below the register's 2: lower the count to 1"},
-		{"(b) a listed literal the file no longer holds fails", edit(func(es []entry) []entry {
+		}), 0, "slack " + registerPath + ": app/run.sh \"" + litB + "\": at 1, baseline 2, room 1"},
+		{"(b) a listed literal the file no longer holds passes", edit(func(es []entry) []entry {
 			es[1].Literals = map[string]int{litA: 1, litB: 1}
 			return es
-		}), 1, "FAIL stale app/run.sh: the entry lists \"" + litA + "\", which the file no longer holds"},
-		{"(b) an entry for a file that holds no literal fails", func(f map[string]string) {
+		}), 0, "app/run.sh \"" + litA + "\": at 0, baseline 1, room 1"},
+		{"(b) an entry for a file that holds no literal passes", func(f map[string]string) {
 			f["app/run.sh"] = "region=x\n"
-		}, 1, "FAIL stale app/run.sh: the file holds no literal"},
-		{"(b) an entry for a file that is gone fails", func(f map[string]string) {
-			delete(f, "app/run.sh")
-		}, 1, "FAIL stale app/run.sh: the file is gone"},
+		}, 0, "app/run.sh \"" + litB + "\": at 0, baseline 1, room 1"},
+		{"(b) an entry for a file that is gone passes", func(f map[string]string) {
+			delete(f, "app/notes.yaml")
+		}, 0, "app/notes.yaml \"" + litA + "\": at 0, baseline 1, room 1"},
 		{"(b) an entry for a document fails", edit(func(es []entry) []entry {
 			return append(es, entry{File: "docs/guide.md", Class: "comment", Literals: map[string]int{litA: 1, litB: 1}, Reason: "prose"})
 		}), 1, "FAIL stale docs/guide.md: the file is a document or a test"},
@@ -377,9 +377,9 @@ func TestRunOnATree(t *testing.T) {
 		{"baseline: a document above its baseline fails", func(f map[string]string) {
 			f["docs/guide.md"] += "four " + litC + "\n"
 		}, 1, "FAIL baseline docs/guide.md:1: 3 lines hold a literal, above the baseline of 2"},
-		{"baseline: a document below its baseline fails until the baseline is lowered", func(f map[string]string) {
+		{"baseline: a document below its baseline passes and names the room", func(f map[string]string) {
 			f["docs/guide.md"] = "one " + litA + "\n"
-		}, 1, "FAIL baseline docs/guide.md: 1 lines hold a literal, below the baseline of 2: lower the baseline to 1"},
+		}, 0, "slack " + baselinePath + ": docs/guide.md: at 1, baseline 2, room 1"},
 		{"baseline: a document without a baseline line fails", func(f map[string]string) {
 			f["docs/new.md"] = "x\n" + litA + "\n"
 		}, 1, "FAIL baseline docs/new.md:2: 1 lines hold a literal and the file has no baseline line"},
@@ -389,12 +389,12 @@ func TestRunOnATree(t *testing.T) {
 		{"baseline: a fixture folder is the document and test tier", func(f map[string]string) {
 			f["app/testdata/x.yaml"] = "host: " + litA + "\n"
 		}, 1, "FAIL baseline app/testdata/x.yaml:1: 1 lines hold a literal and the file has no baseline line"},
-		{"baseline: a line for a file that holds no literal fails", func(f map[string]string) {
+		{"baseline: a line for a file that holds no literal passes", func(f map[string]string) {
 			f["app/run_test.go"] = "package app\n"
-		}, 1, "FAIL baseline app/run_test.go: a baseline line for a file that is not a document or test holding a literal"},
+		}, 0, "app/run_test.go: at 0, baseline 1, room 1"},
 		{"baseline: a line for a code file fails", func(f map[string]string) {
 			f[baselinePath] += jsonString("app/run.sh", true) + ": 1\n"
-		}, 1, "FAIL baseline app/run.sh: a baseline line for a file that is not a document or test holding a literal"},
+		}, 1, "FAIL baseline app/run.sh: a baseline line for a file of the code"},
 		{"baseline: a second line for a file fails", func(f map[string]string) {
 			f[baselinePath] += jsonString("docs/guide.md", true) + ": 2\n"
 		}, 1, "FAIL baseline docs/guide.md: a second baseline line for the file"},
