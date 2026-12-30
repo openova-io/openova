@@ -94,6 +94,23 @@ type provisioningPostconditions struct {
 // An unverifiable probe is not a failure — see the file header.
 func (p provisioningPostconditions) complete() bool { return len(p.Missing) == 0 }
 
+// addTLS adds the outcome of the TLS step (TLSReady, tenant_tls.go) as a
+// postcondition (NET-632): a certificate that is not issued or has expired is
+// missing. The other hosts of the Organization share its listener, so none of
+// them answers. Two states are not evidence of absence: a Certificate that could
+// not be read or written, and an issued one that a region does not have yet. The
+// second is also what every Organization shows while a region is lost, and the
+// remaining region serves it. Unknown is an Organization with no host of its own.
+func (p *provisioningPostconditions) addTLS(c orgapi.Condition) {
+	switch {
+	case c.Status != "False":
+	case c.Reason == tlsReasonError, c.Reason == tlsReasonNotServed:
+		p.Unverifiable = append(p.Unverifiable, "certificate: "+c.Message)
+	default:
+		p.Missing = append(p.Missing, "a served certificate: "+c.Message)
+	}
+}
+
 // message renders the Missing set into the Ready condition's message. Sorted so
 // the string is stable across reconciles — an unstable message would defeat the
 // byte-equal status-skip in patchStatus and hot-loop the controller (#5305).
