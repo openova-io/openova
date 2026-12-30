@@ -23,15 +23,15 @@ type fake struct {
 	status map[string]string
 	fail   string
 	fired  int
-	ended  bool // the Job of the pivot is there and ended well
-	sealed bool // the durable cutover-complete seal exists
+	ended  string // the steps whose Job is there and ended well
+	sealed bool   // the durable cutover-complete seal exists
 }
 
 func (f *fake) ops() cutoverreconcile.Ops {
 	return cutoverreconcile.Ops{
 		HandoverSealed: func(context.Context) (bool, error) { panic("the hand-over seal is the reconciler's") },
 		CutoverSealed:  func(context.Context) (bool, error) { return f.sealed, nil },
-		Ended:          func(_ context.Context, step string) bool { return f.ended && step == cutoverreconcile.PivotStep },
+		Ended:          func(_ context.Context, step string) bool { return strings.Contains(f.ended, step) },
 		Read:           func(context.Context) (map[string]string, error) { return maps.Clone(f.status), nil },
 		Record:         func(_ context.Context, m map[string]string) error { maps.Copy(f.status, m); return nil },
 		Fire: func(context.Context) (bool, error) {
@@ -124,28 +124,52 @@ func TestPass_RepeatsAFailureAfterTheHoldAndThenStops(t *testing.T) {
 
 // An emptied status is told from a cutover that never began by the ended Job of
 // the pivot, and only where hours were asked for and the cutover is not sealed.
+//
+// What is written is what the ended Jobs prove: the pivot is owed, because its
+// facts are gone and the release needs them; after the release it is not, and the
+// Sovereign holds its own custody.
 func TestPass_AnEmptiedStatusGoesOnAndIsNamed(t *testing.T) {
 	clock(t, pivotEnd.Add(time.Hour))
+	const pivot, both = cutoverreconcile.PivotStep, cutoverreconcile.PivotStep + " " + cutoverreconcile.ReleaseStep
 	for _, c := range []struct {
-		name, hours   string
-		ended, sealed bool
-		want          int
+		name, hours, ended string
+		status             map[string]string
+		sealed             bool
+		want               int
+		owed, holder       string
 	}{
-		{name: "the pivot has ended", hours: "6", ended: true, want: 1},
-		{name: "hours that nobody can read", hours: "soon", ended: true, want: 1},
+		{name: "the pivot has ended", hours: "6", ended: pivot, want: 1, owed: "true"},
+		{name: "the pivot has ended and the phase is still there", hours: "6", ended: pivot, status: map[string]string{"phase": "HandedOver"}, want: 1, owed: "true"},
+		{name: "hours that nobody can read", hours: "soon", ended: pivot, want: 1, owed: "true"},
+		{name: "the release has ended too", hours: "6", ended: both, status: map[string]string{"pivotOwed": "true"}, want: 1, holder: "self"},
 		{name: "the pivot has not ended: the cutover never began", hours: "6"},
-		{name: "no hold was asked for", hours: "0", ended: true},
-		{name: "the cutover is sealed as complete", hours: "6", ended: true, sealed: true},
+		{name: "no hold was asked for", hours: "0", ended: both},
+		{name: "the cutover is sealed as complete", hours: "6", ended: both, sealed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv(EnvHours, c.hours)
 			var out bytes.Buffer
 			f := &fake{status: map[string]string{}, fail: "x", ended: c.ended, sealed: c.sealed}
+			maps.Copy(f.status, c.status)
 			Pass(context.Background(), f.ops(), slog.New(slog.NewTextHandler(&out, nil)))
 			if f.fired != c.want || (f.status["phase"] == "HandedOver") != (c.want == 1) || strings.Contains(out.String(), "the record of the hold before the parent lets go is gone") != (c.want == 1) {
 				t.Errorf("fired %d, want %d; status %v; log %s", f.fired, c.want, f.status, out.String())
 			}
+			if f.status["pivotOwed"] != c.owed || f.status["custodyHolder"] != c.holder {
+				t.Errorf("status %v, want pivotOwed %q and custodyHolder %q", f.status, c.owed, c.holder)
+			}
 		})
+	}
+}
+
+// A pivot that is owed runs during the hold, not only after it: its failure is
+// then repeated while the parent can still help.
+func TestPass_RunsAnOwedPivotDuringTheHold(t *testing.T) {
+	clock(t, pivotEnd.Add(time.Hour))
+	t.Setenv(EnvHours, "6")
+	f := &fake{status: recorded(map[string]string{"pivotOwed": "true"}), fail: "x"}
+	if Pass(context.Background(), f.ops(), silent); f.fired != 1 {
+		t.Errorf("the engine ran %d times, want once", f.fired)
 	}
 }
 

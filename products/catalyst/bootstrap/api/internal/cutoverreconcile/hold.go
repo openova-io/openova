@@ -93,8 +93,10 @@ func HoldOf(status map[string]string, hours int, now time.Time) (Hold, error) {
 	}
 	// The recorded start counts alone while it can be one. Only where it cannot
 	// be read, or is still to come, does the pivot's end stand in for it: a
-	// damaged pivot's end must not end a healthy hold. The end is bounded from
-	// the start, so a damaged record holds at most maxHoldHours. Without any
+	// damaged pivot's end must not end a healthy hold. No record has its end more
+	// than maxHoldHours after its start: where one does, one of the two is damaged,
+	// and the later of the start and the pivot's end counts. The end is bounded
+	// from the start, so a damaged record holds at most maxHoldHours. Without any
 	// start nothing bounds the end: an error, and a person sees it.
 	started, startErr := time.Parse(time.RFC3339, status[HoldStartedKey])
 	if startErr != nil || started.After(now.Add(clockSlack)) {
@@ -104,6 +106,9 @@ func HoldOf(status map[string]string, hours int, now time.Time) (Hold, error) {
 	if startErr != nil || started.After(now.Add(clockSlack)) {
 		return Hold{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read: %s is %q, %s is %q and the end of %s is %q; the start must be a time that is not ahead of the clock (%s)",
 			HoldStartedKey, status[HoldStartedKey], HoldUntilKey, status[HoldUntilKey], PivotStep, status["step."+PivotStep+".finishedAt"], now.Format(time.RFC3339))
+	}
+	if untilErr == nil && until.Sub(started) > maxHoldHours*time.Hour && pivotErr == nil && pivoted.After(started) && !pivoted.After(now.Add(clockSlack)) {
+		started = pivoted
 	}
 	longest := started.Add(maxHoldHours * time.Hour)
 	if untilErr != nil {

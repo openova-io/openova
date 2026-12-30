@@ -54,16 +54,22 @@ func holdIsOver(ctx context.Context, c cluster, status map[string]string, now ti
 }
 
 // holdEnd is the end of the recorded hold, at most longestHold after its start.
+// No record has its end further from its start than that: where one does, the
+// later of the start and the pivot's end counts.
 func holdEnd(status map[string]string, now time.Time) (time.Time, error) {
+	pivoted, pivotErr := time.Parse(time.RFC3339, status[holdkeys.PivotEnded])
 	start, err := time.Parse(time.RFC3339, status[holdkeys.Started])
 	if err != nil || start.After(now.Add(clockSlack)) {
-		start, err = time.Parse(time.RFC3339, status[holdkeys.PivotEnded])
+		start, err = pivoted, pivotErr
 	}
 	if err != nil || start.After(now.Add(clockSlack)) {
 		return time.Time{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read (%s is %q, %s is %q), so nothing is released", holdkeys.Started, status[holdkeys.Started], holdkeys.PivotEnded, status[holdkeys.PivotEnded])
 	}
-	longest := start.Add(longestHold)
 	until, err := time.Parse(time.RFC3339, status[holdkeys.Until])
+	if err == nil && until.Sub(start) > longestHold && pivotErr == nil && pivoted.After(start) && !pivoted.After(now.Add(clockSlack)) {
+		start = pivoted
+	}
+	longest := start.Add(longestHold)
 	if err != nil {
 		until = longest
 		if n, err := strconv.Atoi(strings.TrimSpace(status[holdkeys.Hours])); err == nil && n > 0 {

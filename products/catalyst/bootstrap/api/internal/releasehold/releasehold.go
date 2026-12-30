@@ -149,22 +149,33 @@ func lost(ctx context.Context, ops cutoverreconcile.Ops, status map[string]strin
 }
 
 // Restore brings a cutover whose status was lost during the hold back to where
-// a pass goes on with it, and reports whether it was lost. It writes only that
-// the Sovereign was handed over, which the ended pivot proves. The engine then
-// goes through its steps and takes over the Jobs that ended well, and Before
-// records the hold anew from the end of the pivot's Job, or from later, with the
-// hours the installation was created with: never an earlier end than the lost one.
+// a pass goes on with it, and reports whether it was lost. It writes what the
+// ended Jobs prove: the Sovereign was handed over, and after ReleaseStep it holds
+// its own custody. The engine then goes through its steps and takes over the Jobs
+// that ended well, and Before records the hold anew from the end of the pivot's
+// Job, or from later, with the hours the installation was created with: never an
+// earlier end than the lost one.
+//
+// A Job taken over does not write its facts again, and ReleaseStep needs those of
+// the pivot. So the pivot is marked as owed: the pass after the hold is recorded
+// runs it again, and it clears the mark. Not once the release has ended: no step
+// after it reads them.
 func Restore(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) bool {
 	status, err := ops.Read(ctx)
 	if err != nil || !lost(ctx, ops, status) {
 		return false
 	}
 	log.Error("cutover: the record of the hold before the parent lets go is gone: the status was removed or emptied; the engine goes through its steps again and records the hold anew from the end of " + cutoverreconcile.PivotStep)
+	want := map[string]string{ownerkey.PivotOwedKey: "true"}
+	if ops.Ended(ctx, cutoverreconcile.ReleaseStep) {
+		want = map[string]string{ownerkey.PivotOwedKey: "", "custodyHolder": "self"}
+	}
 	if status["phase"] == "" {
-		if err := ops.Record(ctx, map[string]string{"phase": "HandedOver"}); err != nil {
-			log.Error("cutover: the hand-over was not recorded anew; the next pass tries again", "err", err)
-			return false
-		}
+		want["phase"] = "HandedOver"
+	}
+	if err := ops.Record(ctx, want); err != nil {
+		log.Error("cutover: what the ended Jobs prove was not recorded anew; the next pass tries again", "err", err)
+		return false
 	}
 	return true
 }
@@ -172,9 +183,9 @@ func Restore(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) bo
 // Pass goes on after a hold on a Sovereign whose reconciler is off or dormant:
 // the person who started the cutover there is not needed a second time. It acts
 // only on a cutover whose hold is over, is due and not recorded yet, or cannot
-// be read, or whose record is gone (Restore); from then until the cutover is
-// complete it is the reconciler's own pass, with its bounded repetition of a
-// failed step.
+// be read, whose pivot is owed, or whose record is gone (Restore); from then
+// until the cutover is complete it is the reconciler's own pass, with its bounded
+// repetition of a failed step.
 func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
 	if !Restore(ctx, ops, log) && !due(ctx, ops) {
 		return
@@ -187,7 +198,7 @@ func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
 }
 
 // due reports whether a cutover that a person began has something to do at or
-// after its hold.
+// after its hold, or during it for a pivot that is owed.
 func due(ctx context.Context, ops cutoverreconcile.Ops) bool {
 	status, err := ops.Read(ctx)
 	if err != nil || status["cutoverStartedAt"] == "" || status["cutoverComplete"] == "true" {
@@ -201,7 +212,7 @@ func due(ctx context.Context, ops cutoverreconcile.Ops) bool {
 	if err != nil {
 		return true
 	}
-	standing := hold.State == cutoverreconcile.HoldStanding && hold.Record == nil
+	standing := hold.State == cutoverreconcile.HoldStanding && hold.Record == nil && !ownerkey.PivotOwed(status, cutoverreconcile.PivotStep)
 	none := hold.State == cutoverreconcile.NoHold && !cutoverreconcile.HoldRecorded(status)
 	return !standing && !none
 }

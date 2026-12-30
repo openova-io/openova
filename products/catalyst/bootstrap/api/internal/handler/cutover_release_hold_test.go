@@ -32,6 +32,7 @@ type holdBench struct {
 	mu      sync.Mutex
 	now     time.Time
 	ran     []string // steps in the order in which their Jobs were created
+	found   string   // the pivot's fact in the status when the Job of the release began
 }
 
 func newHoldBench(t *testing.T, hours string) *holdBench {
@@ -55,11 +56,40 @@ func newHoldBench(t *testing.T, hours string) *holdBench {
 		job := a.(clienttesting.CreateAction).GetObject().(*batchv1.Job)
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		b.ran = append(b.ran, job.Labels[cutoverStepLabelKey])
+		step := job.Labels[cutoverStepLabelKey]
+		b.ran = append(b.ran, step)
+		switch step { // what the two steps write and read (core/cmd/sovereign-ops)
+		case cutoverreconcile.PivotStep:
+			b.edit(func(s map[string]string) { s["pivot.plan-gate"], s["pivotOwed"] = "done", "" })
+		case cutoverreconcile.ReleaseStep:
+			b.edit(func(s map[string]string) { b.found, s["custodyHolder"] = s["pivot.plan-gate"], "self" })
+		}
 		return false, nil, nil
 	})
 	return b
 }
+
+// edit changes the status past the engine. It goes to the tracker, because the
+// fake client is locked while a reactor runs.
+func (b *holdBench) edit(change func(map[string]string)) {
+	gvr := corev1.SchemeGroupVersion.WithResource("configmaps")
+	obj, err := b.cluster.Tracker().Get(gvr, cutoverTestNS, cutoverStatusConfigMapName())
+	if err != nil {
+		b.t.Error(err)
+		return
+	}
+	cm := obj.DeepCopyObject().(*corev1.ConfigMap)
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	change(cm.Data)
+	if err := b.cluster.Tracker().Update(gvr, cm, cutoverTestNS); err != nil {
+		b.t.Error(err)
+	}
+}
+
+// empty removes everything from the status, as somebody with rights in the cluster can.
+func (b *holdBench) empty() { b.edit(func(s map[string]string) { clear(s) }) }
 
 // restart replaces the process: a new handler on the same cluster.
 func (b *holdBench) restart() {
@@ -271,7 +301,9 @@ func TestReleaseHold_StepRetryAndTheEngineDoorRefuse(t *testing.T) {
 }
 
 // The status is emptied during the hold: the reconciler goes on by itself, also
-// where it is dormant, and the hold keeps the end it had.
+// where it is dormant, and the hold keeps the end it had. The facts that the
+// pivot's Job had written are gone with the status, so the pivot runs once more,
+// and the release finds them.
 func TestReleaseHold_AnEmptiedStatusIsRecordedAnewAndNeverEndsEarlier(t *testing.T) {
 	for name, pass := range map[string]func(*holdBench){
 		"reconciler": func(b *holdBench) { b.h.runCutoverReconcilePass(context.Background()) },
@@ -284,15 +316,7 @@ func TestReleaseHold_AnEmptiedStatusIsRecordedAnewAndNeverEndsEarlier(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			cms := b.cluster.CoreV1().ConfigMaps(cutoverTestNS)
-			cm, err := cms.Get(context.Background(), cutoverStatusConfigMapName(), metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cm.Data = nil
-			if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
-				t.Fatal(err)
-			}
+			b.empty()
 			b.restart()
 			step := func(now time.Time) map[string]string {
 				b.setNow(now)
@@ -306,14 +330,66 @@ func TestReleaseHold_AnEmptiedStatusIsRecordedAnewAndNeverEndsEarlier(t *testing
 			if err != nil || again.Before(until) || s["phase"] != "HandedOver" || s["failedStep"] != "" {
 				t.Fatalf("the status after the pass is %v (%v), want a hold that ends at %s or later", s, err, until)
 			}
-			step(until.Add(-time.Second))
-			if b.steps() != "ownership-pivot" {
-				t.Fatalf("steps before the end: %q", b.steps())
+			for _, now := range []time.Time{until.Add(-4 * time.Hour), until.Add(-time.Second)} {
+				if s = step(now); b.steps() != "ownership-pivot ownership-pivot" || s["pivot.plan-gate"] != "done" || s["pivotOwed"] != "" || s[cutoverreconcile.HoldUntilKey] != again.Format(time.RFC3339) {
+					t.Fatalf("at %s: steps %q, status %v; want the pivot once more, its facts and the same end %s", now, b.steps(), s, again)
+				}
 			}
-			if s = step(again); b.steps() != allSteps || s["cutoverComplete"] != "true" {
+			if s = step(again); b.steps() != "ownership-pivot "+allSteps || s["cutoverComplete"] != "true" {
 				t.Fatalf("after the end: steps %q, status %v", b.steps(), s)
 			}
+			if b.found != "done" {
+				t.Fatalf("the release began without the facts of the pivot")
+			}
 		})
+	}
+}
+
+// The status is emptied after the parent let go: neither the pivot nor the
+// release runs again, and the Sovereign's own custody stands in the status before
+// the last step, which asks for it.
+func TestReleaseHold_AStatusEmptiedAfterTheReleaseNamesTheCustodyAgain(t *testing.T) {
+	b := newHoldBench(t, "6")
+	b.start(http.StatusOK)
+	until, err := time.Parse(time.RFC3339, b.status()[cutoverreconcile.HoldUntilKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.setNow(until)
+	holder, first := "", true
+	b.cluster.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(clienttesting.CreateAction).GetObject().(*batchv1.Job).Labels[cutoverStepLabelKey] != "egress-block-test" {
+			return false, nil, nil
+		}
+		if first { // the last step cannot start; the status is emptied before it is repeated
+			first = false
+			return true, nil, errors.New("the API server is away")
+		}
+		b.edit(func(s map[string]string) { holder = s["custodyHolder"] })
+		return false, nil, nil
+	})
+	b.fire()
+	if b.steps() != "ownership-pivot parent-release" || b.status()["failedStep"] != "egress-block-test" {
+		t.Fatalf("before the loss: steps %q, status %v", b.steps(), b.status())
+	}
+	// The fake watch does not filter by name: the engine may have gone on with
+	// the end of another Job, a moment before the one of the release.
+	deps := &cutoverDeps{core: b.cluster, ns: cutoverTestNS}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, cond, _ := findExistingTerminalJobForStep(context.Background(), deps, cutoverreconcile.ReleaseStep); cond == batchv1.JobComplete {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Job of the release did not end")
+		}
+	}
+	b.empty()
+	b.setNow(until.Add(time.Minute)) // the end recorded anew may be a moment later
+	b.restart()
+	b.h.runCutoverReconcilePass(context.Background())
+	waitCutoverIdle(t, b.h)
+	if s := b.status(); b.steps() != allSteps || holder != "self" || s["custodyHolder"] != "self" || s["pivotOwed"] != "" || s["cutoverComplete"] != "true" {
+		t.Fatalf("steps %q, custody at the last step %q, status %v", b.steps(), holder, s)
 	}
 }
 
