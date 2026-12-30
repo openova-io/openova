@@ -199,6 +199,13 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// ServiceAccount token, judged by a TokenReview like the routes above,
 	// and gets a short-lived token for one agent of one Organization.
 	r.Post("/api/v1/internal/agent-tokens", d.tokens.HandleIssue)
+	// The products' door (internal/productdoor, SEC-635). Its own
+	// ServiceAccount presents a token made for one product and does two
+	// things for that product and no third: it stores a key the product
+	// names, and it orders an item of the product. Under the
+	// /api/v1/internal/organizations prefix, which the public gateway blocks.
+	r.Put("/api/v1/internal/organizations/{org}/products/{product}/credentials/{name}", d.door.HandleCredential)
+	r.Post("/api/v1/internal/organizations/{org}/products/{product}/items", d.door.HandleItem)
 	// The cutover step parent-release renews the key that signs the sessions
 	// of this Sovereign (internal/sessionkey), authenticated like the routes
 	// above: a TokenReview of its ServiceAccount token.

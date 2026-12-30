@@ -28,7 +28,7 @@ A new head of a pull request stops the run of its old head and marks every statu
 head that had not ended as `error` "superseded"; no status is ever written on a head from
 another head's run.
 
-Inside the runs, every workflow waits in the machine's queue (`/var/lib/ci/queue/`, the same
+Inside the runs, every workflow waits in the queue of the machine that runs it (`/var/lib/ci/queue/`, the same
 order: the priority file is read again at every turn, installs included) and starts when the
 1-minute load is under `OWNCI_MAX_LOAD` (20), more than `OWNCI_MIN_FREE_GB` (16) GB of memory
 are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seconds have passed
@@ -97,9 +97,65 @@ machine busy. The first machine gives up after the looks of the same time, which
 about 280 seconds; when the contact is back before that and the lease has ended the unit, the
 workflow runs again on the first machine too, and nothing of the ended one's results is taken. Its limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
-memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
-not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
+memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that wait in
+its own machine's queue to it (for a machine that takes no part in the common line below). The unit there is kept when it fails, until its exit status is read: a unit
 that systemd has unloaded answers with status 0.
+
+**One line for all machines (`light-run.sh`, `ownci turn`).** A light workflow of a pull request is bound
+to a machine only when that machine has room for it, not when its round begins: any machine with room
+takes the next one of any round. It is a work queue with one owner per workflow and a lease, at-least-once
+start and one result that counts:
+
+- `run-pr.sh` starts one `light-run.sh` for each light workflow and waits for all of them before the
+  gate, wherever they run. That process owns its workflow until the end; nobody else acts on an answer.
+- The queue is on the first machine, as the claims and the ledger are: `ownci turn`, one state file under one
+  lock (`/var/lib/ci/queue/turn/`). It answers `go <machine> <number>` or `wait`. Only the first
+  workflow of each machine's line (`queue/any/`) asks, about every two seconds. The number stands for the
+  place alone: the machine names the ones that arrived, and one that did not arrive in two minutes holds none.
+- The order is the one above: the priority file, `fix/`, then age; inside a round the longest goes first (below).
+  Each answer brings the priority file's content to the asking machine (`queue/any.priority`).
+- A machine says itself how many it would admit now (`pick-light.sh -probe`, by the rule of its own queue,
+  so its `machine.env` stays the one place of its limits). It gets one when it has a place, no light workflow
+  waits there and fewer than two are on their way. A heavy workflow goes to the machine with the fewest
+  others, one at a time on each.
+- That machine's queue keeps the last word. A workflow that was not admitted there in `OWNCI_TURN_WAIT` (90; heavy
+  900) seconds gives its ticket up (exit 77, nothing of it has run) and waits in the common line again, with its age.
+- A place is held by a workflow that runs, not by one that waits: when another one on that machine holds the service
+  containers, kind, a fixed port or a container name that the workflow needs, it gives its place up before anything of
+  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine.
+- A machine that does not answer, stops answering or lacks a secret file of the workflow is given up for this
+  workflow (exit 78). What still runs there ends by its lease. Its results do not count, because the owner
+  fetches them only from the machine it chose last; a status it still posts does not count, because its try began
+  earlier (the ledger, below). That beginning is read on each machine's own clock: the clocks must agree far
+  better than the `OWNCI_LIGHT_LOST` (180) seconds between two tries.
+- When the first machine cannot be asked, the round goes on in its own way for a minute at a time: the
+  machine with the lowest load at that moment, at most `OWNCI_PARALLEL` (10) at once. A workflow that waits for
+  one of these ten places leaves its machine's line, so it holds no other round back.
+- Known: when the answer of a start on another machine is lost, two tries of a workflow may wait at once, and the one
+  that ends without a result can leave the newest pending entry in the ledger: `ci-gate` then stays pending until the head
+  is run again or `ownci settle` ends the wait after 12 hours (it was so before this line too). And while a check waits
+  that found no room on a machine, every start in host mode waits there (an install, a job of a release chain),
+  `OWNCI_HOST_MAX_WAIT` (20 minutes) at most.
+
+Before the switch, look at every machine: each one reaches each other one with the runner's key, and their clocks agree
+to within a few seconds.
+
+`/var/lib/ci/queue/any-machine` on the first machine switches it: the names of the machines that take part,
+one per line, or `all`. Without the file, or for a machine it does not name, every round goes its own way; a
+change counts within about a minute, without a deploy. The line sends nothing to a machine that is not
+named. `out-<workflow>.txt` in the round's run folder says where a workflow went, after how long, and why it moved. Pushes, releases and
+runs of main never use it: they start `run-workflow.sh` on their own machine. `test-any-machine.sh` plays all
+of this with three stand-in machines, and `turn_test.go` the choice alone.
+
+**The longest first.** A round hands its light workflows out by the run time of their last green run, the longest
+first, and those without one before all (`run-pr.sh`, `light-workflows.txt`): a long one that starts late is what the round
+waits for at its end. The place is a part of each queue ticket, so every line and every queue keeps this order, also
+when `any-machine` is off. The run times are in `/var/lib/ci/queue/lengths` of each machine (`<workflow> <seconds>`,
+from its own rounds, wherever the workflow ran); a red run changes nothing, and without the file the order is by name.
+
+**How long a check waits.** `wait-times.sh [hours]` prints the time from ready (its round hands the
+workflow out) to started (a machine's queue admits it), over all machines: the median, and the time
+within which 90 % started. Each start is a line of `/var/lib/ci/queue/admitted.log` of its machine.
 
 **The newest result wins.** A workflow may run twice for one head: by name, while the head's whole
 run goes on, or on two machines. Each try writes its part of a check, with the time the try
@@ -380,7 +436,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
   `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
   `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
-  dispatch whose input `part` is `two`: the first job of the run before it shredded that file. `address-only`,
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file; and
+  `unless-whole` leaves the gate's mailbox file out of one whose `part` is empty, a whole run. `address-only`,
   on a line of `release-flight.yaml` only, hands the flight the address in the gate's mailbox file and
   nothing else of it (`ownci secrets -address-of`). Any other
   run without a listed file stops before it starts ("is missing").
@@ -412,6 +469,12 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
   the rotated public half and that action, the runner puts them in each push run's checkout and
   says so in the run's output.
+- **A job that calls a reusable workflow.** act runs the jobs of a local called workflow under
+  the calling job and prints their lines under their own ids, never under the caller's.
+  `ownci watch` gives them to the caller by the names act prints (`ownci/called.go`; the called
+  jobs come from `run-workflow.sh`): the caller fails when one of them fails, passes when all
+  ended and none failed, is skipped when all are, and "did not run" when act neither started
+  nor skipped one of them. A called workflow that calls another one is not supported (red).
 - **Actions replaced (`uses-map.txt`, every mode).** act's artifact server answers
   `actions/upload-artifact@v4` and not `@v7` ("Unexpected end of JSON input"); the runner runs
   `@v4` where a workflow names `@v7` (the inputs the repository uses mean the same in both).
@@ -478,6 +541,9 @@ without its checkouts, never over a file that is newer here. For each new machin
    `sh scripts/ci-runner/worker-files.sh <private address>`: it copies the three root-only files
    above and fills the new machine's registry caches and act's caches from its own, over the
    private network. The release keys never leave the first machine: releases run there alone.
+
+The tests of `ownci` run the scripts' yq calls with the yq of `versions.env`: a host that has
+another version fetches that one (checked) into its cache folder. A runner machine tests with its own.
 
 `install.sh` installs Docker, act, Go, Helm, yq, kubectl, OpenTofu, kind, Node at the versions
 of `versions.env` (each checked against its published checksum), sets the DNS resolvers and
