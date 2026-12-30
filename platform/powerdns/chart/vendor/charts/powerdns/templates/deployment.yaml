@@ -1,3 +1,6 @@
+{{- if .Values.powerdns.zoneName }}
+{{- fail "powerdns.zoneName is not supported: this copy of the chart creates no zone" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

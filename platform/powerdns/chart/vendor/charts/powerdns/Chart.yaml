@@ -3,7 +3,9 @@
 # sha256 7d64fcb0b0ac1df754a88d5d0fecf22e4e6f82f45f4135ba0f230724a0064ba4).
 # Changed on 30 December 2026, for bp-powerdns:
 #   - Chart.yaml: this comment and the suffix of the version;
-#   - values.yaml: the value priorityClassName;
+#   - values.yaml: the value priorityClassName; zoneName is empty;
+#   - templates/create-zone-if-not-exists-sh-job.yaml is left out: it gives a
+#     program the API key as an argument. A zoneName fails the render;
 #   - templates/deployment.yaml: the pod carries priorityClassName, and an init
 #     container that names no image runs the image of the server.
 # LICENSE is the source repository's. No other file differs.

@@ -105,6 +105,13 @@ want "F5 the dependency is the copy in vendor/charts/" "$(yq '.dependencies[] | 
 helm package . --destination "$TMP" >/dev/null
 tar -tzf "$TMP"/bp-powerdns-*.tgz > "$TMP/files"
 want "F5 the package holds its deployment template once" "$(grep -E '/powerdns/templates/deployment.yaml$' "$TMP/files" | tr '\n' ' ')" "bp-powerdns/charts/powerdns/templates/deployment.yaml "
+if render --set powerdns.powerdns.zoneName=zone.example. >/dev/null 2>"$TMP/err"; then
+  fail "F5 a zoneName, which the copy ignores, renders"
+elif grep -q 'zoneName is not supported' "$TMP/err"; then
+  pass "F5 a zoneName, which the copy ignores, is refused"
+else
+  fail "F5 a zoneName: $(tail -1 "$TMP/err")"
+fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "FAIL: the name server does not outlast a full node" >&2

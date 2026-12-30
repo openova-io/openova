@@ -74,7 +74,7 @@ powerdns:
     password: {}
   dnsupdate:
     enabled: true
-  zoneName: "example.de."
+  zoneName: ""
   db:
     driver: gmysql
     host: {}

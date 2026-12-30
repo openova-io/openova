@@ -406,16 +406,11 @@ powerdns:
         key: webserver-password
 
     # ─── Bootstrap zone (DISABLED — Catalyst loads zones via PDM) ──────
-    # The upstream chart renders a `create-zone-if-not-exists-sh` Job
-    # that POSTs `zoneName` to /api/v1/servers/localhost/zones at install
-    # time. Catalyst does NOT use this — the Sovereign's zones are
-    # provisioned later by pool-domain-manager (PDM) via the same REST
-    # API after the cluster comes up. Setting `zoneName: ""` short-
-    # circuits the upstream Job's `{{- if and .Values.powerdns.zoneName
-    # .Values.powerdns.api.key }}` gate so the Job is never rendered,
-    # which means the install completes the moment the powerdns
-    # Deployment is Ready instead of waiting for a Job whose only effect
-    # is creating an `example.de.` placeholder zone we don't want.
+    # The upstream chart has a Job that POSTs `zoneName` to
+    # /api/v1/servers/localhost/zones at install time. Catalyst does NOT use
+    # it: the Sovereign's zones are provisioned later by pool-domain-manager
+    # (PDM) via the same REST API after the cluster comes up. The copy in
+    # vendor/ leaves the Job out, and a `zoneName` fails the render.
     zoneName: ""
 
     # ─── DNS UPDATE (RFC 2136) ──────────────────────────────────────────
