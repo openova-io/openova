@@ -215,7 +215,7 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 	port, useTLS, ok := GatewayProbePort(svc)
 	if !ok {
 		return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("gateway Service %s/%s exposes no 443/8443/80/8080 port", gwNS, svcName)}
+			Message: fmt.Sprintf("gateway Service %s/%s exposes no 443/8443/%d/80/8080/%d port", gwNS, svcName, innerHTTPSPort, innerHTTPPort)}
 	}
 	addrs, err := GatewayInsideAddresses(svc)
 	if err != nil {
@@ -249,8 +249,17 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 		Message: fmt.Sprintf("GET %s answered HTTP %d", target, code)}
 }
 
-// GatewayProbePort picks the TLS listener (443/8443 or a port named https*),
-// else the plain one (80/8080).
+// The inner ports of the shared Gateway behind the firewall waf-coraza
+// (ADR-0038 WF6; README of platform/sovereign-tls-vars): its front takes 443
+// and 80 of the same nodes. Cilium names the ports of a gateway Service
+// port-<n>, so nothing but the number says which one speaks TLS.
+const (
+	innerHTTPSPort = 8444
+	innerHTTPPort  = 8081
+)
+
+// GatewayProbePort picks the TLS listener (443/8443, the inner 8444 or a port
+// named https*), else the plain one (80/8080, the inner 8081).
 func GatewayProbePort(svc *unstructured.Unstructured) (int64, bool, bool) {
 	ports, _, _ := unstructured.NestedSlice(svc.Object, "spec", "ports")
 	var plain int64
@@ -261,10 +270,10 @@ func GatewayProbePort(svc *unstructured.Unstructured) (int64, bool, bool) {
 		}
 		n, _ := pm["port"].(int64)
 		name, _ := pm["name"].(string)
-		if n == 443 || n == 8443 || strings.HasPrefix(name, "https") {
+		if n == 443 || n == 8443 || n == innerHTTPSPort || strings.HasPrefix(name, "https") {
 			return n, true, true
 		}
-		if plain == 0 && (n == 80 || n == 8080) {
+		if plain == 0 && (n == 80 || n == 8080 || n == innerHTTPPort) {
 			plain = n
 		}
 	}
