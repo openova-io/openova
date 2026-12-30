@@ -384,6 +384,12 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
   the rotated public half and that action, the runner puts them in each push run's checkout and
   says so in the run's output.
+- **A job that calls a reusable workflow.** act runs the jobs of a local called workflow under
+  the calling job and prints their lines under their own ids, never under the caller's.
+  `ownci watch` gives them to the caller by the names act prints (`ownci/called.go`; the called
+  jobs come from `run-workflow.sh`): the caller fails when one of them fails, passes when all
+  ended and none failed, is skipped when all are, and "did not run" when act neither started
+  nor skipped one of them. A called workflow that calls another one is not supported (red).
 - **Actions replaced (`uses-map.txt`, every mode).** act's artifact server answers
   `actions/upload-artifact@v4` and not `@v7` ("Unexpected end of JSON input"); the runner runs
   `@v4` where a workflow names `@v7` (the inputs the repository uses mean the same in both).

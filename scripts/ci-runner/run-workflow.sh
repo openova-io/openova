@@ -180,6 +180,20 @@ wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-na
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
 
+# The jobs of the local reusable workflows this one calls: act prints a called job's lines under
+# its own id, and ownci watch gives them to the calling job by the names (ownci/called.go). A
+# called job has 90 minutes when it sets no timeout-minutes; one that sets an expression (of the
+# caller's inputs) has the run's limit only.
+callers="$(yq -r '.jobs | to_entries[] | select((.value.uses // "") | test("^\./")) | .key + " " + .value.uses' "$file")" || exit 1
+printf '%s\n' "$callers" | while read -r id uses; do
+  [ -n "$id" ] || continue
+  # shellcheck disable=SC2016 # $n is yq's
+  ID="$id" BASE="${uses##*/}" yq -r '(.name // strenv(BASE)) as $n | .jobs | to_entries[] | [strenv(ID), $n, .key, .value."timeout-minutes" // 90] | join("\t")' "${SRC:-$run/src}/$uses" || exit 1
+done > "$run/called-$stem.txt" || {
+  echo "run-workflow: the jobs of a workflow that $wf calls could not be read: $wf does not run"
+  exit 1
+}
+
 # act's artifact server gets its port from ownci watch (--artifact-server-port 0): the kernel
 # assigns it and ownci holds it until act ends (ownci/port.go). A port the scripts picked and
 # checked (34600 and up, in the kernel's ephemeral range) was taken between the check and act's
@@ -234,7 +248,7 @@ EOF
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
+    -timeouts "$run/timeouts-$stem.txt" -called "$run/called-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
