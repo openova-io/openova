@@ -46,7 +46,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a service
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/etc/function-test/[a-z0-9]*/#$TMP/etc/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount/#$TMP/etc/#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.
@@ -88,6 +88,14 @@ esac
 EOF
 mkdir -p "$TMP/etc"; printf 'key' > "$TMP/etc/access-key"; printf 'secret' > "$TMP/etc/secret-key"
 runs pass "the test does not wait for an S3 endpoint that refuses 20 connections, or names an invalid bucket" REFUSE=20 SECONDS=0 AWS_CONFIG_FILE="$TMP/run/aws-config" S3_ENDPOINT=http://seaweedfs-s3:8333
-runs fail "the test passes against an S3 endpoint that never answers" REFUSE=1000000 SECONDS=205 AWS_CONFIG_FILE="$TMP/run/aws-config" S3_ENDPOINT=http://seaweedfs-s3:8333
+runs fail "the test passes against an S3 endpoint that never answers" REFUSE=1000000 SECONDS=235 AWS_CONFIG_FILE="$TMP/run/aws-config" S3_ENDPOINT=http://seaweedfs-s3:8333
+grep -q -F 'within 240 seconds' "$TMP/run.out" || fail "the default test does not wait until second 240"
+
+echo "[function-test] A longer bound T moves the wait with it: the kit gives the test its install limit"
+helm template seaweedfs . --namespace seaweedfs --set functionTest.timeoutSeconds=900 --show-only templates/tests/function-test.yaml > "$TMP/run.yaml"
+pod_script "$TMP/run.yaml" > "$TMP/run.sh"
+runs pass "the test gives up at second 600 of 900" REFUSE=20 SECONDS=600 AWS_CONFIG_FILE="$TMP/run/aws-config" S3_ENDPOINT=http://seaweedfs-s3:8333
+runs fail "the test passes against an S3 endpoint that never answers in 900 seconds" REFUSE=1000000 SECONDS=835 AWS_CONFIG_FILE="$TMP/run/aws-config" S3_ENDPOINT=http://seaweedfs-s3:8333
+grep -q -F 'within 840 seconds' "$TMP/run.out" || fail "the test does not wait until second 840 of 900"
 
 echo "function-test-render: all cases passed"

@@ -30,6 +30,7 @@ test("the defaults serve sim-default and sim-fast from the one owned login, with
     queueWaitMs: 30000,
     maxBufferBytes: 256 * 1024 * 1024,
     stepTimeoutMs: 1800000,
+    standIn: false,
     warmMax: 2,
     warmIdleMs: 300000,
     responses: { stateDir: "", ttlMs: 86400000, maxBytes: 64 * 1024 * 1024 },

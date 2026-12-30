@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-valkey
 spec:
-  version: 1.1.13
+  version: 1.1.15
   card:
     title: Valkey
     summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
@@ -46,29 +46,15 @@ spec:
   upgrades:
     from: ["0.x"]
   # ── G117.1 (Wave-1/B3) — topology + endpoints + sso + multiInstance ──
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-    - active-passive
     - singleton
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-passive:
-        replication:
-          backend: sentinel
-          mode: async
-        switchover:
-          mechanism: sentinel-failover
-          rtoSeconds: 30
-        placement:
-          tier: ''
-          clusters:
-          - A
-          - B
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

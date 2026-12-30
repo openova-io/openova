@@ -51,8 +51,22 @@ var (
 	cldMethods  = []string{"provider_installation", "oci_mirror", "direct", "network_mirror", "filesystem_mirror", "dev_overrides"}
 )
 
+// cldObject is one object of a Flux path: as kustomize built it, and as Flux
+// applies it after the post-build substitution.
+type cldObject struct{ built, applied map[string]any }
+
 // cldRender builds the Flux paths and substitutes each object as Flux does.
 func cldRender(t *testing.T, root string) []map[string]any {
+	t.Helper()
+	var docs []map[string]any
+	for _, o := range cldObjects(t, root, cldPaths, cldToday(t, root)) {
+		docs = append(docs, o.applied)
+	}
+	return docs
+}
+
+// cldToday reads the variables of tests/fixtures/variables/today.env.
+func cldToday(t *testing.T, root string) map[string]string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Clean(filepath.Join(root, "tests", "fixtures", "variables", "today.env")))
 	if err != nil {
@@ -64,11 +78,17 @@ func cldRender(t *testing.T, root string) []map[string]any {
 			vars[k] = v
 		}
 	}
+	return vars
+}
+
+// cldObjects builds paths and substitutes vars in each object as Flux does.
+func cldObjects(t *testing.T, root string, paths []string, vars map[string]string) []cldObject {
+	t.Helper()
 	opts := krusty.MakeDefaultOptions()
 	opts.LoadRestrictions = types.LoadRestrictionsNone
 	opts.PluginConfig = types.DisabledPluginConfig()
-	var docs []map[string]any
-	for _, p := range cldPaths {
+	var objects []cldObject
+	for _, p := range paths {
 		m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), filepath.Join(root, p))
 		if err != nil {
 			t.Fatalf("kustomize build %s: %v", p, err)
@@ -78,6 +98,10 @@ func cldRender(t *testing.T, root string) []map[string]any {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var o cldObject
+			if err := yaml.Unmarshal(text, &o.built); err != nil {
+				t.Fatalf("%s: %v", r.CurId(), err)
+			}
 			if r.GetAnnotations()["kustomize.toolkit.fluxcd.io/substitute"] != "disabled" {
 				s, err := cldSubstitute(string(text), vars)
 				if err != nil {
@@ -85,14 +109,13 @@ func cldRender(t *testing.T, root string) []map[string]any {
 				}
 				text = []byte(s)
 			}
-			var d map[string]any
-			if err := yaml.Unmarshal(text, &d); err != nil {
+			if err := yaml.Unmarshal(text, &o.applied); err != nil {
 				t.Fatalf("%s: %v", r.CurId(), err)
 			}
-			docs = append(docs, d)
+			objects = append(objects, o)
 		}
 	}
-	return docs
+	return objects
 }
 
 // cldSubstitute is Flux's post-build substitution: $$ is one $, ${NAME} its
@@ -180,6 +203,8 @@ func cldPodFiles(docs []map[string]any) (map[string]string, []string) {
 
 // cldFolder is what provider-opentofu writes into a Workspace's folder for the
 // credentials of its provider config (a Filesystem source from the pod's files).
+// The one Secret source is the Git login .git-credentials (SOV-716), which only
+// git reads; its value is not in the render, so the folder holds it empty.
 func cldFolder(pc map[string]any, pod map[string]string) (map[string]string, []string) {
 	folder, problems := map[string]string{}, []string(nil)
 	creds, _ := mcGet(pc, "spec.credentials")
@@ -197,7 +222,11 @@ func cldFolder(pc map[string]any, pod map[string]string) (map[string]string, []s
 			}
 			folder[name] = content
 		default:
-			problems = append(problems, fmt.Sprintf("%s: credential %s has source %v; this test models only None and Filesystem", mcID(pc), name, c["source"]))
+			if name == ".git-credentials" && c["source"] == "Secret" {
+				folder[name] = ""
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("%s: credential %s has source %v; this test models only None, Filesystem and the Secret of .git-credentials", mcID(pc), name, c["source"]))
 		}
 	}
 	return folder, problems
@@ -331,6 +360,11 @@ func TestCLD172_EachRuleFails(t *testing.T) {
 			func(docs []map[string]any) { cred(docs)["fs"] = map[string]any{"path": "/etc/opentofu/.tofurc"} }},
 		{"a Secret source", cldCloud + ": credential .tofurc has source Secret",
 			func(docs []map[string]any) { cred(docs)["source"] = "Secret" }},
+		{"a second Secret source under another name", cldCloud + ": credential cloud.auto.tfvars has source Secret",
+			func(docs []map[string]any) {
+				creds, _ := mcGet(cldOne(docs, cldCloud), "spec.credentials")
+				cldList(creds)[1]["filename"] = "cloud.auto.tfvars"
+			}},
 		{"the pod mounts no such ConfigMap", cldCloud + ": credential .tofurc reads /etc/opentofu/cli/.tofurc, which is no file",
 			func(docs []map[string]any) {
 				cldOne(docs, "ConfigMap crossplane-system/opentofu-cli-config")["metadata"] = map[string]any{"name": "x"}

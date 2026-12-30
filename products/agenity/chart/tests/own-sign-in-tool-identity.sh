@@ -70,7 +70,7 @@ names="$(yq '[.spec.template.spec.initContainers[].name, .spec.template.spec.con
 echo "[own-sign-in] 2. the home is on the persistent volume"
 chepherd='.spec.template.spec.containers[] | select(.name == "chepherd")'
 for m in /home/chepherd/.claude:claude-home/.claude /var/chepherd/state:; do
-  got="$(yq "$chepherd | .volumeMounts[] | select(.mountPath == \"${m%%:*}\") | .name + \" \" + .subPath" <<<"$sts")"
+  got="$(yq "$chepherd | .volumeMounts[] | select(.mountPath == \"${m%%:*}\") | .name + \" \" + (.subPath // \"\")" <<<"$sts")"
   [ "$got" = "state ${m#*:}" ] || fail "${m%%:*} is mounted as '$got', not from the state claim"
 done
 # A mount of the one file could only be emptied and written anew, not replaced.

@@ -184,6 +184,8 @@ valkey:
   #   - `newapi`       — `valkey.url: redis://valkey-primary.valkey.svc…`
   #     (platform/newapi/chart/values.yaml); also the declared consumer of
   #     the `keyspaces[]` Context seeded by slot 17 (reflect.namespaces).
+  #   - `notification` — the quota counters of the notice service
+  #     (platform/notification, kit slot 13g; ADR-0044).
   #   Corroborated by platform/plane-isolation/chart/values.yaml, whose
   #   `namespace: valkey` component lists exactly
   #   `allowIngressFrom: [org-services, newapi]`.
@@ -208,7 +210,7 @@ valkey:
   #
   # Per Inviolable Principle #4 every element stays operator-overridable —
   # but note `extraIngress` is a LIST: an overlay that sets it REPLACES this
-  # rule wholesale, so an overlay adding a consumer must restate these two
+  # rule wholesale, so an overlay adding a consumer must restate these three
   # namespaces alongside its own.
   networkPolicy:
     enabled: true
@@ -229,6 +231,7 @@ valkey:
                   values:
                     - org-services
                     - newapi
+                    - notification
     # Metrics stays at the upstream default (`metrics.allowExternal: true`)
     # because `metrics.enabled` is false below — no metrics rule renders at
     # all. An operator enabling the exporter must scope that port to the

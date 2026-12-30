@@ -6,6 +6,8 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -437,5 +439,35 @@ func TestMailerSend_IncludesRFC5322DateHeader(t *testing.T) {
 	}
 	if _, err := parsed.Header.Date(); err != nil {
 		t.Errorf("Date header missing or unparseable: %v (got %q)", err, parsed.Header.Get("Date"))
+	}
+}
+
+// A receiving server judges the Message-ID against the sender's domain; the
+// domain is the one of the login used for this send, not a fixed name.
+func TestMailerSend_MessageIDIsInTheSendersDomain(t *testing.T) {
+	fs := &fakeSendMail{errs: []error{nil}}
+	now, _, _ := fixedNow()
+	m := newTestMailer(fs, &recordingSleep{}, now)
+	m.SettingsDir = t.TempDir()
+	for k, v := range map[string]string{
+		"smtp-host": "mail.example.test", "smtp-from": "noreply@example.test",
+		"smtp-user": "noreply", "smtp-pass": "test-only",
+	} {
+		if err := os.WriteFile(filepath.Join(m.SettingsDir, k), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Send("to@example.com", "subject", "<p>hi</p>"); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := mail.ReadMessage(bytes.NewReader(fs.lastMsg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := parsed.Header.Get("Message-ID"); !strings.HasSuffix(id, "@example.test>") {
+		t.Errorf("Message-ID = %q, want one in the sender's domain", id)
+	}
+	if got := parsed.Header.Get("Auto-Submitted"); got != "auto-generated" {
+		t.Errorf("Auto-Submitted = %q", got)
 	}
 }

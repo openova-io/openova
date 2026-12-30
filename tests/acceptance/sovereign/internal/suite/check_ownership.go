@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
@@ -22,6 +23,10 @@ import (
 //     ConfigMaps, the secret inputs through ExternalSecret
 //     sovereign-base-secret-inputs, Ready. The value of the Secret it makes is
 //     never read.
+//  4. on a Sovereign on more than one cloud, the cutover status names every
+//     further cloud the kit names, with its state pushed to the Sovereign's
+//     bucket and planned on that same serial. The clouds come from
+//     SOVEREIGN_REGIONS_JSON of the kit, not from the record under test.
 const ownershipID = "SOV-G04"
 
 const (
@@ -58,6 +63,8 @@ func (c ownershipCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		func(ev Evidence) error { return c.workspace(ctx, region, ev) })
 	checkStep(rec, ownershipID, 3, "the base's inputs are in place: its two ConfigMaps hold their files and ExternalSecret "+ownershipSecretIn+" is Ready",
 		func(ev Evidence) error { return c.inputs(ctx, region, ev) })
+	checkStep(rec, ownershipID, 4, "the state of every further cloud of the Sovereign is in its own bucket and planned there",
+		func(ev Evidence) error { return c.clouds(ctx, region, ev) })
 	return nil
 }
 
@@ -143,6 +150,104 @@ func (c ownershipCheck) inputs(ctx context.Context, region kube.Region, ev Evide
 		ev["external_secret_ready"] = status
 		if !ok || status != "True" {
 			faults = append(faults, fmt.Sprintf("ExternalSecret %s is Ready=%q (%s)", ownershipSecretIn, status, reason))
+		}
+	}
+	if len(faults) > 0 {
+		return errors.New(strings.Join(faults, "; "))
+	}
+	return nil
+}
+
+// cloudGroup is one further cloud of a Sovereign: r<n>, n the position of its
+// first region among the regions of the Sovereign, and its provider.
+type cloudGroup struct {
+	Group    string `json:"group"`
+	Provider string `json:"provider"`
+}
+
+func (g cloudGroup) String() string { return "cloud group " + g.Group + " (" + g.Provider + ")" }
+
+// cloudGroupsKey is where the ownership pivot records the further clouds.
+const cloudGroupsKey = "pivot.cloudGroups"
+
+// recordedClouds reads the further clouds a cutover status records.
+func recordedClouds(raw string) ([]cloudGroup, error) {
+	var out []cloudGroup
+	if raw != "" && json.Unmarshal([]byte(raw), &out) != nil {
+		return nil, fmt.Errorf("the cutover status holds no list of cloud groups at %s: %q", cloudGroupsKey, raw)
+	}
+	return out, nil
+}
+
+// kitClouds are the further clouds the kit's variables name. A list without
+// any provider is a Sovereign on one cloud; one that names some leaves none out.
+func kitClouds(regions string) ([]cloudGroup, error) {
+	var list []any
+	if regions == "" {
+		return nil, nil
+	}
+	if err := json.Unmarshal([]byte(regions), &list); err != nil {
+		return nil, fmt.Errorf("SOVEREIGN_REGIONS_JSON is no list: %v", err)
+	}
+	var names []string
+	named := 0
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		p, _ := m["provider"].(string)
+		names = append(names, p)
+		if p != "" {
+			named++
+		}
+	}
+	if named == 0 {
+		return nil, nil
+	}
+	if named != len(names) {
+		return nil, fmt.Errorf("SOVEREIGN_REGIONS_JSON names the provider of %d of %d regions", named, len(names))
+	}
+	seen := map[string]bool{names[0]: true}
+	var out []cloudGroup
+	for i, p := range names {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, cloudGroup{Group: fmt.Sprintf("r%d", i), Provider: p})
+		}
+	}
+	return out, nil
+}
+
+func (c ownershipCheck) clouds(ctx context.Context, region kube.Region, ev Evidence) error {
+	kit, err := c.get(ctx, region, "-n", "flux-system", "get", "configmap", "sovereign-variables", "-o", "json")
+	if err != nil {
+		return err
+	}
+	want, err := kitClouds(kit.Str("data", "SOVEREIGN_REGIONS_JSON"))
+	if err != nil {
+		return err
+	}
+	cm, err := c.get(ctx, region, "-n", ownershipStatusNS, "get", "configmap", ownershipStatusName, "-o", "json")
+	if err != nil {
+		return err
+	}
+	got, err := recordedClouds(cm.Str("data", cloudGroupsKey))
+	if err != nil {
+		return err
+	}
+	ev["further_clouds"] = len(want)
+	var faults []string
+	if len(got) != len(want) {
+		faults = append(faults, fmt.Sprintf("%s records %d further clouds and the kit names %d", cloudGroupsKey, len(got), len(want)))
+	}
+	for _, g := range want {
+		if !slices.Contains(got, g) {
+			faults = append(faults, g.String()+" is not taken over")
+			continue
+		}
+		at := "pivot.cloud." + g.Group + "."
+		pushed, planned := cm.Str("data", at+"stateSerial"), cm.Str("data", at+"planSerial")
+		ev[g.Group] = fmt.Sprintf("%s: pushed at serial %q, planned on %q", g.Provider, pushed, planned)
+		if pushed == "" || planned != pushed {
+			faults = append(faults, fmt.Sprintf("%s: its state was pushed at serial %q and planned on %q", g, pushed, planned))
 		}
 	}
 	if len(faults) > 0 {

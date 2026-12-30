@@ -3,17 +3,17 @@
 //
 // Test matrix:
 //
-//   The score rules and the read model are tested in internal/compliance;
-//   this file tests the HTTP and SSE surface over them.
+//	The score rules and the read model are tested in internal/compliance;
+//	this file tests the HTTP and SSE surface over them.
 //
-//   end-to-end via fake k8scache.Factory:
-//     - PolicyReport ingest → resource score recorded + published
-//     - synthetic SyntheticReport ingest → resource score recorded
-//     - rollups: app + env + org + sovereign all computed
-//     - HTTP /scorecard returns the rolled shape
-//     - HTTP /policies returns weight + violation tally + the engine's mode
-//     - HTTP /violations returns paginated rows, filtered by policy
-//     - publishScore writes one score per changed scope on each event
+//	end-to-end via fake k8scache.Factory:
+//	  - PolicyReport ingest → resource score recorded + published
+//	  - synthetic SyntheticReport ingest → resource score recorded
+//	  - rollups: app + env + org + sovereign all computed
+//	  - HTTP /scorecard returns the rolled shape
+//	  - HTTP /policies returns weight + violation tally + the engine's mode
+//	  - HTTP /violations returns paginated rows, filtered by policy
+//	  - publishScore writes one score per changed scope on each event
 //
 // Pre-existing CI failures noted in canon §7 are unaffected — this
 // file does not import from the failing test files.
@@ -266,11 +266,6 @@ func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
 	})
 	publishToFactory(f, "policyreport", report)
 
-	waitFor(t, 1*time.Second, func() bool {
-		return len(scores.Keys()) >= 4 // resource + app + env + org + sovereign
-	})
-
-	keys := scores.Keys()
 	want := []string{
 		"resource.deployment/ns1/billing",
 		"application.billing",
@@ -278,6 +273,22 @@ func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
 		"organization.acme",
 		"sovereign.acme",
 	}
+	// The watch records them one at a time: wait for all of them.
+	missing := ""
+	waitFor(t, 1*time.Second, func() bool {
+		for _, k := range want {
+			if _, ok := scores.Get(k); !ok {
+				if k != missing {
+					missing = k
+					t.Logf("waiting for score key %q", k)
+				}
+				return false
+			}
+		}
+		return true
+	})
+
+	keys := scores.Keys()
 	for _, k := range want {
 		if _, ok := scores.Get(k); !ok {
 			t.Errorf("missing score key %q (got: %v)", k, keys)
@@ -392,9 +403,9 @@ func TestCompliance_PruneOnPolicyReportDelete_5352(t *testing.T) {
 		_, present := c.model.Subject(subject)
 		return !present
 	})
-	if complianceScoreSeriesExists(key) {
-		t.Fatalf("#5352 regression: gauge series for %q still present after PolicyReport delete — the leak is back", key)
-	}
+	// The watch changes the read model first and drops the series after it.
+	t.Logf("a wait that ends here without success is the #5352 regression: the gauge series for %q is still present after the PolicyReport delete, the leak is back", key)
+	waitFor(t, 1*time.Second, func() bool { return !complianceScoreSeriesExists(key) })
 }
 
 // ── HTTP endpoint coverage ───────────────────────────────────────────────
@@ -579,7 +590,7 @@ func TestCompliance_ResourceFindings(t *testing.T) {
 	// One fail + one pass for this resource.
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "pr-fail", []map[string]any{
 		{"policy": "disallow-privileged-containers", "rule": "privileged", "result": "fail",
-			"message": "container runs privileged",
+			"message":   "container runs privileged",
 			"resources": []any{map[string]any{"kind": "Deployment", "namespace": "ns1", "name": "web"}}},
 	}))
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "pr-pass", []map[string]any{
@@ -1422,6 +1433,12 @@ func TestCompliance_PodVerdictJudgedOnItsController(t *testing.T) {
 	if v := c.violationsFor("acme", "", ""); v[0].Resource != "deployment/ns1/web" || v[0].Rule != "latest" || v[0].Application != "web" {
 		t.Fatalf("the Pod verdict must count for its Deployment: %+v", v)
 	}
+	// The absence below says something only once the Pod's report is published:
+	// its last score is the sovereign rollup, which falls from 100 to 0.
+	waitFor(t, time.Second, func() bool {
+		sov, _ := scores.Get("sovereign.acme")
+		return strings.Contains(string(sov), `"total":0,`)
+	})
 	if _, ok := scores.Get("resource.pod/ns1/web-1-a"); ok {
 		t.Fatalf("the Pod was published as a subject of its own: %v", scores.Keys())
 	}

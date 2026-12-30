@@ -27,7 +27,8 @@ reachable over the mesh) the op is skipped this tick and retried next tick.
 */ -}}
 
 {{- /* SEC-080: the legacy cluster-wide stores read sso/, catalyst/ and the
-apps prefix only, never the hand-over archive. */ -}}
+apps prefix only, never the hand-over archive: not its index and not the
+parts below it (SOV-655). */ -}}
 {{- define "openbao.policy.external-secrets-read" -}}
 path "{{ .kv }}/data/sso/*" {
   capabilities = ["read"]
@@ -51,6 +52,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["deny"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
   capabilities = ["deny"]
 }
 {{ end -}}
@@ -566,7 +573,8 @@ path "auth/token/create/tofu-state" {
 account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
-so every version). No list, no other value. Not the human group sovereign-ops
+so every version): the index, and the parts below it, which it may list to find
+those of an earlier hand-over (SOV-655). No other list, no other value. Not the human group sovereign-ops
 of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
 inputs that External Secrets reads into Secret
 catalyst-infra/sovereign-base-secret-inputs, below that one name of the
@@ -595,6 +603,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
+}
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read", "list", "delete"]
 }
 {{ end -}}
 
@@ -997,7 +1011,7 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
 {{- $roles := list
   (dict "name" $esoRole "sa" $esoSA "ns" $esoNs "policies" (list "external-secrets-read" "external-secrets-push") "ttl" $ttl "max" $maxTTL)
   (dict "name" "sso-bridge" "sa" "sso-bridge-reconciler" "ns" "sso-bridge" "policies" (list "sso-bridge-write") "ttl" $ttl "max" $maxTTL)
-  (dict "name" "sso-configure" "sa" "openbao-sso-configure" "ns" $ns "policies" (list "sso-configure-admin") "ttl" $ttl "max" $maxTTL) -}}
+  (dict "name" "sso-configure" "sa" "openbao-sso-configure" "ns" $ns "policies" (list "sso-configure-admin") "ttl" $ttl "max" $maxTTL "aud" "openbao") -}}
 {{- if $capi.enabled -}}
 {{- $roles = append $roles (dict "name" ($capi.role | default "catalyst-api") "sa" ($capi.serviceAccountName | default "catalyst-api-cutover-driver") "ns" ($capi.serviceAccountNamespace | default "catalyst-system") "policies" (list "catalyst-api-write") "ttl" $ttl "max" $maxTTL) -}}
 {{- end -}}
@@ -1089,9 +1103,19 @@ own role axon-credential (15 minutes, at most 15 minutes). */ -}}
 each ClusterIssuer of bp-cert-manager-issuers: audiences vault://<issuer> and
 openbao (serviceAccountRef.audiences). The role requires openbao, so a token
 cert-manager asked for another audience is refused. The bootstrap Job where it
-renders: the primary region of the PKI, and with engines.ssh every region. */ -}}
+renders: the primary region of the PKI, and with engines.ssh every region.
+A region that is not the primary gets its authority from the primary or from
+its parent, minutes or hours after its first start. cert-manager calls an
+issuer Ready as soon as its login works, and a signing that is refused then is
+asked again only after one hour, then two. So role cert-manager-pki is written
+there only once pki/ serves its default issuer: its public read answers 200
+then, and an error on an empty mount, on a request nobody signed and on a mount
+that holds the listener CA alone (OpenBao 2.7.2). Until then the login is
+refused, the ClusterIssuers are not Ready and requests wait. */ -}}
 {{- if $pki.enabled -}}
-{{- $roles = append $roles (dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- $cm := dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao" -}}
+{{- if not $pki.primary }}{{ $_ := set $cm "probe" (printf "%s/v1/pki/issuer/default/pem" (include "openbao.baoAddr" (dict "ctx" .))) }}{{ end -}}
+{{- $roles = append $roles $cm -}}
 {{- end -}}
 {{- if $boot.render -}}
 {{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
@@ -1244,7 +1268,9 @@ which no service account name equals. */ -}}
 {{- $body := dict "bound_service_account_names" $sas "policies" .policies "ttl" .ttl "max_ttl" .max -}}
 {{- if .selector }}{{ $_ := set $body "bound_service_account_namespace_selector" (toJson .selector) }}{{ else }}{{ $_ := set $body "bound_service_account_namespaces" $nss }}{{ end -}}
 {{- if .aud }}{{ $_ := set $body "audience" .aud }}{{ end -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body) -}}
+{{- $op := dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body -}}
+{{- if .probe }}{{ $_ := set $op "probe" .probe }}{{ end -}}
+{{- $ops = append $ops $op -}}
 {{- end -}}
 {{- /* Token role tofu-state: what External Secrets mints every 15 minutes for
 the provider pod (an orphan, not renewable, at most 1h, policy tofu-state). */ -}}

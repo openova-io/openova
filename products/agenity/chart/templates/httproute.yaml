@@ -44,6 +44,10 @@ spec:
     # (e.g. 31443 behind a cloud ELB) — without it Cilium emits
     # `Location: https://<host>:31443/app/`, which is unreachable through
     # the ELB and hangs the browser (#4122 live finding on omantel.biz).
+    #
+    # No scheme is stated (AIP-619): since Cilium 1.20 a redirect that states
+    # https is served only to requests that did not arrive over https, so on
+    # the HTTPS listener it never matches. Unset, the request's scheme stays.
     - matches:
         - path:
             type: Exact
@@ -51,7 +55,6 @@ spec:
       filters:
         - type: RequestRedirect
           requestRedirect:
-            scheme: https
             port: {{ .Values.httpRoute.dashboardRedirect.port }}
             statusCode: {{ .Values.httpRoute.dashboardRedirect.statusCode }}
             path:

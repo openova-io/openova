@@ -692,15 +692,16 @@ run "each_control_plane_reads_only_its_own_document" {
     error_message = "The bucket of the documents is not private, encrypted and read over TLS only."
   }
 
-  # The workers' identity reads one object, their node registry file.
+  # The workers' identity reads their node registry file and the region label
+  # files, and nothing else.
   assert {
-    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = "arn:aws:s3:::contract-test-bucket/worker/registries.yaml" }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
-    error_message = "The workers' identity reads more than the node registry file, or the file is not encrypted."
+    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = ["arn:aws:s3:::contract-test-bucket/worker/registries.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-0.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-1.yaml"] }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
+    error_message = "The workers' identity reads more than the node registry file and the region label files, or the registry file is not encrypted."
   }
 
   assert {
-    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.catalyst.example", "https://registry.openova.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
-    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to this region's registry and then to the origin."
+    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.openova.example", "https://registry.catalyst.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
+    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to the origin and then to this region's registry."
   }
 
   assert {
@@ -709,8 +710,33 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   assert {
-    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : strcontains(u, "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/registries.yaml") && strcontains(u, sha256(aws_s3_object.worker_registries.content)) && !strcontains(u, var.harbor_robot_token) && length(regexall("(?i)openova|catalyst", u)) == 0])
+    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : strcontains(u, "-o $1.new https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/$1 ") && strcontains(u, "get registries.yaml ${sha256(aws_s3_object.worker_registries.content)} ") && !strcontains(u, var.harbor_robot_token) && length(regexall("(?i)openova|catalyst", u)) == 0])
     error_message = "A worker's user data does not name its registry file and the file's sha256, or it holds the login or a name of the installation."
+  }
+
+  # The region label reaches a worker as the object of its own region: its user
+  # data names that object and the sha256 of its content, and no other region's.
+  assert {
+    condition = length(distinct([for m in local.workers : m.region])) == 2 && alltrue(flatten([for name, m in local.workers : [for code, o in aws_s3_object.worker_label :
+      strcontains(local.worker_user_data[name], "get ${trimprefix(o.key, "worker/")} ${sha256(o.content)} ") == (code == m.region)
+      && strcontains(local.worker_user_data[name], trimprefix(o.key, "worker/")) == (code == m.region)
+      && strcontains(local.worker_user_data[name], sha256(o.content)) == (code == m.region)
+    ]]))
+    error_message = "A worker's user data does not read the region label file of its own region, or it names another region's."
+  }
+
+  # A day-2 pool reads the same objects with the same identity.
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
+  assert {
+    condition = jsondecode(output.day2_facts.node_label_files_json) == { for code, o in aws_s3_object.worker_label : code => {
+      url              = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/${o.key}"
+      sha256           = sha256(o.content)
+      instance_profile = aws_iam_instance_profile.node.name
+    } }
+    error_message = "The facts do not hold the region label file of every region with its sha256 and the workers' instance profile."
   }
 }
 
@@ -722,5 +748,21 @@ run "the_workers_have_the_registry_map_of_the_control_plane" {
   assert {
     condition     = length(local.control_plane_render) > 0 && alltrue([for r in local.control_plane_render : strcontains(r, "/etc/rancher/k3s/registries.yaml") && strcontains(r, aws_s3_object.worker_registries.content)])
     error_message = "The control plane's registry map is not the workers'."
+  }
+}
+
+# SOV-677: a worker replaced after the switch reads the file the inputs give
+# then: the pivot has set SOVEREIGN_CONSUME to local, so every address in it is
+# the Sovereign's own registry, and the origin's login is gone from it.
+run "a_worker_replaced_after_the_switch_asks_its_own_registry" {
+  command = plan
+  variables {
+    harbor_robot_token = "robot-openova-secret"
+    variables          = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { SOVEREIGN_CONSUME = "local" })
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in jsondecode(aws_s3_object.worker_registries.content).mirrors : m.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"]) && jsonencode(jsondecode(aws_s3_object.worker_registries.content).configs) == "{}"
+    error_message = "The workers' registry file names another registry than the Sovereign's own, or holds the origin's login."
   }
 }

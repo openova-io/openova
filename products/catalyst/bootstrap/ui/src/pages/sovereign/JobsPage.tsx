@@ -191,9 +191,7 @@ export function JobsPage({
     jobsLoading
 
   // Gap D — auto-redirect to the Sovereign Console after handover.
-  const handoverURL = handoverReady?.handoverURL ?? ''
-  const handoverActive =
-    handoverReady !== null && handoverURL !== '' && !isSovereignMode
+  const handoverActive = handoverReady !== null && !isSovereignMode
   // #7902 defect 8 — the banner sits above this page's own rows. It may say
   // "ready" only when the record's regions and the AUTHORITATIVE backend rows
   // agree (never the reducer first-paint, whose rows are provisional).
@@ -306,7 +304,7 @@ export function JobsPage({
       <style>{JOBS_PAGE_TOOLBAR_CSS}</style>
 
       <HandoverRedirectBanner
-        handoverURL={handoverURL}
+        deploymentId={deploymentId}
         active={handoverActive}
         sovereignFQDN={sovereignFQDN}
         disableAutoRedirect={disableHandoverAutoRedirect}

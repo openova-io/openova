@@ -2,6 +2,14 @@
 # Kustomization sovereign-root (SOV-154), whose path is the folder <region layout>-<region role>
 # here, or root/<region role> in a provider's overlay when the provider renders no region
 # Kustomization. Every other folder builds this one and patches it.
+#
+# One writer per object: the seed (sovereign-region-bootstrap) copies four of these objects into
+# the Sovereign's own Git, which owns them from then on. They are bootstrap-kit,
+# bootstrap-kit-crs, sovereign-tls and infrastructure-providers, and they carry
+# kustomize.toolkit.fluxcd.io/ssa: IfNotPresent: sovereign-root creates each one, creates it again
+# when it was deleted, and never changes one that exists. The seed leaves the annotation out of
+# the copies in Git, so sovereign-region does apply them. A folder without
+# sovereign-region-bootstrap has no seed and no Git to own them: it takes the annotation off again.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -10,6 +18,8 @@ resources:
   - bootstrap-kit.yaml
   - provider-pack.yaml
   - provider-variables.yaml
+  - crossplane-kinds.yaml
+  - provider-compositions.yaml
   - sovereign-tls.yaml
   - bootstrap-kit-crs.yaml
   - sovereign-region-bootstrap.yaml

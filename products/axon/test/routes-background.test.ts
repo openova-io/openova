@@ -371,7 +371,17 @@ test("the backend is told that nobody waits for a background response", async ()
   const { id } = await start();
   await until(id, "completed");
   await (await post({ background: false })).text();
-  assert.deepEqual(s.engine.seen.map((g) => g.patient), ["", undefined]);
+  assert.deepEqual(s.engine.seen.map((g) => g.tier), ["background", undefined]);
+});
+
+test("a background response cannot go first, and says so; flex it is already", async () => {
+  for (const [service_tier, told, ignored] of [["priority", "default", "service_tier"], ["flex", "flex", null]]) {
+    const r = await post({ background: true, stream: false, service_tier });
+    const response = await r.json();
+    assert.deepEqual([r.status, response.service_tier, r.headers.get("x-openova-ignored")], [200, told, ignored]);
+    await until(response.id, "completed");
+    assert.equal(s.engine.seen.at(-1)!.tier, "background");
+  }
 });
 
 test("who follows a run and stops reading is cut off", async () => {

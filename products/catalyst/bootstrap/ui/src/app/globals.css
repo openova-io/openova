@@ -7,6 +7,8 @@
   --color-brand-500: #38BDF8;
   --color-brand-600: #0EA5E9;
   --color-brand-700: #0284C7;
+  /* Text and glyphs on a brand-400/500/600 fill: at least 4.5:1 on each. */
+  --color-on-brand: #09090B;
 
   /* Surfaces — dark-first, matching openova.io */
   --color-surface-0: #09090B;
@@ -199,11 +201,15 @@
   --color-surface-border: #D4D4D8;
   --color-surface-border-hover: #A1A1AA;
 
-  --color-brand-300: #0284C7;
-  --color-brand-400: #0EA5E9;
-  --color-brand-500: #0284C7;
-  --color-brand-600: #0369A1;
-  --color-brand-700: #075985;
+  /* On white the ramp runs darker, not lighter: 300/400/500 are text and
+     link colours, 400/500/600 are button fills under --color-on-brand.
+     Each clears 4.5:1 in both roles. */
+  --color-brand-300: #075985;
+  --color-brand-400: #075985;
+  --color-brand-500: #0369A1;
+  --color-brand-600: #0C4A6E;
+  --color-brand-700: #0C4A6E;
+  --color-on-brand:  #FFFFFF;
 
   --color-text-primary:   #09090B;
   --color-text-secondary: #52525B;
@@ -237,6 +243,10 @@
   --color-accent-hover:  #1d4ed8;
   --color-warn:          #b45309;
   --color-danger:        #b91c1c;
+  /* The wizard and auth surfaces' names for the same roles. */
+  --color-warning:       #b45309;
+  --color-error:         #b91c1c;
+  --color-info:          #0369a1;
 
   /* Console --color-success light peer — emerald-700 keeps the
      dark-mode green semantic while clearing 4.5:1 against

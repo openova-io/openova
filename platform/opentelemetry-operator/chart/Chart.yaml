@@ -4,7 +4,10 @@ name: bp-opentelemetry-operator
 # (quay.io) images through the Sovereign-local Harbor proxy: kyverno
 # harbor-proxy-pull denies the raw refs when cutover step-08's deny-egress
 # roll recreates the pod, blocking cutoverComplete on hw242.)
-version: 1.0.6
+# After 1.0.6: the operator's mutating webhook for Pods is no longer rendered. It
+# removed the fields its older Pod type does not know from every new Pod
+# (templates/admission-webhooks.yaml).
+version: 1.0.7
 description: |
   Catalyst-curated Blueprint umbrella chart for the OpenTelemetry
   Operator. Wraps the upstream open-telemetry/opentelemetry-helm-charts

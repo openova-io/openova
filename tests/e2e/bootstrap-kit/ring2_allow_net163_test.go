@@ -89,12 +89,15 @@ var n163Edges = []n162Edge{
 	{from: "org-services", to: "gitea", port: 3000},
 	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
 	{from: "cnpg-system", to: "gitea", port: 8000},
+	{from: "opentelemetry", to: "gitea", port: 9187},
 	{from: "entity:ingress", to: "gitea", port: 3000},
 	{from: "entity:ingress", to: "harbor", port: 8080},
 	{from: "cnpg-system", to: "harbor", port: 8000},
+	{from: "opentelemetry", to: "harbor", port: 9187},
 	{from: "entity:ingress", to: "newapi", port: 3000},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
 	{from: "cnpg-system", to: "newapi", port: 8000},
+	{from: "opentelemetry", to: "newapi", port: 9187},
 	{from: "org-services", to: "nats-system", port: 4222},
 	{from: "guacamole", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "nats-system", port: 4222},
@@ -148,9 +151,10 @@ var n163Edges = []n162Edge{
 	// bus admits the engine's pods of the namespace and not the renderer.
 	{from: "chargeback", to: "nats-system", port: 4222},
 	{from: "cnpg-system", to: "chargeback", port: 8000},
+	{from: "opentelemetry", to: "chargeback", port: 9187},
+	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
 	{from: "velero", to: "dns:obs.example.test", port: 443},
 	{from: "entity:host", to: "velero", port: 8085},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "dns:auth.t99.omani.works", port: 443},
@@ -171,6 +175,12 @@ var n163Edges = []n162Edge{
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	// The artifacts of other registries that copy reads where the nodes pull
+	// them: at an endpoint, or, without one, at their own registry.
+	{from: "harbor", to: "dns:parent.example.test", port: 443},
+	{from: "harbor", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
+	{from: "harbor", to: "dns:nvcr.io", port: 443},
+	{from: "harbor", to: "dns:layers.nvcr.io", port: 443},
 	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
 	{from: "harbor", to: "entity:ingress", port: 443},
 	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
@@ -206,8 +216,8 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 // access controller (ACC-107; a pods entry, which ring 3 judges), never the namespace
 // oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; the realm's
 // key document is the controller's alone (the same entry), never every pod's. Nothing of
-// catalyst-system writes to the S3 gateway; of guacamole only the frame renderer
-// reaches it (ACC-205, judged by its label below), and no pod of
+// catalyst-system writes to the S3 gateway; of guacamole only the access controller
+// and the frame renderer reach it (judged by their labels below), and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
 // auth.<fqdn>, never at Keycloak's Service. No pod of namespace gitea clones
@@ -289,6 +299,11 @@ var n163OpenTargets = map[string]string{
 	"default/kubernetes":                        "entity:kube-apiserver",
 	"kube-system/cilium-gateway-cilium-gateway": "entity:ingress",
 }
+
+// n163Endpoints is the chart value of ORIGIN_PROXY_ENDPOINTS_JSON on a
+// Sovereign whose parent's registry serves every other registry but one.
+const n163Endpoints = `originProxyEndpoints: '{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test","xpkg.upbound.io":"https://xpkg.upbound.io"}'
+`
 
 // n163Cutover holds the endpoints of the self-sovereign cutover that move a
 // flow of ring 2: the chart's values with the overrides of slot 06a.
@@ -524,7 +539,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if !readsStore {
 		t.Error("slot 26 does not read objectStorageEndpoint from the key s3-endpoint of the Secret object-storage with an optional valuesFrom: the registry and the backups lose their object storage")
 	}
-	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n")
+	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n"+n163Endpoints)
 	var slot struct {
 		Enforced []string `yaml:"enforcedNamespaces"`
 	}
@@ -594,15 +609,32 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			t.Error("the ingress of allow-nats-system admits the document renderer of namespace chargeback on 4222; only the engine's pods publish")
 		}
 	}
-	// ACC-205: of namespace guacamole only the frame renderer reaches the S3
-	// gateway; the ingress of allow-seaweedfs admits its pods by their label,
+	// Of namespace guacamole the access controller, which writes and seals the
+	// recordings (ACC-111), and the frame renderer (ACC-205) reach the S3
+	// gateway; the ingress of allow-seaweedfs admits their pods by their label,
 	// never the namespace's other pods.
 	if p, ok := allow["seaweedfs"]; ok {
 		if !n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-frame-renderer"}) {
 			t.Error("the ingress of allow-seaweedfs does not admit the frame renderer's pods (app.kubernetes.io/name access-frame-renderer) of namespace guacamole on 8333")
 		}
-		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
-			t.Error("the ingress of allow-seaweedfs admits the access controller of namespace guacamole on 8333; only the frame renderer reaches the S3 gateway")
+		if !n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
+			t.Error("the ingress of allow-seaweedfs does not admit the access controller of namespace guacamole on 8333; a store that refuses for 30 seconds ends the session recording-failed")
+		}
+		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", nil) {
+			t.Error("the ingress of allow-seaweedfs admits every pod of namespace guacamole on 8333; only the access controller and the frame renderer reach the S3 gateway")
+		}
+	}
+	// Of namespace oidc-gate only the page's own gate reaches the name
+	// servers' admin page; the ingress of allow-powerdns-admin admits it by its
+	// label, never another page's gate and never the namespace as a whole.
+	if p, ok := allow["powerdns-admin"]; ok {
+		if !n163LabelAdmits(p.Spec.Ingress, 80, "oidc-gate", map[string]string{"catalyst.openova.io/component": "oidc-gate-powerdns-admin"}) {
+			t.Error("the ingress of allow-powerdns-admin does not admit the page's own gate (catalyst.openova.io/component oidc-gate-powerdns-admin) on 80")
+		}
+		for _, labels := range []map[string]string{nil, {"catalyst.openova.io/component": "oidc-gate-chargeback"}} {
+			if n163LabelAdmits(p.Spec.Ingress, 80, "oidc-gate", labels) {
+				t.Errorf("the ingress of allow-powerdns-admin admits a pod of namespace oidc-gate with the labels %v on 80; only the page's own gate dials it", labels)
+			}
 		}
 	}
 	// The edge is a flow of the tree: slot 13f turns the adapter on and sets
@@ -836,6 +868,11 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	// the SSH roles of the targets (--openbao-address); a plain pod of the
 	// namespace, a session pod among them, does not reach it, and the ingress of
 	// allow-openbao admits namespace guacamole.
+	if s3 := n164Parse(t, "seaweedfs"); !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, s3, "local", 8333, "TCP") {
+		t.Error("allow-guacamole does not admit the access controller to the S3 gateway of seaweedfs on 8333; it writes the recordings there")
+	} else if n164Admits(n163Policy(t, raw["guacamole"]), n164End{ns: "guacamole"}.podLabels("local"), false, s3, "local", 8333, "TCP") {
+		t.Error("allow-guacamole admits every pod of guacamole to the S3 gateway of seaweedfs on 8333")
+	}
 	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, n164Parse(t, "openbao"), "local", 8200, "TCP") {
 		t.Error("allow-guacamole does not admit the access controller to OpenBao on 8200; the controller logs in there and writes the SSH roles")
 	}
@@ -1055,7 +1092,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			if dir == "egress" {
 				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
 				// weights of its hf:// models, the rule of vllm.
-				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"*.hf.co"},{"matchPattern":"*.xethub.hf.co"}]}`] = map[string]bool{"443": true}
+				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"**.hf.co"}]}`] = map[string]bool{"443": true}
 			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed

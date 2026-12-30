@@ -73,6 +73,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 	"github.com/openova-io/openova/core/controllers/pkg/render"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 )
 
@@ -178,6 +179,10 @@ const (
 	ReasonRenderError         = "RenderError"
 	ReasonOrgGiteaMissing     = "GiteaOrgMissing"
 	ReasonAwaitingDrain       = "AwaitingFluxDrain"
+	// ReasonRegistryUnknown — the variables document of the region cannot be
+	// used, so the registry the release values name is unknown; nothing is
+	// written until it is.
+	ReasonRegistryUnknown = "RegistryUnknown"
 	// ReasonUninstallBlocked — a delete pass stopped on an error (Gitea
 	// unreachable, token refused, a cluster call failed). The message carries
 	// the error; the finalizer stays and the next pass retries.
@@ -291,6 +296,13 @@ type GiteaErrorClassifier interface {
 // Principle #4 (never hardcode), every value is set at startup from
 // environment variables (cmd/main.go owns that wiring).
 type Config struct {
+	// OriginImageRegistry is the registry host the Blueprints and the
+	// Applications were written with before the cutover (env
+	// CATALYST_VCLUSTER_IMAGE_REGISTRY, the value the organization-controller
+	// has). Once the region reads the Sovereign's own registry, a release
+	// value that names it is written with the Sovereign's host.
+	OriginImageRegistry string
+
 	// GiteaPublicURL is the externally-visible Gitea base URL stamped
 	// on `Application.status.giteaRepo`. Per NAMING §11.2 this is
 	// `gitea.{location-code}.{sovereign-domain}` (e.g.
@@ -572,6 +584,12 @@ type Reconciler struct {
 	// inject a fake so no socket is opened.
 	Prober ServingProber
 
+	// Registry answers the registry the releases name (image_registry.go).
+	// Runner.SetupWithManager sets the watch of
+	// flux-system/sovereign-variables when it is nil; nil in a test leaves
+	// every value as it is.
+	Registry upstreamwatch.Source
+
 	// tierLogged records the objects whose ignored tier was already
 	// logged (logIgnoredTier), so each is logged once.
 	tierLogged sync.Map
@@ -692,6 +710,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// validation + every render path, which all read spec.Parameters. No-op
 	// for non-WordPress Blueprints and for values the operator set explicitly.
 	spec.Parameters = injectOrgDerivedParameters(spec.BlueprintName, org, spec.Parameters)
+
+	// 2.6 — the registry the release values of this pass name. Unknown writes
+	// nothing: the origin's host would go back into Git after the cutover.
+	imageRegistry, err := r.imageRegistry()
+	if errors.Is(err, upstreamwatch.ErrNotSynced) {
+		return err // passes by itself; the status stays as it is
+	}
+	if err != nil {
+		return r.markDegraded(ctx, app, ReasonRegistryUnknown, err.Error())
+	}
 
 	// The identity values of every render path of this pass, and the
 	// condition that names them or says why there are none.
@@ -909,6 +937,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// (same lookup as the per-region path below).
 			fanoutSourceKind, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "kind")
 			fanoutSourceRef, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "ref")
+			// The Blueprint's word for its source is not Flux's word: the
+			// one translation both render paths share (pkg/render).
+			fanoutFluxKind, serr := render.FluxSourceKind(fanoutSourceKind, fanoutSourceRef)
+			if serr != nil {
+				return r.markDegraded(ctx, app, ReasonRenderError, fmt.Sprintf("topology fan-out: %v", serr))
+			}
 
 			// #3373 — Application.spec.placement.clusters narrows the
 			// topology variant's PlacementSpec.Clusters for THIS
@@ -920,12 +954,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// Flux HelmRelease edges. A bootstrap-owned backing instance
 			// (shared-pg) resolves to its slot HR (spec.helmRelease,
 			// e.g. flux-system/bp-postgres-shared); a controller-managed
-			// backing instance resolves to its per-cluster
-			// HRNameFor(<backing>, cluster) HR in the backing CR's
-			// namespace. Unresolvable refs fall back to the per-cluster
-			// convention so a late-created backing CR still gates the
-			// consumer (Flux dependsOn on a missing HR = wait, which is
-			// the correct conservative behaviour).
+			// backing instance resolves to the release it recorded in the
+			// cluster's region (dependencyRelease). Unresolvable refs fall
+			// back to the per-cluster convention so a late-created backing
+			// CR still gates the consumer (Flux dependsOn on a missing HR =
+			// wait, which is the correct conservative behaviour).
+			//
+			// ADR-0015 D3 — every leg's region, from the one registry,
+			// in the order the Application picked its regions. An
+			// instance that names its clusters (spec.placement.clusters)
+			// names registry letters, so its legs keep that mapping.
+			legRegionFor := r.regionFor(spec.PlacementTargets, pickedRegionsFor(spec))
 			var fanoutDependsOnFor func(cluster string) []topo.HRDependsOn
 			if len(spec.DependsOn) > 0 {
 				appNamespace := app.GetNamespace()
@@ -937,8 +976,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 						if ns == "" {
 							ns = appNamespace
 						}
-						if target, terr := r.Dynamic.Resource(ApplicationGVR).Namespace(ns).
-							Get(ctx, d.Name, metav1.GetOptions{}); terr == nil && isBootstrapOwned(target) {
+						target, terr := r.Dynamic.Resource(ApplicationGVR).Namespace(ns).
+							Get(ctx, d.Name, metav1.GetOptions{})
+						if terr != nil {
+							target = nil
+						}
+						if target != nil && isBootstrapOwned(target) {
 							thn, _, _ := unstructured.NestedString(target.Object, "spec", "helmRelease", "name")
 							thns, _, _ := unstructured.NestedString(target.Object, "spec", "helmRelease", "namespace")
 							if thn != "" {
@@ -949,10 +992,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 								continue
 							}
 						}
-						out = append(out, topo.HRDependsOn{
-							Name:      topo.HRNameFor(d.Name, cluster),
-							Namespace: ns,
-						})
+						if name, ok := dependencyRelease(target, d.Name, cluster, legRegionFor(cluster), r.Cfg.Regions.Canonical); ok {
+							out = append(out, topo.HRDependsOn{Name: name, Namespace: ns})
+						}
 					}
 					return out
 				}
@@ -994,19 +1036,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				Chart:         firstNonEmpty(blueprintChart(bp), spec.BlueprintName),
 				ChartVersion:  spec.BlueprintVersion,
 				SourceRefName: ifEmpty(fanoutSourceRef, r.Cfg.CatalogSourceRef),
-				// #4079 — default the source kind when the Blueprint omits
-				// spec.manifests.source.kind. The catalog source
-				// (`openova-catalog`) is a Flux v1 HelmRepository; an empty
-				// sourceRef.kind renders an invalid HelmRelease.
-				SourceRefKind:      ifEmpty(fanoutSourceKind, "HelmRepository"),
+				// #4079 — a Blueprint that omits spec.manifests.source.kind
+				// gets HelmRepository, the kind of the catalog source.
+				SourceRefKind:      fanoutFluxKind,
 				SourceRefNamespace: r.Cfg.SourceNamespace,
-				// ADR-0015 D3 — every leg's region, from the one registry,
-				// in the order the Application picked its regions. An
-				// instance that names its clusters (spec.placement.clusters)
-				// names registry letters, so its legs keep that mapping.
-				RegionFor:       r.regionFor(spec.PlacementTargets, pickedRegionsFor(spec)),
-				DependsOnFor:    fanoutDependsOnFor,
-				IntervalSeconds: r.Cfg.HelmReleaseIntervalSeconds,
+				RegionFor:          legRegionFor,
+				DependsOnFor:       fanoutDependsOnFor,
+				IntervalSeconds:    r.Cfg.HelmReleaseIntervalSeconds,
 				// #3988 (UAT row 222) — without these three the rendered HR
 				// inherits helm-controller's 5m timeout and retries=0, so a
 				// per-Org Application that needs longer than 5m to install
@@ -1021,7 +1057,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
 				// parameter-complete and the SSO gate renders.
-				Values: withoutIdentityValues(mergeMaps(fanoutManifestsValues, spec.Parameters)),
+				Values: withoutIdentityValues(imageRegistry.RewriteValues(mergeMaps(fanoutManifestsValues, spec.Parameters))),
 			})
 			if ferr != nil {
 				// Render-error path — surface as Degraded so the
@@ -1193,7 +1229,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		// placement.Resolve puts the primary first (active-active: every
 		// region is active; the first is named primary).
 		primary := planRegionIDs[0]
-		merged := topo.WithTopologyContract(withoutIdentityValues(mergeMaps(bpManifestsValues, spec.Parameters)), topo.TopologyContract{
+		merged := topo.WithTopologyContract(withoutIdentityValues(imageRegistry.RewriteValues(mergeMaps(bpManifestsValues, spec.Parameters))), topo.TopologyContract{
 			Mode:         plan.Mode,
 			Self:         self,
 			Primary:      primary,
@@ -1266,6 +1302,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
+	}
+	// Every release rides with its fence: its pods open no other release and
+	// no other database of the namespace. An own name that could not be read
+	// is retried, and nothing is committed until it is known.
+	files, ferr = r.withReleaseFences(ctx, app, bp, spec, deliveries, files)
+	if ferr != nil {
+		return ferr
 	}
 	if governed {
 		// ADR-0015 D8 — the Continuum rides in every region file, and the

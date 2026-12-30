@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -253,13 +252,26 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 		fail(w, http.StatusServiceUnavailable, "unavailable", "no recordings bucket is bound to this broker")
 		return nil, "", false
 	}
+	// From the end of its keeping time on a recording is not replayed, also
+	// while the store still holds it. The entry of a removed one names no
+	// person, so a reviewer who was the subject reads the same sentence, which
+	// has nothing of the recording in it.
+	stored, ended, err := recording.Ended(r.Context(), b.Store, prefix, b.Now())
+	switch {
+	case err != nil:
+		refuseRead(w, r, err)
+		return nil, "", false
+	case stored != nil && !mayReplay(w, id, stored.Subject, stored.ReviewerGroups),
+		stored == nil && ended != nil && !mayReplay(w, id, "", ended.ReviewerGroups):
+		return nil, "", false
+	case ended != nil:
+		fail(w, http.StatusGone, "retention-ended", ended.NoLongerKept())
+		return nil, "", false
+	}
 	objs, err := b.Store.List(r.Context(), prefix)
 	if err != nil {
 		refuseRead(w, r, err)
 		return nil, "", false
-	}
-	indexOf := func(key string) int {
-		return slices.IndexFunc(objs, func(o recording.Object) bool { return o.Key == prefix+key })
 	}
 	// The seal puts the manifest, has it signed, then puts the signature: only
 	// while the session's status says the seal of this prefix is still going is
@@ -279,42 +291,21 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 		fail(w, http.StatusNotFound, "not-found", "no recording of the session "+strconv.Quote(r.PathValue("uid")))
 		return nil, "", false
 	}
-	i := indexOf(recording.ManifestKey)
-	if i < 0 {
+	if stored == nil {
 		unsealed("it has no manifest")
 		return nil, "", false
 	}
-	m := &recording.Manifest{}
-	if err := b.readManifest(r.Context(), objs[i], m); err != nil {
-		refuseRead(w, r, err)
-		return nil, "", false
-	}
-	if !mayReplay(w, id, m.Subject, m.ReviewerGroups) {
-		return nil, "", false
-	}
 	// A manifest with no signature is never verified.
-	if indexOf(recording.SignatureKey) < 0 {
+	if !slices.ContainsFunc(objs, func(o recording.Object) bool { return o.Key == prefix+recording.SignatureKey }) {
 		unsealed("it has a manifest and no signature")
 		return nil, "", false
 	}
-	if m, err = recording.Verify(r.Context(), b.Store, b.Verifier, prefix); err != nil {
+	m, err := recording.Verify(r.Context(), b.Store, b.Verifier, prefix)
+	if err != nil {
 		refuseRead(w, r, err)
 		return nil, "", false
 	}
 	return m, prefix, mayReplay(w, id, m.Subject, m.ReviewerGroups)
-}
-
-func (b *Broker) readManifest(ctx context.Context, o recording.Object, m *recording.Manifest) error {
-	rc, _, err := b.Store.Get(ctx, o.Key, o.VersionID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rc.Close() }()
-	body, err := io.ReadAll(io.LimitReader(rc, maxManifest+1))
-	if err == nil && (len(body) > maxManifest || json.Unmarshal(body, m) != nil) {
-		err = &recording.IntegrityError{Detail: "the manifest is not a manifest"}
-	}
-	return err
 }
 
 // mayReplay: a member of one of the recording's reviewer groups, and never

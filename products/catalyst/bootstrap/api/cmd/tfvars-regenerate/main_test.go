@@ -42,7 +42,7 @@ func noDocument(context.Context) (upstream.Variables, bool, error) {
 func mothershipDocument() map[string]string {
 	v := upstream.Served("t06.omani.works", upstream.Variables{
 		LocalRegistryHost: "registry.t06.omani.works", PathCharts: "openova-io", PathRelease: "openova-io/release",
-		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "tofu-providers",
+		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "openova-io/tofu-providers",
 		PathNodeArtifacts: "node-artifacts", ProxyProjects: map[string]string{"ghcr.io": "proxy-ghcr"},
 		ReleaseChannel: "stable", ReleasePublicKeyB64: upstream.ReleasePublicKeyB64(),
 	})
@@ -84,11 +84,13 @@ func request(provider string) provisioner.Request {
 	addedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	off := false
 	r := provisioner.Request{
+		CloudCredentialShared: &off, CloudCredentialFingerprint: map[string]string{provider: strings.Repeat("0a", 32)},
 		OrgName: "Regenerate Org", OrgEmail: "owner@example.com",
 		SovereignFQDN: "rg.example.com", SovereignDomainMode: "pool",
 		SovereignPoolDomain: "example.com", SovereignSubdomain: "rg",
 		SovereignTimeZone: "Asia/Muscat",
 		MailRelay:         &provisioner.MailRelay{Host: "smtp.example.org", Port: "2525", From: "noreply@example.org"},
+		MailMode:          "relay",
 		ParentDomains: []provisioner.ParentDomain{
 			{Name: "example.com", Role: provisioner.ParentDomainRolePrimary, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-com", AddedAt: addedAt},
 			{Name: "orgs.example.net", Role: provisioner.ParentDomainRoleOrgPool, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-net", AddedAt: addedAt},

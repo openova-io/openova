@@ -11,7 +11,7 @@ The kit installs this release without waiting for its workloads
 (install.disableWait), so at install the test runs before the two are up: it
 asks both again every 5 seconds until 60 seconds before its bound T, and fails
 naming the status each Service gave last (000: no answer). T is
-functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the kit states
+functionTest.timeoutSeconds, the test timeout of the release: the kit states
 the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
 without it T is 300.
 
@@ -27,8 +27,8 @@ functionTest.image overrides it.
 {{- $bound := int ($ft.timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -37,59 +37,70 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: API_URL
-          value: {{ printf "http://catalyst-api.%s.svc.cluster.local:8080/healthz" .Release.Namespace | quote }}
-        - name: UI_URL
-          value: {{ printf "http://catalyst-ui.%s.svc.cluster.local:80/healthz" .Release.Namespace | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: API_URL
+              value: {{ printf "http://catalyst-api.%s.svc.cluster.local:8080/healthz" .Release.Namespace | quote }}
+            - name: UI_URL
+              value: {{ printf "http://catalyst-ui.%s.svc.cluster.local:80/healthz" .Release.Namespace | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              # status <url>: the HTTP status of GET <url>; 000 when nothing answers.
+              status() { curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$1" 2>/dev/null || true; }
+              api="000"
+              ui="000"
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                api="$(status "${API_URL}")"
+                ui="$(status "${UI_URL}")"
+                [ "${api}" = "200" ] && [ "${ui}" = "200" ] && break
+                sleep 5
+              done
+              [ "${api}" = "200" ] && [ "${ui}" = "200" ] || fail "GET /healthz did not answer 200 from both Services within {{ $wait }} seconds: catalyst-api ${api:-000}, catalyst-ui ${ui:-000}"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} GET /healthz answered 200 from catalyst-api and catalyst-ui"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          # status <url>: the HTTP status of GET <url>; 000 when nothing answers.
-          status() { curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$1" 2>/dev/null || true; }
-          api="000"
-          ui="000"
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            api="$(status "${API_URL}")"
-            ui="$(status "${UI_URL}")"
-            [ "${api}" = "200" ] && [ "${ui}" = "200" ] && break
-            sleep 5
-          done
-          [ "${api}" = "200" ] && [ "${ui}" = "200" ] || fail "GET /healthz did not answer 200 from both Services within {{ $wait }} seconds: catalyst-api ${api:-000}, catalyst-ui ${ui:-000}"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} GET /healthz answered 200 from catalyst-api and catalyst-ui"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}

@@ -151,7 +151,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 		subPath += "/" + id
 	}
 
-	if kind == "apps" && method != http.MethodDelete && blueprintedit.Answer(w, catalogCardEditRefusal(r.Context(), h, body)) {
+	if kind == "apps" && method != http.MethodDelete && blueprintedit.Answer(w, catalogCardEditRefusal(r.Context(), applicationSessionToken(r), h, body)) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), orgCatalogProbeBudget)
@@ -164,7 +164,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 		})
 		return
 	}
-	// #3668 (train/hw150) — make the catalog edit a load-bearing IaC commit.
+	// #3668 — make the catalog edit a load-bearing IaC commit.
 	// When an `apps` create/update succeeds at the commerce store, COMMIT the
 	// edited card fields into the catalog-sovereign Gitea Org as a Blueprint
 	// CR — git is the single source of truth, the store is its cache. The
@@ -177,7 +177,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 	// catalog_edit_git.go.
 	if kind == "apps" && method != http.MethodDelete &&
 		upstreamStatus >= 200 && upstreamStatus < 300 {
-		committed, reason := h.commitCatalogAppEditToGit(r.Context(), body)
+		committed, reason := h.commitCatalogAppEditToGit(r.Context(), applicationSessionToken(r), body)
 		// The commerce store (the cache) has the edit; whether git (the
 		// source) durably accepted it is reported alongside so the UI shows
 		// "Saved to IaC ✓" vs "Saved (cache only) — IaC commit failed: …".
@@ -253,7 +253,7 @@ func (h *Handler) writeCatalogEditEnvelope(w http.ResponseWriter, upstreamStatus
 //     short human string for the UI (unwired client / nothing-to-commit /
 //     the transport error). The store write already succeeded, so the entry
 //     is served from the cache until a later edit (or a reconcile) lands it.
-func (h *Handler) commitCatalogAppEditToGit(parent context.Context, body []byte) (bool, string) {
+func (h *Handler) commitCatalogAppEditToGit(parent context.Context, session string, body []byte) (bool, string) {
 	if len(body) == 0 {
 		return false, "empty body"
 	}
@@ -286,7 +286,7 @@ func (h *Handler) commitCatalogAppEditToGit(parent context.Context, body []byte)
 	// is a DURABLE state — the source of truth already carries these bytes —
 	// so it must read as committed/durable to the UI, NOT a "cache only"
 	// failure. We therefore treat (false, nil) here as durable.
-	if _, err := h.writeCatalogEditToGit(ctx, edit); err != nil {
+	if _, err := h.writeCatalogEditToGit(ctx, session, edit); err != nil {
 		if h.log != nil {
 			h.log.Warn("catalog-edit-git: commit to catalog-sovereign failed",
 				"slug", edit.Slug, "err", err)

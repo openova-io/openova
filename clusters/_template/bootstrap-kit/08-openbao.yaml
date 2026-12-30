@@ -186,7 +186,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.128
+      version: 1.2.134
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -321,8 +321,15 @@ spec:
           repository: proxy-quay/openbao/openbao-csi-provider
           tag: "2.0.3"
         resources:
-          requests: { cpu: 20m, memory: 64Mi }
+          requests: { cpu: 10m, memory: 64Mi }
           limits: { cpu: 200m, memory: 128Mi }
+        # On every node, as the driver of slot 15b: the driver finds the
+        # provider only on its own node. Without this no Pod on a tainted node
+        # (the edge nodes) could mount a value, and the nightly scan of that
+        # node ended with: provider not found: provider "openbao".
+        pod:
+          tolerations:
+            - operator: Exists
     # ADR-0015 (Refs #7067) — peer-region trust: every region keeps its own
     # OpenBao; a multi-region Application's primary writes its shared material
     # into each peer's OpenBao over ClusterMesh (bp-openbao values §peerTrust).
@@ -365,6 +372,12 @@ spec:
           - catalyst-system/catalyst-api-server
           - sso-bridge/catalyst-api-server
           - sso-bridge/keycloak-admin
+      # gitea (slot 10, SOV-716): the password of the Git user with which the
+      # OpenTofu provider clones the Workspaces' modules
+      # (infrastructure/base/provider-pack-reader.yaml).
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

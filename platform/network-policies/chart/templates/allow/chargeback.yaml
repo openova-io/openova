@@ -33,6 +33,9 @@ ingress of allow-nats-system admits the engine's pods only (the label
 app.kubernetes.io/name chargeback, the renderer's is docrender), which keeps
 the renderer off the bus. The rule is always rendered: this chart cannot read
 the values of the release of slot 13f, and that slot always sets nats.url.
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.chargeback.rules" }}
 ingress:
@@ -40,6 +43,8 @@ ingress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
@@ -53,5 +58,11 @@ egress:
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

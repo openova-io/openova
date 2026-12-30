@@ -75,7 +75,7 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
     try {
       const first = translate(prompts[0]);
       if (first.n * prompts.length > MAX_CHOICES) throw bad(`Too many completions: 'prompt' times 'n' may be at most ${MAX_CHOICES}.`, "prompt");
-      gs = [first, ...prompts.slice(1).map(translate)];
+      gs = [first, ...prompts.slice(1).map((prompt) => ({ ...translate(prompt), further: true }))];
     } catch (err) {
       throw toPromptError(err);
     }
@@ -107,14 +107,21 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
     const results: Answer[][] = [];
     let failure: { err: unknown } | undefined;
     const waiting = prompts.keys();
-    const worker = async () => {
+    // The other prompts belong to a request that has begun: they ask for a place once the first one has its own.
+    let begin = () => {};
+    const begun = new Promise<void>((resolve) => (begin = resolve));
+    const worker = async (_: unknown, i: number) => {
+      if (i > 0) await begun;
       for (const p of waiting) {
         if (failure) return;
         try {
-          results[p] = await run(deps, model, gs[p], sinkOf(p), gone.signal);
+          const sink = sinkOf(p);
+          results[p] = await run(deps, model, gs[p], p === 0 ? { ...sink, start: begin } : sink, gone.signal);
         } catch (err) {
           failure ??= { err: toPromptError(err) };
           gone.abort();
+        } finally {
+          begin();
         }
       }
     };

@@ -3,20 +3,21 @@
 //
 // HelmRelease Ready says Helm applied the manifests. Backing Ready says the
 // operator-managed object (CNPG Cluster) reports itself ready. Neither says the
-// thing the User bought WORKS: on hw307 acmewalk307/wordpress-db reported
+// thing the User bought WORKS: on one installation a wordpress database reported
 // Ready=True while every commit blocked, because the primary declares
 // `synchronous.dataDurability: required` and its synchronous standby
-// (wordpress-db-replica) has sat in "Setting up primary" for 58 days.
+// has sat in "Setting up primary" for 58 days.
 //
 // Serving answers "does it work, here, now" with two cheap native probes:
 //
 //  1. ENDPOINT ANSWERS. For every HTTPRoute the app's HelmRelease installed
 //     (label app.kubernetes.io/instance=<hr> or helm.toolkit.fluxcd.io/name=<hr>)
 //     the controller GETs the Blueprint's declared healthPath (default "/")
-//     THROUGH the region's own gateway Service (`cilium-gateway-<gateway>` in
-//     the gateway's namespace, taken from the route's parentRefs[0]) with
-//     Host = the route hostname. Status < 500 = serving. 5xx or a transport
-//     error = not serving. The probe goes through the gateway rather than to
+//     THROUGH the region's own gateway (the load balancer addresses of Service
+//     `cilium-gateway-<gateway>` in the gateway's namespace, taken from the
+//     route's parentRefs[0]) with Host = the route hostname. Status < 500 =
+//     serving. 5xx or a failure on the standing connection = not serving; no
+//     connection to the gateway = Unknown. The probe goes through the gateway rather than to
 //     the pod because tenant namespaces carry NetworkPolicies that admit only
 //     same-namespace + gateway traffic (acmewalk307 `allow-same-org`), so a
 //     direct controller→pod GET would be a false negative by construction —
@@ -81,6 +82,7 @@ const (
 	ReasonServingNotObservable         = "ServingNotObservable"
 	ReasonNoFunctionalProbe            = "NoFunctionalProbeDeclared"
 	ReasonServingProbeUnverifiable     = "ServingProbeUnverifiable"
+	ReasonGatewayUnreachable           = serving.ReasonGatewayUnreachable
 
 	// ReasonProgressing — the HelmRelease(s) have not reported Ready yet.
 	// Ready is Unknown in this state (ADR-0015 D7); before D7 it was True.
@@ -90,7 +92,7 @@ const (
 var (
 	// HTTPRouteGVR — Gateway API HTTPRoute (the app's declared route).
 	HTTPRouteGVR = serving.HTTPRouteGVR
-	// ServiceGVR — core Service (the gateway's in-cluster address).
+	// ServiceGVR — core Service (its status holds the gateway's addresses).
 	ServiceGVR = serving.ServiceGVR
 )
 
@@ -293,7 +295,7 @@ func (r *Reconciler) askPeerServing(ctx context.Context, region string, app *uns
 	if err != nil {
 		return condValue{}, err
 	}
-	resp, err := peerObserverHTTP.Do(req)
+	resp, err := peerServingHTTP.Do(req)
 	if err != nil {
 		return condValue{}, fmt.Errorf("GET /v1/serving: %w", err)
 	}

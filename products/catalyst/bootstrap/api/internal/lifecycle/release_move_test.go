@@ -737,6 +737,20 @@ func TestReleaseCatalogIsFirstBootsRender(t *testing.T) {
 	}
 }
 
+// TestRegionKitURLAfterTheFlip: a region that consumes its own registry reads
+// the kit there and no candidate, although its document keeps CATALOG_URL.
+func TestRegionKitURLAfterTheFlip(t *testing.T) {
+	t.Parallel()
+	vars := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "harbor.own.example.test", "REGISTRY_PATH_RELEASE": "openova-io/release",
+		"SOVEREIGN_CONSUME": "local", catalogURLName: "https://origin.example.test/proxy-ghcr/openova-io/release-candidates/catalyst-kit"}
+	if got, want := regionKitURL(vars), "https://harbor.own.example.test/openova-io/release/catalyst-kit"; got != want {
+		t.Errorf("the kit address after the flip is %q, want %q", got, want)
+	}
+	if got := firstBootKitURL(vars); got != "" {
+		t.Errorf("a flipped region still offers candidates at %q", got)
+	}
+}
+
 func TestReleaseStatusShowsEachRegion(t *testing.T) {
 	t.Parallel()
 	f := newMove(t, map[string]moveRegion{

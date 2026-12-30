@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
 
 // TenantEventPublisher is the narrow publish seam the deletion path uses to
@@ -191,13 +193,18 @@ type Reconciler struct {
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host the
-	// per-Org vCluster images pull through (proxy-cache). Default
-	// the mothership's registry. Per Inviolable Principle #4 it's read from
-	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
-	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
-	// for the harbor-proxy-pull admission rationale (#3760).
+	// VClusterImageRegistry is the configured registry host the per-Org
+	// vCluster images pull through (env CATALYST_VCLUSTER_IMAGE_REGISTRY): the
+	// origin's. It holds until the cutover has moved this region to the
+	// Sovereign's own registry; Registry says when. See gitops.Inputs for the
+	// harbor-proxy-pull admission rationale (#3760).
 	VClusterImageRegistry string
+
+	// Registry answers the registry host a reconcile renders
+	// (image_registry.go). SetupWithManager sets the watch of
+	// flux-system/sovereign-variables when it is nil; nil in a test reads
+	// VClusterImageRegistry.
+	Registry upstreamwatch.Source
 
 	// OrgFenceAllowNamespaces are the namespaces outside its own that a pod
 	// synced out of an Organization's vCluster may reach (flag
@@ -467,7 +474,8 @@ type httpDoer interface {
 // Certificates labelled with an Organization (CTL-204) and the retired source
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
-// (offer_source.go, BSS-103).
+// (offer_source.go, BSS-103). So does a change of the image registry in
+// flux-system/sovereign-variables (image_registry.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -477,6 +485,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
+		return err
+	}
+	if b, err = r.watchImageRegistry(mgr, b); err != nil {
 		return err
 	}
 	return b.Complete(r)
@@ -703,10 +714,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
-	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
+	// The console route. An Organization with a pool host says whether the route
+	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
+	// fails. A hold and a pass that ends in an error keep the live status: what
+	// it says of the serving is corrected here, before any of them.
+	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
+	if err := r.withdrawConsoleRoute(ctx, &org, routeConds); err != nil {
+		return ctrl.Result{}, err
 	}
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
+	fail := func(reason, message string) (ctrl.Result, error) {
+		return r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	}
+	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -837,6 +856,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		msg := "the committed offer is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
+	// The same rule for the registry: written from a guess, the origin's host
+	// would go back into Git after the cutover.
+	imageRegistry, err := r.vclusterImageRegistry()
+	if err != nil {
+		msg := "the image registry is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
@@ -861,7 +887,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterChartVersion:      r.VClusterChartVersion,
 		VClusterHelmRepoName:      r.VClusterHelmRepoName,
 		VClusterHelmRepoNamespace: r.VClusterHelmRepoNamespace,
-		VClusterImageRegistry:     r.VClusterImageRegistry,
+		VClusterImageRegistry:     imageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
 		OpenBaoAddr:               r.OpenBaoAddr,
@@ -1198,6 +1224,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	conds = append(conds, routeConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1325,14 +1352,15 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 // NEVER aborts the reconcile — the console edge must not gate on, nor be gated
 // by, the vCluster/app pipeline. It is a no-op when parentDomain is empty (the
 // Org has no public hostname yet → it is reached via the Sovereign-wide
-// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
-func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
+// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false and there is no
+// condition. Otherwise it returns the one condition ConsoleRouteReady.
+func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (conds []orgapi.Condition, degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantRoute(ctx, org); err != nil {
+	_, err := r.reconcileTenantRoute(ctx, org)
+	if err != nil {
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
-		degraded = true
 	}
-	return degraded
+	return consoleRouteConditions(org, err), err != nil
 }
 
 // readyOrgMessage is the Organization's Ready=True condition message. It names
@@ -1531,9 +1559,10 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // condition and so wipes what earlier reconciles established, it keeps every
 // field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
 // iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. It returns through failWith, so
-// it requeues in 30 s like fail; the offer source also enqueues every
-// Organization when the offer arrives or changes.
+// (or adds) only the conditions it is given. A ConsoleRouteReady that is no
+// longer true was withdrawn before (withdrawConsoleRoute). It returns through
+// failWith, so it requeues in 30 s like fail; the offer source also enqueues
+// every Organization when the offer arrives or changes.
 func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
 	st := org.Status
 	st.Conditions = make([]orgapi.Condition, 0, len(org.Status.Conditions)+len(held))
@@ -1553,6 +1582,27 @@ func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, h
 		}
 	}
 	return r.failWith(ctx, org, reason, st)
+}
+
+// withdrawConsoleRoute corrects a live ConsoleRouteReady that says True while
+// this pass did not find it so: it writes the pass's own condition in its
+// place, or removes it when the pass has none (no pool host any more), and
+// leaves the rest of the status as it is. The pass goes on from the corrected
+// object. A failed write is an error, so the pass is retried.
+func (r *Reconciler) withdrawConsoleRoute(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
+	i := slices.IndexFunc(org.Status.Conditions, func(c orgapi.Condition) bool {
+		return c.Type == consoleRouteReadyType && c.Status == "True"
+	})
+	if i < 0 || (len(found) > 0 && found[0].Status == "True") {
+		return nil
+	}
+	updated := org.DeepCopyObject().(*orgapi.Organization)
+	updated.Status.Conditions = slices.Replace(updated.Status.Conditions, i, i+1, found...)
+	if err := r.Status().Update(ctx, updated); err != nil {
+		return fmt.Errorf("withdraw ConsoleRouteReady: %w", err)
+	}
+	org.Status, org.ResourceVersion = updated.Status, updated.ResourceVersion
+	return nil
 }
 
 // statusCondition is a False condition of the given type, reason and message.

@@ -68,6 +68,9 @@ func (f *fgpFake) kubectl(region kube.Region, ctx context.Context, stdin io.Read
 		if err != nil {
 			return nil, err
 		}
+		if err := baoTLS(string(b)); err != nil {
+			return nil, err
+		}
 		if bytes.Contains(b, []byte("transit/keys/")) {
 			return f.bao(b)
 		}

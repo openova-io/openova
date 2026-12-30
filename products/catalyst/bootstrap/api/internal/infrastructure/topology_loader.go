@@ -321,7 +321,7 @@ func perRegionDynamicClient(in LoaderInput, rs provisioner.RegionSpec) dynamic.I
 	// kubeconfig the mothership shipped as "<depID>-hel1-1". Every secondary
 	// kubeconfig id ends with its region's provisioning index (the tofu
 	// secondary_regions key "<cloud_region>-<i>", PutKubeconfig ?region=<k>,
-	// handler.regionKeysForExport), and the region list is in provisioning
+	// kubeconfigroute.ExportKeys), and the region list is in provisioning
 	// order (ADR-0015 D3), so declared region i resolves to the ONE
 	// registered cluster whose materialisation index is i. Two such
 	// clusters resolve nothing.
@@ -1145,8 +1145,8 @@ func storageSources(in LoaderInput) []storageSource {
 			}
 		}
 	case in.K8sCache != nil && len(in.K8sCache.Clusters()) > 0:
-		// Chroot post-cutover path (G14): the on-Sovereign k8sCache
-		// holds only this Sovereign's own clusters.
+		// Chroot post-cutover path (G14): the caller hands in the clusters
+		// of this deployment only (k8scache.Scope).
 		for _, cid := range in.K8sCache.Clusters() {
 			region := ""
 			if strings.HasPrefix(cid, in.DeploymentID+"-") {

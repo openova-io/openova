@@ -2,6 +2,7 @@ package proof
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -467,6 +469,7 @@ func TestRunRecordsEveryFailure(t *testing.T) {
 		{"mail unreachable", "proof.mail", "fail:mail-unreachable", func(f *fake) { f.mailDown = true }, "", ""},
 		{"mail certificate for another name", "proof.mail", "fail:mail-tls", func(f *fake) { f.certName = "other.t1.example.invalid" }, "", ""},
 		{"local mail without its credentials", "proof.mail", "fail:mail-settings-incomplete", func(f *fake) { f.smtp = nil }, "", "sovereign-smtp-credentials cannot be read"},
+		{"mail through a parent without an address", "proof.mail", "fail:mail-settings-incomplete", func(f *fake) { f.vars["MAIL_MODE"] = "parent" }, "", "ORIGIN_PARENT_NOTIFY_URL is empty"},
 		{"relay Secret the sender refuses", "proof.mail", "fail:mail-settings-refused", func(f *fake) {
 			relayed(f)
 			f.vars["MAIL_RELAY_SECRET"] = "other-relay"
@@ -619,6 +622,43 @@ func TestDrop(t *testing.T) {
 	}
 }
 
+// TestDropKeepsTheLocalLoginUnderThePublicName: the pull robot writes the login
+// of the Sovereign's own registry also under the first-party images' public name,
+// whose host may be the origin's. That entry stays; another login there goes.
+func TestDropKeepsTheLocalLoginUnderThePublicName(t *testing.T) {
+	const local, images = "harbor.t1.example.invalid", "ghcr.io/openova-io/openova"
+	for _, c := range []struct {
+		name, login string
+		kept        bool
+	}{{"the local login", local, true}, {"another login", "ghcr.io", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.vars["LOCAL_REGISTRY_HOST"] = local
+			same := pullSecret("ghcr.io", local, images)
+			var obj struct{ Data map[string]string }
+			_ = json.Unmarshal([]byte(same), &obj)
+			cfg, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
+			own := base64.StdEncoding.EncodeToString([]byte("u:" + images))
+			cfg = bytes.ReplaceAll(cfg, []byte(own), []byte(base64.StdEncoding.EncodeToString([]byte("u:"+c.login))))
+			f.secrets[""] = strings.Replace(same, obj.Data[".dockerconfigjson"], base64.StdEncoding.EncodeToString(cfg), 1)
+			if _, err := Drop(context.Background(), f.kubectl, "flux-system", "sovereign-variables", "flux-system", []Region{{Name: "primary"}}); err != nil {
+				t.Fatal(err)
+			}
+			_ = json.Unmarshal([]byte(f.replaced[""]), &obj)
+			after, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
+			var got struct {
+				Auths map[string]any `json:"auths"`
+			}
+			if err := json.Unmarshal(after, &got); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := got.Auths[images]; ok != c.kept || got.Auths["ghcr.io"] != nil || got.Auths[local] == nil {
+				t.Errorf("logins left: %v entries, first-party entry %v, want %v", len(got.Auths), ok, c.kept)
+			}
+		})
+	}
+}
+
 // TestDropWithoutAnOrigin: an empty ORIGIN_REGISTRY_HOST drops nothing and
 // passes only when SOVEREIGN_CONSUME is local; an absent key or document fails.
 func TestDropWithoutAnOrigin(t *testing.T) {
@@ -652,5 +692,23 @@ func TestDropWithoutAnOrigin(t *testing.T) {
 				t.Errorf("evidence %v", ev)
 			}
 		})
+	}
+}
+
+// ADR-0044: a Sovereign whose parent sends its notices has no server to dial;
+// the proof passes and its evidence says which way the mail goes.
+func TestRunMailThroughTheParent(t *testing.T) {
+	f := newFake()
+	f.smtp, f.mailDown = nil, true
+	f.vars["MAIL_MODE"], f.vars["ORIGIN_PARENT_NOTIFY_URL"] = "parent", "https://notification.parent.example.net"
+	ev, err := f.prober(t).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v (%v)", err, ev)
+	}
+	if f.status["proof.mail"] != "r1:pass" || len(f.dialed) != 0 {
+		t.Errorf("proof.mail = %q, dialed %v; want a pass without a dial", f.status["proof.mail"], f.dialed)
+	}
+	if !strings.Contains(fmt.Sprint(ev), "mail: through the parent") {
+		t.Errorf("the evidence does not name the way of the mail: %v", ev)
 	}
 }

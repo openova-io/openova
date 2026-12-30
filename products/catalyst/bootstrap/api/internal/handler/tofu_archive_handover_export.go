@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -125,7 +126,7 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 	h.log.Info("tofu-archive-export: shipping phase0 archive to child",
 		"id", depID, "url", url, "files", len(archive),
 	)
-	h.postTofuArchiveWithRetry(client, url, body, depID)
+	h.postTofuArchiveWithRetry(parentcall.Client(client, h.handoverSigner, fqdn, parentcall.TofuArchive), url, body, depID)
 }
 
 // mintReleaseToken mints the child's release token and saves its hash on
@@ -179,7 +180,9 @@ func mintReleaseToken(h *Handler, depID string) (string, bool) {
 // catalyst-api k8s-auth login (#3376) may still be settling. Split out so the
 // network half is unit-testable with an injected client.
 func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body []byte, depID string) {
+	var last error
 	outcome := postHandoverExportWithRetry(client, url, body, func(attempt int, kind string, status int, err error) {
+		last = err
 		switch kind {
 		case "request-error":
 			h.log.Error("tofu-archive-export: NewRequest failed",
@@ -191,11 +194,11 @@ func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body
 			)
 		case "5xx":
 			h.log.Warn("tofu-archive-export: child 5xx (will retry — receiver may still be wiring its OpenBao token)",
-				"id", depID, "url", url, "attempt", attempt, "status", status,
+				"id", depID, "url", url, "attempt", attempt, "status", status, "err", err,
 			)
 		case "4xx":
 			h.log.Error("tofu-archive-export: child 4xx (giving up)",
-				"id", depID, "url", url, "attempt", attempt, "status", status,
+				"id", depID, "url", url, "attempt", attempt, "status", status, "err", err,
 			)
 		case "ok":
 			h.log.Info("tofu-archive-export: phase0 archive sealed on child",
@@ -204,8 +207,8 @@ func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body
 		}
 	})
 	if outcome == handoverExportGaveUpBudget {
-		h.log.Error("tofu-archive-export: gave up after export budget exhausted (backend never reachable — operator can re-mint via /mint-handover-token)",
-			"id", depID, "url", url, "budget", handoverExportBudget().String(),
+		h.log.Error("tofu-archive-export: gave up after export budget exhausted (the child is not marked handed over and nothing sends the archive again by itself — once the last answer is repaired, re-mint via /mint-handover-token)",
+			"id", depID, "url", url, "budget", handoverExportBudget().String(), "err", last,
 		)
 	}
 }

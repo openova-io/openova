@@ -68,6 +68,33 @@ func (r *Result) RegistryEntries(req Request) []RegistryEntry {
 	return entries
 }
 
+// SiteTunnelGap says why the parent wires no site tunnel between the provider
+// groups of req, empty when nothing is missing or req has one group: the
+// registry is absent or unreadable, or a group publishes no site tunnel.
+func (r *Result) SiteTunnelGap(req Request) string {
+	groups := ProviderGroups(&req)
+	if len(groups) < 2 {
+		return ""
+	}
+	if r == nil || strings.TrimSpace(r.NetworkRegistry) == "" {
+		return "the deployment holds no network registry"
+	}
+	entries := r.RegistryEntries(req)
+	if len(entries) == 0 {
+		return "the network registry names no region or cannot be read"
+	}
+	with := map[string]bool{}
+	for _, e := range entries {
+		with[e.Group] = with[e.Group] || e.SiteTunnel != nil
+	}
+	for _, g := range groups {
+		if !with[g.Provider] {
+			return "the provider group " + g.Provider + " publishes no site tunnel for a region of the request"
+		}
+	}
+	return ""
+}
+
 // EntryOfRegion is the entry of entries whose code is the code of the request
 // region rs (its Code, else its cloud region), the one the pack of rs's group
 // published for it. false when no entry carries that code.

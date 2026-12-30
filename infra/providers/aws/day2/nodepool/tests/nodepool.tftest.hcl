@@ -22,6 +22,7 @@ variables {
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\",\"region-b\":\"subnet-b-0002\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\",\"region-b\":\"sg-b-0002\"}"
   k3s_server_url          = "{\"region-a\":\"https://10.40.1.2:6443\",\"region-b\":\"https://10.41.1.2:6443\"}"
+  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\"},\"region-b\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"instance_profile\":\"plat-node-0001\"}}"
   keypair_name            = "plat-t01-omani-works-0123abcd-key"
   image_ref               = "ami-0123456789abcdef0"
   name_prefix             = "plat-t01-omani-works-0123abcd"
@@ -74,6 +75,17 @@ run "three_replicas" {
   assert {
     condition     = alltrue([for n in aws_instance.node : one(n.root_block_device).volume_type == "gp3" && one(n.root_block_device).volume_size == 80 && one(n.root_block_device).encrypted == true])
     error_message = "An instance does not have the root volume of the bootstrap workers (gp3, 80 GB, encrypted)."
+  }
+}
+
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot, as the node image does.
+run "every_node_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = try(jsonencode(yamldecode(aws_instance.node[0].user_data).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "A node does not mask the package timers and the unattended-upgrades service in bootcmd."
   }
 }
 
@@ -167,6 +179,93 @@ run "node_registry_file" {
     condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode(yamldecode(var.registry_mirror_yaml))
     error_message = "The node registry file is not the body of registry_mirror_yaml."
   }
+}
+
+# SOV-677: a node born after the switch. The bootstrap's inputs still say
+# origin, the region says local, and that is enough: every address in the file
+# is the Sovereign's own registry and no login stands in it, so the login a pod
+# brings for a public name goes to no other registry.
+run "node_registry_file_after_the_switch" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+    variables = {
+      SOVEREIGN_CONSUME            = "origin"
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+    }
+  }
+
+  assert {
+    condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+      mirrors = {
+        "*"                         = { endpoint = ["https://registry.sov.example.test"] }
+        "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"] }
+        "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
+      }
+    })
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login."
+  }
+  assert {
+    condition     = length(regexall("(?i)openova|catalyst", aws_instance.node[0].user_data)) == 0
+    error_message = "The user data of a node born after the switch names the product."
+  }
+}
+
+# The inputs of the bootstrap say local by themselves (the pivot wrote them),
+# and the region gives no word of its own: the same file.
+run "node_registry_file_of_inputs_after_the_switch" {
+  command = plan
+  variables {
+    replicas             = 1
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made from inputs that say local asks another registry than the Sovereign's own."
+  }
+}
+
+# A region that consumes its own registry and does not name it is refused: the
+# node would have nothing to pull from.
+run "after_the_switch_without_an_own_registry_refused" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+  }
+  expect_failures = [aws_instance.node]
+}
+
+# The other order: the inputs say local already (the ownership pivot wrote
+# them) and the region's value is still the one from before the switch, because
+# its Composition has not been applied again yet. The switch goes one way, so
+# the node asks no other registry.
+run "node_registry_file_while_the_region_still_says_origin" {
+  command = plan
+  variables {
+    replicas             = 1
+    sovereign_consume    = "origin"
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
+  }
+}
+
+run "sovereign_consume_of_another_word_refused" {
+  command = plan
+  variables { sovereign_consume = "both" }
+  expect_failures = [var.sovereign_consume]
 }
 
 # The server a node joins is the region's address of the fact k3s_server_url,
@@ -293,6 +392,56 @@ run "second_region" {
     })
     error_message = "The node of region region-b does not join that region's server with that region's and its subnet's labels."
   }
+}
+
+# The label openova.io/region reaches a node as the region label file of its
+# region (the file's content is held by the tests of the bootstrap module): the
+# user data reads that file, checked by its sha256, before k3s starts, with the
+# workers' identity. It names neither the label nor another region's file.
+run "region_label_file" {
+  command = plan
+  variables { replicas = 1 }
+
+  assert {
+    condition = (
+      length([for c in yamldecode(aws_instance.node[0].user_data).runcmd : c if strcontains(try(tostring(c), ""), "get config.yaml.d/region.yaml 'https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ")]) == 1
+      && strcontains(aws_instance.node[0].user_data, "--aws-sigv4 'aws:amz:eu-central-1:s3'")
+      && aws_instance.node[0].iam_instance_profile == "plat-node-0001"
+    )
+    error_message = "A node of region region-a does not read its region label file with the workers' identity."
+  }
+  assert {
+    condition     = !strcontains(aws_instance.node[0].user_data, "region-1.yaml") && !strcontains(aws_instance.node[0].user_data, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") && !strcontains(aws_instance.node[0].user_data, "openova.io")
+    error_message = "The user data of a node names another region's label file or the product."
+  }
+  assert {
+    condition     = strcontains(split("/k3s'", aws_instance.node[0].user_data)[0], "get config.yaml.d/region.yaml")
+    error_message = "The region label file is read after k3s is fetched."
+  }
+}
+
+run "region_label_file_of_the_second_region" {
+  command = plan
+  variables {
+    replicas    = 1
+    region_code = "region-b"
+  }
+
+  assert {
+    condition     = strcontains(aws_instance.node[0].user_data, "get config.yaml.d/region.yaml 'https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ") && !strcontains(aws_instance.node[0].user_data, "region-0.yaml") && !strcontains(aws_instance.node[0].user_data, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    error_message = "A node of region region-b does not read that region's label file alone."
+  }
+}
+
+# Facts recorded by an earlier release hold no label file: the pool is planned
+# as before and the plan warns.
+run "facts_without_label_files_warn" {
+  command = plan
+  variables {
+    replicas              = 1
+    node_label_files_json = "{}"
+  }
+  expect_failures = [check.region_label_file]
 }
 
 run "no_key_pair" {
@@ -424,6 +573,12 @@ run "provider_label_key_refused" {
 run "region_label_key_refused" {
   command = plan
   variables { node_labels = { "plat/region" = "other" } }
+  expect_failures = [aws_instance.node]
+}
+
+run "canonical_region_label_key_refused" {
+  command = plan
+  variables { node_labels = { "openova.io/region" = "other" } }
   expect_failures = [aws_instance.node]
 }
 
@@ -593,5 +748,38 @@ run "a_pool_of_a_region_without_a_control_plane_takes_no_route" {
   assert {
     condition     = length(aws_instance.node) == 3 && length(data.aws_route_table.cloud) == 0
     error_message = "A pool of a region without a control plane is bounded by a route table no cloud controller writes."
+  }
+}
+
+# Every node of a pool raises the kernel's three file-watch limits before k3s starts:
+# the default of 128 inotify instances per user is too few for a full node, and
+# a pod that watches a file then ends with "too many open files". The file
+# stands in /etc/sysctl.d, so the limits hold after a stop and start as well.
+run "a_pool_node_raises_the_file_watch_limits_before_k3s" {
+  command = plan
+
+  variables {
+    replicas = 1
+  }
+
+  assert {
+    condition = length(aws_instance.node[*].user_data) > 0 && alltrue([for u in aws_instance.node[*].user_data :
+      try(tomap({
+        for l in compact(split("\n", one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/sysctl.d/99-inotify.conf"]))) :
+        trimspace(split("=", l)[0]) => trimspace(split("=", l)[1])
+        }), tomap({})) == tomap({
+        "fs.inotify.max_user_instances" = "8192"
+        "fs.inotify.max_user_watches"   = "1048576"
+        "fs.inotify.max_queued_events"  = "16384"
+      })
+    ])
+    error_message = "A node of the pool does not write the three file-watch limits below /etc/sysctl.d."
+  }
+
+  assert {
+    condition = alltrue([for u in aws_instance.node[*].user_data :
+      try(index(yamldecode(u).runcmd, "sysctl --system") < index(yamldecode(u).runcmd, "systemctl enable --now k3s-agent.service"), false)
+    ])
+    error_message = "A node of the pool does not make the file-watch limits live before the k3s agent starts."
   }
 }

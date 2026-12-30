@@ -128,7 +128,7 @@ variables {
     REGISTRY_PATH_RELEASE              = "openova-io/release"
     REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
     REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-    REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
     REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
     REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
     REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1283,8 +1283,8 @@ run "dns_port_53_on_the_edge_balancer" {
   # The worker template rendered, not only its text: in each region the stub
   # listener goes off before the k3s agent is installed.
   assert {
-    condition     = length(local.worker_cloud_init_by_region) == 2 && alltrue([for ud in values(local.worker_cloud_init_by_region) : strcontains(ud, "\n  - |\n    if systemctl is-active -q systemd-resolved; then\n     mkdir -p /etc/systemd/resolved.conf.d\n     printf '[Resolve]\\nDNSStubListener=no\\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf\n     systemctl restart systemd-resolved\n     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf\n") && length(split("DNSStubListener=no", ud)[0]) < length(split("INSTALL_K3S_EXEC=", ud)[0])])
-    error_message = "The worker start-up data of every region must turn the stub listener of systemd-resolved off before the k3s agent is installed."
+    condition     = length(local.worker_cloud_init_by_region) == 2 && alltrue([for ud in values(local.worker_cloud_init_by_region) : strcontains(ud, "\n  - |\n    if systemctl is-active systemd-resolved; then\n     d=/etc/systemd/resolved.conf.d;mkdir -p $d;printf '[Resolve]\\nDNSStubListener=no' >$d/90-no-stub.conf\n     u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r\n     systemctl restart systemd-resolved\n") && length(split("DNSStubListener=no", ud)[0]) < length(split("INSTALL_K3S_EXEC=", ud)[0])])
+    error_message = "The worker start-up data of every region must turn the stub listener of systemd-resolved off, and write the network's name servers without its search domain to /etc/resolv.conf, before the k3s agent is installed."
   }
 }
 
@@ -1592,9 +1592,11 @@ run "worst_case_user_data_fits_the_api_limit" {
     sovereign_fqdn           = "ae1r3b3eqk10j5wbg8ul.omani.works"
     ssh_public_key           = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
       "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
@@ -1615,6 +1617,7 @@ run "worst_case_user_data_fits_the_api_limit" {
       "ORIGIN_PARENT_FQDN"                 = "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PARENT_MODEL_UPSTREAM"       = "true"
       "ORIGIN_PARENT_MODEL_URL"            = "https://models.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PROXY_ENDPOINTS_JSON"        = "{}"
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
@@ -1624,7 +1627,7 @@ run "worst_case_user_data_fits_the_api_limit" {
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"
       "REGISTRY_PATH_PROVIDER_PACKS"       = "openova-io/provider-packs"
       "REGISTRY_PATH_RELEASE"              = "openova-io/release"
-      "REGISTRY_PATH_TOFU_PROVIDERS"       = "tofu-providers"
+      "REGISTRY_PATH_TOFU_PROVIDERS"       = "openova-io/tofu-providers"
       "REGISTRY_PATH_VULN_DB"              = "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db"
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -1688,12 +1691,12 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_huawei).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_huawei).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.worker_cloud_init_by_region["me-east-215-b"], "    content: |\n      ${local.registry_mirror_yaml_huawei}\n")
     )
@@ -1739,15 +1742,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test:5000" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "harbor.openova.io"         = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test, with the rewrite of the hosted project for ghcr.io."
@@ -1803,7 +1806,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1880,7 +1883,7 @@ run "catalog_is_the_verified_kit_artifact" {
   }
 
   assert {
-    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
     error_message = "SOV-510: the control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
@@ -1959,7 +1962,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"http://registry.parent.example.test:5000\",\"gcr.io\":\"http://registry.parent.example.test:5000\",\"ghcr.io\":\"http://registry.parent.example.test:5000\",\"harbor.openova.io\":\"http://registry.parent.example.test:5000\",\"quay.io\":\"http://registry.parent.example.test:5000\",\"registry-1.docker.io\":\"http://registry.parent.example.test:5000\",\"registry.k8s.io\":\"http://registry.parent.example.test:5000\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1993,7 +1996,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"http://registry.parent.example.test:5000\",\"gcr.io\":\"http://registry.parent.example.test:5000\",\"ghcr.io\":\"http://registry.parent.example.test:5000\",\"harbor.openova.io\":\"http://registry.parent.example.test:5000\",\"quay.io\":\"http://registry.parent.example.test:5000\",\"registry-1.docker.io\":\"http://registry.parent.example.test:5000\",\"registry.k8s.io\":\"http://registry.parent.example.test:5000\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -2613,19 +2616,28 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "path: ./clusters/_template/root/multi-region-follower-secondary\n")
     error_message = "The follower region must boot with the role secondary and the root multi-region-follower-secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # ADR-0048: the registry of a multi-region Sovereign is region-local. The
+  # first region's Harbor is the only user of its region's shared engine, the
+  # second region's Harbor has a database, a Secret and a storage path of its
+  # own.
   assert {
-    condition = alltrue([for r in ["me-east-215-a", "me-east-215-b"] :
-      strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
-      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
+    condition = alltrue([for i, r in ["me-east-215-a", "me-east-215-b"] :
+      strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_HOST: \"${i == 0 ? "shared-pg-mesh-rw.shared-data" : "harbor-pg-rw.harbor"}.svc.cluster.local\"")
+      && !strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_HOST: \"${i == 0 ? "harbor-pg-rw" : "shared-pg-mesh-rw"}")
+      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"${i == 1}\"")
+      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_HARBOR_PG_SECRET: \"harbor-region-database-secret\"") == (i == 1)
+      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_REGISTRY_STORAGE_PATH") == (i == 1)
+      && strcontains(local.cp_flux_bootstrap_by_region[r], "SOVEREIGN_REGISTRY_STORAGE_PATH: \"regions/hw-${r}-rtz-prod\"") == (i == 1)
     ])
-    error_message = "With the defaults, both regions' Harbor must use the ClusterMesh write alias shared-pg-mesh-rw and no database of their own: otherwise the follower's Harbor holds no record of what step 03 copies."
+    error_message = "With the defaults, the first region's Harbor must use the shared engine and the root of its bucket, the second region's Harbor a database, a Secret and a storage path of its own: with the first region's database over another bucket it answers for images it does not hold."
   }
   assert {
     condition = (
       length(regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.cp_cloud_init_by_region["me-east-215-a"])) == 3
       && regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.cp_cloud_init_by_region["me-east-215-a"]) == regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.cp_cloud_init_by_region["me-east-215-b"])
     )
-    error_message = "Both regions must seed the same object-storage endpoint, region and bucket: otherwise the follower's Harbor stores its blobs elsewhere."
+    error_message = "Both regions of one cloud must seed the same object-storage endpoint, region and bucket; the second region's registry keeps its blobs apart by its storage path (ADR-0048)."
   }
 }
 
@@ -3050,6 +3062,10 @@ run "day2_facts_two_regions" {
   assert {
     condition     = jsondecode(output.day2_facts.network_ids_json) == { "region-a" = "vpc-mock-1", "region-b" = "vpc-mock-1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "region-a" = "subnet-mock-1", "region-b" = "subnet-mock-1" } && jsondecode(output.day2_facts.security_group_ids_json) == { "region-a" = "sg-mock-1", "region-b" = "sg-mock-1" }
     error_message = "CLD-173: the network, subnet and security group facts must map each region code to that region's VPC, subnet and security group."
+  }
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
   }
   assert {
     condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://10.20.1.10:6443", "region-b" = "https://10.20.1.10:6443" }

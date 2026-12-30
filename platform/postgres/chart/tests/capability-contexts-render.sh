@@ -130,7 +130,7 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 
 echo "[capability-contexts] Case 5: a member that is not the writer lists the Context and runs no Job"
 R="--set topology.mode=active-hot-standby --set topology.primary.region=ha --set topology.replica.region=hb"
-for args in "$R --set topology.side=replica" "$R --set topology.demoted=true" "--set enabled=true"; do
+for args in "--set topology.side=replica --set topology.primary.region=ha --set topology.replica.region=hb" "$R --set topology.side=replica" "$R --set topology.demoted=true" "--set enabled=true"; do
   extra=("${API[@]}")
   [ "$args" = "--set enabled=true" ] && extra=()
   # shellcheck disable=SC2086
@@ -189,6 +189,14 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 yq ea "[$JOB | .spec.template.spec.containers[0].args[] | select(test(\"^--binding-path=\"))] | .[]" "$TMP/two.yaml" | sort > "$TMP/twopaths.txt"
 printf '%s\n' --binding-path=mounted/data/shared-data/shared/binding-cache/e1 --binding-path=mounted/data/shared-data/shared/binding-database/e1 \
   | cmp -s - "$TMP/twopaths.txt" || fail "two aliases: want one binding Job on each path, got $(tr '\n' ' ' < "$TMP/twopaths.txt")"
+
+echo "[capability-contexts] Case 12: two aliases of ONE Application each get their own path, role and Job on one server"
+yq e '.databases += [.databases[0] | .alias = "cache" | .binding.path = "mounted/data/shared-data/shared/binding-cache/e1"]' "$TMP/ctx.values.yaml" > "$TMP/onebuyer.values.yaml"
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/onebuyer.values.yaml" > "$TMP/onebuyer.yaml"
+for f in binding-path role database; do
+  got="$(yq ea "[$JOB | .spec.template.spec.containers[0].args[] | select(test(\"^--$f=\"))] | .[]" "$TMP/onebuyer.yaml" | sort -u | grep -c .)"
+  [ "$got" = 2 ] || fail "two aliases of one Application: want 2 different --$f, got $got"
+done
 
 echo "[capability-contexts] Case 9: a name that starts with a digit gets the prefix c_"
 helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
@@ -278,7 +286,7 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 got="$(trust_of "$TMP/addr.yaml" "$JOB")$(mirrors "$TMP/addr.yaml")"
 [ "$got" = --openbao-addr=https://store.example.com:8200 ] || fail "an address of the caller's own: got '$got'"
 
-echo "[capability-contexts] Case 13: every container of every Job and test Pod of the chart names its CPU and memory limit"
+echo "[capability-contexts] Case 13: every container of every Job of the chart, the function test too, names its CPU and memory limit"
 # The baseline policy resource-limits (platform/kyverno-policies) reads the Job
 # object, so a default that a LimitRange gives the Pod does not count.
 unlimited() { # <file>: one line "Kind/name container resource" per limit that is not named
@@ -305,7 +313,7 @@ for f in rm gate login; do
 done
 [ "$(count "$TMP/gate.yaml" 'select(.kind == "Job")')" = 1 ] || fail "the retire gate's Job is not rendered (the case misses it)"
 [ "$(count "$TMP/login.yaml" 'select(.kind == "Job")')" -ge 2 ] || fail "the Job of the database logins is not rendered (the case misses it)"
-[ "$(count "$TMP/rm.yaml" 'select(.kind == "Pod")')" -ge 1 ] || fail "the function test's Pod is not rendered (the case misses it)"
+[ "$(count "$TMP/rm.yaml" 'select(.kind == "Job" and .metadata.annotations."helm.sh/hook" == "test")')" -ge 1 ] || fail "the function test's Job is not rendered (the case misses it)"
 # Control: without the CPU limit both binding Jobs are named.
 helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
   --set capabilityBinding.resources.limits.cpu=null > "$TMP/nolimit.yaml"

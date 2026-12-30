@@ -56,7 +56,7 @@ spec:
   chart:
     spec:
       chart: bp-conformance
-      version: 0.1.1
+      version: 0.1.2
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -77,5 +77,5 @@ spec:
     release: '${RELEASE_RUNNING_VERSION:-}'
     image:
       repository: ghcr.io/openova-io/openova/conformance
-      tag: "57d1fba"
-      digest: sha256:bcb8a97915759e89e7599bdcee7f43acc9e2d91c33373a48ac27a889eefc4376
+      tag: "3fa92a2"
+      digest: sha256:ee40df27c5190d1b78d1286882a9abd94a07e729a999d0171e3387659c7cbf45

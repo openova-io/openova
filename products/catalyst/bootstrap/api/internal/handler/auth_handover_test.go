@@ -208,14 +208,12 @@ func TestAuthHandover_HappyPath(t *testing.T) {
 	}
 }
 
-// TestAuthHandover_SessionCookieDomainWidened (#3374) — the handover
-// session cookie MUST carry Domain=.<sovereign-fqdn>. Host-only on
-// console.<fqdn> breaks EVERY silent zero-click chain: Keycloak's
-// catalyst-pin broker redirect to api.<fqdn>/oidc/auth never carries
-// the cookie, so a fresh handover session bounces to the PIN form
-// (measured live on hw130 2026-06-13). Mirrors the PIN-verify path's
-// G113-followup fix (auth.go).
-func TestAuthHandover_SessionCookieDomainWidened(t *testing.T) {
+// TestAuthHandover_SessionIsHostOnly: the hand-over session carries no Domain.
+// The hint takes the domain of the hand-over claim, sov.test from
+// mintValidToken, because no environment value is set here.
+func TestAuthHandover_SessionIsHostOnly(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "")
+	t.Setenv("CATALYST_SESSION_COOKIE_DOMAIN", "")
 	h, privKey, _ := testHandoverSetup(t)
 	tok := mintValidToken(t, privKey)
 
@@ -223,18 +221,20 @@ func TestAuthHandover_SessionCookieDomainWidened(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.AuthHandover(w, req)
 
-	sessionCookie := findCookie(w.Result().Cookies(), "catalyst_session")
-	if sessionCookie == nil {
+	cookies := w.Result().Cookies()
+	session := findLiveCookie(cookies, "catalyst_session")
+	if session == nil {
 		t.Fatal("catalyst_session cookie not set")
 	}
-	// mintValidToken's sovereign_fqdn is sov.test; no env overrides in
-	// the test process, so the claim-derived fallback must fire.
-	// NB: Go serialises the Domain attribute WITHOUT the leading dot
-	// (RFC 6265 — a present Domain attribute is always domain-wide),
-	// so the round-tripped cookie reads "sov.test". An EMPTY Domain is
-	// the host-only failure mode this test guards against.
-	if sessionCookie.Domain != "sov.test" {
-		t.Errorf("catalyst_session Domain: got %q want %q (host-only cookies break the api.<fqdn>/oidc silent chain)", sessionCookie.Domain, "sov.test")
+	if session.Domain != "" {
+		t.Errorf("catalyst_session Domain: got %q want none", session.Domain)
+	}
+	hint := findLiveCookie(cookies, SessionHintCookieName)
+	if hint == nil {
+		t.Fatalf("%s not set", SessionHintCookieName)
+	}
+	if hint.Domain != "sov.test" {
+		t.Errorf("hint Domain: got %q want %q", hint.Domain, "sov.test")
 	}
 }
 
@@ -312,6 +312,7 @@ func TestAuthHandover_MissingTokenAuthedRedirectsToDashboard(t *testing.T) {
 	// self-signed with no kid header).
 	h.authConfig = &auth.Config{
 		LocalPublicKey: &privKey.PublicKey,
+		LocalIssuer:    pinIssuer(),
 		// JWKSCache stays nil — ValidateToken short-circuits on
 		// LocalPublicKey when the JWT has no kid header.
 	}
@@ -356,7 +357,7 @@ func TestAuthHandover_MissingTokenAuthedRedirectsToDashboard(t *testing.T) {
 // /dashboard). Confirms hasValidCatalystSession enforces expiry.
 func TestAuthHandover_MissingTokenExpiredSessionFallsThrough(t *testing.T) {
 	h, privKey, _ := testHandoverSetup(t)
-	h.authConfig = &auth.Config{LocalPublicKey: &privKey.PublicKey}
+	h.authConfig = &auth.Config{LocalPublicKey: &privKey.PublicKey, LocalIssuer: pinIssuer()}
 	expired := mintSessionJWTExpired(t, privKey)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/handover", nil)

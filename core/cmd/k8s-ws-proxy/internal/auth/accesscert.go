@@ -67,9 +67,9 @@ func Allows(scopes []Scope, namespace, pod, container string) bool {
 	return namespace != "" && pod != "" && container != "" && slices.Contains(scopes, Scope{Namespace: namespace, Pod: pod, Container: container})
 }
 
-// AccessTrust is the file of the access authority (ca.crt of the Secret
-// k8s-ws-proxy-access-trust that cert-manager writes), read again when it
-// changes; while it is absent the leg is off.
+// AccessTrust is the file of the access authority (tls.crt of the Secret
+// k8s-ws-proxy-access-trust that cert-manager writes: it carries the region's
+// intermediate), read again when it changes; while it is absent the leg is off.
 type AccessTrust struct {
 	path, stamp string
 	mu          sync.Mutex

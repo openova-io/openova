@@ -21,7 +21,7 @@ data:
   REGISTRY_PATH_RELEASE: openova-io/release
   REGISTRY_PATH_PROVIDER_PACKS: openova-io/provider-packs
   REGISTRY_PATH_XPKG: proxy-xpkg
-  REGISTRY_PATH_TOFU_PROVIDERS: tofu-providers
+  REGISTRY_PATH_TOFU_PROVIDERS: openova-io/tofu-providers
   REGISTRY_PATH_NODE_ARTIFACTS: node-artifacts
   REGISTRY_PROXY_PROJECTS_JSON: '{"docker.io":"proxy-dockerhub","registry-1.docker.io":"proxy-dockerhub","quay.io":"proxy-quay","gcr.io":"proxy-gcr","registry.k8s.io":"proxy-k8s","ghcr.io":"proxy-ghcr","xpkg.upbound.io":"proxy-xpkg","public.ecr.aws":"proxy-ecr"}'
   RELEASE_PUBLIC_KEY_B64: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K
@@ -33,6 +33,7 @@ data:
   ORIGIN_PARENT_API_URL: https://console.parent.example.net/sovereign
   ORIGIN_PARENT_MODEL_URL: https://models.parent.example.net
   ORIGIN_PARENT_MODEL_UPSTREAM: 'true'
+  ORIGIN_PARENT_NOTIFY_URL: https://notification.parent.example.net
   DNS_MODE: delegated
   DNS_UPSTREAM_API_URL: ''
   MAIL_MODE: local
@@ -81,9 +82,12 @@ data:
   POWERDNS_DNSDIST_HOSTPORT: kit-value
   PROVIDER: kit-value
   PROVIDER_API_CIDRS_YAML: kit-value
+  PROVIDER_API_ENDPOINTS_YAML: kit-value
   PROVIDER_OVERLAY_PATH: kit-value
   QA_FIXTURES_ENABLED: kit-value
   QA_PRIMARY_REGION: kit-value
+  REGION_CLOUD_ROUTES: kit-value
+  REGION_POD_CIDR: kit-value
   SECONDARY_EDGE_SUSPEND: kit-value
   SECONDARY_HR_SUSPEND: kit-value
   SOVEREIGN_BCP_TOPOLOGY: kit-value
@@ -107,6 +111,7 @@ data:
   SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL: kit-value
   SOVEREIGN_HARBOR_PG_HOST: kit-value
   SOVEREIGN_HARBOR_PG_OWN_CLUSTER: kit-value
+  SOVEREIGN_HARBOR_PG_SECRET: kit-value
   SOVEREIGN_KEYCLOAK_PG_HOST: kit-value
   SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER: kit-value
   SOVEREIGN_LB_IP: kit-value
@@ -119,10 +124,13 @@ data:
   SOVEREIGN_REGION_ID: kit-value
   SOVEREIGN_REGION_KEY: kit-value
   SOVEREIGN_REGION_ROLE: kit-value
+  SOVEREIGN_REGISTRY_PER_REGION: kit-value
+  SOVEREIGN_REGISTRY_STORAGE_PATH: kit-value
   SOVEREIGN_REPLICA_REGION: kit-value
   SOVEREIGN_SME_PG_HOST: kit-value
   SOVEREIGN_SME_PG_OWN_CLUSTER: kit-value
   SOVEREIGN_SME_PG_SECRET: kit-value
   SOVEREIGN_WRITER_REGION_ID: kit-value
+  STORAGE_DRIVER_RELEASE: kit-value
   TENANT_PARENT_DOMAIN: kit-value
   WILDCARD_CERT_ISSUER: kit-value

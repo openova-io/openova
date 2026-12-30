@@ -206,6 +206,56 @@ func (e *env) readKit(kit string, vars []string) ([]release, []raw, error) {
 	return out, raws, nil
 }
 
+// readOverlay reads the releases of a pack's overlay, the files its
+// kustomization lists, without rendering them. A folder it lists holds the
+// chart sources and is not read: a release there would be missed, and an edge
+// to it is then a finding.
+func (e *env) readOverlay(overlay string, vars []string) ([]release, error) {
+	if overlay == "" {
+		return nil, nil
+	}
+	path := filepath.Join(e.root, overlay)
+	b, err := e.cmd(nil, "", nil, "yq", "-o=json", "-I=0", ".resources // []", path)
+	if err != nil {
+		return nil, fmt.Errorf("the overlay %s cannot be read: %v", overlay, err)
+	}
+	var files []string
+	if err := json.Unmarshal(b, &files); err != nil {
+		return nil, fmt.Errorf("the overlay %s: its resources are no list of names: %v", overlay, err)
+	}
+	var vargs []string
+	for _, v := range vars {
+		vargs = append(vargs, "-vars", v)
+	}
+	var out []release
+	for _, f := range files {
+		full := filepath.Clean(filepath.Join(filepath.Dir(path), f))
+		rel, err := filepath.Rel(e.root, full)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return nil, fmt.Errorf("%s: the entry %s is outside the tree", overlay, f)
+		}
+		st, err := os.Stat(full)
+		if err != nil {
+			return nil, fmt.Errorf("%s: the entry %s: %v", overlay, f, err)
+		}
+		if st.IsDir() {
+			continue
+		}
+		hrs, err := e.substituted(full, `select(.kind == "HelmRelease")`, vargs)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", rel, err)
+		}
+		for _, hr := range hrs {
+			r, err := edges(rel, hr)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // substituted reads the documents of a kit file that a yq selection keeps, as
 // Flux's post-build step substitutes them.
 func (e *env) substituted(full, selection string, vargs []string) ([]obj, error) {
@@ -244,9 +294,9 @@ func crdOf(o obj) string {
 	return str(dig(o, "spec", "group")) + "/" + str(dig(o, "spec", "names", "kind"))
 }
 
-// release reads one substituted HelmRelease and, unless it is suspended,
-// renders its chart.
-func (e *env) release(file string, hr obj) (release, error) {
+// edges reads the name, the chart, the dependencies and the suspension of one
+// substituted HelmRelease.
+func edges(file string, hr obj) (release, error) {
 	r := release{file: file, name: str(dig(hr, "metadata", "name")), namespace: str(dig(hr, "metadata", "namespace")),
 		chart: str(dig(hr, "spec", "chart", "spec", "chart"))}
 	if r.namespace == "" {
@@ -265,9 +315,16 @@ func (e *env) release(file string, hr obj) (release, error) {
 		}
 		r.deps = append(r.deps, ns+"/"+name)
 	}
-	if dig(hr, "spec", "suspend") == true {
-		r.suspended = true
-		return r, nil
+	r.suspended = dig(hr, "spec", "suspend") == true
+	return r, nil
+}
+
+// release reads one substituted HelmRelease and, unless it is suspended,
+// renders its chart.
+func (e *env) release(file string, hr obj) (release, error) {
+	r, err := edges(file, hr)
+	if err != nil || r.suspended {
+		return r, err
 	}
 	dir := e.charts[r.chart]
 	if dir == "" {

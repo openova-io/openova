@@ -7,12 +7,11 @@ are what the step does in this region, and no more:
     namespaces, so cluster-wide);
   - kube-system: it reads the registry's wildcard Secret, that one only;
   - flux-system: it writes the registry's chain to cutover-harbor-ca (create
-    cannot be narrowed to a name; get and update are) and patches the pod
-    template of source-controller to restart it;
+    cannot be narrowed to a name; get and update are), patches the pod template
+    of source-controller to restart it, and reads the release (sovereign-release);
   - the Gitea token's namespace: its init container reads the token.
-The names are those of core/cmd/sovereign-ops/internal/flip (flip.go). A
-follower region is reached through its kubeconfig, never through this
-ServiceAccount. tests/upstream-flip-rights.sh fails on any wider rule.
+The names are those of core/cmd/sovereign-ops/internal/flip (flip.go). A follower
+region: its kubeconfig. tests/upstream-flip-rights.sh fails on any wider rule.
 */ -}}
 {{- $sa := include "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" . }}
 {{- $wildcard := printf "sovereign-wildcard-tls-%s" (.Values.sovereign.fqdn | replace "." "-") }}
@@ -53,6 +52,7 @@ subjects: [{kind: ServiceAccount, name: {{ $sa }}, namespace: {{ .Release.Namesp
   (dict "ns" "flux-system" "suffix" "trust" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "cutover-harbor-ca") "verbs" (list "get" "update"))
     (dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "create"))
+    (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "sovereign-release") "verbs" (list "get"))
     (dict "apiGroups" (list "apps") "resources" (list "deployments") "resourceNames" (list "source-controller") "verbs" (list "get" "patch"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get")))) }}

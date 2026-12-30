@@ -529,6 +529,8 @@ flowchart TD
 
 A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
 
+**Move Flux before the Sovereign takes a kit of this tree.** The kit does not move Flux: a Sovereign installed on Flux 2.4.0 keeps that release's HelmRelease definition until a person has done these steps. The definition of Flux 2.4.0 does not declare a field that five slots of the kit use: `spec.healthCheckExprs` (`16a`, `16c` and `16d`), `spec.install.strategy` and `spec.upgrade.strategy` (`27`), and `readyExpr` in `spec.dependsOn` (`81`). That definition refuses such an object in the server-side apply, and one refused object holds back the whole kit, so the Sovereign takes no change from it until step 5. No other slot needs a field that the definition of Flux 2.4.0 lacks; `tests/e2e/bootstrap-kit/helmrelease_definition_test.go` checks every HelmRelease of the kit against both definitions.
+
 1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
 2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
 3. **Flux 2.7.5.** `curl -fsSLo /dev/shm/flux-2.7.5.yaml https://github.com/fluxcd/flux2/releases/download/v2.7.5/install.yaml`; `echo "c346a4714b8e3a3bd73bad36d48f3d690df8c7707646633a70851332253d4dbf  /dev/shm/flux-2.7.5.yaml" | sha256sum -c -` (the line `install.yaml` of the release's `flux_2.7.5_checksums.txt`); `kubectl apply -f /dev/shm/flux-2.7.5.yaml`; `kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found` (the install file's NetworkPolicies cut source-controller off the internet on Cilium; cloud-init deletes them the same way and bp-flux does not create them); `kubectl -n flux-system wait deploy --all --for=condition=Available --timeout=5m`; `flux check` with the Flux CLI 2.7.5.
@@ -599,7 +601,16 @@ bootstrap-kit slot `06c-release-sync`) fills the local repository
 module: every ten minutes, in the writer region, before and after the cutover,
 it pushes the provider packs of the running release as the tag `v<release>` when
 that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
-path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+path the module addresses of the Workspaces name. On an environment made from a
+candidate of the release train it reads that release, until the cutover, beside
+the candidate's kit (`CATALOG_URL`, at the tag `RELEASE_VERSION`), because the
+release repository holds no tag of the version before the promotion.
+The cutover's step 3 copies the release the environment runs
+(`RELEASE_RUNNING_VERSION`) from the same place, and writes it into the local
+registry at the release's own paths and version tag; after the cutover every
+reader finds it there. A candidate that is gone from the origin stops the step
+before it copies anything: move the environment to a promoted release first.
+When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger
@@ -713,7 +724,7 @@ For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117
 | 3 (broker → sovereign realm) | `https://auth.<sov-fqdn>/realms/sovereign/protocol/openid-connect/auth?…` | `sovereign-broker` IdP federates to sovereign realm |
 | 4 (sovereign IDR → catalyst-pin) | `https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login?session_code=…` | Sovereign realm's IDR auto-303s here because `defaultProvider=catalyst-pin` (PR #2730) |
 | 5 (catalyst-pin → catalyst-api) | `https://api.<sov-fqdn>/oidc/auth?…` | KC's broker call to catalyst-api `/oidc/auth` |
-| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | If valid `catalyst_session` cookie present → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
+| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | The session cookie belongs to the console host, so `api.<sov>` answers 302 to the same path on `console.<sov>`. There: valid `catalyst_session` cookie → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
 
 Five distinct token exchanges; six 303/302 redirects. Total wall-clock for a logged-in user with valid PIN session: < 1 s.
 
@@ -976,9 +987,29 @@ sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --e
 
 **Decommission a released Sovereign.** After the release the parent holds no credential of the Sovereign's state, and its wipe answers 409 `released`. The owner destroys the Sovereign with `sovereign-ops decommission`, on the custody machine and outside any cluster: the command refuses to run in a Pod. It needs `bao`, `tofu`, the key backup and a network path to the state bucket and to the cloud's API.
 
-1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done.
+1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done. An export holds the cloud key of its day: when the Sovereign's cloud key was replaced after the export (`cloudKey.replacedAt` in `catalyst/self-sovereign-cutover-status`), export again.
+
+   A Sovereign on more than one cloud has one state and one variables file for each cloud. The bucket holds every state. Its base inputs name the clouds: `jq -r '.regions_total_json | fromjson | to_entries[] | "\(.key) \(.value.provider)"' sovereign-base-inputs.json` prints the position and the provider of every region. The first position of a further provider is the `<n>` of its group. For each group, write the field `variables` of `secret/catalyst/tofu/sovereign-base-r<n>-inputs` of the Sovereign's own OpenBao as `sovereign-base-r<n>-inputs.json`. For each bootstrap unit of that provider's pack, write the same field of `secret/catalyst/tofu/sovereign-base-r<n>-<unit>-inputs` as `sovereign-base-r<n>-<unit>-inputs.json`. These files hold that cloud's key: treat them as the secret var-file. They hold the key of the last plan of ownership-pivot: when that cloud's key was replaced since, put the key of `secret/catalyst/cloud/<provider>/sovereign` (field `credentials`) in its place in each file.
+
+   No person's own sign-in reads these values: the policies of `sovereign-admins` refuse every value of the store, and reading one is an act of the cluster's administrator. As that administrator, with the kubeconfig of the primary region, sign in as the service account of the hand-over, whose role may read them. Then read, and end the token:
+   ```sh
+   umask 077
+   export BAO_ADDR=https://<gateway.host>
+   export BAO_TOKEN="$(kubectl -n catalyst create token sovereign-ops --audience=openbao --duration=10m \
+     | bao write -field=token auth/kubernetes/login role=sovereign-ops jwt=-)"
+   bao kv get -mount=secret -field=variables catalyst/tofu/sovereign-base-r<n>-inputs > sovereign-base-r<n>-inputs.json
+   bao kv get -mount=secret -field=variables catalyst/tofu/sovereign-base-r<n>-<unit>-inputs > sovereign-base-r<n>-<unit>-inputs.json
+   bao token revoke -self; unset BAO_TOKEN
+   ```
+   The token lives 15 minutes and may also write below `catalyst/tofu` and `catalyst/cloud`: read only. The namespace is that of the first entry of `stateKey.jobIdentities` of bp-openbao. The same sign-in reads the custody bundle of step 3.
 2. Delete every day-2 claim of the Sovereign in its console, and wait until its resources are gone. The command destroys only the base and the bootstrap units of the pack, and it refuses a bucket that holds the state of anything else with resources.
-3. Before this step, run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
+3. Before this step, prove two things, because this step deletes the Sovereign's OpenBao.
+
+   *Every cloud can be destroyed.* Step 5 destroys every cloud of the Sovereign, the further ones first. On a Sovereign on more than one cloud, release what its controllers made in each further cloud, as the commands below do in its own regions. Then run `sovereign-ops decommission-check` with the flags of step 5: it makes every check of the decommission and destroys nothing. Go on only when it ends with `success`; its evidence names every state step 5 will destroy, `sovereign-base-r<n>` for each further cloud included. It refuses while the state of any cloud is missing or cannot be read, while the variables of a state with resources are missing, and for a provider the release does not know.
+
+   A bucket without the state `sovereign-base-r<n>` is that of a Sovereign whose further cloud was never taken over. Run ownership-pivot again (2.28), or, when it can no longer run, destroy that cloud by hand before this step. The only copy of its files is then the custody bundle in the Sovereign's OpenBao: `secret/catalyst/tofu-phase0-archive` holds the number of `parts` and the `sha256`; each part is `secret/catalyst/tofu-phase0-archive/<sha256>/<000, 001, ...>` with the field `data`. The parts, decoded from base64 and joined in their order, are one JSON object of file name to base64 content; check its `sha256`. An older parent left the bundle in one entry: `secret/catalyst/tofu-phase0-archive` then has no `parts`, and its field `files` is that JSON object. The files of the group have names that begin with `<deployment id>~r<n>/`. In a copy of `infra/providers` of the release, put `terraform.tfstate` and `tofu.auto.tfvars.json` of the group into the folder of its provider, and run `tofu init` and `tofu destroy`; where the group has files below `tofu-state/<unit>/`, destroy the unit `day2/<unit>` of the pack with its own state first. Put each state file the destroy left into the folder of the var-files, as `sovereign-base-r<n>.tfstate`, and as `sovereign-base-r<n>-<unit>.tfstate` for every bootstrap unit of that provider's pack: `decommission-check` takes such a state as the proof when it has a lineage and holds no resource. It does not compare the file with the bundle, so compare them yourself: the lineage must be that of the state file you took from the bundle and the serial higher, or the proof is of another state.
+
+   *The offline backup opens the state.* Run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
    ```sh
    kubectl delete volumesnapshots.snapshot.storage.k8s.io --all -A && kubectl wait --for=delete volumesnapshotcontents --all --timeout=30m
    kubectl -n flux-system scale deployment,statefulset --all --replicas=0
@@ -1004,15 +1035,17 @@ sovereign-ops decommission --key-backup tofu-state.backup --bucket <bucket> --en
   [--region <region>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]
 ```
 
-The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the base inputs and of the base state. It restores the backup into a scratch OpenBao, as the drill does, and lists the states under `tofu-state/` of the bucket. It refuses before the first destroy in three cases:
+The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the base inputs and of the base state. It restores the backup into a scratch OpenBao, as the drill does, and lists the states under `tofu-state/` of the bucket. It refuses before the first destroy in five cases, and `sovereign-ops decommission-check`, with the same flags, makes the same refusals and destroys nothing:
 
+- the bucket holds no state of a further cloud and nothing proves that cloud destroyed (step 3), or the base inputs do not say which clouds the Sovereign has;
+- a state of a further cloud holds resources and has no var-file, or the state or the var-file names another Sovereign;
 - the bucket holds no state `sovereign-base`, or one that pulls as nothing;
-- a state with resources is neither the base nor a bootstrap unit of the pack (`catalyst-infra-<unit>`) nor the state `catalyst-infra-state-canary` of the permanent canary Workspace, or the canary's state holds anything but `terraform_data`;
+- a state with resources is neither the base nor a bootstrap unit of the pack (`catalyst-infra-<unit>`) nor a state of a further cloud (`sovereign-base-r<n>`, `sovereign-base-r<n>-<unit>`) nor the state `catalyst-infra-state-canary` of the permanent canary Workspace, or the canary's state holds anything but `terraform_data`;
 - a unit with resources has no var-file.
 
-It destroys the units in the reverse order of `spec.bootstrapUnits` of the pack's `pack.yaml`, then the base, and prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. The canary's state is not destroyed either: its one `terraform_data` makes nothing in a cloud, and step 2 leaves the canary, which is no day-2 claim. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
+It destroys every further cloud first and the first cloud last. In each it destroys the units in the reverse order of `spec.bootstrapUnits` of that pack's `pack.yaml`, then the base, and it prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource of the first cloud whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. A bucket of the same name in a further cloud is another bucket and is destroyed. The canary's state is not destroyed either: its one `terraform_data` makes nothing in a cloud, and step 2 leaves the canary, which is no day-2 claim. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
 
-`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped. The parent records no wipe of a released Sovereign.
+`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped, also when it can neither destroy a further cloud nor see it destroyed. The parent records no wipe of a released Sovereign.
 
 ### 2.18 Restore OpenBao
 
@@ -1130,7 +1163,7 @@ A fresh Sovereign never has another region's members in a pool, so it needs noth
 
 ### 2.22 Privileged access: targets, grants, sessions and recordings (ACC-140)
 
-The access plane (ADR-0033) gives a person a session of limited time on a pod, a machine (§2.19) or a database (§2.20) under a grant, records it and replays it to a reviewer. It is `bp-guacamole`; its access controller runs in the primary region only. Each step has a console page under **Access** (tabs Targets, Requests, My access, Sessions) and a catalyst-api route under `/api/v1/sovereigns/{id}/access`; without the Blueprint the routes answer 404 `access-not-installed`. Targets and grants are files in the Sovereign's Git repository: every request, approval, suspension and revocation is a commit, so Git's history is the record of who asked, who decided and when.
+The access plane (ADR-0033) gives a person a session of limited time on a pod, a machine (§2.19) or a database (§2.20) under a grant, records it and replays it to a reviewer. It is `bp-guacamole`. Each region runs one access controller, for the sessions on the targets of its own region. On a Sovereign of two regions the common host `guacamole.<fqdn>` leads, in every region, through one Service (`access-controller-global`) to the controller of the region that writes, and this Service moves with a promotion; the host `guacamole-<region id>.<fqdn>` leads to that region's own controller (Service `access-controller-<region id>`). Each step has a console page under **Access** (tabs Targets, Requests, My access, Sessions) and a catalyst-api route under `/api/v1/sovereigns/{id}/access`; without the Blueprint the routes answer 404 `access-not-installed`. Targets and grants are files in the Sovereign's Git repository: every request, approval, suspension and revocation is a commit, so Git's history is the record of who asked, who decided and when.
 
 1. **Declare a target.** A sovereign-admin of tier admin: Targets → "Add a target", or `PUT /targets/{namespace}/{name}` with `{"spec": {...}}`. The kind is `pod`, `ssh` (§2.19) or `database` (§2.20). The policy and its defaults:
    ```yaml
@@ -1150,19 +1183,19 @@ The access plane (ADR-0033) gives a person a session of limited time on a pod, a
    ```
    The reason is 10 to 500 characters, the ticket at most 80. `notBefore` is now when absent, at most 5 minutes back and 30 days ahead; the window is never longer than the target's `maxDuration` (422 `window-too-long`). A requester below `requesters.minTier` gets 403 `tier-too-low`. Within 30 days of a suspension of the requester's grant on the target, the next grant needs approval even when the target asks for none.
 3. **Approve or reject.** Another person of tier `approvers.minTier`: Requests → Approve, or `POST /grants/{namespace}/{name}/approvals`. The subject approving their own grant gets 403 `self-approval`; a grant already decided, 409 `not-pending`. Reject is `DELETE /grants/{namespace}/{name}`; the same call from the subject withdraws the request ("Withdraw your request"), and on an approved grant it revokes it.
-4. **Connect.** Inside the window: My access → Connect, which opens `https://guacamole.<fqdn>/connect?namespace=<ns>&grant=<grant>`. The person signs on through Keycloak, accepts the recording notice and the session opens. A grant holds at most 2 open sessions (409 `session-limit`; value `access.session.maxConcurrentPerGrant`), and a session idle for 15 minutes ends (`access.session.idleTimeoutMinutes`). 403 `no-active-grant`: the window is not open, or the grant is not approved, is suspended or is revoked. 503 `audit-unavailable`: the event could not be written, and no session opens unrecorded.
+4. **Connect.** Inside the window: My access → Connect, which opens `https://guacamole.<fqdn>/connect?namespace=<ns>&grant=<grant>`. The person signs on through Keycloak, accepts the recording notice and the session opens. A grant holds at most 2 open sessions (409 `session-limit`; value `access.session.maxConcurrentPerGrant`), and a session idle for 15 minutes ends (`access.session.idleTimeoutMinutes`). 403 `no-active-grant`: the window is not open, or the grant is not approved, is suspended or is revoked. 503 `audit-unavailable`: the event could not be written, and no session opens unrecorded. A target whose `spec.region` names another region is opened only by that region's controller: the page goes on to that region's host by itself, and the session opens there once that region's cluster holds the target and the grant.
 5. **Replay.** An ended session: `https://guacamole.<fqdn>/replay/<session uid>`. A session still running: Sessions → Watch, the same page with `?follow=true`. Only a member of the target's `recording.reviewerGroups` plays a recording, never the person whose session it is (403 `own-session`; anyone else 403 `not-reviewer`). 404 `not-sealed`: the recording is still being written; 409 `integrity-failed`: its manifest does not match its chunks. A session object is deleted 30 days after its end (`access.sessionObjectTTLDays`); its recording stays, and the replay then takes `?prefix=<prefix>`.
-6. **Verify a recording.** The prefix is the session's `status.recording.prefix` (`kubectl get accesssession -A`): `org/<slug>/yyyy/mm/dd/<uid>/` or `platform/yyyy/mm/dd/<uid>/`. In the primary region:
+6. **Verify a recording.** The prefix is the session's `status.recording.prefix` (`kubectl get accesssession -A`): `org/<slug>/yyyy/mm/dd/<uid>/` or `platform/yyyy/mm/dd/<uid>/`. In the cluster of the region that ran the session:
    ```
    kubectl -n guacamole exec deploy/access-controller -c controller -- /access-controller verify \
      --prefix <prefix> --openbao-address http://openbao.openbao.svc.cluster.local:8200
    ```
-   The other flags default to the chart's values; take them from the Deployment's args when those differ. It prints one JSON verdict: `valid` (exit 0), `integrity-failed` (1) or `not-checked` (2). An auditor who cannot sign passes `--public-key-file <file>` with the answer of `bao read -format=json transit/keys/access-recordings` and needs no OpenBao login. Gate check ACC-G06 runs this command.
+   The other flags default to the chart's values; take them from the Deployment's args when those differ. It prints one JSON verdict: `valid` (exit 0), `integrity-failed` (1), `no-longer-kept` (2: the keeping time has ended, and the answer names the date) or `not-checked` (2). An auditor who cannot sign passes `--public-key-file <file>` with the answer of `bao read -format=json transit/keys/access-recordings` and needs no OpenBao login. Gate check ACC-G06 runs this command.
 7. **Break-glass.** When no grant can be approved in time, a member of `sovereign-admins` (`access.breakGlass.group`) opens `https://guacamole.<fqdn>/connect?namespace=<ns>&target=<target>&breakGlass=1` and writes a reason of 10 to 500 characters (400 `break-glass-reason`). Not a member, or the target's `breakGlass.allowed` is false: 403 `break-glass-not-allowed`. The session records keystrokes whatever the target's policy says, Sessions shows "break-glass: <reason>", and the event `catalyst.access.break_glass_used.v1` is sent with `session_opened.v1`. Replay every break-glass session (step 5).
 8. **Suspend and resume.** A person of tier `approvers.minTier`, the subject included: `POST /grants/{namespace}/{name}/suspend` with `{"reason": "..."}` of 10 to 300 characters (422 `reason-invalid`; 409 `not-suspendable` when already suspended or ended). The open sessions end and the approvals are removed. `POST .../resume` by another person, never the subject, is the grant's one approval (409 `not-suspended`).
-9. **Recordings after a move of the Primary.** Recordings stay in the object store of the region that wrote them; nothing moves or copies them. The recordings bucket (kit slot 63, alias `recordings`) is written per region and is not replicated. After a move, the new Primary's controller writes and reads its own region's bucket, so replay and verify there answer not-found for earlier sessions, and the old region, now secondary, runs no controller.
-   - Keep the old region's recordings bucket, its binding `mounted/data/guacamole/shared/binding-recordings/e<N>` and its transit key `access-recordings` for as long as any recording in it is inside its retention (`status.recording.retainUntil`). Each object is locked until then; none can be deleted earlier.
-   - To verify an earlier recording while the old region runs: read the six keys of that binding from the old region's OpenBao (`endpoint`, `region`, `bucket`, `path-style`, `access-key-id`, `secret-access-key`) and write each as a file of that name in one directory, with `endpoint` set to an address of the old region's S3 gateway that you can reach. Read `bao read -format=json transit/keys/access-recordings` from the same OpenBao into a file, then run `access-controller verify --prefix <prefix> --recording-binding-dir <directory> --public-key-file <file>`. Remove the directory afterwards.
+9. **Recordings after a move of the Primary.** Recordings stay in the object store of the region that wrote them; nothing moves or copies them. The recordings bucket (kit slot 63, alias `recordings`) is written per region and is not replicated. Each region's controller writes and reads its own region's bucket, and removes the recordings there when their time has ended. After a move the common host leads to the new writer's controller, so replay there answers not-found for sessions that the old region ran. The old region keeps its controller: while it runs, replay such a session at `https://guacamole-<region id>.<fqdn>/replay/<session uid>` with the old region's id, and verify it with step 6 in that region's cluster.
+   - Keep the old region's recordings bucket, its binding `mounted/data/guacamole/shared/binding-recordings/e<N>` and its transit key `access-recordings` for as long as any recording in it is inside its retention (`status.recording.retainUntil`). Each object is locked until then and cannot be deleted earlier, except the chunks of a session that was sealed more than a day after it began: their locks end before that date, and until it only the controller keeps them. The access controller removes a recording when its keeping time and its locks have ended and leaves an entry under `removals/` in the bucket ([ADR-0057](adr/0057-a-recording-is-removed-when-its-keeping-time-has-ended.md)). The controller of each region does so in its own region's bucket, whichever region is primary, so the old region's controller goes on removing its own recordings.
+   - To verify such a recording outside the old region's cluster (an auditor's machine), while that region runs: read the six keys of that binding from the old region's OpenBao (`endpoint`, `region`, `bucket`, `path-style`, `access-key-id`, `secret-access-key`) and write each as a file of that name in one directory, with `endpoint` set to an address of the old region's S3 gateway that you can reach. Read `bao read -format=json transit/keys/access-recordings` from the same OpenBao into a file, then run `access-controller verify --prefix <prefix> --recording-binding-dir <directory> --public-key-file <file>`. Remove the directory afterwards.
    - While the old region is down its recordings cannot be read; the lock keeps them until it returns.
 
 **Control mapping.** Each row names a control, the references as cited, what the platform does and the gate check that asserts it. A row is met only when its check is green in the gate verdict; the state of each check is in `docs/ledger/gates.yaml`. A row with no check is not counted as met. The references are as cited and are checked against the current texts by the compliance area.
@@ -1188,7 +1221,7 @@ The access plane (ADR-0033) gives a person a session of limited time on a pod, a
 Known limits, not yet built:
 - A break-glass session has no recorded disposition (gate check ACC-G18); its review is the replay of step 5.
 - No check asserts the clipboard controls, the idle end or a second factor at the broker.
-- Recordings of an earlier Primary are read only by the manual step 9: no route of the new Primary reaches the other region's bucket, and the bucket is not replicated.
+- Recordings of an earlier Primary are read only through the region that wrote them (step 9): no route of the new Primary reaches the other region's bucket, and the bucket is not replicated.
 - The framework model's `checks` field (`platform/kyverno-policies/chart/model/schema/framework.schema.json`) takes only lower-case identifiers, so the mapping above cannot be loaded as gate checks there; it lives in this section.
 
 ### 2.23 Rebuild-from-Git drill (CTL-610, gate check CTL-G08)
@@ -1259,7 +1292,7 @@ The mothership is a mode, not a different kind of cluster ([ADR-0017](adr/0017-s
 
    Once the record is read, remove the child. M's wipe route cannot do it: the child is Independent, so its cutover has run step `parent-release`, whose release call ends M's hold on it (`platform/self-sovereign-cutover/chart/templates/07-parent-release-job.yaml`), and `POST /api/v1/deployments/{id}/wipe` answers 409 `released` for it (`refuseReleased` in `products/catalyst/bootstrap/api/internal/handler/wipe.go`). Remove it as a released Sovereign by §2.17, **Decommission a released Sovereign**, with the child's FQDN from the record. Do these while the child still runs: take the offline backup of its state key (§2.17, steps 1 and 2, then the restore drill), then steps 1 to 4 of the decommission (export the var-files, delete the day-2 claims, release the disks and balancers and scale to zero, pause the Workspaces). Each of them reads or changes the running child. Step 5, `sovereign-ops decommission`, comes after them, on the custody machine. Today step 5 refuses the bucket of every Sovereign: the state `catalyst-infra-state-canary` of the permanent canary Workspace `catalyst-infra/state-canary` (`clusters/_template/infrastructure/base/state-canary.yaml`) holds one resource and is neither the base nor a unit of the pack (`plan` in `core/cmd/sovereign-ops/internal/restore/decommission.go`). Until the command accepts that state, the child stays on the cloud account after the walk: report it.
 
-The run writes its record to `docs/ledger/acceptance/`. A run by hand is not a workflow run and names no candidate: its record shows the walk's result and never counts. The records that count come from the gate workflow `.github/workflows/foundation-gate.yaml`, dispatched with M's environment label and a candidate. `python3 scripts/acceptance-gate.py verdict --check SOV-G15` counts a record only if a workflow produced it, it names a candidate whose commit is on main and is the commit of the ref `rc/<candidate id>`, and, SOV-G15 being a `fresh` check, its provision was fresh. SOV-G15 is green on a pair of such records of one candidate from two different deployments: the older one finished before the newer one started, both say PASS for it, and no newer record says otherwise. M is proven when the walk with M as the parent is a record of that pair. The gate workflow's step that runs the suite sets `ACCEPT_CHILD_REQUEST` to the same file; a candidate older than that file has none, and its walk stops before it creates a child. Its job `live` may run 1080 minutes, the worst case of the walk included (the workflow names each part), and in parent execution the Job on the parent 1070 (`scripts/gate-parent-job.sh`). A machine hosted by GitHub ends any job after 6 hours. A run cut off inside the walk does not put back what the walk changed on M: the policy `gate-sov-g15-egress` and the mode stay in M's fleet until a commit removes them.
+The run writes its record to `docs/ledger/acceptance/`. A run by hand is not a workflow run and names no candidate: its record shows the walk's result and never counts. The records that count come from the gate workflow `.github/workflows/foundation-gate.yaml`, dispatched with M's environment label and a candidate. `python3 scripts/acceptance-gate.py verdict --check SOV-G15` counts a record only if a workflow produced it, it names a candidate whose commit is on main and is the commit of the ref `rc/<candidate id>`, and, SOV-G15 being a `fresh` check, its provision was fresh. SOV-G15 is green on a pair of such records of one candidate from two different deployments: the older one finished before the newer one started, both say PASS for it, and no newer record says otherwise. M is proven when the walk with M as the parent is a record of that pair. The gate workflow's step that runs the suite sets `ACCEPT_CHILD_REQUEST` to the same file when the run is dispatched with `child_walk=true`, and only then: without it SOV-G15 fails before it changes anything on M. A candidate older than that file has none, and its walk stops before it creates a child. Its job `live` may run 1080 minutes, the worst case of the walk included (the workflow names each part), and in parent execution the Job on the parent 1070 (`scripts/gate-parent-job.sh`). A machine hosted by GitHub ends any job after 6 hours. A run cut off inside the walk does not put back what the walk changed on M: the policy `gate-sov-g15-egress` and the mode stay in M's fleet until a commit removes them.
 
 Stop rule: a step that needs a hand change on M, such as a `kubectl` edit, a Secret set by hand or a patch outside Git, stops the run. Report it, fix it in the platform and provision M again; never carry the hand change forward. The commit of step 3 goes through Git, the system of record. Whether the mode should come with the create request instead is recorded in `docs/ledger/plan/found/SOV-920.md`.
 
@@ -1292,26 +1325,53 @@ Stop rule: as in §2.26, a step that needs a hand change stops the move. The mis
 
 Status: the move is not available by these steps yet, because step 2 has no route and M does not serve the three names (step 3). It is owed in the validation phase, with the before-list and the after-list in the change record.
 
-### 2.28 The hand-over waits for the bring-up drivers (credential-revoke)
+### 2.28 The cloud key during the hand-over (ownership-pivot, credential-revoke)
 
-The disk drivers and cloud controllers of every region read the cloud key from `flux-system/cloud-credentials`. Before parent-release revokes the bootstrap key, its sub-step credential-revoke takes four steps:
+**No step waits for the owner.** The Sovereign goes on with the cloud key it was created with. No step of the cutover asks for a second key, and in mode supplied none ends a key. `docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md` is the decision.
+
+1. *ownership-pivot* writes the first key to `secret/catalyst/cloud/<provider>/sovereign` with `origin: creation`, unless a key is there already. It probes the key and goes on. A key found there that the cloud refuses is set aside at `.../sovereign-set-aside`, the notice `cloudKey.notice` with the reason `new-key-refused` is written, and the first key is taken. When the cloud refuses the first key too, the step fails with the cloud's answer and writes `ownerKeyRequest`: the cutover card then shows the form for a key. The card shows it only while `ownership-pivot` is the step that failed. Enter one that the cloud accepts; that starts the step again. The route answers `not-requested` while no request stands.
+2. *credential-revoke* in mode supplied moves nothing and ends nothing. It proves that the cloud accepts the own key, that the plan gate passed with it, and that the bring-up Secret of every region holds the own key or the first one. When the two differ, `cloudKey.state` reads `replacing`. When the cloud no longer accepts the own key, the step fails and writes `ownerKeyRequest` as well. The card shows no form yet: the engine's next run takes ownership-pivot again, and that step plans with a key that works, or fails itself, and then the form is there. The same happens when a key was written after the plan: *parent-release* stops until ownership-pivot has planned with it.
+3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign, and ownership-pivot has moved each of them into the Sovereign's own bucket and planned it there. A cloud that is not taken over stops the step with the name of its group, `r<n>`, and sets `pivotOwed` in the status ConfigMap: the engine's next run takes ownership-pivot again by itself, also when it had ended well. When the call is made, `release.clouds` names each cloud the parent let go of. The parent erases nothing and answers 409 `state-not-held` unless the call names each state it has, of every cloud, with the same lineage and a serial that is not lower. A `sovereign-ops` from before this rule names the first cloud's only, so a Sovereign on two clouds needs the newer image first. The parent then compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
+4. *custody-proof* asks for an empty custody report. It no longer asks that the cloud refuses the first key.
+
+A Sovereign that an earlier release left waiting (`ownerWait` in the status ConfigMap `catalyst/self-sovereign-cutover-status`) goes on by itself: the next run of the step removes the wait. The engine looks every few minutes. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`, start it with `POST /api/v1/sovereign/cutover/start`.
+
+**A Sovereign on more than one cloud.** ownership-pivot takes over every cloud, each by the same gate. The group of a further cloud is `r<n>`, where `<n>` is the position of its first region. Its states go to `tofu-state/sovereign-base-r<n>` and `tofu-state/sovereign-base-r<n>-<unit>` in the Sovereign's bucket. Its base is planned with its own key; a plan that creates, replaces or destroys something is refused. Then the key goes to `secret/catalyst/cloud/<provider>/sovereign`, unless a key is there already, and the variables go to `secret/catalyst/tofu/sovereign-base-r<n>-inputs`. The status ConfigMap shows the groups in `pivot.cloudGroups` and the plan of each in `pivot.cloud.r<n>.planSummary`.
+
+The key of a further cloud goes the way of the first one. The step asks that cloud whether it accepts the key. A refused key at `secret/catalyst/cloud/<provider>/sovereign` is set aside at `.../sovereign-set-aside` with the same notice, and the key the cloud was created with takes its place once the plan has passed with it. When that cloud refuses both, `ownerKeyRequest` names its provider and the fields of its key, and the form on the cutover card takes a key for it. Enter one there; nobody writes into the secret store. A cloud that does not answer has refused nothing, and the step is repeated.
+
+A Sovereign that an earlier release took over on its first cloud only needs no act either: *parent-release* finds the further cloud missing, sets `pivotOwed`, and the next run takes over the others.
+
+That needs the newer image of the API too, because an older one does not read `pivotOwed`. With an older API nothing is erased at the parent: *parent-release* fails with the name of the group, and after three repetitions the engine halts. Update the API image. The update alone does not start a halted cutover: press **Resume cutover** on the cutover card, or call `POST /api/v1/sovereign/cutover/start` as the sovereign-admin. The steps that ended well are not run again, except ownership-pivot, which takes over the missing cloud.
+
+**What a question about a key needs.** A cloud whose API address belongs to one installation is asked with that address, the region and the TLS setting beside the key. The steps read them where the Sovereign already holds them: *ownership-pivot* and *parent-release* in `tofu.auto.tfvars.json` of the custody bundle (a further cloud's in the folder of its group), *rotate-credential* in the ConfigMap `catalyst-infra/sovereign-base-inputs`. They are no part of the key, and no step stores them with it.
+
+The step compares each state in the bucket with the one it was handed. Where the bucket holds the same lineage and serial with other resources, the step stops and pushes nothing over it. No normal run makes such a state. Keep the object, find out who wrote it, and compare it with the file of the custody bundle before anything is removed.
+
+**An older parent.** A new Sovereign still sends `cloudCredentialRevoked: true` in the body of the release call, because an older parent refuses the call without it, and adds `credential=adopted` to the address. An older parent ignores the address part and logs the release with that field, which is not true: the key was kept. A parent that knows it writes `credentialAdopted: true` on the record. An older parent also reports no comparison, so the key counts as shared.
+
+**The mark of the key.** `cloudCredentialShared` of the create request says whether something else uses the cloud key. Absent means `true`. Only `false`, together with the fingerprint of the same key, lets a later run end the key, so say `false` only for a key made for this one Sovereign. Every request that creates a test installation says `true`. The parent turns `false` into `true` when it uses the key itself or when another deployment has it. `cloudKey.shared` in the status ConfigMap shows the mark. A key once found shared stays on the list `secret/catalyst/cloud/<provider>/sovereign-shared`; nothing removes an entry. A deleted record whose key the parent could not read counts as a possible user of every key of that cloud: from then on this parent turns each `false` for that cloud into `true`, for good, and no command removes such an entry. That is the safe side; its price is that new Sovereigns of this parent on that cloud keep their first key.
+
+**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run, and the parent's own clean-up of a record does not either. The decommission of a released Sovereign does not free its key yet.
+
+**Mode minted.** Before parent-release revokes the bootstrap key, credential-revoke takes four steps:
 
 1. It probes the own key.
 2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
-3. It writes the own key into that Secret in every region.
-4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key.
+3. It writes the own key into `flux-system/cloud-credentials` in every region, from which the disk drivers and cloud controllers read it.
+4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key. A pack whose drivers use the role of their machine lists `readers: []`; the step then waits for the Secret of each region alone.
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
 
-**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). A step that moves the drivers to another key (credential-revoke in mode minted, rotate-credential) therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
 2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
 3. `kubectl uncordon <node>`.
 
-Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap.
 
-**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied they go on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
+**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke in mode minted and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied rotate-credential goes on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
 
 1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
 2. Restart k3s on the node.
@@ -1320,14 +1380,14 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 
 The next run that finds every node recorded clears the warning.
 
-**A refused own key.** The step stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
+**A refused own key (mode minted).** credential-revoke stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 
 1. It records `release.bringUpRefused`.
 2. It writes the bootstrap key back in every region.
 3. It waits until the drivers run on it.
 4. It ends with the cloud's answer.
 
-A later run with the same own key stops at once. Replace the own key at `secret/catalyst/cloud/<provider>/sovereign` with one the drivers accept, and run again. rotate-credential does the same with its old key: it records the refusal at `secret/catalyst/cloud/<provider>/sovereign-refused`. In mode supplied it refuses that key at `-next`. In mode minted it mints nothing until a person deletes the record.
+A later run with the same own key stops at once. Replace the own key at `secret/catalyst/cloud/<provider>/sovereign` with one the drivers accept (as the cluster's administrator, by the sign-in of 2.17, decommission step 1), and run again. rotate-credential does the same with its old key: it records the refusal at `secret/catalyst/cloud/<provider>/sovereign-refused`. In mode supplied it refuses that key at `-next`. In mode minted it mints nothing until a person deletes the record.
 
 ### 2.29 Moving OpenBao's listener to TLS (SEC-330)
 
@@ -1348,7 +1408,7 @@ One kit variable, `OPENBAO_LISTENER_STAGE`, chooses what the server serves and w
 
 Any other value fails the render. The StatefulSet rolls `OnDelete`: a new listener stanza takes effect only after its pod is deleted. The chart's function test (`helm test bp-openbao`) checks that every server pod serves what the stage's clients dial and names each pod not yet deleted since the stage moved.
 
-No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the values for them (`templates/client-vars.yaml`) and writes them to the ConfigMap `flux-system/openbao-client-vars`: `OPENBAO_CLIENT_ADDRESS`, and `OPENBAO_CLIENT_CA_FILE`, which is empty while clients dial the plain port. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address.
+No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the address for them (`templates/client-vars.yaml`) and writes it to the ConfigMap `flux-system/openbao-client-vars` as `OPENBAO_CLIENT_ADDRESS`. No value of that ConfigMap may be empty at any stage: Flux applies an empty variable as null, and the API server then refuses the whole Kustomization. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address. The two CA variables name the mounted file `/etc/openbao-listener-ca/ca.crt` at every stage.
 
 The kit installs the chart versions it pins, and those pins are release-owned. A chart published before this listener (bp-openbao up to 1.2.126) needs a plain value in the kit, and the register in `tools/guards/cmd/openbao-plain-address/register.go` holds each such value (slot, value, pinned version, reason, end). The register is empty: the pins moved past that chart. The guard fails an entry whose slot pins a version past the entry's, an entry that matches nothing, and a default stage past `both-clients-plain` while an entry lives. The release moves the walk in this order; steps 1 and 2 are done, steps 3 to 6 are open:
 
@@ -1369,6 +1429,30 @@ A Sovereign installed before SEC-330 walks:
 Do not leave `both-clients-plain` while a client remains that cannot load the CA: before step 3 check that `openbao-listener-ca` exists in every namespace of `listenerTLS.reflectTo` (`kubectl get configmap -A --field-selector metadata.name=openbao-listener-ca`). The guard `openbao-plain-address` holds the charts, the Go clients and the render of the kit at zero plain addresses outside the register and zero skip-verify settings. The in-pod CLI keeps the subchart's `BAO_ADDR=https://127.0.0.1:8200` and `BAO_CACERT=/openbao/userconfig/openbao-listener-tls/ca.crt`: in stage `tls` a loopback TLS listener serves that address, so `bao <command>` works as given; in the two roll stages 8200 is the plain listener and a shell in the pod passes `-address=https://127.0.0.1:8202`.
 
 With one replica each pod delete is an outage of the store. Its length was not measured; the configured bounds are a 5 s preStop sleep inside a 10 s termination grace, then the pod's start, auto-unseal, and readiness (first probe after 5 s, every 5 s). Do the deletes in the maintenance window.
+
+### 2.30 A database does not archive
+
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+
+1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
+   kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
+   ```
+2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Never change the archive name for this.
+   - The log says `cache miss`: the instance started before its login was there and does not read it again. After the repair restart the database: `kubectl -n <namespace> annotate cluster <cluster> kubectl.kubernetes.io/restartedAt=$(date -u +%FT%TZ) --overwrite`.
+   - The database does not start at all, and `kubectl -n <namespace> describe pod <pod>` shows `FailedMount` with the name of the login Secret: the Secret or the key it names is missing. The instance waits for it on purpose and starts by itself when it comes.
+3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
+   ```
+   A=<cluster>-$(date -u +%Y%m%dt%H%M%Sz)
+   kubectl -n <namespace> patch cluster <cluster> --type merge -p "{\"spec\":{\"backup\":{\"barmanObjectStore\":{\"serverName\":\"$A\"}}}}"
+   T=$(date -u +%s); kubectl -n flux-system annotate helmrelease <release> reconcile.fluxcd.io/forceAt=$T reconcile.fluxcd.io/requestedAt=$T --overwrite
+   ```
+   The render keeps the name it finds, enters it in the record and makes the ScheduledBackup of the new archive, whose first base backup starts at once. The admission rule `database-archive-name` refuses the patch while the database archives.
+4. Never switch the operator's check for an empty archive off: two databases would mix in one archive and neither could be restored.
+5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
+
+**To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
 ## §3 — Blueprint authoring
 
@@ -1462,7 +1546,7 @@ spec:
   manifests:
     source:
       kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
+      ref: openova-catalog   # the NAME of a HelmRepository; omit for the catalog's own
   upgrades:
     from: [ 1.2.x, 1.1.x ]
     blocks: [ 1.0.x ]
@@ -1480,6 +1564,22 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
+
+The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:
+
+```yaml
+manifests:
+  chart: bp-postgres
+  databaseClusters:
+    value: instance.name          # the chart value that names the Cluster
+    default: postgres             # the name when that value is empty
+    suffixes: ["", "-replica"]    # one Cluster per ending
+    truncate: 63                  # the chart cuts a name with an ending here
+```
+
+A chart that builds the name with its fullname helper states `fullname: { name: <chart name>, overridable: <true when it takes fullnameOverride> }`. A chart that names the Cluster after the Application states `applicationSuffix`; one that names a Cluster per region states `regionNames`, the path of its map region to name. The CRD describes every field. A test fails when a chart of this repository renders a Cluster and its Blueprint has no declaration, or the other way round. A Blueprint without the declaration is fenced by what the cluster shows: its Clusters are read live, so the first start of its pods waits for that read.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.
@@ -1492,9 +1592,11 @@ Hard, conditional, and reference dependencies all supported. Catalyst installs h
 
 | `manifests.source.kind` | When to use |
 |---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+| `HelmChart` | Most third-party apps with existing Helm charts; the release reads a Flux `HelmRepository` |
+| `Kustomize` | Small custom apps; full patch control; the release reads a Flux `GitRepository` |
+| `OAM` | (Future, not yet supported: the application controller refuses it) |
+
+`manifests.source.ref` is the **name** of that Flux object in the source namespace (`flux-system`), not a chart address: a card with its own chart repository names its `HelmRepository` there, and a card without `ref` uses the catalog's own, `openova-catalog`. The object must exist on the cluster; a card does not create it. The chart's name is `manifests.chart` and its version is `spec.version`. The Flux word `HelmRepository` is not a value of `manifests.source.kind`: the CRD refuses it.
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 
@@ -1723,7 +1825,7 @@ Before declaring "done" on any chart that touches a long-lived resource:
 2. If the resource type appears in §4.2, ALSO run against a namespace where a PRIOR shape exists. Must succeed; if it fails, add the Flux force annotation AND the integration test.
 3. Verify `kustomization.yaml` references all template files.
 4. If the resource carries client traffic, document the recreate blast radius in the chart's leading comment.
-5. A worker restart must always be able to finish (#7922). A PodDisruptionBudget must allow at least one disruption at the size its workload renders: a one-replica Deployment or StatefulSet carries no budget (or `maxUnavailable: 1`), and a one-instance CNPG `Cluster` sets `enablePDB: false` (CNPG's own budget sits on its only Pod; with two or more instances CNPG switches the primary over before a drain). `scripts/check-budgets-allow-drain.py` renders every chart, with its defaults and with each kit release's values, and fails otherwise.
+5. A worker restart must always be able to finish (#7922). A PodDisruptionBudget must allow at least one disruption at the size its workload renders: a one-replica Deployment or StatefulSet carries no budget (or `maxUnavailable: 1`), and a one-instance CNPG `Cluster` sets `enablePDB: false` (CNPG's own budget sits on its only Pod; with two or more instances CNPG switches the primary over before a drain). Every budget also states `unhealthyPodEvictionPolicy: AlwaysAllow`: by default the eviction of a running Pod that is not Ready is refused while the budget's healthy count is below what it desires, so a workload that crash-loops would hold the machine for ever. `scripts/check-budgets-allow-drain.py` renders every chart, with its defaults and with each kit release's values, and fails when the size blocks a drain; `tools/guards/cmd/budget-unready` judges the field over the render of the kit and names each budget whose upstream chart offers no value for it.
 
 ### 4.4 Service-name-mismatch in env-var defaults
 
@@ -1733,38 +1835,61 @@ When default URL is `http://svc.ns.svc...` but the real Service is `svc-bp-svc.n
 
 ### 4.5 Function test of a chart
 
-**Chart contract.** Every chart installed by a kit slot of the foundation ring, and every chart whose Blueprint is to be `supported`, ships exactly one file `chart/templates/tests/function-test.yaml` that renders one Pod with:
+**Chart contract.** Every chart installed by a kit slot of the foundation ring, and every chart whose Blueprint is to be `supported`, ships exactly one file `chart/templates/tests/function-test.yaml` that renders one Job with:
 
 ```yaml
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
   labels:
     catalyst.openova.io/function-test: "true"
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
+  backoffLimit: 2100
+  activeDeadlineSeconds: 604800
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
 ```
 
-**Rules.** The test proves the chart's function, not its presence: it performs at least one write-then-read or request-then-response against the thing the chart installs. It exits 0 on pass and non-zero on fail. It prints one last line of the form `FUNCTION-TEST <pass|fail> <blueprint name> <one-line reason>`. It needs no network access outside the cluster. It uses an image the chart already ships or one already mirrored for the kit. It must render nothing when the chart's own master gate renders no resources. It must finish within its bound T: 300 seconds, unless the kit states another (below). It reads a credential only from a file mounted for the test Pod or from the chart's own existing Secret; it never creates a Secret.
+**Rules.** The test proves the chart's function, not its presence: it performs at least one write-then-read or request-then-response against the thing the chart installs. It exits 0 on pass and non-zero on fail. It prints one last line of the form `FUNCTION-TEST <pass|fail> <blueprint name> <one-line reason>`. It needs no network access outside the cluster. It uses an image the chart already ships or one already mirrored for the kit. It must render nothing when the chart's own master gate renders no resources. One run of it must finish within its bound T: 300 seconds, unless the kit states another (below). It must be safe to run again: the Job repeats it until it passes. It reads a credential only from a file mounted for the test Pod or from the chart's own existing Secret; it never creates a Secret.
 
 **How this repository applies it.**
 
 - The `<blueprint name>` of the last line is the `name` of the chart's `Chart.yaml`, written as `{{ .Chart.Name }}`.
-- Besides the Pod, the file may render only a ServiceAccount, a Role, a RoleBinding, a ClusterRole, a ClusterRoleBinding, a NetworkPolicy or a CiliumNetworkPolicy for the test, each with the same two hook annotations. A ClusterRole is only for a test that reads an object without a namespace, and its name carries the release namespace. A namespace under the platform's default-deny policy needs such a policy so that the test Pod can reach cluster DNS and the service it tests. Every container of the Pod requests cpu and memory: the policy that enforces requests matches Pods.
+- Besides the Job, the file may render only a ServiceAccount, a Role, a RoleBinding, a ClusterRole, a ClusterRoleBinding, a NetworkPolicy or a CiliumNetworkPolicy for the test, each with the same two hook annotations and each with a name of its own: `<release>-function-test-account`, `-role`, `-rolebinding`, `-egress` or `-ingress`. Flux records the outcome of a test hook by its name alone, so a policy with the Job's name would write `Succeeded` over a Job that is failing (guard `test-hook-names`). A ClusterRole is only for a test that reads an object without a namespace, and its name carries the release namespace. A namespace under the platform's default-deny policy needs such a policy so that the test Pod can reach cluster DNS and the service it tests. Every container of the Pod requests cpu and memory: the policy that enforces requests matches Pods.
 - Each such chart has a render test `chart/tests/function-test-render.sh`. It pipes `helm template` into `python3 scripts/check-function-test.py --chart <chart name> --release <release>`, and adds `--absent` for each gate under which the test must render nothing. The checker's rules are listed in its header; `--self-test` shows that each can fail. CI runs the render test with the chart's other `chart/tests/*.sh`.
 - `python3 scripts/check-service-model.py` counts the charts that carry such a file (`G6.function-test-charts`). The pull request that adds one raises that count in `scripts/service-model-baseline.yaml` by one.
 - `helm test <release>` runs the tests. Flux runs them only for a HelmRelease that sets `spec.test.enable: true`.
 
-**The bound of a test in the kit.** Flux runs a release's tests once after each install or upgrade, and with `spec.test.ignoreFailures` a failed test counts as run: it runs again only at the next upgrade. On a fresh install the releases arrive over about an hour, most without waiting for their workloads (`install.disableWait`), so a test that judges its subject before the subject is up fails and stays failed. So:
+**A test that ran too early runs again.** Flux runs a release's tests once after each install or upgrade, and with `spec.test.ignoreFailures` a failed test counts as run: Flux runs it again only at the next upgrade. On a fresh install a component can come up hours after its release. The test is therefore a Job. Flux waits for it at most `spec.test.timeout`. Until the test has passed or that time is over, the release is not Ready, the releases that depend on it wait, and an upgrade of it is held. Then Flux records the hook as `Failed`, the release is Ready, and nothing waits for the test any more. The Job goes on by itself: the same Pod runs the test again, at most five minutes apart, until it passes or seven days have passed. No failed Pod is left behind by a late start.
+
+**What a reader of an installation reads.** `kubectl get jobs -A -l catalyst.openova.io/function-test=true`:
+
+| The Job | Means |
+|---|---|
+| `Complete` | The test passed, on time or late. |
+| Not complete | The test has not passed yet. The last line of its last run is the message of the container's last termination (`kubectl logs job/<release>-function-test --previous`). |
+| `Failed`, reason `DeadlineExceeded` | The test did not pass in seven days. |
+
+The HelmRelease does not show a late pass. Its hook phase (`status.history[0].testHooks`) and its condition `TestSuccess` are what Flux saw when it stopped waiting: after a late pass the phase stays `Failed` and `TestSuccess` stays `False` until the next upgrade, while `Ready` is `True`. Only the Job shows the pass, so check SVC-G06 of `tests/acceptance/sovereign` decides by the Job, whatever phase Flux recorded: a Job that is failing, gone, or still not complete past its release's test timeout is not green.
+
+**The bound of a test in the kit.** Most releases do not wait for their workloads (`install.disableWait`), so a test that judges at once would often fail its first run. So:
 
 - A function test proves the function its own release delivers, in its own region. It never judges an object of another region: `bp-external-secrets-stores` reads the store of its own region, never a peer store.
-- It waits for its subject itself, then judges as before, and fails naming a subject that never comes up. Its one bound T is the install timeout of its release in the kit (`spec.install.timeout`). A release whose test needs what another release delivers, and that cannot depend on it without moving behind it, has an install timeout no shorter than that release's: `bp-plane-isolation` judges `bp-keycloak`'s Service, so its install timeout is 30m, as `bp-keycloak`'s.
-- The kit states T once, as `spec.values.functionTest.timeoutSeconds` of the HelmRelease. The chart makes it the test Pod's `activeDeadlineSeconds` and ends its wait 60 seconds before it; the HelmRelease sets `spec.test.timeout` to the install timeout, so that Flux waits as long. Without the value the chart default of 300 seconds holds (the wait ends at second 240), under Flux's default test timeout of 5 minutes.
+- It waits for its subject itself, then judges as before, and one run fails naming a subject that did not come up. The one bound T of a run is the install timeout of its release in the kit (`spec.install.timeout`). A release whose test needs what another release delivers, and that cannot depend on it without moving behind it, has an install timeout no shorter than that release's: `bp-plane-isolation` judges `bp-keycloak`'s Service, so its install timeout is 30m, as `bp-keycloak`'s.
+- The kit states T once, as `spec.values.functionTest.timeoutSeconds` of the HelmRelease. The chart ends the wait of one run 60 seconds before it. Without the value the chart default of 300 seconds holds (the wait ends at second 240).
+- `spec.test.timeout` is how long Flux waits for the Job, and what waits for the release waits with it. It is never above the install timeout, and never raised to let a late component pass: the Job does that.
 - No `dependsOn` and no end of `install.disableWait` replaces the wait.
-- `tests/e2e/bootstrap-kit/function_test_bound_test.go` holds every HelmRelease of the kit that enables its test to this: T is the install timeout (B1), so is the test timeout (B2), a release that judges what another delivers has an install timeout no shorter (B3), T is a whole number of seconds (B4), and the chart renders the test Pod with `activeDeadlineSeconds` T (B5). The releases it still reports are named in its list `owed`, which only shrinks.
+- A wait inside a release holds a place. helm-controller works on four releases at once (`--concurrent=4`, `platform/flux/chart/values.yaml`), and a hook, an install that waits for its workloads and a test each hold a place until they end; a release whose `dependsOn` is not Ready holds none. So what a release needs from another release is a `dependsOn`, never a wait: a release that writes a volume depends on `storage-ready`, and `storage-ready` on the release that brings the storage driver of its cloud (`STORAGE_DRIVER_RELEASE` of the provider pack). A test whose subject comes later and that cannot depend on it (`bp-plane-isolation`, `bp-catalyst-secondary-edge`) states `spec.test.timeout: 1m`: Flux gives the place back, and the Job goes on until it passes. More places would only take more waiting releases to fill.
+- A test Pod that an upstream chart brings runs once and would stay failed after a late start: the release leaves it out by `spec.test.filters` (slots 07, 08 and 27).
+- `tests/e2e/bootstrap-kit/function_test_bound_test.go` holds every HelmRelease of the kit that enables its test to this: T is the install timeout (B1), the test timeout is no longer and a failed test is ignored (B2), a release that judges what another delivers has an install timeout no shorter (B3), T is a whole number of seconds (B4), the chart renders the test as the Job above, with no Pod of its own as a test hook (B5), and a test that judges what comes later holds its place one minute at most (B6). `tests/e2e/bootstrap-kit/storage_places_sov642_test.go` holds the order of the volumes in every provider pack. The releases it still reports are named in its list `owed`, which only shrinks.
 
 What each test asserts:
 
@@ -2237,7 +2362,10 @@ The deterministic failover test for two independent CNPG clusters:
       (`spec.postBuild.substitute`) and wait for `pg_is_in_recovery()=false` on A.
    4. Delete B's Cluster (`<instance>-replica`), set B's HelmRelease
       `spec.suspend=false` and `spec.values.topology.promoted=false`, then force
-      it (`forceAt` = `requestedAt`, as above).
+      it (`forceAt` = `requestedAt`, as above). Delete first, force second: the
+      forced render finds no Cluster and gives the new one a new archive. The
+      archives of its earlier lives stay in the object store; the ConfigMap
+      `<instance>-replica-archives` names them (§2.30).
    5. Confirm B streams from A: `pg_stat_wal_receiver` shows `streaming` and the
       Cluster reports `ConsistentSystemID=True`.
 

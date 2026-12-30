@@ -615,6 +615,7 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
 		Offer:                     staticOffer{doc: offer.Default()},
+		Registry:                  &variablesDocument{},
 
 		OpenBaoListenerStage: "tls",
 	}
@@ -1192,14 +1193,22 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
 	// The handover rule (rule[1]) routes BOTH /auth/handover and
-	// /auth/org-handover to catalyst-api.
+	// /auth/org-handover to catalyst-api, and the browser step of the sign-in
+	// bridge, which reads the member's session on this host.
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
-	var sawOrgHandover bool
+	var sawOrgHandover, sawBridge bool
 	for _, m := range handoverMatches {
 		p, _, _ := unstructured.NestedString(m.(map[string]any), "path", "value")
+		kind, _, _ := unstructured.NestedString(m.(map[string]any), "path", "type")
 		if p == "/auth/org-handover" {
 			sawOrgHandover = true
 		}
+		if p == "/oidc/auth" && kind == "Exact" {
+			sawBridge = true
+		}
+	}
+	if !sawBridge {
+		t.Errorf("console route must route exactly /oidc/auth to catalyst-api, matches=%v", handoverMatches)
 	}
 	if !sawOrgHandover {
 		t.Errorf("console route MUST route /auth/org-handover to catalyst-api (#4182), matches=%v", handoverMatches)

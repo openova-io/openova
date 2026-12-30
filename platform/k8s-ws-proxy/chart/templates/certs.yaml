@@ -4,7 +4,7 @@
 THE ONLY CREDENTIAL is the access certificate (ACC-104): a session pod's
 client certificate, issued by the pki/ role access-exec, whose URI name
 urn:openova:access:exec:<ns>:<pod>:<container> is its whole scope. The
-listener trusts the access authority alone — the ca.crt of the
+listener trusts the access authority alone — the tls.crt (it carries the region's intermediate) of the
 Certificate <workloadName>-access-trust below — so no leaf of the proxy's
 own CA opens anything.
 
@@ -148,7 +148,7 @@ spec:
 ---
 # The access authority (ACC-104): a certificate of the ClusterIssuer
 # openbao-internal, the pki/ mount that also issues the session pods' exec
-# certificates (role access-exec). Only its Secret's ca.crt is read: the
+# certificates (role access-exec). Only its Secret's tls.crt is read: the
 # proxy trusts it as the access authority. Its own name carries no URI, so
 # the leaf itself opens nothing. Registered in
 # scripts/secret-guard-baselines/secret-object-register.yaml.

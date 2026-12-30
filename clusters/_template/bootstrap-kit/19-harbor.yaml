@@ -87,6 +87,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total (5 × 1m) instead of 45min (3 × 15m).
   # Catches the cnpg-webhook caBundle race (~30-60s clear time) where the
@@ -99,6 +102,10 @@ spec:
   releaseName: harbor
   targetNamespace: harbor
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-cert-manager
@@ -239,7 +246,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.72
+      version: 1.2.78
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -391,6 +398,35 @@ spec:
                           readOnly: true
                           volumeAttributes:
                             secretProviderClass: harbor-core-db
+          # The job service logs in to the same database without a login of its
+          # own: at its start it reads the core's configuration, password
+          # included, over the core's API, opens its connections with it and
+          # never asks again. So it is replaced together with the core: the
+          # same class named on the Deployment, which Reloader follows without
+          # a mount. A job service that starts while an old copy of the core
+          # still answers gets the old password, fails its first ping of the
+          # database and ends; the kubelet starts it again.
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  openova.io/harbor-database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+              annotationSelector: openova.io/harbor-database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical
@@ -403,6 +439,17 @@ spec:
   # NOTE: targetPath uses dot notation; keys are required by default
   # (`optional: false` is the implicit default).
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: Secret
       name: object-storage
       valuesKey: s3-bucket
@@ -459,6 +506,14 @@ spec:
     # via one Object Storage bucket. Redis is simply brought in line: it is
     # anchored in the ACTIVE region and the standby reaches it over ClusterMesh.
     #
+    # ADR-0048 supersedes this sharing for an installation created with
+    # SOVEREIGN_REGISTRY_PER_REGION=true (every new multi-region one): two
+    # regions on two clouds have two buckets, and one database over two buckets
+    # lists images a region cannot serve. Each region then keeps its own
+    # database, session store and storage path, the global Redis Service and its
+    # policies are not rendered, and the registry's name answers the region's own
+    # gateway. The value is fixed at installation; without it nothing changes.
+    #
     # SOVEREIGN_ENABLE_CNPG_PAIR is stamped `true` on BOTH regions by
     # catalyst-api ONLY after Cilium ClusterMesh is established, so:
     #   - single-region prov  → stays false → chart renders NOTHING here
@@ -468,13 +523,14 @@ spec:
     #     bootstrap-ordering crashloop window.
     crossRegion:
       enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+      regionLocal: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       # Peer ClusterMesh cluster name(s) — same source var bp-postgres (16a/16c/
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY
       # (single-region) → no CiliumNetworkPolicy rendered.
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
-    # SEC-234: where the admin password is born. The regions share Harbor's
-    # database, so it is one value in every region: the primary
+    # SEC-234: where the admin password is born. It is one value in
+    # every region (also where each region has its own registry): the primary
     # (crossRegion.role above) births it in its own store and the library's
     # PushSecret harbor-admin-e<epoch> writes it into each peer's store; a
     # secondary reads it there and births nothing (bp-harbor.secretRegions,
@@ -526,6 +582,8 @@ spec:
       sovereignFqdn: ${SOVEREIGN_FQDN}
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         # #3971 (Refs #3992 #4012) — name the per-provider durable CSI class
@@ -575,7 +633,7 @@ spec:
         charts: ${REGISTRY_PATH_CHARTS:=openova-io}
         release: ${REGISTRY_PATH_RELEASE:=openova-io/release}
         providerPacks: ${REGISTRY_PATH_PROVIDER_PACKS:=openova-io/provider-packs}
-        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=tofu-providers}
+        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}
         nodeArtifacts: ${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}
       xpkgPath: ${REGISTRY_PATH_XPKG:=proxy-xpkg}
       # SOV-336: the pull-through project of the vulnerability database.
@@ -586,10 +644,13 @@ spec:
         scheme: ${ORIGIN_REGISTRY_SCHEME:=https}
     # SOV-161: the pull robot's login goes into the pull Secret named by
     # REGISTRY_PULL_SECRET, under this region's registry host. Without
-    # LOCAL_REGISTRY_HOST the chart renders no Job.
+    # LOCAL_REGISTRY_HOST the chart renders no Job. Once the region consumes
+    # its own registry the Job runs again and writes the login for the
+    # first-party images' public name too (SOV-677).
     pullRobot:
       host: "${LOCAL_REGISTRY_HOST:=}"
       originHost: "${ORIGIN_REGISTRY_HOST:=}"
+      consume: "${SOVEREIGN_CONSUME:=origin}"
       secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
       regionKey: "${SOVEREIGN_REGION_KEY:=}"
     harbor:
@@ -624,6 +685,10 @@ spec:
       database:
         external:
           host: ${SOVEREIGN_HARBOR_PG_HOST:=harbor-pg-rw.harbor.svc.cluster.local}
+          # ADR-0048: a second region with a database of its own reads its own
+          # Secret; harbor-database-secret is the shared database's, reflected
+          # into this namespace in every region.
+          existingSecret: ${SOVEREIGN_HARBOR_PG_SECRET:=harbor-database-secret}
       persistence:
         imageChartStorage:
           # #4573 F2 (Refs #3379): serve registry blobs DIRECTLY from the
@@ -656,3 +721,8 @@ spec:
             v4auth: true
             secure: true
             storageclass: STANDARD
+            # ADR-0048: the second region's own path. On a pair inside one cloud
+            # both regions have the same bucket, and two databases must never
+            # share blobs: one's garbage collection would delete the other's.
+            # Empty = the bucket's root, as on every other region.
+            rootdirectory: "${SOVEREIGN_REGISTRY_STORAGE_PATH:=}"

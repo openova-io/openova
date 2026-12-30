@@ -40,6 +40,7 @@ subjects:
   - {subject: catalyst.access.break_glass_used.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.recording_sealed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.recording_replayed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
+  - {subject: catalyst.access.recording_removed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.session_finding.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [catalyst-api], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.finding_disposed.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.security.runtime_detected.v1, envelope: foreign, owner: CMP, producers: [falcosidekick], consumers: [catalyst-api], payload: products/catalyst/bootstrap/api/internal/compliance/adapters/runtime_event.schema.json, delivery: at-most-once}
@@ -47,3 +48,5 @@ subjects:
   - {subject: catalyst.entitlement.decision.v1, envelope: cloudevents, owner: BSS, producers: [chargeback], consumers: [catalyst-api], payload: docs/contracts/C3-entitlement-decision-v1.schema.json, delivery: at-least-once}
   - {subject: catalyst.migration.vm_phase_changed.v1, envelope: cloudevents, owner: MIG, producers: [vm-migration-controller], consumers: [machine-controller], payload: products/vm-migration/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.migration.alert.v1, envelope: cloudevents, owner: MIG, producers: [vm-migration-controller], consumers: [], payload: products/vm-migration/internal/events/events.go, delivery: at-least-once}
+  - {subject: catalyst.notification.accepted.v1, envelope: cloudevents, owner: BSS, producers: [notification], consumers: [], payload: core/services/notification/internal/store/postgres.go, delivery: at-least-once}
+  - {subject: catalyst.notification.delivery_changed.v1, envelope: cloudevents, owner: BSS, producers: [notification], consumers: [], payload: core/services/notification/internal/store/postgres.go, delivery: at-least-once}

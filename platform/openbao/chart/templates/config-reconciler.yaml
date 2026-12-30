@@ -88,6 +88,7 @@ spec:
         checksum/script: {{ .Files.Get "files/openbao-config-reconcile.sh" | sha256sum }}
     spec:
       serviceAccountName: openbao-config
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 100
@@ -145,6 +146,9 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
+            - name: store-identity
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
             - name: desired
               mountPath: /etc/openbao-config/desired
               readOnly: true
@@ -157,6 +161,14 @@ spec:
               mountPath: /etc/openbao-listener
               readOnly: true
       volumes:
+        # The one token of this Pod carries the store's audience, which the role
+        # binds, and is good for nothing else. A role made before it named an
+        # audience takes it too.
+        - name: store-identity
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken: {path: token, audience: openbao, expirationSeconds: 3600}
         - name: desired
           configMap:
             name: openbao-config-desired

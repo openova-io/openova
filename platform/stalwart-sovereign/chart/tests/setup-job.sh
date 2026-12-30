@@ -7,7 +7,7 @@
 #        bash setup-job.sh --self-test      show that every rule below can fail
 #
 # The chart is rendered with helm from a copy whose Chart.yaml has no dependencies block, so
-# no chart repository is needed. Rules R1 to R8 read the render. Rules R9 to R12 run the Job's
+# no chart repository is needed. Rules R1 to R8 read the render. Rules R9 to R12, R24 to R28 and R30 run the Job's
 # script, taken from the render, under sh against a stand-in for curl that this file writes
 # into a temporary folder; no network and no cluster is used.
 #   R1  No rendered object is a Helm hook: Helm always waits for a hook, and a hook Job that
@@ -56,7 +56,19 @@
 #       secret-not-in-env reads as a secret (PASSWORD, TOKEN, KEY, SECRET).
 #   R22 The Job outlasts a first boot, on a Sovereign of one region and of a pair (whose follower
 #       suspends the release in the kit; the chart has no region value): the deadline is at least
-#       4 h, the retries of 300 s each do not end before it, and a changed bound changes the name.
+#       7 days, the retries of 300 s each do not end before it, and a changed bound changes the name.
+#   R23 Without notifyDomain.domain the Job has no notify step, no way to OpenBao, and one volume:
+#       the key of the name server's API.
+#   R24 The Job makes the RSA and the Ed25519 key of the Sovereign's domain before it reads them;
+#       a refused key, a refused reload or a key the server does not list ends the run with exit 1.
+#   R25 A second run keeps the keys and writes no DNS record again.
+#   R26 postmaster and abuse are addresses of the submission account, confirmed by a read.
+#   R27 SPF (every egress address of the network registry), both DKIM keys and DMARC are in the
+#       zone and read back; another TXT value of the domain stays; exit 1 when one is not there.
+#   R28 The key of the name server's API is no argument of a process and is not printed.
+#   R29 The network rule, the volume and the right to read the registry exist only with dns.publish.
+#   R30 The records go into the closest zone the name server holds, the domain's own or a parent's.
+#       Each candidate is asked for once; no zone at all, or an error, ends the run with exit 1.
 # Exit 0 when every rule holds, 1 when one fails.
 set -euo pipefail
 
@@ -98,14 +110,25 @@ write_fake_curl() { # <file>: a stand-in for curl that answers from files under 
 #   pin-write          HTTP code for every write of that ConfigMap
 #   mirror             the mirror Secret exists (holds the last body written)
 #   mirror-write       HTTP code for every write of the mirror
-# Every call is one line of $FAKE/calls: <method> <path>.
-method=GET; url=""; w=0; f=0; data=""; out=""
+#   dkim-<id>, key-<id>  a DKIM signature: the body that asked for it, and its public key
+#   dkim-refused, reload-refused, no-keys   no signature is made, loaded or listed
+#   roles              the addresses added to the submission principal
+#   role-refused, role-lost   an address is refused, or answered with a success and not kept
+#   txt/<name>         the TXT values the name server holds, as its API writes them
+#   dns-write          HTTP code for every write of a TXT record
+#   dns-lost, dns-down, no-zone   a write is not kept, the API is down, no zone holds the domain
+#   zone               the one zone the name server holds; without this file it is example.test.
+#   no-registry        the network registry does not exist
+# Every call is one line of $FAKE/calls: <method> <path>. $FAKE/args holds the arguments.
+method=GET; url=""; w=0; f=0; data=""; out=""; login=""
+printf '%s\n' "$*" >> "$FAKE/args"
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) method="$2"; shift ;;
     -d) data="$2"; shift ;;
     -w) w=1; shift ;;
     -o) out="$2"; shift ;;
+    -K) login="$(cat)"; shift ;;
     -m|-u|-H|--cacert) shift ;;
     -fsS) f=1 ;;
     http*) url="$1" ;;
@@ -123,7 +146,7 @@ case "$method $path" in
     code=200 ;;
   "GET /api/principal/"*)
     if [ -e "$FAKE/principal-read" ]; then code="$(cat "$FAKE/principal-read")"; answer '{"error":"other"}'
-    elif [ -e "$FAKE/principal" ]; then code=200; answer '{"data":{"id":2,"type":"individual","name":"noreply"}}'
+    elif [ -e "$FAKE/principal" ]; then code=200; answer '{"data":{"id":2,"type":"individual","name":"noreply","emails":["noreply@render-test.example.test"'"$(cat "$FAKE/roles" 2>/dev/null)"']}}'
     else code=200; answer '{"error":"notFound","item":"noreply"}'; fi ;;
   "POST /api/principal")
     if [ -e "$FAKE/principal-write" ]; then code="$(cat "$FAKE/principal-write")"; answer '{"error":"other"}'
@@ -136,8 +159,60 @@ case "$method $path" in
     else code=200; answer '{"data":2}'; [ -e "$FAKE/principal-lost" ] || body > "$FAKE/principal"; fi ;;
   "PATCH /api/principal/"*)
     if [ -e "$FAKE/principal-write" ]; then code="$(cat "$FAKE/principal-write")"; answer '{"error":"other"}'
+    elif body | grep -q '"action":"addItem","field":"emails"'; then
+      code=200; value="$(body | sed 's/.*"value":\("[^"]*"\).*/\1/')"
+      if [ -e "$FAKE/role-refused" ]; then answer '{"error":"other"}'
+      else
+        answer '{"data":null}'
+        if [ ! -e "$FAKE/role-lost" ] && ! grep -q -s -F "$value" "$FAKE/roles"; then printf ',%s' "$value" >> "$FAKE/roles"; fi
+      fi
     else code=200; answer '{"data":null}'; body > "$FAKE/principal"; fi ;;
-  "GET /api/settings/group"*) answer '{"public-key":"STANDINKEY"}'; code=200 ;;
+  "POST /api/dkim")
+    code=200; id="$(body | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')"
+    if [ -e "$FAKE/dkim-refused" ]; then answer '{"error":"unsupported","details":"refused"}'
+    elif [ -e "$FAKE/dkim-$id" ]; then answer '{"error":"fieldAlreadyExists","field":"id","value":"'"$id"'"}'
+    else
+      body > "$FAKE/dkim-$id"
+      n=43; case "$id" in rsa-*) n=385 ;; esac
+      head -c 600 /dev/urandom | base64 -w0 | head -c "$n" > "$FAKE/key-$id"
+      answer '{"data":null}'
+    fi ;;
+  "GET /api/reload")
+    code=200
+    if [ -e "$FAKE/reload-refused" ]; then answer '{"error":"other"}'; else answer '{"data":{"warnings":{},"errors":{}}}'; fi ;;
+  "GET /api/dns/records/render-test.example.test")
+    code=200; list='{"type":"MX","name":"render-test.example.test.","content":"10 mail.render-test.example.test."}'
+    if [ ! -e "$FAKE/no-keys" ]; then
+      for k in rsa:a ed25519:b; do
+        if [ -e "$FAKE/key-${k%:*}-render-test.example.test" ]; then
+          list="$list,{\"type\":\"TXT\",\"name\":\"${k#*:}._domainkey.render-test.example.test.\",\"content\":\"v=DKIM1; k=${k%:*}; h=sha256; p=$(cat "$FAKE/key-${k%:*}-render-test.example.test")\"}"
+        fi
+      done
+    fi
+    answer "{\"data\":[$list]}" ;;
+  "GET /api/v1/namespaces/flux-system/configmaps/sovereign-network-registry")
+    if [ -e "$FAKE/no-registry" ]; then code=404; answer '{"kind":"Status"}'
+    else code=200; answer '{"kind":"ConfigMap","data":{"NETWORK_REGISTRY_JSON":"{\n  \"regions\": {\"a\": {\"egressAddresses\": [\"192.0.2.10\", \"192.0.2.11\"]}, \"b\": {\"egressAddresses\": [\"192.0.2.20\"]}}}"}}'; fi ;;
+  *" /api/v1/servers/localhost/zones/"*)
+    zone="${path#*/zones/}"; zone="${zone%%\?*}"
+    if [ "$login" != 'header = "X-API-Key: standin-ns-key"' ]; then code=401
+    elif [ -e "$FAKE/dns-down" ]; then code=500
+    elif [ "$zone" != "$(cat "$FAKE/zone" 2>/dev/null || echo example.test.)" ] || [ -e "$FAKE/no-zone" ]; then code=404; answer '{"error":"Not Found"}'
+    elif [ "$method" = PATCH ]; then
+      if [ -e "$FAKE/dns-write" ]; then code="$(cat "$FAKE/dns-write")"
+      else
+        code=204
+        if [ ! -e "$FAKE/dns-lost" ]; then
+          mkdir -p "$FAKE/txt"
+          name="$(body | sed -n 's/^{"rrsets":\[{"name":"\([^"]*\)\.","type":"TXT","ttl":300,"changetype":"REPLACE",.*/\1/p')"
+          body | sed 's/^.*"records":\(\[.*\]\)}\]}$/\1/' > "$FAKE/txt/$name"
+        fi
+      fi
+    else
+      code=200; name="${path#*rrset_name=}"; name="${name%.&rrset_type=TXT}"
+      if [ -e "$FAKE/txt/$name" ]; then answer "{\"rrsets\":[{\"comments\":[],\"name\":\"$name.\",\"records\":$(cat "$FAKE/txt/$name"),\"ttl\":300,\"type\":\"TXT\"}]}"
+      else answer '{"name":"example.test.","rrsets":[]}'; fi
+    fi ;;
   "GET /api/v1/namespaces/"*"/services/"*)
     code=200; answer '{"kind":"Service","spec":{"type":"ClusterIP","clusterIP": "10.43.0.25","ports":[]}}' ;;
   "PATCH /api/v1/namespaces/kube-system/configmaps/coredns-custom")
@@ -178,6 +253,9 @@ run_job() { # <work dir>: runs the Job's script once; prints its exit code; outp
       MAIL_SERVICE="stalwart-sovereign-bp-stalwart-sovereign-mail" PIN_ENABLED="true" PIN_NAMESPACE="kube-system" \
       PIN_CONFIGMAP="coredns-custom" PIN_ENTRY="stalwart-sovereign-mail-pin.server" \
       MIRROR_NAMESPACE="catalyst-system" MIRROR_NAME="sovereign-smtp-credentials" MIRROR_ENABLED="true" \
+      DKIM_SELECTOR_RSA="a" DKIM_SELECTOR_ED25519="b" RECORDS_ENABLED="true" \
+      NAME_SERVER_API="http://ns.test:8081/api/v1/servers/localhost" DMARC_RECORD="v=DMARC1; p=quarantine" \
+      SPF_POLICY="~all" SPF_ADDRESSES="" REGISTRY_NAMESPACE="flux-system" REGISTRY_CONFIGMAP="sovereign-network-registry" \
       REFLECTION_NAMESPACES="chargeback" ADMIN_PASSWORD="standin-admin-pw" SUBMISSION_PASSWORD="standin-submission-pw" \
       sh -ec "$(cat "$w/script.sh")" ) > "$w/out" 2>&1 || rc=$?
   touch "$w/fake/calls"
@@ -202,23 +280,37 @@ pin_ok() { # <work dir>: the pin the stand-in holds maps mail.<fqdn> to the Serv
   [ -e "$p" ] && grep -q -F '"stalwart-sovereign-mail-pin.server":"mail.render-test.example.test {\n    hosts {\n        10.43.0.25 mail.render-test.example.test\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n"' "$p"
 }
 
+txt_is() { # <work dir> <name> <value>...: prints why the TXT values of the name are not these, or nothing
+  local file="$1/fake/txt/$2" name="$2" got want; shift 2
+  if [ ! -e "$file" ]; then echo "no TXT record of $name"; return 0; fi
+  got="$(jq -r '.[].content' "$file" 2>&1 || true)"
+  if grep -qvE '^"[^"]{1,255}"( "[^"]{1,255}")*$' <<<"$got"; then
+    echo "a string of $name is longer than 255 characters or missing"; return 0
+  fi
+  got="$(sed 's/" "//g; s/^"//; s/"$//' <<<"$got" | LC_ALL=C sort)"
+  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  if [ "$got" != "$want" ]; then echo "TXT of $name is $got"; fi
+}
+
 behaviour() { # <rendered file>; prints one line per failed rule
   local out="$1" w fail=0 rc n first mirror="/api/v1/namespaces/catalyst-system/secrets"
   local cm="/api/v1/namespaces/kube-system/configmaps"
   w="$(mktemp -d)"
-  mkdir -p "$w/bin" "$w/sa"
+  mkdir -p "$w/bin" "$w/sa" "$w/ns"
+  printf 'standin-ns-key' > "$w/ns/api-key"
   write_fake_curl "$w/bin/curl"
   printf '#!/bin/sh\nexit 0\n' > "$w/bin/sleep"
   chmod +x "$w/bin/sleep"
   printf 'standin-token' > "$w/sa/token"
   : > "$w/sa/ca.crt"
   awk '/^kind: Job$/{j=1} j&&/^            - \|$/{s=1;next} s&&/^---/{exit} s{sub(/^              /,""); print}' "$out" \
-    | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g" > "$w/script.sh"
+    | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g; s#/var/run/secrets/name-server#$w/ns#g" > "$w/script.sh"
   if ! grep -q '^set -eu$' "$w/script.sh"; then
     echo "FAIL R9: the Job's script cannot be read from the render"
     echo "FAIL R10: the Job's script cannot be read from the render"
     echo "FAIL R11: the Job's script cannot be read from the render"
     echo "FAIL R12: the Job's script cannot be read from the render"
+    echo "FAIL R24: the Job's script cannot be read from the render, so R25 to R28 and R30 are not checked"
     rm -rf "$w"; return 1
   fi
 
@@ -228,9 +320,9 @@ behaviour() { # <rendered file>; prints one line per failed rule
   rc="$(run_job "$w")"
   first="$(cat "$w/fake/mirror" 2>/dev/null || true)"
   if [ "$rc" != "0" ]; then why="exit $rc"
-  elif [ "$(writes "$w")" != "POST /api/principal,GET /api/principal/noreply,POST /api/principal,GET /api/principal/noreply,PATCH $cm/coredns-custom,POST $cm,GET $mirror/sovereign-smtp-credentials,POST $mirror," ]; then why="other calls, or another order: $(writes "$w")"
+  elif [ "$(writes "$w")" != "POST /api/principal,GET /api/principal/noreply,POST /api/principal,GET /api/principal/noreply,PATCH $cm/coredns-custom,POST $cm,GET $mirror/sovereign-smtp-credentials,POST $mirror,PATCH /api/principal/noreply,PATCH /api/principal/noreply,GET /api/principal/noreply," ]; then why="other calls, or another order: $(writes "$w")"
   elif ! pin_ok "$w"; then why="the pin is not mail.<fqdn> to the Service's cluster address: $(cat "$w/fake/pin-cm" 2>/dev/null || true)"
-  elif grep -q -e 'standin-admin-pw' -e 'standin-submission-pw' "$w/out"; then why="a password is printed"
+  elif grep -q -e 'standin-admin-pw' -e 'standin-submission-pw' -e 'standin-ns-key' "$w/out"; then why="a password is printed"
   elif [ -n "$(ls -A "$w/tmp")" ]; then why="a request file is left"
   else
     why="$(python3 - "$w/fake/principal" "$w/fake/mirror" <<'PY' || true
@@ -271,7 +363,7 @@ PY
   # R10: second run, on the state the first run left.
   rc="$(run_job "$w")"
   if [ "$rc" != "0" ] || [ -z "$first" ] || [ "$(cat "$w/fake/mirror" 2>/dev/null || true)" != "$first" ] \
-     || [ "$(writes "$w")" != "POST /api/principal,GET /api/principal/noreply,PATCH /api/principal/noreply,GET /api/principal/noreply,PATCH $cm/coredns-custom,GET $mirror/sovereign-smtp-credentials,PUT $mirror/sovereign-smtp-credentials," ] \
+     || [ "$(writes "$w")" != "POST /api/principal,GET /api/principal/noreply,PATCH /api/principal/noreply,GET /api/principal/noreply,PATCH $cm/coredns-custom,GET $mirror/sovereign-smtp-credentials,PUT $mirror/sovereign-smtp-credentials,PATCH /api/principal/noreply,PATCH /api/principal/noreply,GET /api/principal/noreply," ] \
      || ! pin_ok "$w" \
      || ! grep -q -F '"value":["standin-submission-pw"]' "$w/fake/principal" \
      || [ -n "$(ls -A "$w/tmp")" ]; then
@@ -303,6 +395,88 @@ PY
   if [ "$rc" != "1" ] || [ "$n" -lt 1 ] || [ "$n" -gt 60 ] || [ "$(grep -c . "$w/fake/calls" || true)" != "$n" ]; then
     echo "FAIL R12: with no admin API the run does not give up after at most 60 tries (exit $rc, $n tries)"; fail=1
   fi
+
+  # R24: the keys of the domain are made before they are read, and no green run without them.
+  local fqdn=render-test.example.test f
+  fresh "$w"; why=""
+  rc="$(run_job "$w")"
+  if [ "$rc" != "0" ]; then why="exit $rc: $(tail -1 "$w/out")"
+  elif [ "$(grep -E ' /api/(dkim|reload|dns/)' "$w/fake/calls" | tr '\n' ',')" != "POST /api/dkim,POST /api/dkim,GET /api/reload,GET /api/dns/records/$fqdn," ]; then why="other calls, or another order"
+  elif [ "$(cat "$w/fake/dkim-rsa-$fqdn" 2>/dev/null)" != "{\"id\":\"rsa-$fqdn\",\"algorithm\":\"Rsa\",\"domain\":\"$fqdn\",\"selector\":\"a\"}" ] \
+    || [ "$(cat "$w/fake/dkim-ed25519-$fqdn" 2>/dev/null)" != "{\"id\":\"ed25519-$fqdn\",\"algorithm\":\"Ed25519\",\"domain\":\"$fqdn\",\"selector\":\"b\"}" ]; then why="another signature is asked for"
+  fi
+  if [ -n "$why" ]; then echo "FAIL R24: the Job does not make the two DKIM keys of the domain before it reads them ($why)"; fail=1; fi
+
+  # R26, first half, and R28, on the state of that run.
+  if [ "$(cat "$w/fake/roles" 2>/dev/null)" != ",\"postmaster@$fqdn\",\"abuse@$fqdn\"" ]; then
+    echo "FAIL R26: postmaster and abuse are not both addresses of the submission account"; fail=1
+  fi
+  if grep -q -F 'standin-ns-key' "$w/fake/args" "$w/out"; then
+    echo "FAIL R28: the key of the name server's API is an argument of curl or is printed"; fail=1
+  fi
+
+  # R25: a second run keeps the keys and writes no record again.
+  first="$(cat "$w"/fake/key-* 2>/dev/null || true)"
+  rc="$(run_job "$w")"
+  if [ "$rc" != "0" ] || [ -z "$first" ] || [ "$(cat "$w"/fake/key-*)" != "$first" ] || grep -q '^PATCH .*/zones/' "$w/fake/calls"; then
+    echo "FAIL R25: a second run makes other keys, writes a record that is there, or fails (exit $rc: $(tail -1 "$w/out"))"; fail=1
+  fi
+
+  for f in dkim-refused reload-refused no-keys; do
+    fresh "$w"; : > "$w/fake/$f"
+    rc="$(run_job "$w")"
+    if [ "$rc" != "1" ] || grep -q 'is signed' "$w/out"; then
+      echo "FAIL R24: with $f the run does not end with exit 1 (exit $rc)"; fail=1
+    fi
+  done
+  for f in role-refused role-lost; do
+    fresh "$w"; : > "$w/fake/$f"
+    rc="$(run_job "$w")"
+    if [ "$rc" != "1" ]; then echo "FAIL R26: with $f the run does not end with exit 1 (exit $rc)"; fail=1; fi
+  done
+
+  # R27: the records are in the name server, and no green run without them.
+  fresh "$w"; mkdir -p "$w/fake/txt"
+  printf '%s' '[{"content":"\"site-check=abc\"","disabled":false},{"content":"\"v=spf1 -all\"","disabled":false}]' > "$w/fake/txt/$fqdn"
+  rc="$(run_job "$w")"
+  why="$(
+    txt_is "$w" "$fqdn" 'site-check=abc' 'v=spf1 ip4:192.0.2.10 ip4:192.0.2.11 ip4:192.0.2.20 ~all'
+    txt_is "$w" "_dmarc.$fqdn" 'v=DMARC1; p=quarantine'
+    txt_is "$w" "a._domainkey.$fqdn" "v=DKIM1; k=rsa; h=sha256; p=$(cat "$w/fake/key-rsa-$fqdn" 2>&1)"
+    txt_is "$w" "b._domainkey.$fqdn" "v=DKIM1; k=ed25519; h=sha256; p=$(cat "$w/fake/key-ed25519-$fqdn" 2>&1)"
+  )"
+  if [ "$rc" != "0" ]; then why="exit $rc: $(tail -1 "$w/out")"; fi
+  if [ -n "$why" ]; then echo "FAIL R27: SPF, DKIM and DMARC of the domain are not in the name server ($why)"; fail=1; fi
+  for f in dns-write dns-lost dns-down no-zone no-registry no-key-file; do
+    fresh "$w"; printf '500' > "$w/fake/$f"
+    if [ "$f" = no-key-file ]; then mv "$w/ns/api-key" "$w/ns/away"; fi
+    rc="$(run_job "$w")"
+    if [ "$f" = no-key-file ]; then mv "$w/ns/away" "$w/ns/api-key"; fi
+    if [ "$rc" != "1" ] || grep -q 'are in zone' "$w/out"; then
+      echo "FAIL R27: with $f the run does not end with exit 1 (exit $rc)"; fail=1
+    fi
+  done
+
+  # R30: <state of the name server>|<exit code>|<zones asked for, in order>|<what the run says>.
+  local state want asked said
+  while IFS='|' read -r state want asked said; do
+    fresh "$w"
+    case "$state" in
+      own-zone) printf '%s.' "$fqdn" > "$w/fake/zone" ;;
+      parent-zone) printf 'example.test.' > "$w/fake/zone" ;;
+      *) : > "$w/fake/$state" ;;
+    esac
+    rc="$(run_job "$w")"
+    first="$(sed -n 's#^GET .*/zones/\(.*\)\.?rrsets=false$#\1#p' "$w/fake/calls" | tr '\n' ' ')"
+    if [ "$rc" != "$want" ] || [ "$first" != "$asked " ] || ! grep -q -F "$said" "$w/out"; then
+      echo "FAIL R30: with $state the run ends with exit $rc after asking for the zones ${first:-none}: $(tail -1 "$w/out")"; fail=1
+    fi
+  done <<ZONES
+own-zone|0|$fqdn|are in zone $fqdn
+parent-zone|0|$fqdn example.test|are in zone example.test
+no-zone|1|$fqdn example.test|the name server holds no zone for $fqdn
+dns-down|1|$fqdn|the name server answered HTTP 500 for zone $fqdn
+ZONES
 
   rm -rf "$w"
   return "$fail"
@@ -471,7 +645,7 @@ check() { # <chart dir>; prints one line per failed rule
   local deadline retries bound
   deadline="$(awk '/^  activeDeadlineSeconds: /{print $2; exit}' <<<"$spec")"
   retries="$(awk '/^  backoffLimit: /{print $2; exit}' <<<"$spec")"
-  if [ "${deadline:-0}" -lt 14400 ] || [ $(( ${retries:-0} * 300 )) -lt "${deadline:-0}" ]; then
+  if [ "${deadline:-0}" -lt 604800 ] || [ $(( ${retries:-0} * 300 )) -lt "${deadline:-0}" ]; then
     echo "FAIL R22: the Job gives up before a first boot is over (activeDeadlineSeconds ${deadline:-unset}, backoffLimit ${retries:-unset})"; fail=1
   fi
   bound="$(mktemp)"
@@ -490,6 +664,24 @@ check() { # <chart dir>; prints one line per failed rule
     echo "FAIL R20: a ClusterIP mail Service carries externalTrafficPolicy or a node port"; fail=1
   fi
   rm -f "$cip"
+
+  # R23: without a notify domain the Job has the name server's key as its one volume, and no OpenBao.
+  if grep -q -e NOTIFY_ -e openbao <<<"$spec" || [ "$(grep -c ' secretName: ' <<<"$spec" || true)" != 1 ] \
+     || [ "$(grep -c ' mountPath: ' <<<"$spec" || true)" != 1 ]; then
+    echo "FAIL R23: the Job has another volume than the name server's key, or a notify step, without notifyDomain.domain"; fail=1
+  fi
+
+  # R29: publishing has its way to the name server and its one read of the registry, and both go with it.
+  local nopub
+  nopub="$(mktemp)"
+  if ! grep -q '^  name: .*-registry$' "$out" || ! grep -q -F 'resourceNames: ["sovereign-network-registry"]' "$out" || ! grep -q '^          port: 8081$' "$out"; then
+    echo "FAIL R29: the Job has no way to the name server or may not read the network registry"; fail=1
+  fi
+  if ! render "$dir" "$nopub" --set dns.publish.enabled=false || ! grep -q 'admin POST /api/dkim' "$nopub" \
+     || grep -q -e '^  name: .*-registry$' -e 'name-server-api' -e 'port: 8081$' "$nopub"; then
+    echo "FAIL R29: with dns.publish.enabled=false a right, a volume or a network rule of the publishing stays, or the domain is not signed"; fail=1
+  fi
+  rm -f "$nopub"
 
   behaviour "$out" || fail=1
 
@@ -540,6 +732,16 @@ PY
   mutate R19 setup-job-rbac.yaml '{{- if dig "enabled" true $pin }}' '{{- if true }}'
   mutate R20 service-mail.yaml $'  externalTrafficPolicy: {{ .Values.service.mail.externalTrafficPolicy }}\n  {{- end }}\n' $'  {{- end }}\n  externalTrafficPolicy: {{ .Values.service.mail.externalTrafficPolicy }}\n'
   mutate R21 setup-job.yaml '        - name: MIRROR_NAME' '        - name: MIRROR_SECRET_NAME'
+  mutate R23 notify-identity.yaml '$n.domain | default ""' '$n.domain | default "notify.example.org"'
+  mutate R24 mail-domain.yaml '  admin POST /api/dkim /tmp/principal.json' '  code=200; a=data'
+  mutate R25 mail-domain.yaml '{ [ "${a}" != "data" ] && [ "${a}" != "fieldAlreadyExists" ]; }' '[ "${a}" != "data" ]'
+  mutate R26 mail-domain.yaml $'for role in postmaster abuse; do\n  printf' $'for role in postmaster; do\n  printf'
+  mutate R27 mail-domain.yaml '  if [ "$(joined /tmp/dns-have)" != "$(joined /tmp/dns-want)" ]; then' '  if false; then'
+  mutate R28 mail-domain.yaml 'dns_login | curl -sS -m 20 -K -' 'dns_login | curl -sS -m 20 -H "$(dns_login)"'
+  mutate R29 mail-domain.yaml '{{- if and .Values.dns.publish.enabled (include' '{{- if and true (include'
+  mutate R30 mail-domain.yaml '    200) zone="${candidate}"; break ;;' '    200) zone="${candidate}" ;;'
+  mutate R30 mail-domain.yaml '  candidates="${candidates} ${parent}"' '  :'
+  mutate R30 mail-domain.yaml 'if [ -z "${zone}" ]; then log' 'if false; then log'
   return "$rc"
 }
 
@@ -550,7 +752,7 @@ fi
 chart="${1:-$here/..}"
 chart="$(cd "$chart" && pwd)"
 if check "$chart"; then
-  echo "PASS: setup Job is bounded, not a hook, reaches the admin API, can run again, takes no other party's password, and the chart can deliver sign-in mail"
+  echo "PASS: setup Job is bounded, not a hook, reaches the admin API, can run again, takes no other party's password, the chart can deliver sign-in mail, and a green Job means a signed domain with its records published"
 else
   exit 1
 fi

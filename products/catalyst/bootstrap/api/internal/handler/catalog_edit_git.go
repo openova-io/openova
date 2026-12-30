@@ -1,5 +1,5 @@
-// Package handler — catalog_edit_git.go: #3648 (train/hw150) — the
-// catalog edit becomes a git commit to the LOCAL catalog repo.
+// Package handler — catalog_edit_git.go: #3648 — the catalog edit
+// becomes a git commit to the LOCAL catalog repo.
 //
 // Founder review #8 (2026-06-16): "IaC is always the single source of
 // truth. If an advanced user changes something from the code, our UI
@@ -51,6 +51,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/blueprintedit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sharedcatalog"
 )
 
 // catalogEditGitBranch is the branch the catalog-sovereign Blueprint CRs
@@ -128,8 +129,7 @@ func (h *Handler) writeCatalogSovereignAggregator(ctx context.Context, bpName st
 	// spec.version/spec.source KEPT, since a whole file that lacks the
 	// CRD-required spec.version is REJECTED by kustomize-controller's dry-run
 	// whenever the named CR does not exist yet, wedging the ENTIRE
-	// catalog-sovereign Kustomization (hw255 walk: `Blueprint "alloy" is
-	// invalid: spec.version: Required value`).
+	// catalog-sovereign Kustomization (`spec.version: Required value`).
 	stamped := stampBlueprintCRForFluxAggregator(merged, bpName)
 	if len(stamped) == 0 {
 		// An unparsable document must never land in the Flux tree — that is
@@ -220,7 +220,7 @@ func catalogEditBlueprintName(slug string) string {
 // Returns (committed, err): committed=false + err=nil when the bytes were
 // byte-equal (no commit). errCatalogGitUnavailable without a commit library;
 // any non-nil err is reported by the caller.
-func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (bool, error) {
+func (h *Handler) writeCatalogEditToGit(ctx context.Context, session string, edit catalogEdit) (bool, error) {
 	gw := catalogWriterOf(h.giteaClient)
 	if gw == nil {
 		return false, errCatalogGitUnavailable
@@ -236,7 +236,7 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (
 	}
 
 	// Checked before the Org and repo are ensured: a refusal leaves nothing behind.
-	canonical, err := catalogCardEditResult(ctx, h, bpName, edit)
+	canonical, err := catalogCardEditResult(ctx, session, h, bpName, edit)
 	if err != nil {
 		return false, err
 	}
@@ -263,9 +263,8 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (
 	// can) into the Flux-reconciled aggregator tree so the edit reaches the LIVE
 	// in-cluster Blueprint CR (the per-Blueprint write above is only the UI read
 	// source). #5113 Facet D — a failure of this leg is SURFACED, not
-	// swallowed: the aggregator is what actually applies, so reporting
-	// committed=true while it failed is the silent store/IaC split-brain the
-	// hw255 walk caught (same class the #5018 fix closed on the full-CR leg).
+	// swallowed: the aggregator is what actually applies, so committed=true
+	// while it failed is a silent store/IaC split-brain (as #5018).
 	// The genuine no-op cases (unwired client / mothership) still return
 	// (false, nil) and do not fail the edit.
 	if _, aggErr := h.writeCatalogSovereignAggregatorBytes(ctx, bpName, canonical); aggErr != nil {
@@ -277,10 +276,11 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (
 }
 
 // liveCatalogBlueprint returns catalog-sovereign/<repo>/blueprint.yaml, else the
-// catalog client's full object (#3668 §5A), in the form the commit legs write;
+// shared card's full object (#3668 §5A), in the form the commit legs write;
 // nil when neither has it. A failed read is an error, never "absent"; a document
 // that does not parse is returned as it is, and blueprintedit.Check refuses it.
-func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) ([]byte, error) {
+// session is the caller's own token: without one the catalog answers 401.
+func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo, bpName string) ([]byte, error) {
 	var live []byte
 	if h.giteaClient != nil {
 		f, err := h.giteaClient.GetFile(ctx, catalogSovereignOrg, repo, catalogEditGitBranch, catalogEditBlueprintPath)
@@ -293,7 +293,7 @@ func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) 
 		}
 	}
 	if len(bytes.TrimSpace(live)) == 0 && h.catalogClient != nil {
-		bp, err := h.catalogClient.Get(ctx, bpName, "")
+		bp, err := sharedCatalogBlueprint(ctx, session, h, bpName)
 		if err != nil && !errors.Is(err, ErrBlueprintNotFound) {
 			return nil, fmt.Errorf("get the live Blueprint %s: %w", bpName, err)
 		} else if err == nil && (bp == nil || len(bp.Raw) == 0) {
@@ -302,26 +302,51 @@ func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) 
 			live = stripBlueprintCRMapForGit(deepCopyYAMLMap(bp.Raw), bpName)
 		}
 	}
-	if c := h.recanonicalizeCommittedIaCSeed(ctx, live, bpName); len(c) > 0 {
+	if c := h.recanonicalizeCommittedIaCSeed(ctx, session, live, bpName); len(c) > 0 {
 		return c, nil
 	}
 	return live, nil
 }
 
+// sharedCatalogBlueprint returns the card every Organization sees, never the
+// caller's private one, which the catalog answers with first. The cluster object,
+// which only the shared catalog writes, is therefore asked first; when the catalog
+// then still answers with a private card, the places behind it are read from Git.
+func sharedCatalogBlueprint(ctx context.Context, session string, h *Handler, bpName string) (*CatalogBlueprint, error) {
+	if c, ok := h.catalogClient.(*chainedCatalogClient); ok {
+		if bp, err := c.getFromCluster(ctx, bpName, ""); err == nil || !errors.Is(err, ErrBlueprintNotFound) {
+			return bp, err
+		}
+	}
+	bp, err := h.catalogClient.Get(ctx, bpName, session)
+	if err != nil || bp == nil || bp.Source != blueprintPublishOriginPrivate {
+		return bp, err
+	}
+	doc, err := sharedcatalog.FromGit(ctx, h.giteaClient, envOr("CATALOG_PUBLIC_ORG", "catalog"), bpName)
+	if err == nil && doc == nil {
+		err = ErrBlueprintNotFound
+	}
+	spec, _ := doc["spec"].(map[string]interface{})
+	return &CatalogBlueprint{Name: bpName, Version: asString(spec["version"]), Raw: doc}, err
+}
+
 // checkCatalogWrite checks a whole Blueprint for <repo> against the live one.
-func checkCatalogWrite(ctx context.Context, h *Handler, repo, bpName string, proposed []byte) error {
-	live, err := liveCatalogBlueprint(ctx, h, repo, bpName)
+func checkCatalogWrite(ctx context.Context, session string, h *Handler, repo, bpName string, proposed []byte) error {
+	live, err := liveCatalogBlueprint(ctx, session, h, repo, bpName)
 	if err != nil {
 		return err
 	}
-	return blueprintedit.Check(live, stampBlueprintCRForFluxAggregator(proposed, bpName))
+	if err := blueprintedit.Check(live, stampBlueprintCRForFluxAggregator(proposed, bpName)); err != nil {
+		return err
+	}
+	return blueprintedit.CheckSourceKind(proposed)
 }
 
 // catalogCardEditResult merges a card edit onto the live Blueprint and returns
 // the bytes both commit legs write (#5113 B+C: metadata.name stamped to bp-<slug>,
 // cluster metadata scrubbed) with the refusal of blueprintedit.Check, if any.
-func catalogCardEditResult(ctx context.Context, h *Handler, bpName string, edit catalogEdit) ([]byte, error) {
-	live, err := liveCatalogBlueprint(ctx, h, bpName, bpName)
+func catalogCardEditResult(ctx context.Context, session string, h *Handler, bpName string, edit catalogEdit) ([]byte, error) {
+	live, err := liveCatalogBlueprint(ctx, session, h, bpName, bpName)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +361,7 @@ func catalogCardEditResult(ctx context.Context, h *Handler, bpName string, edit 
 // catalogCardEditRefusal checks an `apps` edit before the store write: a
 // contract-field change or an unreadable live Blueprint stops it there; a
 // schema refusal (no live Blueprint) is reported by the commit after the store.
-func catalogCardEditRefusal(parent context.Context, h *Handler, body []byte) error {
+func catalogCardEditRefusal(parent context.Context, session string, h *Handler, body []byte) error {
 	var edit catalogEdit
 	if json.Unmarshal(body, &edit) != nil || !edit.hasOverlay() || catalogEditBlueprintName(edit.Slug) == "" {
 		return nil
@@ -344,7 +369,7 @@ func catalogCardEditRefusal(parent context.Context, h *Handler, body []byte) err
 	ctx, cancel := context.WithTimeout(parent, catalogEditGitBudgetDuration())
 	defer cancel()
 	var se *blueprintedit.SchemaError
-	if _, err := catalogCardEditResult(ctx, h, catalogEditBlueprintName(edit.Slug), edit); !errors.As(err, &se) {
+	if _, err := catalogCardEditResult(ctx, session, h, catalogEditBlueprintName(edit.Slug), edit); !errors.As(err, &se) {
 		return err
 	}
 	return nil
@@ -400,7 +425,7 @@ const catalogEditBlueprintPath = "blueprint.yaml"
 // fields that must NEVER land in a committed Blueprint source file: they are
 // minted by the API server per live object, so pinning them in git either
 // wedges the next apply (a pruned-then-recreated CR makes the pinned uid a
-// `dry-run failed (Conflict): uid mismatch` — hw255 walk, #5113 Facet C) or
+// `dry-run failed (Conflict): uid mismatch`, #5113 Facet C) or
 // is plain noise (managedFields / generation / creationTimestamp / …).
 var blueprintCRServerSideMetadataFields = []string{
 	"uid", "resourceVersion", "generation", "creationTimestamp",
@@ -423,9 +448,8 @@ var blueprintCRServerSideMetadataFields = []string{
 // `meta.helm.sh/*`) and the catalog-seed/alias labels are PRESERVED. When
 // Flux prunes-and-recreates a CR from a file that lost them, the recreated
 // CR carries no Helm ownership and the next `helm upgrade` of catalyst-
-// platform hits an ownership conflict with NO console repair path (hw255
-// repair needed direct gitea commits 956574c1/ba06d510). With them in the
-// file, a Flux-materialized CR stays helm-adoptable. Returns nil on a
+// platform hits an ownership conflict with NO console repair path. With them
+// in the file, a Flux-materialized CR stays helm-adoptable. Returns nil on a
 // nil/un-marshalable map.
 func stripBlueprintCRMapForGit(doc map[string]interface{}, bpName string) []byte {
 	if doc == nil {

@@ -6,8 +6,8 @@
 # deleted since, without one).
 #
 # Evidence, each part able to fail:
-#   (a) the three ServiceAccounts of the render (the chart's, upstream-flip's and
-#       ownership-pivot's) name ghcr-pull;
+#   (a) the four ServiceAccounts of the render (the chart's, upstream-flip's,
+#       ownership-pivot's and the registry-pivot DaemonSet's) name ghcr-pull;
 #   (b) the step 03 and step 08 PodSpecs and the upstream-flip and ownership-pivot PodSpecs
 #       run as one of them;
 #   (c) with imagePullSecrets unset the render names no pull secret on either ServiceAccount, so
@@ -34,9 +34,9 @@ render() { # $1=outfile, rest=extra helm args
 render "${TMP}/on.yaml"
 render "${TMP}/off.yaml" --set imagePullSecrets=null
 
-echo "[pull-secret] (a) the three ServiceAccounts name ghcr-pull"
+echo "[pull-secret] (a) the four ServiceAccounts name ghcr-pull"
 sas="$(yq 'select(.kind == "ServiceAccount") | .metadata.name' "${TMP}/on.yaml" | grep -v '^---$')"
-[ "$(grep -c . <<<"${sas}")" = 3 ] || fail "the render holds $(grep -c . <<<"${sas}") ServiceAccounts, want 3: ${sas}"
+[ "$(grep -c . <<<"${sas}")" = 4 ] || fail "the render holds $(grep -c . <<<"${sas}") ServiceAccounts, want 4: ${sas}"
 for sa in ${sas}; do
   got="$(yq "select(.kind == \"ServiceAccount\" and .metadata.name == \"${sa}\") | .imagePullSecrets[].name" "${TMP}/on.yaml")"
   if [ "${got}" = "ghcr-pull" ]; then pass "ServiceAccount ${sa} names ghcr-pull"; else fail "ServiceAccount ${sa} names '${got}', want ghcr-pull"; fi

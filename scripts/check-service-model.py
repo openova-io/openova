@@ -62,7 +62,7 @@ GO_CONTROLLERS = "core/controllers"
 RINGS = ("foundation", "provider", "observability", "security-scanning", "access", "ai", "commerce", "operations")
 BP_LITERAL = re.compile(r'"bp-[a-z0-9-]+"')
 HOOK_TEST = re.compile(r"""^\s*["']?helm\.sh/hook["']?\s*:\s*["']?test\b""", re.M)
-POD = re.compile(r"^kind:\s*Pod\s*$", re.M)
+JOB = re.compile(r"^kind:\s*Job\s*$", re.M)
 # The slot numbers of the foundation ring (the part of a slot file name before its first "-").
 FOUNDATION = ("01 01a 02 02a 03 04 05 05a 06 06a 07 08 09 10 11 12 12a 13 13b 13c 13e 14 15 15a "
               "16 16a 16b 16c 16d 17 18 19 26 26b 27 27a 28 49 60 62").split()
@@ -252,7 +252,7 @@ def measure_kit(root, c):
 
 def function_test(root, folder):
     text = read(root, os.path.join(folder, "chart/templates/tests/function-test.yaml"))
-    return bool(text and POD.search(text) and HOOK_TEST.search(text))
+    return bool(text and JOB.search(text) and HOOK_TEST.search(text))
 
 
 def measure_untested(root):
@@ -463,7 +463,7 @@ def slot(name, ring, deps, kind="HelmRelease"):
             "spec:\n  chart:\n    spec:\n      chart: bp-%s\n  dependsOn:\n%s" % (api, kind, name, labels, name, dep or "    []\n"))
 
 
-FUNCTION_TEST = "apiVersion: v1\nkind: Pod\nmetadata:\n  annotations:\n    helm.sh/hook: test\n"
+FUNCTION_TEST = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  annotations:\n    helm.sh/hook: test\n"
 LABEL = "  labels:\n    catalyst.openova.io/%s: x\n"
 
 

@@ -52,6 +52,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -61,7 +63,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/transport"
 )
 
@@ -229,6 +230,7 @@ type Factory struct {
 	// /healthz handler reads.
 	mu       sync.RWMutex
 	clusters map[string]*clusterState
+	children func() []string // SetChildren (children.go); guarded by mu
 
 	// terminated — the set of DEPLOYMENT ids whose watch reflectors were
 	// torn down at a terminal-FAILED conclusion and must NOT be
@@ -352,11 +354,11 @@ type clusterState struct {
 	// discovery did not serve their GVR, keyed "<group>/<resource>"
 	// (optionalKey). An entry is removed when its informer starts.
 	skippedOptional map[string]Kind
-	informers     map[string]cache.SharedIndexInformer // keyed by Kind.Name
-	indexers      map[string]cache.Indexer             // keyed by Kind.Name
-	synced        map[string]bool                      // keyed by Kind.Name
-	lastEventAt   map[string]time.Time                 // keyed by Kind.Name
-	lastEventLock sync.RWMutex
+	informers       map[string]cache.SharedIndexInformer // keyed by Kind.Name
+	indexers        map[string]cache.Indexer             // keyed by Kind.Name
+	synced          map[string]bool                      // keyed by Kind.Name
+	lastEventAt     map[string]time.Time                 // keyed by Kind.Name
+	lastEventLock   sync.RWMutex
 
 	// stop — per-cluster shutdown channel passed into
 	// dynamicinformer.Factory.Start. Closing it tears down every
@@ -369,12 +371,15 @@ type clusterState struct {
 	stopOnce sync.Once
 }
 
-// subscriber — one SSE consumer.
+// subscriber — one consumer of the fanout: ch of Subscribe, or latest of
+// SubscribeLatest.
 type subscriber struct {
 	id    int64
 	kinds map[string]struct{} // canonical names; empty == all
 	user  string              // for SAR gating; empty == anonymous
 	ch    chan Event
+
+	latest *latestQueue // set by SubscribeLatest, then ch is nil
 }
 
 // LoadRegistry consults the optional ConfigMap referenced by
@@ -504,10 +509,15 @@ func LoadClustersFromDir(log *slog.Logger, dir string) ([]ClusterRef, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		// Validate the kubeconfig now so a malformed file fails
-		// loud at boot, not at first watch.
-		if _, err := clientcmd.LoadFromFile(path); err != nil {
-			log.Warn("k8scache: skipping unparseable kubeconfig",
+		// Validate the kubeconfig now so a malformed file, or one
+		// that names a program or a file, fails loud at boot, not
+		// at first watch.
+		raw, err := os.ReadFile(path) //nolint:gosec // a file of the listed kubeconfig folder
+		if err == nil {
+			_, err = kubeconfigrules.Load(raw)
+		}
+		if err != nil {
+			log.Warn("k8scache: skipping unusable kubeconfig",
 				"path", path, "err", err)
 			continue
 		}
@@ -752,7 +762,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 			return nil
 		}
 
-		restCfg, err = clientcmd.RESTConfigFromKubeConfig(raw)
+		restCfg, err = kubeconfigrules.RESTConfig(raw)
 		if err != nil {
 			return fmt.Errorf("parse kubeconfig %q: %w", c.KubeconfigPath, err)
 		}
@@ -805,19 +815,19 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// the architectural rationale. Every Kind in DefaultKinds now has a
 	// naturally-bounded population, so one unbounded factory is correct.
 	cs := &clusterState{
-		id:             c.ID,
-		kubeconfigPath: c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
-		kubeconfigSHA:  kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
-		dyn:            dyn,
-		core:           core,
-		restCfg:        restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
-		factory:     dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
+		id:              c.ID,
+		kubeconfigPath:  c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
+		kubeconfigSHA:   kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
+		dyn:             dyn,
+		core:            core,
+		restCfg:         restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
+		factory:         dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
 		skippedOptional: map[string]Kind{},
-		informers:   map[string]cache.SharedIndexInformer{},
-		indexers:    map[string]cache.Indexer{},
-		synced:      map[string]bool{},
-		lastEventAt: map[string]time.Time{},
-		stop:        make(chan struct{}),
+		informers:       map[string]cache.SharedIndexInformer{},
+		indexers:        map[string]cache.Indexer{},
+		synced:          map[string]bool{},
+		lastEventAt:     map[string]time.Time{},
+		stop:            make(chan struct{}),
 	}
 
 	// Spawn one informer per registered kind. AddCluster MUST stay
@@ -1796,15 +1806,16 @@ func (f *Factory) dispatch(cs *clusterState, k Kind, t EventType, obj any) {
 // payloads (the producer owns them).
 //
 // Concurrency: safe for concurrent callers; the underlying fanout
-// holds subMu while it sends, non-blocking, with the same drop-oldest
-// backpressure as informer events.
+// holds subMu while it sends, non-blocking, as for informer events.
 func (f *Factory) Publish(ev Event) {
 	f.fanout(ev)
 }
 
 // fanout — non-blocking send to each subscriber. On full channel we
 // drop the OLDEST event (drain one then push) so the consumer
-// catches up automatically without the producer waiting.
+// catches up automatically without the producer waiting. A consumer that
+// must miss no subject subscribes with SubscribeLatest: nothing is dropped
+// for it.
 //
 // CMP-024: subMu is held over the sends. An unsubscribe deletes its
 // subscriber and closes the channel under the same lock, so a fanout
@@ -1818,6 +1829,10 @@ func (f *Factory) fanout(ev Event) {
 	for _, s := range f.subscribers {
 		// Filter on subscribed kinds. Empty kinds map == all kinds.
 		if _, ok := s.kinds[ev.Kind]; len(s.kinds) != 0 && !ok {
+			continue
+		}
+		if s.latest != nil {
+			s.latest.put(ev)
 			continue
 		}
 		select {
@@ -1843,8 +1858,7 @@ func (f *Factory) fanout(ev Event) {
 
 // Dropped returns how many events the fanout dropped, since the factory was
 // made, for the subscribers of user: each an event a full buffer pushed out.
-// A consumer that keeps state from its events reads it to learn it lost some;
-// a producer that sends only what changed reads it to know what to send again.
+// It stays 0 for a consumer of SubscribeLatest.
 func (f *Factory) Dropped(user string) uint64 {
 	f.subMu.Lock()
 	defer f.subMu.Unlock()
@@ -2255,4 +2269,3 @@ func redactObject(k Kind, u *unstructured.Unstructured) *unstructured.Unstructur
 	}
 	return clone
 }
-

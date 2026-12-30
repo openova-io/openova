@@ -9,7 +9,7 @@ are up, whatever the credential state) and /stats.
 The root filesystem is read-only. HOME and TMPDIR are one memory-backed
 emptyDir, below which the child processes find an empty HOME. Each login's
 document is a CSI file below /var/run/secrets/openova (model-credential for e1,
-model-credential-eN for another), read once at start; the write-back logs in to
+model-credential-eN for another), read at start or as soon as it is stored; the write-back logs in to
 OpenBao with the projected token of audience openbao at
 /var/run/secrets/openova-token/token. When OpenBao is dialled with https, Node
 trusts the CA of its listener too (NODE_EXTRA_CA_CERTS), from the mirror
@@ -78,6 +78,8 @@ spec:
             # Request bodies held at once: within the 512Mi of the parent process.
             - name: AXON_MAX_BUFFER_MB
               value: "128"
+            - name: AXON_STAND_IN
+              value: {{ .Values.axon.standIn | quote }}
             - name: AXON_WARM_MAX
               value: {{ include "axon.digits" .Values.axon.warmMax | quote }}
             - name: AXON_WARM_IDLE_MS

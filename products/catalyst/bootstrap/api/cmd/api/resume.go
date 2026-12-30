@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"log/slog"
+	"os"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 )
@@ -15,7 +17,15 @@ import (
 //     New returns (the console gate, the k8s cache, the hand-over signer, ...), and
 //     started inside New it raced those writes.
 //  2. ResumeInterruptedCutover re-fires a Self-Sovereignty Cutover a restart interrupted.
+//  3. handler.StartNotificationCallers registers every child whose kubeconfig is stored
+//     here with this Sovereign's notification service, and publishNotifyDomain publishes
+//     the sender domain it offers (ADR-0044).
+//
+// Before that work starts it receives the Git writer of the wiring between regions (SOV-650).
 func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
+	h.WiringGit = newWiringGit(slog.Default(), os.Getenv)
 	handler.StartRestored(h)
 	h.ResumeInterruptedCutover(ctx)
+	handler.StartNotificationCallers(h)
+	publishNotifyDomain(ctx, handler.PowerDNSZones(h))
 }

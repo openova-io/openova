@@ -211,8 +211,8 @@ func TestTools_FrameLimit(t *testing.T) {
 	}
 }
 
-// TestTools_FrameReadsTheManifestOnly: the tool reads the manifest and its
-// signature and no chunk, however large the recording; a chunk changed is
+// TestTools_FrameReadsTheManifestOnly: the tool reads the manifest, first for
+// the end of its keeping time, and its signature, and no chunk, however large the recording; a chunk changed is
 // the renderer's to find as it replays it against the chain.
 func TestTools_FrameReadsTheManifestOnly(t *testing.T) {
 	g, w, rv, f := frameRig(t)
@@ -225,7 +225,7 @@ func TestTools_FrameReadsTheManifestOnly(t *testing.T) {
 			reads = append(reads, l)
 		}
 	}
-	want := []string{"list " + recording.ManifestKey, "get " + recording.ManifestKey, "list " + recording.SignatureKey, "get " + recording.SignatureKey}
+	want := []string{"list " + recording.ManifestKey, "get " + recording.ManifestKey, "list " + recording.ManifestKey, "get " + recording.ManifestKey, "list " + recording.SignatureKey, "get " + recording.SignatureKey}
 	if !reflect.DeepEqual(reads, want) || len(f.asked) != 1 {
 		t.Fatalf("the reads %q, want %q; asked %q", reads, want, f.asked)
 	}

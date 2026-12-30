@@ -23,9 +23,10 @@ package bootstrapkit
 //	    release, is waited on until it is Ready.
 //	A3  the database is still waited on: the slot keeps Helm's wait, and a
 //	    CNPG Cluster that is not Ready stays InProgress.
-//	A4  on the render: each side holds exactly one Application (a secondary
-//	    drops it only once the pair is on, topology.crossRegion), A1 holds for
-//	    it, and the Cluster is in the same render.
+//	A4  on the render, the database pair not switched on: the primary holds
+//	    exactly one Application, A1 holds for it, and the Cluster is in the
+//	    same render. The secondary holds neither (SOV-649): an ordinary
+//	    Cluster there would mint the authority the switch then replaces.
 //
 // The controller judges status.observedGeneration before any expression, so
 // the mirror must also follow the generation; that half is in the
@@ -178,8 +179,11 @@ func TestSharedPgApplicationWait_OnTheRender(t *testing.T) {
 					}
 				}
 			}
-			if apps != 1 || clusters == 0 {
+			if side == "primary" && (apps != 1 || clusters == 0) {
 				t.Errorf("%s (%s): %d Applications and %d Clusters rendered, want one and at least one", slot, side, apps, clusters)
+			}
+			if side == "secondary" && (apps != 0 || clusters != 0) {
+				t.Errorf("%s (%s): %d Applications and %d Clusters rendered before the database pair is switched on, want none", slot, side, apps, clusters)
 			}
 			t.Logf("%s (%s): %d Applications, %d Clusters judged", slot, side, apps, clusters)
 		}

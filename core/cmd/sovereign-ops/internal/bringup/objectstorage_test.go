@@ -2,6 +2,7 @@ package bringup
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -95,6 +96,18 @@ func TestAnAbsentCopyIsNotOnTheNewKey(t *testing.T) {
 		ok, err := ObjectStorageConsumers([]Region{{Name: "a", API: api}})[i+1].Carries(ctx, Fingerprint(pair))
 		if ok || err == nil || !strings.Contains(err.Error(), id+" does not exist") {
 			t.Errorf("without %s: carries %v, %v", id, ok, err)
+		}
+		// The namespace itself is absent: a region that never ran the slot of
+		// a primaryOnly copy, and nothing else, is on no old key.
+		api.gone = map[string]int{gone.Namespace: http.StatusNotFound}
+		ok, err = ObjectStorageConsumers([]Region{{Name: "a", API: api}})[i+1].Carries(ctx, Fingerprint(pair))
+		if ok != gone.primaryOnly || (err == nil) != gone.primaryOnly {
+			t.Errorf("without namespace %s: carries %v, %v", gone.Namespace, ok, err)
+		}
+		// A refused read is no absence.
+		api.gone[gone.Namespace] = http.StatusForbidden
+		if ok, err = ObjectStorageConsumers([]Region{{Name: "a", API: api}})[i+1].Carries(ctx, Fingerprint(pair)); ok || err == nil {
+			t.Errorf("namespace %s refused: carries %v, %v", gone.Namespace, ok, err)
 		}
 	}
 }

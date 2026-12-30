@@ -603,7 +603,7 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	banned := []string{
 		"vc-acme",         // the legacy vc-<subdomain> HelmRelease name
 		"rancher/k3s",     // the un-mirrorable distro image
-		"chart: vcluster", // the upstream vcluster chart
+		"chart: vcluster", // the vcluster chart
 		"name: loft",      // the loft HelmRepository sourceRef
 		`version: "0.19`,  // the stale 0.19.x pin
 	}
@@ -772,7 +772,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 		t.Fatalf("WordPress HR must proxy images via global.imageRegistry harbor.openova.io/proxy-dockerhub\n--- rendered ---\n%s", body)
 	}
 
-	// Operator override (Principle #4) → the post-cutover Harbor host.
+	// Operator override (Principle #4).
 	t.Setenv("CATALYST_VCLUSTER_IMAGE_REGISTRY", "harbor.alice.omantel.omani.works")
 	files2, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
 	if err != nil {

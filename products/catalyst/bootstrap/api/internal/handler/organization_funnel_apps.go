@@ -6,8 +6,8 @@
 // overlay as BARE HelmReleases, beside (never through) the Application CR
 // the console creates. Two install primitives meant two status models, two
 // placement models and Organizations whose apps were invisible to every
-// Application-keyed surface (acmewalk307 on hw307: six HelmReleases, zero
-// Application CRs).
+// Application-keyed surface (measured on one Organization: six
+// HelmReleases, zero Application CRs).
 //
 // Now the overlay carries only the Org substrate (namespace, the per-Org
 // Keycloak IdP, the BYO certificate), and each application becomes an
@@ -33,6 +33,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -108,6 +109,9 @@ func funnelApplicationsFromOverlay(files map[string]string) ([]funnelApplication
 
 // RenderTenantOverlay renders the values of the initial Applications.
 func (w DefaultOrganizationGitOpsWriter) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
+	if w.ImageRegistry != nil {
+		return renderOrganizationOverlayFor(rec, w.ChartVersions, w.ImageRegistry)
+	}
 	return renderOrganizationOverlay(rec, w.ChartVersions)
 }
 
@@ -121,7 +125,7 @@ var errNoInitialApplicationRenderer = errors.New("the GitOps writer renders no o
 // console's create function, the overlay templates' Helm values as parameters. A
 // file there is Present; one not committed yet is Waiting with the reason.
 func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.OrganizationProvisionRecord, list func(plan string) ([]string, error)) (orgintake.Applications, error) {
-	out := orgintake.Applications{Committed: []string{}, Present: []string{}, Waiting: []orgintake.Waiting{}}
+	out := orgintake.Applications{Committed: []string{}, Present: []string{}, Waiting: []orgintake.Waiting{}, Refused: []orgintake.Waiting{}}
 	names, err := list(rec.PlanSlug)
 	if err != nil {
 		return out, err
@@ -175,6 +179,8 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 			// Its file is there (an earlier pass), or the Org already holds
 			// its single instance of the Blueprint — idempotent.
 			out.Present = append(out.Present, name)
+		case placementmode.Final(cerr.Code): // no repeat of the request changes it
+			out.Refused = append(out.Refused, orgintake.Waiting{Name: name, Reason: cerr.Code + ": " + cerr.Message})
 		default:
 			// The references do not resolve yet (no Environment or
 			// namespace), the apiserver blipped, or the create failed: hold.

@@ -7,28 +7,32 @@
 // For every HTTPRoute a HelmRelease installed (label
 // app.kubernetes.io/instance=<release> or helm.toolkit.fluxcd.io/name=<release>)
 // it GETs the Blueprint's declared health path THROUGH the region's own gateway
-// Service (`cilium-gateway-<gateway>` in the gateway's namespace, from the
-// route's parentRefs[0]) with Host = the route hostname. Status < 500 =
-// serving; 5xx or a transport error = not serving. The probe goes through the
-// gateway, not to the pod, because tenant namespaces admit only same-namespace
+// (the load balancer addresses of Service `cilium-gateway-<gateway>` in the
+// gateway's namespace, from the route's parentRefs[0]; GatewayInsideAddresses)
+// with Host = the route hostname. Status < 500 = serving; 5xx or a failure on
+// the standing connection = not serving; no connection to the gateway =
+// Unknown/GatewayUnreachable, a finding about the gateway and not about the
+// application. The probe goes through
+// the gateway, not to the pod, because tenant namespaces admit only same-namespace
 // + gateway traffic, and the gateway path is the one a User's request takes.
 //
 // Why it is shared: only the writer region holds the Application, so before
 // this package a peer region's leg was "not observable" by construction. After
 // a primary move to that region the Application could never become Ready again
-// (hw307, 2026-11-12). The Continuum in each region now runs this same probe
+// (measured 2026-11-12). The Continuum in each region now runs this same probe
 // for its own legs and serves the verdict to the others.
 package serving
 
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
+	"sync/atomic"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -45,6 +49,11 @@ const (
 	ReasonEndpointNotServing       = "EndpointNotServing"
 	ReasonNoFunctionalProbe        = "NoFunctionalProbeDeclared"
 	ReasonServingProbeUnverifiable = "ServingProbeUnverifiable"
+	// ReasonGatewayUnreachable: the check ran and got no connection to the
+	// region's gateway. The application is not judged (Unknown), but the region
+	// takes no traffic as far as the check can tell: Continuum's traffic-on
+	// phase waits on this reason and on no other Unknown.
+	ReasonGatewayUnreachable = "GatewayUnreachable"
 
 	ReasonSynchronousStandbyMissing    = "SynchronousStandbyNotStreaming"
 	ReasonSynchronousStandbyUnobserved = "SynchronousStandbyUnobservable"
@@ -56,7 +65,7 @@ const InstanceLabel = "app.kubernetes.io/instance"
 var (
 	// HTTPRouteGVR — Gateway API HTTPRoute (the app's declared route).
 	HTTPRouteGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
-	// ServiceGVR — core Service (the gateway's in-cluster address).
+	// ServiceGVR — core Service (its status holds the gateway's addresses).
 	ServiceGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
 	// CNPGClusterGVR — CloudNativePG Cluster (a backing database).
 	CNPGClusterGVR = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
@@ -71,7 +80,7 @@ type Verdict struct {
 
 // Probe is one HTTP probe target.
 type Probe struct {
-	// Addr — host:port to dial (the region gateway Service).
+	// Addr — host:port to dial (one address of the region's gateway).
 	Addr string
 	// Host — the route hostname (Host header + TLS SNI).
 	Host string
@@ -81,22 +90,28 @@ type Probe struct {
 	TLS bool
 }
 
-// Prober performs one HTTP probe and returns the response status code.
+// Prober performs one HTTP probe and returns the response status code. It
+// returns an UnreachableError when it got no connection to p.Addr.
 // Injectable so tests never open sockets.
 type Prober interface {
 	Probe(ctx context.Context, p Probe) (int, error)
 }
 
-// HTTPProber is the production prober: dial the gateway Service, send
-// Host = route hostname, never follow redirects, 5s budget.
+// HTTPProber is the production prober: dial the gateway's address,
+// send Host = route hostname, never follow redirects, 5s budget.
 type HTTPProber struct{}
 
 // Probe implements Prober.
 func (HTTPProber) Probe(ctx context.Context, p Probe) (int, error) {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := &net.Dialer{Timeout: dialBudget}
+	var connected atomic.Bool
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, p.Addr)
+			conn, err := dialer.DialContext(ctx, network, p.Addr)
+			if err == nil {
+				connected.Store(true)
+			}
+			return conn, err
 		},
 		// We are testing ROUTING (gateway → route → backend), not the
 		// certificate chain; cert validity is cert-manager's Ready condition.
@@ -105,7 +120,7 @@ func (HTTPProber) Probe(ctx context.Context, p Probe) (int, error) {
 	}
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   5 * time.Second,
+		Timeout:   probeBudget,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -124,6 +139,9 @@ func (HTTPProber) Probe(ctx context.Context, p Probe) (int, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if !connected.Load() {
+			return 0, &UnreachableError{Addr: p.Addr, Err: err}
+		}
 		return 0, err
 	}
 	_ = resp.Body.Close()
@@ -164,9 +182,29 @@ func ProbeRoutes(ctx context.Context, dyn dynamic.Interface, prober Prober, name
 	}
 	out := make([]Verdict, 0, len(routes))
 	for i := range routes {
-		out = append(out, ProbeRoute(ctx, dyn, prober, &routes[i], path))
+		if ctx.Err() != nil {
+			return append(out, notChecked(ctx, routes[i:]...))
+		}
+		v := ProbeRoute(ctx, dyn, prober, &routes[i], path)
+		if ctx.Err() != nil && v.Reason == ReasonServingProbeUnverifiable {
+			// Cut off inside this route: one verdict names it with all later ones.
+			return append(out, notChecked(ctx, routes[i:]...))
+		}
+		out = append(out, v)
 	}
 	return out
+}
+
+// notChecked is the verdict on routes the caller's time did not suffice for. It
+// judges neither the application nor the gateway: a probe that was cut off has
+// seen neither of them fail.
+func notChecked(ctx context.Context, routes ...unstructured.Unstructured) Verdict {
+	ids := make([]string, len(routes))
+	for i := range routes {
+		ids[i] = routes[i].GetNamespace() + "/" + routes[i].GetName()
+	}
+	return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
+		Message: fmt.Sprintf("HTTPRoute %s not checked: the time for this answer ran out (%v)", strings.Join(ids, ", "), ctx.Err())}
 }
 
 // ProbeRoute probes one HTTPRoute through its parent gateway.
@@ -199,8 +237,11 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 		return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
 			Message: fmt.Sprintf("gateway Service %s/%s exposes no 443/8443/80/8080 port", gwNS, svcName)}
 	}
+	addrs, err := GatewayInsideAddresses(svc)
+	if err != nil {
+		return Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable, Message: notReachedFromInside + err.Error()}
+	}
 	p := Probe{
-		Addr: fmt.Sprintf("%s.%s.svc.cluster.local:%d", svcName, gwNS, port),
 		Host: hosts[0],
 		Path: path,
 		TLS:  useTLS,
@@ -210,7 +251,15 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 		scheme = "https"
 	}
 	target := fmt.Sprintf("%s://%s%s via gateway %s/%s", scheme, p.Host, p.Path, gwNS, gw)
-	code, err := prober.Probe(ctx, p)
+	code, err := probeGateway(ctx, prober, addrs, port, p)
+	if err != nil && ctx.Err() != nil {
+		return notChecked(ctx, *rt)
+	}
+	var unreachable *UnreachableError
+	if errors.As(err, &unreachable) {
+		return Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable,
+			Message: fmt.Sprintf("%s%v (GET %s)", notReachedFromInside, unreachable, target)}
+	}
 	if err != nil {
 		return Verdict{Status: "False", Reason: ReasonEndpointNotServing,
 			Message: fmt.Sprintf("GET %s failed: %v", target, err)}
@@ -248,8 +297,9 @@ func GatewayProbePort(svc *unstructured.Unstructured) (int64, bool, bool) {
 	return 0, false, false
 }
 
-// Worst rolls verdicts up: False > Unknown > True. No verdicts at all =
-// NoFunctionalProbeDeclared.
+// Worst rolls verdicts up: False > Unknown > True. Among Unknowns
+// GatewayUnreachable comes first, because a move waits on it. No verdicts at
+// all = NoFunctionalProbeDeclared.
 func Worst(vs []Verdict) Verdict {
 	if len(vs) == 0 {
 		return Verdict{
@@ -265,7 +315,7 @@ func Worst(vs []Verdict) Verdict {
 		case "False":
 			return vs[i]
 		case "Unknown":
-			if unknown == nil {
+			if unknown == nil || (vs[i].Reason == ReasonGatewayUnreachable && unknown.Reason != ReasonGatewayUnreachable) {
 				unknown = &vs[i]
 			}
 		default:

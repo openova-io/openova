@@ -39,18 +39,18 @@ export function StepIndicator({
                 className={cn(
                   'relative flex h-7 w-7 items-center justify-center rounded-full',
                   'text-xs font-semibold transition-all duration-200 shrink-0',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[--color-brand-500]',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand-500)]',
                   isCompleted && [
-                    'bg-[--color-brand-500] text-white',
-                    isClickable && 'cursor-pointer hover:bg-[--color-brand-400]',
+                    'bg-[var(--color-brand-500)] text-[var(--color-on-brand)]',
+                    isClickable && 'cursor-pointer hover:bg-[var(--color-brand-400)]',
                   ],
                   isCurrent && [
-                    'bg-[--color-surface-2] border-2 border-[--color-brand-500]',
-                    'text-[--color-brand-500]',
+                    'bg-[var(--color-surface-2)] border-2 border-[var(--color-brand-500)]',
+                    'text-[var(--color-brand-500)]',
                   ],
                   !isCompleted && !isCurrent && [
-                    'bg-[--color-surface-2] border border-[--color-surface-border]',
-                    'text-[--color-text-disabled]',
+                    'bg-[var(--color-surface-2)] border border-[var(--color-surface-border)]',
+                    'text-[var(--color-text-disabled)]',
                     'cursor-default',
                   ]
                 )}
@@ -69,7 +69,7 @@ export function StepIndicator({
 
                 {isCurrent && (
                   <motion.div
-                    className="absolute inset-0 rounded-full border-2 border-[--color-brand-500]"
+                    className="absolute inset-0 rounded-full border-2 border-[var(--color-brand-500)]"
                     animate={{ scale: [1, 1.3, 1], opacity: [0.5, 0, 0.5] }}
                     transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
                   />
@@ -78,10 +78,10 @@ export function StepIndicator({
 
               {index < steps.length - 1 && (
                 <div className="relative mt-1 w-px flex-1 overflow-hidden">
-                  <div className="absolute inset-0 bg-[--color-surface-border]" />
+                  <div className="absolute inset-0 bg-[var(--color-surface-border)]" />
                   {isCompleted && (
                     <motion.div
-                      className="absolute inset-0 bg-[--color-brand-500]/40"
+                      className="absolute inset-0 bg-[var(--color-brand-500)]/40"
                       initial={{ scaleY: 0, originY: 0 }}
                       animate={{ scaleY: 1 }}
                       transition={{ duration: 0.4, ease: 'easeOut' }}

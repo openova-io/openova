@@ -177,12 +177,14 @@ import { OrganizationDetailPage } from '@/pages/sovereign/organizations/Organiza
 // B4 mode-aware billing (issue #3378 DoD 5) — wraps the moved billing
 // pages; payment flows render only in real mode, showback/chargeback get
 // the consumption view with zero payment actions.
+import { NotFoundPage } from '@/pages/sovereign/NotFoundPage'
 import { BillingModeGate } from '@/pages/sovereign/organizations/BillingModeGate'
 import {
   canonicalisePath,
   hasCatalystSession,
   isPublicPath,
   probeWhoamiAndCacheMarker,
+  rememberWantedPath,
   reservedProvisionIdSegment,
   sanitizeNextParam,
 } from './auth-gate'
@@ -402,6 +404,8 @@ export async function attemptSilentSovereignSSO(): Promise<boolean> {
       return false
     }
     sessionStorage.setItem(SILENT_SSO_GUARD_KEY, '1')
+    // AuthCallbackPage takes it back on both outcomes of the attempt.
+    rememberWantedPath(currentPathRelativeToBasepath())
   } catch {
     // Private browsing may throw — without a usable guard we cannot
     // safely loop-protect, so decline silent SSO and use /login.
@@ -427,7 +431,11 @@ export async function attemptSilentSovereignSSO(): Promise<boolean> {
 }
 
 // Root
-const rootRoute = createRootRoute({ component: RootLayout, beforeLoad: rootBeforeLoad })
+const rootRoute = createRootRoute({
+  component: RootLayout,
+  beforeLoad: rootBeforeLoad,
+  notFoundComponent: NotFoundPage,
+})
 
 /**
  * Index redirect — mode-aware.
@@ -2606,7 +2614,11 @@ const routeTree = rootRoute.addChildren([
 // basepath is resolved at runtime (see top of file).
 // Catalyst-Zero (contabo): '/sovereign' — browser URL has /sovereign prefix.
 // Sovereign clusters: '/' — served at the domain root.
-export const router = createRouter({ routeTree, basepath })
+//
+// notFoundMode 'root': every unknown address, at any depth, gets the one
+// NotFoundPage of the root route, which brings the signed-in frame itself.
+// The default ('fuzzy') picks the nearest matching parent instead.
+export const router = createRouter({ routeTree, basepath, notFoundMode: 'root' })
 
 declare module '@tanstack/react-router' {
   interface Register {

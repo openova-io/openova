@@ -188,7 +188,7 @@ fixture_cp_common() {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -483,9 +483,11 @@ fixture_worker_aws() {
     machine_resolver           = ""
     label_key_prefix           = "plat.example-labels"
     state_dir                  = "/var/lib/platdata"
-    registries_url             = "https://plat-boot-0123456789abcdef.s3.test-region-a.provider.test/worker/registries.yaml"
+    worker_files_url           = "https://plat-boot-0123456789abcdef.s3.test-region-a.provider.test/worker"
     registries_region          = "test-region-a"
     registries_sha256          = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    label_path                 = "config.yaml.d/region-0.yaml"
+    label_sha256               = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 HCL
 }
 # label_key_prefix and state_dir above are the longest values the pack's

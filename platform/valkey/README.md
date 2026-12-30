@@ -161,6 +161,7 @@ declared consumers instead of admitting the whole cluster:
 |--------|------------------|-----|
 | ns `org-services` | yes | the `auth` + `gateway` Deployments read `VALKEY_ADDR` |
 | ns `newapi` | yes | `REDIS_CONN_STRING` + the slot-17 `keyspaces[]` Context |
+| ns `notification` | yes | the quota counters of the notice service (ADR-0044) |
 | Pods in ns `valkey` labelled `valkey-client: "true"` | yes | upstream client-label seam |
 | valkey's own Pods | yes | primary ↔ replica replication |
 | everything else | no | — |

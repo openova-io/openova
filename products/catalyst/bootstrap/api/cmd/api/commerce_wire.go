@@ -162,30 +162,38 @@ func offerFinal(err error) bool {
 // (field selector metadata.name) of the cluster that applies the intent.
 // The informer cache of package k8scache watches every ConfigMap, but every
 // read of it (List, the event fan-out, the tree lookups) strips the data of a
-// ConfigMap (redactObject), so the offer cannot be read there. The informer
-// starts on the first call for which client returns a client, and stops when
-// stop closes (nil: never).
+// ConfigMap (redactObject), so the offer cannot be read there. start opens the
+// informer when the process starts, so that no reader pays for its first sync.
+// The cluster may still be unknown then (the cache registers one that becomes
+// readable later); a later call opens the informer in that case. It stops
+// when ctx ends.
 type offerSource struct {
+	ctx    context.Context             // the life of the informer
 	client func() kubernetes.Interface // nil while the cluster is not known
-	stop   <-chan struct{}
+	wait   time.Duration               // how long one call waits for the first sync
 
 	mu     sync.Mutex
 	lister corelisters.ConfigMapNamespaceLister
-	synced func() bool
+	synced <-chan struct{} // closed at the first sync; nil before the start
 }
 
 var _ commerce.OfferSource = (*offerSource)(nil)
 
+// offerSyncWait is how long a request waits for the first sync of the
+// informer. The billing service gives its call five seconds
+// (core/services/billing/packages), so the answer still reaches it.
+const offerSyncWait = 2 * time.Second
+
 // newOfferSource reads the ConfigMap from the cluster of the informer cache
 // of h that applies the intent (intentClusterID), once the cache has
 // started and holds it.
-func newOfferSource(h *handler.Handler, getenv func(string) string) *offerSource {
-	return &offerSource{client: func() kubernetes.Interface {
+func newOfferSource(ctx context.Context, h *handler.Handler, getenv func(string) string) *offerSource {
+	return &offerSource{ctx: ctx, wait: offerSyncWait, client: func() kubernetes.Interface {
 		f := h.K8sCache()
 		if f == nil {
 			return nil
 		}
-		id := intentClusterID(f.Clusters(), getenv)
+		id := intentClusterID(f.Scope("").Clusters(), getenv)
 		if id == "" {
 			return nil
 		}
@@ -193,30 +201,50 @@ func newOfferSource(h *handler.Handler, getenv func(string) string) *offerSource
 	}}
 }
 
-// CommerceOffer returns the ConfigMap, nil when the cluster has none, and
-// false until the informer has synced.
-func (s *offerSource) CommerceOffer() (*corev1.ConfigMap, bool) {
+// start opens the informer, once, and returns its lister and the channel that
+// closes at its first sync; both are nil while the cluster is not known. It
+// does not block and does not fail: the informer itself retries a list that
+// is refused, with its own backoff.
+func (s *offerSource) start() (corelisters.ConfigMapNamespaceLister, <-chan struct{}) {
 	s.mu.Lock()
-	if s.synced == nil {
-		c := s.client()
-		if c == nil {
-			s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.synced != nil {
+		return s.lister, s.synced
+	}
+	c := s.client()
+	if c == nil {
+		return nil, nil
+	}
+	f := informers.NewSharedInformerFactoryWithOptions(c, 0,
+		informers.WithNamespace(offer.ConfigMapNamespace),
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) {
+			o.FieldSelector = fields.OneTermEqualSelector("metadata.name", offer.ConfigMapName).String()
+		}))
+	cms := f.Core().V1().ConfigMaps()
+	s.synced = cms.Informer().HasSyncedChecker().Done()
+	s.lister = cms.Lister().ConfigMaps(offer.ConfigMapNamespace)
+	f.Start(s.ctx.Done())
+	return s.lister, s.synced
+}
+
+// CommerceOffer returns the ConfigMap, nil when the cluster has none. It waits
+// for the informer's first sync at most s.wait, and no longer than ctx, and
+// returns false when there is none by then; without a cluster, at once.
+func (s *offerSource) CommerceOffer(ctx context.Context) (*corev1.ConfigMap, bool) {
+	lister, synced := s.start()
+	if synced == nil {
+		return nil, false
+	}
+	select {
+	case <-synced:
+	default:
+		wait, cancel := context.WithTimeout(ctx, s.wait)
+		defer cancel()
+		select {
+		case <-synced:
+		case <-wait.Done():
 			return nil, false
 		}
-		f := informers.NewSharedInformerFactoryWithOptions(c, 0,
-			informers.WithNamespace(offer.ConfigMapNamespace),
-			informers.WithTweakListOptions(func(o *metav1.ListOptions) {
-				o.FieldSelector = fields.OneTermEqualSelector("metadata.name", offer.ConfigMapName).String()
-			}))
-		cms := f.Core().V1().ConfigMaps()
-		s.synced = cms.Informer().HasSynced
-		s.lister = cms.Lister().ConfigMaps(offer.ConfigMapNamespace)
-		f.Start(s.stop)
-	}
-	lister, synced := s.lister, s.synced
-	s.mu.Unlock()
-	if !synced() {
-		return nil, false
 	}
 	cm, err := lister.Get(offer.ConfigMapName)
 	if err != nil {

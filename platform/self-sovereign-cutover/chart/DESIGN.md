@@ -23,6 +23,98 @@ Two choices of the step (SOV-240) that its header states without the reason:
   trusted. An added anchor changes no chain the system roots already verify,
   and the certificate renewed next may come from a staging issuer.
 
+## templates/04-registry-pivot-daemonset.yaml
+
+```text
+This step is a DaemonSet, not a Job. The consumer (catalyst-api,
+issue #792) handles this via mode=daemonset-wait: when the cutover
+hits this step, it waits for the DaemonSet's
+`status.numberReady == status.desiredNumberScheduled` AND the per-node
+`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
+(v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
+the way back), then treats that as step success. A node acks only what it
+checked: every operation returned success and its file is the one the ack
+names (SOV-250); a failed one writes no ack and is applied again each sweep,
+in both directions. The DaemonSet is shipped
+HERE by the chart so it is already running by the time catalyst-api
+stamps the wait.
+
+WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
+entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
+(SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
+node's /etc/hosts to its region's gateway (#5007). For a name of `registryPivot.hostedRewrites`
+the entry of the local registry with those rules, which `sovereign-ops node-registries` renders in the
+init container, comes before the entry of the proxy project (SOV-677): the hosted project is asked
+for a first-party image, and a refused login still finds what the proxy project serves. containerd re-reads certs.d per pull: no node
+restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
+files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
+registry configuration.
+
+LOCAL ONLY (SOV-250). Once the region's variables say SOVEREIGN_CONSUME=local (step upstream-flip),
+the node's registries.yaml is replaced by the file `sovereign-ops node-registries` renders from those
+variables in the init container: every name lists the local registry as its one endpoint, the
+origin is in none, and a name outside the list falls to the `*` entry, the local registry. The
+node acks `local-only`; catalyst-api waits for that ack from every node of every region after
+upstream-flip. The node's own file is kept as registries.yaml.pre-pivot and put back on v2 with
+origin, v1 or rollback. A missing key, a document not read or a value outside its set is "not
+known yet": the sweep changes nothing, writes no ack and reads again. No restart: k3s reads the
+file at its next start, containerd reads the certs.d entries above per pull. The Dragonfly proxy's
+upstream is the local registry from first boot (bootstrap-kit slot 06), so nothing flips it here.
+
+EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
+this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
+its own (cutover-follower-registry-pivot below) and waits for every node's ack. A rollback to v1
+reaches the primary only.
+```
+
+## templates/04-registry-pivot-rbac.yaml
+
+```text
+The DaemonSet stays on every node after the cut-over, so its token is the one
+of this chart that is always in use: it opens exactly what the loop calls.
+
+  status     cm_url: get each sweep, patch for the node's ack
+  variables  vars_url: get SOVEREIGN_CONSUME; the init container `render` reads
+             the same document
+  gateway    svc_url: get the gateway Service for the /etc/hosts pin
+```
+
+## templates/rbac.yaml
+
+```text
+CRITICAL — feedback_rbac_create_no_resourcenames.md (auto-memory anchor):
+Kubernetes RBAC forbids combining `create` verbs with `resourceNames`.
+A POST request has no resource name yet; the apiserver MUST evaluate the
+rule against the request without a name match, and a `resourceNames` set
+with `create` produces a 403 every time. This caused the bp-openbao
+6+ provisioning loop. We split `create` into its own Rule with NO
+`resourceNames` and keep `update/patch/get/delete` in a separate Rule
+that may be name-scoped.
+
+The cutover runner needs cluster-scope reach because:
+  - Step 1 (harbor-prewarm, file 03-) reads the bp-harbor admin Secret in the
+    `harbor` namespace and the release signing key in `flux-system`; it writes
+    to the local Harbor over HTTP (no K8s API).
+  - Step 3 (upstream-flip, file 05-) does NOT run under this ServiceAccount: it
+    has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
+  - Step 4 (ownership-pivot, file 03x-) does NOT run under this ServiceAccount
+    either: it has its own, sovereign-ops, defined at the end of this file.
+  - Step 5 (parent-release, file 07-) runs under sovereign-ops too.
+  - Step 6 (egress-block-test, file 08-) creates+deletes a
+    CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
+    status across all namespaces. (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
+    under the deny-egress hold and watches its replacement reach Running
+    to prove a FRESH image pull resolves through local Harbor — needs
+    pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
+  - Registry-pivot DaemonSet (step 2, file 04-) does NOT run under this
+    ServiceAccount: it has its own, with the three objects its loop reads and
+    the one it patches (04-registry-pivot-rbac.yaml).
+
+We use ClusterRole + ClusterRoleBinding because the namespaces touched
+are heterogeneous and cluster-scoped resources (CiliumNetworkPolicy)
+must be addressable.
+```
+
 ## The chain of steps (SOV-260)
 
 The cutover has six steps by design. Five are built and rendered by this chart,
@@ -55,20 +147,47 @@ to a file of its memory-backed work folder and removed at the end. The store
 of every region admits the step's Pods, namespace `catalyst` with the label
 `cutover.openova.io/step=ownership-pivot`, on 8200 only: the network
 policies' `allow/openbao.yaml` for either region, and, in a peer region,
-`openbao-allow-peer-region-ingress` (bp-openbao). Its last two sub-steps hand the base
-over: `base-inputs` writes the hand-over inputs once to the store, at
+`openbao-allow-peer-region-ingress` (bp-openbao). On a Sovereign on more than one
+cloud, `state-push` and `plan-gate` do for every further cloud what they do for
+the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
+base is planned with its own key by the same gate, and its key and variables
+are then kept in the store. A cloud that is not taken over stops the step with
+the name of its group, and `parent-release` does not call the parent. The last
+two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
 to its reader paths in the store of each region of that provider, skipping a
 path that already holds the value (a pack without that map writes nothing
 there; a region of another provider gets the values
 of its own pack, read from its own Secrets through its kubeconfig of
-`cutover-secondary-kubeconfigs`, the one Secret the step mounts, of its own
+`cutover-secondary-kubeconfigs`, a Secret the step mounts, of its own
 namespace and absent on a Sovereign of one region); `base-commit` commits the
 base Workspace, its facts and its plain inputs to the Sovereign's Gitea. The
 keys of the bootstrap cloud key are those the pack's module writes, read from
 the fetched tree. No value passes through an environment variable, an argument
-or a log.
+or a log. The step's last line is the result line
+`{"command","result","evidence","error"}`; exit 75 means a transient failure,
+and a repeat run skips each sub-step that already holds.
+
+OpenTofu installs the providers of a module it plans and, when a run reads a
+state again, those of the state's resources. A run unpacks each provider once,
+into a folder of `tree` that every state and plan links to. Two folders keep the
+large apart from the secret:
+
+| Volume | Medium | Holds | Size |
+|---|---|---|---|
+| `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the packs huawei and aws together, 945 MiB for every package of the release's list (aws alone 676), and a tree of 4 MiB, measured with `tofu init` |
+| `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them; the unpacked providers of the states of two clouds, 935 MiB when each state had its own, do not fit here |
+
+The memory limit of 2Gi holds the full `work` volume and the processes of a
+plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured
+with `tofu validate`; a plan against a cloud was not measured. The step runs after
+`upstream-flip`, so the plan gate takes providers only from the Sovereign's own
+registry. The key `.tofurc` of the step's ConfigMap is the kit's
+`opentofu-cli-config` with that registry's host, and the registry's login is the
+mounted pull secret. The command refuses to plan when the configuration is
+missing or names any other source, and a provider the mirror lacks fails the
+step with the mirror's name; it never falls back to the public registry.
 
 Step 3 copies the release's closure with `sovereign-ops closure-copy`: every
 chart and image the release names, read from the release itself. It replaces
@@ -80,9 +199,47 @@ minted the Gitea token (the former 01, 02 and 09, with the mirror re-sync
 CronJob and the Gitea admin Secret bridge). The secondary region's prewarm
 script calls the same command.
 
+The release is the one the Sovereign runs, not the one the channel names:
+bootstrap-kit slot 06a sets `closureCopy.version` to `RELEASE_RUNNING_VERSION`.
+A Sovereign made from a release candidate runs a release that has no version tag
+before its promotion, so the slot also sets `closureCopy.candidate`
+(`RELEASE_VERSION`) and `closureCopy.candidateKit` (`CATALOG_URL`). An id in the
+candidate form makes the command read the bill, the kit and the provider packs
+beside that kit, verify the bill and the kit with the release key as always, and
+write them to the Sovereign's registry at the release's own paths and version
+tag. A candidate that cannot be found, is not signed or holds another version
+stops the step before anything is copied. On a promoted release both values
+change nothing. The kit may lie on another registry than `closureCopy.originHost`,
+for example behind the parent's proxy: the bill, the kit and the packs are then read
+from that registry and everything else from the origin. Step 11 verifies the same
+`closureCopy.version`.
+
+Each artifact is read where a node of this Sovereign would pull it before the
+cutover, by the same three keys (`REGISTRY_PROXY_PROJECTS_JSON`,
+`ORIGIN_PROXY_ENDPOINTS_JSON`, `REGISTRY_PATH_XPKG`; slot 06a passes them): what the
+release lists below the project of a registry is read at that registry's endpoint, at
+the path without the project (with an endpoint that is a Sovereign's own registry, below
+the project). The platform's own artifacts, and with an origin that is a Sovereign's
+registry everything without an endpoint, come from the origin. An image of a registry
+without a project is read at the host the release records for it (`source` in
+`release.yaml`). An artifact none of this gives a source is refused by name before a
+request, unless the Sovereign's registry already holds it. The digests of the signed bill
+decide what is accepted, whatever the source. A follower region's copy asks that region's
+own addresses: `ORIGIN_PROXY_ENDPOINTS_JSON` and, for a candidate, `CATALOG_URL` depend on
+the region's cloud, so step 3 reads both from the follower's own
+`flux-system/sovereign-variables` and hands them to its Job. The same document renders the
+network rules of that region (slot 26), so the copy asks only what they admit. A follower
+whose document cannot be read stops the step by its name. The projects it pushes into are those of
+the registry projects Job of `platform/harbor`; a missing one is named.
+
+No channel is read. Before it copies anything, and so before a node or a Flux source
+changes, step 3 stops when `closureCopy.version` is empty or is not the
+`RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
+Only a delivery names another release, its own (`CANDIDATE`).
+
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-list-charts`). An image that
-predates the command stops the step with one sentence naming the image and
+(`sovereign-ops closure-copy --help` lists `-proxy-projects`). An image that
+predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 
 `release-base-configmap.yaml` renders `cutover-release`, the base the release

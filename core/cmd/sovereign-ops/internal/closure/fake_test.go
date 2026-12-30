@@ -44,12 +44,14 @@ type fake struct {
 	writes    []string                     // in order: "blob <repo>@<d>", "manifest <repo>@<d>", "tag <repo>:<t> <d>"
 	failWrite func(n int) bool             // when it says so, the n-th write (from 1) answers 500
 	failRead  func(repo, ref string) bool  // when it says so, a GET or HEAD of the manifest repo:ref or repo@ref answers 503
+	missing   func(repo, ref string) bool  // when it says so, a GET of the manifest or the blob ref answers 404: a mirror that has not stored it yet
 	lie       func(repo, ref string) bool  // when it says so, a manifest PUT answers 201 and stores nothing, or kept
 	kept      []byte                       // when set, what a lying PUT stores (under its tag) in place of what it was given
 	tamper    map[string][]byte            // digest -> other bytes served for it
 	realm     string                       // when set, the realm of the Bearer challenge
 	uploadAt  string                       // when set, the base of the upload address a POST answers
 	redirect  string                       // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
+	projects  []string                     // when set, a path below any other project answers 401 without a challenge, as Harbor does
 	nwrites   int
 	page      int // when set, a tag list answers at most this many tags a page
 }
@@ -113,10 +115,14 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req.Method+" "+req.URL.Path)
+	p := strings.TrimPrefix(req.URL.Path, "/v2/")
+	if project, _, below := strings.Cut(p, "/"); below && f.projects != nil && !slices.Contains(f.projects, project) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if f.login != "" && !f.authorized(w, req) {
 		return
 	}
-	p := strings.TrimPrefix(req.URL.Path, "/v2/")
 	if p == "" {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -142,7 +148,7 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 		i := strings.LastIndex(p, "/blobs/")
 		repo, d := p[:i], p[i+len("/blobs/"):]
 		b, ok := f.blobs[repo][d]
-		if !ok {
+		if !ok || (req.Method == http.MethodGet && f.missing != nil && f.missing(repo, d)) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -209,6 +215,10 @@ func (f *fake) manifest(w http.ResponseWriter, req *http.Request, repo, ref stri
 	}
 	if f.failRead != nil && f.failRead(repo, ref) {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if req.Method == http.MethodGet && f.missing != nil && f.missing(repo, ref) {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	d := ref

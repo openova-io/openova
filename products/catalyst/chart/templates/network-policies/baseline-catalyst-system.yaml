@@ -313,6 +313,53 @@ spec:
         - ports:
             - port: "8081"
               protocol: TCP
+    # 3f. The state of Axon (bp-axon), GET /stats on its admin port 3001:
+    #     the route /api/v1/sovereign/simulation-credential of catalyst-api
+    #     tells there whether the stored model credential works
+    #     (internal/modelsim/modelsim.go). Only the primary region runs
+    #     Axon, behind a ClusterMesh global Service, so the rule names
+    #     every cluster, as rule 3c does. Rule 4 does not name axon:
+    #     without this rule the call is dropped and the route answers 503
+    #     axon-unavailable. Axon's side admits catalyst-api alone there.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: axon
+            k8s:app.kubernetes.io/name: axon
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "3001"
+              protocol: TCP
+
+    # 3g. The incidents and judgements of the Operations page (bp-ops-records),
+    #     its console port 8081: catalyst-api passes /ops through to it
+    #     (opsproxy). Rule 4 does not name ops-records: without this rule the
+    #     connection is dropped and the page never loads. The other side admits
+    #     catalyst-api alone there.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ops-records
+            k8s:app.kubernetes.io/name: ops-records
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+
+    # 3h. The controller of machine migrations (bp-vm-migration, installed on
+    #     demand), port 8080: catalyst-api passes the Migrations page through
+    #     to it (internal/migration/machines.go). Its own policy admits
+    #     catalyst-api there; without the Blueprint the rule selects nothing.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: vm-migration-system
+            k8s:app.kubernetes.io/name: bp-vm-migration
+            k8s:app.kubernetes.io/component: controller
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.
@@ -380,6 +427,11 @@ spec:
     #    TLS client-cert-authenticated requests, and only the
     #    secondary-region kubeconfigs (mounted on the catalyst-api
     #    Pod's PVC) hold valid client certs.
+    #  - TCP/8443: the serving probe of the application-controller dials
+    #    the gateway at the load balancer address in its Service's status,
+    #    on the port of the listener (443 or 8443). The address of a cloud's
+    #    load balancer is outside the cluster, so it is the entity world; a
+    #    node's address is host or remote-node, admitted above.
     - toEntities:
         - world
       toPorts:
@@ -394,4 +446,33 @@ spec:
               protocol: TCP
             - port: "6443"
               protocol: TCP
+            - port: "8443"
+              protocol: TCP
+specs:
+  # The signer key set of agent tokens. The controller of the model gateway
+  # (Deployment agentgateway of namespace model-gateway, kit slot 81a) fetches
+  # GET /api/v1/auth/signers.jwks from catalyst-api (auth.jwksURL of
+  # bp-model-gateway) and hands the keys to the gateway's proxy, which fetches
+  # nothing itself. Without this rule the fetch times out, the token policy of
+  # the gateway stays PartiallyValid and every agent token is answered 401.
+  # It is a rule of its own, not an entry of $allowedIngressNs: that list opens
+  # every pod and port of catalyst-system to a whole namespace, and the fetch
+  # needs one workload reaching one workload on one port. Test:
+  # tests/model-gateway-signers-ingress.sh.
+  - description: "model-gateway/agentgateway -> catalyst-api:8080, the signer key set of agent tokens."
+    endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: catalyst-api
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: model-gateway
+              k8s:app.kubernetes.io/name: agentgateway
+            matchExpressions:
+              - key: io.cilium.k8s.policy.cluster
+                operator: Exists
+        toPorts:
+          - ports:
+              - port: "8080"
+                protocol: TCP
 {{- end }}

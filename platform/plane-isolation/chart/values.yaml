@@ -215,6 +215,14 @@ components:
                                    # of the program's user. Without this carve-out the role
                                    # is never written, the CSI mount fails and the pod never
                                    # starts, on one region too.
+      - notification               # ADR-0044: the birth and binder Jobs of kit slot 13g
+                                   # (bp-notification) log in at openbao.openbao.svc:8200 with
+                                   # their own service accounts.
+      - platform                   # ADR-0044: the setup Job of the mail server
+                                   # (bp-stalwart-sovereign) writes the login of the notice
+                                   # service's sender (auth role
+                                   # producer-notification-mail-login). Without this carve-out
+                                   # the login is never written and no notice leaves by mail.
       - machine-ops                # INF-460: the controllers of kit slot 64
                                    # (bp-machine-operations) log in at openbao.openbao.svc:8200;
                                    # the operations controller destroys the version of an
@@ -223,6 +231,20 @@ components:
                                    # (role machine-runner). Without this carve-out the read is
                                    # dropped and the enrolment fails, and the erase is dropped
                                    # and the password stays held, on one region too.
+      - ate-system                 # The birth Jobs of kit slot 86 (bp-kagent, release
+                                   # substrate) write the agent platform's CA and signing
+                                   # pools at openbao.openbao.svc (auth role secrets-birth).
+                                   # Without this carve-out no pool is born, every CSI mount
+                                   # of them fails and the agent platform never starts, on
+                                   # one region too.
+      - guacamole                  # ACC-111: the access controller of kit slot 52
+                                   # (bp-guacamole) logs in at openbao.openbao.svc:8200 (auth
+                                   # role access-binder): it signs the manifest of each sealed
+                                   # recording, writes the SSH roles of its targets and
+                                   # revokes the token of an ended session's pod. Without this
+                                   # carve-out no recording is sealed and a session's database
+                                   # user outlives the session, on one region too
+                                   # (tests/openbao-guacamole-ingress.sh).
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # the store as auth role org-birth-<tier> (bp-openbao values

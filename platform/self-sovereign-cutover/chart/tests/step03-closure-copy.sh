@@ -11,10 +11,22 @@
 #       copier mounts the same /ops volume, and every closureCopy value reaches the copier's
 #       environment value for value (each set to a value of its own here);
 #   (c) the secondary-region script runs the same command, its Job runs the same init container
-#       and carries the same values, and its ConfigMap has no skopeo copy either;
-#   (d) both scripts first check that the sovereign-ops image has closure-copy --list-charts: run
+#       and carries the same values, but those that are the region's own (h), and its ConfigMap
+#       has no skopeo copy either;
+#   (d) both scripts first check that the sovereign-ops image has closure-copy --proxy-projects: run
 #       with a stub lacking it they exit 1 with one sentence naming the image, before any kubectl,
-#       curl or copy; with a stub that has it they go on.
+#       curl or copy; with a stub that has it they go on;
+#   (e) the release Jobs list a candidate's charts by the same command and values;
+#   (f) the release both scripts ask closure-copy for: the one the Sovereign runs, beside its kit
+#       while it is a candidate (also a kit behind the proxy of the parent's registry, over http and
+#       https, with the origin's CA); a delivery's own version; never a channel; and bootstrap-kit
+#       slot 06a sets the three values from the Sovereign's own settings;
+#   (g) step 03 stops before any change when the version to copy is empty or is not the release the
+#       Sovereign runs, and the secondary script stops when it is handed no version;
+#   (h) in a pair of two clouds, whose regions pull the other registries' artifacts and a candidate's
+#       kit at different addresses, each region's copy asks the addresses of its OWN variables
+#       document, and that region's allow-harbor admits them; a follower whose document cannot be
+#       read stops the step by its name before a Job is made there.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
 #
 # Usage: bash tests/step03-closure-copy.sh [CHART_DIR]
@@ -36,8 +48,12 @@ VALS=(
   LOCAL_REGISTRY_SCHEME=https-local closureCopy.toScheme
   LOCAL_REGISTRY_CA_B64=bG9jYWwtY2E= closureCopy.toCAB64
   REGISTRY_PATH_RELEASE=acme/release-bom closureCopy.releasePath
+  REGISTRY_PROXY_PROJECTS_JSON=p-json closureCopy.proxyProjectsJSON
+  ORIGIN_PROXY_ENDPOINTS_JSON=e-json closureCopy.originProxyEndpointsJSON
+  REGISTRY_PATH_XPKG=acme/xpkg closureCopy.xpkgPath
   RELEASE_VERSION=9.8.7 closureCopy.version
-  RELEASE_CHANNEL=beta-channel closureCopy.channel
+  RELEASE_CANDIDATE=20260102T030405Z-0a1b2c3 closureCopy.candidate
+  RELEASE_CANDIDATE_KIT=http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit closureCopy.candidateKit
   RELEASE_PUBLIC_KEY_B64=cmVsZWFzZS1rZXk= closureCopy.publicKeyB64
 )
 SETS=(--set sovereign.fqdn=sov.example.test --set secondaryRegions.replicaRegion=region-b
@@ -101,20 +117,23 @@ img=$(grep -A1 -- '- name: ops-binary' "${TMP}/sec-job.yaml" | sed -n 's/^ *imag
 [ "${img}" = "${OPS_IMAGE}" ] && pass "the secondary Job's ops-binary runs ${img}" || fail "the secondary Job's ops-binary runs '${img}', want ${OPS_IMAGE}"
 for ((i = 0; i < ${#VALS[@]}; i += 2)); do
   k=${VALS[i]%%=*}; want=${VALS[i]#*=}
-  case "${k}" in RELEASE_VERSION | RELEASE_PUBLIC_KEY_B64) continue ;; esac # handed over by step 03, below
+  case "${k}" in RELEASE_VERSION | RELEASE_CANDIDATE | RELEASE_CANDIDATE_KIT | RELEASE_PUBLIC_KEY_B64 | ORIGIN_PROXY_ENDPOINTS_JSON) continue ;; esac # handed over by step 03, below
   got=$(grep -A1 -- "- name: ${k}\$" "${TMP}/sec-job.yaml" | sed -n 's/^ *value: *//p' | tr -d '"' | sed -n 1p)
   [ "${got}" = "${want}" ] && pass "secondary env ${k}=${got}" || fail "secondary env ${k}='${got}', want ${want}"
 done
 # The release version step 03 resolved and the key it verified with reach the secondary region
-# through the ConfigMap step 03 writes, which the secondary script reads from /work.
-for f in release-public-key-b64 release-version; do
+# through the ConfigMap step 03 writes, which the secondary script reads from /work; so do that
+# region's own endpoints and its own address of the candidate's kit (h).
+! grep -q -- 'name: ORIGIN_PROXY_ENDPOINTS_JSON$' "${TMP}/sec-job.yaml" && pass "the secondary Job carries no endpoints of the primary" \
+  || fail "the secondary Job carries the primary's ORIGIN_PROXY_ENDPOINTS_JSON"
+for f in release-public-key-b64 release-version release-candidate release-candidate-kit origin-proxy-endpoints; do
   n=$(grep -c -- "--from-literal=${f}=" "${TMP}/run.sh")
   m=$(grep -c -- "\$(cat /work/${f} " "${TMP}/sec.sh")
   [ "${n}" = 1 ] && [ "${m}" = 1 ] && pass "step 03 hands ${f} to the secondary region, which reads it" \
     || fail "${f}: step 03 writes it ${n} times, the secondary script reads it ${m} times, want 1 and 1"
 done
 
-echo "[step03-closure-copy] (d) an image without closure-copy --list-charts stops the copy at its start"
+echo "[step03-closure-copy] (d) an image without closure-copy --proxy-projects stops the copy at its start"
 mkdir -p "${TMP}/ops"
 stub() { # stub <help line ...>: a sovereign-ops whose closure-copy --help prints these flags
   { echo '#!/bin/sh'; for l in "$@"; do echo "echo '${l}' >&2"; done; echo 'exit 2'; } >"${TMP}/ops/sovereign-ops"
@@ -130,18 +149,18 @@ for s in run.sh sec.sh; do
   fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
-  stub '  -release-path string' '  -to string'
+  stub '  -release-path string' '  -candidate-kit string'
   gate "${TMP}/${s}"; rc=$?
   if [ "${rc}" = 1 ] && [ "$(grep -c . "${TMP}/gate.out")" = 1 ] \
-    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --list-charts, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
-    pass "${s}: an image lacking --list-charts exits 1 with one sentence naming ${OPS_IMAGE}"
+    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --proxy-projects, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
+    pass "${s}: an image lacking --proxy-projects exits 1 with one sentence naming ${OPS_IMAGE}"
   else
-    fail "${s}: an image lacking --list-charts gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+    fail "${s}: an image lacking --proxy-projects gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
   fi
-  stub '  -list-charts string' '  -release-path string'
+  stub '  -proxy-projects string' '  -release-path string'
   gate "${TMP}/${s}"; rc=$?
-  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --list-charts goes on" \
-    || fail "${s}: an image with --list-charts gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --proxy-projects goes on" \
+    || fail "${s}: an image with --proxy-projects gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
 done
 
 echo "[step03-closure-copy] (e) the release Jobs list a candidate's charts by the same command and values"
@@ -170,6 +189,224 @@ for f in rel-pod.yaml rel-job.yaml; do
 done
 [ "$(yq -r '.spec.template.spec.containers[0].env[] | select(.name == "RELEASE_FROM") | .value' "${TMP}/rel-job.yaml")" = __RELEASE_FROM__ ] \
   && pass "rel-job.yaml: RELEASE_FROM is the placeholder release-run.sh replaces" || fail "rel-job.yaml: no RELEASE_FROM placeholder"
+
+echo "[step03-closure-copy] (f) the release the scripts copy is the one the Sovereign runs"
+asked() { # asked <script> <env assignment ...>: the release arguments the script gives closure-copy
+  local s="$1"; shift
+  { echo 'set -eu'; awk '/^_cc_version=/{p=1} /^set -- --from /{p=1} /ORIGIN_REGISTRY_CA_B64/{p=0} p' "${TMP}/${s}"; echo 'echo "$*"'; } >"${TMP}/asked.sh"
+  env -i PATH="${PATH}" ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
+    REGISTRY_PATH_RELEASE=r REGISTRY_PROXY_PROJECTS_JSON= "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
+}
+want() { # want <script> <case> <arguments> <env assignment ...>
+  local s="$1" c="$2" w="$3" got; shift 3
+  got=$(asked "${s}" "$@")
+  [ "${got}" = "${w}" ] && pass "${s}: ${c}: ${got}" || fail "${s}: ${c}: '${got}', want '${w}'"
+}
+ID=20260102T030405Z-0a1b2c3
+for s in run.sh sec.sh; do
+ for KIT in oci://o/candidates/catalyst-kit http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit \
+   https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit; do
+  want "${s}" "a Sovereign on a candidate" "--version 1.2.3 --candidate ${ID} --candidate-kit ${KIT}" \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
+ done
+  # The one origin CA is given to the copy of either address: the parent's registry may need it.
+  ca=$(grep -n -- '--from-ca ' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  cp=$(grep -n 'closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  [ -n "${ca}" ] && [ -n "${cp}" ] && [ "${ca}" -lt "${cp}" ] && pass "${s}: --from-ca (line ${ca}) is given to the copy (line ${cp})" \
+    || fail "${s}: --from-ca at '${ca}', the copy at '${cp}'"
+  ! grep -q -- '--channel\|RELEASE_CHANNEL' "${TMP}/${s}" && pass "${s}: no channel names the release" || fail "${s}: a channel can still name the release"
+  want "${s}" "a version alone" "--version 1.2.3" RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+  want "${s}" "the artifacts of other registries" \
+    '--version 1.2.3 --proxy-projects {"quay.io":"proxy-quay"} --origin-endpoints {"quay.io":"https://p.example"} --xpkg-path proxy-xpkg' \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT= REGISTRY_PROXY_PROJECTS_JSON='{"quay.io":"proxy-quay"}' \
+    ORIGIN_PROXY_ENDPOINTS_JSON='{"quay.io":"https://p.example"}' REGISTRY_PATH_XPKG=proxy-xpkg
+done
+want run.sh "a delivery on that Sovereign" "--version 1.2.4" \
+  CANDIDATE=1.2.4 RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
+SLOT="${CHART_DIR}/../../../clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml"
+if [ -f "${SLOT}" ]; then
+  for kv in 'version=${RELEASE_RUNNING_VERSION:=}' 'candidate=${RELEASE_VERSION:=}' 'candidateKit=${CATALOG_URL:=}' \
+    'proxyProjectsJSON=${REGISTRY_PROXY_PROJECTS_JSON:=}' 'originProxyEndpointsJSON=${ORIGIN_PROXY_ENDPOINTS_JSON:=}' \
+    'xpkgPath=${REGISTRY_PATH_XPKG:=proxy-xpkg}'; do
+    got=$(yq -r "select(.kind == \"HelmRelease\") | .spec.values.closureCopy.${kv%%=*}" "${SLOT}")
+    [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
+  done
+  # The way Flux delivers them: kustomize writes the slot's values without the quotes they do not
+  # need, and the text with the JSON in it is parsed again, so the chart gets two objects.
+  F_PROJECTS='{"docker.io":"proxy-dockerhub","quay.io":"proxy-quay"}'
+  F_ENDPOINTS='{"docker.io":"http://192.0.2.7:5000"}'
+  yq 'select(.kind == "HelmRelease") | {"closureCopy": .spec.values.closureCopy} | (.. | select(tag == "!!str")) style=""' "${SLOT}" \
+    | sed -e "s|\${REGISTRY_PROXY_PROJECTS_JSON:=}|${F_PROJECTS}|" -e "s|\${ORIGIN_PROXY_ENDPOINTS_JSON:=}|${F_ENDPOINTS}|" \
+      -e 's|\${[A-Z0-9_]*:=\([^}]*\)}|\1|' >"${TMP}/flux.yaml"
+  kinds=$(yq -r '[.closureCopy.proxyProjectsJSON, .closureCopy.originProxyEndpointsJSON] | map(tag) | join(" ")' "${TMP}/flux.yaml")
+  [ "${kinds}" = "!!map !!map" ] && pass "slot 06a, substituted as Flux does, delivers two objects" || fail "slot 06a, substituted as Flux does, delivers '${kinds}', want two maps"
+  if helm template ssc "${CHART_DIR}" --namespace catalyst "${SETS[@]:0:8}" -f "${TMP}/flux.yaml" >"${TMP}/flux-all.yaml" 2>"${TMP}/err"; then
+    fluxcm() { yq -r "select(.kind == \"ConfigMap\" and .metadata.name == \"$1\") | .data[\"$2\"]" "${TMP}/flux-all.yaml"; }
+    fluxcm cutover-step-03-harbor-prewarm podSpec | yq -o=json '.containers[0].env' >"${TMP}/flux-pod.json"
+    fluxcm cutover-secondary-harbor-prewarm-script secondary-harbor-prewarm-job.yaml | yq -o=json '.spec.template.spec.containers[0].env' >"${TMP}/flux-sec.json"
+    fluxenv() { # fluxenv <where> <file> <name> <the JSON it must be>
+      local got; got=$(jq -r --arg n "$3" '.[] | select(.name == $n) | .value' "$2")
+      [ "$(jq -cS . <<<"${got}" 2>/dev/null)" = "$(jq -cS . <<<"$4")" ] && pass "$1 env $3 is the JSON object: ${got}" \
+        || fail "$1 env $3='${got}', want the JSON object $4"
+    }
+    fluxenv copier "${TMP}/flux-pod.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
+    fluxenv copier "${TMP}/flux-pod.json" ORIGIN_PROXY_ENDPOINTS_JSON "${F_ENDPOINTS}"
+    fluxenv secondary "${TMP}/flux-sec.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
+  else fail "the chart does not render with the values Flux delivers: $(paste -sd'|' - <"${TMP}/err")"; fi
+else fail "no bootstrap-kit slot at ${SLOT}: nothing to judge"; fi
+
+echo "[step03-closure-copy] (g) a release that is not the running one stops the copy before any change"
+mkdir -p "${TMP}/bin"
+# The stub answers the one read of the running version, and records every call.
+cat >"${TMP}/bin/kubectl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"${CALLS}"
+[ "$*" = "-n flux-system get configmap sovereign-release -o jsonpath={.data.RELEASE_RUNNING_VERSION}" ] || exit 1
+[ -n "${RUNS}" ] || exit 1
+printf '%s' "${RUNS}"
+EOF
+chmod +x "${TMP}/bin/kubectl"
+stub '  -proxy-projects string'
+# The head of step 03: from its first line to the status re-seed, its first change on the cluster.
+awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
+echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
+# Without its stop a script runs on into code that waits: the time limit turns that into a failure.
+head03() { # head03 <running version, empty = unreadable> <env assignment ...>
+  local r="$1"; shift; : >"${TMP}/calls"
+  env -i PATH="${TMP}/bin:${PATH}" CALLS="${TMP}/calls" RUNS="${r}" "$@" timeout 20 sh "${TMP}/head.sh" >"${TMP}/head.out" 2>&1
+}
+stops() { # stops <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 1 ] && grep -q 'FATAL: the release to copy .* is not the release this Sovereign runs' "${TMP}/head.out" \
+    && ! grep -q REACHED-CHANGE "${TMP}/head.out" && ! grep -qv ' get configmap sovereign-release ' "${TMP}/calls" \
+    && pass "run.sh: ${c}: stops before any change" || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes() { # goes <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 0 ] && grep -qx REACHED-CHANGE "${TMP}/head.out" && pass "run.sh: ${c}: goes on" \
+    || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes "the version is the running one" 1.2.3 RELEASE_VERSION=1.2.3
+goes "a delivery brings another version" 1.2.3 RELEASE_VERSION=1.2.3 CANDIDATE=1.2.4
+stops "an older release than the running one" 1.2.3 RELEASE_VERSION=1.2.2
+stops "no version, a running one" 1.2.3 RELEASE_VERSION=
+stops "a version, no readable running one" "" RELEASE_VERSION=1.2.3
+stops "neither is known" "" RELEASE_VERSION=
+{ echo 'set -eu'; awk '/^RELEASE_VERSION=/{p=1} /^export RELEASE_PUBLIC_KEY_B64/{e=1} p {print} e && /^fi$/{exit}' "${TMP}/sec.sh" \
+  | sed "s#/work/#${TMP}/work/#g"; echo 'echo REACHED-COPY'; } >"${TMP}/sechead.sh"
+mkdir -p "${TMP}/work"
+for v in "" 1.2.3; do
+  printf '%s' "${v}" >"${TMP}/work/release-version"
+  env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k timeout 20 sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
+  if [ -z "${v}" ]; then
+    [ "${rc}" = 1 ] && grep -q 'FATAL: no release version' "${TMP}/sec.out" && pass "sec.sh: no version: stops before it copies" \
+      || fail "sec.sh: no version: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  else
+    [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/sec.out" && pass "sec.sh: version ${v}: goes on" \
+      || fail "sec.sh: version ${v}: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  fi
+done
+
+echo "[step03-closure-copy] (h) a pair of two clouds: each region's copy asks its own region's addresses"
+W="${TMP}/two"
+mkdir -p "${W}/kc" "${W}/script" "${W}/bin" "${W}/ops" "${W}/t"
+# What each region's flux-system/sovereign-variables says: the primary's cloud has a mirror inside the
+# cloud, the follower's nodes read the parent's registry. Slot 06a renders the primary's into the chart.
+P_EP='{"docker.io":"http://192.0.2.7:5000","quay.io":"http://192.0.2.7:5000"}'
+P_KIT=http://192.0.2.7:5000/proxy-ghcr/acme/candidates/catalyst-kit
+F_EP='{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test"}'
+F_KIT=https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit
+PROJECTS='{"docker.io":"proxy-dockerhub","quay.io":"proxy-quay"}'
+jq -n --arg e "${F_EP}" --arg k "${F_KIT}" '{data: {ORIGIN_PROXY_ENDPOINTS_JSON: $e, CATALOG_URL: $k}}' >"${W}/follower.json"
+jq -n --arg e "${P_EP}" --arg k "${P_KIT}" --arg p "${PROJECTS}" --arg id "${ID}" '{sovereign: {fqdn: "sov.example.test"},
+  secondaryRegions: {replicaRegion: "region-b"}, closureCopy: {version: "9.8.7", candidate: $id, candidateKit: $k,
+  proxyProjectsJSON: $p, originProxyEndpointsJSON: $e, publicKeyB64: "a2V5"}}' >"${W}/values.json"
+helm template ssc "${CHART_DIR}" --namespace catalyst -f "${W}/values.json" >"${TMP}/all.yaml" 2>"${TMP}/err" \
+  || { echo "helm template of the pair failed:"; cat "${TMP}/err"; exit 1; }
+cm cutover-step-03-harbor-prewarm run.sh >"${W}/run.sh"
+cm cutover-secondary-harbor-prewarm-script secondary-harbor-prewarm.sh >"${W}/script/secondary-harbor-prewarm.sh"
+cm cutover-secondary-harbor-prewarm-script secondary-harbor-prewarm-job.yaml >"${W}/script/secondary-harbor-prewarm-job.yaml"
+# The environment each copy gets, as rendered (the values from Secrets are set below).
+envs='.env[] | select(has("value")) | "export " + .name + "=" + (.value | @sh)'
+cm cutover-step-03-harbor-prewarm podSpec | yq -o=json '.containers[0]' | jq -r "${envs}" >"${W}/run.env"
+yq -o=json '.spec.template.spec.containers[0]' "${W}/script/secondary-harbor-prewarm-job.yaml" | jq -r "${envs}" >"${W}/sec.env"
+# kubectl of the primary's step: reads of the follower's cluster are answered, the ConfigMap handed to
+# the follower is kept as files, its Job succeeds. FOLLOWER_VARS empty: its document cannot be read.
+cat >"${W}/bin/kubectl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"${W}/calls"
+case "$*" in
+  *" get configmap sovereign-variables "*)
+    case "$*" in "--kubeconfig ${W}/kc/region-b.yaml "*) ;; *) echo "not the follower's cluster" >&2; exit 1 ;; esac
+    [ -n "${FOLLOWER_VARS}" ] || { echo "Error from server (NotFound)" >&2; exit 1; }
+    cat "${FOLLOWER_VARS}" ;;
+  *" create configmap cutover-secondary-harbor-prewarm "*)
+    mkdir -p "${W}/work"
+    for a in "$@"; do case "$a" in --from-literal=*) a=${a#--from-literal=}; printf '%s' "${a#*=}" >"${W}/work/${a%%=*}" ;; esac; done
+    echo '{}' ;;
+  *" get secret "*) echo '{"metadata":{},"data":{}}' ;;
+  *" get job "*succeeded*) echo 1 ;;
+  *" apply "*" -f -") cat >/dev/null ;;
+esac
+EOF
+printf '%s\n' '#!/bin/sh' 'for a in "$@"; do echo "$a"; done >"${ARGS}"' >"${W}/ops/sovereign-ops"
+chmod +x "${W}/bin/kubectl" "${W}/ops/sovereign-ops"
+: >"${W}/kc/region-b.yaml"
+# ${W} goes in last: it lies under /tmp where TMPDIR is unset, and /tmp/ is one of the paths replaced.
+here() { sed "s#/ops/sovereign-ops#@W@/ops/sovereign-ops#g; s#/secondary-kubeconfigs/#@W@/kc/#g; s#/secondary-harbor-prewarm/#@W@/script/#g; s#/work/#@W@/work/#g; s#/tmp/#@W@/t/#g; s#@W@#${W}#g"; }
+# Step 03 from its copy to the end of its follower leg; the follower's script but its readiness probe.
+{ echo 'set -eu'; cat "${W}/run.env"; echo 'install_coredns_registry_pin() { _pin_ips=192.0.2.9; }; HARBOR_HOST=h HARBOR_PASSWORD='
+  awk '/^_cc_version=/{p=1} p {print} p && /^done$/{exit}' "${W}/run.sh" | here; } >"${W}/leg.sh"
+{ echo 'set -eu'; cat "${W}/sec.env"; echo 'HARBOR_HOST=h'
+  awk '/^RELEASE_PUBLIC_KEY_B64=/{p=1} /readiness probe/{p=0} /^set -- --from /{p=1} p' "${W}/script/secondary-harbor-prewarm.sh" | here; } >"${W}/copy.sh"
+leg() { # leg <follower's document, empty = unreadable>
+  : >"${W}/calls"
+  env -i PATH="${W}/bin:${PATH}" W="${W}" ARGS="${W}/args.primary" FOLLOWER_VARS="$1" timeout 60 sh "${W}/leg.sh" >"${W}/leg.out" 2>&1
+}
+arg() { grep -A1 -x -- "$2" "${W}/args.$1" 2>/dev/null | sed -n 2p; } # arg <region> <flag>
+leg "${W}/follower.json"; rc=$?
+[ "${rc}" = 0 ] && pass "step 03 runs its follower leg to the end" || fail "step 03's follower leg: exit ${rc}, $(tail -n 5 "${W}/leg.out" | paste -sd'|' -)"
+env -i PATH="${W}/bin:${PATH}" W="${W}" ARGS="${W}/args.follower" timeout 60 sh "${W}/copy.sh" >"${W}/copy.out" 2>&1; rc=$?
+[ "${rc}" = 0 ] && pass "the follower's script runs its copy" || fail "the follower's script: exit ${rc}, $(tail -n 5 "${W}/copy.out" | paste -sd'|' -)"
+own() { # own <region> <flag> <want>
+  local got; got=$(arg "$1" "$2")
+  [ "${got}" = "$3" ] && pass "the $1's copy: $2 ${got}" || fail "the $1's copy: $2 '${got}', want '$3', the address of its own region"
+}
+own primary --origin-endpoints "${P_EP}"
+own primary --candidate-kit "${P_KIT}"
+own follower --origin-endpoints "${F_EP}"
+own follower --candidate-kit "${F_KIT}"
+own follower --candidate "${ID}"
+own follower --proxy-projects "${PROJECTS}"
+# The rules of the follower's registry namespace, rendered as its slot 26 does from its own document,
+# admit every address its copy asks.
+NP="${CHART_DIR}/../../network-policies/chart"
+if [ -f "${NP}/Chart.yaml" ]; then
+  jq -n --arg e "${F_EP}" '{enforcedNamespaces: ["harbor"], originProxyEndpoints: $e}' >"${W}/np.json"
+  helm template np "${NP}" -f "${W}/np.json" 2>"${TMP}/err" | yq -o=json -I=0 'select(.metadata.name == "allow-harbor") | .spec.egress' >"${W}/egress.json"
+  [ -s "${W}/egress.json" ] || fail "bp-network-policies renders no allow-harbor: $(tail -n 2 "${TMP}/err")"
+  admits() { # admits <address>: a rule of allow-harbor holds its host or IP address with its port
+    local host="${1#*://}" port=443; host="${host%%/*}"
+    case "$1" in http://*) port=80 ;; esac
+    case "${host}" in *:*) port="${host##*:}"; host="${host%:*}" ;; esac
+    jq -e --arg h "${host}" --arg p "${port}" 'any(.[]; (any(.toFQDNs[]?; .matchName == $h) or any(.toCIDR[]?; . == $h + "/32"))
+      and any(.toPorts[]?.ports[]?; (.port | tostring) == $p))' "${W}/egress.json" >/dev/null
+  }
+  n=0
+  for u in $(arg follower --origin-endpoints | jq -r '.[]' 2>/dev/null) $(arg follower --candidate-kit); do
+    n=$((n + 1))
+    admits "${u}" && pass "allow-harbor of the follower admits ${u}" || fail "allow-harbor of the follower does not admit ${u}, which its copy asks"
+  done
+  [ "${n}" = 3 ] || fail "${n} addresses of the follower's copy judged, want 3"
+  ! admits "${P_KIT}" && pass "allow-harbor of the follower does not admit the primary's mirror (the check can fail)" \
+    || fail "allow-harbor of the follower admits the primary's mirror: the check above proves nothing"
+else fail "no chart at ${NP}: nothing to judge"; fi
+leg ""; rc=$?
+[ "${rc}" = 1 ] && grep -q 'FATAL: .* region-b: .*flux-system/sovereign-variables' "${W}/leg.out" && ! grep -q 'create configmap\|sec-harbor-job' "${W}/calls" \
+  && pass "a follower whose document cannot be read stops the step by its name, before a Job" \
+  || fail "a follower whose document cannot be read: exit ${rc}, $(tail -n 3 "${W}/leg.out" | paste -sd'|' -)"
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step03-closure-copy] ${FAILURES} failure(s)"; exit 1; fi

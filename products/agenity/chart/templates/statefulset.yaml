@@ -296,6 +296,17 @@ spec:
             - name: OPENOVA_MCP_BEARER_FILE
               value: {{ printf "%s/bearer" (include "agenity.toolsDir" .) | quote }}
             {{- end }}
+            {{- if .Values.agentPods.enabled }}
+            # ── Agents in Pods of their own (templates/agent-pods.yaml) ──────
+            # The program that creates the Pods, the token it knows this
+            # workspace by, and the address an agent's Pod calls back at.
+            - name: AGENITY_PODS_URL
+              value: {{ printf "http://%s.%s.svc:9091" (include "agenity.podsName" .) .Release.Namespace | quote }}
+            - name: AGENITY_PODS_TOKEN_FILE
+              value: /var/run/agenity/pods/token
+            - name: AGENITY_LINE_URL
+              value: {{ printf "ws://%s.%s.svc:%v/line" (include "agenity.fullname" .) .Release.Namespace (include "agenity.mcpPort" .) | quote }}
+            {{- end }}
           volumeMounts:
             - name: state
               mountPath: /var/chepherd/state
@@ -312,6 +323,11 @@ spec:
             {{- if .Values.openovaMCP.enabled }}
             - name: agenity-tools
               mountPath: {{ include "agenity.toolsDir" . }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.agentPods.enabled }}
+            - name: pods-token
+              mountPath: /var/run/agenity/pods
               readOnly: true
             {{- end }}
           resources:
@@ -421,6 +437,17 @@ spec:
               - serviceAccountToken:
                   path: token
                   expirationSeconds: 3600
+        {{- end }}
+        {{- if .Values.agentPods.enabled }}
+        # The proof of who this workspace is, for the program that creates the
+        # Pods. Its audience is that program: the Kubernetes API refuses it.
+        - name: pods-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: agenity-pods
+                  expirationSeconds: 600
         {{- end }}
   {{- if .Values.persistence.enabled }}
   volumeClaimTemplates:

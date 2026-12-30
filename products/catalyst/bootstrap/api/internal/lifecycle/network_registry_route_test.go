@@ -20,6 +20,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -72,11 +73,20 @@ func testRegistry(t *testing.T, doc string, records memRecords, cache *regions) 
 // email (none when "") and decodes the body.
 func post(t *testing.T, n *NetworkRegistry, id, email string) (int, map[string]any) {
 	t.Helper()
+	return postAs(t, n, id, email, nil)
+}
+
+// postAs is post with the claims of a session.
+func postAs(t *testing.T, n *NetworkRegistry, id, email string, claims *auth.Claims) (int, map[string]any) {
+	t.Helper()
 	r := chi.NewRouter()
 	r.Post("/api/v1/deployments/{id}/network-registry", n.Serve)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/network-registry", nil)
 	if email != "" {
 		req.Header.Set("X-User-Email", email)
+	}
+	if claims != nil {
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
 	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -224,10 +234,13 @@ func TestNetworkRegistryRouteWritesEveryRegion(t *testing.T) {
 		}
 	}
 
-	// A legacy record without an owner passes any session.
+	// A legacy record without an owner passes a sovereign-admin only.
 	legacy := testRegistry(t, doc, memRecords{routeDep: {ID: routeDep, Status: "ready"}}, cache)
-	if code, body := post(t, legacy, routeDep, "someone@example.org"); code != http.StatusOK {
-		t.Errorf("record without an owner: %d %v", code, body)
+	if code, body := post(t, legacy, routeDep, "someone@example.org"); code != http.StatusNotFound {
+		t.Errorf("record without an owner, no administrator: %d %v", code, body)
+	}
+	if code, body := postAs(t, legacy, routeDep, "someone@example.org", &auth.Claims{Tier: "owner"}); code != http.StatusOK {
+		t.Errorf("record without an owner, sovereign-admin: %d %v", code, body)
 	}
 }
 
@@ -333,9 +346,9 @@ func TestNetworkRegistryReadsEveryProviderGroup(t *testing.T) {
 		{Provider: "huawei", CloudRegion: "region-1"},
 		{Provider: "aws", CloudRegion: "region-2"},
 	}}
-	group0 := `{"schema":"openova.io/network-registry/v1","mtu":1450,"regions":[{"key":"region-a"}]}`
-	group1 := `{"schema":"openova.io/network-registry/v1","mtu":1400,"regions":[{"key":"region-b"}]}`
-	const both = `{"mtu":1400,"regions":[{"key":"region-a"},{"key":"region-b"}],"schema":"openova.io/network-registry/v1"}`
+	group0 := `{"schema":"openova.io/network-registry/v1","mtu":1450,"regionSeparation":"none","regions":[{"cloudRegion":"region-1","key":"region-a"}]}`
+	group1 := `{"schema":"openova.io/network-registry/v1","mtu":1400,"regionSeparation":"none","regions":[{"cloudRegion":"region-2","key":"region-b"}]}`
+	const both = `{"mtu":1400,"regionSeparation":"site","regions":[{"cloudRegion":"region-1","key":"region-a"},{"cloudRegion":"region-2","key":"region-b"}],"schema":"openova.io/network-registry/v1"}`
 	rev := NetworkRegistryConfigMap(both).Object["data"].(map[string]any)[NetworkRegistryRevisionKey].(string)
 	cluster := []string{routeDep, routeDep + "-region-b-1"}
 	newCache := func() *regions {

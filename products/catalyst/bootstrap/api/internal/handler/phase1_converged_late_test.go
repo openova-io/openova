@@ -101,7 +101,7 @@ func TestRunConvergedLateRescue_ConsoleDowngradeRecord(t *testing.T) {
 		Status: "failed",
 		Error:  consoleErr,
 		Request: provisioner.Request{
-			Regions: []provisioner.RegionSpec{{Provider: "huawei"}, {Provider: "huawei"}},
+			Regions: []provisioner.RegionSpec{{Provider: "huawei"}},
 		},
 		Result: &provisioner.Result{Phase1Outcome: helmwatch.OutcomeReady},
 	}

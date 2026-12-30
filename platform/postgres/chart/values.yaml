@@ -30,7 +30,11 @@ enabled: true
 instance:
   # Cluster name = the data-instance identity. Surfaces as the App-card
   # title and as the `dependsOn` target consumers reference. e.g.
-  # `gitea-pg`, `harbor-pg`, or a shared `shared-pg`.
+  # `gitea-pg`, `harbor-pg`, or a shared `shared-pg`. Two releases in one
+  # namespace need two names: the platform writes the name of the Application
+  # into every new order. The default stays `postgres` for the releases that
+  # were installed without a name: another default would replace their server
+  # by a new, empty one at the next upgrade.
   name: postgres
   # Namespace the Cluster (and its CNPG-generated Secrets) live in.
   # Empty → .Release.Namespace.
@@ -41,7 +45,12 @@ instance:
   # anonymous ghcr (#3058). Post-cutover Step-04's containerd mirror
   # redirects harbor.openova.io → local Harbor.
   imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-  pgVersion: "16"
+  # PostgreSQL 16.15 with the extension vector 0.8.6; an older build carries an
+  # older vector, which a consumer of vector search may refuse. The digest stays beside
+  # the tag: a node that holds this build under another tag then starts it without a
+  # pull. The registry of a Sovereign can stand on this very database, and the operator
+  # stops a single instance before its new image is on the node.
+  pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
 
   # Storage for the engine's PVCs.
   storageSize: 5Gi
@@ -86,9 +95,15 @@ instance:
     log_statement: "ddl"
     log_min_duration_statement: "1000"
 
-  # enableSuperuserAccess keeps a -superuser Secret for incident-response
-  # introspection (consistent with the legacy per-consumer Clusters).
-  enableSuperuserAccess: true
+  # enableSuperuserAccess: whether the superuser `postgres` has a password.
+  # Off: no program logs in with one. CNPG then deletes the
+  # <instance>-superuser Secret it generated and sets the password to NULL on
+  # the primary, which the standby in the other region replays; a password
+  # that was handed out before opens nothing any more. The operator, the
+  # Database objects and the retire gate use the local socket of the server's
+  # Pod, and so does an operator who has to look inside:
+  # `kubectl exec <instance>-1 -c postgres -- psql`.
+  enableSuperuserAccess: false
 
   monitoring:
     enablePodMonitor: false
@@ -135,8 +150,8 @@ topology:
   # ── Split-side — WHICH HALF of the cross-region pair this install renders.
   # primary|replica|secondary (secondary aliases replica so the bootstrap-kit
   # substitutes the per-region SOVEREIGN_REGION_ROLE verbatim). Empty/unset →
-  # primary, so a singleton install (where the split never applies) is
-  # unchanged. ONLY consulted in active-hot-standby mode.
+  # primary, so a singleton install is unchanged. A replica side whose pair is
+  # not switched on yet runs no database at all (_helpers.tpl).
   side: primary
   # ── Region pinning (active-hot-standby only). Canonical openova.io/region
   # node labels the primary / replica Cluster CRs pin on. Stamped from the
@@ -211,6 +226,9 @@ topology:
     operatorNamespace: cnpg-system
     operatorStatusPort: 8000
     operatorMetricsPort: 9187
+    # The namespace of the metrics collector, admitted to operatorMetricsPort
+    # only: the alerts on the WAL archive are computed from what it reads.
+    metricsNamespace: opentelemetry
     # sharedConsumers (#4442) — when true, the SINGLETON operator-probe
     # NetworkPolicy ALSO opens 5432 to every in-cluster namespace
     # (namespaceSelector:{}), restoring cross-namespace consumer reach.
@@ -357,7 +375,7 @@ capabilityBinding:
   image:
     repository: ghcr.io/openova-io/openova/capability-probe
     # Pinned by the promote job of build-capability-probe.yaml, by this marker.
-    tag: "1fbc903"  # capability-probe pin
+    tag: "7780d2e"  # capability-probe pin
     pullPolicy: IfNotPresent
   imagePullSecrets:
     - name: ghcr-pull
@@ -470,9 +488,9 @@ retireGate:
 # account <release>-function-test on the first database, owner of schema
 # function_test only), and the test logs in with it, read as a file, before
 # and after the owners retire; false, the default, leaves the test at
-# pg_isready, with no login. Kit slots 16a, 16c and 16d set it: their
-# namespace is the one OpenBao reaches on 5432 (platform/network-policies,
-# the flow shared-data <- openbao).
+# pg_isready, with no login. Kit slots 16a, 16c and 16d set it. OpenBao
+# reaches the instances on 5432 through the rule the binder renders beside
+# its Job (platform/secrets-lib, openova.dbBinder).
 databaseCredentials:
   static: []
   dynamic: []
@@ -493,19 +511,18 @@ secretRegions:
 
 # ── Replica-side hub sentinel (0.2.20, #6114) ───────────────────────────
 # Renders ONLY where `topology.side` resolves to replica (templates/
-# replica-hub-sentinel.yaml). Two jobs, one loop:
+# replica-hub-sentinel.yaml). One loop, two reports; it deletes nothing:
 #
-#   1. REAPS a stale CNPG `<instance>-N-initdb` Job that is incomplete AND
-#      references a Secret that does not exist. A Job's pod template is
-#      IMMUTABLE and CNPG never recreates a stale one, so #6016's repair of
-#      the Cluster spec could not heal the generation-1 Pod it fixed — on
-#      hw293 that Pod sat in CreateContainerConfigError for 12h behind a
-#      correct spec. A COMPLETED initdb Job is never touched.
-#   2. REPORTS, loudly, when the role and hub Secrets have not arrived. This
-#      region births none of them (#5224): its ExternalSecrets write them from
-#      the values the primary pushes into its store (SEC-231), or the
-#      catalyst-api's syncSharedPGConsumerHubSecrets copies the plain Secrets
-#      of a primary that runs an earlier release. Absence used to be silent —
+#   1. A CNPG `<instance>-N-initdb` Job that cannot start because it names a
+#      Secret that does not exist: one log line with the Job and the Secret. On
+#      a test Sovereign such a Pod stood for 12h (CreateContainerConfigError) and nothing
+#      said so. The Job is left alone: CNPG would not create a deleted one
+#      again, and the waiting Pod starts by itself once the Secret is there.
+#   2. The role and hub Secrets that have not arrived. This region births none
+#      of them (#5224): its ExternalSecrets write them from the values the
+#      primary pushes into its store (SEC-231), or the catalyst-api's
+#      syncSharedPGConsumerHubSecrets copies the plain Secrets of a primary
+#      that runs an earlier release. Absence used to be silent —
 #      14 Secrets missing behind a green release.
 #
 # Readiness reports only that the loop is alive, never that the Secrets
@@ -514,13 +531,8 @@ secretRegions:
 # pre-sync window into an infinite install-remediation loop.
 replicaHubSentinel:
   enabled: true
-  # Loop period. The wedge it repairs lasted 12h unattended; 30s is ample
-  # and the reap is idempotent.
+  # Loop period: how often both reports are made.
   intervalSeconds: 30
-  # A Job younger than this is never reaped, so a Secret that is seconds
-  # away from syncing is never raced. The reap criterion is otherwise
-  # POSITIVE evidence (incomplete + names an absent Secret), never a timeout.
-  minWedgeAgeSeconds: 180
   # Harbor-proxy-pull-compliant (`*/proxy-*/*`) prefix so the whole chart
   # matches ONE kyverno anyPattern glob.
   image:

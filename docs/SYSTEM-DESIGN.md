@@ -287,9 +287,10 @@ graph LR
 - **Streams/subjects (the bus):** `catalyst.events` (K8s resource events → projector), `catalyst.billing.*`
   (e.g. `order.placed`), `catalyst.domain.*` (e.g. `verified`), `catalyst.provision.*`
   (`app`/`completed`/`failed`), `catalyst.audit`, `auth.events`.
-- **Why CQRS:** each catalyst-api replica needs its own SSE view; the projector fans JetStream events into
-  a JetStream KV read model so every replica serves a consistent, cheap live stream (the "Live state stream re-attached —
-  refreshing every 5s" banner on the Jobs/cutover pages is this pipeline).
+- **Why CQRS:** the read path is kept apart from the write path: the projector fans JetStream events into
+  a JetStream KV read model for the live stream (the "Live state stream re-attached — refreshing every 5s" banner on
+  the Jobs/cutover pages is this pipeline). The projector may run with N replicas; catalyst-api runs with one
+  (single writer, [`DOD.md`](DOD.md) §6).
 - **Continuum** consumes JetStream too (`continuum/internal/events/jetstream.go`) for DR
   switchover/health signalling.
 

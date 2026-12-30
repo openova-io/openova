@@ -47,6 +47,9 @@ catalyst-system, the committed offer every quote and order is priced from,
 GET /api/v1/commerce/offer (COMMERCE_OFFER_URL of
 templates/org-services/billing.yaml, BSS-104); its receiving side is admitted
 by baseline-allow-billing-offer of bp-catalyst-platform.
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -58,6 +61,8 @@ ingress:
     toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8081", endPort: 8087, protocol: TCP}, {port: "27017", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
@@ -108,5 +113,10 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

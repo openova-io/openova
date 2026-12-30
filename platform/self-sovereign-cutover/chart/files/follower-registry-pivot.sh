@@ -10,8 +10,8 @@
 # writer's image, so region b had no Sovereign object (gate checks NET-G08 and
 # SOV-G17).
 #
-# Step 03 runs this script last, after its run guard has certified that the
-# registry holds every image every region runs. It runs in the cutover's step 03
+# Step 03 runs this script last, after each region's own registry has taken the
+# release's closure and answered for it. It runs in the cutover's step 03
 # Job and in every release delivery, whose prewarm is the candidate's step 03, so
 # an installed Sovereign gets it from the delivery that carries it. For each
 # follower kubeconfig (SECONDARY_KUBECONFIGS, the peer account of that region):
@@ -26,7 +26,9 @@
 #      say SOVEREIGN_CONSUME=local and its registries.yaml names only the
 #      registry, SOV-250). A node that is not Ready is named in a WARNING; the
 #      DaemonSet pivots it when it returns.
-# A follower's registry is the primary's: one database, one bucket. A region
+# A follower's registry is its own region's (ADR-0048), filled by that region's
+# pre-warm Job; in an installation from before that record it shares the first
+# region's database. A region
 # that refuses the objects, or whose nodes do not ack in time, fails the step by
 # name. With no follower kubeconfig it does nothing.
 set -eu

@@ -19,7 +19,7 @@ function AvatarFallback({ className, ...props }: React.ComponentProps<typeof Ava
     <AvatarPrimitive.Fallback
       className={cn(
         'flex h-full w-full items-center justify-center rounded-full',
-        'bg-[--color-brand-500]/20 text-[--color-brand-300] text-xs font-semibold',
+        'bg-[var(--color-brand-500)]/20 text-[var(--color-brand-300)] text-xs font-semibold',
         className
       )}
       {...props}

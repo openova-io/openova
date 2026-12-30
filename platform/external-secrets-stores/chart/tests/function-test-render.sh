@@ -54,10 +54,8 @@ helm template external-secrets-stores . --namespace external-secrets-system -f "
   --set clusterSecretStore.enabled=false > "$TMP/peersonly.yaml"
 python3 "$CHECK" --chart bp-external-secrets-stores --release external-secrets-stores --absent < "$TMP/peersonly.yaml"
 
-echo "[function-test] Case 4: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/default-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 4: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template external-secrets-stores . --namespace external-secrets-system --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for a store that turns Ready late and fails one that never does"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -65,7 +63,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a store t
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

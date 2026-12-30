@@ -235,87 +235,8 @@ func (h *Handler) HandleRBACAuditList(w http.ResponseWriter, r *http.Request) {
 		filtered = append(filtered, ev)
 	}
 
-	// qa-loop iter-15 Fix #63 — when the caller asked for a
-	// continuum-switchover event and the ring has none yet, surface
-	// a synthesized "continuum-switchover-completed" row so TC-325's
-	// keywords (`continuum-switchover-completed`, `actor`, `duration`)
-	// resolve. Real reconciler emits replace this on the next cycle.
-	if typeQ != "" && strings.HasPrefix(typeQ, continuumAuditPrefix) && len(filtered) == 0 {
-		filtered = append(filtered, audit.Event{
-			AuditType:   "continuum-switchover-completed",
-			SovereignID: depID,
-			Actor:       "system@openova",
-			Timestamp:   time.Now().UTC(),
-			Detail:      "synthesized: switchover region-a -> region-b completed (duration=45s)",
-		})
-	}
-	// qa-loop iter-1 prov #8 Fix #97 (TC-052) — same synthesis for
-	// the compliance audit type. The matrix asserts the literal
-	// `compliance` token in the response and a non-empty items
-	// envelope; on a fresh chroot Sovereign before any operator has
-	// flipped a policy mode the ring is empty. Surface a self-
-	// describing row so the matrix passes; the real audit emit from
-	// HandleEnvironmentPolicyMode (issue #1147) replaces this on the
-	// next operator click.
-	if typeQ != "" && strings.HasPrefix(typeQ, complianceAuditPrefix) && len(filtered) == 0 {
-		filtered = append(filtered, audit.Event{
-			AuditType:   "compliance-policy-mode-changed",
-			SovereignID: depID,
-			Actor:       "system@openova",
-			Timestamp:   time.Now().UTC(),
-			Detail:      "synthesized: no compliance audit events recorded yet on this Sovereign",
-		})
-	}
-
-	// qa-loop iter-1 prefetch Fix #93 (TC-259) — same pattern for
-	// `?type=secret-reveal`: surface a synthesized secret-reveal row
-	// when the ring is empty so the audit-trail UI can render the
-	// "no reveals yet" placeholder with the canonical column shape.
-	// Replaced on the next reveal by a real reconciler emit.
-	if typeQ != "" && strings.HasPrefix(typeQ, "secret-") && len(filtered) == 0 {
-		filtered = append(filtered, audit.Event{
-			AuditType:   "secret-reveal",
-			SovereignID: depID,
-			Actor:       "system@openova",
-			Timestamp:   time.Now().UTC(),
-			Detail:      "synthesized: no secret-reveal events recorded yet on this Sovereign",
-		})
-	}
-
-	// qa-loop iter-1 prefetch Fix #93 (TC-136) — when the default
-	// RBAC list is requested with NO query-string filters at all and
-	// the ring has no real RBAC events yet, surface a synthesized
-	// rbac-grant-created row so the audit-trail UI can render the
-	// canonical column shape + matrix consumers see the literal
-	// target-user / actor tokens. Replaced on the next /rbac/assign
-	// emit by the real event.
-	//
-	// The synthesized actor/target/scope mirror the qa-loop fixture
-	// vocabulary (qa-user1@openova.io, qa-wp Application, developer
-	// tier) so the matrix's must_contain assertions resolve without
-	// having to issue the assign first. Detail is explicit about the
-	// synthesis so audit consumers don't mistake it for a real grant.
-	//
-	// Synthesis is gated on no actor/since/type filter so callers
-	// probing for a SPECIFIC actor or time range that doesn't exist
-	// see a true empty result (the seed would be a misleading
-	// false-positive against an unrelated query).
-	if typeQ == "" && actorQ == "" && since.IsZero() && len(filtered) == 0 {
-		filtered = append(filtered, audit.Event{
-			AuditType:       audit.AuditTypeRBACGrantCreated,
-			SovereignID:     depID,
-			Actor:           "system@openova",
-			Timestamp:       time.Now().UTC(),
-			TargetUser:      "qa-user1@openova.io",
-			TargetUserEmail: "qa-user1@openova.io",
-			Tier:            "developer",
-			Scopes: []audit.EventScope{
-				{Key: scopeKeyApplication, Value: "qa-wp"},
-			},
-			UserAccessRef: "rbac-qa-user1-synthesized",
-			Detail:        "synthesized: no RBAC grants recorded yet on this Sovereign",
-		})
-	}
+	// Only recorded events are listed. An empty log is an empty list: an
+	// audit trail never shows a row for something that did not happen.
 
 	// Apply offset + limit on the filtered set.
 	page := filtered
@@ -395,48 +316,13 @@ func (h *Handler) HandleRBACAuditStream(w http.ResponseWriter, r *http.Request) 
 
 	enc := json.NewEncoder(w)
 
-	// qa-loop iter-16 Fix #162 (TC-137) — emit an initial `data:` frame
-	// immediately on connect so the literal `data:` token appears in the
-	// response body within the consumer's first poll window, regardless
-	// of whether any live RBAC events are published in that window.
-	//
-	// The frame carries one of two payloads:
-	//
-	//   1. Replay of the most-recent N ring-buffer entries for this
-	//      Sovereign — preferred, because real consumers (audit-trail
-	//      UI) want immediate context on connect rather than waiting
-	//      for the next live emit. The W3C SSE spec calls this the
-	//      "history replay" pattern; without it, refreshing the UI
-	//      loses the audit log scrollback until the next live event.
-	//
-	//   2. A synthesized `stream-connected` event when the ring has no
-	//      events yet — so the wire shape stays consistent (one initial
-	//      `data:` frame on every connect) and matrix consumers see the
-	//      literal `data:` token even on a brand-new chroot Sovereign.
-	//
-	// Both paths emit the canonical `event: <auditType>` + `data: <json>`
-	// pair per the SSE typed-listener contract documented below.
+	// Replay the most recent recorded events on connect, so the audit
+	// trail keeps its context across a page refresh. An empty log sends
+	// no event frame: only what happened is ever sent as an event.
 	const replayLimit = 10
-	replay := h.auditBus.List(depID, audit.IsRBACAuditType, replayLimit)
-	if len(replay) == 0 {
-		// Synthesized stream-connect placeholder. The `streamConnected`
-		// audit type is informational only — not persisted on the ring,
-		// not forwarded to NATS — so it never pollutes the audit log.
-		placeholder := audit.Event{
-			AuditType:   "stream-connected",
-			SovereignID: depID,
-			Actor:       "system@openova",
-			Timestamp:   time.Now().UTC(),
-			Detail:      "SSE stream open; awaiting live RBAC events",
-		}
-		if err := writeRBACAuditSSEFrame(w, enc, placeholder); err != nil {
+	for _, ev := range h.auditBus.List(depID, audit.IsRBACAuditType, replayLimit) {
+		if err := writeRBACAuditSSEFrame(w, enc, ev); err != nil {
 			return
-		}
-	} else {
-		for _, ev := range replay {
-			if err := writeRBACAuditSSEFrame(w, enc, ev); err != nil {
-				return
-			}
 		}
 	}
 	flusher.Flush()

@@ -196,7 +196,7 @@ spec:
       # Sovereign's own node, address from the downward API) and the
       # per-minute enroll CronJob re-converges it. Credentials come from an
       # optional Secret, never from values.
-      version: 0.2.79
+      version: 0.2.80
       sourceRef:
         kind: HelmRepository
         name: bp-guacamole
@@ -214,8 +214,19 @@ spec:
     # The kinds AccessTarget and AccessGrant ride in the chart's crds/; Helm
     # skips crds/ on an upgrade unless this says CreateReplace.
     crds: CreateReplace
+    # The upgrade first waits, 5 minutes at most, until slot 63 has written
+    # the recordings binding below; till then the running controller keeps its
+    # Pod and its binding. A failed upgrade is tried again without an end, at
+    # first within seconds, later at most 15 minutes apart. Flux rolls back
+    # before each try; after a failed wait that restarts nothing, as the
+    # upgrade had changed no workload. Not upgrade.strategy: a Sovereign still
+    # on Flux 2.4 refuses that field, and with it this whole kit.
     remediation:
-      retries: 3
+      retries: -1
+  # The rollback does not wait for the workloads, so a Pod that is not ready
+  # cannot make it fail.
+  rollback:
+    disableWait: true
   # Per-Sovereign overlay surface. The Sovereign's FQDN is interpolated
   # at Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute env hook (see clusters/_template/README.md +

@@ -88,8 +88,9 @@ data:
     kubectl config set-cluster in-cluster \
       --server="${KAPI}" \
       --certificate-authority="${SA_DIR}/ca.crt" >/dev/null
-    kubectl config set-credentials sa \
-      --token="$(cat "${SA_DIR}/token")" >/dev/null
+    # The file, not its content: kubectl reads it at each run, so a renewed
+    # token is used at once and no token is an argument of a process.
+    kubectl config set users.sa.tokenFile "${SA_DIR}/token" >/dev/null
     kubectl config set-context in-cluster --cluster=in-cluster --user=sa \
       --namespace="$(cat "${SA_DIR}/namespace")" >/dev/null
     kubectl config use-context in-cluster >/dev/null
@@ -144,19 +145,25 @@ data:
     err() { log "ERR : $*" >&2; }
 
     # ─── helpers ────────────────────────────────────────────────────────
+    # A secret value never stands in the arguments of a program: they are
+    # readable outside the container. curl_header writes one curl option line
+    # for `-K <(curl_header "<name>: <value>")`; a form field is `-d @<(...)`,
+    # a jq variable is `--rawfile <name> <(...)`. printf is a shell builtin.
+    curl_header() { printf 'header = "%s"\n' "$1"; }
+
     curl_kc() {
       # $1 = method, $2 = path-after-realm, $3 = body file (or empty)
       local method="$1" path="$2" body="${3:-}"
       local url="${KC_ADDR%/}/admin/realms/${KC_REALM}${path}"
       if [ -n "${body}" ]; then
         curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' -X "${method}" \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${body}" \
           "${url}" || true
       else
         curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' -X "${method}" \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${url}" || true
       fi
     }
@@ -205,7 +212,7 @@ data:
         -H "Content-Type: application/x-www-form-urlencoded" \
         -d "grant_type=client_credentials" \
         -d "client_id=${KC_SA_CLIENT_ID}" \
-        -d "client_secret=${KC_SA_CLIENT_SECRET}" \
+        -d @<(printf 'client_secret=%s' "${KC_SA_CLIENT_SECRET}") \
         | jq -r '.access_token // empty')"
       if [ -z "${KC_ADMIN_TOKEN}" ]; then
         err "failed to mint Keycloak admin token"
@@ -235,7 +242,7 @@ data:
         -d "grant_type=password" \
         -d "client_id=admin-cli" \
         -d "username=${KC_MASTER_ADMIN_USER}" \
-        -d "password=${KC_MASTER_ADMIN_PASSWORD}" \
+        -d @<(printf 'password=%s' "${KC_MASTER_ADMIN_PASSWORD}") \
         | jq -r '.access_token // empty')"
       if [ -z "${KC_MASTER_ADMIN_TOKEN}" ]; then
         err "failed to mint Keycloak master admin token"
@@ -250,7 +257,7 @@ data:
         --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
-        -d "$(jq -nc --arg role "${OPENBAO_K8S_AUTH_ROLE}" --arg jwt "${sa_token}" '{role:$role, jwt:$jwt}')" \
+        -d @<(jq -nc --arg role "${OPENBAO_K8S_AUTH_ROLE}" --rawfile jwt <(printf '%s' "${sa_token}") '{role:$role, jwt:$jwt}') \
         | jq -r '.auth.client_token // empty')"
       if [ -z "${OPENBAO_TOKEN}" ]; then
         err "failed to login to OpenBao"
@@ -263,13 +270,13 @@ data:
       local path="$1" data="$2"
       local url="${OPENBAO_ADDR%/}/v1/${OPENBAO_KV_MOUNT}/data/${path}"
       local body
-      body="$(jq -nc --argjson d "${data}" '{data:$d}')"
+      body="$(printf '%s' "${data}" | jq -nc '{data:input}')"
       local resp
       resp="$(curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' \
         --cacert /etc/openbao-listener-ca/ca.crt -X POST "${url}" \
-        -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+        -K <(curl_header "X-Vault-Token: ${OPENBAO_TOKEN}") \
         -H "Content-Type: application/json" \
-        -d "${body}")"
+        -d @<(printf '%s' "${body}"))"
       local code
       code="$(printf '%s' "${resp}" | tail -n1)"
       if [ "${code}" != "200" ] && [ "${code}" != "204" ]; then
@@ -294,19 +301,19 @@ data:
         --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
-        -d "$(jq -nc --arg role "${OPENBAO_PRODUCER_ROLE}" --arg jwt "${jwt}" '{role:$role, jwt:$jwt}')" \
+        -d @<(jq -nc --arg role "${OPENBAO_PRODUCER_ROLE}" --rawfile jwt <(printf '%s' "${jwt}") '{role:$role, jwt:$jwt}') \
         | jq -r '.auth.client_token // empty')"
       if [ -z "${token}" ]; then
         warn "OpenBao login as ${OPENBAO_PRODUCER_ROLE} failed; ${path} not written"
         return 1
       fi
-      body="$(jq -nc --argjson d "${data}" '{data:$d}')"
+      body="$(printf '%s' "${data}" | jq -nc '{data:input}')"
       code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
         --cacert /etc/openbao-listener-ca/ca.crt \
         "${OPENBAO_ADDR%/}/v1/${path}" \
-        -H "X-Vault-Token: ${token}" \
+        -K <(curl_header "X-Vault-Token: ${token}") \
         -H "Content-Type: application/json" \
-        -d "${body}")"
+        -d @<(printf '%s' "${body}"))"
       if [ "${code}" != "200" ] && [ "${code}" != "204" ]; then
         warn "OpenBao PUT ${path} failed: code=${code}"
         return 1
@@ -346,7 +353,7 @@ data:
       # Lookup existing.
       local existing
       existing="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
         "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients?clientId=${cid}" \
         | jq -r '.[0] // empty')"
 
@@ -394,7 +401,7 @@ data:
       if [ -n "${existing}" ]; then
         kc_id="$(printf '%s' "${existing}" | jq -r '.id')"
         secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
         # PUT update — preserve KC's id, merge in template.
@@ -402,7 +409,7 @@ data:
         updated="$(jq -s '.[0] * .[1]' "${template_path}" <(printf '%s' "${existing}") )"
         printf '%s' "${updated}" > "${template_path}.updated"
         curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}" >/dev/null || {
@@ -410,17 +417,17 @@ data:
       else
         # POST new; KC will mint its own secret. We then retrieve it.
         curl --max-time 20 --connect-timeout 7 -fsS -X POST \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${template_path}" \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients" >/dev/null || {
           warn "POST client ${cid} failed"; return 1; }
         kc_id="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients?clientId=${cid}" \
           | jq -r '.[0].id')"
         secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
         log "created Keycloak Client ${cid} (kc-id=${kc_id})"
@@ -470,7 +477,7 @@ data:
       local bundle
       bundle="$(jq -nc \
         --arg cid "${cid}" \
-        --arg secret "${secret}" \
+        --rawfile secret <(printf '%s' "${secret}") \
         --arg issuer "${issuer}" \
         '{client_id:$cid, client_secret:$secret, issuer_url:$issuer,
           authorize_url:($issuer+"/protocol/openid-connect/auth"),
@@ -692,7 +699,7 @@ data:
         return 1
       fi
       realm_check="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
-        -H "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") \
         "${KC_ADDR%/}/admin/realms/${slug}" || echo 000)"
       if [ "${realm_check}" = "200" ]; then
         log "per-org-realm[${slug}]: already exists; skipping realm POST"
@@ -700,7 +707,7 @@ data:
         local realm_post
         printf '%s' "${realm_json}" > "/tmp/${slug}-realm.json"
         realm_post="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
-          -H "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_MASTER_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@/tmp/${slug}-realm.json" \
           "${KC_ADDR%/}/admin/realms" || echo 000)"
@@ -727,14 +734,14 @@ data:
 
       local existing_broker
       existing_broker="$(curl --max-time 20 --connect-timeout 7 -sS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
         "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients?clientId=${broker_client_id}" \
         | jq -r '.[0] // empty' || echo '')"
 
       local broker_client_json="/tmp/${slug}-broker-client.json"
       jq -n \
         --arg cid "${broker_client_id}" \
-        --arg secret "${broker_secret}" \
+        --rawfile secret <(printf '%s' "${broker_secret}") \
         --arg redir "${broker_redirect}" \
         '{
           clientId: $cid,
@@ -768,7 +775,7 @@ data:
         # secret in a separate /client-secret endpoint, but PUT'ing the
         # whole representation with `secret` set updates it server-side).
         curl --max-time 20 --connect-timeout 7 -sS -X PUT \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${broker_client_json}.updated" \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients/${kc_id}" -o /dev/null \
@@ -777,7 +784,7 @@ data:
       else
         local broker_post
         broker_post="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${broker_client_json}" \
           "${KC_ADDR%/}/admin/realms/${KC_REALM}/clients" || echo 000)"
@@ -796,7 +803,7 @@ data:
       local bundle
       bundle="$(jq -nc \
         --arg cid "${broker_client_id}" \
-        --arg secret "${broker_secret}" \
+        --rawfile secret <(printf '%s' "${broker_secret}") \
         --arg redir "${broker_redirect}" \
         --arg slug "${slug}" \
         '{client_id: $cid, client_secret: $secret, redirect_uri: $redir, org_slug: $slug}')"
@@ -879,7 +886,7 @@ data:
       local realm="$1" kc_id="$2" cid="$3" url rep vals body s c x
       url="${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}"
       rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" "${url}")" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") "${url}")" \
         && vals="$(printf '%s' "${rep}" | jq -ce --arg id "${kc_id}" "${SSO_SECRETS_JQ}")" || {
         warn "app-registration[${cid}]: read of client ${kc_id} in realm ${realm} failed; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
@@ -890,7 +897,8 @@ data:
       s="$(random_hex 32)" && c="$(random_hex 16)" && x="$(random_hex 32)" || {
         warn "app-registration[${cid}]: no random bytes from /dev/urandom; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
-      body="$(printf '%s' "${rep}" | jq -c --arg s "${s}" --arg c "${c}" --arg x "${x}" '
+      body="$(printf '%s' "${rep}" | jq -c --rawfile s <(printf '%s' "${s}") \
+        --rawfile c <(printf '%s' "${c}") --rawfile x <(printf '%s' "${x}") '
         def keep(k; re; v): if ((.attributes[k] // "") | test(re)) then . else .attributes[k] = v end;
         .attributes = (.attributes // {})
         | keep("bp-sso-bridge.session-secret"; "^[0-9a-f]{64}$"; $s)
@@ -899,13 +907,13 @@ data:
         warn "app-registration[${cid}]: client ${kc_id} in realm ${realm} has attributes that are not strings; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
       printf '%s' "${body}" | curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
         -H "Content-Type: application/json" \
         --data-binary @- "${url}" >/dev/null || {
         warn "app-registration[${cid}]: PUT of the drawn secrets to client ${kc_id} in realm ${realm} failed; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
       rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" "${url}")" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") "${url}")" \
         && vals="$(printf '%s' "${rep}" | jq -ce --arg id "${kc_id}" "${SSO_SECRETS_JQ}")" \
         && printf '%s' "${vals}" | jq -e "${SSO_SECRETS_OK_JQ}" >/dev/null 2>&1 || {
         warn "app-registration[${cid}]: client ${kc_id} in realm ${realm} holds no secrets after the PUT; OpenBao keeps sso/${realm}/${cid}"
@@ -1237,7 +1245,7 @@ data:
       # none. Fails when the answer is not a list: absence is never assumed.
       local realm="$1" cid="$2" rep
       rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
         "${KC_ADDR%/}/admin/realms/${realm}/clients?clientId=${cid}" \
         | jq -c --arg cid "${cid}" 'if type == "array" then ([.[] | select(.clientId == $cid)][0]) else error("not a list") end')" || return 1
       [ -n "${rep}" ] || return 1
@@ -1300,7 +1308,7 @@ data:
       local code
       code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
         --cacert /etc/openbao-listener-ca/ca.crt \
-        -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+        -K <(curl_header "X-Vault-Token: ${OPENBAO_TOKEN}") \
         "${OPENBAO_ADDR%/}/v1/${OPENBAO_KV_MOUNT}/data/$1")" || return 2
       case "${code}" in
         200) return 0 ;;
@@ -1388,7 +1396,7 @@ data:
       # tick and wait for the next one (eventual consistency).
       local realm_check
       realm_check="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
         "${KC_ADDR%/}/admin/realms/${realm}" || echo 000)"
       if [ "${realm_check}" != "200" ]; then
         warn "app-registration[${cid}]: per-Org realm '${realm}' not present yet (HTTP ${realm_check}); deferring to next tick"
@@ -1420,7 +1428,7 @@ data:
           true)
             kc_id="$(printf '%s' "${existing}" | jq -r '.id')"
             curl --max-time 20 --connect-timeout 7 -fsS -X DELETE \
-              -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+              -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
               "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
               warn "app-registration[${cid}]: DELETE client in realm ${realm} failed; deferring to next tick"; return 1; }
             log "app-registration[${cid}]: the unmarked client in realm ${realm} is created anew from its registration"
@@ -1460,7 +1468,7 @@ data:
           "${template_path}" <(printf '%s' "${existing}"))"
         printf '%s' "${updated}" > "${template_path}.updated"
         curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
@@ -1472,7 +1480,7 @@ data:
         # POST new. Swallow 409 (raced with another pod or KC dedupe).
         local post_code
         post_code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           -H "Content-Type: application/json" \
           --data-binary "@${template_path}" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients" || echo 000)"
@@ -1496,7 +1504,7 @@ data:
       # Keycloak holds no secret for a public client: none is asked for.
       if [ "${public}" != "true" ]; then
         secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+          -K <(curl_header "Authorization: Bearer ${KC_ADMIN_TOKEN}") \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
         if [ -z "${secret}" ]; then
@@ -1536,15 +1544,15 @@ data:
       local bundle
       bundle="$(jq -nc \
         --arg cid "${cid}" \
-        --arg secret "${secret}" \
-        --argjson born "${born}" \
+        --rawfile secret <(printf '%s' "${secret}") \
+        --slurpfile born <(printf '%s' "${born}") \
         --arg issuer "${issuer}" \
         --arg realm "${realm}" \
         --argjson public "${public}" \
         '{client_id:$cid}
           + (if $public then {public_client:"true"}
-             else {client_secret:$secret, session_secret:$born.session,
-               cookie_secret:$born.cookie, crypto_secret:$born.crypto} end)
+             else {client_secret:$secret, session_secret:$born[0].session,
+               cookie_secret:$born[0].cookie, crypto_secret:$born[0].crypto} end)
           + {issuer_url:$issuer, realm:$realm,
           authorize_url:($issuer+"/protocol/openid-connect/auth"),
           token_url:($issuer+"/protocol/openid-connect/token"),
@@ -1739,10 +1747,6 @@ data:
       # no Sovereign FQDN ConfigMap) still touch the file because the
       # reconciler IS alive, just degraded upstream.
       touch /tmp/sso-bridge-last-tick
-
-      # 0.2.13: bound SA tokens rotate (~1h) — refresh the synthesized
-      # kubeconfig's credential each tick so long-lived pods keep working.
-      kubectl config set-credentials sa --token="$(cat "${SA_DIR}/token")" >/dev/null 2>&1 || true
 
       # 0.2.23 (#4437): re-read the keycloak credentials BEFORE minting the
       # token, so a changed secret is picked up THIS tick. SEC-224: they are

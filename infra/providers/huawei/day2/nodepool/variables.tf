@@ -83,6 +83,20 @@ variable "node_taints" {
   }
 }
 
+# Where the region pulls from now (the Composition passes SOVEREIGN_CONSUME of
+# the region). Either this value or the inputs of the bootstrap may still say
+# origin for a while after the switch; local in one of them is enough.
+variable "sovereign_consume" {
+  type        = string
+  description = "origin or local: the region's SOVEREIGN_CONSUME at the time the node is made. local: every address in the node registry file is the Sovereign's own registry. Any other value: SOVEREIGN_CONSUME of variables decides."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = contains(["", "origin", "local"], var.sovereign_consume)
+    error_message = "sovereign_consume must be empty, origin or local."
+  }
+}
+
 # ── The join token (spec.forProvider.env, Secret catalyst-infra/k3s-join) ─────
 
 variable "k3s_token" {
@@ -205,7 +219,7 @@ variable "k3s_version" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades, as on the bootstrap workers."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 

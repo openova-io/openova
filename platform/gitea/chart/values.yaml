@@ -275,6 +275,29 @@ gitea:
     annotations:
       secret.reloader.stakater.com/reload: "gitea-admin-secret"
       configmap.reloader.stakater.com/reload: "gitea-mirror"
+    # CTL-615: git runs the hooks of ConfigMap gitea-mirror-hooks
+    # (templates/mirror-hooks.yaml): no push mirror overwrites a follower region
+    # that holds commits this Git server lacks. The path is the mountPath below;
+    # the mount is not optional, because a missing folder would switch off
+    # Gitea's own receive hooks.
+    env:
+      - name: GIT_CONFIG_COUNT
+        value: "1"
+      - name: GIT_CONFIG_KEY_0
+        value: core.hooksPath
+      - name: GIT_CONFIG_VALUE_0
+        value: /etc/gitea-mirror-hooks
+  extraVolumes:
+    - name: mirror-hooks
+      configMap:
+        name: gitea-mirror-hooks
+        defaultMode: 0555
+  # The init containers get the same environment, so they get the folder too.
+  extraInitVolumeMounts: &mirrorHooksMount
+    - name: mirror-hooks
+      mountPath: /etc/gitea-mirror-hooks
+      readOnly: true
+  extraContainerVolumeMounts: *mirrorHooksMount
   # The upstream connection test Pod gitea-test-connection — OFF (CMP-067).
   # Kit slot 10 enables the release's tests, so helm-controller creates it
   # after each install and upgrade, and it pulls busybox:latest directly with
@@ -345,6 +368,41 @@ generatedSecrets:
       data:
         username: gitea_admin
         password: "{{ .password }}"
+  # provider-pack-reader (SOV-716) — the password of the Git user
+  # platformRepos.reader.username, which may read the repositories of
+  # platformRepos.reader.repos and nothing else. The Job platform-repos sets it
+  # in Gitea (the volume git-reader), and the OpenTofu provider of namespace
+  # crossplane-system clones the modules of the Sovereign's Workspaces with it:
+  # the seed Job writes the reader copy
+  # openova/apps/crossplane-system/provider-pack-reader/e1, from which
+  # clusters/_template/infrastructure/base/provider-pack-reader.yaml makes the
+  # provider's .git-credentials. One value in every region, as above: a region
+  # that is promoted to writer makes the user with the same password.
+  provider-pack-reader:
+    delivery: synced
+    registerId: gitea-provider-pack-reader
+    epoch: 1
+    seedFrom: {name: provider-pack-reader, key: password}
+    template:
+      data:
+        password: "{{ .password }}"
+    readers:
+      - namespace: crossplane-system
+        name: provider-pack-reader
+        keys: [.git-credentials]
+        chart: bp-crossplane
+
+# openova.secrets.birthReaders (SOV-716) — the reader copies this chart's seed
+# Job writes as role secrets-birth-readers-gitea, the same list as kit slot 08
+# gives bp-openbao birthReaders for namespace gitea, which makes that role for
+# exactly these paths; a peer region's render fails when a reader of
+# generatedSecrets is missing here.
+openova:
+  secrets:
+    birthReaders:
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
 
 # secretRegions (SEC-233) — where generatedSecrets are born
 # (templates/generated-secrets.yaml). Kit slot 10 sets the three from the
@@ -360,9 +418,9 @@ secretRegions:
 # Gitea's push mirror and sync on commit. Every creation of a repository by the
 # controllers and the API makes the repository on each follower and then the
 # push mirror (core/controllers/pkg/gitea/followers.go);
-# templates/mirror-backfill-job.yaml does both once for every repository the
-# writer holds, as soon as each follower answers (the follower is reached over
-# the mesh, which comes up after the install). followers: the follower region
+# templates/mirror-backfill-job.yaml, a CronJob, does both for every repository
+# the writer holds, as soon as each follower answers (the follower is reached
+# over the mesh, which comes up after the install). followers: the follower region
 # ids, spaces between them (slot 10: SOVEREIGN_REPLICA_REGION; empty on a
 # Sovereign of one region). Nothing of it renders where platformRepos.follower
 # is true. A follower's Git server is reached through the stub Service
@@ -371,8 +429,13 @@ secretRegions:
 mirror:
   followers: ""
   image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
-  # The backfill waits for each Git server this many times, 30 seconds apart.
-  waitAttempts: 690
+  # The backfill runs at this schedule, one run at a time, and so never gives up
+  # on a follower that comes late; with everything in step a run only reads.
+  # It never pushes over a commit that only a follower holds: that run fails.
+  schedule: "*/10 * * * *"
+  # One run waits for each Git server this many times, 30 seconds apart, and
+  # then fails, so that a missing follower is seen; the next run tries again.
+  waitAttempts: 20
   # Gitea pushes again at this interval what a sync on commit did not carry.
   interval: "8h0m0s"
   # The cutover copies these into each region itself and rewrites them there
@@ -398,6 +461,18 @@ platformRepos:
   repos:
     - sovereign-regions
     - provider-pack
+  # The Git user of the OpenTofu provider (SOV-716): Gitea answers no request
+  # without a login (REQUIRE_SIGNIN_VIEW) and the repositories are private, so
+  # the clone of a Workspace's module needs one. The Job makes the user, a
+  # restricted one (it sees only what it is given), sets its password from
+  # Secret secretName (key password; a key of generatedSecrets, the render
+  # fails otherwise) and makes it a collaborator with permission read on each
+  # repository of repos, which must be repositories of the list above.
+  reader:
+    username: provider-pack-reader
+    secretName: provider-pack-reader
+    repos:
+      - provider-pack
   follower: false
   regionId: ""
   writerRegionId: ""
@@ -408,6 +483,22 @@ platformRepos:
 # CNPG Cluster creates a `gitea-pg-app` Secret, which the Gitea deployment
 # reads via a secretKeyRef for GITEA__database__PASSWD (gitea.additionalConfigFromEnvs).
 postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   cluster:
     name: gitea-pg
     # namespace defaults to .Release.Namespace (gitea)
@@ -420,7 +511,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     database: gitea
     owner: gitea
     storageSize: 5Gi

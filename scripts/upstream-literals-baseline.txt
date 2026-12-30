@@ -3,5 +3,5 @@ kit=2
 charts=140
 api=9
 controllers=6
-console=15
+console=14
 blueprints=5

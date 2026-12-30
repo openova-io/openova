@@ -1,8 +1,9 @@
 {{- /*
-The controller, as the upstream release manifest of v0.21.0 runs it, with two
-changes: every image comes through the Harbor proxy, and the host folders of
+The controller, as the upstream release manifest of v0.21.0 runs it, with three
+changes: every image comes through the Harbor proxy, the host folders of
 certificate authorities are not mounted (the controller only calls the
-Kubernetes API, whose authority its ServiceAccount carries).
+Kubernetes API, whose authority its ServiceAccount carries), and its
+anti-affinity also names its component.
 The controller reads its settings from the ConfigMap default-controller-env.
 */}}
 apiVersion: v1
@@ -60,6 +61,9 @@ spec:
                   - key: kubernetes.io/os
                     operator: In
                     values: [linux]
+        # One controller per node. The controller copies a Plan's labels onto the
+        # Pods of its Jobs, so the name alone also matches those, and they must
+        # run beside it: a region may have one control-plane node.
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
@@ -67,6 +71,9 @@ spec:
                   - key: app.kubernetes.io/name
                     operator: In
                     values: [system-upgrade-controller]
+                  - key: app.kubernetes.io/component
+                    operator: In
+                    values: [controller]
               topologyKey: kubernetes.io/hostname
       containers:
         - name: system-upgrade-controller

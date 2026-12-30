@@ -21,7 +21,10 @@ GITEA_INTERNAL_URL); after step upstream-flip the source
 controller of Flux follows that repository here, and a follower region's source controller follows it
 through gitea.<sovereign FQDN> and the gateway when the follower has no Gitea
 copy of its own; the Gitea pods of the peer
-region (their push mirrors). The CNPG operator reads the status of gitea-pg
+region (their push mirrors); the provider pod of namespace crossplane-system
+(label pkg.crossplane.io/provider=provider-opentofu), which clones the module of
+every Workspace of source Remote from the repository provider-pack at
+gitea-http.gitea.svc:3000 (allow-crossplane-system lets it out). The CNPG operator reads the status of gitea-pg
 on 8000; the kubelet probes 3000 and 8000.
 Out: Keycloak of namespace keycloak on 8080 and the sign-on endpoints of
 auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
@@ -39,6 +42,9 @@ Left denied: SSH on 2222 (Service gitea-ssh), which no route serves and no
 caller of the tree dials; github.com and every other host outside the
 Sovereign: no pod of this namespace clones from the internet (a release
 fetches the upstream from namespace catalyst and pushes it here).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.gitea.rules" }}
 ingress:
@@ -46,10 +52,14 @@ ingress:
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst}}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
@@ -71,5 +81,11 @@ egress:
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

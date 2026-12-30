@@ -59,7 +59,7 @@ slice() {
 cat >"${TMP}/stubs.sh" <<'STUBS'
 set -eu
 HARBOR_HOST="registry.${FQDN}"
-_cip="${PIN_IP}"
+_pin_ips="${PIN_IP}"
 REGISTRY_PIN_IP="${PIN_IP}"
 sleep() { :; }
 plan_line() {

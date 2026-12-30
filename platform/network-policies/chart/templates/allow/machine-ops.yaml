@@ -1,10 +1,14 @@
 {{- /*
 machine-ops: bp-machine-operations (kit slot 64, INF-160). In: the kubelet
-probes port 8081 of both controllers. Out: the API server (the controllers and
+probes port 8081 of both controllers, and the system-upgrade-controller of
+kube-system alone asks the inventory controller on 8082 for the version of the
+SSH access key (the channel of its Plan node-ssh-trust). Out: the API server (the controllers and
 the function test), the S3 gateway of SeaweedFS (the evidence bucket), and,
 while .Values.registryHost is set, that registry host on 443: the match Jobs
 fetch the vulnerability database there (vulnerabilityDb.repository of slot
-64). Two pods dial the OpenBao server on 8200 themselves, each chosen by its
+64); by its name and by the entities host and remote-node, because the
+cluster's DNS pins the name to the gateway's nodes (ADR-0048) and Cilium never
+matches a node by a DNS name. Two pods dial the OpenBao server on 8200 themselves, each chosen by its
 own labels and no other pod of the namespace: the operations controller
 destroys the enrolment credential of an ended enrol run (INF-460), and the
 inventory controller reads the access ConfigMap's credentials. The runner Jobs
@@ -33,6 +37,8 @@ egress:
 {{- with .Values.registryHost }}
   - toFQDNs: [{matchName: {{ . | quote }}}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
 pods:
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}
@@ -42,6 +48,9 @@ pods:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
         toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: inventory}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: kube-system, app.kubernetes.io/name: system-upgrade-controller, app.kubernetes.io/component: controller}}]
+        toPorts: [{ports: [{port: "8082", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
         toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]

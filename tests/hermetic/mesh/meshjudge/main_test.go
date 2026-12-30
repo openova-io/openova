@@ -570,23 +570,25 @@ func replicaSets(t *testing.T, sets ...[2]string) string {
 
 func TestOrder(t *testing.T) {
 	hr := gatewayRelease(t, nil)
+	// No proof by the definitions: they came with the HelmRelease's release.
+	defs := write(t, "defs.json", definitionsAt(t, "", nil))
 	// The start-up data's Cilium 1.19 ran before the definitions; the first 1.20 came after.
 	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T09:00:00Z", "1.19.3"}, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}, [2]string{"2026-12-01T11:00:00Z", "1.20.4"}),
-		"order", "1.20", hr), 0,
+		"order", "1.20", hr, defs), 0,
 		"ReplicaSet cilium-operator-b (Cilium 1.20.4) was created at 2026-12-01T10:05:00Z, after HelmRelease flux-system/bp-gateway-api first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z")
 	// Mutant: the latest ReplicaSet of the minor judged instead of the first (a 1.20 operator that
 	// ran before the definitions, then rolled again, would pass).
-	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T11:00:00Z", "1.20.4"}, [2]string{"2026-12-01T09:30:00Z", "1.20.4"}), "order", "1.20", hr), 1,
+	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T11:00:00Z", "1.20.4"}, [2]string{"2026-12-01T09:30:00Z", "1.20.4"}), "order", "1.20", hr, defs), 1,
 		"ReplicaSet cilium-operator-b (Cilium 1.20.4) was created at 2026-12-01T09:30:00Z, before HelmRelease")
 	// Mutant: the minor not filtered (the start-up data's 1.19 operator, older than the
 	// definitions, would fail every run) — and its converse, any minor accepted.
-	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T09:00:00Z", "1.19.3"}), "order", "1.20", hr), 1, "no ReplicaSet of the Cilium operator runs Cilium 1.20")
+	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T09:00:00Z", "1.19.3"}), "order", "1.20", hr, defs), 1, "no ReplicaSet of the Cilium operator runs Cilium 1.20")
 	// Mutant: the latest snapshot's time taken instead of the first deployment.
 	later := gatewayRelease(t, func(h map[string]any) {
 		hist := h["status"].(map[string]any)["history"].([]any)
 		hist[0].(map[string]any)["firstDeployed"] = "2026-12-01T12:00:00Z"
 	})
-	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", later), 0, "first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z")
+	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", later, defs), 0, "first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z")
 	// Mutant: a failed snapshot counted as a deployment.
 	failed := gatewayRelease(t, func(h map[string]any) {
 		h["status"].(map[string]any)["history"] = []any{
@@ -594,7 +596,7 @@ func TestOrder(t *testing.T) {
 			map[string]any{"name": "gateway-api", "namespace": "flux-system", "status": "failed", "chartName": "bp-gateway-api", "chartVersion": "1.3.2", "firstDeployed": "2026-12-01T08:00:00Z"},
 		}
 	})
-	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T09:00:00Z", "1.20.4"}), "order", "1.20", failed), 1, "before HelmRelease flux-system/bp-gateway-api first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z")
+	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T09:00:00Z", "1.20.4"}), "order", "1.20", failed, defs), 1, "before HelmRelease flux-system/bp-gateway-api first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z")
 	// Mutant: a HelmRelease that is not Ready now (or Ready for an older generation) accepted.
 	for _, cond := range []map[string]any{
 		{"type": "Ready", "status": "False", "reason": "UpgradeFailed", "observedGeneration": 4},
@@ -602,12 +604,89 @@ func TestOrder(t *testing.T) {
 	} {
 		c := cond
 		notReady := gatewayRelease(t, func(h map[string]any) { h["status"].(map[string]any)["conditions"] = []any{c} })
-		expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", notReady), 1, "HelmRelease flux-system/bp-gateway-api: Ready=")
+		expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", notReady, defs), 1, "HelmRelease flux-system/bp-gateway-api: Ready=")
 	}
 	// Mutant: a release with no deployment accepted.
 	none := gatewayRelease(t, func(h map[string]any) { h["status"].(map[string]any)["history"] = []any{} })
-	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", none), 1, "records no deployed release")
-	expect(t, call(t, "{}", "order", "1.20.4", hr), 2)
+	expect(t, call(t, replicaSets(t, [2]string{"2026-12-01T10:05:00Z", "1.20.4"}), "order", "1.20", none, defs), 1, "records no deployed release")
+	expect(t, call(t, "{}", "order", "1.20.4", hr, defs), 2)
+	expect(t, call(t, "{}", "order", "1.20", hr), 2)
+}
+
+// definitionsAt is the seven definitions as crds writes them, created and Established at 10:00:00Z,
+// when the HelmRelease first deployed, with the spec of their creation; mut changes the one named
+// target, or every one when target is "".
+func definitionsAt(t *testing.T, target string, mut func(it map[string]any)) string {
+	var list map[string]any
+	if err := json.Unmarshal([]byte(crds(t, "", "")), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range list["items"].([]any) {
+		it := raw.(map[string]any)
+		meta := it["metadata"].(map[string]any)
+		bornAt(it, "2026-12-01T10:00:00Z", "2026-12-01T10:00:00Z")
+		meta["generation"] = 1
+		if mut != nil && (target == "" || meta["name"] == target+".gateway.networking.k8s.io") {
+			mut(it)
+		}
+	}
+	return mustJSON(t, list)
+}
+
+func bornAt(it map[string]any, created, established string) {
+	it["metadata"].(map[string]any)["creationTimestamp"] = created
+	it["status"].(map[string]any)["conditions"] = []any{
+		map[string]any{"type": "NamesAccepted", "status": "True", "lastTransitionTime": created},
+		map[string]any{"type": "Established", "status": "True", "lastTransitionTime": established},
+	}
+}
+
+// TestOrderFirstBoot is a first boot that lays the definitions (09:00), installs the agent of the
+// minor (09:02) and leaves the HelmRelease to deploy its release later (10:00).
+func TestOrderFirstBoot(t *testing.T) {
+	hr := gatewayRelease(t, nil)
+	sets := replicaSets(t, [2]string{"2026-12-01T09:02:00Z", "1.20.4"})
+	early := func(it map[string]any) { bornAt(it, "2026-12-01T09:00:00Z", "2026-12-01T09:00:01Z") }
+	// one is the first boot with one more change of the definition target.
+	one := func(target string, mut func(it map[string]any)) string {
+		return write(t, "defs.json", definitionsAt(t, "", func(it map[string]any) {
+			early(it)
+			if it["metadata"].(map[string]any)["name"] == target+".gateway.networking.k8s.io" {
+				mut(it)
+			}
+		}))
+	}
+	laid := write(t, "laid.json", definitionsAt(t, "", early))
+	expect(t, call(t, sets, "order", "1.20", hr, laid), 0,
+		"ReplicaSet cilium-operator-a (Cilium 1.20.4) was created at 2026-12-01T09:02:00Z, after the 7 Gateway API definitions served v1, the last of them gatewayclasses.gateway.networking.k8s.io at 2026-12-01T09:00:01Z (laid by the first boot: HelmRelease flux-system/bp-gateway-api first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z)")
+	// The HelmRelease must still be Ready: the first boot's definitions do not stand in for it.
+	notReady := gatewayRelease(t, func(h map[string]any) {
+		h["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Ready", "status": "False", "reason": "UpgradeFailed", "observedGeneration": 4}}
+	})
+	expect(t, call(t, sets, "order", "1.20", notReady, laid), 1, "HelmRelease flux-system/bp-gateway-api: Ready=")
+	const refused = "was created at 2026-12-01T09:02:00Z, before HelmRelease flux-system/bp-gateway-api first deployed bp-gateway-api 1.3.2 at 2026-12-01T10:00:00Z, and not every Gateway API definition is proven to have served v1 by then: "
+	for _, p := range sevenDefinitions {
+		n := p + ".gateway.networking.k8s.io"
+		// The definition came after the operator.
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) { bornAt(it, "2026-12-01T09:02:01Z", "2026-12-01T09:02:02Z") })), 1,
+			refused+n+": created at 2026-12-01T09:02:01Z")
+		// It was created before the operator and served only after it.
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) { bornAt(it, "2026-12-01T09:00:00Z", "2026-12-01T09:02:02Z") })), 1,
+			refused+n+": Established at 2026-12-01T09:02:02Z")
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) { delete(it["status"].(map[string]any), "conditions") })), 1, refused+n+": not Established")
+		// It was created early in an older version and raised to the bundle's later.
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) { it["metadata"].(map[string]any)["generation"] = 2 })), 1,
+			refused+n+": created at 2026-12-01T09:00:00Z, its spec changed since (generation 2)")
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) { it["metadata"].(map[string]any)["name"] = "other" })), 1, refused+n+": no such definition")
+		expect(t, call(t, sets, "order", "1.20", hr, one(p, func(it map[string]any) {
+			for _, v := range it["spec"].(map[string]any)["versions"].([]any) {
+				v.(map[string]any)["served"] = v.(map[string]any)["name"] != "v1"
+			}
+		})), 1, refused+n+": v1 is not served")
+	}
+	// The read of the definitions failed.
+	expect(t, call(t, sets, "order", "1.20", hr, write(t, "empty.json", "")), 1, refused+"the Gateway API definitions could not be read")
+	expect(t, call(t, sets, "order", "1.20", hr, filepath.Join(t.TempDir(), "none.json")), 1, refused+"the Gateway API definitions: ")
 }
 
 func TestUnknownCommand(t *testing.T) {

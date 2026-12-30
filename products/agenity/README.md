@@ -42,7 +42,7 @@ Organization / Application / Blueprint canon.
    Claude** with the Organization's own plan (see
    [Signing in](#signing-in-the-organizations-own-plan)). The sign-in stays on
    the workspace's persistent volume.
-4. The User **chats** with the agent (Claude **Opus 4.7**, unless another model
+4. The User **chats** with the agent (Claude **Opus 5.6**, unless another model
    was picked) and asks it to "install WordPress in my org". The agent calls the
    **`create_application`** tool on the **openova MCP**, which forwards the
    workspace's tool identity to catalyst-api `POST /api/v1/org/applications`.
@@ -56,11 +56,11 @@ Organization / Application / Blueprint canon.
 
 | Concern | Wiring |
 |---|---|
-| **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 4.7 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
+| **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 5.6 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
 | **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd`: the daemon starts no agent of its own, and none watches the ones a person starts. |
-| **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. |
+| **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. With `agentPods.enabled` an agent can have a Pod of its own instead (see Operation). |
 | **openova MCP** | `CHEPHERD_EXTRA_MCP_JSON` (set by the chart) merges an `openova` MCP-server stanza into **every** spawned agent's `.mcp.json` (chepherd #4010 merge seam). A small launcher hands the tool server catalyst-api's signer key set and starts the bundled `/usr/local/bin/openova-mcp`. |
 | **Tool identity** | The tool server reads its bearer from `/var/run/agenity-tools/bearer` (`OPENOVA_MCP_BEARER_FILE`) at every call; the `tool-identity` sidecar renews that file. |
 | **Tool search** | `agent.toolSearch: false` sets `ENABLE_TOOL_SEARCH=false`, so the model is offered the openova tools up front, not only a search tool. |
@@ -104,6 +104,7 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.ttlSeconds` | `3600` | The bearer's life, 60 to 3600 s; renewed every third of it. |
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
+| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image
@@ -132,8 +133,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   StorageClass** (leave `storageClass` empty). Never local-path (#3971). The
   state claim holds the daemon's data (its database, vault, teams, skills and
   messages; the chart passes it as `--state-dir`) and the workspace home
-  (folder `claude-home`). A restart of the Pod keeps both. It ends the running
-  agent sessions, which a person starts again.
+  (folder `claude-home`). A restart of the Pod keeps both. The agents that ran
+  and their teams come back by themselves, Claude Code with its conversation.
+  Agents that ran in an image before 0.9.17 do not: a person starts them once more
+  after the update.
 - **Backups**: none. The platform copies no volume of a Pod today, so what
   must not be lost belongs in a git repository. The state claim holds session
   history and the Organization's sign-in: treat a copy of it as a credential.
@@ -143,14 +146,30 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   `chart/tests/baseline-pod-security.sh` checks each control of the level.
   Every container except the workspace's own also passes `restricted` and has a
   read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
+- **Agents in Pods of their own** (`agentPods.enabled`, off): a small program with
+  its own account creates and deletes these Pods. It may do that in the
+  namespace of the release and has no other right; the workspace has none, only a
+  token for this program that lasts 10 minutes. An agent's Pod (label
+  `app.kubernetes.io/component: agent-pod`) reaches the workspace on the port of
+  the agents' tools, where each call shows a credential, and on no other. The
+  form of these Pods and what they may call outside are held by rules of the
+  platform, not of this chart: leave the switch off where they are missing. An
+  Organization cannot turn it on: the order form (`blueprint.yaml`) refuses
+  every value under `agentPods` until the platform has both rules.
+  `chart/tests/agent-pods-render.sh` and
+  `chart/tests/agent-pods-network.sh` check it.
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
   Sovereign's Keycloak SSO (silent login). The gate asks Keycloak again every
-  5 minutes while the console is in use. When the person's session there has
-  ended, the next page load goes through the sign-in; a page that was still
-  open asks for a token until it is loaded again. The agent's openova MCP calls
-  catalyst-api with the tool identity below — never a long-lived bearer.
+  5 minutes while the console is in use, so it notices after 5 minutes at most that
+  the person's session there has ended. From then on a page load goes through the
+  sign-in, and a page that was still open closes its terminals within seconds and
+  says that the person has to sign in again and load it again (before image 0.9.17
+  it asked for a token). The gate sees a terminal only when it opens, so the daemon
+  ends each one after 15 minutes, at most a minute more, and the page connects again
+  through the gate by itself. The agent's openova MCP calls catalyst-api with the
+  tool identity below — never a long-lived bearer.
 - **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
   those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
   daemon's renewal, GitHub, GitLab and Bitbucket, and the package registries
@@ -162,7 +181,8 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   Organization adds its own hosts, such as its git server, in
   `networkPolicy.egress.extraHosts`, for port 443 only; `chart/values.yaml` lists
   what does not work until then. The person's browser alone reaches `claude.com`,
-  to sign in.
+  to sign in. With `agentPods.enabled` the workspace fetches Git for its agents,
+  so it also reaches the Organization's own Git server.
 
 ## Signing in: the Organization's own plan
 
@@ -235,5 +255,5 @@ On a fresh prov, after a User installs bp-agenity:
 1. `kubectl -n <org> get statefulset,svc,serviceaccount -l catalyst.openova.io/blueprint=bp-agenity` → all present, and **no** `ExternalSecret` or `Secret` of the workspace; the Pod becomes `Ready` (`/healthz` 200).
 2. The `tool-identity` log reads `renewed the tool bearer, valid until …`; `/var/run/agenity-tools/bearer` exists in the Pod.
 3. The Agenity console loads at `agenity.<org>.<pool>` (SSO); a person signs in to Claude with the Organization's plan, and the agent answers.
-4. Spawning the solo agent → its `.mcp.json` lists **both** tool servers, `agenity` (the runtime's own) and `openova`, and the agent was launched with `--model claude-opus-4-7`.
+4. Spawning the solo agent → its `.mcp.json` lists **both** tool servers, `agenity` (the runtime's own) and `openova`, and the agent was launched with `--model claude-opus-5-6`.
 5. Asking the agent to install an app → a new `Application` CR appears in the Org namespace, created via the openova MCP `create_application` tool, and catalyst-api's audit event `agent-token.issue` names the acting person.

@@ -74,6 +74,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total instead of 45min. Catches cnpg-webhook
   # caBundle race. See clusters/_template/bootstrap-kit/19-harbor.yaml G50 comment.
@@ -82,6 +85,9 @@ spec:
   releaseName: powerdns
   targetNamespace: powerdns
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
     - name: bp-cert-manager
     # bp-gateway-api (issue #503): chart ships an api-httproute.yaml
     # template; gateway.networking.k8s.io/v1 CRDs must be registered first.
@@ -99,6 +105,13 @@ spec:
     # release waits for both. Before them a fresh install fails with
     # `no matches for kind`, or its Secret is never written.
     - name: bp-external-secrets-stores
+    # bp-secrets-store-csi (NET-200): with an own zone and two or more regions
+    # the chart renders SecretProviderClass powerdns-zone-transfer, a kind of
+    # the Secrets Store CSI driver, in every region, and the Job that writes or
+    # copies the zone mounts the transfer key through it. Before the driver the
+    # install fails with `no matches for kind`. No cycle: the driver waits for
+    # bp-openbao, and nothing on that chain waits for this release.
+    - name: bp-secrets-store-csi
   chart:
     spec:
       chart: bp-powerdns
@@ -169,7 +182,7 @@ spec:
       #         nodePort=32015/31425 at the same time (§854 violation invisible
       #         to every source-side check).
       # 1.2.22 (#5086): render-contract regression lock (no chart behaviour change).
-      version: 1.2.52
+      version: 1.2.57
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns
@@ -219,6 +232,17 @@ spec:
   # writer's hook writes each as a LUA record over the edges of its regions,
   # the Primary first. optional: a Sovereign with no such Application has none.
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-powerdns.yaml
@@ -242,6 +266,8 @@ spec:
         namespace: flux-system
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
     api:
@@ -315,6 +341,9 @@ spec:
       name: ${SOVEREIGN_FQDN}
       lbIP: "${SOVEREIGN_LB_IP:=}"
       consoleLBIP: "${SOVEREIGN_CONSOLE_LB_IP:=}"
+      # ADR-0048: a registry per region; its public name answers the writer
+      # region alone, never the failover set of the wildcard.
+      registryPerRegion: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
     # NET-200: with the own zone delegated and two or more regions listed,
     # every zone is the same in every region: the primary region writes,
     # the others hold each zone as a Slave of the writer, whose address and

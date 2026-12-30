@@ -56,8 +56,8 @@ variable "node_labels" {
     error_message = "Every key of node_labels must be a label key ([prefix/]name, name at most 63 letters, digits, dashes, dots and underscores) and every value a label value (at most 63 such characters, starting and ending with a letter or digit, or empty)."
   }
   # The keys this module sets (<tag_key_prefix>/pool, /role, /provider and
-  # /region) are refused by a precondition of the node (main.tf): the prefix
-  # is the installation's.
+  # /region, and openova.io/region) are refused by a precondition of the node
+  # (main.tf): the prefix of the first four is the installation's.
   validation {
     condition = alltrue([for k, v in var.node_labels :
       !can(regex("^([^/]+\\.)?(kubernetes\\.io|k8s\\.io)/", k)) || can(regex("^(node|kubelet)\\.kubernetes\\.io/", k))
@@ -82,6 +82,20 @@ variable "node_taints" {
       can(regex("^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])?$", t.value))
     ])
     error_message = "Every taint of node_taints must have an effect NoSchedule, PreferNoSchedule or NoExecute, a key of label-key syntax and a value of label-value syntax (or empty)."
+  }
+}
+
+# Where the region pulls from now (the Composition passes SOVEREIGN_CONSUME of
+# the region). Either this value or the inputs of the bootstrap may still say
+# origin for a while after the switch; local in one of them is enough.
+variable "sovereign_consume" {
+  type        = string
+  description = "origin or local: the region's SOVEREIGN_CONSUME at the time the node is made. local: every address in the node registry file is the Sovereign's own registry. Any other value: SOVEREIGN_CONSUME of variables decides."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = contains(["", "origin", "local"], var.sovereign_consume)
+    error_message = "sovereign_consume must be empty, origin or local."
   }
 }
 
@@ -119,6 +133,12 @@ variable "security_group_ids_json" {
 variable "k3s_server_url" {
   type        = string
   description = "JSON object: region code to the address the region's nodes join, https://<address>:6443."
+}
+
+variable "node_label_files_json" {
+  type        = string
+  description = "JSON object: region code to the region label file its nodes read at their first boot: url, sha256 and instance_profile, the profile whose role may read it. Empty for facts recorded before the pack wrote these files: the nodes then join without the label openova.io/region and the plan warns."
+  default     = "{}"
 }
 
 variable "keypair_name" {
@@ -216,13 +236,20 @@ variable "k3s_version" {
 
 variable "registry_mirror_yaml" {
   type        = string
-  description = "Body of /etc/rancher/k3s/registries.yaml on every machine. The default sends every pull to its own registry. Empty is refused."
+  description = "Body of /etc/rancher/k3s/registries.yaml on every machine while the region consumes its origin. The default sends every pull to the registry its name names. Empty is refused."
   default     = "mirrors: {}"
   nullable    = false
   validation {
     condition     = var.registry_mirror_yaml != ""
     error_message = "registry_mirror_yaml must not be empty: it is the body of the node registry file."
   }
+}
+
+variable "variables" {
+  type        = map(string)
+  description = "The variables document of the bootstrap module (contract C5). This module reads SOVEREIGN_CONSUME, LOCAL_REGISTRY_HOST and REGISTRY_PROXY_PROJECTS_JSON of it, to build the node registry file while the region consumes its own registry."
+  default     = {}
+  nullable    = false
 }
 
 variable "resource_name_prefix" {

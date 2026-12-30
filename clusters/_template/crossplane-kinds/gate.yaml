@@ -1,0 +1,9 @@
+# Nothing reads this object. It is what the Kustomization crossplane-kinds
+# applies (kustomization.yaml in this folder says why there is one).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crossplane-kinds
+  namespace: flux-system
+data:
+  gate: The Kustomization crossplane-kinds is Ready once Crossplane's kinds can be applied.

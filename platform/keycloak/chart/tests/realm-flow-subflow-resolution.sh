@@ -153,10 +153,12 @@ check_render "per-org realms" \
 
 # ── Explicit assertions on the #4163 fix itself (sovereign realm) ──────
 echo "[#4163] asserting browser-no-idp now resolves + OTP survives"
+# The reader takes the whole render: leaving at the match closes the pipe while
+# helm still writes, and pipefail then ends the test with 141 (SIGPIPE).
 realm_json=$("$helm" template smoke "$CHART_DIR" --set sovereignFQDN="${SOV_FQDN}" 2>/dev/null \
   | python3 -c "
 import sys, yaml, json
-for d in yaml.safe_load_all(sys.stdin):
+for d in list(yaml.safe_load_all(sys.stdin)):
     if d and d.get('kind')=='ConfigMap' and 'sovereign-realm-config' in d.get('metadata',{}).get('name',''):
         print(d['data']['sovereign-realm.json']); break
 ")

@@ -11,7 +11,7 @@ spec:
   # upstream) instead of relying on bp-plane-isolation leaving the oidc-gate
   # namespace's egress open. Lockstep with platform/oidc-gate/chart +
   # the bootstrap-kit slot 13c pin.
-  version: 0.1.15
+  version: 0.1.18
   card:
     title: oidc-gate
     summary: |
@@ -35,35 +35,15 @@ spec:
   # ── Topology declaration ────────────────────────────────────────────
   # Stateless reverse-proxy instances; cookie secret is per-cluster
   # local. Per-cluster active; switchover is bp-continuum DNS flip.
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the one mode allowed without a placementSchema).
   topology:
     supported:
-      - active-passive
       - singleton
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      # Stateless oauth2-proxy instance set — no PG, no PVC, no
-      # StatefulSet. The per-cluster cookie secret is local; nothing
-      # cross-region to replicate (replication.backend: none). Failover
-      # is a bp-continuum DNS flip of the gated app's hostname to the
-      # B instance, identical to the bp-sso-bridge peer. Completes
-      # the contract the topology declaration owed (#3375 DoD-3): an
-      # HA-supported topology must carry a populated perTopology block.
-      active-passive:
-        replication:
-          backend: none
-          mode: none
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 30
-          rpoSeconds: 0
-        placement:
-          tier: ''
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

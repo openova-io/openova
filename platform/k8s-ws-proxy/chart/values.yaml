@@ -38,7 +38,7 @@ k8sWsProxy:
   # urn:openova:access:exec:<ns>:<pod>:<container> is its whole scope.
   # The listener trusts the access authority alone (the Certificate
   # <workloadName>-access-trust of the ClusterIssuer openbao-internal,
-  # its ca.crt mounted optional: where pki/ holds no intermediate the
+  # its tls.crt mounted optional: where pki/ holds no intermediate the
   # proxy accepts no client). There is no plaintext listener.
   tls:
     # Renders the cert-manager objects that issue the listener's
@@ -75,9 +75,11 @@ k8sWsProxy:
   serviceAccount:
     create: true
     name: ""
+  # One Pod per machine, 1m CPU without a session; no CPU limit, so a session
+  # takes what the machine has free (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
   resources:
     requests:
-      cpu: 50m
+      cpu: 10m
       memory: 64Mi
     limits:
       memory: 256Mi

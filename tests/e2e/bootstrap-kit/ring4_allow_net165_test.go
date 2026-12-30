@@ -101,6 +101,8 @@ var n165Edges = []n164Edge{
 	{from: "cnpg-system", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "cnpg-system", to: "org", port: 8000},
+	{from: "cnpg-system", to: "notification", port: 8000},
+	{from: "cnpg-system", to: "ate-system", port: 8000},
 	// crossplane-system: webhooks, probes, the key provider of the state.
 	{from: "entity:kube-apiserver", to: "crossplane-system", port: 9443},
 	{from: "entity:remote-node", to: "crossplane-system", port: 9443},
@@ -120,6 +122,8 @@ var n165Edges = []n164Edge{
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "entity:host", port: 443},
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "entity:remote-node", port: 443},
 	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "dns:registry." + n164FQDN, port: 443},
+	// The module of a Workspace of source Remote (SOV-716).
+	{from: "crossplane-system/pkg.crossplane.io/provider=provider-opentofu", to: "gitea", port: 3000},
 	// external-secrets-system: the webhook, the stores of both regions.
 	{from: "entity:kube-apiserver", to: "external-secrets-system", port: 10250},
 	{from: "entity:remote-node", to: "external-secrets-system", port: 10250},
@@ -155,6 +159,10 @@ var n165Edges = []n164Edge{
 	{from: n165Solver, to: "powerdns", port: 8081},
 	// openbao: the callers of plane-isolation's entry that no allow file of
 	// rings 1 to 3 names (the mirror adds the others), the peers, the gateway.
+	{from: "notification", to: "openbao", port: 8200},
+	{from: "notification", to: "openbao", port: 8202},
+	{from: "platform", to: "openbao", port: 8200},
+	{from: "platform", to: "openbao", port: 8202},
 	{from: "axon", to: "openbao", port: 8200},
 	{from: "axon", to: "openbao", port: 8202},
 	{from: "openbao", to: "openbao", port: 8200, peer: true},
@@ -274,6 +282,8 @@ var n165Unconfigured = []n164Edge{
 	{from: "org", to: "flux-system", port: 9292},
 	{from: "crossplane-system", to: "dns:xpkg.upbound.io", port: 443},
 	{from: "crossplane-system", to: "dns:ghcr.io", port: 443},
+	{from: "crossplane-system", to: "gitea", port: 3000},
+	{from: "crossplane-system/app=crossplane", to: "gitea", port: 3000},
 	{from: "crossplane-system", to: "entity:ingress", port: 443},
 	{from: "crossplane-system", to: "dns:" + n165CloudHost, port: 443},
 	{from: "crossplane-system/app=crossplane", to: "dns:" + n165CloudHost, port: 443},

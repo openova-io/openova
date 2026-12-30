@@ -242,6 +242,9 @@ clusters/<sovereign-fqdn>/
     ├── orgs/<slug>.yaml                  per-Organization Flux objects, rendered by controllers
     ├── platform/<app>.yaml               platform delivery, rendered by controllers
     ├── platform/<module>/**              every-region intent (section 2.2); modules root, policy, machine-ops
+    ├── platform/root/sovereign-wiring.yaml  ConfigMap sovereign-wiring, namespace flux-system: the values between two regions (SOV-650).
+    │                                     Before the seed the parent writes the ConfigMap; seed-repo commits it once; after the seed the
+    │                                     only writer is the Sovereign's own catalyst-api, by commit. Absent where a region has no wiring.
     ├── platform/policy/policy-values.yaml   ConfigMap compliance-policy-values, namespace flux-system (CMP-071)
     └── platform/infrastructure/<plural>/<name>.yaml   this region's infrastructure intent (section 2.2)
 ```

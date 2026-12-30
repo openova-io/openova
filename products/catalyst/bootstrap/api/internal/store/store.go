@@ -101,6 +101,11 @@ type Record struct {
 	// catalyst-api roll.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
 
+	// WipeAskedAt is the time of the first wipe request. It is never cleared:
+	// a wipe that did not finish leaves a partly destroyed cluster, and only a
+	// repeated wipe ends such a record (docs/adr/0047).
+	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
+
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
 	// (X-User-Email injected by auth.RequireSession middleware). Every
@@ -138,6 +143,43 @@ type Record struct {
 	// Custody is what the parent keeps about its custody of the child and
 	// its release (SOV-430, lifecycle/custody.go).
 	Custody Custody `json:"custody,omitzero"`
+
+	// Installation says whether every region holds the installation document
+	// of its cloud, as the parent last saw it. nil: none is on record;
+	// the hand-over notes one before the first look.
+	// The parent looks again until nothing is owed (Settled), after a restart
+	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
+	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// InstallationDelivery is one look at the installation document in every
+// region of a deployment. It is not changed after it was written.
+type InstallationDelivery struct {
+	Complete  bool                 `json:"complete"`          // every region holds the parent's documents, or the clouds require none
+	Differs   bool                 `json:"differs,omitempty"` // every region holds documents that can be read, and at least one keeps its own version
+	Documents []string             `json:"documents,omitempty"`
+	Regions   []InstallationRegion `json:"regions,omitempty"`
+	// Delivered names, per cluster id, the documents that the parent read back
+	// there once. After the hand-over such a document is the installation's
+	// own: the parent never overwrites it.
+	Delivered map[string][]string `json:"delivered,omitempty"`
+	Error     string              `json:"error,omitempty"` // why no region was looked at
+	Attempts  int                 `json:"attempts"`        // the looks so far
+	CheckedAt time.Time           `json:"checkedAt"`
+}
+
+// Settled: the parent owes no region anything. A region that keeps its own
+// version is not owed the parent's.
+func (d *InstallationDelivery) Settled() bool {
+	return d != nil && (d.Complete || d.Differs)
+}
+
+// InstallationRegion is one region of an InstallationDelivery. Detail says why
+// the region does not hold the document, or that it keeps its own version.
+type InstallationRegion struct {
+	Cluster string `json:"cluster"`
+	Held    bool   `json:"held"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // StatusReleased is the status of a child that released its parent. Its
@@ -157,6 +199,19 @@ type Custody struct {
 	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
 	StateSerial  *int64     `json:"stateSerial,omitempty"`
 	StateLineage string     `json:"stateLineage,omitempty"`
+	// MailService is the mail service the child chose at its release: "own",
+	// "parent", or "" when it did not say (ADR-0044 N9).
+	MailService string `json:"mailService,omitempty"`
+	// OperatorCredentialSame and CredentialKnownElsewhere are the parent's
+	// last comparison of the child's cloud key, by provider: with the parent's
+	// own operator credential, and with the other deployments it knows. They
+	// are saved before the first purge, which removes what they compare, and
+	// nil until then.
+	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame,omitempty"`
+	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere,omitempty"`
+	// CredentialAdopted: the child goes on with the key it was created with.
+	// No key was revoked, whatever the release body says.
+	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -295,6 +350,7 @@ type RedactedRequest struct {
 	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
 	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
 	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
+	MailMode                string                     `json:"mailMode,omitempty"`  // local, relay or parent; empty: the default of the create
 	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
 	QAOrganization          string                     `json:"qaOrganization,omitempty"`
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
@@ -307,6 +363,10 @@ type RedactedRequest struct {
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
 	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
+	// The mark of the cloud key and the fingerprint, by provider, of the key
+	// it speaks of (package cloudkeyuse); a tombstone keeps both.
+	CloudCredentialShared      *bool             `json:"cloudCredentialShared,omitempty"`
+	CloudCredentialFingerprint map[string]string `json:"cloudCredentialFingerprint,omitempty"`
 	// DNSEdgeOnly (NET-186): kept so that an apply after a restart writes the
 	// switch again; a record saved without the key restores it off.
 	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
@@ -362,6 +422,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		QATestEnabled:           req.QATestEnabled,
 		FireCutoverOnHandover:   req.FireCutoverOnHandover,
 		MailRelay:               req.MailRelay,
+		MailMode:                req.MailMode,
 		QAFixturesNamespace:     req.QAFixturesNamespace,
 		QAOrganization:          req.QAOrganization,
 		ClusterMeshName:         req.ClusterMeshName,
@@ -374,9 +435,11 @@ func Redact(req provisioner.Request) RedactedRequest {
 		OrgNames:                req.OrgNames,
 		CloudCredentialMode:     req.CloudCredentialMode,
 		CloudIdentity:           req.CloudIdentity,
-		DNSEdgeOnly:             req.DNSEdgeOnly,
-		NodeContentDigest:       req.NodeContentDigest,
-		NodeContentVersion:      req.NodeContentVersion,
+
+		CloudCredentialShared: req.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(req.CloudCredentialFingerprint),
+		DNSEdgeOnly:        req.DNSEdgeOnly,
+		NodeContentDigest:  req.NodeContentDigest,
+		NodeContentVersion: req.NodeContentVersion,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -464,6 +527,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		QATestEnabled:           r.QATestEnabled,
 		FireCutoverOnHandover:   r.FireCutoverOnHandover,
 		MailRelay:               r.MailRelay,
+		MailMode:                r.MailMode,
 		QAFixturesNamespace:     r.QAFixturesNamespace,
 		QAOrganization:          r.QAOrganization,
 		ClusterMeshName:         r.ClusterMeshName,
@@ -476,9 +540,11 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		OrgNames:                r.OrgNames,
 		CloudCredentialMode:     r.CloudCredentialMode,
 		CloudIdentity:           r.CloudIdentity,
-		DNSEdgeOnly:             r.DNSEdgeOnly,
-		NodeContentDigest:       r.NodeContentDigest,
-		NodeContentVersion:      r.NodeContentVersion,
+
+		CloudCredentialShared: r.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(r.CloudCredentialFingerprint),
+		DNSEdgeOnly:        r.DNSEdgeOnly,
+		NodeContentDigest:  r.NodeContentDigest,
+		NodeContentVersion: r.NodeContentVersion,
 	}
 }
 

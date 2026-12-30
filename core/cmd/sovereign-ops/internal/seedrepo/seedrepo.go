@@ -2,8 +2,9 @@
 //
 // seed-repo commits the root of one region into the Sovereign's own Git
 // repository, once. It reads from the region's cluster the ConfigMap
-// flux-system/sovereign-variables and each Kustomization of
-// RootKustomizations, and writes them with a kustomization.yaml that lists
+// flux-system/sovereign-variables, the ConfigMap flux-system/sovereign-wiring
+// when the region has one, and each Kustomization of RootKustomizations, and
+// writes them with a kustomization.yaml that lists
 // them into clusters/<fqdn>/regions/<region>/platform/root/, in one commit
 // of the commit library gitwrite (contract C4, scope RegionPlatform, module
 // root). <fqdn> is the value SOVEREIGN_FQDN of the ConfigMap. As contract C4
@@ -15,18 +16,22 @@
 // exists, seed-repo commits nothing, so a commit made after the seed is
 // never overwritten. When the folder holds files but no kustomization.yaml,
 // it fails and names them. It also fails, and commits nothing, when a key of
-// the ConfigMap names a secret value.
+// one of the two ConfigMaps names a secret value.
 //
-// A root Kustomization may carry an inline postBuild.substitute map: the parent
-// writes the keys of the site tunnel, the mesh and the database pair there on
-// every paired region. It is committed unchanged, on the Kustomization that
-// holds it: an inline value wins over sovereign-variables for that
-// Kustomization alone, so moving it into the ConfigMap would change the others.
+// SOV-650: sovereign-wiring holds the keys of the site tunnel, the mesh and the
+// database pair, which the parent writes on every paired region. It becomes
+// sovereign-wiring.yaml in the same commit; a region without it gets no file
+// and no line.
+//
+// A root Kustomization of an older release carries those keys in an inline
+// postBuild.substitute map instead. It is committed unchanged, on the
+// Kustomization that holds it: an inline value wins over the ConfigMaps for
+// that Kustomization alone, so moving it into one would change the others.
 // The run fails, and commits nothing, when an inline value is not a string or
 // an inline key names a secret value; the error names the key, never the value.
 //
 // The parent writes the tunnel in passes, the first with no peer, and the mesh
-// keys only when the tunnel answers in both directions. While bootstrap-kit has
+// keys only when the tunnel answers in both directions. While the region has
 // the tunnel but not the mesh key, the run is transient and commits nothing:
 // Git would keep putting an unfinished tunnel back.
 //
@@ -73,11 +78,19 @@ var RootKustomizations = []string{"bootstrap-kit", "bootstrap-kit-crs", "soverei
 var secretSuffixes = []string{"_KEY", "_TOKEN", "_PASSWORD", "_SECRET_VALUE"}
 var secretNameExceptions = []string{"RELEASE_PUBLIC_KEY_B64", "SOVEREIGN_REGION_KEY"}
 
-// dropMetadata are the metadata fields and annotations that the API server
-// or a client writes. They never go into Git.
+// dropMetadata, dropAnnotations and dropLabels are the metadata that the API
+// server, a client or the first-boot root writes. They never go into Git. The
+// annotation ssa: IfNotPresent tells the first-boot root to let go of an
+// object that exists; in Git it would make Flux skip the committed object as
+// well. wiring-requested says which wiring the Sovereign's API last asked a
+// Kustomization to reconcile for; in Git it would put an old answer back. The
+// two labels name the Kustomization that applied the live object,
+// which is not the one that applies the committed object.
 var dropMetadata = []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation",
 	"selfLink", "finalizers", "ownerReferences", "deletionTimestamp", "deletionGracePeriodSeconds"}
-var dropAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration", "reconcile.fluxcd.io/requestedAt"}
+var dropAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration", "reconcile.fluxcd.io/requestedAt",
+	"kustomize.toolkit.fluxcd.io/ssa", "catalyst.openova.io/wiring-requested"}
+var dropLabels = []string{"kustomize.toolkit.fluxcd.io/name", "kustomize.toolkit.fluxcd.io/namespace"}
 
 // Cluster reads one object of the region's cluster. It returns nil and no
 // error when the object does not exist, and an error that wraps
@@ -107,6 +120,11 @@ type seedRoot struct {
 	files                     []gitwrite.FileChange
 }
 
+// commitSummary is the first line of the seed's commit. It is fixed: gitwrite
+// refuses more than 72 characters, and the names of a Sovereign and of its
+// regions have no such limit. The trailer Seeded-Roots names the folders.
+const commitSummary = "seed-repo: write the root of each region not seeded yet"
+
 // commitRoots writes the files of every root not seeded yet in ONE commit,
 // so a seed is whole or absent. Nothing is committed when every root is
 // seeded already. The evidence names the commit and each file written, then
@@ -129,12 +147,9 @@ func commitRoots(ctx context.Context, roots []seedRoot, repo gitwrite.Repo, chan
 	if len(files) == 0 {
 		return seeded, nil
 	}
-	summary := "seed-repo: root of region " + regions[0]
-	if len(regions) > 1 {
-		summary = "seed-repo: root of regions " + strings.Join(regions, ", ")
-	}
-	ch := gitwrite.Change{Scope: gitwrite.RegionPlatform(fqdn, []string{"root"}, regions), Repo: repo, Summary: summary,
-		ChangeID: changeID, Via: gitwrite.ViaController, Files: files}
+	ch := gitwrite.Change{Scope: gitwrite.RegionPlatform(fqdn, []string{"root"}, regions), Repo: repo, Summary: commitSummary,
+		ChangeID: changeID, Via: gitwrite.ViaController, Files: files,
+		Trailers: map[string]string{"Seeded-Roots": strings.Join(dirs, ", ")}}
 	res, err := w.Commit(ctx, ch)
 	if err != nil {
 		return nil, gitError("commit "+strings.Join(dirs, ", "), err)
@@ -196,21 +211,25 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		resources = append(resources, name)
 		return nil
 	}
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
+	cm, err := cleanConfigMap("sovereign-variables", vars, changeID)
+	if err != nil {
+		return seedRoot{}, err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if namesSecret(k) {
-			return seedRoot{}, fmt.Errorf("the key %s of ConfigMap flux-system/sovereign-variables names a secret value; nothing is committed", k)
-		}
-	}
-	cm := clean(vars, changeID)
-	delete(cm, "binaryData")
-	cm["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})["kustomize.toolkit.fluxcd.io/substitute"] = "disabled"
 	if err := add("sovereign-variables.yaml", cm); err != nil {
 		return seedRoot{}, err
+	}
+	wiring, err := c.Get(ctx, "v1", "ConfigMap", "flux-system", "sovereign-wiring")
+	if err != nil {
+		return seedRoot{}, fmt.Errorf("read ConfigMap flux-system/sovereign-wiring: %w", err)
+	}
+	if wiring != nil {
+		cm, err := cleanConfigMap("sovereign-wiring", wiring, changeID)
+		if err != nil {
+			return seedRoot{}, err
+		}
+		if err := add("sovereign-wiring.yaml", cm); err != nil {
+			return seedRoot{}, err
+		}
 	}
 	cat, err := c.Get(ctx, "source.toolkit.fluxcd.io/v1", "OCIRepository", "flux-system", "catalog")
 	if err != nil {
@@ -234,8 +253,8 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		}
 		out := clean(obj, changeID)
 		if name == "bootstrap-kit" {
-			if !tunnelFinished(obj) {
-				return seedRoot{}, ops.Transient(fmt.Errorf("the site tunnel of region %s is not finished: Kustomization flux-system/%s has the inline key %s but no %s; nothing is committed",
+			if !tunnelFinished(wiring, obj) {
+				return seedRoot{}, ops.Transient(fmt.Errorf("the site tunnel of region %s is not finished: ConfigMap flux-system/sovereign-wiring, or the inline map of Kustomization flux-system/%s, has the key %s but no %s; nothing is committed",
 					region, name, tunnelEnabledKey, meshPeersKey))
 			}
 			if err := applyRings(out, data); err != nil {
@@ -251,6 +270,27 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		return seedRoot{}, err
 	}
 	return built, nil
+}
+
+// cleanConfigMap returns the ConfigMap name as it is committed: cleaned,
+// without binaryData, and with the annotation that keeps Flux from substituting
+// inside its values. It refuses a key that names a secret value.
+func cleanConfigMap(name string, obj map[string]interface{}, changeID string) (map[string]interface{}, error) {
+	data, _ := obj["data"].(map[string]interface{})
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if namesSecret(k) {
+			return nil, fmt.Errorf("the key %s of ConfigMap flux-system/%s names a secret value; nothing is committed", k, name)
+		}
+	}
+	cm := clean(obj, changeID)
+	delete(cm, "binaryData")
+	cm["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})["kustomize.toolkit.fluxcd.io/substitute"] = "disabled"
+	return cm, nil
 }
 
 // checkInline refuses an inline postBuild.substitute of the root Kustomization
@@ -283,7 +323,7 @@ func checkInline(name string, obj map[string]interface{}) error {
 	return nil
 }
 
-// The inline keys of bootstrap-kit that show how far the parent is with the site
+// The keys that show how far the parent is with the site
 // tunnel (package sitetunnel of catalyst-api): it writes the first with the
 // tunnel's first pass, the second last, when the tunnel answers both ways.
 const (
@@ -291,14 +331,23 @@ const (
 	meshPeersKey     = "CILIUM_MESH_PEERS_JSON"
 )
 
-// tunnelFinished reports whether the Kustomization bootstrap-kit has no site
-// tunnel, or one the parent has finished.
-func tunnelFinished(kit map[string]interface{}) bool {
+// tunnelFinished reports whether the region has no site tunnel, or one the
+// parent has finished. Each key is read from the ConfigMap sovereign-wiring
+// (nil when the region has none) and, where that has not the key, from the
+// inline map of the Kustomization bootstrap-kit.
+func tunnelFinished(wiring, kit map[string]interface{}) bool {
+	data, _ := wiring["data"].(map[string]interface{})
 	spec, _ := kit["spec"].(map[string]interface{})
 	postBuild, _ := spec["postBuild"].(map[string]interface{})
 	inline, _ := postBuild["substitute"].(map[string]interface{})
-	peers, _ := inline[meshPeersKey].(string)
-	return inline[tunnelEnabledKey] != "true" || peers != ""
+	value := func(key string) string {
+		if v, ok := data[key].(string); ok {
+			return v
+		}
+		v, _ := inline[key].(string)
+		return v
+	}
+	return value(tunnelEnabledKey) != "true" || value(meshPeersKey) != ""
 }
 
 // namesSecret reports whether rule 5 of contract C5 refuses the key name.
@@ -317,7 +366,7 @@ func namesSecret(key string) bool {
 }
 
 // clean returns a copy of obj without status and the fields of
-// dropMetadata and dropAnnotations, with the label
+// dropMetadata, dropAnnotations and dropLabels, with the label
 // app.kubernetes.io/managed-by flux and the annotation
 // catalyst.openova.io/change-id that every committed object carries.
 func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
@@ -336,6 +385,9 @@ func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
 	l, _ := m["labels"].(map[string]interface{})
 	for k, v := range l {
 		labels[k] = v
+	}
+	for _, k := range dropLabels {
+		delete(labels, k)
 	}
 	a, _ := m["annotations"].(map[string]interface{})
 	for k, v := range a {

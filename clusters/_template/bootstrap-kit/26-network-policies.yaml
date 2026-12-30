@@ -62,6 +62,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: network-policies
   targetNamespace: catalyst-system
@@ -81,12 +84,13 @@ spec:
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
       # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
-      version: 1.0.37
+      version: 1.0.41
       sourceRef:
         kind: HelmRepository
         name: bp-network-policies
         namespace: flux-system
-  # enabled: true renders one cluster-wide object, baseline-deny-metadata:
+  # enabled: true renders two cluster-wide objects. baseline-hubble-relay lets
+  # only the Hubble page reach the Hubble relay. baseline-deny-metadata is
   # an egress deny to the instance metadata address 169.254.169.254 for every
   # pod whose label network.openova.io/metadata-access is not "true". It puts
   # no pod under default deny, so no other path is cut. Pods on the host
@@ -118,10 +122,12 @@ spec:
   # objectStorageEndpoint: the key s3-endpoint of the Secret object-storage,
   # the key slots 19 and 34 read; read here with optional: true, so that
   # without the Secret no rule names it (slots 19 and 34 read it without):
-  # the allow files of harbor and velero let the registry and the backups
-  # reach it.
+  # the allow files of harbor, velero and shared-data let the registry, the
+  # backups and the shared databases reach it.
   # originRegistry: the registry the vulnerability-database project of
   # Harbor pulls through from (slot 19, registryProjects.origin).
+  # originProxyEndpoints: where the cutover's copy of the release reads the
+  # artifacts of other registries (slot 06a, closureCopy).
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
@@ -138,8 +144,8 @@ spec:
   # kube-system have their allow files too and are NOT in the list below
   # either: NET-166 enforces them after the same audit run, kube-system last.
   # The three values below are read by the allow files of rings 3 and 4 only.
-  # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
-  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow files
+  # providerAPICIDRs: the address ranges of the cloud's own API, the list the
+  # deny-egress hold of slot 06a reads (PROVIDER_API_CIDRS_YAML): the allow files
   # of catalyst-system, cluster-autoscaler, the disk driver and kube-system
   # (the VPC route reconciler) let the cloud's clients reach them on 443.
   # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
@@ -177,7 +183,11 @@ spec:
       - model-serving
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
+    # The parent's notification service (ADR-0045): catalyst-api alone may
+    # reach its host on 443. Empty: no rule.
+    parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
+    originProxyEndpoints: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}

@@ -25,8 +25,17 @@ cluster-A). This file renders the PRIMARY half — the Cluster KEEPS the
 instance name (so the consumer host `<instance>-rw` is unchanged) plus the
 ClusterMesh-global `-mesh` Service. The REPLICA half is replica-cluster.yaml
 (gated to side=replica), which this template skips entirely.
+
+A replica side renders no Cluster from this file at ANY time, also before the
+database pair is switched on (SOV-649). An ordinary Cluster there is issued an
+authority of its own under `<instance>-ca`, the name under which the primary
+region's authority reaches this region for the replica Cluster; the switch then
+replaces the authority under running instances and the operator trusts none of
+them. The side is known from the first render (SOVEREIGN_REGION_ROLE), so the
+region waits for the pair with no database instead of with one to throw away.
+A single-region install is side=primary and never waits.
 */ -}}
-{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) }}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.isReplicaSide" .)) }}
 {{- $ahs := eq (include "bp-postgres.activeHotStandby" .) "true" }}
 {{- /* #6149 REJOIN shape — this primary CR renders as a REPLICA CLUSTER of
      region-B. See bp-postgres.primaryDemoted. A demoted half carries NO sync
@@ -120,6 +129,11 @@ spec:
   # … is behind recovery timeline …" every 5s, forever), and on hw293
   # nothing discarded it, so shared-pg and shared-pg-b stayed dual-writable
   # on divergent timelines indefinitely (#6149).
+  #
+  # The Cluster made again is a new life of the database: the actor forces the
+  # render after its delete, the render finds no Cluster, and the archive gets a
+  # new name (bp-postgres.cnpgArchiveName). The archive of the discarded timeline
+  # stays, named in the ConfigMap `<cluster>-archives`.
   #
   # pg_rewind is deliberately NOT used: CNPG has no cross-cluster rewind
   # trigger, and a rewind's fork-point arithmetic depends on WAL-tail
@@ -218,20 +232,9 @@ spec:
       HelmReleases (65-8=57), which is why it took three walkers to trace back
       to a dangling name in this file.
 
-      The pre-flip window is what makes this reachable: renderReplicaHalf is
-      `activeHotStandby AND side=replica`, so BEFORE the crossRegion flip the
-      secondary still renders THIS singleton placeholder Cluster (deliberate,
-      #4460) — with `side` already stamped `secondary` from cloud-init. That
-      combination (side=secondary AND activeHotStandby=false) is precisely the
-      one the existing Case 4b fixture does not cover, because 4b sets
-      activeHotStandby=true and so skips this template entirely.
-
-      Dropping the reference on the replica side restores CNPG's own
-      auto-generated `<cluster>-app` credential for the THROWAWAY placeholder
-      (the pre-#5507 behaviour), which is discarded at the flip when
-      replica-cluster.yaml takes over. #5507's guarantee is untouched exactly
-      where it matters — primary and singleton, the sides that mint the role
-      Secret and hand it to real consumers.
+      That Cluster was the placeholder of a pre-flip secondary. Since SOV-649
+      no replica side renders this template at all (gate at the head of this
+      file), so the side clause below only states what the gate guarantees.
       */}}
       {{- if and $first (not (include "bp-postgres.isReplicaSide" $)) (not (include "bp-postgres.rolesRetired" $)) }}
       {{- /*
@@ -314,11 +317,10 @@ spec:
 
   PRIMARY-SIDE ONLY: these managed Services carry REAL local backends (this
   named Cluster's `-rw`/`-r` selectors), so they may render only where the
-  authoritative primary lives. On the SECONDARY side (side=secondary, which in
-  the pre-flip singleton window still renders THIS singleton Cluster) the
-  same-named aliases must be the zero-backend STUB (replica-mesh-service.yaml)
-  so the secondary's reads/writes cross the mesh to region-A — never to its own
-  local pre-flip singleton DB.
+  authoritative primary lives. On the SECONDARY side (which renders no Cluster
+  from this file) the same-named aliases are the zero-backend STUB
+  (replica-mesh-service.yaml), so the secondary's reads/writes cross the mesh
+  to region-A.
   */ -}}
   {{- /* #6753 — NOT demoted. The CNPG-managed `-mesh`/`-mesh-rw` here carry REAL
        LOCAL backends (this named `<instance>` primary), correct only while THIS
@@ -459,16 +461,23 @@ spec:
                   protocol: TCP
     {{- end }}
   {{- end }}
-  # inheritedMetadata: CNPG propagates these onto every Secret it generates
-  # (<instance>-app, <instance>-<role>, <instance>-superuser). bp-reflector
-  # requires the SOURCE Secret to carry reflection-allowed before it copies
-  # data into a DESTINATION Secret in a consumer namespace. This is the
-  # CNPG v1.24+ mechanism (#584); setting annotations on the Cluster
-  # metadata directly does NOT propagate to generated Secrets.
+  # inheritedMetadata: CNPG writes these annotations onto the credential
+  # Secrets it generates (<instance>-app, and <instance>-superuser where
+  # instance.enableSuperuserAccess is switched on). Those Secrets never leave
+  # this namespace: no workload elsewhere reads them. A consumer gets its own
+  # role's connection Secret, limited to its own namespace
+  # (templates/role-secrets.yaml), or a mounted file from OpenBao.
+  #
+  # The "false" is written out on purpose; do not delete the block. Earlier
+  # versions wrote "true" without a list of namespaces, which bp-reflector
+  # reads as EVERY namespace. CNPG only merges inherited annotations and never
+  # removes one, so without these lines an installed server keeps its "true"
+  # and all its copies. With "false" the operator corrects the source Secret
+  # and bp-reflector then deletes the copies it made.
   inheritedMetadata:
     annotations:
-      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+      reflector.v1.k8s.emberstack.com/reflection-allowed: "false"
+      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "false"
 
   postgresql:
     parameters:

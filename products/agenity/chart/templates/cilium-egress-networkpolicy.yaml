@@ -12,8 +12,9 @@ does not name stays closed.
 networkPolicy.egress.allowExternalHttps decides, for the port httpsPort:
   not set (default)  the named hosts only: networkPolicy.egress.hosts, .extraHosts
                      and the console of agenity.catalystApiUrl (the tool calls
-                     and the tool identity). values.yaml says what each host
-                     is for.
+                     and the tool identity). With agentPods.enabled also
+                     the Organization's Git server. values.yaml says what each
+                     host is for.
   true               every address, inside the cluster and outside, as this
                      chart did before it had names.
   false              no object at all.
@@ -24,9 +25,9 @@ So the DNS rule must stay with its rules.dns part, and another site behind the
 same address stays reachable. The names of the rule are the platform's: a
 name, or one leading *. or **. (platform/network-policies/chart/templates/allow).
 
-The console is a host of the platform's own gateway. A Pod may meet that
-gateway inside the cluster, where it is no address outside and no name fits:
-the entities ingress, host and remote-node, as in
+The console and the Git server are hosts of the platform's own gateway. A Pod
+may meet that gateway inside the cluster, where it is no address outside and no
+name fits: the entities ingress, host and remote-node, as in
 platform/network-policies/chart/templates/allow/grafana.yaml.
 
 networkPolicy.egress.denyCluster, off by default, closes what the Organization
@@ -108,7 +109,7 @@ spec:
             - port: {{ $egress.httpsPort | quote }}
               protocol: TCP
     {{- end }}
-    {{- if .Values.openovaMCP.enabled }}
+    {{- if or .Values.openovaMCP.enabled .Values.agentPods.enabled }}
     # The console, where the Pod meets the platform's gateway in the cluster.
     - toEntities:
         - ingress

@@ -47,11 +47,11 @@ echo "[bp-plane-isolation] B1: where the birth Job of org-services runs and what
 helm template smoke "$umbrella" --namespace catalyst-system --set global.sovereignFQDN=t01.omani.works \
   --set ingress.marketplace.enabled=true --set ingress.hosts.marketplace.host=marketplace.t01.omani.works \
   --show-only templates/org-services/org-services-secrets.yaml > "$tmp/umbrella.yaml"
-jobs="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .metadata.namespace + " " + .spec.template.metadata.labels["app.kubernetes.io/name"]' "$tmp/umbrella.yaml")"
+jobs="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .metadata.namespace + " " + .spec.template.metadata.labels["app.kubernetes.io/name"]' "$tmp/umbrella.yaml")"
 [ "$jobs" = "org-services secrets-birth" ] && pass "one birth Job, in org-services, labelled secrets-birth" || fail "the birth Jobs are '$jobs'"
-env="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR" or .name == "BAO_ROLE") | .name + "=" + .value' "$tmp/umbrella.yaml" | tr '\n' ' ')"
+env="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR" or .name == "BAO_ROLE") | .name + "=" + .value' "$tmp/umbrella.yaml" | tr '\n' ' ')"
 [ "$env" = "BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202 BAO_ROLE=secrets-birth " ] && pass "it dials openbao.openbao:8202 as role secrets-birth" || fail "its address and role are '$env'"
-birth_ns="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .metadata.namespace' "$tmp/umbrella.yaml")"
+birth_ns="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .metadata.namespace' "$tmp/umbrella.yaml")"
 [ "$birth_ns" = org-services ] || die "the birth Job's namespace is '$birth_ns', not org-services"
 
 # admitted <render file>: the namespaces openbao-default-deny admits on every port, one per line.

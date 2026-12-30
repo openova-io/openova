@@ -18,10 +18,27 @@ workerCloudInitFrom takes a dict:
 */}}
 
 {{/*
+jsonObject: a value that holds a JSON object, as JSON for fromJson. The kit
+writes it as a string, and Flux substitutes the text kustomize built, which
+holds no quotes: the object reaches the chart as a map. Both are taken; nothing
+is {}, and a text that is no JSON object fails the render.
+*/}}
+{{- define "bp-cluster-autoscaler-hcloud.jsonObject" -}}
+{{- if kindIs "map" . -}}{{- toJson . -}}
+{{- else if not . -}}{}
+{{- else -}}
+  {{- $o := fromJson (toString .) -}}
+  {{- if hasKey $o "Error" -}}{{- fail (printf "bp-cluster-autoscaler-hcloud: %q is not a JSON object: %v" (toString .) $o.Error) -}}{{- end -}}
+  {{- toJson $o -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 workerRegistries: /etc/rancher/k3s/registries.yaml as one line of JSON, the
 rule of contract C5 (Go form: upstream.Variables.RegistriesYAML; tofu form:
-local.registry_mirror_yaml_hetzner). Each proxy name lists this region's
-registry, then (while sovereignConsume is origin) its origin, with a rewrite
+local.registry_mirror_yaml_hetzner). Each proxy name lists (while
+sovereignConsume is origin) its origin, then this region's registry, which runs
+only once its Blueprint is installed (SOV-654), with a rewrite
 to its project path when that is not empty; then LOCAL_REGISTRY_HOST, then
 ORIGIN_REGISTRY_HOST (while origin, unless it is a proxy name), then "*".
 toJson sorts the keys as tofu jsonencode does.
@@ -30,17 +47,15 @@ toJson sorts the keys as tofu jsonencode does.
 {{- $w := .w -}}
 {{- $local := printf "https://%s" $w.localRegistryHost -}}
 {{- $originOn := eq (toString $w.sovereignConsume) "origin" -}}
-{{- $projects := dict -}}
-{{- if $w.registryProxyProjectsJson -}}{{- $projects = fromJson $w.registryProxyProjectsJson -}}{{- end -}}
-{{- $endpoints := dict -}}
-{{- if $w.originProxyEndpointsJson -}}{{- $endpoints = fromJson $w.originProxyEndpointsJson -}}{{- end -}}
+{{- $projects := include "bp-cluster-autoscaler-hcloud.jsonObject" $w.registryProxyProjectsJson | fromJson -}}
+{{- $endpoints := include "bp-cluster-autoscaler-hcloud.jsonObject" $w.originProxyEndpointsJson | fromJson -}}
 {{- $originHost := printf "%s://%s" $w.originRegistryScheme $w.originRegistryHost -}}
 {{- $mirrors := dict -}}
 {{- $hosts := list -}}
 {{- range $n, $p := $projects -}}
   {{- $o := default $originHost (toString (get $endpoints $n)) -}}
   {{- $ep := list $local -}}
-  {{- if $originOn -}}{{- $ep = append $ep $o -}}{{- end -}}
+  {{- if $originOn -}}{{- $ep = list $o $local -}}{{- end -}}
   {{- $m := dict "endpoint" $ep -}}
   {{- if ne (toString $p) "" -}}
     {{- $_ := set $m "rewrite" (dict "(.*)" (printf "%s/$1" $p)) -}}
@@ -54,7 +69,7 @@ toJson sorts the keys as tofu jsonencode does.
 {{- end -}}
 {{- $_ := set $mirrors (toString $w.localRegistryHost) (dict "endpoint" (list $local)) -}}
 {{- if and $originOn (not (hasKey $projects (toString $w.originRegistryHost))) -}}
-  {{- $_ := set $mirrors (toString $w.originRegistryHost) (dict "endpoint" (list $local $originHost)) -}}
+  {{- $_ := set $mirrors (toString $w.originRegistryHost) (dict "endpoint" (list $originHost $local)) -}}
 {{- end -}}
 {{- $_ := set $mirrors "*" (dict "endpoint" (list $local)) -}}
 {{- $configs := dict -}}
@@ -71,8 +86,8 @@ Only then is Secret flux-system/harbor-robot-token read.
 */}}
 {{- define "bp-cluster-autoscaler-hcloud.workerNeedsRobot" -}}
 {{- $need := false -}}
-{{- if and (eq (toString .sovereignConsume) "origin") .registryProxyProjectsJson -}}
-  {{- range $n, $p := fromJson .registryProxyProjectsJson -}}
+{{- if eq (toString .sovereignConsume) "origin" -}}
+  {{- range $n, $p := include "bp-cluster-autoscaler-hcloud.jsonObject" .registryProxyProjectsJson | fromJson -}}
     {{- if ne (toString $p) "" -}}{{- $need = true -}}{{- end -}}
   {{- end -}}
 {{- end -}}
@@ -120,6 +135,8 @@ empty token.
 {{- define "bp-cluster-autoscaler-hcloud.workerCloudInitText" -}}
 #cloud-config
 
+bootcmd:
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
@@ -128,11 +145,9 @@ packages:
   - ca-certificates
 {{ if .w.enableFail2ban }}  - fail2ban
 {{ end }}{{ if .w.enableUnattendedUpgrades }}  - unattended-upgrades
-  - apt-listchanges
 {{ end }}
 write_files:
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       PasswordAuthentication no
       KbdInteractiveAuthentication no
@@ -150,7 +165,6 @@ write_files:
 
 
 {{ if .w.enableFail2ban }}  - path: /etc/fail2ban/jail.d/catalyst-sshd.local
-    permissions: '0644'
     content: |
       [sshd]
       enabled = true
@@ -174,11 +188,10 @@ runcmd:
   - systemctl reload ssh || systemctl reload sshd || true
 {{ if .w.enableFail2ban }}  - systemctl enable --now fail2ban
 {{ end }}  - |
-    if systemctl is-active -q systemd-resolved; then
-     mkdir -p /etc/systemd/resolved.conf.d
-     printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
+    if systemctl is-active systemd-resolved; then
+     d=/etc/systemd/resolved.conf.d;mkdir -p $d;printf '[Resolve]\nDNSStubListener=no' >$d/90-no-stub.conf
+     u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
-     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi
 
@@ -186,15 +199,15 @@ runcmd:
     PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
     echo "[private-nic] waiting for private NIC to reach the CP {{ .cpPrivateIP }}..."
     for i in $(seq 1 60); do
-      if ip -4 route get {{ .cpPrivateIP }} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-        SRC=$(ip -4 route get {{ .cpPrivateIP }} | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-        echo "[private-nic] route to {{ .cpPrivateIP }} is up via src ${SRC} (iter ${i})"
-        break
-      fi
-      EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
-      if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
-        echo "[private-nic] generating netplan stanza for ${EXTRA}"
-        cat >/etc/netplan/60-private-network.yaml <<NETPLAN
+     if ip -4 route get {{ .cpPrivateIP }} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
+      SRC=$(ip -4 route get {{ .cpPrivateIP }} | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+      echo "[private-nic] route to {{ .cpPrivateIP }} is up via src ${SRC} (iter ${i})"
+      break
+     fi
+     EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
+     if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
+      echo "[private-nic] generating netplan stanza for ${EXTRA}"
+      cat >/etc/netplan/60-private-network.yaml <<NETPLAN
     network:
       version: 2
       ethernets:
@@ -204,15 +217,15 @@ runcmd:
             use-dns: false
             use-routes: false
     NETPLAN
-        chmod 0600 /etc/netplan/60-private-network.yaml
-        netplan apply || true
-      fi
-      sleep 2
+      chmod 0600 /etc/netplan/60-private-network.yaml
+      netplan apply || true
+     fi
+     sleep 2
     done
     if ! ip -4 route get {{ .cpPrivateIP }} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-      echo "[private-nic] FATAL: no route to CP {{ .cpPrivateIP }} after 120s; k3s agent join will fail" >&2
-      ip -br addr >&2
-      exit 1
+     echo "[private-nic] FATAL: no route to CP {{ .cpPrivateIP }} after 120s; k3s agent join will fail" >&2
+     ip -br addr >&2
+     exit 1
     fi
 
   - 'curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh -'

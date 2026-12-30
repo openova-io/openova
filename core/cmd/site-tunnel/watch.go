@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"strings"
 
@@ -129,6 +130,9 @@ func (h netHost) Watch(ctx context.Context, configPath string) (<-chan Event, er
 					return
 				}
 				ev = Event{Kind: EventAddress, LinkIndex: u.LinkIndex}
+				if addr, ok := netip.AddrFromSlice(u.LinkAddress.IP); ok {
+					ev.Addr = addr.Unmap()
+				}
 			case u, ok := <-routes:
 				if !ok {
 					return

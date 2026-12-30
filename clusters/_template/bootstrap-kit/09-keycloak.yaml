@@ -48,6 +48,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: keycloak
   targetNamespace: keycloak
@@ -268,7 +271,7 @@ spec:
       #   organization-controller registers; a per-Org console's sign-out no
       #   longer 400s "Invalid redirect uri" at Keycloak (a test Sovereign). Pairs with the
       #   catalyst-api end-session URL fix (public issuer + catalyst-ui + /login).
-      version: 1.5.37
+      version: 1.5.41
       sourceRef:
         kind: HelmRepository
         name: bp-keycloak
@@ -365,6 +368,14 @@ spec:
                 value:
                   configMapRef:
                     name: keycloak-admin-file
+              # SOV-635 — the switch of the second patch. It is written here and
+              # not in the values, as slot 19 does it, so that the guard
+              # kit-policies reads from the release itself that Keycloak's own
+              # database switches the second patch off, and does not take it for
+              # a patch that selects nothing.
+              - op: add
+                path: /metadata/annotations/bp-keycloak.openova.io~1database
+                value: own-cluster-${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
           # SEC-292 — with the shared database (own-cluster-false), Keycloak
           # logs in as its static role keycloak_app and reads the password as
           # file db-password of SecretProviderClass keycloak-admin (ConfigMap
@@ -496,13 +507,11 @@ spec:
       # the chart refuses it outside sovereign mode.
       statefulsetAnnotations:
         bp-keycloak.openova.io/admin-password-mount: keycloak-admin
-        # SEC-292: annotation database selects the second patch of the
-        # post-render above (own-cluster-false: the shared database); the
-        # Reloader annotation rolls Keycloak when the CSI driver mounts a new version
-        # of an object of SecretProviderClass keycloak-admin (the database
+        # SEC-292: the Reloader annotation rolls Keycloak when the CSI driver
+        # mounts a new version of an object of SecretProviderClass
+        # keycloak-admin (the database
         # password after a rotation or a region switch). bp-reloader runs with
         # its CSI integration on. One replica: Keycloak is down for the roll.
-        bp-keycloak.openova.io/database: "own-cluster-${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}"
         secretproviderclass.reloader.stakater.com/reload: keycloak-admin
       # Open banking: true adds the consent provider archive to Keycloak and
       # renders the ConfigMap realm-profile-open-banking, which the
@@ -512,6 +521,13 @@ spec:
         enabled: ${KEYCLOAK_OPEN_BANKING:=false}
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
+        # SOV-635: no disruption budget for the one Pod of this database. The
+        # chart's budget lets one Pod be away, so it protects nothing, and it
+        # offers no unhealthyPodEvictionPolicy: a Pod that is not Ready would
+        # hold the drain of its node.
+        primary:
+          pdb:
+            create: false
       externalDatabase:
         # #3629: host is a substitution var (the SAME pattern bp-gitea slot 10
         # `${SOVEREIGN_GITEA_PG_HOST:=…}` + bp-harbor slot 19

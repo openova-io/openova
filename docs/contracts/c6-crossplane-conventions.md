@@ -97,7 +97,10 @@ or `unit`.
   candidate too, as the tag `GITOPS_REVISION` when the tag is absent, each
   under `infra/providers/<pack>`, the path the module source names. It reads
   the packs from the registry `SOVEREIGN_CONSUME` names, so the repository is
-  filled before the cutover too.
+  filled before the cutover too. The version of a candidate has no tag in the
+  release repository before the promotion: until the cutover its bill of
+  materials and its packs are read beside its kit (`CATALOG_URL`), the bill at
+  the candidate's id (`RELEASE_VERSION`).
   The first package that commits a remote module (CLD-174) depends on SOV-230.
 - `spec.providerConfigRef: {kind: ClusterProviderConfig, name: cloud}`.
 - External name: `<namespace>-<resource name>`; `sovereign-base` for the base.
@@ -129,6 +132,11 @@ exists.
   the region whose cluster holds the ConfigMap), `sovereign_fqdn` and
   `deployment_id` (CLD-173; the keys and their rules are section 2.2 of
   `infra/providers/PROVIDER-INTERFACE.md`).
+- One variable of a node pool is a value of the region and no field of the
+  composite resource: `sovereign_consume`, the Flux substitute
+  `SOVEREIGN_CONSUME`. This value and the base inputs change at different
+  moments of the switch, so `local` in one of them is enough: a node made
+  after the switch asks the Sovereign's own registry alone.
 - The join token of a node pool is not a fact: it is Secret
   `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
   region from that region's agent token.
@@ -212,8 +220,11 @@ impossible.
   ProviderConfig `default` writes the file into each Workspace as its
   credential `.tofurc` (source `Filesystem`). Before the cutover the address is
   the origin, `ghcr.io/openova-io/tofu-providers`; the cutover copies the
-  packages into the Sovereign's registry and moves the address there (SOV-343);
-  SOV-240 writes it in the two-key form.
+  packages into the Sovereign's registry and moves the host there (SOV-343).
+- The path is one value for the origin, the release's list, the copy and every
+  reader. The release writes the path of its own list into the ConfigMap
+  `flux-system/sovereign-release`, which wins over the variables document: a
+  document written before this default still says `tofu-providers`.
 - The packages are listed, each with the digest of its OCI index, in the
   ConfigMap `crossplane-system/opentofu-providers`, which
   `tools/guards/cmd/tofu-providers/write-list.sh` writes from each pack's

@@ -13,6 +13,7 @@ locals {
   subnets = try(tomap(jsondecode(var.subnet_ids_json)), {})
   groups  = try(tomap(jsondecode(var.security_group_ids_json)), {})
   servers = try(tomap(jsondecode(var.k3s_server_url)), {})
+  labeled = try({ for code, f in jsondecode(var.node_label_files_json) : code => { url = f.url, sha256 = f.sha256, instance_profile = f.instance_profile } }, {})
   entries = { for r in var.regions : r.code => r }
 
   region_known = alltrue([for m in [local.subnets, local.groups, local.servers] : lookup(m, var.region_code, "") != ""]) && contains(keys(local.entries), var.region_code)
@@ -20,6 +21,10 @@ locals {
   subnet = lookup(local.subnets, var.region_code, "")
   group  = lookup(local.groups, var.region_code, "")
   server = lookup(local.servers, var.region_code, "")
+
+  # The region label file of the pack (../../first-boot.tf), the one the
+  # bootstrap workers read; null when the facts are older than that file.
+  label_file = lookup(local.labeled, var.region_code, null)
 
   # The zone of the region's subnet, the zone of every instance on it and its
   # zone label, as on the bootstrap workers; a zone given must be that zone.
@@ -39,11 +44,13 @@ locals {
     "${local.tag_key_prefix}/deployment" = var.deployment_id
     "${local.tag_key_prefix}/sovereign"  = var.sovereign_fqdn
   }
-  reserved_label_keys = [for k in ["pool", "role", "provider", "region"] : "${local.tag_key_prefix}/${k}"]
+  reserved_label_keys = concat([for k in ["pool", "role", "provider", "region"] : "${local.tag_key_prefix}/${k}"], ["openova.io/region"])
 
   # The pool's labels and those this module sets (and node_labels may not
   # name); the role, region and zone labels are the template's, as on the
-  # bootstrap workers, and the region label is the pack's canonical one.
+  # bootstrap workers. The label the platform selects a region by is
+  # openova.io/region: its key names the product, which user data may not, so
+  # it comes from the region label file and not from here.
   labels = merge(var.node_labels, {
     "${local.tag_key_prefix}/provider" = "aws"
     "${local.tag_key_prefix}/region"   = "aws-${var.region_code}-rtz-prod"
@@ -51,6 +58,24 @@ locals {
   })
   label_args = [for k in sort(keys(local.labels)) : "${k}=${local.labels[k]}"]
   taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
+
+  # The node registry file. While the region consumes its origin it is the body
+  # given (registry_mirror_yaml). The switch goes one way, so one value that says
+  # local, the region's or the document's, is enough: then every address is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has no rewrite here: its
+  # rule names the product, which user data may not. The Sovereign's own images
+  # lie in its registry under the path they have there; any other image of that
+  # host waits until the node's pivot has written the full rule.
+  consume_local = contains([var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", "")], "local")
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = { "(.*)" = "${p}/$1" } } : k => v if p != "" && n != "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
 
   # Comment lines are dropped, as for the bootstrap workers, so the bytes EC2
   # receives are the bytes the precondition measures.
@@ -63,7 +88,9 @@ locals {
     k3s_token            = var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
+    registry_mirror_yaml = local.registry_mirror_yaml
+    label_url            = try(local.label_file.url, "")
+    label_sha256         = try(local.label_file.sha256, "")
     machine_resolver     = ""
     label_key_prefix     = local.tag_key_prefix
     state_dir            = local.state_dir
@@ -126,6 +153,9 @@ resource "aws_instance" "node" {
 
   key_name = var.keypair_name != "" ? var.keypair_name : null
 
+  # The workers' identity, with which the node reads its region label file.
+  iam_instance_profile = try(local.label_file.instance_profile, null)
+
   # As on the bootstrap workers: pod addresses cross the cloud network.
   source_dest_check = false
 
@@ -162,8 +192,12 @@ resource "aws_instance" "node" {
       condition     = length(local.user_data) <= local.user_data_limit_bytes
       error_message = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
     }
-    # The keys of the installation's prefix this module sets itself; the
-    # prefix is the installation's, so a variable validation cannot name them.
+    precondition {
+      condition     = !local.consume_local || local.own_registry != ""
+      error_message = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+    }
+    # The keys this module sets itself; the prefix of most is the
+    # installation's, so a variable validation cannot name them.
     precondition {
       condition     = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
       error_message = "node_labels must not set ${join(", ", local.reserved_label_keys)}: this module sets them."
@@ -176,5 +210,15 @@ resource "aws_instance" "node" {
       condition     = length(data.aws_route_table.cloud) == 0 || local.route_table_present - local.route_table_own + var.replicas <= var.route_table_route_quota
       error_message = "The region's routed table holds ${local.route_table_present} routes, ${local.route_table_own} of them this pool's; ${var.replicas} nodes would take it to ${local.route_table_present - local.route_table_own + var.replicas}, above the ${var.route_table_route_quota} it may hold (the cloud account's quota Routes per route table, route_table_route_quota): this pool may have at most ${max(0, var.route_table_route_quota - (local.route_table_present - local.route_table_own))} nodes unless the account's quota is raised and route_table_route_quota with it."
     }
+  }
+}
+
+# Facts recorded before the pack wrote region label files hold none. A pool
+# then joins as before, and its nodes take no pod that is bound to the region
+# by the label openova.io/region. A region the facts do not name is refused.
+check "region_label_file" {
+  assert {
+    condition     = var.replicas == 0 || !local.region_known || local.label_file != null
+    error_message = "The facts hold no region label file (node_label_files_json) for ${var.region_code}: the nodes of this pool join without the label openova.io/region, and no pod that requires it is placed on them. Apply the pack of this release to the region, which writes the file and the fact."
   }
 }

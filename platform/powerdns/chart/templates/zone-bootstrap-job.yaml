@@ -46,7 +46,10 @@ serves, the own zone and each pool zone, is the same in every region. One
 region writes (the region regions.writer names, ADR-0027 R4, else role
 primary, the network registry's first region); every
 other region holds each zone as a Slave of the writer's address on port 53,
-filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. Its
+filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. A zone of
+its own that such a region already holds (it was installed as a single region,
+or was the writer) is removed once the writer answers for that zone, and then
+created as a Slave: a changed kind alone would keep the old content. Its
 secret is its own credential, never computed from the API key or anything
 else: the store entry zone-transfer-key (values.yaml generatedSecrets), one
 random value the primary region's seed Job writes into every region's store
@@ -75,7 +78,15 @@ writer's first, so a resolver gets the first region whose port 443 answers.
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
 {{- $reg := .Values.regions | default dict }}
 {{- $regionList := list }}
-{{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
+{{- /* The kit slot quotes ${SOVEREIGN_REGIONS_JSON}, but Flux writes the
+resource as YAML again before it substitutes, so the quotes are gone and the
+list arrives as a list; a value set by hand is a JSON string. Anything else
+fails the render: a list that cannot be read is never one region, which would
+expect one name server where the parent refers the zone to one per region. */}}
+{{- $raw := $reg.json | default "" }}
+{{- if kindIs "string" $raw }}{{- $raw = trim $raw }}{{- if $raw }}{{- $raw = mustFromJson $raw }}{{- end }}{{- end }}
+{{- if kindIs "slice" $raw }}{{- $regionList = $raw }}
+{{- else if $raw }}{{- fail (printf "regions.json is not a JSON list of regions but a %s" (kindOf $raw)) }}{{- end }}
 {{- $regionCount := max 1 (len $regionList) }}
 {{- $multi := and $delegated (gt (int $regionCount) 1) }}
 {{- /* ADR-0027 R4: the zone writer is the region the writer value names
@@ -86,8 +97,12 @@ first-boot role decides only where the writer value is not set. */}}
 {{- /* An item of regions.json is a region object (cloudRegion) or a bare
 region id, as generated-secrets.yaml reads it (NET-200). */}}
 {{- $regionIds := list }}
-{{- range $regionList }}
-{{- if kindIs "map" . }}{{- $regionIds = append $regionIds (.cloudRegion | default "" | toString | trim) }}{{- else }}{{- $regionIds = append $regionIds (. | toString | trim) }}{{- end }}
+{{- range $i, $item := $regionList }}
+{{- $id := $item | default "" }}
+{{- if kindIs "map" $item }}{{- $id = $item.cloudRegion | default "" }}{{- end }}
+{{- $id = $id | toString | trim }}
+{{- if not $id }}{{- fail (printf "regions.json: element %d of the region list names no region (cloudRegion)" $i) }}{{- end }}
+{{- $regionIds = append $regionIds $id }}
 {{- end }}
 {{- $writerIndex := -1 }}
 {{- range $i, $id := $regionIds }}
@@ -117,6 +132,12 @@ never loses its writer to a wrong value. */}}
 {{- end }}
 {{- end }}
 {{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
+{{- /* ADR-0048: with a registry per region its public name answers the writer
+region alone; in a cluster the name is pinned to the region's own gateway. */}}
+{{- $registryAddress := "" }}
+{{- if and $entry $dz.registryPerRegion (gt (len $registry.regions) $writerIndex) }}
+{{- $registryAddress = toString (default "" (index $registry.regions $writerIndex).edgeAddress) }}
+{{- end }}
 {{- /*
 SEC-252: each region's own name bao-<region>.<zone> points at that region's
 edge address, so a secondary's OpenBao reaches the primary's root and the
@@ -159,7 +180,7 @@ not written. Only the zone writer writes them. */}}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
-ServiceAccount + Role for the Job.
+ServiceAccount + Role for the hook Job and for the zone Job of each region.
 
 The Job needs read access to the powerdns-api-credentials Secret so
 it can pull the X-API-Key into the curl call. We give it a dedicated
@@ -168,6 +189,14 @@ posture is clearly bounded — the SA can read ONE Secret in ONE
 namespace and nothing else. With two or more regions (NET-200) the
 CSI driver also reads, as this SA, the store entry zone-transfer-key
 (scope sa: mounted/<namespace>/sa/powerdns-zone-bootstrap/...).
+
+These three are ordinary objects of the release, no hooks. The zone Job of a
+region (powerdns-zone-writer, powerdns-zone-replica) is an ordinary Job that
+may wait across an upgrade, and Helm deletes a hook object and makes it again
+on every upgrade: a pod of that Job would then hold a token of an account
+that is gone. The hook Job finds them all the same: Helm applies every
+ordinary object before it runs a post-install or post-upgrade hook.
+tests/hooked-account-render.sh holds both.
 */}}
 apiVersion: v1
 kind: ServiceAccount
@@ -176,11 +205,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -189,11 +213,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
@@ -214,11 +233,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 subjects:
   - kind: ServiceAccount
     name: powerdns-zone-bootstrap
@@ -245,7 +259,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "5"
@@ -273,7 +286,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
 spec:
   provider: openbao
   parameters:
@@ -335,8 +347,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "bp-powerdns.labels" . | nindent 8 }}
-        catalyst.openova.io/component: zone-bootstrap
+        {{- include "bp-powerdns.zoneJobPodLabels" . | nindent 8 }}
     spec:
       # Fix #144-followup: switched OnFailure → Never. The inner
       # poll-for-API-ready loop now owns the wait budget (bounded by
@@ -409,6 +420,8 @@ spec:
               value: {{ default "" $dz.consoleLBIP | quote }}
             - name: DELEGATED_ZONE_TTL
               value: {{ default 300 $dz.ttl | quote }}
+            - name: DELEGATED_ZONE_NEGATIVE_TTL
+              value: {{ default 60 $dz.negativeTtl | quote }}
             # An install waits for the parent's delegation; an upgrade reads it once.
             - name: DELEGATION_WAIT
               value: {{ ternary "true" "false" .Release.IsInstall | quote }}
@@ -419,6 +432,11 @@ spec:
             # NET-200: the regions' edge addresses, the writer's first.
             - name: ENTRY_SETS
               value: {{ join "," $edges | quote }}
+            {{- end }}
+            {{- if $registryAddress }}
+            # ADR-0048: the writer region's edge address, for registry.<zone>.
+            - name: REGISTRY_ADDRESS
+              value: {{ $registryAddress | quote }}
             {{- end }}
             {{- if $baoHosts }}
             # SEC-252: "<region>=<edge address>" per region, for bao-<region>.
@@ -605,10 +623,10 @@ spec:
               # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
               #
               # values.yaml delegatedZone, the parent delegates the zone. It has one name
-              # server, ns1.<zone>, the name the parent writes
-              # (provisioner/delegation.go). At creation it gets its SOA
+              # server per region, ns1.<zone> to ns<N>.<zone>, the names the parent
+              # writes (provisioner/delegation.go). At creation it gets its SOA
               # and its front doors; a zone that exists keeps its records and
-              # gets its NS set again. Then the glue of the parent's referral
+              # gets its NS set and its SOA again. Then the glue of the parent's referral
               # becomes the address of each name server in the zone. With one
               # region an install (DELEGATION_WAIT true) waits here for that
               # referral until 30 s before the Job's deadline and fails without
@@ -624,7 +642,10 @@ spec:
                 ns_records="${ns_records:+${ns_records},}$(rec "${n}")"
                 ns_names="${ns_names:+${ns_names},}\"${n}\""
               done
-              front="$(rr "${zone}." SOA "$(rec "ns1.${zone}. hostmaster.${zone}. 1 10800 3600 604800 ${ttl}")")"
+              # soa <serial>: the SOA whose TTL and last field are both the
+              # negative TTL.
+              soa() { ttl="${DELEGATED_ZONE_NEGATIVE_TTL}" rr "${zone}." SOA "$(rec "ns1.${zone}. hostmaster.${zone}. $1 10800 3600 604800 ${DELEGATED_ZONE_NEGATIVE_TTL}")"; }
+              front="$(soa 1)"
               if [ -n "${LB_IP}" ]; then
                 front="${front},$(rr "${zone}." A "$(rec "${LB_IP}")"),$(rr "*.${zone}." A "$(rec "${LB_IP}")")"
               fi
@@ -643,8 +664,19 @@ spec:
                   echo "  [OK]  zone ${zone} created, name servers${expected}"
                   ;;
                 409|412)
-                  echo "  [OK]  zone ${zone} exists (HTTP ${code}); its NS set is written again:${expected}"
-                  patch_zone "$(rr "${zone}." NS "${ns_records}")"
+                  echo "  [OK]  zone ${zone} exists (HTTP ${code}); its NS set and SOA are written again:${expected}"
+                  # The server counts the serial up from the one in the SOA it is
+                  # given: a lower one than the zone has would stop the transfer to
+                  # the other regions.
+                  printf 'header = "X-API-Key: %s"\n' "${key}" | curl -K - --silent --show-error \
+                    --output /tmp/zone-resp --max-time 10 "${api}/api/v1/servers/localhost/zones/${zone}.?rrsets=false"
+                  serial=$(sed -n 's/.*"serial": *\([0-9][0-9]*\).*/\1/p' /tmp/zone-resp | head -n 1)
+                  if [ -z "${serial}" ]; then
+                    echo "  [FAIL] the name server does not say the serial of zone ${zone}:"
+                    cat /tmp/zone-resp
+                    exit 1
+                  fi
+                  patch_zone "$(rr "${zone}." NS "${ns_records}"),$(soa "${serial}")"
                   ;;
                 *)
                   echo "  [FAIL] zone ${zone} HTTP ${code}:"
@@ -662,6 +694,12 @@ spec:
               lua="$(rec "A \\\"ifportup(443, {${ENTRY_SETS}})\\\"")"
               patch_zone "$(del "${zone}."),$(del "*.${zone}."),$(rr "${zone}." LUA "${lua}"),$(rr "*.${zone}." LUA "${lua}")"
               echo "  [OK]  ${zone} and *.${zone} fail over by port 443 over ${ENTRY_SETS}"
+              {{- end }}
+              {{- if $registryAddress }}
+              # ADR-0048: each region has a registry of its own, so its name
+              # answers one region, never the failover set of *.<zone>.
+              patch_zone "$(rr "registry.${zone}." A "$(rec "${REGISTRY_ADDRESS}")")"
+              echo "  [OK]  registry.${zone} answers ${REGISTRY_ADDRESS}"
               {{- end }}
               {{- if $baoHosts }}
               # SEC-252: bao-<region>.<zone> answers that region's own edge
@@ -738,9 +776,10 @@ these names (SEC-252); without them a pair is never meshed.
 
 Its name carries the hash of its spec: a change makes a new Job, never a patch
 of a Job's template, which the API server refuses. It has a service account of
-its own, because the one above is a hook object that every upgrade deletes,
-and with it the token of a Job that still waits. The label zone-bootstrap of
-its pod admits it to the API server (platform/network-policies, powerdns).
+its own, which may read that one ConfigMap and nothing else: not the store entry
+of the zone-transfer key, which belongs to the account above. The label
+zone-bootstrap of its pod admits it to the API server (platform/network-policies,
+powerdns).
 */}}
 {{- $namesSpec := include "bp-powerdns.regionNamesSpec" (dict "ctx" . "ids" $regionIds "zone" (trimSuffix "." (toString $dz.name)) "ttl" (default 300 $dz.ttl)) }}
 ---
@@ -806,20 +845,30 @@ with it, then waits for the parent's delegation and writes the glue. In every
 other region (powerdns-zone-replica) it waits for the writer's address, which
 the render may not know, and for the key, which the writer's region puts into
 this region's store once it can log in there; then it holds each zone and ends
-when each has arrived. Neither wait has an end: the parent delegates the zone
-only when the name server of every region answers, and without the delegation
-no region gets a public certificate. No hook, for the reason given above for
+when each has arrived. The waits for the address, for the key and for the
+delegation have no end: the parent delegates the zone only when the name server
+of every region answers, and without the delegation no region gets a public
+certificate. A copy's wait for the zones themselves ends a try with a failure
+that says why, zoneBootstrap.arrivalSeconds after the writer was known, and the
+Job tries again as often as its backoff allows. No hook, for the reason given above for
 the region names, whether or not the render knows the network registry; its
 name carries its spec's hash for the same reason as there.
 
 It runs as the hook Job's service account because the store entry of the key
-belongs to that one. An upgrade recreates that account and ends its tokens:
-a Job that still reads the registry then ends its pod and the next one gets a
-new token.
+belongs to that one. That account outlives an upgrade, and so does the token of
+a Job that still waits. Where the API server refuses the token all the same
+(401), the Job ends its pod and the next one gets a new token.
+
+The annotation zone-account of its pod says that this account is an object of
+the release. It is there for its effect on the hash: a release from before it had
+the account as a hook, and a pod of such a release may hold the token of an
+account that is gone, which it cannot end by itself while it waits at the mount.
+The upgrade to this shape therefore makes a new Job in every region and removes
+the old one with its pod. A Job that was done runs once more and finds its state.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
-{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
+{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "self" $self "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
 {{- if $secondary }}
 ---
 # The one ConfigMap of flux-system the Job reads.
@@ -882,11 +931,7 @@ backoffLimit: {{ $zb.backoffLimit | default 6 }}
 template:
   metadata:
     labels:
-      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
-      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
-      app.kubernetes.io/managed-by: flux
-      catalyst.openova.io/blueprint: bp-powerdns
-      catalyst.openova.io/component: zone-bootstrap
+      {{- include "bp-powerdns.zoneJobPodLabels" .ctx | nindent 6 }}
   spec:
     restartPolicy: OnFailure
     serviceAccountName: powerdns-region-names
@@ -1145,14 +1190,51 @@ fi
 {{- define "bp-powerdns.replicateShell" -}}
 # ─── Two or more regions: one writer, the others Slaves (NET-200)
 {{ include "bp-powerdns.callShell" . }}
+# key_call <method> <path> <body> <code>...: one API call about a key,
+# which passes with one of the codes, left in ${code}. The answer holds
+# the secret, so a failure says the code and never the answer. The API key
+# and the body reach curl on its standard input, never as an argument,
+# which the process list of the machine would show.
+key_call() {
+  method="$1"; path="$2"; body="$3"; shift 3
+  code=$({
+      printf 'header = "X-API-Key: %s"\n' "${key}"
+      [ -z "${body}" ] || printf 'data = "%s"\n' "$(printf '%s' "${body}" | sed 's/["\\]/\\&/g')"
+    } | curl -K - --silent --show-error --output /tmp/key-resp --write-out '%{http_code}' --max-time 10 \
+    -X "${method}" -H "Content-Type: application/json" "${api}/api/v1/servers/localhost${path}")
+  for c in "$@"; do [ "${code}" != "$c" ] || return 0; done
+  echo "  [FAIL] ${method} ${path} HTTP ${code}"
+  return 1
+}
+# read_key <name>: ${held_key} is absent, wanted or other.
+read_key() {
+  key_call GET "/tsigkeys/$1." "" 200 404
+  held_key=absent
+  [ "${code}" != 404 ] || return 0
+  held_key=other
+  answer="$(tr -d '\\ \n\r' < /tmp/key-resp)"
+  rm -f /tmp/key-resp
+  case "${answer}" in *'"algorithm":"hmac-sha256"'*|*'"algorithm":"hmac-sha256."'*) ;; *) return 0 ;; esac
+  case "${answer}" in *"\"key\":\"${tsecret}\""*) held_key=wanted ;; esac
+}
 # install_key <name> <file>: a TSIG key, its own store entry, the
-# same in every region, mounted as a file.
+# same in every region, mounted as a file. The key is read first and
+# written only when it is not the wanted one. The name server cannot
+# overwrite a key: its PUT inserts a row, which the database refuses
+# (HTTP 500) while a key of that name and algorithm stands. So another
+# key is removed and created again in two calls; an update or transfer
+# refused between them is asked for again by its sender. What stands
+# at the end is read, so a second pod that wrote it first is no failure.
 install_key() {
   tsecret="$(cat "$2")"
   [ -n "${tsecret}" ] || { echo "  [FAIL] $2 is empty"; exit 1; }
-  tk="{\"name\":\"$1\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
-  call POST /tsigkeys "${tk}"
-  call PUT "/tsigkeys/$1." "${tk}"
+  read_key "$1"
+  [ "${held_key}" != wanted ] || return 0
+  [ "${held_key}" != other ] || key_call DELETE "/tsigkeys/$1." "" 204 404
+  key_call POST /tsigkeys "{\"name\":\"$1\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}" 201 409
+  read_key "$1"
+  [ "${held_key}" = wanted ] || { echo "  [FAIL] the key $1 is ${held_key} after it was written"; return 1; }
+  echo "  [OK]  the key $1 is installed"
 }
 # The key of transfers and updates, and the key of the certificate
 # challenges, which signs updates only.
@@ -1160,7 +1242,9 @@ tsig="${TSIG_KEY_NAME}"
 install_key "${tsig}" "${TSIG_KEY_FILE}"
 install_key "${CHALLENGE_KEY_NAME}" "${CHALLENGE_KEY_FILE}"
 # replicate <zone>: the writer serves the zone as its Master,
-# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS, which
+# no other region may transfer, and first marks an older zone of its
+# own (mark_own, which only a secondary's Job has).
 # Both accept updates signed with either key from UPDATE_FROM; a
 # secondary forwards them to the writer.
 replicate() {
@@ -1168,7 +1252,8 @@ replicate() {
   if [ "${ZONE_ROLE}" = writer ]; then
     call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
   else
-    slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+    slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"],\"master_tsig_key_ids\":[]"
+    mark_own "${z}"
     call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
     call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
   fi
@@ -1190,15 +1275,13 @@ backoffLimit: {{ $zb.backoffLimit | default 6 }}
 template:
   metadata:
     labels:
-      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
-      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
-      app.kubernetes.io/managed-by: flux
-      catalyst.openova.io/blueprint: bp-powerdns
-      catalyst.openova.io/component: zone-bootstrap
+      {{- include "bp-powerdns.zoneJobPodLabels" .ctx | nindent 6 }}
     annotations:
       # A new key is a new epoch: the Job runs again and installs it.
       catalyst.openova.io/zone-transfer-key-epoch: {{ .keyEpoch | quote }}
       catalyst.openova.io/acme-solver-key-epoch: {{ .challengeKeyEpoch | quote }}
+      # The account below is an object of the release, not a hook.
+      catalyst.openova.io/zone-account: release
   spec:
     # Never: only a new pod gets a new token of the service account.
     restartPolicy: Never
@@ -1259,6 +1342,15 @@ template:
             value: {{ join " " .ids | quote }}
           - name: BEFORE_WRITER
             value: {{ .writerIndex | quote }}
+          # This region and the writer: where they are the same, or this region is
+          # not named, a zone of this region's own is left as it is.
+          - name: SELF_REGION
+            value: {{ .self | quote }}
+          - name: WRITER_REGION
+            value: {{ index .ids (int .writerIndex) | quote }}
+          # How long the zones may take to arrive once the writer is known.
+          - name: ARRIVAL_SECONDS
+            value: {{ $zb.arrivalSeconds | default 1800 | int | quote }}
           {{- else }}
           - name: SOVEREIGN_ZONE
             value: {{ .zone | quote }}
@@ -1291,7 +1383,7 @@ template:
               until read_edges ${REGION_IDS}; do
                 [ "${why}" = "${said}" ] || echo "waiting: ${why}"
                 said="${why}"
-                # An upgrade recreated the service account: a new pod, a new token.
+                # The API server refuses the token: a new pod gets a new one.
                 [ "${code}" != 401 ] || exit 1
                 sleep 10
               done
@@ -1300,17 +1392,65 @@ template:
               WRITER_ADDRESS="$1"
             fi
             echo "The writer of the zones is ${WRITER_ADDRESS}."
+            # kind_of: the kind of the zone in the last answer, empty without one.
+            kind_of() { sed -n 's/.*"kind": *"\([A-Za-z]*\)".*/\1/p' /tmp/zone-resp | head -n 1; }
+            # late: the zones had their time.
+            end=$(( $(date +%s) + ARRIVAL_SECONDS ))
+            late() { [ "$(date +%s)" -ge "${end}" ]; }
+            # mark_own <zone.>: a zone of this region's own becomes a copy in
+            # place. Nothing is removed: it answers with its old records until a
+            # transfer replaces them all in one transaction, and a transfer that
+            # fails changes nothing. Two regions that each take the other for the
+            # writer can therefore never both lose their records. The transfer
+            # that the API asks for replaces the content whatever its serial; what
+            # shows that it came is the mark, a disabled record (never served,
+            # never transferred) that goes with the old content.
+            # The writer must be another region and must hold the zone.
+            mark_own() {
+              call GET "/zones?zone=$1&dnssec=false"
+              kind="$(kind_of)"
+              case "${kind}" in
+                Slave|Secondary) return 0 ;;
+                "")
+                  # No zone of this name is an empty list; anything else is not understood.
+                  [ "$(tr -d ' \n\r' < /tmp/zone-resp)" != "[]" ] || return 0
+                  echo "  [FAIL] the kind of the zone $1 cannot be read; it is left as it is"
+                  return 1 ;;
+              esac
+              if [ -z "${SELF_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and regions.self does not say which region this is; it is left as it is"
+                return 1
+              fi
+              if [ "${SELF_REGION}" = "${WRITER_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and this region is the writer itself; it is left as it is"
+                return 1
+              fi
+              if ! nslookup -type=SOA "${1%.}" "${WRITER_ADDRESS}" > /tmp/writer-soa 2>&1 \
+                || ! grep -q 'serial = [1-9]' /tmp/writer-soa; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and the writer ${WRITER_ADDRESS} does not say its serial of it yet; it is left as it is"
+                return 1
+              fi
+              call PATCH "/zones/$1" "{\"rrsets\":[{\"name\":\"_not-arrived.$1\",\"type\":\"TXT\",\"ttl\":60,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"\\\"not from the writer\\\"\",\"disabled\":true}]}]}"
+              echo "  $1 was a zone of this region's own (${kind}); it becomes a copy and answers with its records until the writer's arrive"
+            }
             # held <zone>: ends when the zone is in this region's own name
-            # server, which then knows the zone's serial; a zone whose transfer
-            # is only asked for has none. The transfer is asked for again at
-            # each look, because the writer refuses it until it has the key.
+            # server as a copy with a serial and without the mark; a new zone whose
+            # transfer is only asked for has the serial 0. The transfer is asked for
+            # again at each look, because the writer refuses it until it has the key.
+            # A zone that is no copy fails the pass; the next one makes it one.
             held() {
               said=""
               while :; do
-                call GET "/zones/$1.?rrsets=false"
+                call GET "/zones/$1.?rrset_name=_not-arrived.$1.&rrset_type=TXT"
+                kind="$(kind_of)"
+                case "${kind}" in
+                  Slave|Secondary) ;;
+                  *) echo "  [FAIL] zone $1 is no copy of the writer's (kind ${kind:-unknown})"; return 1 ;;
+                esac
                 serial=$(sed -n 's/.*"serial": *\([0-9][0-9]*\).*/\1/p' /tmp/zone-resp | head -n 1)
-                [ "${serial:-0}" = 0 ] || break
+                if [ "${serial:-0}" != 0 ] && grep -q '"rrsets"' /tmp/zone-resp && ! grep -q '_not-arrived' /tmp/zone-resp; then break; fi
                 why="zone $1 has not arrived from the writer ${WRITER_ADDRESS}"
+                if late; then echo "  [FAIL] ${why}; records of its own that it had are still served"; return 1; fi
                 [ "${why}" = "${said}" ] || echo "waiting: ${why}"
                 said="${why}"
                 sleep 10
@@ -1319,10 +1459,14 @@ template:
               echo "  [OK]  $1 is here, serial ${serial}"
             }
             {{- end }}
-            # One pass installs the key and does this region's part. A pass that
-            # fails (the name server is not up yet, a zone is not created yet)
-            # says why and is done again. It is no condition of a loop, because
-            # there the shell ignores set -e.
+            # One pass brings the keys and this region's part to the wanted state.
+            # A pass that fails (the name server is not up yet, a zone is not
+            # created yet) says why and is done again, after 5 s at first and at
+            # most 60 s. A step whose state already holds does not fail: a key is
+            # read before it is written, and the settings of a zone are replaced
+            # by themselves. It is no condition of a loop, because there the shell
+            # ignores set -e.
+            pause=5
             while :; do
               set +e
               (
@@ -1339,8 +1483,15 @@ template:
               rc=$?
               set -e
               [ "${rc}" != 0 ] || break
+              {{- if .secondary }}
+              if late; then
+                echo "[FAIL] the zones ${ZONES} are not all held ${ARRIVAL_SECONDS} s after the writer ${WRITER_ADDRESS} was known; the line above says why"
+                exit 1
+              fi
+              {{- end }}
               echo "waiting: the step above failed, it is done again"
-              sleep 10
+              sleep "${pause}"
+              pause=$(( pause < 30 ? pause * 2 : 60 ))
             done
             echo "{{ ternary "Every zone is held." "Every zone is transferable and delegated." .secondary }}"
 {{- end }}

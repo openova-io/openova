@@ -56,12 +56,13 @@ spec:
   # else helm-controller defaults it to the HR's own namespace
   # and fails with namespace not found storing the release inside
   # the vCluster (createNamespace only creates the target `mimir`).
-  # dependsOn: (key removed #4341) — #4325 de-vcluster dropped the last
-  # vcluster array item; leaving the bare `dependsOn:` key
-  # rendered `dependsOn: null`, which the HelmRelease CRD rejects and wedged
-  # the WHOLE bootstrap-kit Kustomization. With the planes now native host
-  # namespaces there is no vCluster Secret gate, so Mimir has no remaining
-  # hard dependency.
+  # The chart's StatefulSets bind volumes, so the release waits for the storage
+  # gate (slot 15b): a dependsOn holds none of helm-controller's places, an
+  # install that waits for a volume holds one. A list without an entry renders
+  # `dependsOn: null`, which the HelmRelease CRD rejects (#4341).
+  dependsOn:
+    - name: storage-ready
+      namespace: flux-system
   # bp-seaweedfs dependency REMOVED (Refs #840) — mirrors the slot-19
   # bp-harbor seaweedfs-dep removal (ADR-0001 §13). The DEFAULT Mimir
   # render runs its OWN bundled MinIO (`minio.enabled: true` in
@@ -94,7 +95,7 @@ spec:
       # single-replica roll deadlock under cutover step-08 (#5022).
       # 1.0.11 (#6760): make-buckets Job -> post-install/post-upgrade Helm hook
       # so `helm upgrade` recreates the immutable Job instead of patch-failing.
-      version: 1.0.38
+      version: 1.0.41
       sourceRef:
         kind: HelmRepository
         name: bp-mimir

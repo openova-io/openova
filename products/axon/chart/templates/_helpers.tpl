@@ -64,6 +64,9 @@ the name of the value.
 {{- if not (kindIs "bool" .Values.secondary) }}
 {{- fail (printf "secondary must be true or false, not %q" (toString .Values.secondary)) }}
 {{- end }}
+{{- if not (kindIs "bool" .Values.axon.standIn) }}
+{{- fail (printf "axon.standIn must be true or false, not %q" (toString .Values.axon.standIn)) }}
+{{- end }}
 {{- if not .Values.image.repository }}
 {{- fail "image.repository is required" }}
 {{- end }}

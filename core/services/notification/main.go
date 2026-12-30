@@ -11,6 +11,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/handlers"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
+	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 )
 
@@ -44,6 +45,7 @@ func main() {
 	parentZone := getEnv("TENANT_PARENT_DOMAIN", "")
 
 	mailer := handlers.NewMailer(smtpHost, smtpPort, smtpFrom)
+	mailer.SettingsDir = os.Getenv(mailsettings.DirEnv)
 
 	// Wire NATS, the only event bus. Without NATS_URL the
 	// MultiSubscriber refuses to construct and the service exits.

@@ -94,6 +94,9 @@ aws-ebs-csi-driver:
     # namespace name of the Sovereign reaches the cloud as a tag.
     extraCreateMetadata: false
     extraVolumeTags: {}
+    # A Pod that is not Ready never holds the drain of its machine.
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     podLabels:
       network.openova.io/metadata-access: "true"
     resources:

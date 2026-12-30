@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -57,6 +60,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [` + list + `]"}`},
 		{[]string{"restore-drill", "--bucket", "s"}, 1, `{"command":"restore-drill","result":"failed","evidence":[],"error":"--key-backup is required; usage: restore-drill --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --expect-resources <n> [--region <name>] [--state-key <key>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"decommission", "--bucket", "s"}, 1, `{"command":"decommission","result":"failed","evidence":[],"error":"--key-backup is required; usage: decommission --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --module <dir> --inputs <dir> --confirm-fqdn <fqdn> [--region <name>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
+		{[]string{"decommission-check", "--bucket", "s"}, 1, `{"command":"decommission-check","result":"failed","evidence":[],"error":"--key-backup is required; usage: decommission-check --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --module <dir> --inputs <dir> --confirm-fqdn <fqdn> [--region <name>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"independence-proof", "--phase", "nope"}, 1, `{"command":"independence-proof","result":"failed","evidence":[],"error":"usage: independence-proof [--phase call-home|hold|probes|region-verdict] [--hosts <urls>] [--call-home-timeout <s>] [--regions <names>] [--duration <s>] [--new-failures <n>] [--fqdn <fqdn>] [--run <id>] [--status-namespace <ns>] [--status-configmap <name>] [--variables-namespace <ns>] [--variables-name <configmap>] [--secondary-kubeconfigs <dir>] [--pull-secret-namespace <ns>] [--cert-namespace <ns>] [--cert-timeout <d>] [--mail-timeout <d>] [--api-url <url>] [--token-file <file>] [--plan-slug <plan>] [--org-timeout <d>] [--interval <d>] [--cleanup-timeout <d>] [--failed-regions <file>] [--own-region-failures <file>]"}`},
 		{[]string{"independence-begin"}, 1, `{"command":"independence-begin","result":"failed","evidence":[],"error":"usage: independence-begin --run <id> [--status-namespace <ns>] [--status-configmap <name>]"}`},
 		{[]string{"origin-login-drop", "--run", "r1"}, 1, `{"command":"origin-login-drop","result":"failed","evidence":[],"error":"usage: origin-login-drop --run <id> --variables-name <configmap> [--variables-namespace <ns>] [--pull-secret-namespace <ns>] [--secondary-kubeconfigs <dir>] [--status-namespace <ns>] [--status-configmap <name>]"}`},
@@ -65,7 +69,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
 		{[]string{"ca-pools"}, 1, `{"command":"ca-pools","result":"failed","evidence":[],"error":"usage: ca-pools <pool> [<pool> ...]"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> (--git-token-file <file> | --git-token-secret <namespace>/<name>) [--followers <id>,...] [--peer-kubeconfigs <folder>] [--repo <owner>/<name>]"}`},
-		{[]string{"closure-copy", "--version", "1.0.0"}, 1, `{"command":"closure-copy","result":"failed","evidence":[],"error":"usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> (--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"}`},
+		{[]string{"closure-copy", "--version", "1.0.0"}, 1, `{"command":"closure-copy","result":"failed","evidence":[],"error":"usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> (--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--origin-endpoints <json>] [--xpkg-path <path>]] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"}`},
 		{[]string{"bundle-load", "--input", "b.tar"}, 1, `{"command":"bundle-load","result":"failed","evidence":[],"error":"usage: bundle-load --input <file> --to <host> --release-path <path> [--auth-file <file>]... [--version <v>] [--to-scheme https|http] [--to-ca <file>]"}`},
 		{[]string{"bundle-make", "--version", "1.0.0"}, 1, `{"command":"bundle-make","result":"failed","evidence":[],"error":"usage: bundle-make --version <v> --from <host> --release-path <path> --output <file> [--auth-file <file>]... [--from-scheme https|http] [--from-ca <file>]"}`},
 		{[]string{"upstream-flip", "--fqdn", "t1.example.invalid"}, 1, `{"command":"upstream-flip","result":"failed","evidence":[],"error":"usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>]"}`},
@@ -76,7 +80,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"listener-ca", "x"}, 1, `{"command":"listener-ca","result":"failed","evidence":[],"error":"usage: listener-ca [--ca-file <file>] [--namespace <ns>] [--reflect-to <ns>,...] [--peers <region>,... --domain <fqdn>]"}`},
 		{[]string{"file-place", "--self"}, 1, `{"command":"file-place","result":"failed","evidence":[],"error":"usage: file-place (--from <file> --sha256 <hex> | --self) --to <file> [--every <duration>]"}`},
 		{[]string{"sovereign-object", "x"}, 1, `{"command":"sovereign-object","result":"failed","evidence":[],"error":"usage: sovereign-object"}`},
-		{[]string{"release-build", "--version", "1.0.0"}, 1, `{"command":"release-build","result":"failed","evidence":[],"error":"usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"}`},
+		{[]string{"release-build", "--version", "1.0.0"}, 1, `{"command":"release-build","result":"failed","evidence":[],"error":"usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers]"}`},
 		{[]string{"parent-release"}, 1, `{"command":"parent-release","result":"failed","evidence":[],"error":"usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>]"}`},
 		{[]string{"rotate-credential"}, 1, `{"command":"rotate-credential","result":"failed","evidence":[],"error":"usage: rotate-credential --nonce <value|scheduled|none> --request-id <job name> [--propagate-deadline <duration>] [--propagate-interval <duration>] [the flags of ownership-pivot]"}`},
 		{[]string{"rotate-credential", "--nonce=none", "--request-id=credential-rotation-none"}, 0, `{"command":"rotate-credential","result":"success","evidence":["no rotation requested: the nonce is none"],"error":""}`},
@@ -124,6 +128,33 @@ func checkList(t *testing.T, args []string) {
 	for _, n := range longStanding {
 		if !slices.Contains(printed, n) {
 			t.Errorf("%q: the long-standing subcommand %q is missing from %v", args, n, printed)
+		}
+	}
+}
+
+// TestTheCutoverCallsKnownSubcommands: every subcommand a template of the
+// cutover's chart calls is a key of the table.
+func TestTheCutoverCallsKnownSubcommands(t *testing.T) {
+	files, err := filepath.Glob("../../../platform/self-sovereign-cutover/chart/templates/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no template: %v", err)
+	}
+	called := map[string]bool{}
+	for _, f := range files {
+		raw, err := os.ReadFile(f) //nolint:gosec // G304: a template of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`/ops/sovereign-ops ([a-z][a-z-]+)`).FindAllStringSubmatch(string(raw), -1) {
+			called[m[1]] = true
+			if _, ok := subcommands[m[1]]; !ok {
+				t.Errorf("%s calls %q, which is no subcommand", filepath.Base(f), m[1])
+			}
+		}
+	}
+	for _, n := range []string{"cloud-opening", "egress-ways", "image-hosts", "release-owners"} {
+		if !called[n] {
+			t.Errorf("no template calls %s", n)
 		}
 	}
 }

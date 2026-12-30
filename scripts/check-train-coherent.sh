@@ -16,7 +16,7 @@
 # slot pin stayed put, so the OCI artifact published and every fresh Sovereign
 # silently installed the previous version behind a green build.
 #
-# WHAT IT ASSERTS (five checks)
+# WHAT IT ASSERTS (six checks)
 # ─────────────────────────────
 #   1. VERSIONS MOVE FORWARD. For every chart the train touches, main's version
 #      never regressed across its own history, and no open PR that actually
@@ -43,16 +43,19 @@
 #      rather than reading them as authoritative — a committed generated file is
 #      evidence of nothing except that somebody committed it.
 #
-#   5. EVERY FIRST-PARTY IMAGE THE KIT PINS IS AT THE ORIGIN. Since SOV-132 a
-#      node pulls ghcr.io/openova-io/openova/* from the origin's hosted project
-#      only (no public fallback), so an image the commit pins and the origin
+#   5. EVERY FIRST-PARTY IMAGE THE KIT PINS IS AT THE ORIGIN, and so is every one
+#      of the Applications the platform installs in a new Organization by itself.
+#      Since SOV-132 a node pulls ghcr.io/openova-io/* from the origin only (no
+#      public fallback; openova/* from its hosted project, the rest through its
+#      project proxy-ghcr), so an image the commit pins and the origin
 #      lacks is a fresh install that cannot converge: on 20 November 2026
 #      rc/20261120T073828Z-11731a9 pinned continuum-controller:920753e and
 #      sovereign-ops:fe65309, absent there. The list is the first-party part
 #      of the list prov pre-flight check 7 builds
 #      (scripts/check-mothership-proxy-image-path.sh --list-only --first-party);
 #      each image must be at ORIGIN_REGISTRY_URL (default https://harbor.openova.io)
-#      with the digest ghcr has (tools/guards/cmd/image-path origin-has, with
+#      with the digest ghcr has, and its config and layers must be served
+#      (tools/guards/cmd/image-path origin-has, with
 #      ORIGIN_USER/ORIGIN_TOKEN, and GHCR_TOKEN or GH_TOKEN for ghcr). Each
 #      missing image is named and the train is INCOHERENT; an origin that cannot
 #      be read, or no credential for it, is CANNOT READ, never a pass.
@@ -62,6 +65,16 @@
 #      (scripts/release-candidate.sh cut): most image builds publish to ghcr
 #      alone, so a new pin is absent at the origin until somebody brings it.
 #      Every other caller reads and writes nothing.
+#
+#   6. EVERY LISTED OPENTOFU PROVIDER PACKAGE IS AT ITS ORIGIN. The packs'
+#      tofu-providers.txt and the ConfigMap opentofu-providers list them, the
+#      workflow mirror-tofu-providers publishes them, and nothing else reads them
+#      there before the cutover of an installation copies them, weeks later. The
+#      release builder of this tree asks (sovereign-ops release-build
+#      --tofu-providers), the code that asks again when it lists the release's
+#      artifacts. Each absent package is named and the train is INCOHERENT; one
+#      that could not be read is CANNOT READ, never a pass. The login is the
+#      Docker client's for ghcr.io, else GHCR_USER and GHCR_TOKEN.
 #
 # ON DELEGATION — why this script calls guards instead of re-checking them
 # ───────────────────────────────────────────────────────────────────────
@@ -139,7 +152,8 @@
 #
 # USAGE
 #   scripts/check-train-coherent.sh                 # full pre-flight (needs gh; check 5
-#                                                   # needs helm, yq, jq, Go and the origin login)
+#                                                   # needs helm, yq, jq, Go and the origin login;
+#                                                   # check 6 needs Go and the read login of ghcr.io)
 #   scripts/check-train-coherent.sh --no-ghcr       # offline: checks 1,2,4 only
 #   scripts/check-train-coherent.sh --fire-readiness  # + the fire-readiness table
 #   scripts/check-train-coherent.sh --self-test     # fixtures; proves each check fails
@@ -179,7 +193,7 @@ HISTORY_DEPTH=40
 TRAIN_OVERRIDE=""
 REF="HEAD"
 
-usage() { sed -n '2,147p' "$0"; }
+usage() { sed -n '2,161p' "$0"; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -693,6 +707,35 @@ tc_judge_origin() { # <rc> <stdout>
   return 0
 }
 
+# ── check 6: the listed OpenTofu provider packages at their origin ────────
+#
+# tc_build_ops <dir> builds sovereign-ops of this tree into <dir> (2 when it
+# cannot). GOTOOLCHAIN=auto: the callers set up the Go of tools/guards, and
+# sovereign-ops names a newer one. tc_check_providers <tool> [<commit>] runs the
+# builder's question and records check 6 from its exit code: 0 with its line of
+# all packages is ok, 1 is a failure, 75 (nothing absent, something not read) is
+# unread, any other code (killed, crashed) is a failure, never a pass.
+tc_build_ops() { # <dir>
+  ( cd "$REPO_ROOT/core/cmd/sovereign-ops" && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o "$1/sovereign-ops" . ) 2> "$1/ops-build.err"
+}
+tc_check_providers() { # <tool> [<commit>]
+  local out rc=0
+  out="$("$1" release-build --repo "$REPO_ROOT" --commit "${2:-HEAD}" --version 0.0.0 --tofu-providers)" || rc=$?
+  case "$rc" in
+    0) if grep -cE 'holds all [1-9][0-9]* listed OpenTofu provider packages' <<<"$out" >/dev/null; then
+         ok "6 every listed OpenTofu provider package is at its origin"
+       else
+         unread "6 the release builder exited 0 without its line of all packages: nothing is concluded"
+       fi ;;
+    1) fail "6 a listed OpenTofu provider package is absent at its origin, or a list cannot be read (named below)" ;;
+    75) unread "6 a listed OpenTofu provider package was not read at its origin (named below)" ;;
+    *) fail "6 the release builder exited $rc (killed or crashed): the OpenTofu provider packages were not measured" ;;
+  esac
+  # Its one line of JSON, each package on a line of its own.
+  printf '%s\n' "$out" | sed -e 's/\\n/\n/g' -e 's/","/"\n"/g' | sed 's/^/      | /'
+  return 0
+}
+
 # ═══════════════════════════════════════════════════════════════════════════
 #                                 SELF-TEST
 # ═══════════════════════════════════════════════════════════════════════════
@@ -964,7 +1007,8 @@ TOOL
   if tc_build_tool "$T"; then
     "$IMAGE_PATH_TOOL" stub -port-file "$T/ghcr.port" -indexed openova-io/openova/sovereign-ops & local ghcr_pid=$!
     "$IMAGE_PATH_TOOL" stub -port-file "$T/origin.port" -user 'robot$openova-warmup' -password origin-pw \
-      -absent openova-io/openova/continuum-controller -stale openova-io/openova/catalyst-ui -indexed openova-io/openova/sovereign-ops & local origin_pid=$!
+      -absent openova-io/openova/continuum-controller -stale openova-io/openova/catalyst-ui -indexed openova-io/openova/sovereign-ops \
+      -no-config openova-io/openova/catalyst-catalog -no-layer openova-io/agenity & local origin_pid=$!
     local _ G O
     for _ in $(seq 1 50); do [ -s "$T/ghcr.port" ] && [ -s "$T/origin.port" ] && break; sleep 0.1; done
     G="http://127.0.0.1:$(cat "$T/ghcr.port" 2>/dev/null)"
@@ -977,6 +1021,11 @@ TOOL
     st_case "5 origin: the absent image is named"                      0 st_origin_names 'robot$openova-warmup' origin-pw "$T/fp-absent" "$O" "$G" \
       'MISSING AT THE ORIGIN ghcr.io/openova-io/openova/continuum-controller:920753e'
     st_case "5 origin: another digest under the tag is INCOHERENT"     1 st_origin 'robot$openova-warmup' origin-pw "$T/fp-stale" "$O" "$G"
+    printf 'ghcr.io/openova-io/openova/catalyst-catalog:36440b2\n' > "$T/fp-no-config"
+    printf 'ghcr.io/openova-io/agenity:0.9.18\n' > "$T/fp-no-layer"
+    st_case "5 origin: a manifest without its config is INCOHERENT"    1 st_origin 'robot$openova-warmup' origin-pw "$T/fp-no-config" "$O" "$G"
+    st_case "5 origin: an absent layer outside the hosted project too" 0 st_origin_names 'robot$openova-warmup' origin-pw "$T/fp-no-layer" "$O" "$G" \
+      'MISSING AT THE ORIGIN ghcr.io/openova-io/agenity:0.9.18'
     st_case "5 origin: an origin that cannot be reached is CANNOT READ" 2 st_origin 'robot$openova-warmup' origin-pw "$T/fp-clean" "http://127.0.0.1:1" "$G"
     st_case "5 origin: no origin credential is CANNOT READ, never pass" 2 st_origin "" "" "$T/fp-clean" "$O" "$G"
     st_case "5 origin: an empty list is CANNOT READ"                   2 st_origin 'robot$openova-warmup' origin-pw "$T/missing-list" "$O" "$G"
@@ -990,13 +1039,30 @@ TOOL
   fi
   echo
 
+  # ── CHECK 6 — the listed OpenTofu provider packages ─────────────────────
+  # Stand-ins for the release builder; what it asks the origin and names is
+  # tested in core/cmd/sovereign-ops/internal/releasebuild/tofuorigin_test.go.
+  echo "CHECK 6  every listed OpenTofu provider package is at its origin"
+  printf '#!/bin/sh\n[ "$1 $7 $8" = "release-build 0.0.0 --tofu-providers" ] || exit 1\necho "the origin holds all 7 listed OpenTofu provider packages"\n' > "$T/ops-all"
+  printf '#!/bin/sh\necho "acme/shared 1.0.0 linux/amd64: the origin does not hold it"\nexit 1\n' > "$T/ops-absent"
+  printf '#!/bin/sh\necho "acme/shared 1.0.0 linux/amd64: not read at the origin"\nexit 75\n' > "$T/ops-unread"
+  printf '#!/bin/sh\nexit 0\n' > "$T/ops-mute"
+  chmod +x "$T/ops-all" "$T/ops-absent" "$T/ops-unread" "$T/ops-mute"
+  st_case "6 packages: all at the origin"                                     0 st_providers "$T/ops-all"
+  st_case "6 packages: one absent is INCOHERENT"                              1 st_providers "$T/ops-absent"
+  st_case "6 packages: the absent one is named"                               0 st_providers_says "$T/ops-absent" "acme/shared 1.0.0 linux/amd64: the origin does not hold it"
+  st_case "6 packages: an origin that does not answer is CANNOT READ"         2 st_providers "$T/ops-unread"
+  st_case "6 packages: exit 0 without the builder's line is not a pass"       2 st_providers "$T/ops-mute"
+  st_case "6 packages: the builder killed is a failure, never a pass"         1 st_providers "$T/tool-killed"
+  echo
+
   echo "──────────────────────────────────────────────────────────────────────"
   printf 'self-test: %d passed, %d failed\n' "$st_pass" "$st_fail"
   if [ "$st_fail" -gt 0 ]; then
     echo "SELF-TEST FAILED — this guard cannot be trusted to fire." >&2
     return 1
   fi
-  echo "SELF-TEST OK — each of the five checks went RED on its violating"
+  echo "SELF-TEST OK — each of the six checks went RED on its violating"
   echo "fixture, GREEN on its clean fixture, and both narrowing controls held."
   return 0
 }
@@ -1015,6 +1081,18 @@ st_judge() { # <tool> <list> [<origin> <ghcr>] → the verdict check 5 records f
   [ "$C_READ" -eq 0 ] || return 2
   [ "$C_FAIL" -eq 0 ] || return 1
   return 0
+}
+st_providers() { # <tool> → the verdict of check 6 for that tool's run, as an exit code
+  C_FAIL=0; C_READ=0
+  tc_check_providers "$1"
+  [ "$C_READ" -eq 0 ] || return 2
+  [ "$C_FAIL" -eq 0 ] || return 1
+  return 0
+}
+st_providers_says() { # <tool> <words> → 0 when the output of check 6 holds the words
+  local out
+  out="$(st_providers "$1" 2>&1)"
+  printf '%s\n' "$out" | grep -cF -- "$2" >/dev/null
 }
 st_copy() { # <ORIGIN_COPY_MISSING> <tool> <list> → the verdict of check 5 with its copy step, as an exit code
   local out rc
@@ -1472,6 +1550,21 @@ else
 fi
 echo
 
+# ───────────────────────────── CHECK 6 ─────────────────────────────────────
+echo "── CHECK 6 — every listed OpenTofu provider package is at its origin ───"
+if [ "$DO_GHCR" = 1 ]; then
+  export GHCR_USER="${GHCR_USER:-openova-bot}" GHCR_TOKEN="${GHCR_TOKEN:-${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}}"
+  if tc_build_ops "$TMP"; then
+    tc_check_providers "$TMP/sovereign-ops" "$REF"
+  else
+    unread "6 core/cmd/sovereign-ops could not be built (needs Go)"
+    sed 's/^/      | /' "$TMP/ops-build.err"
+  fi
+else
+  note "6 SKIPPED (--no-ghcr): whether the listed OpenTofu provider packages are at their origin"
+fi
+echo
+
 # ── fire-readiness statement ───────────────────────────────────────────────
 if [ "$DO_FIRE" = 1 ]; then
   echo "════════════════════════════════════════════════════════════════════════"
@@ -1572,6 +1665,7 @@ if [ "$DO_GHCR" = 0 ]; then
   echo "   · check 1b — whether two open PRs claim the same chart version"
   echo "   · check 3  — whether the delivery pins resolve on GHCR at all"
   echo "   · check 5  — whether the first-party images are at the origin"
+  echo "   · check 6  — whether the OpenTofu provider packages are at their origin"
   echo " They need the GitHub API and the origin. Re-run without --no-ghcr before firing."
   echo "════════════════════════════════════════════════════════════════════════"
   exit 0
