@@ -70784,6 +70784,37 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A customer's first page, the storefront and the sign-up, can stand behind the same firewall as the other public hosts. Before, seen at an install of two regions: the console, its API, the storefront and the consoles of the Organizations are served by a gateway of their own on their own ports, and the firewall object has a front for the shared gateway only, so gate check NET-G15 cannot measure the console's host. When done a firewall object may name the console's gateway too: its front takes that gateway's public ports, the listeners move to inner ports, the consoles of Organizations follow them, a page that holds a connection open for a long time keeps it, and two firewalls for two gateways are both ready because they claim different ports. An installation without a firewall object serves exactly as before. No check of the gate is narrowed. Proof: the render without the object is unchanged; in a real proxy with the released filter a server-sent event stream and a WebSocket stay open through the front in both modes; on an installation with the object NET-G15 measures the console's host."
+- id: NET-635
+  title: "One Kustomization owns the installation's Gateway: its listeners no longer flip"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/01-cilium.yaml
+  - clusters/_template/providers/*/sovereign-tls/**
+  - clusters/_template/sovereign-tls/**
+  - platform/sovereign-tls-vars/chart/**
+  - scripts/check-network-guards.py
+  - tests/e2e/bootstrap-kit/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A host of the shared Gateway stays reachable and a held connection stays open. Before, measured on a running installation: the bootstrap kit's network slot and the provider overlay's folder sovereign-tls both applied the Gateway kube-system/cilium-gateway every five minutes, under the same field manager and with different lists of listeners. Its generation passed 3,400 in seven days, a route that names a listener of only one list was away for minutes at a time, and every rewrite closed the held connections of every host on that Gateway. Read in the code: the same holds in both regions of a pair. When done, after the first boot exactly one Flux Kustomization writes that Gateway, on every provider overlay, on a single site and in both regions of a pair; the other copy, if it stays, carries the create-only mark (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent) and only creates the Gateway when it is absent. The owner renders every listener that either copy rendered before and that a route, a Certificate or a test relies on. scripts/check-network-guards.py does not grow. Proof, red before: a test builds the kit and each provider's sovereign-tls folder and fails when an object stands in both without the create-only mark in exactly one of them; with the kit's copy as the one that only creates, its Gateway in 01-cilium.yaml carries that mark once, where today it carries none. On an installation the Gateway's generation stands still over fifteen minutes."
 - id: FND-660
   title: "A check that needs more age than the pause before the release is judged in the gate's second part, at that age"
   area: FND

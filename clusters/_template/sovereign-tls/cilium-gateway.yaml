@@ -1,9 +1,9 @@
 # Cilium Gateway (Phase-8a bug #14 follow-up to #484).
-# Moved out of bootstrap-kit/01-cilium.yaml because gateway.networking.k8s.io/v1
-# CRDs are installed by the Cilium HelmRelease itself; Flux dry-runs the
-# whole Kustomization before applying any HR, so Gateway dry-run fails on
-# a fresh cluster. The sovereign-tls Kustomization dependsOn bootstrap-kit
-# Ready, so by the time Gateway is applied here, Cilium has installed.
+# This file is the one owner of the Gateway (NET-635). bootstrap-kit/
+# 01-cilium.yaml holds a first-boot copy that Flux only creates when no such
+# Gateway exists (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent). Never set
+# that annotation here: the Gateway would then have no owner, and a new parent
+# zone would never reach it.
 #
 # Multi-zone listeners (issue #831, parent epic #827)
 # ---------------------------------------------------
@@ -131,7 +131,8 @@ metadata:
     # status.addresses, which is the node's private address wherever the proxy
     # runs in the host network. An empty value falls back to the status address,
     # and bp-external-dns publishes no private address (its --exclude-target-net).
-    # bootstrap-kit/01-cilium.yaml applies the same Gateway: keep the two equal.
+    # The first-boot copy in bootstrap-kit/01-cilium.yaml has the same line: keep
+    # the two equal, so a name keeps its target when this file takes over.
     external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_LB_IP:=}"
 spec:
   gatewayClassName: cilium

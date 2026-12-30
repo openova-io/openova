@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 	"sigs.k8s.io/yaml"
 )
@@ -109,7 +110,7 @@ func askTofuOrigin(ctx context.Context, d deps, packages []listedPackage) (absen
 	for _, p := range packages {
 		_, err := d.resolve(ctx, p.origin)
 		switch {
-		case errors.Is(err, errNotHeld):
+		case errors.Is(err, imageorigin.ErrNotHeld):
 			absent = append(absent, p.String()+": the origin does not hold it: "+err.Error()+"; the workflow mirror-tofu-providers publishes it")
 		case err != nil:
 			unread = append(unread, p.String()+": not read at the origin, so not known to be there: "+err.Error())

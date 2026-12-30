@@ -60,13 +60,13 @@ func TestTheErrorOfAWorkflowThatDidNotStartEndsItsOwnQueueEntry(t *testing.T) {
 			t.Errorf("the ledger has %+v", e)
 		}
 	}
-	if got := p.lastPosted("other"); !strings.HasPrefix(got, "pending: queued on r") {
+	if got := p.lastPosted("other"); !strings.HasPrefix(got, "pending: queued since ") {
 		t.Errorf("other: %q", got)
 	}
 }
 
 func queuedText(at time.Time, wf string) string {
-	return fmt.Sprintf("pending: queued on r since %s UTC (%s)", at.Format("15:04"), wf)
+	return fmt.Sprintf("pending: queued since %s UTC, round on r (%s)", at.Format("15:04"), wf)
 }
 
 // A folder whose name has no time (a run folder made by hand): now, never zero. An entry that

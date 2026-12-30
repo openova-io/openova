@@ -28,9 +28,10 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
 HEADER_FILE=/root/.config/ownci/auth.header
-# Each light workflow runs on the machine with the most room for it (pick-light.sh): here, or
-# on another machine of /etc/ownci/machines (light-remote.sh), so that no machine sits idle
-# while a head's light workflows wait in the queue of another. Up to 10 at once per run.
+# Each light workflow runs on the first machine of /etc/ownci/machines that has room for it
+# (light-run.sh): it waits in the common line of all machines, not in the queue of one, so that no
+# machine sits idle while a head's light workflows wait for another. When that line is away, at
+# most this many at once per run go to the machine with the lowest load at that moment.
 PARALLEL="${OWNCI_PARALLEL:-10}"
 
 pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
@@ -282,22 +283,23 @@ host_pid=$!
 # run, + 100 per run. It is no longer the port of act's artifact server: ownci watch reserves
 # that one from the kernel (a port picked here was taken before act bound it, 20 December).
 base_port=$((34700 + ($$ % 50) * 100))
+# The longest first: a long one that starts late is what a round waits for at its end (by name, the longest
+# check ended last in 35 of 47 rounds, 30 December). The length is the run time of the workflow's last green
+# run in a round of this machine (light-run.sh); one without any goes before all. The new list counts only
+# when it is whole: a full disk takes no workflow out of the round.
+awk -v f="$CI/queue/lengths" 'BEGIN {while ((getline l < f) > 0) {split(l, a, " "); s[a[1]] = a[2]}}
+  {printf "%d\t%s\n", ($1 in s) ? s[$1] : 999999, $1}' "$run/light-workflows.txt" | sort -k1,1nr -k2,2 | cut -f2 > "$run/light-workflows.new"
+[ "$(wc -l < "$run/light-workflows.new")" -ne "$(wc -l < "$run/light-workflows.txt")" ] || mv "$run/light-workflows.new" "$run/light-workflows.txt"
 n=0
 # shellcheck disable=SC2016 # the script of sh -c expands its own arguments
 while read -r wf; do
   n=$((n + 1))
   printf '%s %s\n' "$wf" $((base_port + n))
-done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
+done < "$run/light-workflows.txt" | OWNCI_PARALLEL="$PARALLEL" xargs -r -P 0 -L 1 sh -c '
   run="$1"; here="$2"; repo="$3"; sha="$4"; wf="$5"; port="$6"
-  printf "%s start %s\n" "$(date -u +%H:%M:%S)" "$wf"
-  target="$(sh "$here/pick-light.sh" 2> /dev/null)"
-  if [ -z "$target" ] || [ "$target" = "$(hostname)" ]; then
-    set -- run-workflow.sh "$run" "$wf" light "$port"
-  else
-    set -- light-remote.sh "$run" "$wf" "$port" "$target"
-  fi
+  printf "%s waits %s\n" "$(date -u +%H:%M:%S)" "$wf"
   code=0
-  sh "$here/$1" "$2" "$3" "$4" "${5:-}" > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
+  sh "$here/light-run.sh" "$run" "$wf" "$port" > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
   r=ok
   [ "$code" = 0 ] || r=failed
   # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
