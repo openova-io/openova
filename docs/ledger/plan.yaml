@@ -71206,3 +71206,356 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A product's delivery pipeline stores the credential of an outside service for its own Application with its own short-lived workload token, with nobody signed in and with no role of its own in the key store. Before, shown on a running environment: the route took only a person's session, and three credentials of two products waited for a hand."
+- id: FND-661
+  title: "The way of a task from an issue to a validated installation stands in the protocol"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - docs/PROTOCOL.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every session can follow one written way of a task: the issue, the short check before a push, one check round, the merge when it is green, the booking by the merge, the images and the standing installation, the user walk, the nightly installation, and the four measures by which the way itself is judged. Before, the protocol ended at the merge and at a marker made by hand."
+- id: FND-662
+  title: "Any free check machine takes the next waiting check"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A waiting check of any round is taken by a machine that has room for it, by priority and then by age, with a lease, so that none runs twice and none is lost. The time of a check from ready to started is measured, as a median and as the value that 90 % stay under. Before, a round was bound to one machine: one stood at load 55 while another was 82 % idle."
+- id: FND-663
+  title: "The long install tests are judged on main after the merge"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The mesh and registry tests run once per batch of merges on main. A red one names the change that caused it and holds the next release until main is green again. A round no longer waits for them. Before, the mesh test alone took 45 to 49 minutes before every merge."
+- id: FND-664
+  title: "A count below its baseline passes, and main lowers the baseline"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/baselines/**
+  - scripts/check-api-structure.py
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Two changes that both shrink a counted package no longer conflict in one number. A count below its baseline passes and main lowers the baseline by itself; growth is refused as before. Before, a change that shrank a package had to write the new number itself, so each merge made the waiting ones conflict."
+- id: FND-665
+  title: "A merged task is booked by its merge"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - docs/ledger/**
+  - scripts/plan.py
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The line `Work-Package:` or `Repair-Task:` of the merge commit books the task: with the merge its row is done, on the day of the merge. No pull request for a marker is needed any more. Before, 33 of the 83 pull requests merged in 48 hours only booked work."
+- id: FND-666
+  title: "A pull request merges at the minute its round is green, tested on the main it lands on"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-662]
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request whose round is green is merged in the same minute by the runner's own queue, and never on a main it was not tested with. A task needs at most two rounds. Before, a green pull request waited for a hand, and main could have moved since its round."
+- id: FND-667
+  title: "The check before a push takes two minutes"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "One command checks a change before its push in two minutes: format, lint and tests of the changed module, and the guard against names. The long run before a push ends for ordinary rows. Before, a session ran by hand most of what the round then ran once more."
+- id: FND-668
+  title: "A new task begins as an issue and a program makes its plan row"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-665]
+  touches:
+  - docs/ledger/**
+  - scripts/plan.py
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever finds work opens an issue, and a program makes the plan row: id, points and order come from the issue. No row is written by hand or by a pull request. The rows that stand already are not moved. Before, each new row needed a plan change with a check round of its own."
+- id: FND-669
+  title: "The release is cut by itself for each batch of merges"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/**
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a batch of merges the images of the changed parts are built and signed on the one release machine and a release is cut, without a hand. Before, a cut was started by hand, and merged work waited until somebody did."
+- id: FND-670
+  title: "One standing installation follows main in place, and its user walk closes the task"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [FND-669]
+  after: []
+  touches:
+  - .github/workflows/**
+  - docs/RUNBOOKS.md
+  - docs/ledger/**
+  - scripts/ci-runner/**
+  - scripts/plan.py
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After each cut one standing installation takes the release in place, through its own mirror as every installation does, and the gate's user walks run there. A task is validated when its walk passed on a release that contains it, and the numbers of tasks not yet deployed and not yet validated fall by what passed. Before, nothing deployed after a merge."
+- id: FND-671
+  title: "Every night one fresh installation from zero runs every test and counts the tests a round left out"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [FND-669]
+  touches:
+  - .github/workflows/**
+  - docs/RUNBOOKS.md
+  - scripts/ci-runner/**
+  - tests/acceptance/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every night one installation is made from zero with the newest release, goes through its cutover and runs every test. Each test that is red there and that the round of the pull request had left out is counted by name, so it is known what the shorter round costs. Before, an installation from zero was started by hand."
+- id: FND-672
+  title: "The closure test of sovereign-ops gives the same answer on every run"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The two tests of the closure package that were red on 30 December on pull requests that had not touched it give the same answer on every run. Before, such a red cost an unrelated change a second round."
+- id: FND-673
+  title: "The guards of the tree are found from the tree, not listed in one file"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/tree-guards.yaml
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Two changes that each add a guard no longer touch a common line. The guards run at the same time, and the one that is red is named. Before, every guard was a step at the end of one file, and the steps ran one after another: 26 minutes for every change."
