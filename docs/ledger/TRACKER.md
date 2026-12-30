@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T21:00:07Z` |
+| Last refreshed | `2026-12-30T21:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T21:12 | [#11861](https://github.com/openova-io/openova/pull/11861) | #7087 | docs(plan): the runner's lock repair is a task (FND-696) |
 | 2026-12-30T20:34 | [#11859](https://github.com/openova-io/openova/pull/11859) | #7087 | fix(gitea): the Git server moves to 1.27.3 and an account is |
 | 2026-12-30T20:38 | [#11858](https://github.com/openova-io/openova/pull/11858) | #7087 | fix(ci-runner): new rounds start before old ones are marked, |
 | 2026-12-30T20:57 | [#11857](https://github.com/openova-io/openova/pull/11857) | #7087 | fix(ci-runner): a status write refused for GitHub's spent ho |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T15:01 | [#11809](https://github.com/openova-io/openova/pull/11809) | #7087 | fix(security): a product delivers with only its own two righ |
 | 2026-12-30T11:27 | [#11807](https://github.com/openova-io/openova/pull/11807) | #7087 | docs(plan): drop 17 not-started rows that no user would noti |
 | 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
-| 2026-12-30T11:26 | [#11805](https://github.com/openova-io/openova/pull/11805) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 
 ---
 
