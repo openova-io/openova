@@ -134,7 +134,7 @@ func TestOwnPublishFollowsItsSources(t *testing.T) {
 // selectors are both published. An old one goes when its time has come, not
 // before, and stays away.
 func TestOwnPublishKeyChange(t *testing.T) {
-	rsa, ed := "v=DKIM1; k=rsa; h=sha256; p=" + rsaKey, "v=DKIM1; k=ed25519; h=sha256; p="
+	rsa, ed := "v=DKIM1; k=rsa; h=sha256; p="+rsaKey, "v=DKIM1; k=ed25519; h=sha256; p="
 	record := func(selector, value string, retire int64) string {
 		r, err := json.Marshal(map[string]any{"selector": selector, "value": value, "retire": retire})
 		if err != nil {
