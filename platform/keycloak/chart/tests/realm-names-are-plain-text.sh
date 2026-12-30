@@ -72,11 +72,13 @@ holds() {
 
 # check <mode> <file>: every typed value of the mode stands in the realm file as typed
 check() {
-  local mode="$1" file="$2" all own
+  local mode="$1" file="$2" all own bad
   all="$(grep -o -F '$(' "$file" | wc -l)"
   own="$(grep -o -F "$OWN" "$file" | wc -l)"
   if [ "$all" -ne "$own" ]; then
-    echo "FAIL: $mode: $((all - own)) values do not stand as typed, the first: $(grep -F '$(' "$file" | grep -v -F "$OWN" | head -1 | cut -c1-120)" >&2
+    bad="$(grep -F '$(' "$file" | grep -v -F "$OWN")"
+    bad="${bad%%$'\n'*}"
+    echo "FAIL: $mode: $((all - own)) values do not stand as typed, the first: ${bad:0:120}" >&2
     return 1
   fi
   jq -e . "$file" >/dev/null || { echo "FAIL: $mode: the realm file is no JSON" >&2; return 1; }
