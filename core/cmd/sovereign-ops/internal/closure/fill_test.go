@@ -18,6 +18,7 @@ var realFillBound = fillBound
 
 func init() {
 	fillPause, fillPauseMax, fillBound = 4*time.Millisecond, 20*time.Millisecond, 10*time.Second
+	retryPause, retryPauseMax, restDefault = 2*time.Millisecond, 8*time.Millisecond, 20*time.Millisecond
 }
 
 // filling makes f a mirror that fills itself: a GET of a blob answers 404 n

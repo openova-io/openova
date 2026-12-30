@@ -11,20 +11,22 @@ import (
 )
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
-	"(--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--origin-endpoints <json>] [--xpkg-path <path>]] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
+	"(--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--public-origins <json>] [--xpkg-path <path>]] [--platforms <os/arch>,... [--whole <file>] [--whole-out <file>]] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
 	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
 
-// Workers and Attempts of a run: eight artifacts at once, three tries each.
+// Workers and Attempts of a run: eight artifacts at once, six tries each, with
+// the pauses of places.go between them.
 const (
 	Workers  = 8
-	Attempts = 3
+	Attempts = 6
 )
 
 // config is what the flags of closure-copy say.
 type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
-	candidate, candidateKit, proxyProjects, originEndpoints, xpkgPath           string
+	candidate, candidateKit, proxyProjects, publicOrigins, xpkgPath             string
+	platforms, whole, wholeOut                                                  string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
 }
@@ -41,7 +43,8 @@ func (f *files) Set(v string) error { *f = append(*f, v); return nil }
 // bill (on --from, or on --to with --verify-only) and writes only a file, so it
 // is refused beside --set-channel or --pack-repo. --candidate and --candidate-kit
 // say where a release is staged that is copied to --to, and --proxy-projects,
-// --origin-endpoints and --xpkg-path where its artifacts are read, so --verify-only refuses them.
+// --public-origins and --xpkg-path where its artifacts are read, and --platforms
+// what is copied of them, so --verify-only refuses them.
 func parse(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("closure-copy", flag.ContinueOnError)
@@ -66,15 +69,19 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.candidate, "candidate", "", "the id of the release when it is a candidate that is not promoted; any other value names none")
 	fs.StringVar(&c.candidateKit, "candidate-kit", "", "the address <scheme>://<host>/<repository>/<kit> of the candidate's kit, on --from or another registry")
 	fs.StringVar(&c.proxyProjects, "proxy-projects", "", "REGISTRY_PROXY_PROJECTS_JSON: the project of each registry whose artifacts the release lists")
-	fs.StringVar(&c.originEndpoints, "origin-endpoints", "", "ORIGIN_PROXY_ENDPOINTS_JSON: the address each of those registries is read at")
+	fs.StringVar(&c.publicOrigins, "public-origins", "", "the addresses a registry is read at, in this order, as {\"<registry>\": [\"<scheme>://<host>\"]}, where they are not https://<registry> or the built-in ones of docker.io")
+	fs.StringVar(&c.platforms, "platforms", "", "copy the images of other registries for these platforms only, <os>/<architecture>, comma separated; empty: every platform")
+	fs.StringVar(&c.whole, "whole", "", "a file with the digests of images that --platforms leaves whole")
+	fs.StringVar(&c.wholeOut, "whole-out", "", "write the digests of the images that lie whole on --to to this file, for --whole of the next region")
 	fs.StringVar(&c.xpkgPath, "xpkg-path", "", "REGISTRY_PATH_XPKG: the path of the Crossplane packages")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
 		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
-		((c.originEndpoints != "" || c.xpkgPath != "") && c.proxyProjects == "") ||
+		((c.publicOrigins != "" || c.xpkgPath != "") && c.proxyProjects == "") ||
+		((c.whole != "" || c.wholeOut != "") && c.platforms == "") || (c.platforms != "" && c.listCharts != "") ||
 		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != ""))
 	if c.verifyOnly {
-		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.proxyProjects != "" || c.setChannel != "" || c.packRepo != ""
+		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.proxyProjects != "" || c.platforms != "" || c.setChannel != "" || c.packRepo != ""
 	} else {
 		bad = bad || c.from == ""
 	}
@@ -125,6 +132,7 @@ func (c config) staged(from *registry, logins map[string]string, log io.Writer) 
 // Main runs closure-copy with the release key of the environment variable
 // RELEASE_PUBLIC_KEY_B64.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	stderr = shared(stderr)
 	c, err := parse(args, stderr)
 	if err != nil {
 		return nil, err
@@ -161,9 +169,16 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		if o.Candidate, err = c.staged(o.From, logins, stderr); err != nil {
 			return nil, err
 		}
-		if o.Sources, err = c.sourceRule(o.From, logins, stderr); err != nil {
+		if o.Sources, err = c.sourceRule(o.From, logins); err != nil {
 			return nil, err
 		}
+		if o.Platforms, err = platformsOf(c.platforms); err != nil {
+			return nil, err
+		}
+		if o.Whole, err = digestsIn(c.whole); err != nil {
+			return nil, err
+		}
+		o.WholeOut = c.wholeOut
 	}
 	if c.packRepo != "" {
 		login, err := loginDir(c.gitCreds)

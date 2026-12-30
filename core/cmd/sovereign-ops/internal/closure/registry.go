@@ -18,9 +18,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 )
@@ -70,6 +72,9 @@ type registry struct {
 	fill   io.Writer
 	mu     sync.Mutex
 	tokens map[string]string // repository -> the last token its challenge gave
+	// It answered restErr, HTTP 429, and is asked nothing before restTo (places.go).
+	restTo  time.Time
+	restErr error
 }
 
 func newRegistry(host, scheme, caFile, login string) (*registry, error) {
@@ -138,22 +143,71 @@ func (r *registry) String() string { return r.host }
 type statusError struct {
 	method, what string
 	code         int
+	said         string // the registry's own reason, "" when its answer has none
 }
 
 func (e *statusError) Error() string {
-	return fmt.Sprintf("%s %s: the registry answered HTTP %d", e.method, e.what, e.code)
+	s := fmt.Sprintf("%s %s: the registry answered HTTP %d", e.method, e.what, e.code)
+	if e.said != "" {
+		s += ": " + e.said
+	}
+	return s
 }
 
 // classify turns an answer into an error: 404 is errNotFound; 408, 429 and
 // 5xx are transient, the rest is a refusal.
 func classify(method, what string, code int) error {
-	switch {
+	return classified(&statusError{method: method, what: what, code: code})
+}
+
+func classified(e *statusError) error {
+	switch code := e.code; {
 	case code == http.StatusNotFound:
-		return fmt.Errorf("%s %s: %w", method, what, errNotFound)
+		return fmt.Errorf("%s %s: %w", e.method, e.what, errNotFound)
 	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
-		return ops.Transient(&statusError{method, what, code})
+		return ops.Transient(e)
 	}
-	return &statusError{method, what, code}
+	return e
+}
+
+// refused is classify for an answer whose reason is kept: the code and message
+// of the registry's error, else the first line of its text. After an HTTP 429
+// the registry rests for the time its Retry-After names (places.go).
+func (r *registry) refused(method, what string, resp *http.Response) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	err := classified(&statusError{method, what, resp.StatusCode, reason(b)})
+	if resp.StatusCode == http.StatusTooManyRequests {
+		after, given := time.Duration(0), resp.Header.Get("Retry-After")
+		if n, nerr := strconv.Atoi(given); nerr == nil {
+			after = time.Duration(min(n, 1<<20)) * time.Second
+		} else if t, terr := http.ParseTime(given); terr == nil {
+			after = time.Until(t)
+		}
+		r.rest(after, err)
+	}
+	return err
+}
+
+// reason is a registry's own words in the body of a refusal, on one line and at most 200 characters.
+func reason(b []byte) string {
+	var m struct {
+		Errors []struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	s := string(b)
+	if json.Unmarshal(b, &m) == nil && len(m.Errors) > 0 {
+		s = strings.Trim(m.Errors[0].Code+": "+m.Errors[0].Message, ": ")
+	}
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	out := []rune{}
+	for _, c := range s {
+		if unicode.IsPrint(c) && len(out) < 200 {
+			out = append(out, c)
+		}
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // do sends one request for repository repo. body returns a fresh body for
@@ -263,7 +317,7 @@ func (r *registry) token(ctx context.Context, challenge string) (string, error) 
 		AccessToken string `json:"access_token"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", classify(http.MethodGet, "the token service of "+r.host, resp.StatusCode)
+		return "", r.refused(http.MethodGet, "the token service of "+r.host, resp)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&b); err != nil || b.Token+b.AccessToken == "" {
 		return "", fmt.Errorf("the token service of %s answered no token", r.host)
@@ -294,10 +348,11 @@ func (r *registry) read(ctx context.Context, kind, repo, ref string, h http.Head
 		if resp.StatusCode == http.StatusOK {
 			return resp, nil
 		}
-		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
-			return nil, classify(http.MethodGet, what, resp.StatusCode)
+			defer func() { _ = resp.Body.Close() }()
+			return nil, r.refused(http.MethodGet, what, resp)
 		}
+		_ = resp.Body.Close()
 		asked++
 		if r.fill == nil || !digestRe.MatchString(ref) {
 			return nil, fmt.Errorf("GET %s: %s %w", what, kind, errNotFound)
@@ -369,12 +424,12 @@ func (r *registry) headTag(ctx context.Context, repo, tag string) (string, error
 	if err != nil {
 		return "", err
 	}
-	_ = resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch d := resp.Header.Get("Docker-Content-Digest"); {
 	case resp.StatusCode == http.StatusNotFound:
 		return "", nil
 	case resp.StatusCode != http.StatusOK:
-		return "", classify(http.MethodHead, r.host+"/"+repo+":"+tag, resp.StatusCode)
+		return "", r.refused(http.MethodHead, r.host+"/"+repo+":"+tag, resp)
 	case digestRe.MatchString(d):
 		return d, nil
 	}

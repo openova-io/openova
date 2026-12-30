@@ -492,7 +492,7 @@ func TestResumesInterruptedCopy(t *testing.T) {
 // check: it is transient (exit code 75) only when every artifact failed for want of an answer; a
 // tampered, absent, untrusted or refused artifact makes it 1 and is named first; the same holds for
 // the bill's own copy and a tag read at the check. The fakes count the tries: a 503 at the copy is
-// tried three times, the rest once. A failed copy writes no bill.
+// tried Attempts times, the rest once. A failed copy writes no bill.
 func TestExitCodeOfFailedArtifacts(t *testing.T) {
 	downs := func(rs ...string) func(string, string) bool { // a repository, or repo:tag
 		return func(r, ref string) bool { return slices.Contains(rs, r) || slices.Contains(rs, r+":"+ref) }
@@ -509,7 +509,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 	}{
 		{"all transient: the origin answers 503 for two artifacts", false, func(x *fixture, _ *Options) { x.origin.failRead = downs(chartRep, imgRepo) },
 			ops.ExitTransient, "2" + copied + chartRep + "@{chart}: transient: GET {O}/" + chartRep + "@{chart}: the registry answered HTTP 503",
-			func(x *fixture) int { return x.origin.tries("GET /v2/" + chartRep + "/manifests/") }, 3},
+			func(x *fixture) int { return x.origin.tries("GET /v2/" + chartRep + "/manifests/") }, Attempts},
 		{"one transient and one tampered", false, func(x *fixture, _ *Options) {
 			x.origin.failRead, x.origin.tamper[arm64] = downs(chartRep), []byte("tampered")
 		}, ops.ExitFailed, "2" + copied + imgRepo + "@{img}: GET {O}/" + imgRepo + "@" + arm64 + ": the registry served bytes of digest " + bad + ": refused, the content does not match its digest",
@@ -535,7 +535,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 			func(x *fixture) int { return x.dest.tries("GET /v2/" + chartRep + "/manifests/1.4.2") }, 1},
 		{"a 503 at the bill's own copy, every artifact copied", false, func(x *fixture, _ *Options) { x.dest.failRead = downs(bomRepo) },
 			ops.ExitTransient, bomRepo + "@{bom}: transient: HEAD {D}/" + bomRepo + "@{bom}: the registry answered HTTP 503",
-			func(x *fixture) int { return x.dest.tries("HEAD /v2/" + bomRepo + "/manifests/") }, 3},
+			func(x *fixture) int { return x.dest.tries("HEAD /v2/" + bomRepo + "/manifests/") }, Attempts},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newFixture(t)

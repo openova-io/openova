@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -23,88 +23,114 @@ const xpkgName = "xpkg.upbound.io"
 // errNoSource is an artifact no setting and no field of the release says the source of.
 var errNoSource = errors.New("no source is known")
 
-// sources says where each artifact of a release is read, by the rule the nodes
-// pull by (registries.yaml, contract C5): the artifacts of the registry N, which
-// a release lists below the project P of N, are read at the endpoint of N, at
-// the same path. The origin itself holds them only when it is a Sovereign's
-// registry, which has the whole release at the release's own paths. Nil: every
-// artifact is read from --from at its path.
+// sources says where each artifact of a release is read: at its own registry.
+// What a release lists below the project P of the registry N is an artifact of
+// N, and is read at the public places of N under its name there, never below P:
+// P is a project of the registry the Sovereign was created from, and a read there
+// fills that registry's cache. Only the platform's own artifacts are read from
+// --from. Nil: every artifact is read from --from at its path.
 type sources struct {
-	projects  map[string]string    // REGISTRY_PROXY_PROJECTS_JSON: registry -> its project, empty for the root
-	endpoints map[string]string    // ORIGIN_PROXY_ENDPOINTS_JSON: registry -> <scheme>://<host>
-	xpkgPath  string               // REGISTRY_PATH_XPKG
-	open      map[string]*registry // <scheme>://<host> -> the registry read there
-	ca        string
-	logins    map[string]string
-	log       io.Writer
+	projects map[string]string    // REGISTRY_PROXY_PROJECTS_JSON: registry -> its project, empty for the root
+	public   map[string][]string  // --public-origins: registry -> the addresses it is read at, in this order
+	xpkgPath string               // REGISTRY_PATH_XPKG
+	open     map[string]*registry // <scheme>://<host> -> the registry read there
+	ca       string
+	logins   map[string]string
 }
 
-// sourceRule reads the flags --proxy-projects, --origin-endpoints and
+// publicOrigins are the places of the registries that are not read at
+// https://<name>, or not there alone. Docker Hub serves its images under another
+// host and only 100 manifests in six hours to a reader without a login, fewer
+// than a release lists; mirror.gcr.io holds the same images by the same digests.
+var publicOrigins = map[string][]string{"docker.io": {"https://registry-1.docker.io", "https://mirror.gcr.io"}}
+
+// sourceRule reads the flags --proxy-projects, --public-origins and
 // --xpkg-path; without projects there is no rule.
-func (c config) sourceRule(from *registry, logins map[string]string, log io.Writer) (*sources, error) {
-	s := &sources{xpkgPath: c.xpkgPath, ca: c.fromCA, logins: logins, log: log,
+func (c config) sourceRule(from *registry, logins map[string]string) (*sources, error) {
+	s := &sources{xpkgPath: c.xpkgPath, ca: c.fromCA, logins: logins, public: maps.Clone(publicOrigins),
 		open: map[string]*registry{from.scheme + "://" + from.host: from}}
 	for _, f := range []struct {
 		flag, value string
-		into        *map[string]string
-	}{{"--proxy-projects", c.proxyProjects, &s.projects}, {"--origin-endpoints", c.originEndpoints, &s.endpoints}} {
+		into        any
+	}{{"--proxy-projects", c.proxyProjects, &s.projects}, {"--public-origins", c.publicOrigins, &s.public}} {
 		if f.value == "" {
 			continue
 		}
 		if err := json.Unmarshal([]byte(f.value), f.into); err != nil {
-			return nil, fmt.Errorf("%s is not a JSON object of strings: %w", f.flag, err)
+			return nil, fmt.Errorf("%s is not its JSON object: %w", f.flag, err)
 		}
 	}
 	if len(s.projects) == 0 {
 		return nil, nil
 	}
-	for name, ep := range s.endpoints {
-		u, err := url.Parse(ep)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || (strings.Trim(u.Path, "/") != "" && strings.Trim(u.Path, "/") != "v2") || u.RawQuery != "" {
-			return nil, fmt.Errorf("--origin-endpoints: the endpoint of %s is not an address <scheme>://<host>", name)
+	for name, at := range s.public {
+		var clean []string
+		for i, a := range at {
+			u, err := url.Parse(a)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+				return nil, fmt.Errorf("--public-origins: address %d of %s is not <scheme>://<host>", i+1, name)
+			}
+			clean = append(clean, u.Scheme+"://"+u.Host)
 		}
-		s.endpoints[name] = u.Scheme + "://" + u.Host
+		s.public[name] = clean
 	}
 	return s, nil
 }
 
-// of returns the registry and the repository a is read from. An artifact whose
-// source nothing names is refused with errNoSource, before a request: the origin
-// answers for the path of another registry's artifact only that it has none.
-func (s *sources) of(a release.Artifact, from *registry, releasePath string) (*registry, string, error) {
+// at returns the places of repo, an artifact of the registry name.
+func (s *sources) at(name, repo string) (places, error) {
+	addresses := s.public[name]
+	if len(addresses) == 0 {
+		addresses = []string{"https://" + name}
+	}
+	var out places
+	for _, a := range addresses {
+		r, err := s.registry(a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, place{r, repo})
+	}
+	return out, nil
+}
+
+// of returns the places a is read at, and whether they are those of another
+// registry than --from. An artifact whose source nothing names is refused with
+// errNoSource, before a request: the origin answers for the path of another
+// registry's artifact only that it has none.
+func (s *sources) of(a release.Artifact, from *registry, releasePath string) (places, bool, error) {
+	here := places{{from, a.Path}}
 	if s == nil {
-		return from, a.Path, nil
+		return here, false, nil
 	}
 	own := path.Dir(releasePath)            // the path of the platform's own artifacts
 	upstream := s.projects[from.host] != "" // the origin is a registry of the world, not a Sovereign's
 	if a.Kind == release.KindTofuProvider {
 		if !upstream {
-			return from, a.Path, nil
+			return here, false, nil
 		}
 		// The platform publishes the providers beside its other artifacts (mirror-tofu-providers.yaml).
 		dir, name := path.Split(a.Path)
-		return from, path.Join(own, "tofu-providers", path.Base(dir), name), nil
+		return places{{from, path.Join(own, "tofu-providers", path.Base(dir), name)}}, false, nil
 	}
 	if name, repo := s.proxied(a); name != "" {
-		switch ep := s.endpoints[name]; {
-		case ep != "":
-			r, err := s.at(ep, name)
-			return r, path.Join(s.projects[name], repo), err
-		case from.host == name:
-			return from, repo, nil
-		case !upstream:
-			return from, a.Path, nil
+		ours := strings.HasPrefix(repo, own+"/") // the platform's own, which may need a login
+		if ours && !upstream && s.logins[name] == "" {
+			return here, false, nil // a Sovereign's registry hands on the platform's own artifacts
 		}
-		return nil, "", fmt.Errorf("%w: it is an artifact of %s, %s does not hold it, and ORIGIN_PROXY_ENDPOINTS_JSON names no endpoint for %s", errNoSource, name, from, name)
+		ps, err := s.at(name, repo)
+		return ps, !ours, err
 	}
 	switch {
-	case !upstream || strings.HasPrefix(a.Path, own+"/"):
-		return from, a.Path, nil
+	case strings.HasPrefix(a.Path, own+"/"):
+		return here, false, nil
 	case a.Source != "":
-		r, err := s.at("https://"+a.Source, a.Source)
-		return r, a.Path, err
+		ps, err := s.at(a.Source, a.Path)
+		return ps, true, err
+	case !upstream:
+		return here, false, nil
 	}
-	return nil, "", fmt.Errorf("%w: its path is below no project of REGISTRY_PROXY_PROJECTS_JSON, %s does not hold it, and the release records no source for it", errNoSource, from)
+	return nil, false, fmt.Errorf("%w: its path is below no project of REGISTRY_PROXY_PROJECTS_JSON, %s does not hold it, and the release records no source for it", errNoSource, from)
 }
 
 // proxied is the registry whose project a lies below and its repository there;
@@ -129,11 +155,10 @@ func (s *sources) proxied(a release.Artifact) (string, string) {
 	return name, repo
 }
 
-// at is the registry at address, one for all artifacts. It gets the login held
+// registry is the one at address, one for all artifacts. It gets the login held
 // for exactly its host, and over http none, as the kit's registry does
-// (config.staged). One that stands for another registry (name) is a mirror,
-// whose files are waited for.
-func (s *sources) at(address, name string) (*registry, error) {
+// (config.staged): a public registry is read without one.
+func (s *sources) registry(address string) (*registry, error) {
 	if r := s.open[address]; r != nil {
 		return r, nil
 	}
@@ -145,9 +170,6 @@ func (s *sources) at(address, name string) (*registry, error) {
 	r, err := newRegistry(host, scheme, s.ca, login)
 	if err != nil {
 		return nil, err
-	}
-	if host != name {
-		r.fill = s.log
 	}
 	s.open[address] = r
 	return r, nil

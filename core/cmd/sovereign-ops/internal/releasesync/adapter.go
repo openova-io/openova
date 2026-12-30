@@ -176,13 +176,11 @@ func registryFlags(getenv func(string) string, authFile, chainFile, dir string) 
 		return flagSet{}, errors.New("ORIGIN_REGISTRY_SCHEME is empty: release-sync cannot name the registries")
 	}
 	f.origin = []string{"--from", origin, "--from-scheme", scheme}
-	// Where the artifacts of other registries are read: the same three keys the nodes' registry rule has.
+	// Which registry an artifact of another registry belongs to: it is read there, not at the parent's.
 	if projects := getenv("REGISTRY_PROXY_PROJECTS_JSON"); projects != "" {
 		f.origin = append(f.origin, "--proxy-projects", projects)
-		for _, more := range [][2]string{{"--origin-endpoints", "ORIGIN_PROXY_ENDPOINTS_JSON"}, {"--xpkg-path", "REGISTRY_PATH_XPKG"}} {
-			if v := getenv(more[1]); v != "" {
-				f.origin = append(f.origin, more[0], v)
-			}
+		if v := getenv("REGISTRY_PATH_XPKG"); v != "" {
+			f.origin = append(f.origin, "--xpkg-path", v)
 		}
 	}
 	if ca := getenv("ORIGIN_REGISTRY_CA_B64"); ca != "" {

@@ -86,11 +86,11 @@ func TestRegistryFlags(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Clean(ca)); err != nil || string(b) != "PEM" {
 		t.Fatalf("CA file %q %v", b, err)
 	}
-	// The keys that say where the artifacts of other registries are read.
+	// The keys that say which registry an artifact of another registry is read at; the parent's projects are none.
 	env = maps.Clone(registryEnv)
 	env["REGISTRY_PROXY_PROJECTS_JSON"], env["ORIGIN_PROXY_ENDPOINTS_JSON"], env["REGISTRY_PATH_XPKG"] = `{"quay.io":"proxy-quay"}`, `{"quay.io":"https://p.example"}`, "proxy-xpkg"
 	if flags, err = registryFlags(get(env), AuthFile, noChain, dir); err != nil || !slices.Equal(flags.origin, append(slices.Clone(want.origin),
-		"--proxy-projects", `{"quay.io":"proxy-quay"}`, "--origin-endpoints", `{"quay.io":"https://p.example"}`, "--xpkg-path", "proxy-xpkg")) {
+		"--proxy-projects", `{"quay.io":"proxy-quay"}`, "--xpkg-path", "proxy-xpkg")) {
 		t.Fatalf("with the registry rule: flags %q err %v", flags, err)
 	}
 	env["ORIGIN_REGISTRY_CA_B64"] = "not base64!"
