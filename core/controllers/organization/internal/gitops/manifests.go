@@ -47,6 +47,13 @@ type Inputs struct {
 	// Tier is org | corporate.
 	Tier string
 
+	// OrgKind is customer | internal (spec.kind). It is a label of the
+	// Organization's namespace, which Flux applies in every region: the
+	// Organization itself exists only where the control plane runs, and
+	// bp-sso-bridge asks for the kind in every region. Any other value
+	// renders as customer, the kind with fewer rights.
+	OrgKind string
+
 	// SovereignFQDN is the Sovereign domain (e.g. omantel.omani.works).
 	SovereignFQDN string
 
@@ -961,6 +968,7 @@ metadata:
     openova.io/sovereign: {{ .SovereignFQDN }}
     openova.io/managed-by: catalyst
     openova.io/tier: {{ .Tier }}
+    openova.io/organization-kind: {{ .OrgKind }}
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/enforce-version: latest
     pod-security.kubernetes.io/warn: restricted
@@ -3024,6 +3032,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 	}
 	if in.Tier == "" {
 		in.Tier = "org"
+	}
+	if in.OrgKind != "internal" {
+		in.OrgKind = "customer"
 	}
 	if in.ControllerServiceAccount == "" {
 		in.ControllerServiceAccount = DefaultControllerServiceAccount

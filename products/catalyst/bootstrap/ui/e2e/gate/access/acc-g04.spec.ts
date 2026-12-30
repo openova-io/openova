@@ -4,7 +4,8 @@
 // the grant is Active at notBefore within 10 seconds of its approval being applied. On the client page the notice
 // is shown and accepted; the second identity suspends the grant and the session ends within 10 seconds with reason
 // grant-suspended. A session under a grant with a two-minute window ends within 30 seconds of notAfter with reason
-// expired. The viewer requesting access to a target whose requesters.minTier is operator gets 403 tier-too-low.
+// expired. The viewer requesting access to a target whose requesters.minTier is operator gets 403 tier-too-low,
+// with a session whose tier is viewer, and no grant of it is written.
 // Everything the run wrote is removed through the routes, and the namespace only once its files are gone.
 
 import type { APIRequestContext, Page } from '@playwright/test'
@@ -84,6 +85,8 @@ test('ACC-G04 Grant enforcement through the API: requested, refused to its own r
   const second = (await signIn('second')).request
   const viewer = (await signIn('viewer')).request
   const api = page.request
+  const asViewer = (await (await viewer.get(consoleURL('/api/v1/whoami'))).json()) as { tier?: string }
+  expect(asViewer.tier, "the tier of the viewer's session").toBe('viewer')
   const at = (ms: number) => new Date(Date.now() + ms).toISOString().replace(/\.\d+Z$/, 'Z')
   const target = (minTier: string) => ({ spec: {
     kind: 'pod', displayName: 'Gate check ACC-G04', pod: { selector: { 'app.kubernetes.io/name': 'acc-g04' } },
@@ -111,7 +114,8 @@ test('ACC-G04 Grant enforcement through the API: requested, refused to its own r
 
     // The refused case: the viewer may not request a target whose requesters.minTier is operator.
     const refused = await call(viewer, 'POST', `${base}/grants`, { namespace: ns, target: STRICT, reason: 'Gate check ACC-G04, a viewer asks', notAfter: at(30 * 60_000) })
-    expect([refused.status, refused.error], `the viewer's request: ${refused.message}`).toEqual([403, 'tier-too-low'])
+    expect([refused.status, refused.error, refused.message, refused.changeId, refused.grant], "the viewer's request").toEqual(
+      [403, 'tier-too-low', `requesting access to ${ns}/${STRICT} needs tier operator or higher; the session has tier viewer`, undefined, undefined])
 
     // The request: a Pending grant, an object that Flux applied from the commit of the answer.
     const asked = await call(api, 'POST', `${base}/grants`, { namespace: ns, target: SHELL, reason: 'Gate check ACC-G04, a pod session under a grant', notAfter: at(30 * 60_000) })
@@ -123,6 +127,9 @@ test('ACC-G04 Grant enforcement through the API: requested, refused to its own r
     const pending = await grantObject(ns, name)
     expect(pending?.metadata?.labels?.['app.kubernetes.io/managed-by'], 'the object was applied by Flux from Git').toBe('flux')
     expect(pending?.metadata?.labels?.['kustomize.toolkit.fluxcd.io/name'], 'the Kustomization that applied the file').toBeTruthy()
+    // Flux has applied a commit made after the viewer's request, so a grant written for the viewer would be here too.
+    expect((await kubectl(REGION, ['-n', ns, 'get', 'accessgrants', '-o', 'jsonpath={.items[*].spec.targetRef.name}'])).trim(),
+      "the targets of the namespace's grants: none for the viewer's refused request").toBe(SHELL)
 
     // The person approving their own request is refused; the second identity approves.
     const own = await call(api, 'POST', `${base}/grants/${ns}/${name}/approvals`, {})

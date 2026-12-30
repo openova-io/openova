@@ -354,6 +354,22 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 	return cp
 }
 
+// withoutKindLabel returns a copy of out without the namespace's label of the
+// Organization's kind, which it requires once, as a customer's.
+func withoutKindLabel(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const file, label = "vcluster/namespace.yaml", "    openova.io/organization-kind: customer\n"
+	if n := strings.Count(string(out[file]), label); n != 1 {
+		t.Fatalf("%s carries the label of the kind %d times, want once", file, n)
+	}
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	cp[file] = []byte(strings.Replace(string(out[file]), label, "", 1))
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
@@ -369,7 +385,8 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 // DNS pods the egress rule for port 53 is bound to, which came later as well;
 // withoutClusterDNSPeers requires them. It is taken without the wrapper chart
 // of the virtual cluster; withoutWrapperChart requires it. It is taken
-// without the exclusion of the agent Pods from the platform scope;
+// without the label of the Organization's kind; withoutKindLabel requires it.
+// It is taken without the exclusion of the agent Pods from the platform scope;
 // withoutAgentPodExclusion requires it. Last, it is taken without the two
 // documents of the agent Pod's network; withoutAgentPodNetwork requires them.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
@@ -409,7 +426,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a))))))); got != c.digest {
+		if got := renderDigest(withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, a)))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}
