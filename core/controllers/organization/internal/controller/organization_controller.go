@@ -716,10 +716,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
-	// fails. A hold and a pass that ends in an error keep the live status: what
-	// it says of the serving is corrected here, before any of them.
+	// fails. A hold and a pass that ends in an error keep the live status: a True
+	// of TLSReady or ConsoleRouteReady that this pass did not find is withdrawn
+	// here, before any of them.
 	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
-	if err := r.withdrawConsoleRoute(ctx, &org, routeConds); err != nil {
+	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
 		return ctrl.Result{}, err
 	}
 	fail := func(reason, message string) (ctrl.Result, error) {
@@ -1561,8 +1562,8 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // condition and so wipes what earlier reconciles established, it keeps every
 // field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
 // iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. A ConsoleRouteReady that is no
-// longer true was withdrawn before (withdrawConsoleRoute). It returns through
+// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// that is no longer true was withdrawn before (withdrawServing). It returns through
 // failWith, so it requeues in 30 s like fail; the offer source also enqueues
 // every Organization when the offer arrives or changes.
 func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
@@ -1586,22 +1587,28 @@ func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, h
 	return r.failWith(ctx, org, reason, st)
 }
 
-// withdrawConsoleRoute corrects a live ConsoleRouteReady that says True while
-// this pass did not find it so: it writes the pass's own condition in its
-// place, or removes it when the pass has none (no pool host any more), and
-// leaves the rest of the status as it is. The pass goes on from the corrected
-// object. A failed write is an error, so the pass is retried.
-func (r *Reconciler) withdrawConsoleRoute(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
-	i := slices.IndexFunc(org.Status.Conditions, func(c orgapi.Condition) bool {
-		return c.Type == consoleRouteReadyType && c.Status == "True"
-	})
-	if i < 0 || (len(found) > 0 && found[0].Status == "True") {
+// withdrawServing corrects a live TLSReady or ConsoleRouteReady that says True
+// while this pass did not find it so: catalyst-api acts on both together. It
+// writes the pass's own condition in its place, or removes it when the pass has
+// none (no pool host any more), and leaves the rest of the status as it is. The
+// pass goes on from the corrected object. A failed write is an error, so the
+// pass is retried.
+func (r *Reconciler) withdrawServing(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
+	updated := org.DeepCopyObject().(*orgapi.Organization)
+	changed := false
+	for _, typ := range []string{tlsReadyType, consoleRouteReadyType} {
+		own := slices.DeleteFunc(slices.Clone(found), func(c orgapi.Condition) bool { return c.Type != typ })
+		i := slices.IndexFunc(updated.Status.Conditions, func(c orgapi.Condition) bool { return c.Type == typ && c.Status == "True" })
+		if i < 0 || (len(own) > 0 && own[0].Status == "True") {
+			continue
+		}
+		updated.Status.Conditions, changed = slices.Replace(updated.Status.Conditions, i, i+1, own...), true
+	}
+	if !changed {
 		return nil
 	}
-	updated := org.DeepCopyObject().(*orgapi.Organization)
-	updated.Status.Conditions = slices.Replace(updated.Status.Conditions, i, i+1, found...)
 	if err := r.Status().Update(ctx, updated); err != nil {
-		return fmt.Errorf("withdraw ConsoleRouteReady: %w", err)
+		return fmt.Errorf("withdraw what the status says of the serving: %w", err)
 	}
 	org.Status, org.ResourceVersion = updated.Status, updated.ResourceVersion
 	return nil
