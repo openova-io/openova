@@ -668,6 +668,16 @@ func (e evaluator) eval(s step) evalResult {
 			fields, why = regionfile.TransitionFields{Primary: from, PromotionToken: last}, "promote it here first: the move that was replaced had not done so yet, and only a running primary can be demoted"
 		}
 		want := fields.Primary
+		// The writer is demoted only when every other region has read back as
+		// demoted. A region that comes back from a loss still runs its primary
+		// until its Flux has applied the files: given the token of this
+		// demotion before that, it records the token, never follows, and every
+		// write made here since is lost while the move reads as done.
+		if m.Stateful && !e.rec.LossMode && f.Fields.Primary == from && (want == to || restoring && rv.Reachable) {
+			if why := notDemoted(m, from, to, e.v); why != "" {
+				return evalResult{msg: fmt.Sprintf("waiting: the database of %s is demoted in %s only when no other region runs a primary: %s", m.App, from, why), interruption: note}
+			}
+		}
 		// A region that does not answer is never named the primary.
 		if f.Fields.Primary != want && (!restoring || rv.Reachable) {
 			if want == to {
@@ -717,11 +727,10 @@ func (e evaluator) eval(s step) evalResult {
 			// The demotion is committed only when the old primary's Cluster
 			// runs a primary: only a running primary's demotion yields a
 			// token, and only then is the token of an earlier one gone. It
-			// needs no Cluster whose every instance runs (Ready): a group
-			// leaves a region where one instance is gone for good. Only a
-			// demotion issued again waits for it, as it was issued again on a
-			// Ready Cluster (demotionPending).
-			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready && d.Attempts > 0 || ms.DB.RunningPrimary != True || ms.DB.Switching ||
+			// needs no Cluster whose every instance runs (Ready), also when it
+			// is issued again: a group leaves a region where one instance is
+			// gone for good.
+			if !ms.DB.Found || !ms.DB.Primary || ms.DB.RunningPrimary != True || ms.DB.Switching ||
 				ms.DB.DemotionToken != "" || last != "" && ms.DB.LastPromotionToken != last {
 				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary before its demotion is committed (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
 			}
@@ -798,8 +807,12 @@ func (e evaluator) eval(s step) evalResult {
 			if tok != "" && ms.DB.LastPromotionToken != tok {
 				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s has not promoted with the demotion token yet (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
 			}
-			if !ms.DB.Primary || !ms.DB.Ready {
-				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s not a Ready primary (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
+			// A running primary is enough: the members above it have no writer
+			// until this step ends, and an instance that is gone for good
+			// would keep the Cluster from ever being Ready. traffic-on asks
+			// for Ready.
+			if !ms.DB.Primary || !ms.DB.Ready && ms.DB.RunningPrimary != True {
+				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s runs no primary yet (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
 			}
 		}
 		if !ms.ReleaseReady {

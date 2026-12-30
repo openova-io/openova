@@ -282,6 +282,27 @@ func otherPrimary(m Member, writer string, v View) string {
 	return ""
 }
 
+// notDemoted says which region other than from may still run a primary of m (""
+// = none). It is read from the Clusters, never assumed from the files: the spec
+// names a primary there, or an instance runs as one. The region the move goes to
+// has to show that it runs none, because it is given the token; a third region
+// that does not answer holds no move up.
+func notDemoted(m Member, from, to string, v View) string {
+	for _, r := range m.Regions {
+		if r == from {
+			continue
+		}
+		db := v.Regions[r].Members[m.Key()].DB
+		switch {
+		case db.Primary || db.RunningPrimary == True:
+			return fmt.Sprintf("the one in %s has not been demoted yet", r)
+		case r == to && db.RunningPrimary != False:
+			return fmt.Sprintf("%s does not show whether it runs one", r)
+		}
+	}
+	return ""
+}
+
 // askStanding is the next commit that makes a writer in region writer wait for
 // a standby that follows it and has caught up, or nil. It is asked for only
 // while nothing moves.

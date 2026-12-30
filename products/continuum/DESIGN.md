@@ -28,14 +28,17 @@ deleted; see `docs/adr/0015-region-symmetric-gitops-and-native-topology-transiti
 For a group (an Application and the governed Applications in its
 `spec.dependsOn`), in order:
 
-1. **traffic-off** — dependents first. Commit `openova.topology.primary: <to>`
+1. **traffic-off** — dependents first. A database is demoted only when the new
+   primary's region shows that it runs no primary, and no other region that
+   answers runs one: a region back from a loss keeps its primary until its Flux
+   has applied the files, and would record the token without following. Commit `openova.topology.primary: <to>`
    to the old primary's file. The chart scales the app down there and CNPG
    demotes the cluster. Wait: the live HelmRelease applied it and the CNPG
    Cluster published `status.demotionToken` (stateless: HelmRelease Ready).
 2. **data-primary** — backing services first. Commit `primary: <to>` and
    `database.topology.promotionToken: <token>` to the new primary's file. Wait:
-   CNPG `status.lastPromotionToken == token`, Cluster Ready as primary,
-   HelmRelease Ready.
+   CNPG `status.lastPromotionToken == token`, the Cluster runs a primary (one
+   instance that is gone for good holds nothing up here), HelmRelease Ready.
 3. **peers** — commit `primary: <to>` to every other region's file.
 4. **traffic-on** — wait: HelmRelease Ready in the new primary, CNPG primary
    Ready, Application `Serving` not False.

@@ -16,9 +16,10 @@ import (
 // simulates the native operators: Flux applies the file; a CNPG member whose
 // file stops naming it primary demotes and publishes a token; a member named
 // primary promotes only with the token of the newest demotion (or with none
-// when no peer is primary any more — the region-loss path). As with
-// CloudNativePG 1.29 each demotion publishes a token of its own, which stays in
-// the Cluster's status until that Cluster is primary again.
+// — the region-loss path). As with CloudNativePG 1.29 each demotion publishes a
+// token of its own, which stays in the Cluster's status until that Cluster is
+// primary again; nothing refuses a promotion beside another region's primary; and
+// a running primary that is given a token records it and goes on as it is.
 type world struct {
 	t        *testing.T
 	now      time.Time
@@ -46,6 +47,10 @@ type world struct {
 	// commit is of such a move, and byLoss which members it promoted.
 	lossRace, lossMove bool
 	byLoss             map[string]bool
+	// stale: member → regions that run a primary while another region was the
+	// last to be promoted, and have not been demoted since. Such a region follows
+	// nobody: were it the writer in the end, the other one's writes are lost.
+	stale map[string]map[string]bool
 	// reboot: region → its reboot agent report (nil = not reported).
 	reboot map[string]*RebootStatus
 	// standby: writer region → what its primary reports of the peer (nil = the
@@ -57,7 +62,7 @@ type world struct {
 
 func newWorld(t *testing.T, regions []string, members []Member, primary string) *world {
 	w := &world{t: t, now: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), regions: regions,
-		down: map[string]time.Time{}, byLoss: map[string]bool{}, files: map[string]map[string]FileView{},
+		down: map[string]time.Time{}, byLoss: map[string]bool{}, stale: map[string]map[string]bool{}, files: map[string]map[string]FileView{},
 		live: map[string]map[string]*MemberStatus{}, stateful: map[string]bool{},
 		interrupt: map[string]int{}, writer: map[string]string{}, newest: map[string]string{}, reboot: map[string]*RebootStatus{},
 		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
@@ -66,13 +71,15 @@ func newWorld(t *testing.T, regions []string, members []Member, primary string) 
 		since := w.now.Add(-StandbyHold)
 		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{primary: {CaughtUpSince: since, StreamsSince: since}}
 		w.stateful[m.Key()], w.writer[m.Key()] = m.Stateful, primary
+		w.stale[m.Key()] = map[string]bool{}
 		w.files[m.Key()] = map[string]FileView{}
 		w.live[m.Key()] = map[string]*MemberStatus{}
 		for _, r := range m.Regions {
 			w.files[m.Key()][r] = FileView{Exists: true, Desired: primary, Fields: regionfile.TransitionFields{Primary: primary}}
 			ms := &MemberStatus{Observed: true, AppliedPrimary: primary, ReleaseReady: true, Serving: Unknown}
 			if m.Stateful {
-				ms.DB = DBStatus{Found: true, Cluster: m.App + "-db-" + r, Primary: r == primary, Ready: true, Phase: "Cluster in healthy state"}
+				ms.DB = DBStatus{Found: true, Cluster: m.App + "-db-" + r, Primary: r == primary, Ready: true,
+					RunningPrimary: map[bool]Tri{true: True, false: False}[r == primary], Phase: "Cluster in healthy state"}
 			}
 			w.live[m.Key()][r] = ms
 		}
@@ -187,6 +194,7 @@ func (w *world) apply() {
 			switch {
 			case ms.DB.Primary && !wantPrimary:
 				ms.DB.Primary, ms.DB.RunningPrimary = false, False
+				delete(w.stale[k], r)
 				token := ""
 				if w.interrupt[r] > 0 {
 					w.interrupt[r]-- // demoted at start-up: no token
@@ -200,18 +208,6 @@ func (w *world) apply() {
 				}
 			case !ms.DB.Primary && wantPrimary:
 				tok := f.Fields.PromotionToken
-				peerPrimary := false
-				for pr, pms := range rs {
-					if pr == r {
-						continue
-					}
-					if _, d := w.down[pr]; !d && pms.DB.Primary {
-						peerPrimary = true
-					}
-				}
-				if peerPrimary {
-					continue
-				}
 				if tok != "" && tok != w.newest[k] {
 					continue // older than what this standby holds: refused for good
 				}
@@ -222,6 +218,13 @@ func (w *world) apply() {
 				ms.DB.Primary, ms.DB.RunningPrimary = true, True
 				ms.DB.LastPromotionToken = tok
 				ms.DB.DemotionToken = ""
+			case ms.DB.Primary && f.Fields.PromotionToken != "":
+				ms.DB.LastPromotionToken = f.Fields.PromotionToken
+			}
+		}
+		for r, ms := range rs {
+			if w.stateful[k] && ms.DB.Primary && r != w.writer[k] && rs[w.writer[k]].DB.Primary {
+				w.stale[k][r] = true
 			}
 		}
 	}
@@ -421,9 +424,14 @@ func TestRegionLoss_PolicyOn_PromotesSurvivorWithoutToken(t *testing.T) {
 		t.Fatalf("loss move must stand while a is lost: %+v", res)
 	}
 	// a returns: the declared placement (a) is converged onto again,
-	// starting with demoting b.
+	// starting with demoting b, once a's Flux has demoted a.
 	delete(w.down, "a")
 	res = Plan(g[0], rec, w.view(), p)
+	if res.Commit != nil || res.Outcome != OutcomeTransitioning {
+		t.Fatalf("b must not be demoted while a still runs its primary: %+v", res)
+	}
+	w.apply()
+	res = Plan(g[0], res.Record, w.view(), p)
 	if res.Commit == nil || res.Commit.Region != "b" || res.Commit.Fields.Primary != "a" {
 		t.Fatalf("want planned move back starting at b: %+v", res)
 	}

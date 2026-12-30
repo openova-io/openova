@@ -297,7 +297,8 @@ func TestCallBack_ASilentRegionKeepsItsToken(t *testing.T) {
 		f.Fields.Primary = "a"
 		w.files[m.Key()][r] = f
 	}
-	w.live[m.Key()]["a"].DB.Primary = false // demoted in b, promoted nowhere
+	d := &w.live[m.Key()]["a"].DB
+	d.Primary, d.RunningPrimary = false, False // demoted in b, promoted nowhere
 	rec := &Record{ID: "b-to-a-1", From: "b", To: "a", StartedAt: ts(w.now), Outcome: OutcomeTransitioning, HandOver: map[string]string{m.Key(): "tok-a"}}
 	w.setDesired("a")
 	w.down["b"] = w.now
