@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -90,6 +91,7 @@ func newParentThatIsASovereign(t *testing.T, parentJWK []byte, mode string) (s *
 	d.h.SetK8sCache(clusters, nil, "")
 	variables := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "flux-system", Name: "sovereign-variables"}, Data: map[string]string{"SOVEREIGN_MODE": mode}}
 	d.self = sovself.NewWithClient(d.h.SovereignSelf, d.log, func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(variables), nil })
+	d.parentGate = func(context.Context) error { return nil } // it is not released from its own parent
 	s.router = buildRouter(d)
 	return s, d.h, bearers
 }

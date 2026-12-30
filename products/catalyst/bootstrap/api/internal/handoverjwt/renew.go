@@ -1,6 +1,7 @@
 package handoverjwt
 
 import (
+	"context"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -29,22 +30,33 @@ func (s *Signer) VerificationKey() (*rsa.PublicKey, string) {
 	return &key.PublicKey, keyIDOf(&key.PublicKey)
 }
 
+// InUse returns the context of the key in use: it ends when Renew replaces
+// that key. A caller takes it before it verifies a token, so a key replaced
+// in between ends the context it holds.
+func (s *Signer) InUse() context.Context {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.inUse
+}
+
 // Renew replaces the signing key with one it makes now and returns the key
 // identifiers of the replaced and of the new key.
 //
 // The new key is written beside the stored one and renamed over it, so the
 // file holds a whole key at every moment, and the process takes it in the
 // same call: every holder of the signer signs and verifies with the new key
-// from then on. The private key is neither returned nor logged.
+// from then on, and the context InUse gave for the replaced key ends. The
+// private key is neither returned nor logged.
 //
-// publish, when set, gets the public JWK of the key in use and of the new
-// key before the new one is stored: a verifier outside this process must
-// know the new key first.
+// publish, when set, gets the public JWKs that a verifier outside this
+// process must accept, the newest last: the key in use and the new one before
+// the new one is stored, so no token of either is refused meanwhile, and the
+// new one alone once this process signs with it.
 //
 // An error before the rename, one of publish included, leaves the present
 // key stored and in use. An error after it names the new key as well: the
 // replaced key is gone, and a second call makes one more key.
-func (s *Signer) Renew(publish func(present, next []byte) error) (replaced, renewed string, err error) {
+func (s *Signer) Renew(publish func(keys ...[]byte) error) (replaced, renewed string, err error) {
 	s.renewal.Lock()
 	defer s.renewal.Unlock()
 	if s.keyPath == "" {
@@ -72,8 +84,10 @@ func (s *Signer) Renew(publish func(present, next []byte) error) (replaced, rene
 		return replaced, "", fmt.Errorf("handoverjwt: store the new private key: %w", err)
 	}
 	s.mu.Lock()
-	s.privateKey = next.privateKey
+	end := s.replace
+	s.privateKey, s.inUse, s.replace = next.privateKey, next.inUse, next.replace
 	s.mu.Unlock()
+	end() // the requests of the sessions the replaced key signed (internal/sessionend)
 	renewed = next.KeyID()
 	// The rename is durable once the folder is on disk: without it a crash
 	// of the machine could bring the replaced file back.
@@ -83,6 +97,11 @@ func (s *Signer) Renew(publish func(present, next []byte) error) (replaced, rene
 	if s.pubKeyPath != "" {
 		if err := replaceFile(s.pubKeyPath, pubJWK, 0o644); err != nil {
 			return replaced, renewed, fmt.Errorf("handoverjwt: store the new public JWK: %w", err)
+		}
+	}
+	if publish != nil {
+		if err := publish(pubJWK); err != nil {
+			return replaced, renewed, fmt.Errorf("handoverjwt: withdraw the replaced public key: %w", err)
 		}
 	}
 	return replaced, renewed, nil

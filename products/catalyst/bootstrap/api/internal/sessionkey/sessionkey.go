@@ -65,9 +65,10 @@ const (
 // Secret.
 type Clients func() (kubernetes.Interface, error)
 
-// Write stores a strategic merge patch on the published Secret: the one writer
-// of that Secret in this process (cmd/api/main.go, patchHandoverSecret).
-type Write func(ctx context.Context, core kubernetes.Interface, ns, name string, patch []byte) error
+// Write stores a strategic merge patch on the published Secret, and on no
+// other: the one writer of that Secret in this process (cmd/api/main.go,
+// patchHandoverSecret).
+type Write func(ctx context.Context, core kubernetes.Interface, patch []byte) error
 
 // Route serves the renewal.
 type Route struct {
@@ -165,8 +166,8 @@ func (rt *Route) renew(ctx context.Context, core kubernetes.Interface, cfg *auth
 	if _, err := cfg.ValidateToken(ctx, probe); err != nil {
 		return Renewal{}, fmt.Errorf("the session check refuses a session of the present key, so its refusal afterwards would prove nothing: %w", err)
 	}
-	replaced, key, err := rt.signer.Renew(func(present, next []byte) error {
-		return rt.publish(ctx, core, present, next)
+	replaced, key, err := rt.signer.Renew(func(keys ...[]byte) error {
+		return rt.publish(ctx, core, keys...)
 	})
 	if err != nil {
 		return Renewal{}, err
@@ -207,13 +208,13 @@ func caller() string {
 }
 
 // publish writes the set of keys that verifiers outside this process accept:
-// the new key and the parent's key the Sovereign was born with (public.jwk,
-// which the sign-in hand-over reads). Every other key leaves the set, those
-// of earlier renewals included. Where public.jwk holds the present key, the
-// new one takes its place. A Sovereign without the Secret has published no
-// key.
-func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, present, next []byte) error {
-	ns, name, key := target()
+// keys, the newest last. Every other key leaves the set: those of earlier
+// renewals and the parent's, whose signature opens nothing after the release
+// (internal/released). The parent's key stays in public.jwk; where that entry
+// holds a key of this process, the newest takes its place. A Sovereign without
+// the Secret has published no key.
+func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, keys ...[]byte) error {
+	ns, name, key := Target()
 	cur, err := core.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
@@ -222,31 +223,31 @@ func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, present
 		return fmt.Errorf("read the published keys %s/%s: %w", ns, name, err)
 	}
 	data := map[string]string{}
-	keys := []json.RawMessage{}
-	if injected := cur.Data[key]; len(injected) > 0 {
-		if sameKey(injected, present) {
-			data[key] = string(next)
-		} else if json.Valid(injected) {
-			keys = append(keys, injected)
+	set := make([]json.RawMessage, 0, len(keys))
+	for _, k := range keys {
+		set = append(set, k)
+		if sameKey(cur.Data[key], k) {
+			data[key] = string(keys[len(keys)-1])
 		}
 	}
-	set, err := json.Marshal(map[string][]json.RawMessage{"keys": append(keys, next)})
+	doc, err := json.Marshal(map[string][]json.RawMessage{"keys": set})
 	if err != nil {
 		return err
 	}
-	data[signersKey] = string(set)
+	data[signersKey] = string(doc)
 	patch, err := json.Marshal(map[string]any{"stringData": data})
 	if err != nil {
 		return err
 	}
-	if err := rt.write(ctx, core, ns, name, patch); err != nil {
+	if err := rt.write(ctx, core, patch); err != nil {
 		return fmt.Errorf("write the published keys %s/%s: %w", ns, name, err)
 	}
 	return nil
 }
 
-// target names the Secret and its key as cmd/api/main.go publishes them.
-func target() (ns, name, key string) {
+// Target names the Secret that holds the published keys, and its key for the
+// one public key this Sovereign was born with.
+func Target() (ns, name, key string) {
 	value := func(env, def string) string {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			return v

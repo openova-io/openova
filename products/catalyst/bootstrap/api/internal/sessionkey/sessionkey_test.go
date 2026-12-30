@@ -74,7 +74,7 @@ func newFixture(t *testing.T, user, injected string) *fixture {
 		out.Status = authnv1.TokenReviewStatus{Authenticated: user != "", User: authnv1.UserInfo{Username: user}}
 		return true, out, nil
 	})
-	f.cfg = &auth.Config{LocalKey: f.signer.VerificationKey, LocalIssuer: testIssuer}
+	f.cfg = &auth.Config{LocalSigner: f.signer, LocalIssuer: testIssuer}
 	f.route = New(f.signer, func() (kubernetes.Interface, error) { return f.cluster, nil }, patchSecret, func() *auth.Config { return f.cfg }, nil)
 	return f
 }
@@ -196,7 +196,7 @@ func TestThePublishedKeysHoldTheNewKeyAndNoReplacedOne(t *testing.T) {
 		if code, _, msg := f.call(t, "projected"); code != http.StatusOK {
 			t.Fatalf("renew = %d %s", code, msg)
 		}
-		if one, set := f.published(t); one != "cGFyZW50" || len(set) != 2 || set[0] != "cGFyZW50" || set[1] != f.modulus(t) {
+		if one, set := f.published(t); one != "cGFyZW50" || len(set) != 1 || set[0] != f.modulus(t) {
 			t.Fatalf("public.jwk %s, signers.jwks %v; the key in use is %s", one, set, f.modulus(t))
 		}
 	}
@@ -272,7 +272,8 @@ func TestOnlyTheCutoverStepRenews(t *testing.T) {
 }
 
 // patchSecret writes as cmd/api/main.go does (patchHandoverSecret).
-func patchSecret(ctx context.Context, core kubernetes.Interface, ns, name string, patch []byte) error {
+func patchSecret(ctx context.Context, core kubernetes.Interface, patch []byte) error {
+	ns, name, _ := Target()
 	_, err := core.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
 	return err
 }

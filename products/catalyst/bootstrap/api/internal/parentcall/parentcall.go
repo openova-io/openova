@@ -8,7 +8,9 @@
 // parent's public key, which verifies the token of the sign-in hand-over. The
 // same key verifies these four calls: the parent signs one short-lived token
 // per request, for one Sovereign (audience) and one route (purpose), and the
-// route answers 401 to everything else before its handler reads a byte.
+// route answers 401 to everything else before its handler reads a byte. After the
+// release of the Sovereign the parent's token opens none of them
+// (internal/released).
 package parentcall
 
 import (
@@ -24,6 +26,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
 // Purpose names the one route a token opens.
@@ -101,7 +104,10 @@ type Verifier struct {
 	OwnFQDN func() string
 	// ParentKey reads the parent's public key.
 	ParentKey func() (*rsa.PublicKey, error)
-	Log       *slog.Logger
+	// Gate says whether the parent may still act here. nil is the gate of the
+	// cluster this pod runs in.
+	Gate released.Check
+	Log  *slog.Logger
 }
 
 // Only lets a request through when it carries the parent's token for purpose.
@@ -123,6 +129,19 @@ func (v Verifier) Only(purpose Purpose) func(http.Handler) http.Handler {
 			if err := verify(raw, key, normalise(v.OwnFQDN()), purpose); err != nil {
 				v.refuse(w, r, purpose, http.StatusUnauthorized, "invalid-parent-token",
 					"the token is not a valid token of the parent for this route", err)
+				return
+			}
+			gate := v.Gate
+			if gate == nil {
+				gate = released.InCluster
+			}
+			if err := gate(r.Context()); errors.Is(err, released.ErrReleased) {
+				v.refuse(w, r, purpose, http.StatusUnauthorized, "released-from-parent",
+					released.ErrReleased.Error(), nil)
+				return
+			} else if err != nil {
+				v.refuse(w, r, purpose, http.StatusServiceUnavailable, "release-state-unavailable",
+					"whether this Sovereign is released from its parent cannot be read now: repeat the call", err)
 				return
 			}
 			next.ServeHTTP(w, r)

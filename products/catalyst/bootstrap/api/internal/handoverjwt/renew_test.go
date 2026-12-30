@@ -53,17 +53,31 @@ func TestRenewReplacesTheKeyEverywhereItIsKept(t *testing.T) {
 	older := sign(t, s)
 
 	for range 2 { // a repeat makes one more key
-		present := s.KeyID()
-		var gotPresent, gotNext []byte
-		replaced, renewed, err := s.Renew(func(p, n []byte) error { gotPresent, gotNext = p, n; return nil })
+		present, ends := s.KeyID(), s.InUse()
+		var published [][][]byte
+		var inUse []string
+		replaced, renewed, err := s.Renew(func(keys ...[]byte) error {
+			published, inUse = append(published, keys), append(inUse, s.KeyID())
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if replaced != present || renewed == present || renewed != s.KeyID() {
 			t.Fatalf("Renew = %s, %s; the key was %s and is %s", replaced, renewed, present, s.KeyID())
 		}
-		if bytes.Equal(gotPresent, gotNext) || !bytes.Equal(gotNext, read(t, pubPath)) {
-			t.Fatal("publish did not get the present and the new public key")
+		next := read(t, pubPath)
+		if len(published) != 2 || len(published[0]) != 2 || bytes.Equal(published[0][0], next) || !bytes.Equal(published[0][1], next) {
+			t.Fatal("publish did not get the present and the new public key first")
+		}
+		if len(published[1]) != 1 || !bytes.Equal(published[1][0], next) {
+			t.Fatal("publish did not get the new public key alone at the end")
+		}
+		if ends.Err() == nil || s.InUse().Err() != nil {
+			t.Fatalf("the replaced key is in use: %v, the new one: %v", ends.Err() == nil, s.InUse().Err() == nil)
+		}
+		if inUse[0] != present || inUse[1] != renewed {
+			t.Fatalf("published while signing with %v, want %s and then %s", inUse, present, renewed)
 		}
 	}
 
@@ -96,7 +110,7 @@ func TestRenewReplacesTheKeyEverywhereItIsKept(t *testing.T) {
 func TestRenewKeepsThePresentKeyWhenItFails(t *testing.T) {
 	s, keyPath, _ := stored(t)
 	before, id := read(t, keyPath), s.KeyID()
-	if _, renewed, err := s.Renew(func(_, _ []byte) error { return errors.New("not published") }); err == nil || renewed != "" {
+	if _, renewed, err := s.Renew(func(...[]byte) error { return errors.New("not published") }); err == nil || renewed != "" {
 		t.Fatalf("Renew = %q, %v", renewed, err)
 	}
 	// The place of the new file is taken by a folder: it cannot be written.
@@ -106,7 +120,7 @@ func TestRenewKeepsThePresentKeyWhenItFails(t *testing.T) {
 	if _, renewed, err := s.Renew(nil); err == nil || renewed != "" {
 		t.Fatalf("Renew = %q, %v", renewed, err)
 	}
-	if s.KeyID() != id || !bytes.Equal(before, read(t, keyPath)) {
+	if s.KeyID() != id || s.InUse().Err() != nil || !bytes.Equal(before, read(t, keyPath)) {
 		t.Fatal("a failed renewal changed the key")
 	}
 

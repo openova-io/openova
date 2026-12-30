@@ -50,6 +50,7 @@
 package handoverjwt
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -177,8 +178,10 @@ type Claims struct {
 // Safe for concurrent use. Renew replaces the key in place, so every method
 // takes the key through key().
 type Signer struct {
-	mu         sync.RWMutex // guards privateKey
+	mu         sync.RWMutex // guards privateKey, inUse and replace
 	privateKey *rsa.PrivateKey
+	inUse      context.Context    // ends when privateKey is replaced
+	replace    context.CancelFunc // ends inUse
 	issuer     string
 	ttl        time.Duration
 
@@ -223,11 +226,9 @@ func New(privPEM []byte, issuer string, ttl time.Duration) (*Signer, error) {
 	if bits := key.N.BitLen(); bits < RSAKeyBits {
 		return nil, fmt.Errorf("handoverjwt: RSA key too small (%d bits, minimum %d)", bits, RSAKeyBits)
 	}
-	return &Signer{
-		privateKey: key,
-		issuer:     issuer,
-		ttl:        ttl,
-	}, nil
+	s := &Signer{privateKey: key, issuer: issuer, ttl: ttl}
+	s.inUse, s.replace = context.WithCancel(context.Background())
+	return s, nil
 }
 
 // MintToken mints a single-use RS256 JWT for the given deployment + user
