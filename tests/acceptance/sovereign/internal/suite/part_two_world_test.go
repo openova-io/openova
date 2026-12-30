@@ -598,6 +598,8 @@ func (w *partTwoWorld) run() (*Run, string, error) {
 	}
 	// The six digits of a made-up code may also be those of a fraction of a second.
 	text = regexp.MustCompile(`\.[0-9]+Z`).ReplaceAllString(text, "Z")
+	// And those of the random number in the name of the test's own folder.
+	text = strings.ReplaceAll(text, filepath.Dir(w.cfg.RecordDir), "")
 	for _, s := range w.secrets {
 		if s != "" && strings.Contains(text, s) {
 			i := strings.Index(text, s) // the world's secrets are made up: show where
