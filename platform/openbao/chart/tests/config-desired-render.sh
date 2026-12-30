@@ -412,8 +412,8 @@ check "C8 default role producer-model-upstream-key binds model-meter-upstream-ke
   same_role "$TMP/default.yaml" producer-model-upstream-key '{"audience":"openbao","bound_service_account_names":["model-meter-upstream-key"],"bound_service_account_namespaces":["model-gateway"],"max_ttl":"1h","policies":["producer-model-upstream-key"],"ttl":"15m"}'
 check "C8 default producer-notification-mail-login (ADR-0044): create + update on the mail login notification/sa/notification/mail-login/e1 and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-notification-mail-login "$TMP/want-notification-mail.hcl"
-check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
-  same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
+check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign-setup of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign-setup"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
 check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \

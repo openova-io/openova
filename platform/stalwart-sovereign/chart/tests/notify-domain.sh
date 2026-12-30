@@ -18,6 +18,9 @@
 #   D7  each refusal of the server, of OpenBao or of the API ends the run with
 #       exit 1, and nothing is noted as stored.
 #   D8  the Job prints no password and no token and leaves no file behind.
+#   D9  two runs that meet never leave a noted login that OpenBao does not hold:
+#       the one whose version of the ConfigMap is not the newest is refused, ends
+#       with exit 1 and leaves no note; the next run stores one login anew.
 #
 # The servers are stand-ins: that the real mail server answers in this form is
 # proven on a Sovereign, not here.
@@ -102,6 +105,8 @@ cat > "$w/bin/curl" <<'FAKE_CURL'
 #   user         the send-only user exists (holds the last body written)
 #   note         the login is noted on the ConfigMap
 #   no-dkim      the record list holds one selector only
+#   version      the version of the ConfigMap; every write makes a new one
+#   race         "claim" or "note": another run writes just before that write
 # It keeps the login body in "stored", the ConfigMap's DKIM patch in "dkim" and
 # each call as a line of "calls".
 method=GET; url=""; w=0; data=""; out=""; token=0
@@ -122,6 +127,8 @@ call="$method /${url#*://*/}"
 echo "$call" >> "$FAKE/calls"
 body() { cat "${data#@}"; }
 answer() { if [ -n "$out" ] && [ "$out" != /dev/null ]; then printf '%s' "$1" > "$out"; fi; }
+version="$(cat "$FAKE/version" 2>/dev/null || echo 1)"
+race="$(cat "$FAKE/race" 2>/dev/null || true)"
 code=200
 if [ "$call" = "$(cat "$FAKE/refuse" 2>/dev/null)" ]; then
   case "$call" in
@@ -149,8 +156,18 @@ else
       answer '{"data":[{"type":"MX","name":"notify.example.org.","content":"10 x."},{"type":"TXT","name":"a._domainkey.notify.example.org.","content":"v=DKIM1; k=rsa; h=sha256; p=QUJD+/D="},'"$b"'{"type":"TXT","name":"notify.example.org.","content":"v=spf1 mx ra=postmaster -all"}]}' ;;
     "GET /api/v1/namespaces/platform/configmaps/"*)
       n=""; if [ -e "$FAKE/note" ]; then n=',"catalyst.openova.io/notify-login":"no-reply@notify.example.org"'; fi
-      answer '{"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/resource-policy":"keep"'"$n"'}}}' ;;
+      answer '{"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/resource-policy":"keep"'"$n"'},"resourceVersion":"'"$version"'"}}' ;;
     "PATCH /api/v1/namespaces/platform/configmaps/"*)
+      case "$race $(body)" in
+        'claim '*'"catalyst.openova.io/notify-login":null'*) version=$((version + 1)); rm "$FAKE/race" ;;
+        'note '*'notify-login":"no-reply@notify.example.org"'*) version=$((version + 1)); : > "$FAKE/note"; rm "$FAKE/race" ;;
+      esac
+      at="$(body | sed -n 's/.*"resourceVersion":"\([^"]*\)".*/\1/p')"
+      if [ -n "$at" ] && [ "$at" != "$version" ]; then
+        echo "$version" > "$FAKE/version"; code=409; answer '{"reason":"Conflict"}'; printf '%s' "$code"; exit 0
+      fi
+      version=$((version + 1)); echo "$version" > "$FAKE/version"
+      answer '{"kind":"ConfigMap","metadata":{"resourceVersion":"'"$version"'"}}'
       if body | grep -q notify-dkim; then body > "$FAKE/dkim"; elif body | grep -q 'notify-login":"no-reply@notify.example.org"'; then : > "$FAKE/note"
       elif body | grep -q -F '"catalyst.openova.io/notify-login":null'; then rm -f "$FAKE/note"; fi ;;
     "POST /v1/auth/kubernetes/login")
@@ -170,7 +187,7 @@ render "$work/job" "${on[@]}" --set dns.publish.enabled=false --set sovereignSMT
 awk '/^kind: Job$/{j=1} j&&/^            - \|$/{s=1;next} s&&/^---/{exit} s{sub(/^              /,""); print}' "$work/job" \
   | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g; s#/var/run/secrets/openbao#$w/store#g; s#/etc/openbao-listener-ca#$w/ca#g" > "$w/script.sh"
 # The Job's own environment: every plain value the render gives it.
-awk '/^kind: Job$/{j=1} j&&/^ +- name: /{n=$3;next} j&&n!=""&&/^ +value: /{sub(/^ +value: /,""); gsub(/"/,""); print n "=" $0} {n=""}' "$work/job" > "$w/env"
+awk '/^kind: Job$/{j=1} j&&/^---/{exit} j&&/^ +- name: /{n=$3;next} j&&n!=""&&/^ +value: /{sub(/^ +value: /,""); gsub(/"/,""); print n "=" $0} {n=""}' "$work/job" > "$w/env"
 mapfile -t jobenv < "$w/env"
 
 run() { # prints the exit code
@@ -234,6 +251,14 @@ POST /v1/mounted/data/notification/sa/notification/mail-login/e1
 EOF
 rm -rf "$w/fake"; mkdir -p "$w/fake"; : > "$w/fake/no-dkim"
 if [ "$(run)" = 0 ] || [ -e "$w/fake/dkim" ]; then bad D7 "a record list without the second key is accepted"; fi
+
+# D9
+rm -rf "$w/fake"; mkdir -p "$w/fake"; echo claim > "$w/fake/race"
+if [ "$(run)" != 1 ] || [ -e "$w/fake/stored" ] || [ -e "$w/fake/user" ] || ! grep -q 'another run makes it' "$w/out"; then bad D9 "a run that lost the claim makes a login"; show; fi
+if [ "$(run)" != 0 ] || [ ! -e "$w/fake/note" ] || ! stored_is_login; then bad D9 "after a lost claim the next run does not finish"; show; fi
+rm -rf "$w/fake"; mkdir -p "$w/fake"; echo note > "$w/fake/race"
+if [ "$(run)" != 1 ] || [ -e "$w/fake/note" ]; then bad D9 "a run that another one overtook leaves a note"; show; fi
+if [ "$(run)" != 0 ] || [ ! -e "$w/fake/note" ] || ! stored_is_login; then bad D9 "after two runs that met the next one does not finish"; show; fi
 
 # D8
 if [ -e "$w/leak" ]; then bad D8 "a password or a token is printed, or a file is left ($(tr '\n' ' ' < "$w/leak"))"; fi
