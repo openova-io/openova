@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -99,37 +102,61 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// BillingURL is the internal base URL of billing, which alone knows whether
+	// an order is paid (paidOrder). Empty: billing inside the cluster.
+	BillingURL string
 
-	// AppsParentDomain is the Sovereign's EFFECTIVE org-pool apps zone
-	// (env TENANT_PARENT_DOMAIN, e.g. "omani.homes") — the SAME value the
-	// provisioning service + org-controller key off. #4821 Finding-2: when
-	// non-empty it WINS over the funnel-selected `parent_domain`, so the
-	// server-authoritative `console_host` this service returns (and the
-	// `parent_domain` it persists + emits on `tenant.created`) matches the pool
-	// the org-controller actually provisions the per-Org DNS / TLS / HTTPRoute
-	// under. See resolveOrgParentDomain below + the identical #4421 apps-pool-wins
-	// invariant on the provisioning door (core/services/provisioning/handlers/
-	// organization_create.go::resolveOrgParentDomain, which the org-controller CR
-	// then honours). Empty preserves the legacy behaviour: honour the funnel pick
-	// verbatim (single-domain / degenerate Sovereigns with no apps pool wired).
-	AppsParentDomain string
-
-	// PoolDomains is the served org-pool TLD set (#4999) — env
-	// TENANT_POOL_DOMAINS, the pool domains given to this Sovereign; empty serves
-	// none but AppsParentDomain (SOV-330, see pool_domains.go). resolveOrgParentDomain honors a funnel pick
-	// only when it is in this set, so a customer can provision a 2nd Org on a
-	// DIFFERENT served TLD instead of being collapsed onto AppsParentDomain.
-	PoolDomains []string
-
-	// DayTwoLocks serializes day-2 install/uninstall on a given tenant so
-	// concurrent callers see consistent tenant.Apps reads. Issue #110.
-	// Callers MUST pre-populate via NewTenantLocks(); nil is not safe.
-	DayTwoLocks *tenantLocks
+	// Pool is the installation's domain pool: the domains a customer's address
+	// can be made in. The storefront offers exactly these (the
+	// chart renders both from the same values) and CreateOrg refuses any other.
+	Pool orgpool.Pool
 }
 
-// NewTenantLocks returns a fresh tenantLocks for Handler.DayTwoLocks.
-// Exposed so main.go can wire it at construction.
-func NewTenantLocks() *tenantLocks { return newTenantLocks() }
+// lockOrganization holds the Organization id for a request that reads its
+// record and then decides what to write. The caller defers Release and changes
+// the records only through the value. It is called after the request body is
+// read, so that a slow client holds nobody up. false: the answer is written.
+func (h *Handler) lockOrganization(w http.ResponseWriter, r *http.Request, id string) (*store.LockedOrganization, bool) {
+	wait, cancel := personWait(r)
+	defer cancel()
+	org, err := h.Store.LockOrganization(wait, id)
+	if err != nil {
+		stillChanging(w, id, err)
+		return nil, false
+	}
+	return org, true
+}
+
+// recordChanger is the part of the store changeOrganization needs.
+type recordChanger interface {
+	UpdateTenant(ctx context.Context, id string, edit func(*store.Tenant) error) (*store.Tenant, error)
+}
+
+// changeOrganization writes what edit decides on the record as it is at the
+// moment of the write. A refusal of edit comes back in refused, for the caller
+// to answer. Every other failure is answered here: with missing when there is
+// no record, with failed when the store did not say that the change is written.
+// nil and a nil refused: the answer is written.
+func changeOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id, missing, failed string,
+	edit func(*store.Tenant) error) (written *store.Tenant, refused error) {
+	wait, cancel := personWait(r)
+	defer cancel()
+	written, err := s.UpdateTenant(wait, id, func(t *store.Tenant) error {
+		refused = edit(t)
+		return refused
+	})
+	switch {
+	case err == nil || refused != nil:
+	case errors.Is(err, store.ErrTenantNotFound):
+		respond.Error(w, http.StatusNotFound, missing)
+	case waitedInVain(wait, err):
+		stillChanging(w, id, err)
+	default:
+		slog.Error("the Organization could not be changed", "tenant_id", id, "error", err)
+		respond.Error(w, http.StatusInternalServerError, failed)
+	}
+	return written, refused
+}
 
 // requireMembership checks that the calling user is a member of the tenant
 // and returns the role. Returns empty string and writes an error response if
@@ -278,11 +305,9 @@ type createOrgRequest struct {
 	// console lives at `console.<slug>.<parent_domain>`. On a Sovereign
 	// whose marketplace runs on the Sovereign domain (omantel.biz) while
 	// Orgs provision on a SEPARATE pool domain (omani.works), this is the
-	// ONLY signal that carries the chosen pool apex — without it the
-	// console_host is mis-derived to console.<slug>.omantel.biz, an
-	// unreachable host that breaks EVERY org-create redirect. Tolerated
-	// empty (legacy / single-domain Sovereigns fall back to the
-	// Sovereign FQDN in deriveConsoleHost).
+	// ONLY signal that carries the chosen pool apex. A domain outside the
+	// installation's pool refuses the order (422). Empty means no choice: the
+	// Organization gets the pool's first domain.
 	ParentDomain string `json:"parent_domain"`
 	// TBD-V18-D follow-up to PR #2038 — per-app configSchema
 	// values, keyed by app SLUG. Each inner map is `ConfigField.Key`
@@ -341,38 +366,37 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The address is made as it is sold, or the order is refused here: before
+	// the Organization is stored and long before it is paid. A pick outside the
+	// pool is never replaced by another domain.
+	parentDomain, err := h.Pool.Resolve(body.ParentDomain)
+	if err != nil {
+		slog.Warn("CreateOrg: refused an address outside the domain pool",
+			"slug", body.Slug, "parent_domain", body.ParentDomain, "pool", h.Pool)
+		respond.Error(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
 	// Check slug uniqueness.
 	available, err := h.Store.CheckSlugAvailable(r.Context(), body.Slug)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
 		return
 	}
+	// The name may be taken by the caller himself: his order that was never
+	// paid holds it. That order is taken up again instead of refusing him.
+	var parked *store.Tenant
 	if !available {
-		respond.Error(w, http.StatusConflict, "slug is already taken")
-		return
-	}
-
-	// #4176/#4179: normalize the chosen org-pool parent apex. Strip any
-	// leading dot the marketplace TLD <select> may carry (".omani.works")
-	// and lowercase so deriveConsoleHost composes a clean RFC-1123 host.
-	funnelParentDomain := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(body.ParentDomain, ".")))
-
-	// #4999: HONOR the customer's funnel pick when the Sovereign serves that pool
-	// zone; else fall back to the apps pool. resolveOrgParentDomain keeps the
-	// returned/persisted/emitted console_host in lockstep with the zone the
-	// org-controller provisions the per-Org DNS / TLS / HTTPRoute under AND the
-	// zone the apps generator renders app hosts under (both now follow the pick),
-	// so a 2nd Org on `omani.rest` gets console.<slug>.omani.rest — not the
-	// dropped-to-primary omani.homes of the pre-#4999 #4421 band-aid.
-	parentDomain := resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, funnelParentDomain)
-	if funnelParentDomain != "" && parentDomain != funnelParentDomain {
-		// The pick was NOT served — we fell back to the apps pool. Log loud so an
-		// operator notices the funnel is offering a pool the Sovereign doesn't
-		// serve (fix the offer or add the zone to TENANT_POOL_DOMAINS).
-		slog.Warn("CreateOrg: funnel-selected parent_domain is not a served pool zone — fell back to the Sovereign apps pool (#4999); offer must match TENANT_POOL_DOMAINS",
-			"slug", body.Slug,
-			"funnel_parent_domain", funnelParentDomain,
-			"resolved_parent_domain", parentDomain)
+		holder, err := h.Store.GetTenantBySlug(r.Context(), body.Slug)
+		if err != nil {
+			respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
+			return
+		}
+		if refusal := takenSlugRefusal(holder, userID, parentDomain, body.DeferLaunch, h.domainOffered); refusal != "" {
+			respond.Error(w, http.StatusConflict, refusal)
+			return
+		}
+		parked = holder
 	}
 
 	// Owner email is derived from the caller's JWT claim and persisted on the
@@ -418,21 +442,40 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		PrepaidAmount:   strings.TrimSpace(body.PrepaidAmount),
 	}
 
-	if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to create organization")
+	if parked != nil {
+		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
+		org, ok := h.lockOrganization(w, r, tenant.ID)
+		if !ok {
+			return
+		}
+		defer org.Release()
+		won, err := takeUpUnpaidOrder(r.Context(), org, tenant)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrAnotherChange) {
+			stillChanging(w, tenant.ID, err)
+			return
+		}
+		if err != nil {
+			slog.Error("CreateOrg: the unpaid order was not taken up", "tenant_id", tenant.ID, "error", err)
+			respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
+			return
+		}
+		if !won {
+			respond.Error(w, http.StatusConflict, slugTaken)
+			return
+		}
+		slog.Info("CreateOrg: the owner's unpaid order is taken up again",
+			"tenant_id", tenant.ID, "slug", tenant.Slug, "plan_id", tenant.PlanID)
+		respond.JSON(w, http.StatusOK, tenantWithConsoleHost{
+			Tenant:      tenant,
+			ConsoleHost: deriveTenantConsoleHost(tenant),
+		})
 		return
 	}
 
-	// Add the creator as owner member.
-	member := &store.Member{
-		TenantID: tenant.ID,
-		UserID:   userID,
-		Role:     "owner",
-		JoinedAt: time.Now().UTC(),
-	}
-	if err := h.Store.AddMember(r.Context(), member); err != nil {
-		slog.Error("failed to add owner as member", "tenant_id", tenant.ID, "error", err)
-		// Tenant was created; don't fail the response, but log the error.
+	if err := createOwned(r.Context(), h.Store, tenant); err != nil {
+		slog.Error("CreateOrg: the Organization was not created", "slug", tenant.Slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
+		return
 	}
 
 	// #4956 — fire the provisioning triggers (tenant.created → Organization CR,
@@ -442,7 +485,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	// endpoint; every non-funnel caller (BSS door, direct API) leaves it false
 	// and launches immediately, exactly as before.
 	if !body.DeferLaunch {
-		h.launchTenant(r.Context(), tenant)
+		if err := h.launchTenant(r.Context(), tenant); err != nil {
+			slog.Error("CreateOrg: the launch was not announced; an administrator can launch it again",
+				"tenant_id", tenant.ID, "error", err)
+		}
 	} else {
 		slog.Info("CreateOrg: deferred launch — Org parked at pending_payment until billing settles (#4956)",
 			"tenant_id", tenant.ID, "slug", tenant.Slug, "apps", tenant.Apps)
@@ -481,7 +527,9 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 // is excluded (no Application template). When the Catalog client is unwired
 // (capacity was validated at checkout, the consumer resolves slugs itself) the
 // helper still dispatches the raw cart slugs so provisioning can render them.
-func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant) {
+//
+// run marks a repeated launch (launchTenantRun): it makes the keys new.
+func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant, run string) {
 	if t == nil || len(t.Apps) == 0 {
 		return
 	}
@@ -502,7 +550,7 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			}
 		} else {
 			slog.Warn("funnel cart-install: catalog list failed — dispatching raw cart slugs",
-				"tenant_id", t.ID, "slug", t.Subdomain, "error", err)
+				"tenant_id", t.ID, "slug", t.Slug, "error", err)
 		}
 	}
 
@@ -530,12 +578,12 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			a, ok := bySlug[slug]
 			if !ok {
 				slog.Warn("funnel cart-install: cart app not in catalog — skipping",
-					"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+					"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 				continue
 			}
 			if !a.Deployable {
 				slog.Warn("funnel cart-install: cart app not deployable yet — skipping (day-2 page can retry once the template ships)",
-					"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+					"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 				continue
 			}
 		}
@@ -543,9 +591,12 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 		// Mirror InstallApp's dispatch shape exactly so the provisioning service
 		// dedups + renders identically across the funnel and day-2 doors.
 		idempotencyKey := t.ID + ":cart:" + slug
+		if run != "" {
+			idempotencyKey += ":" + run
+		}
 		payload := map[string]any{
 			"tenant_id":       t.ID,
-			"tenant_slug":     t.Subdomain,
+			"tenant_slug":     t.Slug,
 			"plan_id":         t.PlanID,
 			"app_slug":        slug,
 			"app_id":          id,
@@ -570,300 +621,13 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			cancel()
 		}
 		slog.Info("funnel cart-install: dispatched cart app",
-			"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+			"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 	}
-}
-
-// launchTenant fires the provisioning triggers for a tenant: the
-// `tenant.created` event (→ provisioning mints the Organization CR → the
-// org-controller renders the boundary ns + vCluster + network policies) and the
-// funnel cart-install (→ the customer's purchased Applications land in the
-// per-Org gitops tree).
-//
-// #4956 — this is the SINGLE place the funnel Org is provisioned. On the
-// immediate path (defer_launch=false) CreateOrg calls it inline; on the
-// deferred path it is called by InternalLaunchTenant ONLY after billing
-// settlement, so a checkout that 400s / is abandoned can never leave a
-// provisioned Org behind. owner_email is read off the persisted tenant (not
-// the request), so the deferred call — which runs server-to-server with no
-// user context — still emits a complete tenant.created. Best-effort +
-// non-blocking: broker outages log loud but never fail
-// the caller (the Org shell already exists; the day-2 page / redelivery
-// recover).
-func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
-	if t == nil {
-		return
-	}
-	// #3687 (fold #3690/#3673): emit the ONE canonical
-	// events.TenantCreatedPayload — the same struct the provisioning consumer
-	// decodes into and the bootstrap-API funnel maps onto. Tier / BillingMode
-	// stay empty here (the Organization-pool wizard default); the consumer
-	// applies the canonical defaults (tier→"org", billing→"real").
-	//
-	// #4176/#4179: ParentDomain is carried through so the provisioning consumer
-	// can create the per-Org `console.<slug>.<parent_domain>` record + HTTPRoute.
-	//
-	// #6971 item 8: the purchase rides along — package sku, the BSS add-on
-	// SKUs (events.BSSAddonSKUs filters the catalog ids out of the cart's one
-	// list), price provenance and the order id — so the provisioning consumer
-	// stamps spec.commerce on the Organization CR. All read off the PERSISTED
-	// store.Tenant record: on the deferred path billing's settlement body landed them via
-	// SetCommerce before this runs. Legacy records carry none → `omitempty`
-	// keeps the wire bytes identical to before.
-	tenantCreatedPayload := events.NewTenantCreatedPayload(
-		t.ID, t.Slug, t.Name, t.OwnerID, t.OwnerEmail,
-		t.PlanID, "", "", t.ParentDomain).
-		WithCommerce(events.TenantCommerce{
-			PackageSKU:  t.PackageSKU,
-			Addons:      t.AddOns,
-			PriceSource: t.PriceSource,
-			OrderID:     t.OrderID,
-			// Overage (founder model 2026-10-10) — same rule: legacy records
-			// carry none, so the wire bytes stay as before.
-			OverageMode:     t.OverageMode,
-			GrowCeiling:     t.GrowCeiling,
-			SpendLimitMonth: t.SpendLimitMonth,
-			PrepaidAmount:   t.PrepaidAmount,
-		})
-	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", pubErr)
-		}
-		pubCancel()
-	}
-
-	// Funnel cart-placement (#4360): render each deployable cart app into the
-	// per-Org gitops tree. Absent here, the customer's purchased apps never land
-	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t)
-}
-
-// InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
-// provisioning and fires its launch — the settlement gate for #4956. It is
-// called SERVER-TO-SERVER by the billing service from dispatchOrderPlaced once a
-// checkout settles (credit-only OR Stripe webhook), so an Org launches iff its
-// order was actually placed.
-//
-// Security: this lives under `/tenant/internal/*`, which both edge gateways 401
-// externally (see main.go's JWT-bypass note) — it is reachable only by
-// in-cluster callers, never the browser. So the customer CANNOT self-launch to
-// skip payment; only billing (post-settlement) can.
-//
-// Idempotent + race-safe: the pending_payment→provisioning transition is a
-// conditional atomic store update, so repeated settlement dispatches (credit +
-// Stripe retry) launch exactly once. A tenant already past pending_payment
-// (immediate-launch caller, or a second settlement) is a benign 200 no-op. The
-// downstream tenant.created (409 AlreadyExists) + cart-install (idempotency-key)
-// dedups are the defence-in-depth backstop.
-//
-// #6971 item 8 — the body is OPTIONAL and carries the settled order's
-// purchase (launchRequest). Billing is the only caller and the order is the
-// source, so when present these WIN over whatever POST /tenant/orgs stamped
-// at create time; they are persisted (SetCommerce) BEFORE launchTenant runs
-// so the tenant.created payload — and the Organization CR minted from it —
-// carry spec.commerce. An absent or empty body is the pre-#6971 call and
-// launches exactly as before. A malformed body is logged and IGNORED, never
-// 400'd: the launch is the money-critical action, and refusing it would park
-// a PAID Org at pending_payment for the reconciler to retry against the same
-// malformed body forever.
-func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if id == "" {
-		respond.Error(w, http.StatusBadRequest, "tenant id is required")
-		return
-	}
-	launch := decodeLaunchRequest(r.Body, id)
-
-	t, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
-		return
-	}
-	if t == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
-
-	// Only a pending_payment Org is launchable here. Win the atomic transition
-	// before firing the triggers so a concurrent settlement dispatch can't
-	// double-launch.
-	won, err := h.Store.TryTransitionTenantStatus(r.Context(), id, statusPendingPayment, "provisioning")
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to transition tenant status")
-		return
-	}
-	if !won {
-		// Already launched (immediate caller or a prior settlement) — benign.
-		slog.Info("internal launch: tenant not in pending_payment — no-op",
-			"tenant_id", id, "status", t.Status)
-		respond.JSON(w, http.StatusOK, map[string]any{
-			"id": id, "launched": false, "status": t.Status,
-		})
-		return
-	}
-
-	// Stamp the order's purchase onto the record first, so the launch below
-	// emits it. A persist failure is logged loud and does NOT stop the launch —
-	// the in-memory store.Tenant already carries the fields, so the CR still gets
-	// them; only the Mongo record lags, and the next settlement redelivery
-	// re-offers the same idempotent write.
-	if delta := applyLaunchCommerce(t, launch); !delta.IsZero() {
-		if err := h.Store.SetCommerce(r.Context(), id, delta); err != nil {
-			slog.Error("internal launch: persisting the order's purchase failed — launching anyway, record lags the CR (#6971)",
-				"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		}
-	}
-
-	t.Status = "provisioning"
-	slog.Info("internal launch: billing settlement — launching deferred Org (#4956)",
-		"tenant_id", id, "slug", t.Slug, "apps", t.Apps,
-		"order_id", t.OrderID, "package_sku", t.PackageSKU)
-	h.launchTenant(r.Context(), t)
-	respond.JSON(w, http.StatusOK, map[string]any{
-		"id": id, "launched": true, "status": "provisioning",
-	})
-}
-
-// launchRequest is the optional POST /tenant/internal/tenants/{id}/launch
-// body billing sends at settlement (#6971 item 8): the settled order's
-// purchase. Wire names match the order.placed event and the tenant.created
-// payload so the same four fields read the same everywhere.
-type launchRequest struct {
-	OrderID     string   `json:"order_id"`
-	PackageSKU  string   `json:"package_sku"`
-	PriceSource string   `json:"price_source"`
-	Addons      []string `json:"addons"`
-	// Overage — billing sends overage_mode on every package order ("capped"
-	// explicit), and grow_ceiling / spend_limit_month in grow mode.
-	OverageMode     string              `json:"overage_mode"`
-	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
-	SpendLimitMonth string              `json:"spend_limit_month"`
-	// PrepaidAmount — what the checkout collected for the package and its
-	// BSS add-on lines ("5.990"), on a package order; BSS credits it on the
-	// Organization's first statement.
-	PrepaidAmount string `json:"prepaid_amount"`
-}
-
-// nonZeroCeiling copies a ceiling that sets at least one dimension; nil else.
-func nonZeroCeiling(c *events.GrowCeiling) *events.GrowCeiling {
-	if c.IsZero() {
-		return nil
-	}
-	out := *c
-	return &out
-}
-
-// decodeLaunchRequest reads the optional launch body. Empty body → zero
-// value (the pre-#6971 call). Malformed → zero value + a loud log; see
-// InternalLaunchTenant for why that is never a 400.
-func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
-	var req launchRequest
-	if body == nil {
-		return req
-	}
-	raw, err := io.ReadAll(io.LimitReader(body, 64<<10))
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return launchRequest{}
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		slog.Warn("internal launch: malformed settlement body — launching without the order's purchase (#6971)",
-			"tenant_id", tenantID, "error", err)
-		return launchRequest{}
-	}
-	return req
-}
-
-// applyLaunchCommerce stamps the settled order's purchase onto the in-memory
-// store.Tenant and returns the delta SetCommerce must persist. The order is the
-// source, so a non-empty body value REPLACES the create-time value; an empty
-// body value leaves the record's value alone (a legacy call changes
-// nothing). Add-on SKUs are normalised through events.BSSAddonSKUs and MERGED
-// into the cart list — the storefront's catalog ids stay, the priced
-// `addon.*` SKUs are added once. Pure: no I/O, so the decode→apply contract
-// is unit-tested without a store.
-func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
-	var delta store.Commerce
-	if t == nil {
-		return delta
-	}
-	if sku := strings.ToLower(strings.TrimSpace(req.PackageSKU)); sku != "" {
-		t.PackageSKU, delta.PackageSKU = sku, sku
-	}
-	if src := strings.TrimSpace(req.PriceSource); src != "" {
-		t.PriceSource, delta.PriceSource = src, src
-	}
-	if oid := strings.TrimSpace(req.OrderID); oid != "" {
-		t.OrderID, delta.OrderID = oid, oid
-	}
-	// Overage: the order's mode wins. Grow carries its ceiling and spend
-	// limit; capped clears any create-time ones, so the record never says
-	// capped beside a grow ceiling.
-	switch events.NormaliseOverageMode(req.OverageMode) {
-	case events.OverageModeGrow:
-		t.OverageMode, delta.OverageMode = events.OverageModeGrow, events.OverageModeGrow
-		if c := nonZeroCeiling(req.GrowCeiling); c != nil {
-			t.GrowCeiling, delta.GrowCeiling = c, c
-		}
-		if lim := strings.TrimSpace(req.SpendLimitMonth); lim != "" {
-			t.SpendLimitMonth, delta.SpendLimitMonth = lim, lim
-		}
-	case events.OverageModeCapped:
-		t.OverageMode, delta.OverageMode = events.OverageModeCapped, events.OverageModeCapped
-		if t.GrowCeiling != nil || t.SpendLimitMonth != "" {
-			t.GrowCeiling, t.SpendLimitMonth = nil, ""
-			delta.ClearGrow = true
-		}
-	}
-	// The prepaid amount the order collected wins over a create-time value.
-	if amt := strings.TrimSpace(req.PrepaidAmount); amt != "" {
-		t.PrepaidAmount, delta.PrepaidAmount = amt, amt
-	}
-	for _, sku := range events.BSSAddonSKUs(req.Addons) {
-		if containsSlug(t.AddOns, sku) {
-			continue
-		}
-		t.AddOns = append(t.AddOns, sku)
-		delta.Addons = append(delta.Addons, sku)
-	}
-	return delta
-}
-
-// resolveOrgParentDomain picks the org-pool parent zone the Tenant's
-// ParentDomain (→ console_host + tenant.created payload) is stamped with.
-// It MIRRORS the provisioning door's resolver of the same name
-// (core/services/provisioning/handlers/organization_create.go) so BOTH doors —
-// and the org-controller CR they mint — agree on the pool.
-//
-// #4999 (Refs #3376): HONOR the customer's funnel-selected pool TLD when the
-// Sovereign actually SERVES it (poolDomains, the pool domains given to this
-// Sovereign; SOV-330). The per-Org console DNS/TLS/route AND the apps generator both
-// render under THAT zone, so "two Orgs on two different TLDs" (Pillar-1) holds
-// without re-breaking the #4421 invariant (console-pool == apps-pool) — both
-// simply move together to the chosen zone instead of being collapsed onto the
-// single apps pool. This SUPERSEDES the #4821 Finding-2 / #4421 "apps-pool-wins"
-// band-aid that silently dropped every non-primary pick.
-//
-// THE INVARIANT (#4421) still holds: we NEVER return a zone the Sovereign does
-// not serve. A pick outside poolDomains (or empty) falls back to appsParentDomain
-// (the Sovereign's EFFECTIVE apps pool, env TENANT_PARENT_DOMAIN — non-empty on
-// any real Sovereign), and only a degenerate Sovereign with no apps pool wired
-// falls through to the raw pick (matching the org-controller's empty-appsPool
-// fallback). Returns lowercased/trimmed.
-func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, funnelParentDomain string) string {
-	pick := normalizePoolZone(funnelParentDomain)
-	if pick != "" && isServedPoolDomain(pick, poolDomains) {
-		return pick
-	}
-	if primary := normalizePoolZone(appsParentDomain); primary != "" {
-		return primary
-	}
-	return pick
 }
 
 // deriveTenantConsoleHost composes the per-Org customer console host:
 //
-//	console.<subdomain>.<parent_domain>   (org-pool Sovereign — the funnel)
+//	console.<slug>.<parent_domain>   (org-pool Sovereign — the funnel)
 //
 // Returns "" when the parent apex is unknown (legacy / single-domain
 // Sovereigns), in which case the marketplace client falls back to splicing
@@ -874,7 +638,7 @@ func deriveTenantConsoleHost(t *store.Tenant) string {
 	if t == nil {
 		return ""
 	}
-	sub := strings.ToLower(strings.TrimSpace(t.Subdomain))
+	sub := strings.ToLower(strings.TrimSpace(t.Slug))
 	parent := strings.ToLower(strings.TrimSpace(t.ParentDomain))
 	if sub == "" || parent == "" {
 		return ""
@@ -958,35 +722,64 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
-		return
-	}
-	if existing == nil {
-		respond.Error(w, http.StatusNotFound, "organization not found")
-		return
-	}
-
 	var body orgUpdate
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 
-	// A refused update answers here and the store is never written.
-	if !h.applyOrgUpdate(r.Context(), w, existing, body) {
+	// A refused plan answers here and the store is never written.
+	planID, ok := h.checkOrgPlan(r.Context(), w, body)
+	if !ok {
 		return
 	}
-	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
-		return
+	updateOrganization(w, r, h.Store, id, body, planID)
+}
+
+// updateOrganization is UpdateOrg after its checks of the request.
+func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
+	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
+		func(t *store.Tenant) error {
+			if body.Subdomain != nil && *body.Subdomain != t.Slug {
+				return errAddressIsSet
+			}
+			before := *t
+			body.applyTo(t, planID)
+			if paidContentsChanged(&before, t) {
+				return errPaidContents
+			}
+			return nil
+		})
+	switch {
+	case errors.Is(refused, errAddressIsSet):
+		respond.Error(w, http.StatusBadRequest, refused.Error())
+	case refused != nil:
+		respond.Error(w, http.StatusConflict, refused.Error())
+	case updated != nil:
+		respond.OK(w, updated)
 	}
-	respond.OK(w, existing)
+}
+
+// errAddressIsSet refuses a change of the address. An Organization's address is
+// set once, at its creation; an update that names the address it has is no
+// change.
+var errAddressIsSet = errors.New("the address of an Organization is set when it is created and cannot be changed. Nothing was changed")
+
+// errPaidContents refuses a change of what was paid for and does not run yet.
+var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed once it runs. Nothing was changed")
+
+// paidContentsChanged: the plan or the add-ons differ, of an Organization whose
+// paid order is launched and does not run yet. Such an order can be launched
+// again, and it is launched with what was paid; a change accepted here would be
+// lost without a word.
+func paidContentsChanged(before, after *store.Tenant) bool {
+	return namesAnOrder(before) && relaunchable(before) &&
+		(before.PlanID != after.PlanID || !slices.Equal(before.AddOns, after.AddOns))
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
-// field is left as stored.
+// field is left as stored. The subdomain is read only to refuse another one than
+// the Organization has (errAddressIsSet).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -998,10 +791,9 @@ type orgUpdate struct {
 	CustomDomains []string `json:"custom_domains"`
 }
 
-// applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
-// false, having answered the request, when the update must not be written.
-// A non-empty plan_id is checked against the committed offer BEFORE any field
-// is applied, so a refusal leaves t as stored:
+// checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
+// field is applied, and returns the slug to store; nil when the body names no
+// plan. false: the update must not be written and the request is answered:
 //
 //   - a value that is not a plan of the offer answers 422 plan-unknown;
 //   - an offer that cannot be read answers 502;
@@ -1009,32 +801,37 @@ type orgUpdate struct {
 //
 // This is the way to give a plan to a row that holds an old catalog id and no
 // package_sku (the 409 plan-unknown of an install names it).
-func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
-	planID := t.PlanID
-	if body.PlanID != nil {
-		planID = planSlug(*body.PlanID)
-		if planID != "" {
-			if h.Offer == nil {
-				slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			pkg, err := h.Offer.PlanBySlug(ctx, planID)
-			if err != nil {
-				slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			if pkg == nil {
-				respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
-					"error":   "plan-unknown",
-					"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
-				})
-				return false
-			}
-		}
+func (h *Handler) checkOrgPlan(ctx context.Context, w http.ResponseWriter, body orgUpdate) (*string, bool) {
+	if body.PlanID == nil {
+		return nil, true
 	}
+	planID := planSlug(*body.PlanID)
+	if planID == "" {
+		return &planID, true
+	}
+	if h.Offer == nil {
+		slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
+		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+		return nil, false
+	}
+	pkg, err := h.Offer.PlanBySlug(ctx, planID)
+	if err != nil {
+		slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
+		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+		return nil, false
+	}
+	if pkg == nil {
+		respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":   "plan-unknown",
+			"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
+		})
+		return nil, false
+	}
+	return &planID, true
+}
 
+// applyTo applies the body to t, with the plan checkOrgPlan returned.
+func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	if body.Name != nil {
 		t.Name = *body.Name
 	}
@@ -1044,20 +841,18 @@ func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *
 	if body.Industry != nil {
 		t.Industry = *body.Industry
 	}
-	t.PlanID = planID
+	if planID != nil {
+		t.PlanID = *planID
+	}
 	if body.Apps != nil {
 		t.Apps = body.Apps
 	}
 	if body.AddOns != nil {
 		t.AddOns = body.AddOns
 	}
-	if body.Subdomain != nil {
-		t.Subdomain = *body.Subdomain
-	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}
-	return true
 }
 
 // DeleteOrg soft-deletes an organization (owner only).
@@ -1067,38 +862,37 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
-		return
-	}
-	if existing == nil {
-		respond.Error(w, http.StatusNotFound, "organization not found")
-		return
-	}
-
 	// Soft delete: set status to "deleted".
-	existing.Status = "deleted"
-	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to delete organization")
+	existing, _ := changeOrganization(w, r, h.Store, id, "organization not found", "failed to delete organization",
+		func(t *store.Tenant) error {
+			t.Status = statusDeleted
+			return nil
+		})
+	if existing == nil {
 		return
 	}
 
-	// Publish tenant.deleted event (non-blocking). Slug is required by the
-	// provisioning consumer so it can locate the tenant's GitOps directory.
-	evt, err := events.NewEvent("tenant.deleted", "tenant-service", id, map[string]string{
-		"id":   id,
-		"slug": existing.Subdomain,
-	})
-	if err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer pubCancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.deleted event", "tenant_id", id, "error", pubErr)
-		}
-	}
+	h.announceDeleted(existing)
 
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// announceDeleted publishes tenant.deleted. The removal of an Organization
+// names it by its own record: the id, and the slug it was created with. A
+// failure is logged, the answer to the caller stays.
+func (h *Handler) announceDeleted(t *store.Tenant) {
+	evt, err := events.NewEvent("tenant.deleted", "tenant-service", t.ID, map[string]string{
+		"id":   t.ID,
+		"slug": t.Slug,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := h.Producer.Publish(ctx, "org.tenant.events", evt); err != nil {
+		slog.Error("failed to publish tenant.deleted event", "tenant_id", t.ID, "error", err)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,7 +955,13 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		Role:     body.Role,
 		JoinedAt: time.Now().UTC(),
 	}
-	if err := h.Store.AddMember(r.Context(), member); err != nil {
+	wait, cancel := personWait(r)
+	defer cancel()
+	if err := h.Store.AddMember(wait, member); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, id, err)
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to add member")
 		return
 	}
@@ -1177,8 +977,14 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	// Check the target's role — cannot remove the owner.
-	targetRole, err := h.Store.GetMemberRole(r.Context(), id, targetUserID)
+	targetRole, err := org.GetMemberRole(r.Context(), id, targetUserID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check member role")
 		return
@@ -1192,7 +998,13 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Store.RemoveMember(r.Context(), id, targetUserID); err != nil {
+	wait, cancel := personWait(r)
+	defer cancel()
+	if err := org.RemoveMember(wait, id, targetUserID); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, id, err)
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to remove member")
 		return
 	}
@@ -1277,7 +1089,8 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, tenant)
 }
 
-// AdminUpdateStatus changes a tenant's status (superadmin only).
+// AdminUpdateStatus changes a tenant's status (superadmin only). The status
+// provisioning asks for a launch (setStatus).
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1299,23 +1112,11 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenant, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
-		return
-	}
-	if tenant == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
-
-	tenant.Status = body.Status
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
-		return
-	}
-	respond.OK(w, tenant)
+	h.setStatus(w, r, h.Store, id, body.Status)
 }
+
+// errAlreadyDeleted refuses a second deletion.
+var errAlreadyDeleted = errors.New("the Organization is deleted")
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted
 // (superadmin only, no membership check).
@@ -1326,52 +1127,40 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	tenant, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
-		return
-	}
-	if tenant == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
 	// Already soft-deleted — a subsequent DELETE request should 404, not
 	// return 'deleted' status again. Caught by dod-chaos scenario8_negativeOps
 	// on 2026-04-20: a second admin delete was quietly returning 200 which
 	// would cause duplicate tenant.deleted events to fire and confuse audit
 	// trails.
-	if tenant.Status == "deleted" {
+	tenant, refused := changeOrganization(w, r, h.Store, id, "tenant not found", "failed to delete tenant",
+		func(t *store.Tenant) error {
+			if t.Status == statusDeleted {
+				return errAlreadyDeleted
+			}
+			t.Status = statusDeleted
+			return nil
+		})
+	if refused != nil {
 		respond.Error(w, http.StatusNotFound, "tenant already deleted")
 		return
 	}
-
-	tenant.Status = "deleted"
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to delete tenant")
+	if tenant == nil {
 		return
 	}
 
-	evt, err := events.NewEvent("tenant.deleted", "tenant-service", id, map[string]string{
-		"id":   id,
-		"slug": tenant.Subdomain,
-	})
-	if err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer pubCancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.deleted event", "tenant_id", id, "error", pubErr)
-		}
-	}
+	h.announceDeleted(tenant)
 
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 // InternalGetSubdomain returns the tenant's subdomain by ID. No auth — this
 // route is only registered at the cluster-internal service IP and is used
-// by billing to enrich order.placed events with the subdomain that
-// store.Order doesn't carry. Returning just id+subdomain (no other
-// sensitive fields) keeps the blast radius small even if the path were
-// ever exposed at a gateway by accident. Issue #105.
+// by billing: it enriches order.placed events with the subdomain that
+// store.Order doesn't carry (#105), and it asks before a checkout whether the
+// address can be made as sold (address_refusal, see addressRefusal) and whether
+// anything is to be paid at all (payment_refusal, see paymentRefusal). Only
+// these fields are returned, which keeps the blast radius small even if the
+// path were ever exposed at a gateway by accident.
 func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -1388,8 +1177,10 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.JSON(w, http.StatusOK, map[string]string{
-		"id":        t.ID,
-		"subdomain": t.Subdomain,
+		"id":              t.ID,
+		"subdomain":       t.Slug,
+		"address_refusal": h.addressRefusal(t),
+		"payment_refusal": paymentRefusal(t),
 	})
 }
 
