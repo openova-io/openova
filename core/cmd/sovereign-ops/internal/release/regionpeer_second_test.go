@@ -20,6 +20,7 @@ type three struct {
 	f      *fixture
 	c      map[string]*fakeCluster
 	fuse   *fuse
+	loses  func(data map[string]interface{}) bool // a write OpenBao confirms and does not keep
 	ended  map[string]time.Time // when a region ended the parent's login
 	copies map[string][]string  // the logins the parent's reads were given, by region
 }
@@ -120,6 +121,9 @@ func (s fusedStore) get(ctx context.Context, path string) (map[string]interface{
 func (s fusedStore) put(ctx context.Context, path string, data map[string]interface{}) error {
 	if err := s.ended(); err != nil {
 		return err
+	}
+	if s.w.loses != nil && strings.HasPrefix(path, peerTokenPath) && s.w.loses(data) {
+		return nil
 	}
 	return s.w.do(func() error { return s.fakeStore.put(ctx, path, data) })
 }
@@ -276,6 +280,35 @@ func TestTheStepBrokenOffAtAnyWriteEndsWithOneLogin(t *testing.T) {
 		if n < 25 {
 			t.Fatalf("only %d writes were broken off", n)
 		}
+	}
+}
+
+// TestALoginThatOpenBaoDoesNotGiveBackIsNotUsed: the installation moves to a
+// login only once OpenBao gives it back, and the login before it stays.
+func TestALoginThatOpenBaoDoesNotGiveBackIsNotUsed(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		loses func(map[string]interface{}) bool
+		stays string
+	}{
+		"the first login":  {func(map[string]interface{}) bool { return true }, formerTokenFix},
+		"the second login": {func(d map[string]interface{}) bool { return d["afterParent"] != nil }, firstTokenFix},
+	} {
+		w := newThree(t)
+		w.loses = c.loses
+		if _, _, err := w.releaser(t).accessRevoke(ctx); err == nil || !strings.Contains(err.Error(), "does not give back the login") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for region, cl := range w.c {
+			if cl.tokens[c.stays] == "" || w.carries(region) != c.stays {
+				t.Fatalf("%s: region %s accepts %v, the kubeconfig carries %q", name, region, cl.tokens, w.carries(region))
+			}
+		}
+		w.loses = nil
+		if _, _, err := w.releaser(t).accessRevoke(ctx); err != nil {
+			t.Fatalf("%s: the next run: %v", name, err)
+		}
+		w.oneLoginEach(t, name)
 	}
 }
 
