@@ -2514,6 +2514,8 @@ Test harness lives at the D31 acceptance test (PR #2075).
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
+**A failed version upgrade of such an Application does not return to the old version by itself.** This holds for an `active-hot-standby` or `active-passive` Application that a `Continuum` governs. Which region is the Primary is a value of its release, so a rollback would also undo a move of the Primary. Flux tries the failed upgrade again one minute after each failure, on the state it reached. The way back is a change of the desired state: set `spec.blueprintRef.version` of the `Application` to the old version; Flux then upgrades to that one. While a try runs, up to 15 minutes, the Application reads `Provisioning`; the cause of the failure before stands in the condition `Released` of the `HelmRelease`, in the region where it fails. An Application of another placement keeps Flux's rollback.
+
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
 `bp-cnpg-pair` ships two independent CNPG clusters across two regions over Cilium ClusterMesh, with synchronous replication (`remote_apply`). Cross-region pairing via `ReplicaCluster` over ClusterMesh. CRD: `cnpgpair.dr.openova.io/v1` in `products/catalyst/chart/crds/cnpgpair.yaml`.
