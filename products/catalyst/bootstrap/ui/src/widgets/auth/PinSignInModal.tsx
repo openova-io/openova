@@ -29,6 +29,7 @@ import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { PinInput6 } from '@/components/PinInput6'
 import { API_BASE } from '@/shared/config/urls'
+import { useSignInMailFailed } from '@/shared/lib/useSignInMailFailed'
 
 export interface PinSignInModalProps {
   /** Whether the modal is mounted/visible. */
@@ -48,6 +49,12 @@ export interface PinSignInModalProps {
 type Stage = 'email' | 'pin' | 'magic-link-sent'
 type Status = 'idle' | 'submitting' | 'error'
 
+/** The newest PIN this dialog got: for whom, and its request while its mail had no outcome. */
+interface IssuedPin {
+  email: string
+  pendingId: string | null
+}
+
 export function PinSignInModal({
   open,
   onClose,
@@ -62,6 +69,9 @@ export function PinSignInModal({
   const [pin, setPin] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [pinResetCounter, setPinResetCounter] = useState(0)
+  const [issued, setIssued] = useState<IssuedPin | null>(null)
+  const pendingId = issued?.pendingId ?? null
+  const mailFailed = useSignInMailFailed(open && stage === 'pin' ? pendingId : null)
   const [emailCopied, setEmailCopied] = useState(false)
   const emailCopyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -91,6 +101,7 @@ export function PinSignInModal({
       setPin('')
       setErrorMsg('')
       setEmail(initialEmail)
+      setIssued(null)
       setPinResetCounter((n) => n + 1)
     }
   }, [open, initialEmail])
@@ -131,6 +142,14 @@ export function PinSignInModal({
         body: JSON.stringify({ email: email.trim() }),
       })
       if (res.ok) {
+        const reply = (await res.json().catch(() => null)) as {
+          requestId?: string
+          sent?: boolean
+        } | null
+        setIssued({
+          email: email.trim(),
+          pendingId: reply?.sent === false ? (reply.requestId ?? '') : null,
+        })
         setStage('pin')
         setStatus('idle')
         return
@@ -140,8 +159,22 @@ export function PinSignInModal({
         await sendMagicLink()
         return
       }
-      const body = await res.json().catch(() => ({}))
-      throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`)
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string
+        retryAfterSec?: number
+      }
+      if (body.error === 'pin-rate-limited') {
+        // The address has a PIN that is less than a minute old and still
+        // valid: back to the form that takes it.
+        if (issued?.email.toLowerCase() !== email.trim().toLowerCase()) setIssued(null)
+        setStage('pin')
+        setErrorMsg(
+          `Please wait ${Number(body.retryAfterSec) || 60} seconds before you ask for another PIN.`,
+        )
+        setStatus('error')
+        return
+      }
+      throw new Error(body.error ?? `HTTP ${res.status}`)
     } catch (err) {
       // Network error — try magic-link as a last resort. If THAT also
       // fails, show the error.
@@ -206,6 +239,24 @@ export function PinSignInModal({
       setPin('')
       setPinResetCounter((n) => n + 1)
     }
+  }
+
+  // Back to the address, where a new code is asked for.
+  function askForNewCode() {
+    setStage('email')
+    setStatus('idle')
+    setPin('')
+    setErrorMsg('')
+    // A PIN on its way stays known: the API may refuse another one so soon.
+    if (mailFailed) setIssued(null)
+    setPinResetCounter((n) => n + 1)
+  }
+
+  function pinStageText(): string {
+    if (mailFailed) return `We could not send the PIN to ${email}.`
+    if (!issued) return `A PIN for ${email} was asked for a moment ago. Enter it when it arrives.`
+    if (pendingId !== null) return `Your 6-digit PIN is still on its way to ${email}.`
+    return `We sent a 6-digit PIN to ${email}. The PIN expires in 10 minutes.`
   }
 
   if (!open) return null
@@ -298,11 +349,17 @@ export function PinSignInModal({
                 {stage === 'magic-link-sent'
                   ? 'Check your inbox'
                   : stage === 'pin'
-                    ? 'Enter your 6-digit PIN'
+                    ? mailFailed
+                      ? 'Your PIN was not sent'
+                      : 'Enter your 6-digit PIN'
                     : title}
               </h2>
               {(subtitle || stage !== 'email') && (
                 <p
+                  // A new element, so that a screen reader announces the alert.
+                  key={String(mailFailed)}
+                  role={mailFailed ? 'alert' : undefined}
+                  data-testid="pin-modal-subtitle"
                   style={{
                     margin: '4px 0 0',
                     fontSize: 12,
@@ -313,7 +370,7 @@ export function PinSignInModal({
                   {stage === 'magic-link-sent'
                     ? `We sent a sign-in link to ${email}. The link expires in 15 minutes.`
                     : stage === 'pin'
-                      ? `We sent a 6-digit PIN to ${email}. The PIN expires in 10 minutes.`
+                      ? pinStageText()
                       : subtitle}
                 </p>
               )}
@@ -364,8 +421,22 @@ export function PinSignInModal({
             </form>
           )}
 
+          {/* Stage 2, when the mail failed: only a new code helps. */}
+          {stage === 'pin' && mailFailed && (
+            <Button
+              type="button"
+              size="lg"
+              className="mt-1 w-full"
+              onClick={askForNewCode}
+              data-testid="pin-modal-new-code"
+            >
+              Send a new PIN
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          )}
+
           {/* Stage 2 — PIN entry */}
-          {stage === 'pin' && (
+          {stage === 'pin' && !mailFailed && (
             <form onSubmit={submitPin} style={{ display: 'flex', flexDirection: 'column', gap: 14 }} noValidate>
               {/* Copyable email pill — mirrors VerifyPinPage so the
                   inline modal and the standalone page feel like the
@@ -451,6 +522,21 @@ export function PinSignInModal({
               >
                 Codes expire after 10 minutes — check your spam folder.
               </p>
+              <button
+                type="button"
+                onClick={askForNewCode}
+                data-testid="pin-modal-new-code"
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#38BDF8',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  padding: 4,
+                }}
+              >
+                Didn't get a PIN? Send a new one
+              </button>
             </form>
           )}
 

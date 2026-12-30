@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 
 const navigateSpy = vi.fn<(opts: unknown) => void>()
 const searchState: { current: Record<string, string | undefined> } = { current: {} }
@@ -206,5 +206,90 @@ describe('VerifyPinPage — post-PIN-verify default landing (BUG-015 / D23)', ()
       expect(replaceSpy).toHaveBeenCalledTimes(1)
     })
     expect(replaceSpy).toHaveBeenCalledWith('/dashboard')
+  })
+})
+
+describe('VerifyPinPage — what it says about the mail', () => {
+  const said = () => screen.getByTestId('verify-mail-state').textContent
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    searchState.current = {
+      email: 'person@example.test',
+      requestId: 'req-1',
+      next: '/jobs',
+      mail: 'pending',
+    }
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function answerState(reply: () => Promise<Response>) {
+    const read = vi.fn(reply)
+    vi.stubGlobal('fetch', read)
+    return read
+  }
+
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+  it('says that the code was sent, and reads no state, when the mail was confirmed', async () => {
+    delete searchState.current.mail
+    const read = answerState(async () => new Response('{"failed":true}'))
+    render(<VerifyPinPage />)
+    await pass(10_000)
+    expect(said()).toBe('A 6-digit code was sent to')
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('says that the code is still on its way and offers a new one', () => {
+    answerState(async () => new Response('{"failed":false}'))
+    render(<VerifyPinPage />)
+    expect(said()).toBe('Your 6-digit code is still on its way to')
+    expect(screen.getByTestId('pin-complete-stub')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('verify-back'))
+    expect(navigateSpy).toHaveBeenCalledWith({ to: '/login', search: { next: '/jobs' } })
+  })
+
+  it('says so when the mail failed after the page was answered', async () => {
+    let failed = false
+    const read = answerState(async () => new Response(JSON.stringify({ failed })))
+    render(<VerifyPinPage />)
+    await pass(3_000)
+    expect(String((read.mock.calls as unknown[][])[0]![0])).toMatch(
+      /\/v1\/auth\/pin\/issue\/req-1$/,
+    )
+    expect(said()).toBe('Your 6-digit code is still on its way to')
+
+    failed = true
+    await pass(3_000)
+    expect(screen.getByRole('heading').textContent).toBe('Your code was not sent')
+    expect(screen.getByRole('alert').textContent).toBe('We could not send the code to')
+    expect(screen.queryByTestId('pin-complete-stub')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('verify-new-code'))
+    expect(navigateSpy).toHaveBeenCalledWith({ to: '/login', search: { next: '/jobs' } })
+    const reads = read.mock.calls.length
+    await pass(30_000)
+    expect(read).toHaveBeenCalledTimes(reads)
+  })
+
+  it.each<[string, () => Promise<Response>]>([
+    ['an API without the route', async () => new Response('404 page not found', { status: 404 })],
+    ['a lost connection', async () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('keeps the code form on %s, and stops asking after three minutes', async (_name, reply) => {
+    const read = answerState(reply)
+    render(<VerifyPinPage />)
+    await pass(150_000)
+    const early = read.mock.calls.length
+    await pass(40_000)
+    expect(said()).toBe('Your 6-digit code is still on its way to')
+    expect(screen.getByTestId('pin-complete-stub')).toBeTruthy()
+    const reads = read.mock.calls.length
+    expect(reads).toBeGreaterThan(early)
+    expect(reads).toBeLessThanOrEqual(61)
+    await pass(60_000)
+    expect(read).toHaveBeenCalledTimes(reads)
   })
 })

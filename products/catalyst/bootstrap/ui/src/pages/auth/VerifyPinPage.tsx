@@ -21,6 +21,7 @@ import { PinInput6 } from '@/components/PinInput6'
 import { API_BASE, isCatalystZeroURL } from '@/shared/config/urls'
 import { markAuthed, sanitizeNextParam } from '@/app/auth-gate'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { useSignInMailFailed } from '@/shared/lib/useSignInMailFailed'
 
 type State = 'idle' | 'verifying' | 'error'
 
@@ -30,6 +31,8 @@ export function VerifyPinPage() {
   const email = search['email'] ?? ''
   const requestId = search['requestId'] ?? ''
   const next = search['next']
+  const pending = search['mail'] === 'pending'
+  const mailFailed = useSignInMailFailed(pending && requestId ? requestId : null)
 
   const [pin, setPin] = useState('')
   const [state, setState] = useState<State>('idle')
@@ -206,6 +209,13 @@ export function VerifyPinPage() {
     }
   }
 
+  function askForNewCode() {
+    navigate({
+      to: '/login',
+      search: next ? { next } : {},
+    })
+  }
+
   return (
     <AuthShell>
       <motion.div
@@ -216,10 +226,20 @@ export function VerifyPinPage() {
       >
         <div className="flex flex-col items-center gap-3 text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--color-text-strong)]">
-            Enter the verification code
+            {mailFailed ? 'Your code was not sent' : 'Enter the verification code'}
           </h1>
-          <p className="text-[15px] text-[var(--color-text-dim)] leading-snug">
-            A 6-digit code was sent to
+          <p
+            // A new element, so that a screen reader announces the alert.
+            key={String(mailFailed)}
+            role={mailFailed ? 'alert' : undefined}
+            data-testid="verify-mail-state"
+            className="text-[15px] text-[var(--color-text-dim)] leading-snug"
+          >
+            {mailFailed
+              ? 'We could not send the code to'
+              : pending
+                ? 'Your 6-digit code is still on its way to'
+                : 'A 6-digit code was sent to'}
           </p>
           <button
             type="button"
@@ -242,62 +262,72 @@ export function VerifyPinPage() {
           </button>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit(pin)
-          }}
-          className="flex flex-col gap-6"
-          noValidate
-        >
-          <PinInput6
-            key={resetCounter}
-            disabled={state === 'verifying'}
-            onChange={setPin}
-            onComplete={(v) => void submit(v)}
-            testId="pin-box"
-          />
-          {errorMsg && (
-            <p
-              role="alert"
-              data-testid="verify-error"
-              className="text-center text-sm text-[var(--color-error)]"
-            >
-              {errorMsg}
-            </p>
-          )}
-
+        {mailFailed ? (
           <Button
-            type="submit"
-            loading={state === 'verifying'}
-            disabled={state === 'verifying' || pin.length !== 6}
+            type="button"
             size="lg"
             className="w-full"
-            data-testid="verify-submit"
+            onClick={askForNewCode}
+            data-testid="verify-new-code"
           >
-            Verify
+            Send a new code
             <ArrowRight className="h-4 w-4" />
           </Button>
-        </form>
+        ) : (
+          <>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void submit(pin)
+              }}
+              className="flex flex-col gap-6"
+              noValidate
+            >
+              <PinInput6
+                key={resetCounter}
+                disabled={state === 'verifying'}
+                onChange={setPin}
+                onComplete={(v) => void submit(v)}
+                testId="pin-box"
+              />
+              {errorMsg && (
+                <p
+                  role="alert"
+                  data-testid="verify-error"
+                  className="text-center text-sm text-[var(--color-error)]"
+                >
+                  {errorMsg}
+                </p>
+              )}
 
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <button
-            type="button"
-            onClick={() =>
-              navigate({
-                to: '/login',
-                search: next ? { next } : {},
-              })
-            }
-            className="text-sm text-[var(--color-brand-400)] hover:text-[var(--color-brand-300)] transition-colors"
-            data-testid="verify-back"
-          >
-            Didn't get a code? Send a new one
-          </button>
-          <p className="text-xs text-[var(--color-text-dimmer)]">
-            Codes expire after 10 minutes — check your spam folder.
-          </p>
-        </div>
+              <Button
+                type="submit"
+                loading={state === 'verifying'}
+                disabled={state === 'verifying' || pin.length !== 6}
+                size="lg"
+                className="w-full"
+                data-testid="verify-submit"
+              >
+                Verify
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </form>
+
+            <div className="flex flex-col items-center gap-1.5 text-center">
+              <button
+                type="button"
+                onClick={askForNewCode}
+                className="text-sm text-[var(--color-brand-400)] hover:text-[var(--color-brand-300)] transition-colors"
+                data-testid="verify-back"
+              >
+                Didn't get a code? Send a new one
+              </button>
+              <p className="text-xs text-[var(--color-text-dimmer)]">
+                Codes expire after 10 minutes — check your spam folder.
+              </p>
+            </div>
+          </>
+        )}
       </motion.div>
     </AuthShell>
   )

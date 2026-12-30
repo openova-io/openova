@@ -496,17 +496,20 @@ const loginVerifyRoute = createRoute({
   // and `next` (deep-link target, issue #1090 cluster B) preserved
   // across the PIN flow so VerifyPinPage can navigate back to the
   // requested deployment surface after a successful 6-digit verify
-  // instead of dropping the operator on /wizard.
+  // instead of dropping the operator on /wizard. `mail=pending` says that
+  // the mail had no outcome yet when the code was issued.
   validateSearch: (raw: Record<string, unknown>): {
     email?: string
     requestId?: string
     next?: string
+    mail?: 'pending'
   } => {
-    const out: { email?: string; requestId?: string; next?: string } = {}
+    const out: { email?: string; requestId?: string; next?: string; mail?: 'pending' } = {}
     if (typeof raw.email === 'string' && raw.email.length > 0) out.email = raw.email
     if (typeof raw.requestId === 'string' && raw.requestId.length > 0) {
       out.requestId = raw.requestId
     }
+    if (raw.mail === 'pending') out.mail = 'pending'
     // Same open-redirect sanitization as /login (CWE-601). qa-loop
     // iter-4 cluster `users-page-null-map-and-open-redirect`.
     const safeNext = sanitizeNextParam(raw.next)
