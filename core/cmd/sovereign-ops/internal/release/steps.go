@@ -112,6 +112,7 @@ func (r *releaser) steps() []step {
 	return []step{
 		{name: "credential-revoke", holds: r.credentialHolds, do: r.credentialRevoke},
 		{name: "access-revoke", holds: r.accessHolds, do: r.accessRevoke},
+		{name: "session-key-renew", holds: r.sessionKeyHolds, do: r.sessionKeyRenew},
 		{name: "release-call", holds: r.releaseHolds, do: r.releaseCall},
 		{name: "custody-proof", holds: r.proofHolds, do: r.custodyProof},
 	}
@@ -1436,6 +1437,13 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 		return "", nil, err
 	}
 	failed = append(failed, left...)
+	renewed, why, err := r.sessionKeyHolds(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if !renewed {
+		failed = append(failed, why)
+	}
 	for _, g := range regs {
 		items, err := g.c.secrets(ctx)
 		if err != nil {
@@ -1478,7 +1486,7 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 	if r.kit.mode == "minted" {
 		facts["rotation.lastSucceededAt"] = r.d.now().UTC().Format(time.RFC3339)
 	}
-	return said + fmt.Sprintf("no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
+	return said + fmt.Sprintf("no parent access is left in %d regions, the sessions are signed with the renewed key, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
 }
 
 // keyDeletionOwed is the status key that names the custody bundle whose

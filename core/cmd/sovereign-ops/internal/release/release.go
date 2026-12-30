@@ -1,7 +1,7 @@
 // Package release is the parent-release step of the hand-over
 // (sovereign-ops parent-release). It runs after ownership-pivot made the
 // Sovereign's own cloud key and own state the ones in use, and ends what the
-// parent still holds, in four sub-steps, each recorded in the status
+// parent still holds, in five sub-steps, each recorded in the status
 // ConfigMap as release.<sub-step>: done:
 //
 //	credential-revoke  mode supplied: the Sovereign goes on with the key it was
@@ -27,6 +27,13 @@
 //	                   (first: provisioner-access) is committed empty in the
 //	                   repository of the regions, so the unit's managed
 //	                   Workspace removes the parent's rule;
+//	session-key-renew  the console API makes a new key for the sessions it
+//	                   signs and stores it over the present one; one API
+//	                   serves every region. A session signed before must be
+//	                   refused and the API must serve the new key alone. Every
+//	                   region is asked first: one that does not answer fails
+//	                   the sub-step with the present key still in use, and a
+//	                   repeat makes one more key. People sign in again;
 //	release-call       the parent is asked to release the Sovereign and purge
 //	                   what it holds, once the custody bundle is seen to hold
 //	                   the state of every cloud of the Sovereign and the
@@ -37,7 +44,8 @@
 //	custody-proof      the Sovereign proves on its own that the parent holds
 //	                   nothing: in mode minted the bootstrap key is rejected,
 //	                   no parent-bootstrap object is left, every bootstrap
-//	                   unit's address list is empty, the stored report is
+//	                   unit's address list is empty, the sessions are signed
+//	                   with the renewed key, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The
 //	                   custody bundle is kept, as the cutover's retry and
@@ -77,7 +85,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
-const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>]"
+const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>]"
 
 type config struct {
 	statusNS, statusName string
@@ -92,6 +100,7 @@ type config struct {
 	gitURL               string
 	repo                 string
 	gitTokenSecret       string
+	apiURL               string // the console API
 	// How long and how often credential-revoke reads the bring-up drivers of
 	// every region before it revokes the bootstrap key.
 	propagateDeadline, propagateInterval time.Duration
@@ -100,6 +109,7 @@ type config struct {
 // deps is what the step reaches outside itself; tests replace each.
 type deps struct {
 	cluster  cluster
+	saToken  string // the ServiceAccount token of the step, for the console API
 	peers    func(k kit) ([]region, error)
 	login    func(ctx context.Context) (store, string, error)
 	identity runner
@@ -129,6 +139,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea ownership-pivot committed the Workspaces to, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
+	fs.StringVar(&cfg.apiURL, "catalyst-api-url", "http://catalyst-api.catalyst-system.svc.cluster.local:8080", "the console API of the own region, which renews the key of the sessions")
 	// The deadline covers a release interval of the bring-up slots (15
 	// minutes), should the watch label not render them at once, and a roll.
 	fs.DurationVar(&cfg.propagateDeadline, "propagate-deadline", 40*time.Minute, "how long credential-revoke waits for the bring-up drivers of every region to run on the own key")
@@ -150,6 +161,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
 		cluster: c,
+		saToken: c.token,
 		peers:   func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, hc, cfg.openbaoAddr, cfg.openbaoRole, cfg.jwtFile)
@@ -285,7 +297,7 @@ type step struct {
 
 func subKey(name string) string { return "release." + name }
 
-// run runs the four sub-steps in order. A sub-step recorded as done is
+// run runs the five sub-steps in order. A sub-step recorded as done is
 // skipped while what it did still holds and runs again when it does not.
 func run(ctx context.Context, cfg config, d deps) (evidence []string, err error) {
 	red := &redactor{}
@@ -329,6 +341,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		return nil, err
 	}
 	red.add(token)
+	red.add(d.saToken)
 	r := &releaser{cfg: cfg, d: d, kit: k, bao: own, status: status, red: red}
 	for _, s := range r.steps() {
 		key := subKey(s.name)

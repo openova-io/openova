@@ -70,6 +70,9 @@ type fakeCluster struct {
 	// refusedAK is an access key the region's cloud controller reports the
 	// cloud refuses, once rolled onto it.
 	refusedAK string
+	// rolls are the Deployments read by name; down is a region without answer.
+	rolls map[string]*fakeRoll
+	down  error
 }
 
 func newCluster() *fakeCluster {
@@ -141,6 +144,13 @@ func (f *fakeCluster) Get(_ context.Context, path string) (int, []byte, error) {
 		}
 		b, _ := json.Marshal(map[string]interface{}{"items": items})
 		return http.StatusOK, b, nil
+	case len(parts) == 7 && parts[5] == "deployments":
+		if f.down != nil {
+			return 0, nil, f.down
+		}
+		if d := f.rolls[p]; d != nil {
+			return http.StatusOK, d.json(), nil
+		}
 	case len(parts) == 6 && parts[0] == "apis":
 		return http.StatusOK, []byte(`{"items":[]}`), nil
 	}
@@ -411,6 +421,7 @@ type fixture struct {
 	own, peer *fakeCluster
 	store     *fakeStore
 	identity  *fakeIdentity
+	api       *fakeAPI
 	calls     int
 	query     string // the query of the last call to the parent
 	answer    int
@@ -538,6 +549,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 			return nil
 		},
 	}
+	newAPI(t, f)
 	return f
 }
 
@@ -629,7 +641,7 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if len(ev) != 4 || f.calls != 1 {
+	if len(ev) != 5 || f.calls != 1 {
 		t.Fatalf("evidence %q, parent calls %d", ev, f.calls)
 	}
 	// The probe of the own key before any bring-up write, then revoke-old,
@@ -647,7 +659,7 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 		}
 	}
 	st := f.status()
-	for _, k := range []string{"credential-revoke", "access-revoke", "release-call", "custody-proof"} {
+	for _, k := range []string{"credential-revoke", "access-revoke", "session-key-renew", "release-call", "custody-proof"} {
 		if st[subKey(k)] != "done" {
 			t.Fatalf("%s not done: %v", k, st)
 		}
@@ -859,6 +871,7 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	}
 	emptied := strings.Replace(unitVars, `["192.0.2.10/32"]`, `[]`, 1)
 	inputs(emptied)()
+	r.status[keySessionKey] = f.api.key()
 	cases := []struct {
 		name   string
 		break_ func()
@@ -872,6 +885,7 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 		{"report without cloud account", stored(strings.Replace(released, `"owner-held"`, `""`, 1)), stored(released), "names no cloud account"},
 		{"stored report holds", stored(strings.Replace(released, `"kubeconfigs":0`, `"kubeconfigs":2`, 1)), stored(released), "the parent still holds kubeconfigs"},
 		{"bootstrap key still accepted", func() { f.identity.accepted = true }, func() { f.identity.accepted = false }, "still accepts the bootstrap key"},
+		{"another session key in use", func() { f.api.n = 2 }, func() { f.api.n = 1 }, `signs sessions with "kid-2"`},
 		{"peer token missing", func() { delete(f.store.data, peerTokenPath+"r2") }, func() {
 			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
 		}, "r2 has no re-issued handover-peer token"},
@@ -1016,7 +1030,7 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	f.status()[pivot.KeyBootstrapSecretKeys] = `{}`
 	delete(f.own.data, bootPath)
 	ev, err := run(ctx, f.cfg, f.d)
-	if err != nil || len(ev) != 4 || ev[0] != "credential-revoke: the pack declares no bootstrap key: nothing to revoke" {
+	if err != nil || len(ev) != 5 || ev[0] != "credential-revoke: the pack declares no bootstrap key: nothing to revoke" {
 		t.Fatalf("no bootstrap key: %q %v", ev, err)
 	}
 	// A rerun that checks every step again still reaches no cloud.

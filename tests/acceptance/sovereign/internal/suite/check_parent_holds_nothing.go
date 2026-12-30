@@ -57,7 +57,7 @@ var unitAccessInputs = map[string]string{"provisioner-access": "provisioner_cidr
 
 // parentReleaseSteps are the sub-steps of the cutover step parent-release in
 // their order; the status records each as release.<name>=done.
-var parentReleaseSteps = []string{"credential-revoke", "access-revoke", "release-call", "custody-proof"}
+var parentReleaseSteps = []string{"credential-revoke", "access-revoke", "session-key-renew", "release-call", "custody-proof"}
 
 type parentHoldsNothingCheck struct{ kubectl kubectlFunc }
 
