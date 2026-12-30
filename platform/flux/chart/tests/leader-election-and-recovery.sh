@@ -213,36 +213,73 @@ just_now=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
   hr_row other-cluster "" Unknown "$long_ago" vc-org-a
   hr_row resumed false Unknown "$long_ago"
 } > "$run_dir/releases"
-# The stand-in answers the two reads and notes every other call. The newest
-# revision is 10, listed before 9, as the API server sorts them by name. The
-# release that goes into another cluster has its Helm secret there, not here.
-cat > "$run_dir/bin/kubectl" <<EOF
+# The stand-in answers the two reads. The newest revision is 10, listed before
+# 9, as the API server sorts them by name. The release that goes into another
+# cluster has its Helm secret there, not here.
+# Every other call is judged by what the API would receive, not by how the line
+# is written (SOV-641): only a merge patch whose parsed document holds nothing
+# but the two annotations, with one token, is a request for a retry. Any other
+# call is noted as a write that does not belong to the job, also one that the
+# stand-in does not know.
+cat > "$run_dir/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
-case "\$1 \$2 \$*" in
-  "get hr "*) cat "$run_dir/releases" ;;
-  "get secret "*" -l owner=helm,name=other-cluster "*) ;;
-  "get secret "*" -l owner=helm,name=in-flight "*) printf '10|pending-upgrade\n9|deployed\n' ;;
-  "get secret "*" -l owner=helm,name="*) printf '10|deployed\n9|superseded\n' ;;
-  *) echo "\$*" >> "$run_dir/writes"
-    [ -z "\${REFUSE:-}" ] || [ "\$5" != "\$REFUSE" ] ;;
+here="${0%/*}/.."
+case "$1 $2 $*" in
+  "get hr "*) exec cat "$here/releases" ;;
+  "get secret "*" -l owner=helm,name=other-cluster "*) exit 0 ;;
+  "get secret "*" -l owner=helm,name=in-flight "*) printf '10|pending-upgrade\n9|deployed\n'; exit 0 ;;
+  "get secret "*" -l owner=helm,name="*) printf '10|deployed\n9|superseded\n'; exit 0 ;;
 esac
+other() { echo "${0##*/} $*" >> "$here/others"; exit 0; }
+[ "${0##*/} $1 $2" = "kubectl patch hr" ] || other "$@"
+call=("$@") ns="" name="" type="" patch=""
+shift 2
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) ns="$2"; shift ;;
+    -p) patch="$2"; shift ;;
+    --type=*) type="${1#*=}" ;;
+    --field-manager=*) ;;
+    -*) other "${call[@]}" ;;
+    *) [ -z "$name" ] || other "${call[@]}"; name="$1" ;;
+  esac
+  shift
+done
+[ "$type" = merge ] || other "${call[@]}"
+token=$(jq -ers 'def retry($t): {metadata: {annotations: {
+    "reconcile.fluxcd.io/requestedAt": $t, "reconcile.fluxcd.io/resetAt": $t}}};
+  .[0].metadata.annotations["reconcile.fluxcd.io/requestedAt"] as $t
+  | if ($t | type) == "string" and $t != "" and . == [retry($t)] then $t else empty end' \
+  <<<"$patch" 2>/dev/null) || other "${call[@]}"
+echo "$ns/$name $token" >> "$here/requests"
+[ "$name" != "${REFUSE:-}" ]
 EOF
 chmod +x "$run_dir/bin/kubectl"
+# No other client that can reach the API belongs to the job.
+for client in flux helm curl wget nc openssl python3; do
+  ln -s kubectl "$run_dir/bin/$client"
+done
 
 check_recovery() { # label, PATH, command...
   local label="$1" path="$2"
   shift 2
-  : > "$run_dir/writes"
+  : > "$run_dir/requests"
+  : > "$run_dir/others"
   if ! PATH="$path" "$@" "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
     echo "FAIL: recover.sh ended red with $label:" >&2
     cat "$run_dir/out" >&2
     exit 1
   fi
+  if [ -s "$run_dir/others" ]; then
+    echo "FAIL: with $label recover.sh does more than ask for a retry (only its two annotations, with one token):" >&2
+    cat "$run_dir/others" >&2
+    exit 1
+  fi
   local asked
-  asked=$(sed -n 's/^patch hr -n org-a \([^ ]*\) .*/\1/p' "$run_dir/writes" | xargs)
-  if [ "$asked" != "stuck resumed" ] || [ "$(wc -l < "$run_dir/writes")" -ne 2 ]; then
-    echo "FAIL: with $label recover.sh must write to 'stuck' and 'resumed' once each and to nothing else; it wrote:" >&2
-    cat "$run_dir/writes" "$run_dir/out" >&2
+  asked=$(cut -d ' ' -f 1 "$run_dir/requests" | xargs)
+  if [ "$asked" != "org-a/stuck org-a/resumed" ]; then
+    echo "FAIL: with $label recover.sh must ask for 'stuck' and 'resumed' once each and for nothing else; it asked for:" >&2
+    cat "$run_dir/requests" "$run_dir/out" >&2
     exit 1
   fi
   local line
@@ -267,15 +304,22 @@ else
 fi
 check_recovery "this machine's tools" "$run_dir/bin:$PATH" sh
 # One refused request does not keep the others from theirs, and the run ends red.
-: > "$run_dir/writes"
+# It runs a second later: helm-controller acts only on a token it has not seen.
+mv "$run_dir/requests" "$run_dir/requests-before"
+: > "$run_dir/requests"
+sleep 1
 if REFUSE=stuck PATH="$run_dir/bin:$PATH" sh "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
   echo "FAIL: recover.sh ends green although a request was refused:" >&2
   cat "$run_dir/out" >&2
   exit 1
 fi
-if ! grep -q '^patch hr -n org-a resumed ' "$run_dir/writes" || ! grep -qF 'REFUSED org-a/stuck' "$run_dir/out"; then
-  echo "FAIL: after a refused request recover.sh must name it and still ask for 'resumed':" >&2
-  cat "$run_dir/writes" "$run_dir/out" >&2
+if [ -s "$run_dir/others" ] || ! grep -q '^org-a/resumed ' "$run_dir/requests" || ! grep -qF 'REFUSED org-a/stuck' "$run_dir/out"; then
+  echo "FAIL: after a refused request recover.sh must name it and still ask for 'resumed', with nothing else:" >&2
+  cat "$run_dir/others" "$run_dir/requests" "$run_dir/out" >&2
+  exit 1
+fi
+if grep -xFf "$run_dir/requests-before" "$run_dir/requests" >&2; then
+  echo "FAIL: a later run asks with the same token; helm-controller would not act on it." >&2
   exit 1
 fi
 echo "  PASS: a refused request is named, the next release is still asked for"
@@ -301,29 +345,36 @@ if ! grep -qF "{range .items[*]}${want%|}{\"\\n\"}{end}" "$run_dir/recover.sh"; 
 fi
 echo "  PASS: the list holds the fields in the order in which they are read"
 
-# ── Case 9 — SOV-651: the recovery asks for a retry, never writes a spec ──
+# ── Case 9 — SOV-651, SOV-641: the recovery never writes a spec ──────────
 # The spec of a HelmRelease has one writer; the intent lock refuses any
-# other. The recovery sets helm-controller's own two annotations instead.
-echo "[leader-election-925] Case 9: SOV-651 recovery asks for a retry and writes no spec"
-script_doc=$(grep -l '^  name: bp-flux-stuck-hr-recovery-script$' "$TMP/docs"/*.yaml || true)
-if [ -z "$script_doc" ] || ! grep -q '^  recover.sh: |$' "$script_doc"; then
-  echo "FAIL: could not locate recover.sh in the rendered ConfigMap." >&2
-  exit 1
-fi
-# 9a — no patch of a spec, by any key of it.
-if grep -nE '"spec"[[:space:]]*:|/spec/' "$script_doc" >&2; then
-  echo "FAIL: recovery script writes the spec of a HelmRelease (the intent lock refuses it)." >&2
-  exit 1
-fi
-echo "  PASS: recovery script holds no patch of a spec"
-# 9b — both annotations, in one patch with one token.
-retry_patch=$(grep -F 'kubectl patch hr' "$script_doc" | grep -F '"metadata":{"annotations":{' || true)
-for annotation in requestedAt resetAt; do
-  if ! grep -qF "\"reconcile.fluxcd.io/${annotation}\":\"'\"\$RETRY_TOKEN\"'\"" <<<"$retry_patch"; then
-    echo "FAIL: recovery script does not set reconcile.fluxcd.io/${annotation} to the retry token." >&2
+# other. Case 8 has shown that recover.sh only asks for retries. Here each
+# known form of a write of the spec is added to it, and Case 8 must turn red.
+echo "[leader-election-925] Case 9: SOV-651 recovery asks for a retry and writes no spec, in any form"
+cp "$run_dir/recover.sh" "$run_dir/recover-rendered.sh"
+while IFS='|' read -r form line; do
+  { cat "$run_dir/recover-rendered.sh"; echo "NS=org-a NAME=stuck; { $line; } >/dev/null 2>&1 || true"; } > "$run_dir/recover.sh"
+  if (check_recovery "$form" "$run_dir/bin:$PATH" sh) > "$run_dir/judged" 2>&1 \
+    || ! grep -qF "does more than ask for a retry" "$run_dir/judged"; then
+    echo "FAIL: a write of the spec passes Case 8 in this form: $form" >&2
+    cat "$run_dir/judged" >&2
     exit 1
   fi
-done
-echo "  PASS: requestedAt and resetAt are set in one patch with one token"
+  echo "  PASS: refused: $form"
+done <<'EOF'
+a merge patch|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"spec":{"suspend":true}}'
+escaped quotes|kubectl patch hr -n "$NS" "$NAME" --type=merge -p "{\"spec\":{\"suspend\":true}}"
+a key put together|K=sp; kubectl patch hr -n "$NS" "$NAME" --type=merge -p "{\"${K}ec\":{\"suspend\":true}}"
+a removed key|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"spec":{"suspend":null}}'
+a patch in YAML|kubectl patch hr -n "$NS" "$NAME" --type=merge -p 'spec: {suspend: true}'
+beside the two annotations|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"1","reconcile.fluxcd.io/resetAt":"1"}},"spec":{"suspend":false}}'
+a JSON patch|kubectl patch hr -n "$NS" "$NAME" --type=json -p '[{"op":"add","path":"/spec/suspend","value":true}]'
+a patch from a file|kubectl patch hr -n "$NS" "$NAME" --type=merge --patch-file /config/patch.yaml
+a replaced object|kubectl get hr -n "$NS" "$NAME" -o json | kubectl replace -f -
+an applied object|kubectl apply --server-side -f /config/release.yaml
+an edited object|EDITOR=/config/edit.sh kubectl edit hr -n "$NS" "$NAME"
+the raw API|kubectl replace --raw "/apis/helm.toolkit.fluxcd.io/v2/namespaces/$NS/helmreleases/$NAME" -f /config/release.json
+the client of Flux|flux suspend hr -n "$NS" "$NAME"
+an HTTP client|curl -X PATCH "https://kubernetes.default.svc/apis/helm.toolkit.fluxcd.io/v2/namespaces/$NS/helmreleases/$NAME" -d @/config/patch.json
+EOF
 
-echo "[leader-election-925] All issue #925 + SOV-651 + SOV-640 mitigation gates green."
+echo "[leader-election-925] All issue #925 + SOV-651 + SOV-640 + SOV-641 mitigation gates green."
