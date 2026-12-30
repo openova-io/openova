@@ -245,6 +245,10 @@ on:
       # TestSecDifferRealChart renders bp-keycloak with the secrets library.
       - 'platform/keycloak/chart/**'
       - 'platform/secrets-lib/chart/**'
+      # TestSecFunctionTestsAreTheCharts renders the function tests of the secret store and of the secrets driver.
+      - 'platform/openbao/chart/**'
+      - 'platform/secrets-store-csi/chart/**'
+      - 'platform/kube-access-lib/chart/**'
       # The ops-records and agent service-management charts (AIP-G10, AIP-G15).
       - 'products/ops-records/chart/**'
       - 'products/agents-service-management/chart/**'
