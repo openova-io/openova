@@ -68,7 +68,8 @@ want .retentionCron '"0 0 1 * * *"'
 want .collection '{"cron":"0 0 3 * * *","enabled":false,"workers":1}'
 want '.proxyProjects | length > 0' true
 yq 'select(.kind == "ConfigMap") | .data[]' "$TMP/all.yaml" > "$TMP/config.txt"
-grep -A 4 'uploadpurging:' "$TMP/config.txt" | grep -q 'age: 24h' || fail "case 2: the registry's configuration does not purge uploads older than 24h"
+grep -A 4 'uploadpurging:' "$TMP/config.txt" > "$TMP/purging.txt" || fail "case 2: the registry's configuration has no uploadpurging block"
+grep -q 'age: 24h' "$TMP/purging.txt" || fail "case 2: the registry's configuration does not purge uploads older than 24h"
 [ "$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "harbor-registry-retention-admin") | .kind' "$TMP/all.yaml")" = "SecretProviderClass" ] \
   || fail "case 2: no class mounts the admin password"
 echo "ok 2: switched on"
