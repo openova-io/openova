@@ -23,6 +23,8 @@ grep -v '^#' "$here/cases.txt" | while read -r n wf flip; do
   (cd "$w" && HOME="$w/home" timeout 180 "$act" push -W ".github/workflows/$wf" -P ubuntu-latest=-self-hosted $set_env \
     --json --verbose --action-offline-mode --pull=false < /dev/null > "$out/$n.jsonl" 2>&1)
   echo $? > "$out/$n.exit"
+  # Of the debug log only what the watcher keeps: act's skip of a job (watcher.keep).
+  awk '!/"level":"debug"/ || /"jobResult":"skipped"/' "$out/$n.jsonl" > "$out/$n.kept" && mv "$out/$n.kept" "$out/$n.jsonl"
   echo "record.sh: $n ($wf, FLIP $flip): act exit $(cat "$out/$n.exit")"
 done
 rm -rf "$w"

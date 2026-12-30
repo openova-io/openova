@@ -139,6 +139,7 @@ const (
 	setupGo     = "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff"
 	login       = "docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9"
 	notBuilt    = "steps.before.outputs.built == 'false'"
+	listAsked   = "steps.before.outputs.list == 'true'"
 	candidates  = "openova-io/release-candidates"
 )
 
@@ -156,7 +157,7 @@ var (
 
 // stageJob is the job stage of release-train.yaml, by value: after cut, before the flight, the one
 // job that builds; the build, its verification and the push run only when the candidate was not
-// staged before, and record always.
+// staged before, the list also while the staged one is not signed, and record always.
 var stageJob = yamlMap{
 	"name":            "build the candidate once and push it under its own tag to the candidates repository",
 	"needs":           "cut",
@@ -177,7 +178,7 @@ var stageJob = yamlMap{
 		yamlMap{"name": "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused",
 			"id": "before", "env": yamlMap{"RESUME": "false"},
 			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish staged " + candArgs + " \\\n" +
-				`  -resume "$RESUME" -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
+				`  -resume "$RESUME" ` + key64 + ` \` + "\n  " + tools + ` >> "$GITHUB_OUTPUT"` + "\n"},
 		yamlMap{"name": "Build the release of the candidate, once", "if": notBuilt, "env": yamlMap{"VERSION": "${{ steps.before.outputs.version }}"},
 			"run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/bin\"\n(cd core/cmd/sovereign-ops && go build -o \"$RUNNER_TEMP/bin/sovereign-ops\" .)\n" +
 				`PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \` + "\n" +
@@ -187,12 +188,21 @@ var stageJob = yamlMap{
 				`go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"` + "\n" +
 				`go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \` + "\n" +
 				`  ` + key64 + ` -cosign "$RUNNER_TEMP/tools/cosign"` + "\n"},
-		yamlMap{"name": "Push the provider packs, the kit and last the bill of materials under the candidate's tag", "if": notBuilt,
+		yamlMap{"name": "The image list of the candidate, built from its own tree: to stage it, and again while the staged one is not signed, to compare it", "if": listAsked,
+			"run": `set -euo pipefail` + "\n" +
+				`curl -fsSL -o "$RUNNER_TEMP/tools/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64` + "\n" +
+				`echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $RUNNER_TEMP/tools/yq" | sha256sum -c -` + "\n" +
+				`chmod +x "$RUNNER_TEMP/tools/yq"` + "\n" +
+				`mkdir -p "$RUNNER_TEMP/release"` + "\n" +
+				`git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"` + "\n" +
+				`PATH="$RUNNER_TEMP/tools:$PATH" bash scripts/check-mothership-proxy-image-path.sh --list-only \` + "\n" +
+				`  --release-list "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/release/images.txt"` + "\n"},
+		yamlMap{"name": "Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag", "if": notBuilt,
 			"run": "set -euo pipefail\ncd tools/guards\n" +
 				`go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" ` + releaseArgs + " \\\n" +
 				`  -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"` + "\n"},
 		yamlMap{"name": "The digests of the candidate in the candidates repository, and what is not signed and attested yet", "id": "record",
-			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish record " + candArgs + " \\\n  " + key64 + " " + tools + ` > "$RUNNER_TEMP/record"` + "\n" +
+			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish record " + candArgs + " \\\n  " + key64 + ` -list "$RUNNER_TEMP/release/images.txt" \` + "\n  " + tools + ` > "$RUNNER_TEMP/record"` + "\n" +
 				`cat "$RUNNER_TEMP/record" >> "$GITHUB_OUTPUT"` + "\n" +
 				`{ echo "### rc/$CANDIDATE_ID, built once, in the candidates repository"; echo '` + "```" + `'; sed -n 's/^staged=//p' "$RUNNER_TEMP/record" | tr ' ' '\n'; echo '` + "```" + `'; } >> "$GITHUB_STEP_SUMMARY"` + "\n"},
 	},
@@ -220,6 +230,53 @@ var signJob = yamlMap{
 			"with": yamlMap{"ref": "${{ matrix.ref }}", "digest": "${{ matrix.digest }}", "sbom-source": "${{ steps.content.outputs.sbom-source }}",
 				"release-key": "${{ secrets.RELEASE_COSIGN_KEY }}", "release-key-password": "${{ secrets.RELEASE_COSIGN_PASSWORD }}"}},
 	},
+}
+
+// fillJob is the job fill, by value: after the signatures, which its check of the image list
+// needs; with read rights alone, and no other job waits for it.
+var fillJob = yamlMap{
+	"name":            "fill the cache the machines of an installation pull from",
+	"needs":           []any{"cut", "stage", "sign"},
+	"if":              "${{ !cancelled() && needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}",
+	"runs-on":         "ubuntu-latest",
+	"timeout-minutes": "180",
+	"permissions":     yamlMap{"contents": "read", "packages": "read"},
+	"env":             yamlMap{"CANDIDATE_ID": "${{ needs.cut.outputs.candidate_id }}", "COMMIT": "${{ needs.cut.outputs.commit }}"},
+	"steps": []any{
+		yamlMap{"uses": checkout, "with": yamlMap{"fetch-depth": "0", "persist-credentials": "false"}},
+		yamlMap{"uses": setupGo, "with": yamlMap{"go-version-file": "tools/guards/go.mod", "cache": "false"}},
+		loginStep,
+		toolsStep,
+		yamlMap{"name": "Ask the cache for every image of the signed list (the check before a create, run once ahead of it)",
+			"env": yamlMap{"HARBOR_ROBOT_USER": "robot$openova-bot", "HARBOR_ROBOT_TOKEN": "${{ secrets.BASTION_HARBOR_PULL_TOKEN }}", "PROBE_FILL_WAIT": "1h"},
+			"run": `set -euo pipefail` + "\n" +
+				`git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"` + "\n" +
+				`rc=0` + "\n" +
+				`ORAS="$RUNNER_TEMP/tools/oras" COSIGN="$RUNNER_TEMP/tools/cosign" bash scripts/check-mothership-proxy-image-path.sh \` + "\n" +
+				`  --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log" || rc=$?` + "\n" +
+				`{ echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log" || echo "The check ended without a verdict (exit $rc)."; } >> "$GITHUB_STEP_SUMMARY"` + "\n" +
+				`exit "$rc"` + "\n"},
+	},
+}
+
+// TestFillHoldsNoPushLogin: the job fill only reads, over the plain-http address of the cache, so
+// it is given the pull-only login of a node and never the robot that may push.
+func TestFillHoldsNoPushLogin(t *testing.T) {
+	job, _ := workflow(t, "release-train.yaml")["jobs"].(yamlMap)["fill"].(yamlMap)
+	if job == nil {
+		t.Fatal("release-train.yaml has no job fill")
+	}
+	text := fmt.Sprint(job)
+	for _, push := range []string{"openova-warmup", "BASTION_HARBOR_ROBOT_TOKEN"} {
+		if strings.Contains(text, push) {
+			t.Errorf("the job fill is given the push robot (%s)", push)
+		}
+	}
+	for _, pull := range []string{"robot$openova-bot", "secrets.BASTION_HARBOR_PULL_TOKEN"} {
+		if !strings.Contains(text, pull) {
+			t.Errorf("the job fill does not name its pull-only login (%s)", pull)
+		}
+	}
 }
 
 // flightCheck is the step of the flight, by value, that refuses before the wipe a candidate the
@@ -302,14 +359,14 @@ func TestWorkflowWiring(t *testing.T) {
 			order = append(order, strings.TrimSuffix(strings.TrimSpace(l), ":"))
 		}
 	}
-	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign verdict publish")
+	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign fill verdict publish")
 	wf := workflow(t, "release-train.yaml")
 	same(t, "the permissions of the workflow", wf["permissions"], yamlMap{"contents": "read"})
 	jobs := wf["jobs"].(yamlMap)
 	verdict := jobs["verdict"].(yamlMap)
 	same(t, "needs of verdict", verdict["needs"], []any{"cut", "stage"})
 	same(t, "if of verdict", verdict["if"], "${{ !cancelled() && inputs.publish && needs.stage.result == 'success' }}")
-	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "publish": publishJob} {
+	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "fill": fillJob, "publish": publishJob} {
 		job, _ := jobs[name].(yamlMap)
 		byValue(t, name, job, want)
 	}
@@ -339,6 +396,21 @@ func TestWorkflowWiring(t *testing.T) {
 			t.Errorf("the step %q runs before the flight's check", later)
 		}
 	}
+	// The check before the installation reads the image list signed with the candidate, with the
+	// tools the flight installed: without the id it builds the list anew.
+	keys, _ := steps[at("The mothership key and the parent kubeconfig (never echoed)")].(yamlMap)["run"].(string)
+	for _, w := range []string{`echo "PREFLIGHT_RELEASE=$CANDIDATE_ID"`, `echo "ORAS=$RUNNER_TEMP/tools/oras"`, `echo "COSIGN=$RUNNER_TEMP/tools/cosign"`} {
+		if !strings.Contains(keys, w) {
+			t.Errorf("the flight does not hand its pre-flight %s", w)
+		}
+	}
+	preflight, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "prov-preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(preflight), `${PREFLIGHT_RELEASE:+--release "$PREFLIGHT_RELEASE"} 2>&1)"; ip7_rc=$?`) {
+		t.Error("prov-preflight.sh does not hand the candidate to its image check")
+	}
 
 	// A resume of the flight (it wiped the environment already) reads the candidate staged before
 	// and builds nothing: the release workflow stages it with RESUME false, the build, its
@@ -362,7 +434,8 @@ func TestWorkflowWiring(t *testing.T) {
 		"stage: Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused": nil,
 		"stage: Build the release of the candidate, once":                                                                                                      notBuilt,
 		"stage: Every chart and image of the release verifies with the release key":                                                                            notBuilt,
-		"stage: Push the provider packs, the kit and last the bill of materials under the candidate's tag":                                                     notBuilt,
+		"stage: The image list of the candidate, built from its own tree: to stage it, and again while the staged one is not signed, to compare it":            listAsked,
+		"stage: Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag":                                     notBuilt,
 		"stage: The digests of the candidate in the candidates repository, and what is not signed and attested yet":                                            nil,
 		"sign": "needs.stage.outputs.sign == 'true'",
 		"sign: Install oras v1.2.2 (checksum-verified)":                                                           nil,
