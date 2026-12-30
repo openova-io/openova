@@ -104,7 +104,9 @@ func oneProviderShapes() map[string]func() Request {
 // ORIGIN_PARENT_NOTIFY_URL, empty here: 36 bytes each,
 // and when ADR-0060 added CLOUD_CREDENTIAL_SHARED ("true" here) and
 // CLOUD_CREDENTIAL_FINGERPRINT (empty here): 79 bytes each, and when
-// REGISTRY_PATH_TOFU_PROVIDERS became the origin's path: 11 bytes each.
+// REGISTRY_PATH_TOFU_PROVIDERS became the origin's path: 11 bytes each,
+// and when SOV-624 gave the node artifacts the path they are published at:
+// 11 bytes each.
 // Its one provider group holds every region, keeps the request's working
 // directory, and the group's request writes the same document.
 func TestProviderGroups_OneProviderRequestUnchanged_Golden(t *testing.T) {
@@ -116,10 +118,10 @@ func TestProviderGroups_OneProviderRequestUnchanged_Golden(t *testing.T) {
 		request   string
 		regionIdx []int
 	}{
-		"singular":         {"acme-openova-io", "91cd0f02333acb13d64d4750bd7069f1da60222990d35cca1c7e3b5421af47b2", 5910, "b207a981f82202415bbd89984b055b16f665700c0821c86b1a432fa10b4dfcee", nil},
-		"one-region":       {"acme-openova-io", "bca99d00acc5d3e1b6a1e3db44ff198a0d53282777ddb2aea7d7d14cc098d6ff", 5910, "377162ec1584ccd6a8224097af31186d1fab24861bff7e1690b282790abbc0ab", []int{0}},
-		"two-regions":      {"acme-openova-io", "19921b321d174f2a82c492de91dabf24ff08170b8e3db897ebe95e0cde2827b9", 6634, "293cd5975cc90d5575d4368a229ddfe8742951d868589c0229e6220ca5926488", []int{0, 1}},
-		"secondary-layout": {"0123456789abcdef", "98866f6d150cfcc9c4d97321d1897ae90cd9cdca57269cc063bd718b19be6395", 6418, "1716ddf95741482ed952703672eb5de08eab564b70f3695669a4abb8ee8b2635", []int{0, 1}},
+		"singular":         {"acme-openova-io", "329f43717f7358eeb7255b14264a9b6b6654df17d12a9b4de4b3bad637936480", 5921, "b207a981f82202415bbd89984b055b16f665700c0821c86b1a432fa10b4dfcee", nil},
+		"one-region":       {"acme-openova-io", "c0722621b09b68fe82c7f75e918e13346c7f18a0b4e6473b4d42051e9810e058", 5921, "377162ec1584ccd6a8224097af31186d1fab24861bff7e1690b282790abbc0ab", []int{0}},
+		"two-regions":      {"acme-openova-io", "d5368cfcb8485bf94d3e9c10f1580f2b39c5d93e5bb4e622891a600f747bfa33", 6645, "293cd5975cc90d5575d4368a229ddfe8742951d868589c0229e6220ca5926488", []int{0, 1}},
+		"secondary-layout": {"0123456789abcdef", "feaa1f38eec0b0f4dfd9645985d6e29e262b1bef54e657fbdf95e6b2e2743ca1", 6429, "1716ddf95741482ed952703672eb5de08eab564b70f3695669a4abb8ee8b2635", []int{0, 1}},
 	}
 	shapes := oneProviderShapes()
 	if len(shapes) != len(golden) {

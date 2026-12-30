@@ -45,7 +45,12 @@
 // release builder wrote into <dir> with the candidate's version: the provider packs and the kit of
 // its OCI layout <dir>/oci and last the bill of materials, release.yaml as the one layer of an OCI
 // layout it writes into <dir>/bom, whose bytes are a function of release.yaml alone, each at
-// <candidate path>:<id>. A tag that holds the digest already is left as it is; one that holds
+// <candidate path>:<id>. Before them it pushes each node artifact of release.yaml, a file the first
+// boot of a new installation takes from the origin, straight to the path and the tag release.yaml
+// gives it: the check of the candidate installs it, and the tag is the file's own version, the same
+// in every release that carries the file. A node reads it without a login, so each is read back that
+// way; one that cannot be read is named in a warning, because the first boot then falls back to the
+// internet. A tag that holds the digest already is left as it is; one that holds
 // another digest is refused (a candidate is built once: its tags never change), and so is a read
 // that fails for another reason than "not found" (not measured), a layout entry release.yaml does
 // not list, a release.yaml of another version, and a push after which the tag does not hold the
@@ -118,6 +123,7 @@ const (
 	titleAnnotation = "org.opencontainers.image.title"
 	ociManifest     = "application/vnd.oci.image.manifest.v1+json"
 	providerPack    = "provider-pack"
+	nodeArtifact    = "node-artifact"
 	// localGreen and pairGreen are the reasons scripts/acceptance-gate.py verdict gives a green
 	// required check: run by the local conformance pack, or PASS on a pair of cloud records.
 	localGreen = "it does not run in the cloud; required, proven by the local conformance run"
@@ -260,6 +266,7 @@ type release struct {
 	} `json:"kit"`
 	Artifacts []struct {
 		Path, Digest, Kind string
+		Tags               []string
 	} `json:"artifacts"`
 }
 
@@ -599,6 +606,10 @@ func stage(args []string, _, errw io.Writer) error {
 	if _, err := writeBom(o.dir, raw); err != nil {
 		return err
 	}
+	// Before the candidate, whose installation asks for them.
+	if err := o.g.nodeFiles(o.dir, lay, r); err != nil {
+		return err
+	}
 	for _, it := range p.items {
 		from := lay
 		if it == p.bom() {
@@ -611,7 +622,33 @@ func stage(args []string, _, errw io.Writer) error {
 	return nil
 }
 
-// checkLayout refuses a layout that does not hold exactly the kit and the provider packs of r.
+// nodeFiles publishes the node artifacts of r at their own path and tag and reads each back without
+// a login, as a first boot does.
+func (g registry) nodeFiles(dir, lay string, r release) error {
+	noLogin := filepath.Join(dir, "no-login.json")
+	for _, a := range r.Artifacts {
+		if a.Kind != nodeArtifact {
+			continue
+		}
+		for _, tag := range a.Tags {
+			if err := g.publish(lay, a.Path, tag, a.Digest); err != nil {
+				return err
+			}
+			if err := os.WriteFile(noLogin, []byte("{}"), 0o600); err != nil {
+				return err
+			}
+			ref := g.origin + "/" + a.Path + ":" + tag
+			b, err := exec.Command(g.oras, "resolve", ref, "--registry-config", noLogin).CombinedOutput() // #nosec G204 -- oras with a reference of release.yaml
+			if got := strings.TrimSpace(string(b)); err != nil || got != a.Digest {
+				say(g.errw, "::warning::release-publish: %s cannot be read without a login, so a first boot falls back to the internet for it: %q\n", ref, got)
+			}
+		}
+	}
+	return nil
+}
+
+// checkLayout refuses a layout that does not hold exactly the kit, the provider packs and the node
+// artifacts of r.
 func checkLayout(lay string, r release) error {
 	idx, err := os.ReadFile(filepath.Join(lay, "index.json")) // #nosec G304 -- the builder's layout
 	if err != nil {
@@ -621,30 +658,38 @@ func checkLayout(lay string, r release) error {
 	if err := json.Unmarshal(idx, &index); err != nil {
 		return fmt.Errorf("%s/index.json: %w", lay, err)
 	}
-	packs := map[string]string{}
+	kit := r.Kit.Path + ":" + r.Version
+	listed := map[string]string{kit: r.Kit.Digest}
+	kinds := map[string]string{}
 	for _, a := range r.Artifacts {
-		if a.Kind == providerPack {
-			packs[a.Path] = a.Digest
+		tags := a.Tags
+		switch {
+		case a.Kind == providerPack:
+			tags = []string{r.Version}
+		case a.Kind != nodeArtifact:
+			continue
+		case len(tags) == 0:
+			return refuse("release.yaml lists the node artifact %s without a tag, so no first boot finds it", a.Path)
+		}
+		for _, tag := range tags {
+			listed[a.Path+":"+tag] = a.Digest
+			kinds[a.Path+":"+tag] = strings.ReplaceAll(a.Kind, "-", " ") + " " + a.Path
 		}
 	}
 	seen := map[string]bool{}
 	for _, m := range index.Manifests {
-		p, tag, _ := strings.Cut(m.Annotations[refAnnotation], ":")
-		want, ok := packs[p]
-		if p == r.Kit.Path {
-			want, ok = r.Kit.Digest, true
+		ref := m.Annotations[refAnnotation]
+		if want, ok := listed[ref]; !ok || m.Digest != want {
+			return refuse("%s/index.json holds %s@%s, which release.yaml does not list as its kit, a provider pack of version %s or a node artifact", lay, ref, m.Digest, r.Version)
 		}
-		if !ok || tag != r.Version || m.Digest != want {
-			return refuse("%s/index.json holds %s:%s@%s, which release.yaml does not list as its kit or a provider pack of version %s", lay, p, tag, m.Digest, r.Version)
-		}
-		seen[p] = true
+		seen[ref] = true
 	}
-	for p := range packs {
-		if !seen[p] {
-			return refuse("release.yaml lists the provider pack %s, which %s/index.json does not hold", p, lay)
+	for ref, what := range kinds {
+		if !seen[ref] {
+			return refuse("release.yaml lists the %s, which %s/index.json does not hold", what, lay)
 		}
 	}
-	if !seen[r.Kit.Path] {
+	if !seen[kit] {
 		return refuse("%s/index.json does not hold the kit %s", lay, r.Kit.Path)
 	}
 	return nil

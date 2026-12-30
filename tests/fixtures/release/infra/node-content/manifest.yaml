@@ -1,0 +1,14 @@
+# The install files of a first boot, as infra/node-content/manifest.yaml pins them. The test
+# answers each address with "the file at <address>" and a line end.
+contentVersion: v1.32.9-k3s1-1
+k3sVersion: v1.32.9+k3s1
+inputs:
+  - name: k3s-install-script
+    url: https://raw.githubusercontent.com/fixture/k3s/v1.32.9%2Bk3s1/install.sh
+    sha256: e7248aedb7636d2a936f2adfee2974bb896cfe2338351944c9edff8c83880258
+  - name: gateway-api-crds
+    url: https://github.com/fixture/gateway-api/releases/download/v1.2.0/experimental-install.yaml
+    sha256: 429b02b652a6b62b5b7caed2683fe5a19f696e3ea74e77675295abc64ffc933b
+  - name: flux-install
+    url: https://github.com/fixture/flux2/releases/download/v2.1.0/install.yaml
+    sha256: f0ef7220768ad00fb7c0a59e0ed18f658ba6892948633a4669c0541c160f6bac

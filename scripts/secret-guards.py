@@ -103,6 +103,7 @@ SECRET_KIND = re.compile(r"^\s*kind:\s*Secret\s*$")
 RANDOM_SECRET = re.compile(
     r"randAlphaNum|randAlpha |randNumeric|randAscii|genCA|genPrivateKey"
     r"|genSelfSignedCert|genSignedCert|htpasswd|derivePassword")
+SHA256SUM_CHECK = re.compile(r"sha256sum (-c|--check)(?![\w-])")
 CREDENTIAL_WORD = re.compile(r"secret|password|token|seed|salt", re.IGNORECASE)
 SECRET_WRITE_CALL = re.compile(r"Secrets\([^)]*\)\.(Create|Update|Patch|Apply)\(")
 SECRET_KIND_IN_GO = re.compile(r"^\s*kind: Secret\s*$")
@@ -132,10 +133,11 @@ def in_files_of_kind(kind, pattern):
 
 def derived_credentials(lines):
     """G4: a line with sha256sum (not a checksum/ annotation) whose own line or
-    one of the four lines above it names a secret, password, token, seed or salt."""
+    one of the four lines above it names a secret, password, token, seed or salt.
+    `sha256sum -c` reads a digest and answers yes or no: it derives nothing."""
     found = []
     for i, l in enumerate(lines):
-        if "sha256sum" in l and "checksum/" not in l:
+        if "sha256sum" in SHA256SUM_CHECK.sub("", l) and "checksum/" not in l:
             if any(CREDENTIAL_WORD.search(x) for x in lines[max(0, i - 4): i + 1]):
                 found.append(i + 1)
     return found
@@ -584,6 +586,7 @@ FIXTURES = {
         "controls": {
             "platform/a/chart/Chart.yaml": CHART,
             "platform/a/chart/templates/d.yaml": 'checksum/secret: {{ include "x" . | sha256sum }}\n',
+            "platform/a/chart/templates/check.yaml": 'token: x\necho "$d  f.sh"|sha256sum -c||{\n',
             "platform/a/chart/templates/far.yaml": "token: x\n1\n2\n3\n4\nv: {{ .Values.v | sha256sum }}\n",
         },
         "bad": [("sha256sum on its own credential line",
@@ -591,7 +594,10 @@ FIXTURES = {
                   "products/b/chart/templates/n.yaml": "password: {{ .Values.p | sha256sum }}\n"}),
                 ("sha256sum four lines below a credential word",
                  {"products/b/chart/Chart.yaml": CHART,
-                  "products/b/chart/templates/m.yaml": "salt: x\n1\n2\n3\nv: {{ .Values.v | sha256sum }}\n"})],
+                  "products/b/chart/templates/m.yaml": "salt: x\n1\n2\n3\nv: {{ .Values.v | sha256sum }}\n"}),
+                ("a derived credential beside a check on one line",
+                 {"products/b/chart/Chart.yaml": CHART,
+                  "products/b/chart/templates/k.yaml": 'sha256sum -c l; password=$(echo "$s" | sha256sum | cut -c1-32)\n'})],
     },
     "no-secret-writers": {
         "allowed": ("core/a/w.go", "package a\n\nfunc f() { c.CoreV1().Secrets(ns).Create(ctx, s, o) }\n"),

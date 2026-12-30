@@ -194,6 +194,7 @@ spec:
         registryProxyProjectsJson: '${REGISTRY_PROXY_PROJECTS_JSON:=}'
         originRegistryScheme: "${ORIGIN_REGISTRY_SCHEME:=https}"
         originRegistryHost: "${ORIGIN_REGISTRY_HOST:=}"
+        registryPathNodeArtifacts: "${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}"
         originProxyEndpointsJson: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
     cluster-autoscaler:
       autoscalingGroups:
