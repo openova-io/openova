@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T02:00:05Z` |
+| Last refreshed | `2026-12-30T02:15:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T02:11 | [#11776](https://github.com/openova-io/openova/pull/11776) | #7087 | docs(plan): rows for six faults that the acceptance suite's  |
 | 2026-12-30T01:55 | [#11774](https://github.com/openova-io/openova/pull/11774) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T01:28 | [#11772](https://github.com/openova-io/openova/pull/11772) | #7087 | docs(plan): rows for three faults that the move of an Applic |
 | 2026-12-30T01:05 | [#11771](https://github.com/openova-io/openova/pull/11771) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T22:58 | [#11745](https://github.com/openova-io/openova/pull/11745) | #7087 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-28T21:07 | [#11744](https://github.com/openova-io/openova/pull/11744) | #7087 | fix(cutover): the cutover of a Sovereign on two clouds hands |
 | 2026-12-28T19:00 | [#11743](https://github.com/openova-io/openova/pull/11743) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
-| 2026-12-28T18:27 | [#11741](https://github.com/openova-io/openova/pull/11741) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 
 ---
 
