@@ -111,7 +111,8 @@ func (c *fakeCache) openWatches() int {
 }
 
 // flux is a gitwrite.Writer that plays Flux: after each commit it applies
-// the committed files to the cache, after delay. With off it applies nothing.
+// the committed files to the cache, after delay and in the order of the
+// commits. With off it applies nothing.
 type flux struct {
 	*fake.Writer
 	cache *fakeCache
@@ -120,17 +121,27 @@ type flux struct {
 	mu    sync.Mutex
 	paths map[string][3]string // path -> kind, namespace, name
 	wg    sync.WaitGroup
+	order sync.Mutex    // held over a commit and its place in the line
+	last  chan struct{} // closed when the newest commit is applied
 }
 
 func (f *flux) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	f.order.Lock()
+	defer f.order.Unlock()
 	res, err := f.Writer.Commit(ctx, c)
 	if err != nil || !res.Committed || f.off {
 		return res, err
 	}
+	before, applied := f.last, make(chan struct{})
+	f.last = applied
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
+		defer close(applied)
 		time.Sleep(f.delay)
+		if before != nil {
+			<-before
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for _, fc := range c.Files {

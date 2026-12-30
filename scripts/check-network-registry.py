@@ -5,7 +5,7 @@ The network registry is the output `network_registry` of every provider module
 under infra/providers/: a JSON object with the pod supernet, the MTU, the
 region separation, the control-plane access lists, and per region the cluster
 name and identifier, the node, pod and service ranges, the mesh endpoint, the
-edge address and the egress addresses. Its form is described in
+edge address, the egress addresses and the site tunnel. Its form is described in
 infra/providers/PROVIDER-INTERFACE.md, section 2.
 
 Usage:
@@ -33,8 +33,8 @@ Each violation prints one line: `<rule>: <what is wrong>`. The rules:
 A document that breaks document-shape is not checked by the other rules.
 
 --self-test: every file valid-*.json under scripts/tests/check-network-registry/
-must pass, and every file invalid/<rule>.json must fail with a line for
-<rule>. Each rule has such a file.
+must pass, and every file invalid/<rule>.json or invalid/<rule>.<case>.json
+must fail with a line for <rule>. Each rule has such a file.
 
 Exit codes: 0 valid (self-test: every case as expected), 1 violations
 (self-test: a case not as expected), 2 usage error or unreadable file.
@@ -72,8 +72,8 @@ REGION_KEYS = {
     "edgeAddress",
     "egressAddresses",
 }
-REGION_OPTIONAL = {"meshEndpoint"}
-MESH_KEYS = {"ips", "port"}
+NESTED_KEYS = {"meshEndpoint": {"ips", "port"}, "siteTunnel": {"endpoint", "port", "gatewayAddress", "tunnelAddress", "mtu"}}
+NESTED_RANGES = {"port": range(1, 65536), "mtu": range(1280, 9001)}
 SEPARATIONS = ("none", "zone", "site")
 LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 RANGE_FIELDS = ("nodeCIDR", "podCIDR", "serviceCIDR")
@@ -172,7 +172,7 @@ def check_region_shape(i, r):
     where = f"regions[{i}]"
     if not isinstance(r, dict):
         return [f"document-shape: {where} is not an object"]
-    check_keys(where, r, REGION_KEYS, REGION_OPTIONAL, out)
+    check_keys(where, r, REGION_KEYS, NESTED_KEYS.keys(), out)
     for name in ("code", "cloudRegion", "az"):
         if name in r and not is_text(r[name]):
             out.append(f"document-shape: {where}.{name} is not a non-empty string")
@@ -195,18 +195,18 @@ def check_region_shape(i, r):
         v = r["egressAddresses"]
         if not (isinstance(v, list) and v and all(ipv4_addr(a) for a in v)):
             out.append(f"document-shape: {where}.egressAddresses is not a list of at least one IPv4 address")
-    if "meshEndpoint" in r:
-        m = r["meshEndpoint"]
+    for name, m in ((n, r[n]) for n in NESTED_KEYS if n in r):
         if not isinstance(m, dict):
-            out.append(f"document-shape: {where}.meshEndpoint is not an object")
-        else:
-            check_keys(f"{where}.meshEndpoint", m, MESH_KEYS, set(), out)
-            ips = m.get("ips")
-            if "ips" in m and not (isinstance(ips, list) and ips and all(ipv4_addr(a) for a in ips)):
-                out.append(f"document-shape: {where}.meshEndpoint.ips is not a list of at least one IPv4 address")
-            port = m.get("port")
-            if "port" in m and not (is_int(port) and 1 <= port <= 65535):
-                out.append(f"document-shape: {where}.meshEndpoint.port {port!r} is not a port number")
+            out.append(f"document-shape: {where}.{name} is not an object")
+            continue
+        check_keys(f"{where}.{name}", m, NESTED_KEYS[name], set(), out)
+        for k, v in m.items():
+            if k == "ips" and not (isinstance(v, list) and v and all(ipv4_addr(a) for a in v)):
+                out.append(f"document-shape: {where}.{name}.ips is not a list of at least one IPv4 address")
+            elif k in NESTED_RANGES and not (is_int(v) and v in NESTED_RANGES[k]):
+                out.append(f"document-shape: {where}.{name}.{k} {v!r} is not an integer from {NESTED_RANGES[k][0]} to {NESTED_RANGES[k][-1]}")
+            elif k in ("endpoint", "gatewayAddress", "tunnelAddress") and not ipv4_addr(v):
+                out.append(f"document-shape: {where}.{name}.{k} {v!r} is not an IPv4 address")
     return out
 
 
@@ -282,18 +282,18 @@ def self_test():
         else:
             print(f"ok   {f.name} passes")
     for rule in RULES:
-        f = SELF_TEST_DIR / "invalid" / f"{rule}.json"
-        if not f.is_file():
+        cases = sorted((SELF_TEST_DIR / "invalid").glob(f"{rule}.*json"))
+        if not cases:
             failed += 1
-            print(f"SELF-TEST FAIL: no case for rule {rule} ({f})")
-            continue
-        lines = check(load(f))
-        if any(line.startswith(rule + ": ") for line in lines):
-            print(f"ok   invalid/{f.name} fails with {rule}")
-        else:
-            failed += 1
-            print(f"SELF-TEST FAIL: invalid/{f.name} must fail with {rule}, got: {lines}")
-    extra = sorted(p.name for p in (SELF_TEST_DIR / "invalid").glob("*.json") if p.stem not in RULES)
+            print(f"SELF-TEST FAIL: no case for rule {rule}")
+        for f in cases:
+            lines = check(load(f))
+            if any(line.startswith(rule + ": ") for line in lines):
+                print(f"ok   invalid/{f.name} fails with {rule}")
+            else:
+                failed += 1
+                print(f"SELF-TEST FAIL: invalid/{f.name} must fail with {rule}, got: {lines}")
+    extra = sorted(p.name for p in (SELF_TEST_DIR / "invalid").glob("*.json") if p.name.split(".")[0] not in RULES)
     for name in extra:
         failed += 1
         print(f"SELF-TEST FAIL: invalid/{name} names no rule")

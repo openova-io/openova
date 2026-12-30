@@ -947,6 +947,69 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })
 
+  test('19c launching interstitial offers no console before the longest measured time, then a link beside the wait (SOV-659)', async ({ page, context }) => {
+    await page.clock.install()
+    let ready = false
+    let probes = 0
+    await page.route('**/api/provisioning/console-ready**', async (route) => {
+      probes += 1
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready }) })
+    })
+    const consoleHost = 'https://console.slow-cert.example.test'
+    const opened: string[] = []
+    // On the context: the link opens a tab of its own.
+    await context.route(`${consoleHost}/**`, async (route) => {
+      opened.push(route.request().url())
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>console</h1>' })
+    })
+
+    await page.goto(`/launching?host=${encodeURIComponent(consoleHost)}&token=tok-659`)
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+
+    const pass = async (steps: number) => {
+      for (let i = 0; i < steps; i += 1) {
+        await page.clock.runFor(10_000)
+        // Let the answer of the page's question arrive between two steps.
+        await page.evaluate(() => fetch('/favicon.svg').then(() => undefined, () => undefined))
+      }
+    }
+    // Seven minutes: the certificate may still be on its way, and the page
+    // offers nothing that would lead into a connection error.
+    await pass(42)
+    const main = page.getByRole('main')
+    await expect(main.getByRole('button')).toHaveCount(0)
+    await expect(main.getByRole('link')).toHaveCount(0)
+    expect(opened, 'a console that does not answer yet was opened').toEqual([])
+
+    // Past eight minutes the customer is not left without a way forward: the
+    // console's sign-in, in a tab of its own, without the session token.
+    await pass(13)
+    await expect(page.getByTestId('launching-longer')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /taking longer than usual/i })).toHaveCount(1)
+    await expect(page.getByText(/If that tab shows an error/i)).toBeVisible()
+    const [tab] = await Promise.all([
+      context.waitForEvent('page'),
+      main.getByRole('link', { name: 'Open your console in a new tab' }).click(),
+    ])
+    await tab.waitForLoadState()
+    expect(tab.url()).toBe(`${consoleHost}/login`)
+    await tab.close()
+    expect(opened).toEqual([`${consoleHost}/login`])
+    opened.length = 0
+    // This page is still there and still waits.
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+
+    // It still asks, and opens the console by itself once that answers.
+    const before = probes
+    ready = true
+    await expect(async () => {
+      await page.clock.runFor(10_000)
+      expect(opened.length).toBeGreaterThan(0)
+    }).toPass({ timeout: 20_000 })
+    expect(probes).toBeGreaterThan(before)
+    expect(opened[0]).toBe(`${consoleHost}/auth/org-handover?token=tok-659`)
+  })
+
   test('20 launching interstitial rejects a missing/invalid host param (no open-redirect, honest error)', async ({ page }) => {
     // A non-console host (open-redirect attempt) or a missing host must NOT be
     // forwarded to — the interstitial surfaces an honest error instead.
@@ -1028,7 +1091,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     // Three of the workflow, and the page's own last one: the console's address.
     await expect(page.locator('[data-testid="provisioning-stage"][data-status="pending"]')).toHaveCount(4)
     await expect(timeline.getByText("Securing your console's address", { exact: true })).toBeVisible()
-    await expect(page.getByText(/usually takes 6 to 8 minutes/i)).toBeVisible()
+    await expect(page.getByText(/usually takes several minutes/i)).toBeVisible()
     // Host not ready → we have NOT forwarded off the marketplace origin.
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })

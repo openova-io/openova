@@ -79,6 +79,9 @@ vi.mock('@/components/ThemeToggle', () => ({
 vi.mock('@/widgets/auth/ProfileMenu', () => ({
   ProfileMenu: () => <div data-testid="sov-profile-stub" />,
 }))
+vi.mock('@/shared/lib/useConsoleScope', () => ({
+  useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }),
+}))
 vi.mock('@/shared/lib/useResolvedDeploymentId', () => ({
   useResolvedDeploymentId: () => ({ deploymentId: null, isLoading: false }),
 }))

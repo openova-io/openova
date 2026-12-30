@@ -1773,7 +1773,7 @@ spec:
               value: "false"
           resources:
             requests:
-              cpu: 100m
+              cpu: {{ .Values.catalystApi.resources.requests.cpu }}
               # Wave 5.15 (#2165) trimmed this 512Mi → 192Mi to make space on
               # the single-VM mothership. Wave 5.59 (#2306, 2026-05-24)
               # trims further 192Mi → 96Mi after the mothership node hit

@@ -15,9 +15,15 @@
 #       namespace in the token's alias metadata) is written before role
 #       org-birth, which binds that audience and the peer's region;
 #   N3  the server may get namespaces (nothing else), and the label's writer
-#       lock names the label and kustomize-controller;
-#   N4  a label that is not a label key, an empty tier list or a writer that
-#       is not a user name fails the render.
+#       lock is one policy that judges openova.io/tier and
+#       openova.io/organization-kind (the label by which bp-sso-bridge admits
+#       a namespace to the platform's realm; both charts are read) and admits
+#       kustomize-controller alone;
+#   N4  a label or a locked label that is not a label key, an empty tier
+#       list, a lockedLabels that is no list or a writer that is not a user
+#       name fails the render; lockedLabels can only add keys: whatever it
+#       leaves out, openova.io/tier and openova.io/organization-kind stay
+#       locked.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -76,17 +82,33 @@ yq ea -N 'select(.kind == "ClusterRoleBinding" and .metadata.name == "openbao-op
 [ "$(cat "$TMP/rules.json")" = '[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get"]}]' ] && [ "$(cat "$TMP/binding")" = "openbao-openbao-namespace-reader openbao/openbao" ] \
   && pass "N3 the server's account gets namespaces, nothing else" || fail "N3 namespace read: $(cat "$TMP/rules.json") $(cat "$TMP/binding")"
 yq ea -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "organization-namespace-label") | .spec.variables[] | .name + "=" + .expression' "$TMP/one.yaml" | sed -n '1,2p' > "$TMP/vars"
-[ "$(cat "$TMP/vars")" = "$(printf "key='openova.io/tier'\nwriters=[\"system:serviceaccount:flux-system:kustomize-controller\"]")" ] \
+vap() { yq ea -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "organization-namespace-label") | '"$1" "$TMP/one.yaml"; }
+[ "$(cat "$TMP/vars")" = "$(printf 'keys=["openova.io/tier","openova.io/organization-kind"]\nwriters=["system:serviceaccount:flux-system:kustomize-controller"]')" ] \
+  && [ "$(vap '.spec.variables[2].name')" = sets ] && [[ "$(vap '.spec.variables[2].expression')" == 'variables.keys.filter(k, '* ]] \
+  && [ "$(vap '.spec.validations[].expression')" = "size(variables.sets) == 0 || request.userInfo.username in variables.writers" ] \
   && [ "$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "organization-namespace-label") | .spec.policyName + " " + .spec.validationActions[0]' "$TMP/one.yaml")" = "organization-namespace-label Deny" ] \
-  && pass "N3 the writer lock names openova.io/tier and kustomize-controller, and denies" || fail "N3 writer lock: $(tr '\n' ' ' < "$TMP/vars")"
+  && pass "N3 the writer lock judges openova.io/tier and openova.io/organization-kind, admits kustomize-controller alone, and denies" || fail "N3 writer lock: $(tr '\n' ' ' < "$TMP/vars")"
+# The bridge's label and the lock's key are the same string.
+kindkey="$(sed -n 's|.*\.metadata\.labels\["\(openova\.io/organization-[a-z]*\)"\].*|\1|p' "$repo/platform/sso-bridge/chart/templates/configmap-reconciler.yaml" | sort -u)"
+[ -n "$kindkey" ] && [ "$(sed -n 1p "$TMP/vars" | sed 's/^keys=//' | jq --arg k "$kindkey" 'index($k) != null')" = true ] \
+  && pass "N3 the label bp-sso-bridge reads the kind from ($kindkey) is a key of the lock" || fail "N3 bp-sso-bridge reads '$kindkey', which the lock does not hold"
 
 echo "[bp-openbao] N4: a bad value fails the render"
 n4=""
-for bad in 'organizationNamespaces.label=bad label' 'organizationNamespaces.tiers=null' 'organizationNamespaces.labelWriters[0]=a"b'; do
+for bad in 'organizationNamespaces.label=bad label' 'organizationNamespaces.tiers=null' 'organizationNamespaces.labelWriters[0]=a"b' 'organizationNamespaces.lockedLabels=openova.io/tier' 'organizationNamespaces.lockedLabels[0]=bad label'; do
   if helm template openbao . --namespace openbao --set "$bad" > /dev/null 2> "$TMP/bad.err"; then n4="$n4 [$bad renders]"
   elif ! grep -q 'organizationNamespaces\.' "$TMP/bad.err"; then n4="$n4 [$bad: $(head -c 200 "$TMP/bad.err")]"; fi
 done
-[ -z "$n4" ] && pass "N4 a label that is no label key, no tier, a writer that is no user name: each fails the render" || fail "N4:$n4"
+[ -z "$n4" ] && pass "N4 a label or locked label that is no label key, no tier, lockedLabels that is no list, a writer that is no user name: each fails the render" || fail "N4:$n4"
+n4=""
+both='"openova.io/tier","openova.io/organization-kind"'
+for list in '[]' '["openova.io/tier"]' '["openova.io/organization-kind"]' '["x.io/y"]'; do
+  want="[$both]"; [ "$list" != '["x.io/y"]' ] || want="[$both,\"x.io/y\"]"
+  helm template openbao . --namespace openbao --set-json "organizationNamespaces.lockedLabels=$list" --show-only templates/organization-label-writers.yaml > "$TMP/short.yaml" 2> "$TMP/bad.err" || n4="$n4 [$list: $(head -c 200 "$TMP/bad.err")]"
+  got="$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicy") | .spec.variables[0].expression' "$TMP/short.yaml")"
+  [ "$got" = "$want" ] || n4="$n4 [$list locks $got]"
+done
+[ -z "$n4" ] && pass "N4 lockedLabels can only add keys: empty, or with one key alone, it leaves openova.io/tier and openova.io/organization-kind locked" || fail "N4:$n4"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao Organization namespaces render"; exit 1; fi
 echo "PASS: bp-openbao Organization namespaces render"
