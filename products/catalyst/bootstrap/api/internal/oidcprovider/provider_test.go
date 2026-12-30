@@ -285,7 +285,8 @@ func walkAuth(t *testing.T, p *Provider, query string, holders ...string) (hosts
 // A member of an Organization is signed in on the Organization's console host
 // alone. Opening an application of the Organization passes the bridge with
 // that session; the Sovereign's console is asked next, and only without a
-// session on either comes a sign-in page: the one of the Organization.
+// session on either comes a sign-in page: always the Sovereign's, never one on
+// the Organization's host, where an application of the Organization may answer.
 func TestAuth_TheOrganizationsConsoleIsAskedFirst(t *testing.T) {
 	const api, org, console = "api.example.test", testOrgHost, "console.example.test"
 	// The name the workspace's gate sends and the realm forwards.
@@ -310,10 +311,10 @@ func TestAuth_TheOrganizationsConsoleIsAskedFirst(t *testing.T) {
 				assertCode(t, p, end.String())
 				return
 			}
-			if got := end.Scheme + "://" + end.Host + end.Path; got != testOrg+"/login" {
-				t.Fatalf("ends at %q, want the sign-in page of the Organization", got)
+			if got := end.Scheme + "://" + end.Host + end.Path; got != testConsole+"/login" {
+				t.Fatalf("ends at %q, want the sign-in page of the Sovereign's console", got)
 			}
-			if got, want := end.Query().Get("next"), testOrg+"/oidc/auth?"+query; got != want {
+			if got, want := end.Query().Get("next"), testConsole+"/oidc/auth?"+query; got != want {
 				t.Errorf("next = %q, want %q", got, want)
 			}
 		})
