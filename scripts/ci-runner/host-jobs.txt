@@ -24,7 +24,7 @@ build-machine-runner.yaml build bind
 build-capability-probe.yaml build bind
 axon-build.yaml build-axon bind
 # The gate of an installation (started only by run-push.sh -dispatch) reads the flight store and the
-# parent kubeconfig in /dev/shm of the machine and its last job shreds them: a job container sees a
+# keys of the gate in /dev/shm of the machine and shreds them: a job container sees a
 # /dev/shm of its own, so the whole workflow, the gate it calls included, runs on the machine.
 release-gate.yaml store bind
 # The flight of an installation (started only by run-push.sh -dispatch) keeps the mothership key, the
