@@ -221,6 +221,22 @@ got=$(shared_ports "$TMP/sharedport.yaml")
   echo "$got" >&2
   exit 1
 }
+# NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
+# https one the route namespaces, and the redirect is told the plain port.
+# Each line below is one listener: its rule of admission, then its protocol.
+shared_admission() {
+  grep -E '^  PARENT_DOMAINS_LISTENERS_YAML: ' "$1" | sed 's/{\\"allowedRoutes/\n&/g' \
+    | sed -nE 's/^.*\\"from\\":\\"([A-Za-z]+)\\".*\\"protocol\\":\\"([A-Z]+)\\".*$/\1 \2/p' | sort | uniq -c | sed 's/^ *//'
+  grep -E '^  SHARED_GATEWAY_HTTP_PORT: ' "$1" || echo "  no SHARED_GATEWAY_HTTP_PORT"
+}
+for want in "shareddefault 80" "sharedport 8081"; do
+  got=$(shared_admission "$TMP/${want% *}.yaml")
+  [ "$got" = "$(printf '3 Same HTTP\n3 Selector HTTPS\n  SHARED_GATEWAY_HTTP_PORT: "%s"' "${want#* }")" ] || {
+    echo "FAIL: ${want% *}: want 3 plain listeners for the Gateway's own namespace, 3 https ones for the route namespaces and the plain port ${want#* }, got:" >&2
+    echo "$got" >&2
+    exit 1
+  }
+done
 console_ports=$(grep -E '^  CONSOLE_LISTENERS_YAML: ' "$TMP/sharedport.yaml" | grep -oE '\\"port\\":[0-9]+' | sort -u | paste -sd ' ')
 [ "$console_ports" = '\"port\":443 \"port\":80' ] || {
   echo "FAIL: sharedGateway moved the console listeners too; they keep consoleGateway 443 / 80, got: $console_ports" >&2
