@@ -832,6 +832,9 @@ func (w *watcher) report(e *entry, state, desc string) {
 		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
 	base := fileName(e.context)
+	if state == "pending" {
+		desc = withTry(desc, w.began)
+	}
 	w.keepState(e.context, state, desc)
 	mine := []share{{e.context, w.workflow, w.began, state, desc}}
 	if w.p.postNewest(mine, w.localParts, nil) {
@@ -935,6 +938,7 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 	now := time.Now().UTC()
 	var ws []*watcher
 	var parts []share
+	var texts []string
 	for i := range all {
 		j := &all[i]
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
@@ -942,14 +946,16 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 		}
 		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
 		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
+		ws, texts = append(ws, w), append(texts, e.Desc)
+		e.Desc = withTry(e.Desc, w.began)
 		w.keepState(e.Context, e.State, e.Desc)
-		ws, parts = append(ws, w), append(parts, e)
+		parts = append(parts, e)
 	}
 	if p.postNewest(parts, (&watcher{logdir: logdir}).localParts, nil) {
 		return
 	}
 	for i, w := range ws {
-		w.report(&entry{context: parts[i].Context}, parts[i].State, parts[i].Desc)
+		w.report(&entry{context: parts[i].Context}, parts[i].State, texts[i])
 	}
 }
 

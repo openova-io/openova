@@ -59,12 +59,15 @@ func TestWithoutALedgerALostResultIsPostedAgain(t *testing.T) {
 		want   string
 	}{
 		"nothing stands":                 {began, nil, "failure"},
-		"still pending":                  {began.Add(time.Minute), map[string]string{"x": "pending"}, "failure"},
+		"its own pending":                {began.Add(time.Minute), map[string]string{"x": "pending"}, "failure"},
 		"the result of an earlier try":   {began.Add(-time.Minute), map[string]string{"x": "success"}, "failure"},
 		"a result posted after it began": {began.Add(time.Minute), map[string]string{"x": "success"}, ""},
 		"the same result":                {began.Add(-time.Minute), map[string]string{"x": "failure"}, ""},
 	} {
-		_, p := commitWith(t, c.at, c.states)
+		page, p := commitWith(t, c.at, c.states)
+		if s := page.statuses["x"]; s != nil {
+			s["description"] = withTry("running", began.UnixMilli())
+		}
 		_, res := oneRun(t, "failure", began.UnixMilli())
 		rs, err := latestResults(res)
 		if err != nil {
@@ -80,6 +83,7 @@ func TestWithoutALedgerALostResultIsPostedAgain(t *testing.T) {
 func TestRestateWithoutALedgerRepeatsAFailedPosting(t *testing.T) {
 	began := time.Now().Add(-time.Minute)
 	c, p := commitWith(t, began, map[string]string{"x": "pending"})
+	c.statuses["x"]["description"] = withTry("running", began.UnixMilli())
 	jobs, res := oneRun(t, "success", began.UnixMilli())
 	if err := restate(p, jobs, res); err != nil {
 		t.Fatal(err)
@@ -95,6 +99,7 @@ func TestRestateWithoutALedgerRepeatsAnUnexpandedMatrixJob(t *testing.T) {
 	const report = "report ${{ matrix.p }}"
 	began := time.Now().Add(-time.Minute)
 	c, p := commitWith(t, began, map[string]string{report: "pending"})
+	c.statuses[report]["description"] = withTry("running", began.UnixMilli())
 	res := filepath.Join(t.TempDir(), "results.tsv")
 	write(t, res, fmt.Sprintf("x.yaml\t\terror\t0\tx.log\t1\treport\t%d\n", began.UnixMilli()), 0)
 	if err := restate(p, []selJob{{ID: "report", File: "x.yaml", Name: report}}, res); err != nil {

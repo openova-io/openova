@@ -112,6 +112,7 @@ func oneRun(t *testing.T, state string, began int64) ([]selJob, string) {
 func TestAFailedPostingIsRepeatedAtTheEndOfTheRun(t *testing.T) {
 	began := time.Now().Add(-time.Minute)
 	c, p := commitWith(t, began, map[string]string{"x": "pending"})
+	c.statuses["x"]["description"] = withTry("running", began.UnixMilli())
 	c.refuse["x"] = true
 	p.led = ledgerIn(t.TempDir())
 	w := runOf(t, "", "x.yaml", began.UnixMilli())

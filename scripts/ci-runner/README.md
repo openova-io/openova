@@ -93,7 +93,9 @@ without an answer, not again. The end of the run asks afresh, records every resu
 statuses of the commit with the results and posts what is missing, so a posting that failed is
 repeated, with the ledger or without it. A result that was posted after the try began and that the
 ledger does not have is left, because a newer run that could not reach the ledger may have posted
-it; a "pending" is covered until that run reports its result. A check that several workflows share
+it. A "pending" ends with the start of its try (`; try <Unix milliseconds>`): the result of that try
+or of a newer one covers it, that of an older one never does. A green gives way at the end of the
+run that has the newest result in the ledger, when that result is no green. A check that several workflows share
 is always written from its parts. The machines' clocks must agree: the time a try began decides
 which is newer.
 
@@ -369,7 +371,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   judges the latest try. A matrix job that was never expanded has a line without a name (its job's
   id): it is no row, and it does not pass until the job has run. A try that ended green writes a
   last line `end`: a combination that only an earlier try had is then history (the second attempt
-  of a workflow that lists what is still to do has a smaller matrix). Without that line it is
+  of a workflow that lists what is still to do has a smaller matrix), unless it failed there: a
+  failure stands until a later try has a result of that same combination. Without that line it is
   pending, so an attempt that was cut short does not pass.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain

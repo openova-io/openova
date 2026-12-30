@@ -31,6 +31,8 @@ type result struct {
 // the latest try is pending: that try has not judged it (it runs, or its watcher ended without a
 // word). Once the latest try ended green (its line "end"), a combination that only an earlier try
 // had is no row: the matrix is smaller now, for example because the first attempt did that part.
+// That holds for a combination that passed or waited for the run again. One that failed was not
+// done: its failure stays the row until a later try has a result of that same combination.
 // An earlier try's line is history; a line written before tries were numbered is try 0.
 // A missing file is no line. A matrix job that was never expanded is no row (readResults).
 func latestResults(path string) ([]result, error) {
@@ -89,6 +91,7 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 			ended[r.Workflow] = true
 		}
 	}
+	judged := map[string]result{}   // by workflow and context: the result of the latest try that has one
 	unnamed := map[string]result{}  // by workflow and job id, the last line wins
 	ranNow := map[string][]string{} // by workflow and job id: the contexts of the latest try
 	for _, r := range all {
@@ -106,6 +109,9 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 			contexts[r.Workflow] = map[string]bool{}
 		}
 		contexts[r.Workflow][r.Context] = true
+		if j, ok := judged[r.Workflow+"\t"+r.Context]; r.State != "pending" && (!ok || r.Try >= j.Try) {
+			judged[r.Workflow+"\t"+r.Context] = r
+		}
 		if r.Try == latest[r.Workflow] {
 			cur[r.Workflow+"\t"+r.Context] = r
 		}
@@ -133,9 +139,14 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 	for wf, cs := range contexts {
 		for c := range cs {
 			id := wf + "\t" + c
+			j, was := judged[id]
 			if r, ok := cur[id]; ok {
 				rows = append(rows, r)
-			} else if !bare[id] && (owed[id] || !ended[wf]) {
+			} else if bare[id] {
+				continue
+			} else if ended[wf] && was && !passed(j.State) {
+				rows = append(rows, j)
+			} else if owed[id] || !ended[wf] {
 				rows = append(rows, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf], Start: start[wf]})
 			}
 		}

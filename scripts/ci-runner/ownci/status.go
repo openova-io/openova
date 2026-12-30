@@ -44,14 +44,14 @@ func newPoster(repo, sha, tokenFile string, dry bool) *poster {
 const maxDescription = 140
 
 // fitDescription cuts a description longer than GitHub keeps. One that ends with the name of its
-// log ("; log <file>") keeps that name whole: the text before it is cut (the name was cut off in
+// log ("; log <file>") or with its try (tryMark) keeps that end whole: the text before it is cut (the name was cut off in
 // 23 of 35 statuses of one head once the names carried the run and the machine).
 func fitDescription(d string) string {
 	r := []rune(d)
 	if len(r) <= maxDescription {
 		return d
 	}
-	if i := strings.LastIndex(d, "; log "); i >= 0 {
+	if i := max(strings.LastIndex(d, "; log "), strings.LastIndex(d, tryMark)); i >= 0 {
 		head, tail := []rune(d[:i]), []rune(d[i:])
 		if keep := maxDescription - 1 - len(tail); keep >= 0 && keep < len(head) {
 			return string(head[:keep]) + "…" + string(tail)

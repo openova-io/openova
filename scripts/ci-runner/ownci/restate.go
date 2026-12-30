@@ -93,10 +93,15 @@ func (p *poster) standing() map[string]commitStatus {
 
 // mayCover says whether the result of a try that began at start may be posted over s, what stands
 // at the commit. A result that was posted after the try began is left: it may be the newer one of
-// another run of the head, and one that did not reach the ledger is known at the commit only.
+// another run of the head, and one that did not reach the ledger is known at the commit only. A
+// pending status names its try (tryMark): it gives way to that try's own result and to a newer
+// one's, never to an older one's. One that names none is left as a result is.
 func mayCover(s commitStatus, stands bool, start int64) bool {
+	if try := tryOf(s); try > 0 {
+		return try <= start
+	}
 	posted, err := time.Parse(time.RFC3339, s.Updated)
-	return !stands || s.State == "pending" || err == nil && posted.UnixMilli() < start
+	return !stands || err == nil && posted.UnixMilli() < start
 }
 
 // lostResults is, for a run without a ledger, the state and description of every result of a
@@ -150,7 +155,10 @@ func postedResults(all []selJob, results string) ([]result, error) {
 // wrong: the shared ones, those of which another run of the head has the newer result, and those
 // whose status is not what the ledger says, because a posting failed. A result that stands and is
 // neither in the ledger nor this run's own is another run's that did not reach the ledger: it is
-// left when it was posted after the newest try the ledger knows began (mayCover).
+// left when it was posted after the newest try the ledger knows began (mayCover). A green is not
+// left when this run has the newest result and that is no green: which of the two is the newer
+// cannot be known then, and only a red is safe to be wrong about. A pending of a try newer than
+// every one the ledger knows is always left, also of a shared context: that try still runs.
 func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
 		return false
@@ -167,7 +175,11 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 		if r.Start == 0 {
 			continue
 		}
-		mine = append(mine, share{r.Context, r.Workflow, r.Start, r.State, ""})
+		desc := ""
+		if r.State == "pending" {
+			desc = withTry("no result yet", r.Start)
+		}
+		mine = append(mine, share{r.Context, r.Workflow, r.Start, r.State, desc})
 		own[r.Context+"\t"+r.Workflow] = r.Start
 		said[r.Context+"\t"+r.State] = true
 	}
@@ -180,22 +192,30 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 	}
 	standing := sync.OnceValue(p.standing)
 	return p.postNewest(mine, others, func(c string, parts []share) bool {
+		at := standing()
+		s, stands := at[c]
+		overtaken, newest := false, int64(0)
+		for _, e := range parts {
+			newest = max(newest, e.Start)
+		}
+		if tryOf(s) > newest {
+			return false
+		}
 		if len(shared[c]) > 0 {
 			return true
 		}
-		overtaken := false
 		for _, e := range parts {
 			if start, ok := own[c+"\t"+e.Workflow]; !ok || e.Start != start {
 				overtaken = true
 			}
 		}
-		at := standing()
-		s, stands := at[c]
 		state, _ := contextState(parts, nil, "")
 		switch {
 		case at == nil || s.State == state:
 			return overtaken
 		case len(parts) != 1 || overtaken && said[c+"\t"+s.State]:
+			return true
+		case !overtaken && s.State == "success":
 			return true
 		default:
 			return mayCover(s, stands, parts[0].Start)

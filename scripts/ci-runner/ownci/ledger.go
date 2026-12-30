@@ -74,6 +74,27 @@ func newer(old, next share) bool { return next.Start >= old.Start }
 // waits: the entry is no result, its try goes on.
 func waits(e share) bool { return e.State == "pending" }
 
+// tryMark precedes, at the end of a pending status's description, the start of the try that posted
+// it: the version the ledger orders by, carried by the status itself. A run whose watcher did not
+// reach the ledger is known at the commit only, and this says which of two tries is the newer
+// without a comparison of a posting time with a machine's clock.
+const tryMark = "; try "
+
+func withTry(desc string, start int64) string { return desc + tryMark + strconv.FormatInt(start, 10) }
+
+// tryOf is the start of the try a pending status is of; 0: it names none.
+func tryOf(s commitStatus) int64 {
+	i := strings.LastIndex(s.Description, tryMark)
+	if s.State != "pending" || i < 0 {
+		return 0
+	}
+	n, err := strconv.ParseInt(s.Description[i+len(tryMark):], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // partsOf is where the ledger has the result and the waiting try of one workflow's part of a
 // context; -1: it has none.
 func partsOf(all []share, context, workflow string) (result, waiting int) {

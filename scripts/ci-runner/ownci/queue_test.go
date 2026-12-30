@@ -40,7 +40,7 @@ func TestTheErrorOfAWorkflowThatDidNotStartEndsItsOwnQueueEntry(t *testing.T) {
 	for ctx, wf := range map[string]string{"one": "w.yaml", "two": "w.yaml", "other": "v.yaml"} {
 		// The time shown is the time it was queued, not the start of the run.
 		got := p.lastPosted(ctx)
-		if a, b := queuedText(before, wf), queuedText(after, wf); got != a && got != b {
+		if a, b := withTry(queuedText(before, wf), runStart(run)), withTry(queuedText(after, wf), runStart(run)); got != a && got != b {
 			t.Errorf("%s: %q, want %q", ctx, got, a)
 		}
 	}
