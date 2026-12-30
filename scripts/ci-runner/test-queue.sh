@@ -7,7 +7,8 @@
 # two admission rules of 17 December: (a) an install whose ticket has waited OWNCI_HOST_MAX_WAIT
 # (1200) seconds starts while light tickets wait, a younger one does not; (b) while a heavy
 # workflow (heavy-workflows.txt) runs, a light workflow starts though a ticket of a heavy workflow
-# waits before it. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
+# waits before it; and (c) an install waits in the same way for a light workflow of the common line of
+# all machines that found no room here in the last 30 seconds. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
 # gap is 3 s (at the runners' 10 s it took over 200 s and was taken for a hang under a 120 s
 # limit), and the askers have 30 gaps, so an asker the queue never admits fails the test
 # instead of hanging it. Run it on a machine of the runner (it needs flock and GNU date).
@@ -96,6 +97,21 @@ else
   echo "host: an install whose ticket waited 1300 s did not start while a light ticket waits"
   rc=1
 fi
+
+# (c) No light ticket here, but one of the common line asked for a place a moment ago (light.waits).
+rm -f "$QD/light/"*
+: > "$QD/light.waits"
+if sh "$0" host "$QD" 60; then
+  echo "host: an install started while a light workflow of the common line waits for this machine"
+  rc=1
+fi
+touch -d '40 seconds ago' "$QD/light.waits"
+if sh "$0" host "$QD" 60; then
+  echo "host: an install started when no light workflow of the common line had asked for 40 s"
+else
+  echo "host: an install did not start though no light workflow of the common line had asked for 40 s"
+  rc=1
+fi
 rm -rf "$QD"
 
 # (b) A heavy workflow runs and a ticket of a heavy workflow waits first in the light queue (this
@@ -114,7 +130,7 @@ until [ -s "$QD/admitted.log" ] || [ "$n" -ge $((gap * 10)) ]; do
 done
 kill "$asker" 2> /dev/null
 wait
-if grep -q ' light w1.yaml$' "$QD/admitted.log" 2> /dev/null; then
+if grep -q ' light w1.yaml ' "$QD/admitted.log" 2> /dev/null; then
   echo "heavy: a light workflow started while $hw runs and a ticket of it waits first"
 else
   echo "heavy: a light workflow waited behind a ticket of $hw while $hw runs"

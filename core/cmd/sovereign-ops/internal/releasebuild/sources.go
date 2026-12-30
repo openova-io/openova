@@ -111,7 +111,8 @@ func files(tree, dir string, keep func(name string) bool) ([]string, error) {
 
 // readKit reads every YAML file of the kit, substituted with each value set.
 // The slots are read with the first set; their values, the images and the
-// documents of their layers with every set.
+// documents of their layers with every set. The images k3s itself starts, which
+// no file of the kit names, are among its images (k3sImages).
 func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("the kit is read with no value set: no slot, image or layer of it could be judged")
@@ -179,6 +180,11 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 			k.images = append(k.images, f)
 		}
 	}
+	own, problems, err := k3sImages(tree)
+	if err != nil {
+		return nil, err
+	}
+	k.images, k.problems = append(k.images, own...), append(k.problems, problems...)
 	return k, nil
 }
 
