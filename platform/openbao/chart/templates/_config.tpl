@@ -532,14 +532,16 @@ path "transit/keys/{{ $a }}.openova_namespace}}.{{ $a }}.openova_service_account
 
 {{- /* SEC-259 — the label that marks an Organization's namespaces and the
 values it takes (values.yaml organizationNamespaces), checked. `locked` is that
-label and lockedLabels: the keys that only labelWriters may set. */ -}}
+label, openova.io/organization-kind (bp-sso-bridge grants by it) and
+lockedLabels: the keys that only labelWriters may set. The values can add a
+key; they cannot unlock one of the first two. */ -}}
 {{- define "openbao.organizationNamespaces" -}}
 {{- $o := .Values.organizationNamespaces | default dict -}}
 {{- $label := toString ($o.label | default "") -}}
 {{- $keyRe := `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-z0-9]([-a-z0-9_.]*[a-z0-9])?$` -}}
 {{- if not (regexMatch $keyRe $label) }}{{ fail (printf "organizationNamespaces.label: %q is not a label key" $label) }}{{ end -}}
 {{- $l := $o.lockedLabels | default list -}}
-{{- if or (not (kindIs "slice" $l)) (eq (len $l) 0) }}{{ fail "organizationNamespaces.lockedLabels: a list of at least one label key" }}{{ end -}}
+{{- if not (kindIs "slice" $l) }}{{ fail "organizationNamespaces.lockedLabels: a list of label keys" }}{{ end -}}
 {{- range $l }}{{ if not (regexMatch $keyRe (toString .)) }}{{ fail (printf "organizationNamespaces.lockedLabels: %q is not a label key" (toString .)) }}{{ end }}{{ end -}}
 {{- $tiers := $o.tiers | default list -}}
 {{- if or (not (kindIs "slice" $tiers)) (eq (len $tiers) 0) }}{{ fail "organizationNamespaces.tiers: a list of at least one value" }}{{ end -}}
@@ -547,7 +549,7 @@ label and lockedLabels: the keys that only labelWriters may set. */ -}}
 {{- $w := $o.labelWriters | default list -}}
 {{- if or (not (kindIs "slice" $w)) (eq (len $w) 0) }}{{ fail "organizationNamespaces.labelWriters: a list of at least one identity" }}{{ end -}}
 {{- range $w }}{{ if not (regexMatch "^[a-zA-Z0-9:._@-]+$" (toString .)) }}{{ fail (printf "organizationNamespaces.labelWriters: %q is not a user name" (toString .)) }}{{ end }}{{ end -}}
-{{- dict "label" $label "locked" (uniq (prepend $l $label)) "tiers" (uniq $tiers) "writers" $w | toJson -}}
+{{- dict "label" $label "locked" (uniq (concat (list $label "openova.io/organization-kind") $l)) "tiers" (uniq $tiers) "writers" $w | toJson -}}
 {{- end -}}
 
 {{- /* The state key: what a minted token, or a Job that logs in itself, may do. */ -}}
