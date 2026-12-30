@@ -23,7 +23,7 @@ const (
 )
 
 func init() {
-	local, origin := independencePullSecret("harbor.t99.example.test"), independencePullSecret("harbor.openova.io")
+	local, origin := independencePullSecret("harbor.t99.example.test"), independencePullSecret(independenceVars()["ORIGIN_REGISTRY_HOST"].(string))
 	independenceScenario(truthOut, independenceStatusData(), independenceVars(), local, local)
 	independenceScenario(truthIn, independenceStatusData(), independenceVars(), local, origin)
 }
