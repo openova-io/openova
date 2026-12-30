@@ -25,9 +25,10 @@ package transition
 //
 // The lease is held, and renewed every third of its TTL, only while a
 // transition runs or stands Failed; an idle group writes nothing. Fencing
-// between a holder that lost the lease and the new holder: both evaluate the same record against the same
-// Git files, so the commits they could make are identical desired-state
-// writes, each itself compare-and-swapped on the region file's SHA.
+// between a holder that lost the lease and the new holder: both evaluate the
+// same record against the same Git files, so the commits they could make are
+// identical desired-state writes, each itself compare-and-swapped on the
+// region file's SHA.
 
 import (
 	"fmt"
