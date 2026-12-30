@@ -60,6 +60,8 @@ on:
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'docs/contracts/C3-examples/**'
       - 'products/catalyst/bootstrap/ui/**'
       - 'products/fingate/**'
       - 'products/ops-records/**'

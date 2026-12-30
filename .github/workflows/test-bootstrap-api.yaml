@@ -144,6 +144,7 @@ on:
       - 'core/services/provisioning/handlers/consumer.go'
       - 'core/services/tenant/handlers/handlers.go'
       - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
+      - 'docs/contracts/C3-examples/**'
       - 'docs/contracts/C9-mutating-routes.yaml'
       - 'docs/contracts/c5-kit-keys-settable.txt'
       - 'docs/contracts/c5-kit-keys.txt'

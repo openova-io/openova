@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +11,8 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+
+	"github.com/openova-io/openova/core/services/shared/outbox"
 )
 
 // ---------------------------------------------------------------------------
@@ -370,23 +370,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (customer_id, code)
 		)`,
-		// The event outbox: an event is written in the transaction of the
-		// change it reports and published by the relay after the commit
-		// (handlers/outbox_relay.go). id is the event's identifier and the
-		// bus's de-duplication key, so a row published twice is kept once.
-		`CREATE TABLE IF NOT EXISTS event_outbox (
-			id TEXT PRIMARY KEY,
-			subject TEXT NOT NULL,
-			ce_subject TEXT NOT NULL DEFAULT '',
-			payload JSONB NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			published_at TIMESTAMPTZ,
-			attempts INT NOT NULL DEFAULT 0,
-			last_error TEXT NOT NULL DEFAULT ''
-		)`,
-		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
-		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 	}
+	// The event outbox: an event is written in the transaction of the change it
+	// reports and published by the relay after the commit.
+	queries = append(queries, outbox.Statements()...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -1372,14 +1359,7 @@ type WalletCredited struct {
 }
 
 // OutboxEvent is one unpublished row of event_outbox.
-type OutboxEvent struct {
-	ID        string
-	Subject   string
-	CESubject string
-	Payload   json.RawMessage
-	CreatedAt time.Time
-	Attempts  int
-}
+type OutboxEvent = outbox.Event
 
 // insertWalletCreditedTx writes the wallet-credited event of a credit of
 // creditOMR whole OMR inside tx. No credit writes no event. A failed read of
@@ -1418,103 +1398,31 @@ func insertWalletCreditedTx(ctx context.Context, tx *sql.Tx, customerID string, 
 	if err != nil {
 		return fmt.Errorf("store: wallet credited: encode: %w", err)
 	}
-	id, err := newOutboxID(time.Now())
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO event_outbox (id, subject, payload) VALUES ($1, $2, $3)`,
-		id, WalletCreditedSubject, payload,
-	); err != nil {
+	if _, err := outbox.InsertTx(ctx, tx, WalletCreditedSubject, payload); err != nil {
 		return fmt.Errorf("store: wallet credited: write outbox: %w", err)
 	}
 	return nil
 }
 
-// crockford is the alphabet of the outbox identifier.
-const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-// newOutboxID returns a 26-character ULID: 48 bits of milliseconds since the
-// epoch, then 80 random bits, in Crockford base32, so identifiers sort by time.
-func newOutboxID(now time.Time) (string, error) {
-	ms := now.UnixMilli()
-	if ms < 0 {
-		return "", fmt.Errorf("store: outbox id: time %s is before the epoch", now)
-	}
-	var b [16]byte
-	binary.BigEndian.PutUint64(b[:8], uint64(ms)<<16)
-	if _, err := rand.Read(b[6:]); err != nil {
-		return "", fmt.Errorf("store: outbox id: %w", err)
-	}
-	return encodeULID(b), nil
-}
-
-// encodeULID writes the 128 bits of b as 26 base32 characters; the 130 bits
-// the characters hold start with two zero bits.
-func encodeULID(b [16]byte) string {
-	var out [26]byte
-	for i := range out {
-		v := 0
-		for j := 0; j < 5; j++ {
-			bit := i*5 + j - 2
-			v <<= 1
-			if bit >= 0 && b[bit/8]&(0x80>>(bit%8)) != 0 {
-				v |= 1
-			}
-		}
-		out[i] = crockford[v]
-	}
-	return string(out[:])
+// ExclusiveOutbox runs one pass of the relay while no other replica runs one.
+func (s *Store) ExclusiveOutbox(ctx context.Context, pass func(ctx context.Context, st outbox.Store) error) (bool, error) {
+	return outbox.NewTable(s.db).ExclusiveOutbox(ctx, pass)
 }
 
 // ListDueOutbox returns at most limit unpublished outbox rows, oldest first.
 func (s *Store) ListDueOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, subject, ce_subject, payload, created_at, attempts
-		 FROM event_outbox WHERE published_at IS NULL
-		 ORDER BY created_at, id LIMIT $1`, limit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list outbox: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []OutboxEvent
-	for rows.Next() {
-		var e OutboxEvent
-		var payload []byte
-		if err := rows.Scan(&e.ID, &e.Subject, &e.CESubject, &payload, &e.CreatedAt, &e.Attempts); err != nil {
-			return nil, fmt.Errorf("store: scan outbox: %w", err)
-		}
-		e.Payload = json.RawMessage(payload)
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list outbox: %w", err)
-	}
-	return out, nil
+	return outbox.NewTable(s.db).ListDueOutbox(ctx, limit)
 }
 
 // MarkOutboxPublished records that the bus acknowledged the row.
 func (s *Store) MarkOutboxPublished(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE event_outbox SET published_at = now(), last_error = ''
-		 WHERE id = $1 AND published_at IS NULL`, id,
-	); err != nil {
-		return fmt.Errorf("store: mark outbox published: %w", err)
-	}
-	return nil
+	return outbox.NewTable(s.db).MarkOutboxPublished(ctx, id)
 }
 
 // RecordOutboxFailure counts a failed publication of the row and keeps the
 // reason; the row stays due.
 func (s *Store) RecordOutboxFailure(ctx context.Context, id, reason string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE event_outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1`,
-		id, reason,
-	); err != nil {
-		return fmt.Errorf("store: record outbox failure: %w", err)
-	}
-	return nil
+	return outbox.NewTable(s.db).RecordOutboxFailure(ctx, id, reason)
 }
 
 // ---------------------------------------------------------------------------
