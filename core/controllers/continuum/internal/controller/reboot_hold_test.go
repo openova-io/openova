@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +152,7 @@ func newHoldWorld(t *testing.T, extraB ...runtime.Object) *holdWorld {
 	w := &holdWorld{store: newFakeStore(), clock: time.Date(2026, 11, 21, 18, 15, 0, 0, time.UTC)}
 	w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionA, regionB)
 	w.store.files[regionfile.AppPath(regionB, "wp")] = regionFile(t, regionB, regionA, regionB)
+	w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", w.clock)) // the group moved before
 	w.s = &sim{store: w.store, dbs: map[string]*liveDB{regionA: {primary: true}, regionB: {}}, down: map[string]bool{}}
 	b := extraB
 	if len(b) == 0 {
@@ -373,6 +376,118 @@ func TestMove_DoesNotStartWhileANodeIsDrained_AndSaysSoOnTheContinuum(t *testing
 	for _, r := range []string{regionA, regionB} {
 		if c := interrupted(t, w.ctl[r]); c != nil {
 			t.Fatalf("%s: a converged move carries no Interrupted condition, got %v", r, c)
+		}
+	}
+}
+
+// readFails is a writer Gitea this region cannot read while fail is set (no
+// token, for one).
+type readFails struct {
+	*fakeStore
+	fail *bool
+}
+
+func (s readFails) Read(ctx context.Context, repo Repo, path string) ([]byte, string, bool, error) {
+	if *s.fail {
+		return nil, "", false, fmt.Errorf("the token source gave an empty token")
+	}
+	return s.fakeStore.Read(ctx, repo, path)
+}
+
+// A region that cannot read the writer Gitea does not hold its reboot agent,
+// so the move waits for it. Both regions say so in their log, once and not on
+// every tick, and the move runs as soon as the region can read.
+func TestMove_APeerThatCannotReadGitHoldsItUp_AndBothRegionsLogWhy(t *testing.T) {
+	w := newHoldWorld(t)
+	blind := true
+	logs := map[string]*bytes.Buffer{}
+	for r, c := range w.ctl {
+		logs[r] = &bytes.Buffer{}
+		c.Log = slog.New(slog.NewTextHandler(logs[r], nil))
+	}
+	w.ctl[regionB].Store = readFails{w.store, &blind}
+	for i := 0; i < 12; i++ {
+		w.round(t)
+	}
+	if n := w.fileCommits(); n != 0 {
+		t.Fatalf("the move committed %d region files although region B does not hold its reboot agent", n)
+	}
+	for r, want := range map[string]string{
+		regionA: "region " + regionB + " does not hold its reboot agent yet",
+		regionB: "the token source gave an empty token",
+	} {
+		if n := strings.Count(logs[r].String(), want); n != 1 {
+			t.Errorf("%s logged %q %d times in 12 ticks, want once:\n%s", r, want, n, logs[r])
+		}
+	}
+	blind = false
+	for i := 0; i < 40; i++ {
+		w.round(t)
+	}
+	if !w.s.dbs[regionB].primary || w.fileCommits() != 2 {
+		t.Fatalf("the move did not run once region B could read: %+v commits=%d", w.s.dbs[regionB], w.fileCommits())
+	}
+	for r := range w.ctl {
+		if !strings.Contains(logs[r].String(), "no longer held up") {
+			t.Errorf("%s does not log that nothing holds the group up any more:\n%s", r, logs[r])
+		}
+	}
+}
+
+// A Continuum that no group governs stands blocked: one not delivered by Git,
+// and two that depend on each other. The region says so in its log, once per
+// Continuum and not on every tick, and again when it is governed.
+func TestReconcile_AContinuumWithoutAGroupIsLoggedOnce(t *testing.T) {
+	named := func(name string, change func(transitionOf map[string]interface{})) *unstructured.Unstructured {
+		cr := continuumCR(regionA).DeepCopy()
+		cr.SetName(name)
+		tr, _, err := unstructured.NestedMap(cr.Object, "spec", "transition")
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(tr)
+		if err := unstructured.SetNestedMap(cr.Object, tr, "spec", "transition"); err != nil {
+			t.Fatal(err)
+		}
+		return cr
+	}
+	noRepo := named("no-repo", func(tr map[string]interface{}) { delete(tr, "repo") })
+	one := named("one", func(tr map[string]interface{}) { tr["dependsOn"] = []interface{}{"two"} })
+	two := named("two", func(tr map[string]interface{}) { tr["dependsOn"] = []interface{}{"one"} })
+	w := newHoldWorld(t, kuredDaemonSet(""), workerNode("wb1", false), noRepo, one, two)
+	c, log := w.ctl[regionB], &bytes.Buffer{}
+	c.Log = slog.New(slog.NewTextHandler(log, nil))
+	ticks := func() {
+		t.Helper()
+		for i := 0; i < 5; i++ {
+			if err := c.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func(name, what string) (n int) {
+		for _, line := range strings.Split(log.String(), "\n") {
+			if strings.Contains(line, `what="Continuum acme/`+name+`"`) && strings.Contains(line, what) {
+				n++
+			}
+		}
+		return n
+	}
+	ticks()
+	for name, want := range map[string]string{"no-repo": "names no Git region files", "one": "dependency cycle", "two": "dependency cycle"} {
+		if n := count(name, want); n != 1 {
+			t.Errorf("%s: %q logged %d times in 5 ticks, want once:\n%s", name, want, n, log)
+		}
+	}
+	freed := named("one", func(map[string]interface{}) {})
+	freed.SetNamespace(one.GetNamespace())
+	if _, err := w.dyn[regionB].Resource(ContinuumGVR).Namespace(one.GetNamespace()).Update(context.Background(), freed, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ticks()
+	for name, want := range map[string]int{"no-repo": 0, "one": 1, "two": 1} {
+		if n := count(name, "no longer held up"); n != want {
+			t.Errorf("%s: logged as no longer held up %d times, want %d:\n%s", name, n, want, log)
 		}
 	}
 }
