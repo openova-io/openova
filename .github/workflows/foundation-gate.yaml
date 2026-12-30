@@ -1601,6 +1601,7 @@ jobs:
           done
           printf '%s' "$MAILBOX" | base64 -d > "$PART_KEYS/mailbox"
           # The log blanks the password too: a mail server may repeat it in its refusal, which the suite prints as it came.
+          # The mask is for the job's log alone; the file that is uploaded and the summary are blanked where they are written.
           pw="$(jq -er '.password | strings | select(length > 0 and (test("[[:cntrl:]]") | not))' "$PART_KEYS/mailbox" 2> /dev/null)" \
             || { echo "::error::The gate's mailbox file names no password of one line."; exit 2; }
           echo "::add-mask::${pw//'%'/%25}"
@@ -1637,7 +1638,8 @@ jobs:
           mkdir -p "$PART/record"
           python3 scripts/acceptance-gate.py export > "$ACCEPT_MANIFEST" || exit 1
           ( cd tests/acceptance/sovereign && go build -o "$PART/sovereign-acceptance" ./cmd/sovereign-acceptance ) || exit 1
-          "$PART/sovereign-acceptance" run --env "$ENV_LABEL" --record --record-dir "$PART/record" --part two --partial "$ACCEPT_PARTIAL" --partial-sha256 "$ACCEPT_PARTIAL_SHA256" | tee "$PART/acceptance.log"
+          "$PART/sovereign-acceptance" run --env "$ENV_LABEL" --record --record-dir "$PART/record" --part two --partial "$ACCEPT_PARTIAL" --partial-sha256 "$ACCEPT_PARTIAL_SHA256" \
+            | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" blank "$PART_KEYS/mailbox" | tee "$PART/acceptance.log"
           rc=${PIPESTATUS[0]}
           # The suite read the end of the cutover with the owner's session. No word is no end that anybody saw.
           chain="$(cat "$PART/record/chain" 2> /dev/null)"

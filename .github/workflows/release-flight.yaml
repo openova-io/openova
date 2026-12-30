@@ -77,11 +77,12 @@ concurrency:
 # product-ai-hub; kit key KEYCLOAK_OPEN_BANKING, the open-banking profile of Keycloak, capability product-open-banking);
 # tools/guards/cmd/release-publish/train_request_test.go holds the pairs. Reverting a pair is the rollback of every check
 # that needs its capability.
-# releaseAfterHours is THE one place that says how long an installation of the gate pauses before the release, the step in
-# which the parent gives its access up: 14 hours. Inside them part one of the gate reads the clusters with that access: the
+# releaseAfterHours, a key of this request, is THE one place that says how long an installation of the gate pauses before
+# the release, the step in which the parent gives its access up. It is NOT in the request today: no pause, and the gate
+# judges in one whole run. It goes in, with the value 14, in the change that gives the checks their part
+# (docs/ledger/gates.yaml), once the parent knows it; the self-test of scripts/gate-parent-job.sh holds the two together. Inside 14 hours part one of the gate reads the clusters with that access: the
 # job live of release-gate.yaml has 9 hours at most (live_minutes 540), the jobs before it 2.5, and part one ends 3 hours before the
 # pause does (PART_ONE_MARGIN_MINUTES of scripts/gate-parent-job.sh); a usual part one needs about 5 of the 9.
-# 0, or no key: no pause, and the gate judges in one whole run.
 env:
   TRAIN_CAPABILITIES: multi-region,model-transcription,product-ai-hub,product-open-banking
   TRAIN_PROVISION_REQUEST: |
@@ -89,7 +90,6 @@ env:
       "enableSharedPostgres": true,
       "qaTestEnabled": false,
       "fireCutoverOnHandover": true,
-      "releaseAfterHours": 14,
       "kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"},
       "regions": [{"workerCount": 5}, {"workerCount": 5}]
     }

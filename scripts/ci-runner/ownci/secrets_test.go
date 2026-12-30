@@ -186,12 +186,15 @@ func TestTheMarkIsRefusedOffTheCutsLines(t *testing.T) {
 	}
 }
 
-// The mark of part two holds on a line of the gate of an installation only, and the cut's mark not there.
+// The marks of part two and of a whole run hold on a line of the gate of an installation only, and the cut's mark not there.
 func TestTheMarkOfPartTwoIsRefusedOffTheGatesLines(t *testing.T) {
 	for _, line := range []string{
 		cutWorkflow + " NAME /c unless-part-two",
 		"* NAME /c unless-part-two",
 		"release-flight.yaml NAME /c unless-part-two",
+		cutWorkflow + " NAME /c unless-whole",
+		"* NAME /c unless-whole",
+		"release-flight.yaml NAME /c unless-whole",
 		gateOfAnInstallation + " NAME /c unless-dry-run",
 	} {
 		if _, err := parseSecrets(strings.NewReader(line+"\n"), "push-secrets.txt"); err == nil || !strings.Contains(err.Error(), "line 1 of push-secrets.txt marks NAME of ") {

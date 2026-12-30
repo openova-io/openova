@@ -4,7 +4,7 @@ package main
 // (run-workflow.sh). The list is job-secrets.txt (pull requests) or push-secrets.txt (pushes
 // and dispatches of main); each line is
 //
-//	<workflow file or *> <secret name> <root-only file on the runner> [unless-dry-run | unless-part-two | address-only]
+//	<workflow file or *> <secret name> <root-only file on the runner> [unless-dry-run | unless-part-two | unless-whole | address-only]
 //
 // A line marked unless-dry-run is left out when the workflow is dispatched with the input
 // dry_run set to true: such a run needs neither the secret nor its file. Only a line of the cut
@@ -19,6 +19,10 @@ package main
 // (gateOfAnInstallation, the one workflow with an input part) is dispatched with part set to two:
 // that part runs after the parent has let go and needs no login of the parent, so its file is
 // shredded in part one and nothing keeps it through the pause between the parts.
+//
+// A line marked unless-whole is left out when that gate is dispatched with part empty or not given:
+// a whole run, which signs nobody in with the mailed code and needs no mailbox file. An event that
+// cannot be read is no whole run.
 //
 // A line marked address-only (flightOfAnInstallation only) hands the workflow the address in the
 // gate's mailbox file and nothing else of it: the plan ends that line with the word address, and
@@ -54,10 +58,13 @@ const cutWorkflow = "cut-release-candidate.yaml"
 // unlessPartTwo is the other word, and only a line of gateOfAnInstallation may carry it.
 const unlessPartTwo = "unless-part-two"
 
+// unlessWhole is the one other word a line of gateOfAnInstallation may carry.
+const unlessWhole = "unless-whole"
+
 // gateOfAnInstallation judges an installation, whole or in two parts (its input part).
 const gateOfAnInstallation = "release-gate.yaml"
 
-// addressOnly is the third, and only a line of flightOfAnInstallation may carry it.
+// addressOnly hands over an address alone, and only a line of flightOfAnInstallation may carry it.
 const addressOnly = "address-only"
 
 // ownerMailbox is the secret that is the gate's whole mailbox file.
@@ -71,6 +78,7 @@ const flightOfAnInstallation = "release-flight.yaml"
 var markOf = map[string]struct{ workflow, input, value string }{
 	unlessDryRun:  {cutWorkflow, "dry_run", "true"},
 	unlessPartTwo: {gateOfAnInstallation, "part", "two"},
+	unlessWhole:   {gateOfAnInstallation, "part", ""},
 	addressOnly:   {workflow: flightOfAnInstallation},
 }
 
@@ -101,7 +109,7 @@ func parseSecrets(r io.Reader, base string) ([]secretLine, error) {
 			continue
 		}
 		if len(f) < 3 || len(f) > 4 || (len(f) == 4 && markOf[f[3]].workflow == "") {
-			return nil, fmt.Errorf("bad line %d of %s: %q (<workflow file or *> <secret name> <file> [%s | %s | %s])", n, base, sc.Text(), unlessDryRun, unlessPartTwo, addressOnly)
+			return nil, fmt.Errorf("bad line %d of %s: %q (<workflow file or *> <secret name> <file> [%s | %s | %s | %s])", n, base, sc.Text(), unlessDryRun, unlessPartTwo, unlessWhole, addressOnly)
 		}
 		if !secretNameRE.MatchString(f[1]) {
 			return nil, fmt.Errorf("bad secret name '%s' in %s", f[1], base)
@@ -114,8 +122,12 @@ func parseSecrets(r io.Reader, base string) ([]secretLine, error) {
 				return nil, fmt.Errorf("line %d of %s marks %s of %s %s: only a line of %s may", n, base, f[1], f[0], l.mark, m.workflow)
 			}
 			if f[0] != m.workflow {
+				value := m.value
+				if value == "" {
+					value = "left empty"
+				}
 				return nil, fmt.Errorf("line %d of %s marks %s of %s %s: only a line of %s (the one workflow with a %s input) may; on this line an event with %s %s would start %s without %s and never check %s",
-					n, base, f[1], f[0], l.mark, m.workflow, m.input, m.input, m.value, f[0], f[1], f[2])
+					n, base, f[1], f[0], l.mark, m.workflow, m.input, m.input, value, f[0], f[1], f[2])
 			}
 		}
 		lines = append(lines, l)
@@ -139,7 +151,8 @@ func planSecrets(lines []secretLine, wf string, in inputs, present func(string) 
 		if l.workflow != wf && (l.workflow != "*" || own[l.name]) {
 			continue
 		}
-		if m := markOf[l.mark]; m.input != "" && in[m.input] == m.value {
+		// in is nil when the event could not be read: then no mark is met, unlessWhole's empty value neither.
+		if m := markOf[l.mark]; m.input != "" && in != nil && in[m.input] == m.value {
 			left = append(left, l.name)
 			continue
 		}
@@ -278,7 +291,10 @@ func runSecrets(args []string, stdout, stderr io.Writer) int {
 	if len(left) > 0 {
 		how := "dry"
 		if *wf == gateOfAnInstallation {
-			how = "as part " + in["part"]
+			how = "whole"
+			if in["part"] != "" {
+				how = "as part " + in["part"]
+			}
 		}
 		_, _ = fmt.Fprintf(stderr, "run-workflow: %s runs %s and is not handed %s\n", *wf, how, strings.Join(left, " "))
 	}

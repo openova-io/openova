@@ -12,7 +12,9 @@ name: release-gate
 #          (its resume needs it). A store without those facts is a gate alone: a person began it (ownci flight begin
 #          -run <run>), put the region kubeconfigs in it (base64, ownci flight put -run <run> -name kubeconfig-a and
 #          kubeconfig-b) and the parent kubeconfig at /dev/shm/ownci-train/parent-kubeconfig, and dispatches with
-#          flight_run=<run>. Once the store is accepted this job shreds the parent kubeconfig: the runner gave the run its
+#          flight_run=<run> and no part. Only a dispatch with part=one or part=two also needs the gate's mailbox file,
+#          /dev/shm/ownci-train/owner-mailbox (docs/RUNBOOKS.md section 2.32); a whole run starts without it.
+#          Once the store is accepted this job shreds the parent kubeconfig: the runner gave the run its
 #          value before the first job, and nothing reads the file again, whatever becomes of the run.
 #   gate   foundation-gate.yaml, execution parent; its live job is bounded to live_minutes so that the whole run ends
 #          inside the runner's limit of this workflow (timeout=12h, scripts/ci-runner/push-run.txt) and the job end runs.

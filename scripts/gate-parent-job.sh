@@ -93,7 +93,11 @@
 #        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: any field of the
 #        run that differs (its installation, candidate, release, capabilities, provision, ...), a step of part
 #        one that is missing or has another result, a check or journey of part one that is missing or has a better one
-#        (PASS before SKIP before FAIL: it may only get worse), or a FAIL of part one that became another result.
+#        (PASS before SKIP before FAIL: it may only get worse), a FAIL of part one that became another result, or no
+#        step of a check beyond those of part one: then part two judged nothing.
+#   gate-parent-job.sh blank <mailbox file>
+#        Standard input to standard output with the password of the gate's mailbox blanked, as it is and as JSON
+#        writes it: the log of part two is uploaded and shown in the summary. Refused when the file names no password.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -1681,10 +1685,21 @@ cmd_joined() {
           else empty end),
       ([$p.steps[]?] | counted | to_entries[] | select(($steps[.key] // 0) < .value) | "the step \(.key) of part one is missing or has another result"),
       (($p.journeys // {}) | to_entries[] | select(($r.journeys[.key] | rank) < (.value | rank)) | "the journey \(.key) was \(.value) in part one and is \($r.journeys[.key] // "missing") in the record"),
+      # A step of a check has the check as its journey; a check that could not be judged has one too, of status SKIP.
+      (def judged: [.steps[]? | select(.journey as $j | any($checks[]; .id == $j))] | length;
+        select(($r | judged) <= ($p | judged)) | "part two judged no check: the record holds no step of a check beyond those of part one"),
       (select($p.result != "PASS" and $r.result != "FAIL") | "part one was \($p.result) and the record is \($r.result)")')" \
     || die "the two records could not be compared"
   [ -z "$bad" ] || { sed 's/^/gate-parent-job: joined: /' <<< "$bad" >&2; return 1; }
   echo "the record carries part one on"
+}
+
+cmd_blank() { # stdin to stdout without the password of the mailbox file $1
+  local pw quoted l
+  [ $# = 1 ] || usage
+  pw="$(jq -er '.password | strings | select(length > 0)' "$1" 2> /dev/null)" || die "the mailbox file names no password: nothing is printed"
+  quoted="$(jq -r '.password | tojson | .[1:-1]' "$1")"
+  while IFS= read -r l || [ -n "$l" ]; do l="${l//"$pw"/[blanked]}"; printf '%s\n' "${l//"$quoted"/[blanked]}"; done
 }
 
 # ---------------------------------------------------------------- in the Job: container probe
@@ -2091,10 +2106,12 @@ STUB
   jq '.checks[1].status = "PASS"' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=5
   [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight and changed bytes are refused (case $u)"
   joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
-  joins 'del(.part) | .finished_at = "b" | .checks += [{id: "SOV-G05", status: "PASS"}] | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'
+  # What part two adds: a check of its own with the step it judged it by.
+  local judged=' | .checks += [{id: "SOV-G05", status: "PASS"}] | .steps += [{journey: "SOV-G05", id: "SOV-G05.P1", name: "ended", status: "PASS"}]'
+  joins 'del(.part) | .finished_at = "b" | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'"$judged"
   ok $? "joined: the record with every check and step of part one, more of part two and two checks that got worse is accepted"
   jq '. + {regions: ["r-1"], region_ips: {}, logins: {}, organization_namespaces: {"r-1": []}, peer_logins: {}, unmet_needs: []}' "$p" > "$T/part/alone.json"
-  jq 'del(.part)' "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
+  jq "del(.part)$judged" "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
   ok $? "joined: the fields that only the partial record holds are not missed in the one record"
   u=''
   for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
@@ -2104,9 +2121,37 @@ STUB
     'del(.part) | .capabilities = ["multi-region"]' 'del(.part) | del(.capabilities)' 'del(.part) | .provision.fresh = true' 'del(.part) | .anything = 1' \
     'del(.part) | del(.steps[0])' 'del(.part) | .steps[1].status = "PASS"' 'del(.part) | .journeys.J2 = "PASS"' 'del(.part) | del(.journeys.J1)' \
     'del(.part) | .result = "PASS"' 'del(.part) | del(.result)'; do
-    ! joins "$o" || u="$u [$o]"
+    ! joins "$o$judged" || u="$u [$o]"
   done
+  joins "del(.part)$judged" || u="$u [the control is refused]"
   [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, fewer capabilities, an installation called fresh, a missing check, step or journey, a FAIL turned SKIP, any better result and another field are refused$u"
+  u=''
+  for o in 'del(.part)' 'del(.part) | .finished_at = "b" | .steps += [{journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"' \
+    'del(.part) | .checks += [{id: "SOV-G05", status: "PASS"}]' 'del(.part) | .steps += [{journey: "SOV-G09", id: "SOV-G09.P1", name: "of no check", status: "PASS"}]'; do
+    ! joins "$o" && grep -q 'part two judged no check' "$T/part/out" || u="$u [$o]"
+  done
+  joins 'del(.part) | .steps += [{journey: "SOV-G01", id: "SOV-G01.P1", name: "ended", status: "PASS"}]' || u="$u [a check of both parts that passed again is refused]"
+  joins 'del(.part) | .checks[0].status = "SKIP" | .steps += [{journey: "SOV-G01", id: "SOV-G01.P1", name: "check not run", status: "SKIP"}]' || u="$u [a check said to be not judged is refused]"
+  [ -z "$u" ]; ok $? "joined: the partial record without its field part, and any record in which part two judged no check, are refused; one step of a check is enough$u"
+  # The log of part two leaves the machine: the password is blanked in the file, whatever signs it is made of.
+  u=''
+  jq -n '{password: "a*b\\c\"[d]&%"}' > "$T/part/box.json"
+  printf '%s\n%s\n%s' 'LOGIN a*b\c"[d]&% refused' '{"e":"a*b\\c\"[d]&%"} axb  two  spaces' 'last a*b\c"[d]&%' | ( cmd_blank "$T/part/box.json" ) > "$T/part/out" 2>&1 || u="$u rc"
+  [ "$(cat "$T/part/out")" = "$(printf '%s\n%s\n%s' 'LOGIN [blanked] refused' '{"e":"[blanked]"} axb  two  spaces' 'last [blanked]')" ] || u="$u text"
+  for o in '{}' '{"password":""}' m; do
+    printf '%s' "$o" > "$T/part/box.json"
+    ! echo secret | ( cmd_blank "$T/part/box.json" ) > "$T/part/out" 2>&1 && ! grep -q secret "$T/part/out" || u="$u no-password [$o]"
+  done
+  [ "$(grep -c 'gate-parent-job.sh" blank "$PART_KEYS/mailbox" | tee "$PART/acceptance.log"$' "$TOOLS/.github/workflows/foundation-gate.yaml")" = 1 ] \
+    && [ "$(grep -c 'tee "$PART/acceptance.log"' "$TOOLS/.github/workflows/foundation-gate.yaml")" = 1 ] || u="$u the-log-is-written-unblanked"
+  [ -z "$u" ]; ok $? "blank: the mailbox's password leaves the log of part two before the file is written, also as JSON writes it, and nothing passes without a password to look for$u"
+  # The pause and the checks of part two go in together: a pause that no check waits for or that the parent does
+  # not know, loses the installation, and a check of part two without a pause is never judged.
+  local asks parts
+  asks="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/ {f = 1; next} f && /^    / {print; next} f {exit}' "$TOOLS/.github/workflows/release-flight.yaml" | jq -r '.releaseAfterHours // 0')"
+  parts="$(grep -cE '^  part: *"?(two|both)"? *$' "$TOOLS/docs/ledger/gates.yaml")"
+  if [ "$parts" = 0 ]; then [ "$asks" = 0 ]; else [ "$asks" = 14 ]; fi
+  ok $? "release-flight: the request asks for a pause of 14 hours when checks are marked for part two in the manifest, and for none while no check is (asks $asks, checks $parts)"
   # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
   local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep gone logins began BOX
   unset BOX
@@ -2934,6 +2979,7 @@ case "${1:-}" in
   seal) shift; cmd_seal "$@" ;;
   unseal) shift; cmd_unseal "$@" ;;
   joined) shift; cmd_joined "$@" ;;
+  blank) shift; cmd_blank "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;

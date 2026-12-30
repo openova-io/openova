@@ -59,9 +59,9 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		if !strings.HasPrefix(l.file, "/dev/shm/ownci-train/") {
 			t.Errorf("push-secrets.txt reads %s of %s from %s: a wipe-capable secret is a file of one run under /dev/shm/ownci-train", l.name, l.workflow, l.file)
 		}
-		// The parent's login alone may be left out, of part two of the gate: nothing reads it there. The
-		// mailbox file reaches the flight as its address alone, and the gate alone whole.
-		want := map[string]string{gateWorkflow + " ACCEPTANCE_PARENT_KUBECONFIG": unlessPartTwo, flightWorkflow + " ACCEPTANCE_OWNER_ADDRESS": addressOnly}[l.workflow+" "+l.name]
+		// The parent's login may be left out of part two of the gate, and the mailbox file out of a whole
+		// run: nothing reads them there. The mailbox file reaches the flight as its address alone.
+		want := map[string]string{gateWorkflow + " ACCEPTANCE_PARENT_KUBECONFIG": unlessPartTwo, gateWorkflow + " ACCEPTANCE_OWNER_MAILBOX": unlessWhole, flightWorkflow + " ACCEPTANCE_OWNER_ADDRESS": addressOnly}[l.workflow+" "+l.name]
 		if l.workflow == flightWorkflow && strings.HasSuffix(l.file, "/owner-mailbox") != (l.mark == addressOnly) {
 			t.Errorf("%s reads %s with the mark %q: the flight is handed the address of the mailbox file alone", l.name, l.file, l.mark)
 		}
@@ -73,7 +73,8 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 
 // Through the command, with the list's lines of the two workflows and every file in a folder of
 // the test: a dispatch with every file is planned with exactly the named secrets; with any one
-// file missing or empty it is refused, by name, before a job starts (exit 2, "is missing").
+// file missing or empty it is refused, by name, before a job starts (exit 2, "is missing"). The gate
+// is dispatched as part one, the one that needs every file.
 func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
 	dir := t.TempDir()
@@ -92,7 +93,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 		writeFile(t, local(l.file), secretText(l.file))
 	}
 	event := filepath.Join(dir, "event.json")
-	writeFile(t, event, `{"inputs":{"confirm_wipe":""}}`)
+	writeFile(t, event, `{"inputs":{"confirm_wipe":"","part":"one"}}`)
 
 	run := func(wf string) (int, string, string) {
 		var out, errOut bytes.Buffer
@@ -197,6 +198,57 @@ func TestPartTwoOfTheGateNeedsNoLoginOfTheParent(t *testing.T) {
 		got := runSecrets([]string{"-file", list, "-workflow", gateWorkflow, "-event", event}, &out, &errOut)
 		if got != rc || out.Len() != 0 || part == "two" && errOut.String() != "run-workflow: "+gateWorkflow+" runs as part two and is not handed "+parent+"\n" {
 			t.Errorf("part %s without the file: exit %d, stdout %q, stderr %q; want exit %d", part, got, out.String(), errOut.String(), rc)
+		}
+	}
+}
+
+// A gate alone is a whole run: its dispatch names no part, and it starts without the mailbox file, which
+// nothing in it reads. Either part needs the file, and so does a run whose event cannot be read. Every
+// other file a whole run needs, the login of the parent too.
+func TestAWholeRunOfTheGateNeedsNoMailboxFile(t *testing.T) {
+	const box = "ACCEPTANCE_OWNER_MAILBOX"
+	lines := readSecretsList(t, "push-secrets.txt")
+	files := map[string]string{}
+	for _, l := range lines {
+		if l.workflow == gateWorkflow {
+			files[l.name] = l.file
+		}
+	}
+	without := func(name string) func(string) bool {
+		return func(f string) bool { return f != files[name] }
+	}
+	want := strings.Replace(flightAndGateSecrets[gateWorkflow], box+" ", "", 1)
+	for _, in := range []inputs{{"part": ""}, {}} {
+		for _, gone := range []string{box, ""} {
+			plan, left, err := planSecrets(lines, gateWorkflow, in, without(gone))
+			if err != nil {
+				t.Fatalf("a whole run %v without %q: %v", in, gone, err)
+			}
+			if got := strings.Join(plannedNames(plan), " "); got != want || strings.Join(left, " ") != box {
+				t.Errorf("a whole run %v without %q receives %q and leaves %q; want %q", in, gone, got, left, want)
+			}
+		}
+		for name := range files {
+			if _, _, err := planSecrets(lines, gateWorkflow, in, without(name)); name != box && err == nil {
+				t.Errorf("a whole run %v starts without the file of %s", in, name)
+			}
+		}
+	}
+	for _, in := range []inputs{{"part": "one"}, {"part": "two"}, {"part": " "}, {"part": "whole"}, nil} {
+		if _, _, err := planSecrets(lines, gateWorkflow, in, without(box)); err == nil || !strings.HasSuffix(err.Error(), "/owner-mailbox is missing") {
+			t.Errorf("a dispatch %v starts without the mailbox file: %v", in, err)
+		}
+	}
+	// Through the command, as run-workflow.sh calls it.
+	dir := t.TempDir()
+	list, event := filepath.Join(dir, "push-secrets.txt"), filepath.Join(dir, "event.json")
+	writeFile(t, list, gateWorkflow+" "+box+" "+filepath.Join(dir, "gone")+" "+unlessWhole+"\n")
+	for text, rc := range map[string]int{`{"inputs":{"part":""}}`: 0, `{"inputs":{"part":"one"}}`: 2, `{"inputs":{"part":"two"}}`: 2, `no event`: 2} {
+		writeFile(t, event, text)
+		var out, errOut bytes.Buffer
+		got := runSecrets([]string{"-file", list, "-workflow", gateWorkflow, "-event", event}, &out, &errOut)
+		if got != rc || out.Len() != 0 || rc == 0 && errOut.String() != "run-workflow: "+gateWorkflow+" runs whole and is not handed "+box+"\n" {
+			t.Errorf("%s without the file: exit %d, stdout %q, stderr %q; want exit %d", text, got, out.String(), errOut.String(), rc)
 		}
 	}
 }

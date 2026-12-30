@@ -380,7 +380,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
   `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
   `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
-  dispatch whose input `part` is `two`: the first job of the run before it shredded that file. `address-only`,
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file; and
+  `unless-whole` leaves the gate's mailbox file out of one whose `part` is empty, a whole run. `address-only`,
   on a line of `release-flight.yaml` only, hands the flight the address in the gate's mailbox file and
   nothing else of it (`ownci secrets -address-of`). Any other
   run without a listed file stops before it starts ("is missing").

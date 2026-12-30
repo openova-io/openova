@@ -141,7 +141,8 @@ fi
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
 # for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token. ownci
 # secrets reads the list: a line marked unless-dry-run is left out of a dispatch with dry_run
-# true, one marked unless-part-two of a dispatch with part two, and a secret whose file is missing
+# true, one marked unless-part-two of a dispatch with part two, one marked unless-whole of one with
+# no part, and a secret whose file is missing
 # refuses the run ("is missing", exit 2). A job may shred its file from here on: act has the value.
 # A line that ends with the word address hands over the address in the gate's mailbox file alone.
 # First of all, whatever workflow this is: the logins and the mailbox file of a flight that nobody
