@@ -579,7 +579,7 @@ class Model:
                 no = {no_line: no_line, "is not in the plan": i not in self.pk, "is dropped": p["dropped"],
                       "has a ticket and no done marker of its ticket_rev": p["ticket_rev"], "is kept open by %s" % UNBOOKED: (i, sha) in held}
                 if any(no.values()):
-                    why[i if i in self.pk else i + sha] = "%s names %s, which %s" % (sha[:12], i, next(k for k in no if no[k]))
+                    why.setdefault(i if i in self.pk else i + sha, "%s names %s, which %s" % (sha[:12], i, next(k for k in no if no[k])))
                 else:
                     booked[i] = (sha, at)
             self._booked = booked, {i: w for i, w in why.items() if i not in booked}
