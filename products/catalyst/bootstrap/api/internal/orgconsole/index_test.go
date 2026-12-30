@@ -400,3 +400,115 @@ func TestRunWithoutSourcePassesOnce(t *testing.T) {
 		t.Errorf("passes = %d, want 1", c.count())
 	}
 }
+
+// The sign-in bridge follows only a host of the index, written as the index
+// writes it, that is the console of an Organization and serves the step.
+func TestServesSignInStep(t *testing.T) {
+	const console = "console.acme.pool.test"
+	x := New()
+	if x.ServesSignInStep(console) || (*Index)(nil).ServesSignInStep(console) {
+		t.Fatal("a host was accepted without an index")
+	}
+	x.Replace([]store.TenantRegistration{
+		{Host: console, TenantID: "tnt-acme", TenantKind: store.TenantKindOrg, ServesSignInStep: true},
+		{Host: "console.old.pool.test", TenantID: "tnt-old", TenantKind: store.TenantKindOrg},
+		{Host: "console.site.test", TenantID: "site", TenantKind: "sovereign", ServesSignInStep: true},
+	})
+	for host, want := range map[string]bool{
+		console:                  true,
+		"console.old.pool.test":  false,
+		"console.site.test":      false,
+		"console.other.test":     false,
+		console + ":443":         false,
+		console + "/x":           false,
+		console + "@evil.test":   false,
+		" " + console:            false,
+		"CONSOLE.acme.pool.test": false,
+		"":                       false,
+	} {
+		if got := x.ServesSignInStep(host); got != want {
+			t.Errorf("%q: %v, want %v", host, got, want)
+		}
+	}
+}
+
+// An Organization on its own domain is known from its pipeline record: its
+// console is indexed, but the platform writes no route for that name and its
+// owner decides where it points, so no browser is sent there by the bridge. The
+// same holds for a record of a pool host without an Organization object.
+func TestServesSignInStep_NeverFromARecordAlone(t *testing.T) {
+	own := record("tnt-own", "shop", store.STSDone)
+	own.DomainMode, own.BYODomain = store.OrganizationDomainBYO, "customer.test"
+	src := Sources{
+		Records: func() []store.OrganizationProvisionRecord {
+			return []store.OrganizationProvisionRecord{own, record("tnt-b", "beta", store.STSDone)}
+		},
+		// The object of the own-domain Organization serves its pool host.
+		Organizations: lister(served(orgCR("shop", "omani.homes", "", "tnt-own"), 1, 1, "True", "True")),
+		ConsoleHost: func(rec store.OrganizationProvisionRecord) string {
+			if rec.DomainMode == store.OrganizationDomainBYO {
+				return "console." + rec.BYODomain
+			}
+			return host(rec)
+		},
+	}
+	x := New()
+	if _, _, err := x.Rebuild(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	for h, want := range map[string]bool{
+		"console.customer.test":    false,
+		"console.beta.omani.homes": false,
+		"console.shop.omani.homes": true,
+	} {
+		if _, known := x.Get(h); !known {
+			t.Errorf("%s is not indexed", h)
+		}
+		if got := x.ServesSignInStep(h); got != want {
+			t.Errorf("%s: %v, want %v", h, got, want)
+		}
+	}
+}
+
+// served writes the status the organization-controller writes: the two
+// conditions the index reads ("" leaves one out) for the generation it saw.
+func served(obj *unstructured.Unstructured, generation, seen int64, route, tls string) *unstructured.Unstructured {
+	obj.SetGeneration(generation)
+	conds := []any{map[string]any{"type": "Ready", "status": "False"}}
+	for typ, status := range map[string]string{"ConsoleRouteReady": route, "TLSReady": tls} {
+		if status != "" {
+			conds = append(conds, map[string]any{"type": typ, "status": status})
+		}
+	}
+	obj.Object["status"] = map[string]any{"observedGeneration": seen, "conditions": conds}
+	return obj
+}
+
+// The Organization's object says that its host answers the step; nothing less
+// than the route and the certificate, both for the present spec, counts.
+func TestServesSignInStep_ReadsTheOrganizationsStatus(t *testing.T) {
+	const console = "console.acme.pool.test"
+	org := func() *unstructured.Unstructured { return orgCR("acme", "pool.test", "", "t") }
+	for name, tc := range map[string]struct {
+		obj  *unstructured.Unstructured
+		want bool
+	}{
+		"route and certificate in place":                   {served(org(), 3, 3, "True", "True"), true},
+		"no status yet":                                    {org(), false},
+		"a controller that does not write the step":        {served(org(), 3, 3, "", "True"), false},
+		"the route is missing in a region":                 {served(org(), 3, 3, "False", "True"), false},
+		"no certificate served":                            {served(org(), 3, 3, "True", "False"), false},
+		"no word on the certificate":                       {served(org(), 3, 3, "True", ""), false},
+		"the status is of an earlier spec (another host?)": {served(org(), 4, 3, "True", "True"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := New()
+			if _, _, err := x.Rebuild(context.Background(), Sources{Organizations: lister(tc.obj)}); err != nil {
+				t.Fatal(err)
+			}
+			if got := x.ServesSignInStep(console); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
