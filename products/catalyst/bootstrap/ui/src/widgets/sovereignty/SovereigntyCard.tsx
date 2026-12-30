@@ -85,7 +85,7 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
   const [modalOpen, setModalOpen] = useState(false)
   const inFlight = isInFlight(res)
   const cutoverComplete = status.state === 'sovereign'
-  const parentAccess = useParentAccess(!override && (inFlight || cutoverComplete))
+  const parentAccess = useParentAccess(!override && (inFlight || cutoverComplete), cutoverComplete)
 
   async function handleConfirm() {
     try {
@@ -229,7 +229,7 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
         </div>
       ) : null}
 
-      <ParentAccessPanel access={parentAccess} />
+      <ParentAccessPanel access={parentAccess.access} onReadAgain={parentAccess.readAgain} />
 
       <ConfirmCutoverModal
         open={modalOpen}

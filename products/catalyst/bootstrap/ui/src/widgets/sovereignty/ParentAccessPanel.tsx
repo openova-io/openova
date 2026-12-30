@@ -1,6 +1,6 @@
 /**
  * ParentAccessPanel: "The parent's access", what this installation reports
- * about it, region by region, with the age of the reading. Every state is a
+ * about it, region by region, with the hour of the reading. Every state is a
  * word, never a colour alone. A report that has grown old is not known: its
  * facts are no longer shown.
  */
@@ -10,8 +10,8 @@ import { useEffect, useId, useState } from 'react'
 import type { AccessFact, AccessState, RegionAccess } from '@/shared/types/parentAccess'
 import type { ReceivedParentAccess } from './useParentAccess'
 
-/** The API renews a reading each minute; five of them missing is no reading. */
-const OLD_AFTER_SECONDS = 5 * 60
+/** The API renews a reading of over a minute when it is asked; one of over five is not gone by. */
+const OLD_AFTER_MS = 5 * 60_000
 
 const WORD: Record<AccessState, string> = { in: 'In', out: 'Out', 'not-read': 'Not known' }
 const TONE: Record<AccessState, string> = {
@@ -28,12 +28,6 @@ const HEAD: Record<AccessState, string> = {
 const when = (iso?: string): string => {
   const t = iso === undefined ? NaN : Date.parse(iso)
   return Number.isNaN(t) ? 'an unknown time' : new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-const ageOf = (seconds: number): string => {
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 1) return 'less than a minute ago'
-  return minutes === 1 ? '1 minute ago' : `${minutes} minutes ago`
 }
 
 function sentence(fact: AccessFact, out: string, inside: string): string {
@@ -78,24 +72,27 @@ function RegionFacts({ facts }: { facts: RegionAccess }) {
   )
 }
 
-export function ParentAccessPanel({ access }: { access?: ReceivedParentAccess }) {
+export function ParentAccessPanel({ access, onReadAgain }: { access?: ReceivedParentAccess; onReadAgain: () => void }) {
   const heading = useId()
+  const report = access?.report
+  // The hour of the reading on this machine's clock, which may differ from the Sovereign's.
+  const readAt = access && report?.readAt !== undefined ? access.receivedAt - report.ageSeconds * 1000 : undefined
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (readAt === undefined) return
     const look = () => setNow(Date.now())
-    const timer = setInterval(look, 15_000)
-    // A sleeping machine stops its timers.
+    // One timer, for the moment the reading becomes too old. A sleeping machine stops it.
+    const timer = setTimeout(look, Math.max(0, readAt + OLD_AFTER_MS - Date.now()) + 1_000)
     document.addEventListener('visibilitychange', look)
     return () => {
-      clearInterval(timer)
+      clearTimeout(timer)
       document.removeEventListener('visibilitychange', look)
     }
-  }, [])
-  if (!access) return null
-  const { report, receivedAt } = access
-  const age = report.ageSeconds + Math.max(0, now - receivedAt) / 1000
-  const old = report.readAt !== undefined && age > OLD_AFTER_SECONDS
-  const state = old ? 'not-read' : report.state
+  }, [readAt])
+  if (!access || (!report && !access.failed)) return null
+  const old = readAt !== undefined && now - readAt > OLD_AFTER_MS
+  const state = !report || old ? 'not-read' : report.state
+  const time = readAt === undefined ? '' : when(new Date(readAt).toISOString())
   return (
     <section
       aria-labelledby={heading}
@@ -106,21 +103,31 @@ export function ParentAccessPanel({ access }: { access?: ReceivedParentAccess })
       <h3 id={heading} className="text-sm font-semibold text-[var(--color-text-strong)]">
         The parent&apos;s access
       </h3>
-      {/* Only the sentence is announced, not the age that counts on. */}
-      <p role="status" className="mt-2">
-        <span data-testid="parent-access-state" className={`mr-2 inline-block rounded-full border px-2 py-0.5 font-semibold ${TONE[state]}`}>
-          {WORD[state]}
-        </span>
-        {HEAD[state]}
-      </p>
-      <p className="mt-1" data-testid="parent-access-age">
-        {report.readAt === undefined
-          ? 'The first reading has not ended yet.'
-          : old
-            ? `The last reading was ${ageOf(age)}, which is too old to go by.`
-            : `Read ${ageOf(age)} by this Sovereign itself.`}
-      </p>
-      {old ? null : (
+      <div role="status">
+        <p className="mt-2">
+          <span data-testid="parent-access-state" className={`mr-2 inline-block rounded-full border px-2 py-0.5 font-semibold ${TONE[state]}`}>
+            {WORD[state]}
+          </span>
+          {HEAD[state]}
+        </p>
+        <p className="mt-1" data-testid="parent-access-age">
+          {readAt === undefined
+            ? report ? 'The first reading has not ended yet.' : 'There is no reading yet.'
+            : old
+              ? `The last reading is of ${time}, which is too old to go by.`
+              : `Read on ${time} by this Sovereign itself.`}
+          {access.failed ? ' The last try to read it got no answer.' : ''}
+        </p>
+      </div>
+      <button
+        type="button"
+        data-testid="parent-access-read-again"
+        onClick={onReadAgain}
+        className="mt-2 min-h-6 rounded border border-[var(--color-border)] px-2 py-1 font-medium text-[var(--color-text-strong)]"
+      >
+        Read again
+      </button>
+      {!report || old ? null : (
         <>
           {report.readAt !== undefined && report.notRead.length > 0 ? (
             <p className="mt-1" data-testid="parent-access-missing">Not read: {report.notRead.join('; ')}.</p>

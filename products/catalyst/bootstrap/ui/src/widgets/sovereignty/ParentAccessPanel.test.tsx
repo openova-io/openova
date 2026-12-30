@@ -3,7 +3,7 @@
  * from the answer of the API to the words on the page.
  */
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parseParentAccess } from '@/shared/types/parentAccess'
@@ -32,7 +32,7 @@ function report(over: object = {}) {
 
 function show(parentAccess: unknown, receivedAt = Date.now()) {
   const parsed = parseParentAccess({ parentAccess })
-  render(<ParentAccessPanel access={parsed && { report: parsed, receivedAt }} />)
+  render(<ParentAccessPanel access={parsed && { report: parsed, receivedAt }} onReadAgain={() => {}} />)
 }
 
 const stateWord = () => screen.getByTestId('parent-access-state').textContent
@@ -49,7 +49,7 @@ describe('ParentAccessPanel', () => {
     expect(stateWord()).toBe('Out')
     expect(screen.getByRole('region', { name: "The parent's access" })).toBeTruthy()
     expect(screen.getByRole('status').textContent).toContain('The parent is out of every region')
-    expect(screen.getByTestId('parent-access-age').textContent).toBe('Read less than a minute ago by this Sovereign itself.')
+    expect(screen.getByTestId('parent-access-age').textContent).toMatch(/^Read on .+ by this Sovereign itself\.$/)
     expect(screen.getByTestId('parent-access-region-first').textContent).toContain('NetworkOut: no address of the parent is let in')
     const second = screen.getByTestId('parent-access-region-second').textContent
     expect(second).toContain('Out: the account that the parent used is gone')
@@ -87,7 +87,7 @@ describe('ParentAccessPanel', () => {
   it('calls an old reading not known and shows its facts no more', () => {
     show(report({ ageSeconds: 200 }), Date.now() - 200_000)
     expect(stateWord()).toBe('Not known')
-    expect(screen.getByTestId('parent-access-age').textContent).toContain('6 minutes ago, which is too old')
+    expect(screen.getByTestId('parent-access-age').textContent).toContain('which is too old')
     expect(screen.queryByTestId('parent-access-region-first')).toBeNull()
   })
 
@@ -95,6 +95,15 @@ describe('ParentAccessPanel', () => {
     show(report({ regions: [region('first', true, { rows: { state: 'behind', readAt: T, why: 'they are 6h0m0s behind it' } })] }))
     expect(stateWord()).toBe('Out')
     expect(screen.getByTestId('parent-access-rows-first').textContent).toContain('old rows for this region: they are 6h0m0s behind it')
+  })
+
+  it('says not known, with a way to ask again, when no answer ever came', () => {
+    const ask = vi.fn()
+    render(<ParentAccessPanel access={{ receivedAt: Date.now(), failed: true }} onReadAgain={ask} />)
+    expect(stateWord()).toBe('Not known')
+    expect(screen.getByRole('status').textContent).toContain('There is no reading yet. The last try to read it got no answer.')
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }))
+    expect(ask).toHaveBeenCalledTimes(1)
   })
 
   it('shows nothing where the answer carries no report', () => {
@@ -124,12 +133,12 @@ describe('parseParentAccess never reads a gap as "out"', () => {
 describe('SovereigntyCard with the report', () => {
   beforeEach(() => vi.useFakeTimers())
 
-  it('reads it again each minute, and a failed refresh lets it grow old', async () => {
-    let fails = false
-    const fetchMock = vi.fn(async () => {
-      if (fails) throw new Error('no answer')
-      return { ok: true, status: 200, json: async () => ({ state: 'sovereign', cutoverComplete: true, steps: [], parentAccess: report({ ageSeconds: 0 }) }) }
-    })
+  it('looks once more, and only once, when the answer is an old reading', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ state: 'sovereign', cutoverComplete: true, steps: [], parentAccess: report({ ageSeconds: 4_000 }) }),
+    }))
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('EventSource', class {
       addEventListener() {}
@@ -138,16 +147,55 @@ describe('SovereigntyCard with the report', () => {
     })
     render(<SovereigntyCard />)
     await act(() => vi.advanceTimersByTimeAsync(100))
-    expect(stateWord()).toBe('Out')
-    const before = fetchMock.mock.calls.length
-    await act(() => vi.advanceTimersByTimeAsync(60_000))
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
-    expect(stateWord()).toBe('Out')
-    fails = true
-    await act(() => vi.advanceTimersByTimeAsync(6 * 60_000))
     expect(stateWord()).toBe('Not known')
-    fails = false
-    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    const before = fetchMock.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000))
+    expect(fetchMock.mock.calls.length).toBe(before + 1)
+  })
+
+  it('reads it again when asked or shown again, never by itself, and lets it grow old', async () => {
+    let fails = false
+    let state = 'in'
+    const fetchMock = vi.fn(async () => {
+      if (fails) throw new Error('no answer')
+      return { ok: true, status: 200, json: async () => ({ state: 'sovereign', cutoverComplete: true, steps: [], parentAccess: report({ state, ageSeconds: 0 }) }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('EventSource', class {
+      addEventListener() {}
+      removeEventListener() {}
+      close() {}
+    })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const press = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Read again' }))
+      await pass(10)
+    }
+    render(<SovereigntyCard />)
+    await pass(100)
+    expect(stateWord()).toBe('In')
+    state = 'out'
+    const before = fetchMock.mock.calls.length
+    await pass(4 * 60_000)
+    expect(fetchMock.mock.calls.length).toBe(before)
+    expect(stateWord()).toBe('In')
+    await pass(2 * 60_000)
+    expect(fetchMock.mock.calls.length).toBe(before)
+    expect(stateWord()).toBe('Not known')
+    await press()
     expect(stateWord()).toBe('Out')
+
+    fails = true
+    await press()
+    expect(stateWord()).toBe('Out')
+    expect(screen.getByTestId('parent-access-age').textContent).toContain('got no answer')
+    await pass(6 * 60_000)
+    expect(stateWord()).toBe('Not known')
+
+    fails = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(10)
+    expect(stateWord()).toBe('Out')
+    expect(screen.getByTestId('parent-access-age').textContent).not.toContain('got no answer')
   })
 })

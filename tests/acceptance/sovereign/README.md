@@ -167,8 +167,8 @@ cluster shows, and it is the installation's own word. So it is checked in part o
   seconds apart. A fact the report left out, did not read or read more than five minutes ago fails too.
 - **Part two** judges the end state from it (`parent_access.go`): `out` passes and `in` fails. NOT JUDGED is: a region or
   a fact that is missing or `not-read`, a state that is not known, a fact read before `cutoverFinishedAt`, and one older
-  than five minutes. The installation renews its report once a minute, so at five minutes it no longer does. Part two
-  reads it again for up to 15 minutes until every fact can be judged.
+  than five minutes. The installation reads its facts anew at each call that finds them over a minute old, so at
+  five minutes it no longer does. Part two reads it again for up to 15 minutes until every fact can be judged.
 
 Give the three checks `part: both`. A run without `--part` judges them in the clusters alone, as before.
 
