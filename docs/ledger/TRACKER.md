@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T18:00:07Z` |
+| Last refreshed | `2026-12-30T20:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
 | 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
 | 2026-12-30T16:00 | [#11839](https://github.com/openova-io/openova/pull/11839) | #7087 | fix(network): one Kustomization owns the shared Gateway, so  |
 | 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
 | 2026-12-30T15:58 | [#11836](https://github.com/openova-io/openova/pull/11836) | #7087 | feat(ci-runner): any check machine with room takes the next  |
+| 2026-12-30T18:13 | [#11835](https://github.com/openova-io/openova/pull/11835) | #7087 | feat(gate): the gate judges an installation in two parts and |
+| 2026-12-30T18:43 | [#11834](https://github.com/openova-io/openova/pull/11834) | #7087 | fix(ci): three test limits hold on a busy check machine |
 | 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T15:21 | [#11832](https://github.com/openova-io/openova/pull/11832) | #7087 | feat(plan): a repair is booked by its merge (FND-665) |
 | 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
 | 2026-12-30T10:56 | [#11796](https://github.com/openova-io/openova/pull/11796) | #7087 | test(acceptance): the check of a lost region judges the seco |
 | 2026-12-30T08:54 | [#11795](https://github.com/openova-io/openova/pull/11795) | #7087 | fix(platform): plain http goes to https on every host, a fai |
-| 2026-12-30T07:59 | [#11793](https://github.com/openova-io/openova/pull/11793) | #7087 | fix(sign-in): the way to the agent workspace counts regions  |
-| 2026-12-30T08:29 | [#11792](https://github.com/openova-io/openova/pull/11792) | #7087 | fix(powerdns): the name server is the last workload to leave |
-| 2026-12-30T10:10 | [#11790](https://github.com/openova-io/openova/pull/11790) | #7087 | fix(ci): a release whose second attempt is green goes on, an |
 
 ---
 

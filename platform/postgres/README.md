@@ -56,9 +56,108 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 ## Operational notes
 
 - **Topology.** `active-hot-standby` renders the synchronous-replication shape
-  (`synchronous_commit: remote_apply` + `synchronous_standby_names`) per
-  ADR-0004 — the Pillar-3 zero-tx-loss bar. This is a property of the
-  *instance*, inherited by every consumer that shares it.
+  (`synchronous_commit` + `synchronous_standby_names`) per ADR-0004, the
+  Pillar-3 zero-tx-loss bar. This is a property of the *instance*, inherited by
+  every consumer that shares it.
+- **Two regions.** Under the topology contract a commit is confirmed only when
+  TWO standbys have it on disk: the replica cluster of the PEER region and one
+  instance of the writer's own region (`FIRST 2 (<peer>, <one instance>)`). So
+  neither the loss of the region nor of the primary's node loses a confirmed
+  write. With one instance per region the peer alone confirms and a failover
+  goes to the peer.
+- **When this holds.** Only while the region file carries
+  `database.topology.peerStandby: true`. Continuum writes that value, nobody
+  else: once the writer itself has reported for a minute that the peer's
+  database follows and is caught up (a Ready Cluster is not that proof), and
+  only where Continuum could also take the value back with the peer's region
+  gone. Without it an instance has the synchronous standby inside its own region,
+  as in one region, and the Continuum's condition `RegionLossUnprotected` says
+  why a loss of the region could lose the newest writes. It stands too while the
+  value is in the region file but the Cluster does not name the peer yet (a
+  suspended or failed upgrade). That is so:
+  - on a first install, until the peer has its copy;
+  - while the peer's region is the one that holds the Git server Continuum
+    commits to (the writer was moved away from it), or where that server lies in
+    a region the Sovereign's registry does not know: with the region lost
+    nobody could commit the release, and writes would stop with no end. Only a
+    writer lease with a witness AND automatic promotion lifts this;
+  - for `topology.haInstances: 2`, whose only local standby would stop every
+    write each time it restarts, and for a `sync.numSync` other than 1. The
+    chart then does not declare the rule (annotation
+    `openova.io/peer-standby-rule`) and Continuum leaves the instance alone.
+- **Commit level.** `on` (flushed to the standby's disk) while the peer confirms:
+  a promoted member replays everything it has received first, so waiting for the
+  replay (`remote_apply`, used otherwise) protects no further write and lets a
+  paused replay stop them all.
+- **The local instance** is named by the database operator, which names another
+  one when it is no longer Ready. Exactly one is named, because a longer list
+  would let two local instances confirm a write the peer does not have. The
+  operator runs with one replica: if it is lost together with the named
+  instance, writes wait until the operator runs again on another node.
+- **When the peer region is away**, writes WAIT (consistency before
+  availability). Once it is lost, or its database does not follow the writer, for
+  longer than `regionLossSeconds` (default 300), Continuum removes the value and
+  writes go on with the standby inside the region. A peer that is there for a
+  moment within every such span is never released. A group that is held up (its
+  members or region files disagree, a move hangs, an Application of another
+  repository depends on the instance) does not stop the release. Only a Git
+  server that cannot be read, or an unreadable file of the instance itself, does:
+  mend that first. Nor does the release come while the database of another
+  region runs as a primary too: the writer would then confirm alone beside a
+  second one, and a sovereign-admin first decides which of the two stays. When
+  writes may be waiting and nothing is released, the condition `StandbyWaiting`
+  names the reason.
+  Continuum reads the writer's metrics port
+  (`topology.networkPolicy.continuumNamespace`). A client that cancels a waiting
+  commit gets an answer with a WARNING that the write may not be on the standby:
+  such a write is not a confirmed one.
+- **Writes wait and the writer's metrics cannot be read.** `StandbyWaiting` then
+  says "the writer does not say whether its standbys follow", and nothing is
+  released: no reading is no proof. Ask the primary itself:
+  `kubectl -n <namespace> exec <primary pod> -c postgres -- psql -xc "select application_name, state, sync_state from pg_stat_replication"`.
+  When the peer is listed as `streaming`, no write waits for it; mend the way to
+  port 9187. When it is not and writes must go on, take the value out by hand:
+  one commit in the writer's Gitea that deletes the line `peerStandby: true`
+  below `database.topology` in the region file of the WRITER's region
+  (`apps/<application>.yaml` in that region's folder), and in no other file. It
+  stays out while the metrics cannot be read. From then on a loss of the region
+  can lose the newest writes (`RegionLossUnprotected`). Continuum asks for the
+  peer again once the metrics say for a minute that it has caught up.
+  Where the Git server is away too, no step of the product ends the wait: Git
+  has to come back first.
+- **A peer that does not follow any more.** First find out which side has more.
+  - *The peer region holds writes the local region lacks* (the condition says so
+    in these words): the primary and the instance that had confirmed were lost
+    together, and the instance promoted in the region had not received
+    everything. The peer may then hold the ONLY copy of confirmed writes. **Do
+    not clone it again and do not delete it: it is the source.** Nothing does so
+    by itself. A sovereign-admin chooses: move the writer to the peer, which keeps
+    those writes and loses what the present writer took since; or keep the
+    present writer, and take the missing rows out of the peer by hand first.
+    Moving: set the Application's placement `Primary` to the peer region AND set
+    `database.topology.primary` to it in the region files of BOTH regions,
+    without a promotion token. Continuum does not do it, its planned move waits
+    until the peer follows.
+  - *The peer has less* (its WAL is gone from the writer): it is cloned again
+    from the writer. The writer's region is the only copy until that is done.
+- **A peer promoted while it was behind.** When a region is lost while its peer
+  was not confirming, the peer is still promoted: the alternative is no service.
+  The writes confirmed since the release may exist only in the lost region. The
+  condition `PromotedWhileBehind` and an event say since when writes had not
+  waited, and by how many bytes the peer was last known to be behind; the
+  condition stays, also after a restart and after the writer has moved back. Do
+  not delete the lost region's volumes before those writes have been looked for.
+- **Going back.** Never set back the Continuum controller ALONE while a region
+  file carries `peerStandby`: the older one does not know the value and nobody
+  would release it when the peer is lost. Remove the value from the region files
+  first, or go back with the whole release (the older chart ignores it).
+  Both leave one more step. After the upgrade every two-region database whose
+  chart declares the rule has the hand-over mark of its lease on `main`, also one
+  that never moved. A Continuum from before the lease branch takes the mark for a
+  lease of somebody else: **as long as it is there, that database is not promoted
+  when a region is lost**, and no planned move begins. So once every region runs
+  such a version and no move runs, delete the mark of every group (`docs/RUNBOOKS.md`
+  section 6.2, "Rolling Continuum back", has the commands).
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.

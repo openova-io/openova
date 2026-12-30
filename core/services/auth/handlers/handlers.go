@@ -258,7 +258,7 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		// Count the wrong attempt. On the Nth wrong attempt, invalidate the
 		// code entirely — further guesses fall through to "invalid or
 		// expired" regardless of what they send.
-		attempts, _ := h.Valkey.Do(ctx,
+		attempts, countErr := h.Valkey.Do(ctx,
 			h.Valkey.B().Incr().Key(attemptsKey).Build()).ToInt64()
 		if attempts == 1 {
 			// First failure — align TTL with the code so we don't leak
@@ -272,7 +272,16 @@ func (h *Handler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 			respond.Error(w, http.StatusUnauthorized, "code invalidated after too many attempts")
 			return
 		}
-		respond.Error(w, http.StatusUnauthorized, "invalid code")
+		// The same answer as the console's sign-in: a stable code for the page
+		// and the attempts that are left.
+		refusal := map[string]any{"error": "pin-invalid", "detail": "code incorrect"}
+		if countErr != nil {
+			// An uncounted attempt gets no number: a guess would mislead.
+			slog.Warn("wrong sign-in code not counted", "error", countErr)
+		} else {
+			refusal["attemptsRemaining"] = magicMaxAttempts - attempts
+		}
+		respond.JSON(w, http.StatusUnauthorized, refusal)
 		return
 	}
 
