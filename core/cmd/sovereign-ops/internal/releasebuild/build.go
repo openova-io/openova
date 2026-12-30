@@ -24,16 +24,24 @@
 // pack that holds it), and with the values of each patch of the slot's release
 // over them (patches.go); a required targetPath of valuesFrom gets the value
 // of the Sovereign variable it reads, else a placeholder for the value only
-// the Sovereign holds (targets.go); every first-party image those renderings
-// hand to a container in an argument or an environment variable, which is the
-// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// the Sovereign holds (targets.go); every image those renderings hand to a
+// container in an argument or an environment variable or hold in a ConfigMap,
+// whoever publishes it, which is the image of the Jobs and Pods a controller
+// starts (refs.go, handedImages; one that is named and cannot be a member
+// fails the build);
+// every image the values.yaml of a chart names, with the values of its slot over
+// it, whether a rendering starts it or not, save those of leftOut (refs.go,
+// ownImages);
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
-// overrides; every Crossplane package of the kit;
+// overrides; every image k3s itself starts, at the version each provider pack
+// installs (k3simages.go); every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; the provider packs; and the
 // node artifacts. Each
-// reference is resolved to a digest at the registry it names: one that cannot
-// be fails the build, and all such are named. An OpenTofu provider package is
+// reference is resolved to a digest at the registry it is published on, never
+// at a pull-through project of the parent (package imageorigin): one that
+// cannot be fails the build, and all such are named. An image of release.OnDemand
+// is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
 // asked for at the origin the cutover copies it from, by its listed digest
 // (tofuorigin.go); --tofu-providers asks that alone, before a candidate
 // exists. The value sets are KEY=VALUE
@@ -54,6 +62,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 	"sigs.k8s.io/yaml"
 )
@@ -270,7 +279,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	images := append([]found(nil), kit.images...)
 	for n, key := range keys {
 		j := jobs[key]
-		digest, err := d.resolve(ctx, j.r)
+		var digest string
+		if j.r, err = m.origin(j.r); err == nil {
+			digest, err = d.resolve(ctx, j.r)
+		}
 		if err != nil {
 			problems = append(problems, j.where+": the chart "+err.Error())
 			continue
@@ -282,8 +294,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 	}
-	arts, problems = resolveAll(ctx, d, images, m.path, m.source, release.KindImage, arts, problems)
-	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), nil, release.KindXpkg, arts, problems)
+	arts, problems = resolveAll(ctx, d, m, images, m.path, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, m, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
 	packages, err := listedPackages(in.tree)
 	if err != nil {
 		return nil, err
@@ -332,7 +344,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 }
 
 // chartImages fetches the chart of j and returns the images of its
-// annotation and of each rendering.
+// annotation, of its own values and of each rendering.
 func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found, error) {
 	if err := os.MkdirAll(dst, 0o750); err != nil {
 		return nil, err
@@ -352,6 +364,11 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	var out []found
 	for _, im := range annotated {
 		out = append(out, found{im, j.where + ": " + j.r.String() + " Chart.yaml"})
+	}
+	where := j.where + ": " + j.r.String() + " values.yaml"
+	defaults, err := readValues(filepath.Join(dir, "values.yaml"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 	type rendering struct {
 		release, namespace, where string
@@ -376,6 +393,24 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	if len(j.slots) == 0 {
 		todo = append(todo, rendering{path.Base(j.r.Repo), "default", j.where + " rendered with its defaults", nil})
+	}
+	// A rendering shows only what its values switch on. A chart may start more
+	// on an installation (a binding, a switch, the form an Organization gets of
+	// a chart that is also a slot): the values it is installed with, the slot's
+	// over its own, name those images. A default that every slot replaces is
+	// pulled by nothing.
+	seen := map[string]bool{}
+	for _, t := range todo {
+		own, err := ownImages(mergeValues(defaults, t.values))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+		for _, im := range own {
+			if !seen[im] {
+				seen[im] = true
+				out = append(out, found{im, where})
+			}
+		}
 	}
 	for i, t := range todo {
 		file := ""
@@ -404,9 +439,11 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	return out, nil
 }
 
-// resolveAll parses, maps and resolves each reference of list once, and
-// appends one artifact to arts for each, or one problem to problems.
-func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), sourceOf func(ref) string, kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
+// resolveAll parses, maps and resolves each reference of list once, at its
+// origin, and appends one artifact to arts for each, or one problem to
+// problems. An image that is fetched at its origin alone (release.OnDemand)
+// carries that origin and its size.
+func resolveAll(ctx context.Context, d deps, m mapper, list []found, pathOf func(ref) (string, error), kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
 	seen := map[string]bool{}
 	for _, f := range list {
 		if seen[f.value] {
@@ -414,6 +451,9 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 		}
 		seen[f.value] = true
 		r, p, err := place(f.value, pathOf)
+		if err == nil {
+			r, err = m.origin(r)
+		}
 		var digest string
 		if err == nil {
 			digest, err = d.resolve(ctx, r)
@@ -423,8 +463,11 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
-		if sourceOf != nil {
-			a.Source = sourceOf(r)
+		if kind == release.KindImage {
+			a.Source = m.source(r)
+			if size, ok := release.OnDemand(r.Host + "/" + r.Repo); ok {
+				a.Source, a.Fetch, a.SizeMiB = imageorigin.Endpoint(r.Host), release.FetchOrigin, size
+			}
 		}
 		if r.Tag != "" {
 			a.Tags = []string{r.Tag}
@@ -455,6 +498,9 @@ func dedupe(in []release.Artifact) []release.Artifact {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
 			if out[i].Source == "" || (a.Source != "" && a.Source < out[i].Source) {
 				out[i].Source = a.Source
+			}
+			if out[i].Fetch == "" {
+				out[i].Fetch, out[i].SizeMiB = a.Fetch, a.SizeMiB
 			}
 			continue
 		}
