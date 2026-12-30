@@ -9,11 +9,21 @@ with
   - <namespace>/                the namespace's own prefix on the mount mounted/
   - a prefix that values.legacyKeyMap lists for the namespace.
 A dataFrom entry with neither extract nor find is a generator and names no
-key. A find without a path searches the whole store and is refused.
+key. A find without a path searches the whole store and is refused. So is an
+entry of a PushSecret's dataTo without a remoteKey: it writes one key per key of
+the Secret, with names this rule cannot read.
+
+Two shapes begin like an own key and reach another namespace's value, so they
+are refused:
+  - a key with a segment . or .. : the OpenBao client resolves it on the path;
+  - a key under <namespace>/ where the namespace is named like the first segment
+    of <appsPrefix> (its prefix holds every namespace's keys) or like the mount
+    values.clusterSecretStore.path (External Secrets cuts that segment off the
+    key). Such a namespace keeps <appsPrefix>/<namespace>/.
 
 The second validation limits the STORE. A reference to the ClusterSecretStore
 values.clusterSecretStore.name (secretStoreRef, secretStoreRefs, or the
-storeRef of a data or dataFrom sourceRef) is admitted only from a namespace
+storeRef of a data or dataFrom sourceRef or of a dataTo entry) is admitted only from a namespace
 listed in values.legacyKeyMap or values.ownPrefixNamespaces. A
 ClusterSecretStore reference by label selector or without a name could reach
 that store too, so it is refused there as well, with one exception: the
@@ -91,6 +101,10 @@ sorted JSON list. */ -}}
 {{- if not (regexMatch "^[a-z0-9][-a-z0-9._/]*[a-z0-9]$" $apps) }}
 {{- fail (printf "remoteKeyScope.appsPrefix: %q is not a path" $apps) }}
 {{- end }}
+{{- $mount := (.Values.clusterSecretStore | default dict).path | default "secret" | trimSuffix "/" }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9._/]*[a-z0-9])?$" $mount) }}
+{{- fail (printf "clusterSecretStore.path: %q is not a path" $mount) }}
+{{- end }}
 {{- $store := (.Values.clusterSecretStore | default dict).name | default "vault-region1" }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $store) }}
 {{- fail (printf "clusterSecretStore.name: %q is not a store name" $store) }}
@@ -152,6 +166,8 @@ spec:
         has(d.remoteRef) ? d.remoteRef.key : (has(d.match) && has(d.match.remoteRef) ? d.match.remoteRef.remoteKey : '')) : [])
         + (has(object.spec.dataFrom) ? object.spec.dataFrom.map(f,
         has(f.extract) ? f.extract.key : (has(f.find) ? (has(f.find.path) && f.find.path != '' ? f.find.path : '*') : '')) : [])
+        + (has(object.spec.dataTo) ? object.spec.dataTo.map(d,
+        has(d.remoteKey) && d.remoteKey != '' ? d.remoteKey : '*') : [])
     - name: storeNamespaces
       expression: {{ include "externalSecretsStores.storeNamespaces" . | squote }}
     - name: refs
@@ -160,9 +176,10 @@ spec:
         + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : [])
         + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : [])
         + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : [])
+        + (has(object.spec.dataTo) ? object.spec.dataTo.filter(d, has(d.storeRef)).map(d, d.storeRef) : [])
   validations:
-    - expression: "variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || k.startsWith(variables.ownB) || variables.legacy.exists(p, p != '' && k.startsWith(p)))"
-      message: "remote key must start with {{ $apps }}/<namespace>/, with <namespace>/, or with a prefix listed for this namespace in values.legacyKeyMap"
+    - expression: "variables.keys.all(k, !k.split('/').exists(s, s == '..' || s == '.')) && variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || (!['{{ $apps }}/', '{{ $mount }}/'].exists(p, p.startsWith(variables.ownB)) && k.startsWith(variables.ownB)) || variables.legacy.exists(p, p != '' && k.startsWith(p)))"
+      message: "remote key must start with {{ $apps }}/<namespace>/, with <namespace>/, or with a prefix listed for this namespace in values.legacyKeyMap; a segment . or .. and a dataTo entry without a remoteKey are refused, and so is <namespace>/ where it holds the keys of every namespace"
     - expression: "variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != '{{ $store }}') || (!has(r.name) && has(r.labelSelector) && !has(r.labelSelector.matchExpressions) && has(r.labelSelector.matchLabels) && r.labelSelector.matchLabels == {'catalyst.openova.io/store-scope': 'peer-region'}))"
       message: "only a namespace listed in values.legacyKeyMap or values.ownPrefixNamespaces may use the ClusterSecretStore {{ $store }}"
 ---

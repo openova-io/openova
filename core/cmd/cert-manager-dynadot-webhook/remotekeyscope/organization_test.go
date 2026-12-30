@@ -62,6 +62,88 @@ func TestOrganizationNamespaceIsJudged(t *testing.T) {
 	}
 }
 
+// peer makes obj name the store of the peer region. That store serves every
+// namespace and signs in with one identity for all of them, so only the rule
+// keeps an Organization out of another's values there.
+func peer(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	if obj.GetKind() == "PushSecret" {
+		return set(obj, []any{ref("ClusterSecretStore", "vault-region2")}, "secretStoreRefs")
+	}
+	return set(obj, ref("ClusterSecretStore", "vault-region2"), "secretStoreRef")
+}
+
+// pushAll is a PushSecret in ns without data that writes through dataTo into
+// store; an empty key leaves remoteKey out.
+func pushAll(ns, store, key string) *unstructured.Unstructured {
+	entry := map[string]any{"storeRef": ref("ClusterSecretStore", store)}
+	if key != "" {
+		entry["remoteKey"] = key
+	}
+	obj := peer(pushSecret(ns))
+	unstructured.RemoveNestedField(obj.Object, "spec", "data")
+	return set(obj, []any{entry}, "dataTo")
+}
+
+// TestPeerStoreReachesOnlyTheOwnValues: through the store of the peer region an
+// Organization reaches its own values and no shape of a reference reaches
+// another's. Each group is one way around a rule that reads only data and
+// dataFrom and compares only the beginning of the key.
+func TestPeerStoreReachesOnlyTheOwnValues(t *testing.T) {
+	pol, _ := renderDefault(t)
+	extract := func(key string) map[string]any {
+		return map[string]any{"extract": map[string]any{"key": key}}
+	}
+	find := func(path string) map[string]any {
+		return map[string]any{"find": map[string]any{"path": path, "name": map[string]any{"regexp": ".*"}}}
+	}
+	for _, strict := range []bool{false, true} {
+		c := compile(pol, strict)
+		t.Run("own values", func(t *testing.T) {
+			check(t, c, []evalCase{
+				{"a read", peer(externalSecret("acme", []string{"openova/apps/acme/db"})), true},
+				{"a read with dots inside a segment", peer(externalSecret("acme", []string{"openova/apps/acme/db.regions/x", "openova/apps/acme/..x"})), true},
+				{"a push", peer(pushSecret("acme", "openova/apps/acme/db")), true},
+				{"a push of a whole Secret", pushAll("acme", "vault-region2", "openova/apps/acme/db"), true},
+			}, pol.Spec.Validations[0].Message)
+		})
+		t.Run("dataTo", func(t *testing.T) {
+			check(t, c, []evalCase{
+				{"a push of a whole Secret over a value of another Organization", pushAll("acme", "vault-region2", "openova/apps/globex/db"), false},
+				{"a push of a whole Secret without a key", pushAll("acme", "vault-region2", ""), false},
+			}, pol.Spec.Validations[0].Message)
+			check(t, c, []evalCase{
+				{"a push of a whole Secret through the cluster-wide store", pushAll("acme", "vault-region1", "openova/apps/acme/db"), false},
+			}, pol.Spec.Validations[1].Message)
+		})
+		t.Run("dot segments", func(t *testing.T) {
+			check(t, c, []evalCase{
+				{"a read", peer(externalSecret("acme", []string{"openova/apps/acme/../globex/db"})), false},
+				{"a read under the namespace's other prefix", peer(externalSecret("acme", []string{"acme/../openova/apps/globex/db"})), false},
+				{"a read that ends in the parent", peer(externalSecret("acme", []string{"openova/apps/acme/.."})), false},
+				{"a read with a single dot", peer(externalSecret("acme", []string{"openova/apps/acme/./db"})), false},
+				{"an extract", peer(externalSecret("acme", nil, extract("openova/apps/acme/../globex/db"))), false},
+				{"a find", peer(externalSecret("acme", nil, find("openova/apps/acme/../"))), false},
+				{"a push", peer(pushSecret("acme", "openova/apps/acme/../globex/db")), false},
+				{"a push of a whole Secret", pushAll("acme", "vault-region2", "openova/apps/acme/../globex/db"), false},
+			}, pol.Spec.Validations[0].Message)
+		})
+		t.Run("a namespace named like the store's first segment", func(t *testing.T) {
+			check(t, c, []evalCase{
+				{"its own value", peer(externalSecret("openova", []string{"openova/apps/openova/db"})), true},
+				{"a read of another Organization", peer(externalSecret("openova", []string{"openova/apps/globex/db"})), false},
+				{"a push over another Organization", peer(pushSecret("openova", "openova/apps/globex/db")), false},
+			}, pol.Spec.Validations[0].Message)
+		})
+		t.Run("a namespace named like the mount", func(t *testing.T) {
+			check(t, c, []evalCase{
+				{"its own value", peer(externalSecret("secret", []string{"openova/apps/secret/db"})), true},
+				{"a read of another Organization", peer(externalSecret("secret", []string{"secret/openova/apps/globex/db"})), false},
+				{"a push over another Organization", peer(pushSecret("secret", "secret/data/openova/apps/globex/db")), false},
+			}, pol.Spec.Validations[0].Message)
+		})
+	}
+}
+
 // TestUnchangedSpecIsNotJudgedAgain: the operator writes finalizers and labels
 // on an object that was admitted before the rule reached its namespace. Such an
 // update passes; an update that changes the spec is judged like a create.

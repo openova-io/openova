@@ -96,7 +96,7 @@ if pol:
         "ownA": "'openova/apps/' + object.metadata.namespace + '/'",
         "ownB": "object.metadata.namespace + '/'",
         "legacy": "variables.ns in variables.legacyMap ? variables.legacyMap[variables.ns] : []",
-        "keys": "(has(object.spec.data) ? object.spec.data.map(d, has(d.remoteRef) ? d.remoteRef.key : (has(d.match) && has(d.match.remoteRef) ? d.match.remoteRef.remoteKey : '')) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.map(f, has(f.extract) ? f.extract.key : (has(f.find) ? (has(f.find.path) && f.find.path != '' ? f.find.path : '*') : '')) : [])",
+        "keys": "(has(object.spec.data) ? object.spec.data.map(d, has(d.remoteRef) ? d.remoteRef.key : (has(d.match) && has(d.match.remoteRef) ? d.match.remoteRef.remoteKey : '')) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.map(f, has(f.extract) ? f.extract.key : (has(f.find) ? (has(f.find.path) && f.find.path != '' ? f.find.path : '*') : '')) : []) + (has(object.spec.dataTo) ? object.spec.dataTo.map(d, has(d.remoteKey) && d.remoteKey != '' ? d.remoteKey : '*') : [])",
     }
     order = [v["name"] for v in s.get("variables", [])]
     ok(order == ["ns", "ownA", "ownB", "legacyMap", "legacy", "keys", "storeNamespaces", "refs"], "K1 variable order %r" % order)
@@ -106,7 +106,7 @@ if pol:
     vals = s.get("validations", [])
     ok(len(vals) == 2, "K1 %d validations, want 2" % len(vals))
     if vals:
-        ok(vals[0].get("expression") == "variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || k.startsWith(variables.ownB) || variables.legacy.exists(p, p != '' && k.startsWith(p)))",
+        ok(vals[0].get("expression") == "variables.keys.all(k, !k.split('/').exists(s, s == '..' || s == '.')) && variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || (!['openova/apps/', 'secret/'].exists(p, p.startsWith(variables.ownB)) && k.startsWith(variables.ownB)) || variables.legacy.exists(p, p != '' && k.startsWith(p)))",
            "K1 validation %r" % vals[0].get("expression"))
         ok("values.legacyKeyMap" in vals[0].get("message", ""), "K1 the message does not name values.legacyKeyMap")
         ok(CM not in vals[0].get("message", ""), "K1 the message names ConfigMap " + CM)
@@ -158,7 +158,7 @@ done
 
 # K6, K7 (SEC-207): the store's namespace condition and the second validation.
 WANT_NS='["cnpg","external-secrets-system","gitea","grafana","harbor","kube-system","newapi","oidc-gate","openbao","powerdns-admin","shared-data"]'
-REFS='(has(object.spec.secretStoreRef) ? [object.spec.secretStoreRef] : []) + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : []) + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : [])'
+REFS='(has(object.spec.secretStoreRef) ? [object.spec.secretStoreRef] : []) + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : []) + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : []) + (has(object.spec.dataTo) ? object.spec.dataTo.filter(d, has(d.storeRef)).map(d, d.storeRef) : [])'
 VAL2="variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != 'vault-region1') || (!has(r.name) && has(r.labelSelector) && !has(r.labelSelector.matchExpressions) && has(r.labelSelector.matchLabels) && r.labelSelector.matchLabels == {'catalyst.openova.io/store-scope': 'peer-region'}))"
 POL='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "external-secret-remote-key-scope")'
 STORE='select(.kind == "ClusterSecretStore" and .metadata.name == "vault-region1")'

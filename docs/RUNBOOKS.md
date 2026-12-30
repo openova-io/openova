@@ -2590,6 +2590,8 @@ There is no in-place recovery for a cluster whose Flux controllers have been del
 
 **The parent's DNS key (SOV-311).** A Sovereign holds no key to the parent's PowerDNS since SOV-311: on upgrade the seed builder removes `POWERDNS_API_KEY` from `flux-system/bootstrap-seed`. The parent rotates its DNS key once its Sovereigns have taken this change; until then the key a Sovereign held stays valid. A Sovereign provisioned before the delegation story (SOV-310) cannot take this change by upgrade: its wildcard certificate names an issuer the upgrade removes, and it has no delegation. It is installed fresh.
 
+**An older billing Pod (SEC-629).** After the upgrade that gives billing its token for the organizations service, check in every region that no billing Pod without the volume `organizations-token` is left, also one stuck in `Terminating` or `Unknown` on a dead node: `kubectl -n org-services get pods -l app=org-billing -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,VOLUMES:.spec.volumes[*].name'`; as long as one exists, the organizations service admits internal calls without a token, so remove it (on a dead node: once the machine is off, delete its Node object).
+
 ### 6.6 OpenBao secrets-layer auto-unseal after region-kill (#5142/#5157)
 
 OpenBao is **region-local** (3-node Raft, no stretched cluster — SECURITY.md §5).
