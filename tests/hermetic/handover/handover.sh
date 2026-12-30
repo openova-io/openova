@@ -169,8 +169,8 @@ S3="handover-parent-s3"
 S3_HOST="s3.parent.test"
 S3_ACCESS="handover-parent"
 S3_BUCKET="handover-state"
-# docker.io/chrislusf/seaweedfs:4.22, by the digest of its index.
-S3_IMAGE="docker.io/chrislusf/seaweedfs@sha256:84429e5f21fad82246f5cfae7b39e9a17da18afb62f2b79c25ccd364ab02793b"
+# docker.io/chrislusf/seaweedfs:4.59, by the digest of its index.
+S3_IMAGE="docker.io/chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef"
 SERVICE_LIMIT=120
 HANDOVER_LIMIT=3600
 # A failed step that the API's reconciler has not taken up within this many seconds is final.

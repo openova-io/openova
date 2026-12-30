@@ -75,7 +75,7 @@ and its binding), and the binding, at a new epoch or at the same path, then name
 {{- $r := $e.retentionDays }}
 {{- if not (or (kindIs "float64" $r) (kindIs "int" $r) (kindIs "int64" $r)) }}{{ fail (printf "%s: retentionDays %v is not a number" $at $r) }}{{ end }}
 {{- if or (lt (float64 $r) 0.0) (ne (float64 $r) (float64 (int64 $r))) }}{{ fail (printf "%s: retentionDays %v is not a whole number of days, 0 or more" $at $r) }}{{ end }}
-{{- /* fs.configure of SeaweedFS 4.22 takes a time to live of 1 to 255 of one unit. */}}
+{{- /* fs.configure of SeaweedFS 4.59 takes a time to live of 1 to 255 of one unit. */}}
 {{- if gt (float64 $r) 255.0 }}{{ fail (printf "%s: retentionDays %v is more than 255, the most the in-cluster implementation offers" $at $r) }}{{ end }}
 {{- $days = int64 $r }}
 {{- end }}

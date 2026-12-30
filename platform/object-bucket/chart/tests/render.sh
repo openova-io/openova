@@ -7,7 +7,7 @@
 # S  The rendered script (files/context.sh) of the rendered Job, run with stubs of weed and curl
 #    that keep the state of SeaweedFS and OpenBao in files: what it makes, keeps and deletes.
 #    helm template has no cluster, so the removal Job (lookup of the live list) is not rendered;
-#    S8 runs the same script with MODE=remove. The weed stub refuses what weed 4.22 refuses
+#    S8 runs the same script with MODE=remove. The weed stub refuses what weed 4.59 refuses
 #    (-collection on a /buckets/ prefix, a ttl outside 1-255) and can lose a write of the rule
 #    file to another Job (S9). The curl stub refuses a write with cas 0 on a path that holds a
 #    binding, as OpenBao's KV v2 does, so a binding is never written over (S10, S11).
@@ -178,23 +178,27 @@ STUB=$TMP/stub
 mkdir -p "$STUB/bin"
 cat >"$STUB/bin/weed" <<'EOF'
 #!/usr/bin/env bash
-# Stub of weed shell: one command line on stdin, the state of SeaweedFS under $STATE.
+# Stub of weed shell: one command line on stdin, the state of SeaweedFS under $STATE. As weed 4.59, a
+# command that fails prints "error: ..." and exits 1; without a master it exits 1 with another line.
+[ -e "$STATE/no-master" ] && { echo "cannot connect to master m within 30s" >&2; exit 1; }
 read -r cmd rest
 echo "$cmd $rest" >>"$STATE/weed.log"
 flag() { sed -n "s/.* -$1[= ]\([^ ]*\).*/\1/p" <<<" $rest"; }
-[ -e "$STATE/fail-$cmd" ] && { echo "error: stub refuses $cmd" >&2; exit 0; }
+[ -e "$STATE/fail-$cmd" ] && { echo "error: stub refuses $cmd" >&2; exit 1; }
 case $cmd in
 s3.bucket.list) for b in "$STATE"/buckets/*; do [ -e "$b" ] && printf '  %s\tsize:0\tchunk:0\n' "$(basename "$b")"; done ;;
 s3.bucket.create)
-  # As weed 4.22 (weed/shell/command_s3_bucket_create.go): -withLock sets the lock and versioning.
+  # As weed 4.59 (weed/shell/command_s3_bucket_create.go): -withLock sets the lock and versioning,
+  # and a bucket that exists is refused.
   b=$(flag name)
+  [ -e "$STATE/buckets/$b" ] && { echo "error: bucket $b already exists" >&2; exit 1; }
   touch "$STATE/buckets/$b"
   case " $rest " in *" -withLock "*) touch "$STATE/locks/$b" "$STATE/versioning/$b" ;; esac ;;
 s3.bucket.lock)
-  # As weed 4.22 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
+  # As weed 4.59 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
   # versioning, and never unlocks; no -enable prints the state.
   b=$(flag name)
-  [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 0; }
+  [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 1; }
   case " $rest " in
   *" -enable "*) touch "$STATE/locks/$b" "$STATE/versioning/$b"; echo "Object Lock enabled successfully." ;;
   *)
@@ -203,13 +207,13 @@ s3.bucket.lock)
     else printf 'Object Lock: Disabled\n\nTo enable Object Lock, run:\n  s3.bucket.lock -name %s -enable\n' "$b"; fi ;;
   esac ;;
 fs.configure)
-  # As weed 4.22 (weed/shell/command_fs_configure.go): an unknown flag prints the usage and changes
+  # As weed 4.59 (weed/shell/command_fs_configure.go): an unknown flag is an error and changes
   # nothing; -collection on a /buckets/ prefix and a ttl outside 1-255 of one unit are errors; a
   # rule keeps the ttl and growth it is not given; no flag prints the rules as indented JSON.
   for f in $rest; do
     case ${f%%=*} in
     -locationPrefix | -collection | -replication | -ttl | -disk | -fsync | -readOnly | -volumeGrowthCount | -delete | -apply) ;;
-    *) echo "flag provided but not defined: ${f%%=*}" >&2; exit 0 ;;
+    *) echo "error: flag provided but not defined: ${f%%=*}" >&2; exit 1 ;;
     esac
   done
   p=$(flag locationPrefix) t=$(flag ttl) g=$(flag volumeGrowthCount)
@@ -227,10 +231,10 @@ fs.configure)
     exit 0
   fi
   if [ -n "$(flag collection)" ] && [[ $p == /buckets/* ]]; then
-    echo "error: one s3 bucket goes to one collection and not customizable" >&2; exit 0
+    echo "error: one s3 bucket goes to one collection and not customizable" >&2; exit 1
   fi
   if [ -n "$t" ] && ! [[ $t =~ ^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)[mhdwMy]$ ]]; then
-    echo "error: ttl should be of the following format [1 to 255][unit] (e.g., 5m, 2h, 180d, 1w, 2y)" >&2; exit 0
+    echo "error: ttl should be of the following format [1 to 255][unit] (e.g., 5m, 2h, 180d, 1w, 2y)" >&2; exit 1
   fi
   case " $rest " in *" -apply "*) ;; *) exit 0 ;; esac
   # lose-writes holds how many writes another Job's write of the same file replaces next.
@@ -249,18 +253,18 @@ s3.bucket.versioning)
   case " $rest " in
   *" -enable "*) touch "$STATE/versioning/$b" ;;
   *" -suspend "*)
-    [ -e "$STATE/locks/$b" ] && { echo "error: cannot suspend versioning on bucket $b: Object Lock is enabled" >&2; exit 0; }
+    [ -e "$STATE/locks/$b" ] && { echo "error: cannot suspend versioning on bucket $b: Object Lock is enabled" >&2; exit 1; }
     rm -f "$STATE/versioning/$b" ;;
   *) if [ -e "$STATE/versioning/$b" ]; then echo "Versioning: Enabled"; else echo "Versioning: Unconfigured"; fi ;;
   esac ;;
-s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 0; }; echo '{"name":"x"}' ;;
+s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 1; }; echo '{"name":"x"}' ;;
 s3.configure)
   u=$(flag user)
   case " $rest " in
   *" -delete "*) rm -f "$STATE/users/$u" ;;
   *) printf '%s %s %s %s\n' "$(flag buckets)" "$(flag actions)" "$(flag access_key)" "$(flag secret_key)" >>"$STATE/users/$u" ;;
   esac ;;
-*) echo "unknown command: $cmd" >&2 ;;
+*) echo "unknown command: $cmd" >&2; exit 1 ;;
 esac
 exit 0
 EOF
@@ -450,6 +454,10 @@ check "S7 the cause is gone: the next run of the same container exits 0 and the 
 
 reset_state
 runs "$TMP/one.yaml" "$TMP/s8a.out" || true
+touch "$STATE/no-master"
+check "S7 weed shell reaches no master: the run fails" fails runs "$TMP/one.yaml" "$TMP/s7m.out"
+check "S7 and says the shell did not finish" grep -q 'fail acme/probe/objects weed shell .* did not finish: cannot connect to master' "$TMP/s7m.out"
+rm -f "$STATE/no-master"
 check "S8 remove exits 0" runs "$TMP/one.yaml" "$TMP/s8.out" MODE=remove
 check "S8 it deletes the key and the binding and keeps the bucket" \
   test "$(tail -n 1 "$TMP/s8.out")" = "OBJECT-BUCKET pass acme/probe/objects key of $B1 deleted, binding $P deleted, bucket $B1 kept" \
@@ -466,7 +474,7 @@ echo 9 >"$STATE/lose-writes"
 check "S9 a rule the filer never holds: the run fails" fails runs "$TMP/one.yaml" "$TMP/s9b.out"
 check "S9 it says so after 5 writes, and makes no key and no binding" \
   test "$(tail -n 1 "$TMP/s9b.out")" = "OBJECT-BUCKET fail acme/probe/objects storage rule of bucket $B1: not held by the filer after 5 writes" -a ! -e "$STATE/users/$B1" -a ! -e "$KV"
-check "S9 the stub refuses -collection on a /buckets/ prefix, as weed 4.22 does" \
+check "S9 the stub refuses -collection on a /buckets/ prefix, as weed 4.59 does" \
   test "$(printf 'fs.configure -locationPrefix=/buckets/x/ -collection=x -apply\n' | STATE=$STATE "$STUB/bin/weed" shell 2>&1 >/dev/null)" = "error: one s3 bucket goes to one collection and not customizable"
 
 # One writer per binding path: a binding is never written over.

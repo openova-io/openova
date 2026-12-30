@@ -15,7 +15,8 @@
 #                its own (an epoch never handed out before), so the path's one writer is this Context.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept.
 #
-# weed shell exits 0 even when its command fails; its line "error: ..." on stderr is the failure.
+# A command of weed shell that fails prints a line "error: ..." on stderr; weed 4.59 then exits 1, earlier
+# versions exit 0. The line is the failure in both; an exit code without the line is a shell that did not run.
 # No key value is ever printed. The last line is "OBJECT-BUCKET <pass|fail> <context> <what>".
 set -eu
 umask 077
@@ -29,10 +30,10 @@ oneline() { tr '\n' ' ' <"$1" | cut -c1-300; }
 wsh() {
   out=$1
   shift
-  if ! printf '%s\n' "$*" | timeout 120 weed shell -master="$SEAWEEDFS_MASTER" -filer="$SEAWEEDFS_FILER" >"$out" 2>"$W/err"; then
-    fail "weed shell $1 did not finish: $(oneline "$W/err")"
-  fi
-  ! grep -q -E '^(error|unknown command):' "$W/err"
+  rc=0
+  printf '%s\n' "$*" | timeout 120 weed shell -master="$SEAWEEDFS_MASTER" -filer="$SEAWEEDFS_FILER" >"$out" 2>"$W/err" || rc=$?
+  if grep -q -E '^(error|unknown command):' "$W/err"; then return 1; fi
+  [ "$rc" -eq 0 ] || fail "weed shell $1 did not finish: $(oneline "$W/err")"
 }
 
 # bao <method> <path> [body file]: one call to OpenBao with the token of the login; prints the HTTP code.
@@ -123,7 +124,7 @@ fi
 
 # One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
 # write, and the sixth bucket cannot be written (spike SVC-250, item 7). The bucket's collection is
-# its name: weed 4.22 refuses -collection on a /buckets/ prefix.
+# its name: weed 4.59 refuses -collection on a /buckets/ prefix.
 # fs.configure reads the whole of /etc/seaweedfs/filer.conf, changes it and writes it back with no
 # lock, so the Job of another Context running at the same time can write over this rule and neither
 # sees an error. The rule is read back after a pause and written again until the filer holds it.

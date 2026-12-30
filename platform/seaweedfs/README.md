@@ -108,7 +108,7 @@ metadata:
   name: seaweedfs
   namespace: storage
 spec:
-  image: chrislusf/seaweedfs:3.71
+  image: chrislusf/seaweedfs:4.59
   master:
     replicas: 3
     volumeSizeLimitMB: 30000
@@ -273,6 +273,22 @@ On a single-region Sovereign, or with no peers, nothing is rendered.
 - **Lag.** Each process exports `SeaweedFS_filerSync_sync_offset{path="/buckets/<bucket>"}`, the timestamp (ns) of the last applied event, on port `9340+i` through the `seaweedfs-filer-sync-metrics` Service (scraped when `seaweedfsOverlay.serviceMonitor.enabled`). `time() - SeaweedFS_filerSync_sync_offset / 1e9` is the age of the last replicated change. On an idle bucket this keeps growing even though nothing is behind, so read it together with write activity.
 
 The cold backend is shared across regions. Each region writes warm-aged objects to the same archive bucket, deduplicated by content hash. On region failover, the surviving region reads cold objects directly from the cloud archive and does not need to re-replicate them.
+
+---
+
+## Moving to another version
+
+The version is one move of three things: the vendored upstream chart (`chart/charts/seaweedfs`, which takes the image tag from its own `appVersion`), the tag in `chart/values.yaml`, and the other places that run or test the same image (`git grep -n "chrislusf/seaweedfs"`). `chart/charts/seaweedfs/Chart.yaml` lists the local changes that are carried into every new vendored copy.
+
+**In place.** 4.22 → 4.59 needs no data step: the volume files, the filer store and the stored identities are read as they are, and the selectors, Service names and volume claims of the workloads do not change. Helm replaces all components in one upgrade; masters, volume servers, filers and gateways of the two versions work beside each other while it runs. Each component restarts, so with one replica the store answers nothing for the time of its restarts.
+
+**Before.** Keep a copy of the filer's metadata and identities (`fs.meta.save` in `weed shell`) and a snapshot of the filer, volume and master disks, taken together. Write down which chart version runs.
+
+**Watch.** The four workloads become Ready in turn. Then write, read, list and delete one object, read an object that is older than the move, and in two regions see `Deployment seaweedfs-filer-sync-from-<peer>` Ready and one new object of a replicated bucket arrive in the other region. Two regions may stand on different versions for a while.
+
+**Way back.** Put the earlier chart version back. 4.22 reads what 4.59 wrote through the S3 gateway. Upstream makes no promise for a way back, so go back early and keep the snapshot until the new version has run for some days. `filer.sync` of 4.59 keeps its offset under a new name, so after a way back it continues from the offset it had before the move and compares the newer objects again.
+
+**What S3 clients may notice in 4.59.** A bucket that still holds objects is not deleted (409), and the read-only identity of the chart may also list. The image is larger (286 MB instead of 95 MB compressed on amd64).
 
 ---
 

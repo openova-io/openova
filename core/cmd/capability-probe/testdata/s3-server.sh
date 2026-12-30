@@ -1,7 +1,7 @@
 #!/bin/sh
 # The S3 server the probe's tests run against (.github/workflows/build-capability-probe.yaml).
 #
-#   sh testdata/s3-server.sh start <dir> [port]   start SeaweedFS 4.22 (the kit's version) with S3 over
+#   sh testdata/s3-server.sh start <dir> [port]   start SeaweedFS 4.59 (the kit's version) with S3 over
 #                                                 TLS from a private CA, then print the line
 #                                                 PROBE_TEST_S3_DIR=<dir>
 #   sh testdata/s3-server.sh stop                 remove the container
@@ -13,7 +13,7 @@
 set -eu
 engine=${CONTAINER_ENGINE:-docker}
 name=capability-probe-s3
-image=docker.io/chrislusf/seaweedfs:4.22
+image=docker.io/chrislusf/seaweedfs:4.59
 
 case "${1:-}" in
 stop)
