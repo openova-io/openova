@@ -3,26 +3,31 @@ package orgintake
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // HandleDelete serves the deletion of Organization {id} when its tenant is
 // deleted, the only way the provisioning service removes what a tenant owns:
 //
-//	DELETE /api/v1/internal/organizations/{id}
+//	DELETE /api/v1/internal/organizations/{id}?tenant=<tenant id>
 //
-// The Organization's file and its Environments' files are deleted in one
-// commit as the console deletes an Organization (intent.DeleteOrganization; a
-// live Organization without a file is adopted first), and the Organization
-// controller removes its namespace, its vCluster and its Applications. 202
-// with the change; an Organization with neither a file nor an object commits
-// nothing and answers 200 "absent", so the caller may report the tenant
-// removed. A commit path that is not ready answers 503, so the caller asks
-// again.
+// It runs the one removal of every route (binding.RemoveOrganization), as the
+// console deletes an Organization: its sections of shared Contexts, its
+// Application files, its own file and its Environments' files; the
+// Organization controller removes its namespace, its vCluster and its
+// Applications. While anything of it stands the answer is 503
+// "organization-removing" with what stands, so the caller asks again and
+// reports the tenant removed, which frees the name for an order, only once
+// nothing does: 200. An Organization with neither a file nor an object, or
+// one of the name that belongs to another tenant than the query's, is 200
+// "absent" and nothing of it is removed. A commit path that is not ready
+// answers 503.
 func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
@@ -42,14 +47,19 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	out, err := intent.DeleteOrganization(r.Context(), d, slug, gitwrite.Identity{}, gitwrite.ViaEvent)
+	out, err := binding.RemoveOrganization(r.Context(), d, nil, binding.Removal{Org: slug, Tenant: r.URL.Query().Get("tenant"), Via: gitwrite.ViaEvent})
 	if err != nil {
-		intent.WriteRefusal(w, err)
+		refused(w, err)
 		return
 	}
-	if out.Noop {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "absent", "organization": slug})
+	if len(out.Standing) > 0 {
+		refuse(w, http.StatusServiceUnavailable, binding.OrganizationRemoving,
+			fmt.Sprintf("Organization %s is being removed; still there: %s; send the same delete again", slug, strings.Join(out.Standing, "; ")))
 		return
 	}
-	intent.Answer(w, out, intent.OfferRepo, 0, nil)
+	status := "removed"
+	if out.Outcome.Noop {
+		status = "absent"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": status, "organization": slug})
 }

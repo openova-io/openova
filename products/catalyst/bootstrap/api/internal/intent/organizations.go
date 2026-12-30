@@ -104,7 +104,8 @@ func organizationSummary(verb, slug string) string {
 // a *gitwrite.ConflictError; a live Organization of that name without a file
 // is ErrOrganizationExists. obj and the grants are checked against the schema
 // of their kinds before the commit: a refusal is a *SchemaError and commits
-// nothing.
+// nothing. The file takes a new identity (OrganizationIDAnnotation); obj is
+// left as it is.
 func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructured, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
@@ -118,6 +119,7 @@ func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructu
 			return Outcome{}, fmt.Errorf("%w: Organization %s", ErrOrganizationExists, slug)
 		}
 	}
+	obj = withOrganizationID(obj.DeepCopy(), gitwrite.NewChangeID())
 	grants := OwnerGrants(obj)
 	if err := checkOwnerGrants(grants); err != nil {
 		return Outcome{}, err

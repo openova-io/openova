@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -216,7 +217,8 @@ func AddConsumer(ctx context.Context, deps intent.DepsFunc, d intent.Deps, idx c
 			if a.GetName() != consumer.GetName() {
 				continue
 			}
-			if !SameAdd(d, a, consumer) {
+			// A file of another Organization of the name is no earlier request of this one.
+			if intent.OrganizationID(a) != mark.OrganizationID() || !SameAdd(d, a, consumer) {
 				return intent.Outcome{}, otherSettings(consumer.GetName(), org)
 			}
 			if r := RewriteSections(ctx, deps, idx, org, version, author); r != nil {
@@ -296,6 +298,14 @@ func RewriteSections(ctx context.Context, deps intent.DepsFunc, idx capability.I
 	if err != nil {
 		return &Refusal{Status: http.StatusServiceUnavailable, Code: "shared-section-not-written", Message: err.Error()}
 	}
+	mark, err := intent.ReadMark(ctx, d, org)
+	if err != nil {
+		return &Refusal{Status: http.StatusServiceUnavailable, Code: "shared-section-not-written", Message: err.Error()}
+	}
+	// Only the Organization's own files name an instance: a file of an earlier Organization of the name makes none.
+	apps = slices.DeleteFunc(apps, func(a *unstructured.Unstructured) bool {
+		return intent.OrganizationID(a) != mark.OrganizationID()
+	})
 	placements, err := SharedPlacements(idx, apps)
 	if err != nil {
 		return &Refusal{Status: http.StatusInternalServerError, Code: "capability-index-invalid", Message: err.Error()}
@@ -303,9 +313,10 @@ func RewriteSections(ctx context.Context, deps intent.DepsFunc, idx capability.I
 	return WriteSections(ctx, d, org, placements, version, "", author)
 }
 
-// RestoreSections is RewriteSections for an Organization that is created. The delete of an Organization removes its
-// sections and keeps its repository, so one created again under the same name gets its earlier Applications back
-// from their files at once, and each would wait for a binding that nobody writes. An Organization whose files bind
+// RestoreSections is RewriteSections for a pass over an Organization that exists: it writes a section again that was
+// lost, or that the pass before this one committed no more, from the Organization's own files. Whose file a file is
+// decides the Organization's identity, never its name (OrgReader): the files of an earlier Organization of the name
+// are not projected, so it gives nobody anything of another Organization. An Organization whose own files bind
 // no shared implementation, and a section that is in place, commit nothing. A failure that a repeat can heal is the
 // error, so the caller repeats the pass; a refusal for good (no room, the Organization is deleted) is logged and
 // holds nothing: the catalogue's read route shows it.

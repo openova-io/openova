@@ -444,6 +444,13 @@ rules:
   - apiGroups: ["compose.openova.io"]
     resources: ["webapplicationfirewalls"]
     verbs: ["get", "list", "watch"]
+  # SVC-666 — the managed database servers and buckets of the shared instances
+  # (k8scache kinds postgresinstance, objectbucket). The removal of an
+  # Organization reads from them what of it still stands; without this rule the
+  # informers are refused and no removal could say that it is done. Read-only.
+  - apiGroups: ["compose.openova.io"]
+    resources: ["postgresinstances", "objectbuckets"]
+    verbs: ["get", "list", "watch"]
   # ACC-121 — the k8scache informers of bp-guacamole's access kinds
   # (accesstarget, accessgrant). The access routes read targets, grants and
   # the phase of a grant from them; they write only to Git (gitwrite scope

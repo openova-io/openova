@@ -297,12 +297,13 @@ func TestCreateInstance_SharedContextTheChartRefusesIsNotCommitted(t *testing.T)
 	}
 }
 
-// TestInstallInitialApplications_AnOrganizationCreatedAgainHasItsSharedSections — the delete of an Organization
-// removes its sections and keeps its repository, so its Applications come back with it from their files, each
-// waiting for the binding of its section. The pass of the initial Applications writes the section again without
-// an add by anyone; a fleet repository that refuses the commit is an error (the record is held, the next pass
-// repeats it), and a pass over a section in place commits nothing.
-func TestInstallInitialApplications_AnOrganizationCreatedAgainHasItsSharedSections(t *testing.T) {
+// TestInstallInitialApplications_AnOrganizationThatLostItsSectionsHasThemAgain — an Organization whose own sections
+// were lost (its record and its files stand) has its Applications waiting for a binding no region is told to write.
+// The pass of the initial Applications writes the section again without an add by anyone; a fleet repository that
+// refuses the commit is an error (the record is held, the next pass repeats it), and a pass over a section in place
+// commits nothing. An Organization of the same name with another identity gets none of it:
+// TestDeleteOrganization_TheNextOrganizationOfTheNameStartsEmpty.
+func TestInstallInitialApplications_AnOrganizationThatLostItsSectionsHasThemAgain(t *testing.T) {
 	h, sim, post, _ := newSharedTestHandler(t)
 	h.orgTenantDeps.GitOps = DefaultOrganizationGitOpsWriter{}
 	if rec := post(sharedObjects); rec.Code != http.StatusCreated || !sectionInPlace(t, sim, "object-bucket") {
@@ -316,14 +317,10 @@ func TestInstallInitialApplications_AnOrganizationCreatedAgainHasItsSharedSectio
 	if ref := binding.RemoveSections(ctx, d, h.endpointDeps.CapabilityIndex, "acme", nil, gitwrite.Identity{Name: "Ada", Email: "ada@acme.omani.homes"}); ref != nil {
 		t.Fatal(ref)
 	}
-	if err := dropOrgFile(sim, "acme"); err != nil {
-		t.Fatal(err)
-	}
 	if n := regionsHolding(t, sim, "mounted/data/acme/"); n != 0 {
-		t.Fatalf("%d regions still hold the section of the deleted Organization", n)
+		t.Fatalf("%d regions still hold the section", n)
 	}
 
-	putOrg(sim, "acme") // created again under the same name
 	rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes",
 		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test", OTECHFQDN: "t01.omani.works", PlanSlug: "s"}
 	pass := func() error {

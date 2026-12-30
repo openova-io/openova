@@ -55,6 +55,10 @@ type Deps struct {
 	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
 	MachineFlavors func(ctx context.Context) ([]string, error)
+	// Everywhere returns the objects of one kind in one namespace of every region of this Sovereign, from the
+	// informer caches; an error names a region whose cache does not hold the kind yet, so an answer is never
+	// short of a region. Nil: the regions are not looked at (no informer cache).
+	Everywhere func(kind, namespace string) ([]*unstructured.Unstructured, error)
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is

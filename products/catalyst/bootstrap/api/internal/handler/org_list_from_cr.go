@@ -452,7 +452,8 @@ func orgMergeKeys(r orgTenantResponse) []string {
 	if id := strings.ToLower(strings.TrimSpace(r.OrganizationID)); id != "" {
 		out = append(out, "id:"+id)
 	}
-	if sub := strings.ToLower(strings.TrimSpace(r.Subdomain)); sub != "" {
+	// A deleted record is its own Organization's only: a later one of the name is another.
+	if sub := strings.ToLower(strings.TrimSpace(r.Subdomain)); sub != "" && r.State != store.STSDeleted {
 		out = append(out, "sub:"+sub)
 	}
 	return out
