@@ -84,11 +84,13 @@ func (f *swapFake) install(_ context.Context, _ *CheckContext, org, bp, name str
 		return fmt.Errorf("the backing %v", backing)
 	}
 	e1 := swapPathOf(f.cs, 1)
-	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org},
+	f.record = obj{"kind": "Application", "metadata": obj{"name": name, "namespace": org, "annotations": obj{svcSwapOrgID: "id-of-" + org}},
 		"spec": obj{"parameters": obj{"bindings": obj{f.cs.alias: obj{"capability": f.cs.capability, "contract": "v1",
 			"mountPath": "/bindings/" + f.cs.alias, "implementation": f.cs.shared, "path": e1, "context": swapContextOf(f.cs, e1)}}}}}
 	for _, r := range []string{"region-a", "region-b"} {
-		f.sections[r] = []obj{swapContextOf(f.cs, e1)}
+		placed := swapContextOf(f.cs, e1)
+		placed["consumer"].(obj)["organizationId"] = "id-of-" + org
+		f.sections[r] = []obj{placed}
 	}
 	f.apps = []obj{{"metadata": obj{"name": name}, "spec": obj{"blueprintRef": obj{"name": bp}}}}
 	f.hrs = []obj{proofsHR(org, name, bp, map[string]string{name + "-function-test": "Succeeded"})}
@@ -138,7 +140,7 @@ func (f *swapFake) kubectl(region kube.Region, _ context.Context, _ io.Reader, a
 		}
 		values, _ := json.Marshal(obj{"organizationContexts": obj{f.cs.org: obj{f.nsKey: list}}})
 		if f.orgGone {
-			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}}})
+			values, _ = json.Marshal(obj{"organizationContexts": obj{"acme": obj{"acme": []obj{}}, f.cs.org: obj{}}})
 		} else if f.yaml {
 			values = []byte("organizationContexts:\n  " + f.cs.org + ":\n    " + f.nsKey + ": []\n")
 		}
@@ -298,6 +300,10 @@ func TestSvcSwapFailures(t *testing.T) {
 				return "region region-b: timed out after 50ms; last observed: region region-b"
 			}},
 		{name: "the section holds another path", after: func(f *swapFake) { f.sections["region-a"][0]["binding"] = obj{"path": swapPathOf(f.cs, 2)} },
+			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
+		{name: "the section does not name the Organization's identity", after: func(f *swapFake) {
+			delete(f.sections["region-a"][0]["consumer"].(obj), "organizationId")
+		},
 			steps: sectioned, want: func(cs svcSwapCase) string { return "region region-a: timed out" }},
 		{name: "the section holds the Context twice", after: func(f *swapFake) {
 			f.sections["region-b"] = append(f.sections["region-b"], swapContextOf(f.cs, swapPathOf(f.cs, 1)))

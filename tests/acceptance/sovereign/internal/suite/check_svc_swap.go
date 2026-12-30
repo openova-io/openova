@@ -55,11 +55,18 @@ import (
 //
 // The Organization is removed at the end when it was created, through the
 // Organization delete route, which removes its sections first: no region's
-// document then holds a section of the Organization. The journey is
+// document then holds anything of the Organization (an empty section is the
+// mark of the removal), and the route has answered that nothing of it stands,
+// its bucket or database included. An Organization of the same name in the next
+// run therefore starts empty, with binding paths of a later epoch. The journey is
 // the same for every capability with a shared implementation; an svcSwapCase
 // holds what differs. SVC-G02 is svcSwapG02; SVC-G05, PostgreSQL, is in
 // check_svc_postgres.go.
 const svcSwapID = "SVC-G02"
+
+// svcSwapOrgID is the annotation of an Application file that holds the identity
+// of its Organization: absent for an Organization made before there was one.
+const svcSwapOrgID = "catalyst.openova.io/organization-id"
 
 const (
 	svcSwapOrg      = "gate-svc-g02"
@@ -356,6 +363,12 @@ func (c svcSwapCheck) recorded(ctx context.Context, region kube.Region, ev Evide
 				cs.app, served, cs.app, cs.alias, cs.capability, cs.app, cs.consumer, cs.org, path)
 		}
 		at.path, at.context = path, served
+		// The Context in the document also names the identity of the
+		// Organization, which the file carries as an annotation.
+		if id := kube.Object(doc).Str("metadata", "annotations", svcSwapOrgID); id != "" {
+			consumer, _ := co.Get("consumer").(map[string]any)
+			consumer["organizationId"] = id
+		}
 		return true, "", nil
 	})
 	return err
@@ -435,15 +448,16 @@ func svcSwapContexts(cs svcSwapCase, out []byte) (map[string]map[string][]map[st
 
 // svcSwapLeft says what the ConfigMap out still holds of the Organization
 // after a removal: with app, a Context of app in the Organization's section;
-// without, the section itself. "" is nothing.
+// without, the section itself, unless it is empty: that is the mark of a removed
+// Organization, which holds nothing. "" is nothing.
 func svcSwapLeft(cs svcSwapCase, out []byte, app string) (string, error) {
 	contexts, pending, err := svcSwapContexts(cs, out)
 	if err != nil || pending != "" {
 		return pending, err
 	}
-	section, held := contexts[cs.org]
+	section := contexts[cs.org]
 	if app == "" {
-		if held {
+		if len(section) > 0 {
 			return fmt.Sprintf("%s still holds a section of the Organization %s: %v", cs.section(), cs.org, section), nil
 		}
 		return "", nil
