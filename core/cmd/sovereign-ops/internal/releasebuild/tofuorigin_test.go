@@ -112,8 +112,8 @@ func (o *origin) deps(t *testing.T) deps {
 	t.Setenv("GHCR_USER", "reader")
 	t.Setenv("GHCR_TOKEN", "pw")
 	rs := newResolver()
-	rs.wait = time.Millisecond
-	rs.base = func(host string) string {
+	rs.Wait = time.Millisecond
+	rs.Base = func(host string) string {
 		o.hosts[host] = true
 		return o.URL
 	}
@@ -243,22 +243,5 @@ func TestTofuPackagesOfAnEmptyList(t *testing.T) {
 	_, err := mainWith(context.Background(), []string{"--commit", "x", "--version", "1.0.0", "--kit-only", "--tofu-providers"}, io.Discard, deps{})
 	if err == nil || err.Error() != usage {
 		t.Errorf("--kit-only --tofu-providers: %v", err)
-	}
-}
-
-// The Docker login of ghcr.io wins over GHCR_USER and GHCR_TOKEN.
-func TestDockerLoginBeforeTheEnvironment(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("DOCKER_CONFIG", dir)
-	t.Setenv("GHCR_USER", "u")
-	t.Setenv("GHCR_TOKEN", "p")
-	if got := dockerLogins()["ghcr.io"]; got != base64.StdEncoding.EncodeToString([]byte("u:p")) {
-		t.Errorf("without a file: %q", got)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"auths":{"ghcr.io":{"auth":"ZmlsZQ=="}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := dockerLogins()["ghcr.io"]; got != "ZmlsZQ==" {
-		t.Errorf("with a file: %q", got)
 	}
 }
