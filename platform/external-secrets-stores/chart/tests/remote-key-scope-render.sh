@@ -219,8 +219,8 @@ store_check() {
   local f="$1" want="$2" e=0 conds list got ns from legacy
   conds="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions]" "$f")"
   [ "$conds" = "[[{\"namespaces\":$want}]]" ] || { echo "    K6 store conditions $conds"; e=1; }
-  got="$(yq ea "[$STORE | .metadata.labels.\"catalyst.openova.io/store-scope\" // \"none\"] | .[]" "$f")"
-  [ "$got" != peer-region ] || { echo "    K6 vault-region1 carries the label of the peer stores"; e=1; }
+  got="$(yq ea -o=json -I=0 "[$STORE | .metadata.labels]" "$f")"
+  case "$got" in *'"catalyst.openova.io/store-scope":"peer-region"'*) echo "    K6 vault-region1 carries the label of the peer stores"; e=1 ;; esac
   list="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions[] | select(has(\"namespaces\")) | .namespaces[]]" "$f")"
   got="$(yq ea "[$POL | .spec.variables[] | select(.name == \"storeNamespaces\") | .expression] | .[]" "$f")"
   [ "$got" = "$want" ] || { echo "    K6 variable storeNamespaces $got"; e=1; }
