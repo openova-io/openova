@@ -2527,7 +2527,28 @@ First read the condition's message: it names the step and what it waits for. To 
 
 **A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
 
-**Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. Find the region whose database is the running primary and name it in every region file on `main`: that ends the state, and a move that is still wanted starts from there.
+**Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
+
+*Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:
+
+```bash
+kubectl get clusters.postgresql.cnpg.io -A -o json | jq -r '.items[]
+  | [.metadata.namespace, .metadata.name,
+     "runs-primary=\(if .status.instancesReportedState then ([.status.instancesReportedState[].isPrimary] | any) else "unknown" end)",
+     "demotion-token=\((.status.demotionToken // "") != "")"] | @tsv'
+```
+
+A database is the running primary when `status.instancesReportedState.<pod>.isPrimary` is `true` for one of its Pods. Do not go by `status.currentPrimary` or `spec.replica.primary`: a replica Cluster has them too. `unknown`, or a region you cannot read, is not "no": bring that region or its Pods back and read again before you commit anything.
+
+*Then one of three cases.*
+
+1. **Exactly one region runs the primary.** Name that region, in one commit on `main`, in every region file of every Application of the group (`openova.topology.primary` in the values of the `HelmRelease`; leave the other fields). The group is then Ready, or a move that is still wanted starts from there with a new demotion token. An old recorded move to that same region is closed by itself.
+2. **Two regions run a primary. Stop: name none.** Both databases may have taken writes, and the one you do not name loses its own. Leave the region files and the lease as they are. Stop the writes: in both regions suspend the Application's `HelmRelease` and the Flux Kustomization that applies it, then scale the Application's own workload (not the database) to zero and check that it stays there. Take a backup of both databases. Let the owner of the data say which one is kept, and take over by hand what only the other one holds. Only then set the Application's Primary to the kept region, so that no move starts, name that region as in case 1, and resume both in both regions. The other database must come back as a replica of the kept one; if its Cluster does not become Ready, it has to be cloned again.
+3. **No region runs a primary, and every region was read.** The old primary was demoted and nothing was promoted after it. It is the one region whose Cluster shows a demotion token (`status.demotionToken`): it holds every write, so name it as in case 1. If no region or more than one shows a token, name none, take the backups and treat it as case 2.
+
+If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
+
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
