@@ -89,12 +89,13 @@ func HoldOf(status map[string]string, hours int, now time.Time) (Hold, error) {
 			HoldHoursKey:   strconv.Itoa(hours),
 		}), nil
 	}
-	// The start is the earlier of the two times that tell it, because a pivot
-	// that ran again ends later. The end is bounded from there, so a damaged
-	// record holds at most maxHoldHours. Without a start, or with one still to
-	// come, nothing bounds the end: an error, and a person sees it.
+	// The recorded start counts alone while it can be one. Only where it cannot
+	// be read, or is still to come, does the pivot's end stand in for it: a
+	// damaged pivot's end must not end a healthy hold. The end is bounded from
+	// the start, so a damaged record holds at most maxHoldHours. Without any
+	// start nothing bounds the end: an error, and a person sees it.
 	started, startErr := time.Parse(time.RFC3339, status[HoldStartedKey])
-	if startErr != nil || (pivotErr == nil && pivoted.Before(started)) {
+	if startErr != nil || started.After(now.Add(clockSlack)) {
 		started, startErr = pivoted, pivotErr
 	}
 	until, untilErr := time.Parse(time.RFC3339, status[HoldUntilKey])

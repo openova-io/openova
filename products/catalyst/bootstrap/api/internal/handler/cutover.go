@@ -1706,20 +1706,21 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	totalSteps := len(steps)
 
 	// The prior status is read before the seed: cutoverStartedAt is written once, by the first attempt, and no resume
-	// or re-fire stamps it again (#3681); cutoverLastAttemptStartedAt names the latest attempt.
-	priorStatus, _ := readCutoverStatus(ctx, deps)
+	// or re-fire stamps it again (#3681); cutoverLastAttemptStartedAt names the latest attempt. Unread, it would look
+	// like a cutover that never began and recorded no hold: the run ends, and the reconciler's next pass tries again.
+	priorStatus, err := readCutoverStatus(ctx, deps)
+	if err != nil {
+		h.publishCutoverEvent(bus, cutoverEvent{Phase: cutoverPhaseStepFailed, Level: "error", Message: fmt.Sprintf("cutover not run: %v", err)})
+		h.log.Error("cutover: the status is unreadable before the run; nothing was started", "err", err)
+		return
+	}
 
-	// Second precision on purpose: every timestamp the durable record
-	// carries is RFC3339 (whole seconds), and the snapshot judgement +
-	// pre-pivot freshness assert compare recorded finishedAt values against
-	// this start. A sub-second start would read a mirror that finished in
-	// the same second as "before the attempt" and refuse its own pivot.
+	// Second precision on purpose, as in the durable record: a sub-second start would read a
+	// mirror that finished in the same second as "before the attempt" and refuse its own pivot.
 	startedAt := time.Now().UTC().Truncate(time.Second)
 	// attemptStart is the time the #5437 snapshot judgement and the
 	// pre-pivot freshness assert measure against. For a new attempt it is
-	// now; for a process-restart resume (#6288) it is the start of the
-	// attempt being continued, so a mirror taken during that attempt is
-	// still "this attempt's" and nothing is rewound.
+	// now; for a process-restart resume (#6288) it is the start of the attempt being continued: nothing is rewound.
 	attemptStart := startedAt
 	continuation := false
 	// The run that goes on after the hold before the parent lets go is no new attempt either (ADR-0061).
@@ -1856,10 +1857,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	}
 
 	// priorStatus (read above, before the seed) is the durable record used
-	// for resume-after-restart: if a previous run completed step 1 and 2
-	// then crashed before step 3, a fresh /start picks up at step 3. The
-	// seed never touches the per-step rows, so the snapshot read at the top
-	// is the correct skip-success basis.
+	// for resume-after-restart. The seed never touches the per-step rows, so the
+	// snapshot read at the top is the correct skip-success basis.
 
 	// Project the Cutover group + a pending step Job per discovered step
 	// (with the linear dependsOn chain) into the jobs/activity store so

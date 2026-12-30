@@ -1,10 +1,12 @@
 package releasehold
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,13 +23,15 @@ type fake struct {
 	status map[string]string
 	fail   string
 	fired  int
+	ended  bool // the Job of the pivot is there and ended well
+	sealed bool // the durable cutover-complete seal exists
 }
 
 func (f *fake) ops() cutoverreconcile.Ops {
-	sealed := func(context.Context) (bool, error) { panic("the seals are the reconciler's") }
 	return cutoverreconcile.Ops{
-		HandoverSealed: sealed,
-		CutoverSealed:  sealed,
+		HandoverSealed: func(context.Context) (bool, error) { panic("the hand-over seal is the reconciler's") },
+		CutoverSealed:  func(context.Context) (bool, error) { return f.sealed, nil },
+		Ended:          func(_ context.Context, step string) bool { return f.ended && step == cutoverreconcile.PivotStep },
 		Read:           func(context.Context) (map[string]string, error) { return maps.Clone(f.status), nil },
 		Record:         func(_ context.Context, m map[string]string) error { maps.Copy(f.status, m); return nil },
 		Fire: func(context.Context) (bool, error) {
@@ -113,6 +117,33 @@ func TestPass_RepeatsAFailureAfterTheHoldAndThenStops(t *testing.T) {
 			}
 			if f.fired != 1+limit || f.status[cutoverreconcile.HaltedKey] != "true" {
 				t.Errorf("the engine ran %d times, want 1 and %d repetitions; status %v", f.fired, limit, f.status)
+			}
+		})
+	}
+}
+
+// An emptied status is told from a cutover that never began by the ended Job of
+// the pivot, and only where hours were asked for and the cutover is not sealed.
+func TestPass_AnEmptiedStatusGoesOnAndIsNamed(t *testing.T) {
+	clock(t, pivotEnd.Add(time.Hour))
+	for _, c := range []struct {
+		name, hours   string
+		ended, sealed bool
+		want          int
+	}{
+		{name: "the pivot has ended", hours: "6", ended: true, want: 1},
+		{name: "hours that nobody can read", hours: "soon", ended: true, want: 1},
+		{name: "the pivot has not ended: the cutover never began", hours: "6"},
+		{name: "no hold was asked for", hours: "0", ended: true},
+		{name: "the cutover is sealed as complete", hours: "6", ended: true, sealed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv(EnvHours, c.hours)
+			var out bytes.Buffer
+			f := &fake{status: map[string]string{}, fail: "x", ended: c.ended, sealed: c.sealed}
+			Pass(context.Background(), f.ops(), slog.New(slog.NewTextHandler(&out, nil)))
+			if f.fired != c.want || (f.status["phase"] == "HandedOver") != (c.want == 1) || strings.Contains(out.String(), "the record of the hold before the parent lets go is gone") != (c.want == 1) {
+				t.Errorf("fired %d, want %d; status %v; log %s", f.fired, c.want, f.status, out.String())
 			}
 		})
 	}

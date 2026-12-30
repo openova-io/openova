@@ -130,15 +130,68 @@ func Before(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger, ste
 	return true, nil
 }
 
+// lost reports whether the status of a cutover that had reached the hold was
+// removed or emptied. An emptied status reads like one of a cutover that never
+// began; the ended Job of PivotStep, which the engine keeps for a day, tells
+// the two apart. The durable seal says whether the whole cutover is complete.
+func lost(ctx context.Context, ops cutoverreconcile.Ops, status map[string]string) bool {
+	if status["cutoverStartedAt"] != "" || status["cutoverComplete"] == "true" {
+		return false
+	}
+	if hours, err := cutoverreconcile.ParseHoldHours(os.Getenv(EnvHours)); err == nil && hours == 0 {
+		return false
+	}
+	if !ops.Ended(ctx, cutoverreconcile.PivotStep) {
+		return false
+	}
+	complete, err := ops.CutoverSealed(ctx)
+	return err == nil && !complete
+}
+
+// Restore brings a cutover whose status was lost during the hold back to where
+// a pass goes on with it, and reports whether it was lost. It writes only that
+// the Sovereign was handed over, which the ended pivot proves. The engine then
+// goes through its steps and takes over the Jobs that ended well, and Before
+// records the hold anew from the end of the pivot's Job, or from later, with the
+// hours the installation was created with: never an earlier end than the lost one.
+func Restore(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) bool {
+	status, err := ops.Read(ctx)
+	if err != nil || !lost(ctx, ops, status) {
+		return false
+	}
+	log.Error("cutover: the record of the hold before the parent lets go is gone: the status was removed or emptied; the engine goes through its steps again and records the hold anew from the end of " + cutoverreconcile.PivotStep)
+	if status["phase"] == "" {
+		if err := ops.Record(ctx, map[string]string{"phase": "HandedOver"}); err != nil {
+			log.Error("cutover: the hand-over was not recorded anew; the next pass tries again", "err", err)
+			return false
+		}
+	}
+	return true
+}
+
 // Pass goes on after a hold on a Sovereign whose reconciler is off or dormant:
 // the person who started the cutover there is not needed a second time. It acts
 // only on a cutover whose hold is over, is due and not recorded yet, or cannot
-// be read; from then until the cutover is complete it is the reconciler's own
-// pass, with its bounded repetition of a failed step.
+// be read, or whose record is gone (Restore); from then until the cutover is
+// complete it is the reconciler's own pass, with its bounded repetition of a
+// failed step.
 func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
+	if !Restore(ctx, ops, log) && !due(ctx, ops) {
+		return
+	}
+	// The seals tell the reconciler when to begin; here a person began, and the
+	// status, read above, says that the cutover is not complete.
+	ops.HandoverSealed = func(context.Context) (bool, error) { return true, nil }
+	ops.CutoverSealed = func(context.Context) (bool, error) { return false, nil }
+	cutoverreconcile.Pass(ctx, ops, Now(), cutoverreconcile.DefaultPolicy, log)
+}
+
+// due reports whether a cutover that a person began has something to do at or
+// after its hold.
+func due(ctx context.Context, ops cutoverreconcile.Ops) bool {
 	status, err := ops.Read(ctx)
 	if err != nil || status["cutoverStartedAt"] == "" || status["cutoverComplete"] == "true" {
-		return
+		return false
 	}
 	hours, err := cutoverreconcile.ParseHoldHours(os.Getenv(EnvHours))
 	if err != nil {
@@ -147,12 +200,5 @@ func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
 	hold, err := cutoverreconcile.HoldOf(status, hours, Now())
 	standing := hold.State == cutoverreconcile.HoldStanding && hold.Record == nil
 	none := hold.State == cutoverreconcile.NoHold && !cutoverreconcile.HoldRecorded(status)
-	if err == nil && (standing || none) {
-		return
-	}
-	// The seals tell the reconciler when to begin; here a person began, and the
-	// status, read above, says that the cutover is not complete.
-	ops.HandoverSealed = func(context.Context) (bool, error) { return true, nil }
-	ops.CutoverSealed = func(context.Context) (bool, error) { return false, nil }
-	cutoverreconcile.Pass(ctx, ops, Now(), cutoverreconcile.DefaultPolicy, log)
+	return err != nil || !(standing || none)
 }

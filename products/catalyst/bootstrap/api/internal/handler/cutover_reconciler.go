@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
@@ -15,15 +16,10 @@ import (
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
 //
-// The cutover used to be driven ONLY by edge-triggered events: the
-// bp-self-sovereign-cutover Helm post-install hook (source="internal",
-// fires once at chart-install) and the handover-seal path (handover.go's
-// ReceiveTofuArchive fires the engine once, source="handover"). Both are
-// fire-once. If either loses its timing race or the engine crashes/wedges
-// mid-run, NOTHING re-fires it — the Sovereign sits sealed-but-uncut for
-// hours until an unrelated chart roll happens to re-fire the upgrade hook
-// (observed live on dep 8fd457a8: trigger 425'd, seal written 2 min later,
-// cutover stuck at 0% for hours). That is non-deterministic.
+// Two events start the cutover, each fired once: the Helm post-install hook of
+// bp-self-sovereign-cutover (source="internal") and the handover-seal path
+// (ReceiveTofuArchive, source="handover"). If either loses its timing race or
+// the engine crashes mid-run, neither fires again.
 //
 // This reconciler closes the gap: it ensures the cutover engine is running
 // whenever the cause (phase HandedOver) exists and the effect (the durable
@@ -36,8 +32,7 @@ import (
 // sealed. We fire with source="reconcile", which is NOT the internal arm,
 // so the handover-gate is skipped — but runCutoverReconcilePass only fires
 // AFTER confirming the seal exists itself, so the engine never half-pivots
-// the registry pre-handover. The net effect of a redundant pass is a cheap
-// status read + an "already running"/"already complete" no-op.
+// the registry pre-handover. A redundant pass is a cheap no-op.
 
 const defaultCutoverReconcileInterval = 2 * time.Minute
 
@@ -80,7 +75,9 @@ func (h *Handler) StartCutoverReconciler(ctx context.Context) {
 // runCutoverReconcilePass performs one idempotent reconcile pass. The decision
 // lives in package cutoverreconcile; cutoverOps wires the engine into it.
 func (h *Handler) runCutoverReconcilePass(ctx context.Context) {
-	cutoverreconcile.Pass(ctx, cutoverOps(h), time.Now(), cutoverreconcile.DefaultPolicy, h.log)
+	ops := cutoverOps(h)
+	releasehold.Restore(ctx, ops, h.log) // the hand-over seal lies in the status that may be gone
+	cutoverreconcile.Pass(ctx, ops, time.Now(), cutoverreconcile.DefaultPolicy, h.log)
 }
 
 // cutoverOps answers the engine's operations for one pass or one request: Read
@@ -100,6 +97,10 @@ func cutoverOps(h *Handler) cutoverreconcile.Ops {
 		Fire: func(ctx context.Context) (bool, error) {
 			res, err := h.fireCutoverEngine(ctx, deps, "reconcile")
 			return err == nil && res.outcome == cutoverSpawnStarted, err
+		},
+		Ended: func(ctx context.Context, step string) bool {
+			_, cond, _ := findExistingTerminalJobForStep(ctx, deps, step)
+			return cond == batchv1.JobComplete
 		},
 		Publish: func(snap string) {
 			h.publishCutoverEvent(h.cutoverBusFor(), cutoverEvent{Phase: cutoverPhaseSnapshot, Level: "info", Message: snap})

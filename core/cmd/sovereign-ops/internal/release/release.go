@@ -319,6 +319,9 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if status["custodyHolder"] == "self" && status[subKey("custody-proof")] == "done" {
 		return []string{"the Sovereign holds its own custody: nothing is left to release"}, nil
 	}
+	if err := holdIsOver(ctx, d.cluster, status, d.now()); err != nil {
+		return nil, err
+	}
 	defer func() {
 		if err != nil {
 			msg := red.clean(err.Error())
