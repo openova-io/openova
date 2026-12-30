@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,16 @@ func TestTLSRepeat_ACostlyFailureIsBounded(t *testing.T) {
 	}
 	before := f.asked
 	f.fail(now, tlsNotDeliveredIssuing)
+	// The count lies on the Certificate: one kept in memory is gone here.
+	counted := func(n int) {
+		t.Helper()
+		want := fmt.Sprintf("%s %d", now.Format(time.RFC3339), n)
+		pass(t, restarted())
+		if got := f.cert().GetAnnotations()[tlsCostlyAnnotation]; got != want {
+			t.Fatalf("the Certificate counts %q, want %q", got, want)
+		}
+	}
+	counted(1)
 	for i, pause := range []time.Duration{time.Minute, 3 * time.Minute} {
 		now = now.Add(pause - time.Second)
 		if pass(t, restarted()); f.asked != before+i {
@@ -294,6 +305,7 @@ func TestTLSRepeat_ACostlyFailureIsBounded(t *testing.T) {
 			t.Fatalf("repeat %d was not made after %s: asked %d times", i+1, pause, f.asked-before)
 		}
 		f.fail(now, tlsNotDeliveredIssuing)
+		counted(i + 2)
 	}
 	for range 200 {
 		now = now.Add(20 * time.Minute)
@@ -301,6 +313,12 @@ func TestTLSRepeat_ACostlyFailureIsBounded(t *testing.T) {
 			!strings.Contains(tls.Message, "3 tries can each have used one") {
 			t.Fatalf("after three costly failures: asked %d times, TLSReady %+v, Ready %+v", f.asked-before, tls, ready)
 		}
+	}
+	// Its tries are spent: a rate limit after them is left to cert-manager.
+	f.fail(now, tlsRateLimitedIssuing)
+	now = now.Add(30 * time.Hour)
+	if _, tls, _, _ := pass(t, restarted()); f.asked != before+2 || tls.Reason != tlsReasonRateLimited {
+		t.Fatalf("a rate limit after three costly failures: asked %d times, TLSReady %+v", f.asked-before, tls)
 	}
 	// A success ends the count: the next first failure is asked for again.
 	f.failures = 0
@@ -446,11 +464,15 @@ func TestTLSRepeat_WhateverTheFailureSaid(t *testing.T) {
 			if pass(t, r); f.asked != 1 {
 				t.Fatalf("after the pause: asked %d times, want 1", f.asked)
 			}
-			// The authority's limit ends the repeats at once.
+			// The authority's limit ends the quick repeats; one follows after 6 hours.
 			f.fail(now, tlsRateLimitedIssuing)
-			now = now.Add(time.Hour)
-			if _, tls, _, _ = pass(t, r); f.asked != 1 || tls.Reason != tlsReasonRateLimited || !strings.Contains(tls.Message, "rate limit") {
-				t.Fatalf("under the rate limit: asked %d times, TLSReady %+v", f.asked, tls)
+			now = now.Add(6*time.Hour - time.Second)
+			if res, tls, _, _ := pass(t, r); f.asked != 1 || res.RequeueAfter != time.Second || tls.Reason != tlsReasonRateLimited || !strings.Contains(tls.Message, "rate limit") {
+				t.Fatalf("under the rate limit: asked %d times, requeue %s, TLSReady %+v", f.asked, res.RequeueAfter, tls)
+			}
+			now = now.Add(time.Second)
+			if pass(t, r); f.asked != 2 {
+				t.Fatalf("6 hours after the rate limit: asked %d times, want 2", f.asked)
 			}
 		})
 	}

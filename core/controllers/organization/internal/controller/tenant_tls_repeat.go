@@ -22,8 +22,7 @@
 // can carry the name of the old one: the name is computed from the request.
 //
 // Whatever the failure said, it is asked for again: its words differ with the
-// step that failed. Only two are not. A refusal under the authority's rate limit
-// is not cured by a repeat. A certificate that still serves, or that has expired
+// step that failed. Only a certificate that still serves, or that has expired
 // after weeks of failed renewals, is left to cert-manager.
 //
 // How often depends on what the failure can have cost, because every failure also
@@ -42,6 +41,11 @@
 //     registered domain. Asked for again twice, after 1 and 3 minutes, and then
 //     left to cert-manager's own back-off. An annotation on the Certificate counts
 //     these, because cert-manager's count holds both kinds.
+//   - A refusal under the authority's rate limit used nothing and is not cured by
+//     a quick repeat. Asked for again after 6 hours, because after some failures
+//     cert-manager's own pause is longer than the limit lasts; but never for a
+//     name that has spent its tries of the second kind: its certificates of the
+//     week can be used up, and what the limit gives back would be lost too.
 //
 // The count and the time of the failures are cert-manager's own
 // (failedIssuanceAttempts and lastFailureTime of the Certificate's status, both
@@ -156,7 +160,7 @@ func repeatPause(costly bool, n int64) (time.Duration, bool) {
 }
 
 // repeatFailedIssuance asks cert-manager for the Organization's certificate again
-// when the TLS step found its issuance failed (IssuanceRefused) and the pause
+// when the TLS step found its issuance failed (IssuanceRefused, RateLimited) and the pause
 // since that failure is over. It returns the condition with what happens
 // next in its message, and the time until the next look is due (0: the
 // Certificate watch or cert-manager brings the next change). A running
@@ -164,7 +168,7 @@ func repeatPause(costly bool, n int64) (time.Duration, bool) {
 // moment that changes from pass to pass, so an unchanged state writes no status.
 func (r *Reconciler) repeatFailedIssuance(ctx context.Context, org *orgapi.Organization, cond orgapi.Condition) (orgapi.Condition, time.Duration) {
 	names, ok := orgConsoleTLSNamesForOrg(org)
-	if !ok || (cond.Reason != tlsReasonRefused && cond.Reason != tlsReasonIssuing) {
+	if !ok || (cond.Reason != tlsReasonRefused && cond.Reason != tlsReasonRateLimited && cond.Reason != tlsReasonIssuing) {
 		return cond, 0
 	}
 	now, soon := r.now(), tlsRepeatAfterFree[0]
@@ -181,7 +185,7 @@ func (r *Reconciler) repeatFailedIssuance(ctx context.Context, org *orgapi.Organ
 		return cond, tlsHungAfter
 	}
 	st := readCertificateState(cert)
-	if !st.issuanceFailed() || st.rateLimited() || st.serves(now) {
+	if !st.issuanceFailed() || st.serves(now) {
 		// It changed since the step read it; the watch brings the pass.
 		return cond, 0
 	}
@@ -195,8 +199,11 @@ func (r *Reconciler) repeatFailedIssuance(ctx context.Context, org *orgapi.Organ
 		cond.Message = failure + "; its status counts no failure, so cert-manager asks again after its own back-off"
 		return cond, 0
 	}
-	n := failures
-	if st.costly() {
+	n, limited := failures, st.rateLimited()
+	if _, lost := costlyFailures(cert); limited && lost > int64(len(tlsRepeatAfterCostly)) {
+		return cond, 0
+	}
+	if !limited && st.costly() {
 		var err error
 		if n, err = r.countCostly(ctx, cert, failures, text); err != nil {
 			r.Log.Error(err, "TLS step: the failed issuance was not counted (requeue)", "organization", org.Name)
@@ -205,6 +212,9 @@ func (r *Reconciler) repeatFailedIssuance(ctx context.Context, org *orgapi.Organ
 		}
 	}
 	pause, again := repeatPause(st.costly(), n)
+	if limited {
+		pause, again = tlsRepeatLater, true
+	}
 	if !again {
 		cond.Message = fmt.Sprintf("%s; %d tries can each have used one of the five certificates the authority issues for the same names in 7 days, so cert-manager asks again after its own back-off", failure, n)
 		return cond, 0
@@ -225,22 +235,32 @@ func (r *Reconciler) repeatFailedIssuance(ctx context.Context, org *orgapi.Organ
 	return cond, 0
 }
 
+// costlyFailures reads the annotation: the time of the last failure that can have
+// used a certificate and their count, 0 without one.
+func costlyFailures(cert *unstructured.Unstructured) (string, int64) {
+	last, count, _ := strings.Cut(cert.GetAnnotations()[tlsCostlyAnnotation], " ")
+	n, err := strconv.ParseInt(count, 10, 64)
+	if err != nil {
+		return "", 0
+	}
+	return last, n
+}
+
 // countCostly returns how many failures since the last success can have used a
 // certificate, the one at failedAt among them, and writes a new one to the
 // Certificate before anything is asked for. The count starts again when the first
 // failure since a success is such a one; otherwise the old count stays, which can
 // only make the repeats fewer.
 func (r *Reconciler) countCostly(ctx context.Context, cert *unstructured.Unstructured, failures int64, failedAt string) (int64, error) {
-	notes := cert.GetAnnotations()
-	last, count, _ := strings.Cut(notes[tlsCostlyAnnotation], " ")
-	n, err := strconv.ParseInt(count, 10, 64)
-	if err == nil && last == failedAt {
+	last, n := costlyFailures(cert)
+	if last == failedAt {
 		return n, nil
 	}
-	if err != nil || failures == 1 {
+	if failures == 1 {
 		n = 0
 	}
 	n++
+	notes := cert.GetAnnotations()
 	if notes == nil {
 		notes = map[string]string{}
 	}
