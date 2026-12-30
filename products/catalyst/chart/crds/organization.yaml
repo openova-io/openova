@@ -356,6 +356,14 @@ spec:
                   type: string
                   maxLength: 512
                   description: Why grow is held at the headline; empty when it is not.
+                agentPodModelProvider:
+                  type: boolean
+                  description: |-
+                    Lets the Organization's agent Pods reach four names of the
+                    model provider on port 443, by name: api.anthropic.com,
+                    platform.claude.com, claude.ai and claude.com. Absent or
+                    false: an agent Pod reaches the agent workspace's port and
+                    the cluster's DNS and nothing else.
                 owners:
                   type: array
                   minItems: 1

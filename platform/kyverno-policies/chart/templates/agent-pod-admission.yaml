@@ -1,0 +1,218 @@
+{{- /*
+agent-pod-admission.yaml - what an agent Pod may be, and what the account that
+starts agent Pods may ask for (ADR-0051, condition 3). A native admission
+policy with one binding in Deny, so it holds while the policy engine is down.
+
+The match condition is the whole reach: a request of the starter's account, or
+the creation or change of a Pod that carries, or carried, the label
+app.kubernetes.io/component: agent-pod. Every other request on a Pod is judged
+by no rule. The condition reads each field as optional, so it cannot fail on a
+Pod without labels. A deletion by anyone but the starter is left alone: the
+garbage collector and the namespace controller must be able to clean up.
+
+The form rules judge a creation only. The node agent's status writes are
+therefore never refused because a value below changed after the Pod started;
+rules 2 and 14 hold a started Pod to what was admitted.
+
+No parameter object: with failurePolicy Fail a missing one would refuse the
+requests it was meant to judge. The values are rendered into the expressions,
+and agentPods in values.yaml is the one place that names the namespace.
+
+Rollback: delete the binding first, then revert.
+Test: core/cmd/cert-manager-dynadot-webhook/agentpods, on the evaluator of the
+API server itself, one row for each property a rule forbids.
+*/ -}}
+{{- $a := .Values.agentPods -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $a.spawnerServiceAccount) -}}
+{{- fail (printf "agentPods.spawnerServiceAccount %q is not the name of a service account" $a.spawnerServiceAccount) -}}
+{{- end -}}
+{{- $own := .Values.imageVerification.localRegistryHost -}}
+{{- if and $own (not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" $own)) -}}
+{{- fail (printf "imageVerification.localRegistryHost %q is not a registry host (a name and an optional port)" $own) -}}
+{{- end -}}
+{{- $images := list -}}
+{{- range $a.images -}}
+{{- if not (regexMatch "^ghcr\\.io(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$" .) -}}
+{{- fail (printf "agentPods.images %q is not a repository at ghcr.io without a tag" .) -}}
+{{- end -}}
+{{- $images = append $images . -}}
+{{- if $own -}}
+{{- $images = append $images (printf "%s/proxy-ghcr/%s" $own (trimPrefix "ghcr.io/" .)) -}}
+{{- end -}}
+{{- end -}}
+{{- $spawner := printf "(request.userInfo.?username.orValue('').startsWith('system:serviceaccount:') && request.userInfo.?username.orValue('').endsWith(':%s'))" $a.spawnerServiceAccount -}}
+{{- $component := "metadata.?labels[?'app.kubernetes.io/component'].orValue('')" -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-pods
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/status", "pods/ephemeralcontainers", "pods/resize"]
+  matchConditions:
+    - name: starter-or-agent-pod
+      expression: >-
+        {{ $spawner }} ||
+        (request.operation != 'DELETE' &&
+        ((object != null && object.?{{ $component }} == 'agent-pod') ||
+        (oldObject != null && oldObject.?{{ $component }} == 'agent-pod')))
+  variables:
+    - name: spawner
+      expression: "{{ $spawner }}"
+    - name: created
+      expression: "request.operation == 'CREATE'"
+    - name: label
+      expression: "object == null ? '' : object.?{{ $component }}"
+    - name: oldLabel
+      expression: "oldObject == null ? '' : oldObject.?{{ $component }}"
+    - name: containers
+      expression: "object.spec.containers + object.spec.?initContainers.orValue([])"
+    - name: images
+      expression: "[{{ range $i, $r := $images }}{{ if $i }}, {{ end }}'{{ $r }}'{{ end }}]"
+  validations:
+    # 1 to 4: who may do what.
+    - expression: "!variables.created || variables.spawner"
+      message: "only the account that starts agent Pods creates a Pod with the label app.kubernetes.io/component: agent-pod"
+      reason: Forbidden
+    - expression: "request.operation != 'UPDATE' || variables.label == variables.oldLabel"
+      message: "the label app.kubernetes.io/component: agent-pod is never added, changed or removed on an existing Pod"
+      reason: Forbidden
+    - expression: "!variables.spawner || request.operation in ['CREATE', 'DELETE']"
+      message: "the account that starts agent Pods changes no existing Pod"
+      reason: Forbidden
+    - expression: "request.operation != 'DELETE' || variables.oldLabel == 'agent-pod'"
+      message: "the account that starts agent Pods deletes agent Pods only"
+      reason: Forbidden
+    # The one place that says where an agent Pod may stand.
+    - expression: >-
+        !variables.spawner ||
+        (request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':{{ $a.spawnerServiceAccount }}' &&
+        namespaceObject.metadata.?labels[?'{{ $a.namespaceLabel.key }}'].orValue('') in {{ $a.namespaceLabel.values | toJson | replace "\"" "'" }})
+      message: "agent Pods are started and deleted only in the Organization's namespace that holds the starting account"
+      reason: Forbidden
+    # From here on: the form of a new agent Pod.
+    - expression: >-
+        !variables.created ||
+        (variables.label == 'agent-pod' &&
+        object.metadata.labels.all(k, k in ['app.kubernetes.io/component', 'app.kubernetes.io/name',
+        'app.kubernetes.io/managed-by', 'agenity.org/pods-of', 'agenity.org/order', 'agenity.org/runs',
+        'catalyst.openova.io/application', 'policy.cilium.io/enforced']) &&
+        object.metadata.labels[?'app.kubernetes.io/name'].orValue('') == 'agenity-agent' &&
+        object.metadata.labels[?'agenity.org/runs'].orValue('agent') == 'agent' &&
+        object.metadata.labels[?'catalyst.openova.io/application'].orValue('agenity-agent') == 'agenity-agent')
+      message: "an agent Pod carries the label app.kubernetes.io/component: agent-pod and only the labels of an agent Pod"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        (object.spec.?serviceAccountName.orValue('default') == 'default' &&
+        object.spec.?automountServiceAccountToken.orValue(true) == false)
+      message: "an agent Pod gets no service-account token: automountServiceAccountToken is false and no service account is named"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        (object.spec.?imagePullSecrets.orValue([]).size() == 0 &&
+        variables.containers.all(c, c.?envFrom.orValue([]).size() == 0 &&
+        c.?env.orValue([]).all(e, !has(e.valueFrom))))
+      message: "an agent Pod refers to no Secret: no imagePullSecrets, no envFrom and no env valueFrom"
+      reason: Forbidden
+    # dyn: the API server's type check knows a volume as an object, not as a map,
+    # and has no type for its size limit.
+    - expression: >-
+        !variables.created ||
+        dyn(object.spec.?volumes.orValue([])).all(v, v.all(k, k in ['name', 'emptyDir']) &&
+        has(v.emptyDir) && has(v.emptyDir.sizeLimit) &&
+        quantity(v.emptyDir.sizeLimit).isGreaterThan(quantity('0')) &&
+        v.emptyDir.?medium.orValue('') in ['', 'Memory'])
+      message: "every volume of an agent Pod is an emptyDir with a sizeLimit, on disk or in memory"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        !(object.spec.?hostNetwork.orValue(false) || object.spec.?hostPID.orValue(false) ||
+        object.spec.?hostIPC.orValue(false))
+      message: "an agent Pod shares no namespace of the host: no hostNetwork, hostPID or hostIPC"
+      reason: Forbidden
+    # A probe or a hook is a call the node itself makes, to any address it names.
+    - expression: >-
+        !variables.created ||
+        variables.containers.all(c, c.?ports.orValue([]).size() == 0 &&
+        !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) && !has(c.lifecycle))
+      message: "an agent Pod opens no port: no ports, no hostPort, and no probe or lifecycle hook"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        variables.containers.all(c, variables.images.exists(r, c.image.startsWith(r) &&
+        c.image.substring(r.size()).matches('^(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?(@sha256:[a-f0-9]{64})?$') &&
+        !(c.image.substring(r.size()) in ['', ':latest'])))
+      message: "an agent Pod runs only images from the allowed sources, by a fixed tag or a digest"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        (object.spec.?securityContext.?seccompProfile.?type.orValue('') != 'Unconfined' &&
+        object.spec.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' &&
+        !object.spec.?securityContext.?seLinuxOptions.hasValue() &&
+        !object.spec.?securityContext.?windowsOptions.hasValue() &&
+        variables.containers.all(c, c.?securityContext.?privileged.orValue(false) == false &&
+        c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false &&
+        c.?securityContext.?runAsNonRoot.orValue(object.spec.?securityContext.?runAsNonRoot.orValue(false)) == true &&
+        c.?securityContext.?capabilities.?add.orValue([]).size() == 0 &&
+        c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL') &&
+        c.?securityContext.?procMount.orValue('Default') == 'Default' &&
+        c.?securityContext.?seccompProfile.?type.orValue('') != 'Unconfined' &&
+        c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' &&
+        !c.?securityContext.?seLinuxOptions.hasValue() &&
+        !c.?securityContext.?windowsOptions.hasValue()))
+      message: "an agent Pod has no privilege: not privileged, no privilege escalation, not root, all capabilities dropped and none added"
+      reason: Forbidden
+    # Rule 14: a started agent Pod stays as it was admitted.
+    - expression: >-
+        request.operation != 'UPDATE' || request.?subResource.orValue('') == 'status' ||
+        (object.spec.containers == oldObject.spec.containers &&
+        object.spec.?initContainers.orValue([]) == oldObject.spec.?initContainers.orValue([]) &&
+        object.spec.?ephemeralContainers.orValue([]) == oldObject.spec.?ephemeralContainers.orValue([]) &&
+        object.spec.?tolerations.orValue([]) == oldObject.spec.?tolerations.orValue([]))
+      message: "the containers, debug containers and tolerations of a started agent Pod never change"
+      reason: Forbidden
+    - expression: >-
+        !variables.created ||
+        (object.spec.?resourceClaims.orValue([]).size() == 0 &&
+        variables.containers.all(c, ['cpu', 'memory', 'ephemeral-storage'].all(k,
+        k in c.?resources.?limits.orValue({}) &&
+        quantity(c.resources.limits[k]).isGreaterThan(quantity('0'))) &&
+        c.resources.limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])))
+      message: "every container of an agent Pod has a limit for cpu, memory and ephemeral-storage, and for nothing else"
+      reason: Forbidden
+    # The one priority class of agent Pods: the quotas of an Organization select
+    # by it. Without it an agent would stand outside the ceiling of its plan,
+    # and with a class of the platform outside the plan itself. The Organization
+    # controller writes the class and the ceiling (agent_ceiling.go).
+    - expression: >-
+        !variables.created ||
+        (object.spec.?nodeName.orValue('') == '' &&
+        object.spec.?priorityClassName.orValue('') == 'catalyst-org-agent' &&
+        object.spec.?tolerations.orValue([]).all(t, t.?effect.orValue('') == 'NoExecute' &&
+        t.?key.orValue('') in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable']))
+      message: "an agent Pod sets no nodeName, tolerates no taint of a reserved node and has the priority class catalyst-org-agent"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-pods
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-pods
+spec:
+  policyName: agent-pods
+  validationActions: ["Deny"]

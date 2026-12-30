@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -266,6 +267,87 @@ func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]by
 	return cp
 }
 
+// agentPodExclusion is what the shared definition of the customer's components
+// added to the Policy that stamps the platform class: an agent Pod gets none.
+// The render holds the retiring releases too, whose own exclusion stood there
+// before.
+const agentPodExclusion = "orValue('') in ['agent-pod', 'per-user-pod'])"
+
+const retiringExclusion = "orValue('') in ['per-user-pod'])"
+
+// withoutAgentPodExclusion returns a copy of out with that one entry
+// undone. It fails unless the render carries it exactly once.
+func withoutAgentPodExclusion(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), agentPodExclusion)
+		cp[k] = []byte(strings.ReplaceAll(string(v), agentPodExclusion, retiringExclusion))
+	}
+	if n != 1 {
+		t.Fatalf("the agent Pods are left out of the platform scope %d times, want once", n)
+	}
+	return cp
+}
+
+// withoutAgentPodNetwork returns a copy of out without the two documents of the
+// agent Pod's network (SEC-627) and their lines in the index of the host-side
+// tree. It fails unless the shared tree and the other regions' copy carry each
+// exactly once.
+func withoutAgentPodNetwork(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := maps.Clone(out)
+	for _, dir := range []string{SharedHostAppsDir, RegionBaselineHostAppsDir} {
+		index := dir + "/kustomization.yaml"
+		for _, doc := range []string{agentPodFenceDoc, agentPodWorkspaceDoc} {
+			line := "  - " + doc + "\n"
+			if _, ok := cp[dir+"/"+doc]; !ok || strings.Count(string(cp[index]), line) != 1 {
+				t.Fatalf("%s: %s is not rendered and indexed exactly once", dir, doc)
+			}
+			delete(cp, dir+"/"+doc)
+			cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+		}
+	}
+	return cp
+}
+
+// agentCeilingEdits are the places of the synced-pods policy that name the
+// agent Pods' class beside the platform's (CTL-826), each with the text it
+// replaced.
+var agentCeilingEdits = [][2]string{
+	{OrgPlatformPriorityClassName + " or " + OrgAgentPriorityClassName + ".", OrgPlatformPriorityClassName + "."},
+	{"!(object.spec.?priorityClassName.orValue('') in ['" + OrgPlatformPriorityClassName + "', '" + OrgAgentPriorityClassName + "'])",
+		"object.spec.?priorityClassName.orValue('') != '" + OrgPlatformPriorityClassName + "'"},
+}
+
+// withoutAgentCeiling returns a copy of out without the agent Pods' ceiling
+// (CTL-826): its document, its line in the index of the boundary tree, and its
+// class in the synced-pods policy. It fails unless each of them is there.
+func withoutAgentCeiling(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const index, line = "vcluster/kustomization.yaml", "  - " + agentCeilingDoc + "\n"
+	cp := maps.Clone(out)
+	if _, ok := cp["vcluster/"+agentCeilingDoc]; !ok || strings.Count(string(cp[index]), line) != 1 {
+		t.Fatalf("%s is not rendered and indexed exactly once", agentCeilingDoc)
+	}
+	delete(cp, "vcluster/"+agentCeilingDoc)
+	cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+	for _, e := range agentCeilingEdits {
+		n := 0
+		for k, v := range cp {
+			if c := strings.Count(string(v), e[0]); c > 0 {
+				n += c
+				cp[k] = []byte(strings.ReplaceAll(string(v), e[0], e[1]))
+			}
+		}
+		if n == 0 {
+			t.Fatalf("the synced-pods policy does not say %q", e[0])
+		}
+	}
+	return cp
+}
+
 // wrapperHead is what the wrapper chart added to the virtual cluster's values:
 // the one key every value lies below.
 const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
@@ -321,8 +403,12 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 // also taken without the store's listener TLS, which came later (SEC-330);
 // withoutListenerTLS requires each of its edits. It is taken without the
 // DNS pods the egress rule for port 53 is bound to, which came later as well;
-// withoutClusterDNSPeers requires them. Last, it is taken without the wrapper
-// chart of the virtual cluster; withoutWrapperChart requires it.
+// withoutClusterDNSPeers requires them. It is taken without the wrapper chart
+// of the virtual cluster; withoutWrapperChart requires it. It is taken
+// without the exclusion of the agent Pods from the platform scope;
+// withoutAgentPodExclusion requires it. It is taken without the two documents
+// of the agent Pod's network; withoutAgentPodNetwork requires them. Last, it is
+// taken without the agent Pods' ceiling; withoutAgentCeiling requires it.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -360,7 +446,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a))))); got != c.digest {
+		if got := renderDigest(withoutAgentCeiling(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a)))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

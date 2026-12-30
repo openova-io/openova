@@ -40,6 +40,7 @@ on:
     paths:
       - 'products/chargeback/**'
       - '.github/workflows/build-chargeback.yaml'
+      - 'core/controllers/pkg/platformscope/**'
       - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
       - 'docs/contracts/commerce-offer.schema.json'
       - 'platform/virtual-machine/chart/templates/_helpers.tpl'
