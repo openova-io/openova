@@ -1,0 +1,11 @@
+{
+  "holds": "The storefront application list is the one the Blueprints give, and docs/ledger/storefront-sold-before-supported.txt names no Blueprint it did not name at the base (go run ./cmd/storefront-list in tools/guards writes the list)",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "storefront-list --check --base HEAD^1"
+      ]
+    }
+  ]
+}

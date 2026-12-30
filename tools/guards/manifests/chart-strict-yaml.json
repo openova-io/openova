@@ -1,0 +1,17 @@
+{
+  "holds": "No published chart renders a manifest in which a mapping key stands twice, at its defaults, its own value files and the values of the kit",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "chart-strict-yaml"
+      ],
+      "tree": "charts"
+    }
+  ],
+  "test": {
+    "env": {
+      "CHART_STRICT_YAML_TOOLS": "required"
+    }
+  }
+}

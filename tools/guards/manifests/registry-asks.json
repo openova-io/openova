@@ -1,0 +1,11 @@
+{
+  "holds": "Every place that talks to a registry about an image is listed, and a check asks through the one helper",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "registry-asks"
+      ]
+    }
+  ]
+}

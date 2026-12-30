@@ -1,0 +1,14 @@
+{
+  "holds": "No disruption budget of the kit keeps a Pod on its node that is not Ready",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "budget-unready -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}

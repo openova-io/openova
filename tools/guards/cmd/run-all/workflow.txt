@@ -1,0 +1,70 @@
+name: tree-guards
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tree-guards:
+    name: tree-guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@<version>
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@<version>
+        with:
+          python-version: "<version>"
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - uses: actions/setup-go@<version>
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Set up the Helm of the render of the kit
+        uses: azure/setup-helm@<version>
+        with:
+          version: <version>
+      - name: Set up the folder of that Helm
+        run: |
+          mkdir "$RUNNER_TEMP/kit-helm"
+          ln -s "$(command -v helm)" "$RUNNER_TEMP/kit-helm/helm"
+          "$RUNNER_TEMP/kit-helm/helm" version --short
+      - name: Set up the Helm of blueprint-release.yaml
+        uses: azure/setup-helm@<version>
+        with:
+          version: <version>
+      - name: Install the Kyverno CLI of the engine (pinned, checksum-verified)
+        run: |
+          version=<version>
+          sum=<version>
+          curl -fsSL -o "$RUNNER_TEMP/kyverno.tar.gz" "https://github.com/kyverno/kyverno/releases/download/${version}/kyverno-cli_${version}_linux_x86_64.tar.gz"
+          echo "${sum}  $RUNNER_TEMP/kyverno.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/kyverno-cli"
+          tar -xzf "$RUNNER_TEMP/kyverno.tar.gz" -C "$RUNNER_TEMP/kyverno-cli" kyverno
+          "$RUNNER_TEMP/kyverno-cli/kyverno" version
+      - name: Set up the commit of the known answer of provider-leaks
+        uses: actions/checkout@<version>
+        with:
+          ref: <version>
+          path: known-answer
+      - name: Set up its folder outside the checkout
+        run: mv known-answer "$RUNNER_TEMP/known-answer"
+      - name: guards
+        id: guards
+        continue-on-error: true
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: cd tools/guards && go run ./cmd/run-all
+      - name: ${{ steps.guards.outputs.verdict || 'the guards did not run to their end' }}
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.guards.outcome }}
+          VERDICT: ${{ steps.guards.outputs.verdict }}
+        run: |
+          echo "${VERDICT:-the guards did not run to their end}"
+          test "$OUTCOME" = success

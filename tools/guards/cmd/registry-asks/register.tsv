@@ -10,8 +10,8 @@ copy	7	.github/workflows/mirror-crossplane-packages.yaml	copies the provider pac
 copy	1	.github/workflows/warmup-bastion-harbor.yaml	copies the first-party images of the kit from ghcr.io to the parent registry
 copy	5	core/cmd/sovereign-ops/internal/closure/registry.go	closure-copy: the images a release lists, into the registry of an installation, and their verification there
 copy	4	scripts/harbor-proxy-cache-repair.py	by hand: reads and deletes damaged entries of a pull-through project
-copy	2	tools/guards/cmd/image-path/copy.go	origin-copy: brings a first-party image the kit pins to the parent registry
-copy	7	tools/guards/cmd/image-path/main.go	walks and fills, for the images the release carries, what a machine will pull through the parent registry
+copy	3	tools/guards/cmd/image-path/copy.go	origin-copy: brings a first-party image the kit pins to the parent registry
+copy	9	tools/guards/cmd/image-path/main.go	walks and fills, for the images the release carries, what a machine will pull through the parent registry
 release	1	products/catalyst/bootstrap/api/internal/lifecycle/release.go	HEAD of the bill of materials of a release
 origin	8	.github/actions/sign-and-attest/action.yaml	signs and verifies what the caller just pushed to ghcr.io
 origin	1	.github/workflows/agenity-build.yaml	reads the digest of the image it just pushed to ghcr.io
@@ -46,6 +46,7 @@ own	2	platform/harbor/chart/templates/proxy-cache-integrity.yaml	a registry read
 own	1	products/vm-migration/internal/controller/provider/library.go	HEAD of a disk image in the library its installation names
 own	2	scripts/drive-cutover.sh	copies one missing image from ghcr.io into the registry of an installation
 own	1	scripts/local-pack.sh	pushes charts to the registry of the local pack
+own	1	tools/guards/cmd/image-path/stub.go	the registry stand-in of the self-tests; asks nobody
 own	4	tools/guards/cmd/tofu-providers/serve.go	serves provider packages to a test; asks nobody
 node	6	infra/providers/_shared/cloudinit-control-plane.tftpl	the first machine reads the node files of its release
 node	12	scripts/check-registry-drain.sh	a throwaway cluster pulls its test images from docker.io or a public mirror of it

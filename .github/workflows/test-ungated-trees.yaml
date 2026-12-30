@@ -286,6 +286,9 @@ jobs:
         run: sh scripts/ci-runner/test-queue.sh
       - name: test-host-place.sh
         run: sh scripts/ci-runner/test-host-place.sh
+      # The poller (poll.sh): the order of its work when pull requests get a new head. Seconds.
+      - name: test-poll.sh
+        run: sh scripts/ci-runner/test-poll.sh
 
   # The common line of all check machines (light-run.sh, pick-light.sh -probe, ownci turn): which
   # machine takes the next waiting light workflow, and what happens when that machine, or the one

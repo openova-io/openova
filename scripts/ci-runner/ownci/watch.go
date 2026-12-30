@@ -110,6 +110,9 @@ func (e *entry) row() string {
 // matrix is true for a job that act expands into combinations.
 func (j *selJob) matrix() bool { return len(j.MatrixKeys) > 0 || matrixExpr.MatchString(j.Name) }
 
+// queued is true for a job whose check has a name before it runs: ownci queue posts it pending.
+func (j *selJob) queued() bool { return len(j.MatrixKeys) == 0 && !strings.Contains(j.Name, "${{") }
+
 type watcher struct {
 	p        *poster
 	logdir   string
@@ -152,6 +155,10 @@ type watcher struct {
 	diskFull []string
 	// tag names the run and this machine in the name of every log it writes (attemptTag).
 	tag string
+	// background: the statuses are posted one after another beside the reader of act's output
+	// (inOrder); posted is closed when the last one handed over has been posted.
+	background bool
+	posted     chan struct{}
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
@@ -285,7 +292,8 @@ func runWatch(args []string) error {
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
 		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try, began: time.Now().UnixMilli(),
-		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner)}
+		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner), background: true}
+	defer w.waitPosted()
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -549,7 +557,11 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 	w.entries[key] = e
 	w.order = append(w.order, key)
 	if announce {
-		w.report(e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
+		post := w.p.post
+		if w.try == 1 && j.queued() {
+			post = w.p.postNote // ownci queue has posted this check pending, and no try has changed it
+		}
+		w.reportBy(post, e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
 	}
 	return e
 }
@@ -878,24 +890,62 @@ func (w *watcher) errNote() string {
 
 // report posts the status of a context. Two workflows can have a job of the same name; their
 // statuses share the context, so it is the worst of both: failure, then pending, then success.
-func (w *watcher) report(e *entry, state, desc string) {
+func (w *watcher) report(e *entry, state, desc string) { w.reportBy(w.p.post, e, state, desc) }
+
+// reportBy is report with the way the status is posted: post, or postNote.
+func (w *watcher) reportBy(post postFunc, e *entry, state, desc string) {
+	w.inOrder(func() { w.publish(post, e.context, state, desc) })
+}
+
+// inOrder runs f after every f given before it. A status can wait an hour for GitHub's budget
+// (budgetWait); in the background it holds up neither the reader of act's output nor the time
+// limits of the jobs, which would else count the wait as the job's own time.
+func (w *watcher) inOrder(f func()) {
+	if !w.background {
+		f()
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	before, done := w.posted, make(chan struct{})
+	w.posted = done
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		f()
+	}()
+}
+
+// waitPosted returns when every status handed over so far has been posted or refused.
+func (w *watcher) waitPosted() {
+	w.mu.Lock()
+	last := w.posted
+	w.mu.Unlock()
+	if last != nil {
+		<-last
+	}
+}
+
+// publish records this workflow's part of a context and posts what the context then is.
+func (w *watcher) publish(post postFunc, context, state, desc string) {
 	dir := filepath.Join(w.logdir, "state")
 	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: the lock of this head's own log folder
 	if err == nil {
 		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
 		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
-	base := fileName(e.context)
+	base := fileName(context)
 	if state == "pending" {
 		desc = withTry(desc, w.began)
 	}
-	w.keepState(e.context, state, desc)
-	mine := []share{{e.context, w.workflow, w.began, state, desc}}
-	if w.p.postNewest(mine, w.localParts, nil) {
+	w.keepState(context, state, desc)
+	mine := []share{{context, w.workflow, w.began, state, desc}}
+	if w.p.postNewestBy(post, mine, w.localParts, nil) {
 		return
 	}
+	// Without the ledger the commit alone says which try works: that status is never left out.
 	w.reportedAlone()
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
@@ -903,7 +953,7 @@ func (w *watcher) report(e *entry, state, desc string) {
 	// a shared status is never success from one part alone. ownci restate writes it from the
 	// run's results before each ci-gate.
 	var missing []string
-	if parts := w.shared[e.context]; len(parts) > 1 {
+	if parts := w.shared[context]; len(parts) > 1 {
 		have := map[string]bool{}
 		for _, m := range matches {
 			have[strings.SplitN(filepath.Base(m), "@", 2)[1]] = true
@@ -940,7 +990,7 @@ func (w *watcher) report(e *entry, state, desc string) {
 			desc = waitsFor(desc, try)
 		}
 	}
-	if err := w.p.post(e.context, agg, desc, ""); err != nil {
+	if err := w.p.post(context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 }
@@ -1007,7 +1057,7 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 	var texts []string
 	for i := range all {
 		j := &all[i]
-		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
+		if !j.queued() {
 			continue
 		}
 		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}

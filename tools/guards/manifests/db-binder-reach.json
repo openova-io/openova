@@ -1,0 +1,14 @@
+{
+  "holds": "OpenBao reaches the database of every database-binding Job of the kit on 5432, and no such Job gives up",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "db-binder-reach -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}
