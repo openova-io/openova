@@ -18,6 +18,7 @@ import (
 	"text/template"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolegateway"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -79,7 +80,7 @@ type orgTenantTemplateData struct {
 	// AgenityHost — the per-Org agentic dashboard host
 	// (agenity.<slug>.<pool>), derived from ConsoleHost by swapping the
 	// `console.` prefix. Drives bp-agenity's httpRoute.hostnames so the
-	// chart attaches the route to cilium-gateway-console (#4180).
+	// chart attaches the route to the Organization's Gateway (#4180).
 	AgenityHost   string
 	AdminEmail    string
 	CompanyName   string
@@ -103,6 +104,10 @@ type orgTenantTemplateData struct {
 	// #7067): request = limit / the plan overcommit. Addressed from the
 	// templates as (index .Purchase "<key>").
 	Purchase map[string]purchaseShape
+
+	// The Gateway the routes parent to: consolegateway.Get.
+	Gateway          string
+	GatewayNamespace string
 }
 
 // originImageRegistry stands for an unset CATALYST_VCLUSTER_IMAGE_REGISTRY.
@@ -154,6 +159,7 @@ func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, version
 	if err != nil {
 		return nil, fmt.Errorf("render: image registry: %w", err)
 	}
+	gateway, gatewayNamespace := consolegateway.Get()
 	data := orgTenantTemplateData{
 		TenantID:              rec.OrganizationID,
 		Subdomain:             rec.Subdomain,
@@ -173,6 +179,8 @@ func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, version
 		ChartVersions:         versions,
 		VClusterImageRegistry: registry.Host,
 		Purchase:              purchaseShapes(),
+		Gateway:               gateway,
+		GatewayNamespace:      gatewayNamespace,
 	}
 
 	out := map[string]string{}
@@ -326,20 +334,20 @@ spec:
     # templates/httproute.yaml — the route that actually makes the host
     # reachable, mirroring the bp-keycloak gateway block above.
     #
-    # parentRef = cilium-gateway-console / kube-system (console-isolation
-    # #4054/#4070): wordpress.<slug>.<pool> resolves to the console-ELB
+    # parentRef = the console Gateway, CATALYST_CONSOLE_GATEWAY_* (isolation
+    # #4054/#4070: cilium-gateway-console): wordpress.<slug>.<pool> to the console-ELB
     # EIP fronting the DEDICATED console Gateway, which also carries the
     # wildcard *.<pool> TLS listener — so TLS terminates on the wildcard
     # cert and NO per-host Certificate is needed (the chart's legacy
     # ingress.tls path issued a wordpress-tls cert that sat False forever
     # because no HTTP-01 / traefik solver runs on a Cilium Sovereign).
-    # Parenting the apps cilium-gateway instead → 404 on the console ELB.
+    # With isolation, parenting the apps cilium-gateway → 404 on the console ELB.
     gateway:
       enabled: true
       host: {{.WordPressHost}}
       parentRef:
-        name: cilium-gateway-console
-        namespace: kube-system
+        name: {{.Gateway}}
+        namespace: {{.GatewayNamespace}}
         sectionName: ""
     # #7067 — the purchase is sized from the plan: limit as the chart sets
     # it, request = limit / the plan overcommit (CPU 6, memory 3), the rule
@@ -393,9 +401,9 @@ const orgTenantBPAgenity = `# bp-agenity (#4180) — the per-Organization agenti
 #   - sovereignFqdn        : the per-Org identity zone (<slug>.<pool>) the
 #                            openova-MCP derives https://console.<fqdn> from.
 #   - httpRoute.hostnames  : [agenity.<slug>.<pool>] — the per-Org host the
-#                            chart attaches to cilium-gateway-console.
-#   - httpRoute.parentRef  : cilium-gateway-console / kube-system — the
-#                            DEDICATED console Gateway carrying the
+#                            chart attaches to the console Gateway.
+#   - httpRoute.parentRef  : the console Gateway, CATALYST_CONSOLE_GATEWAY_*
+#                            (isolated: kube-system/cilium-gateway-console) carrying the
 #                            *.<pool> wildcard TLS listener (#4054/#4070);
 #                            parenting the apps cilium-gateway → envoy 404.
 #                            The wildcard listener terminates TLS so NO
@@ -485,14 +493,14 @@ spec:
       hostnames:
         - {{.AgenityHost}}
       parentRef:
-        # console-isolation (#4054/#4070): agenity.<slug>.<pool> resolves to
-        # the dedicated console-ELB EIP which fronts the ISOLATED
-        # cilium-gateway-console (NOT the apps cilium-gateway / apps-ELB).
+        # The console Gateway, CATALYST_CONSOLE_GATEWAY_*. With console-isolation
+        # (#4054/#4070) agenity.<slug>.<pool> resolves to the console-ELB EIP
+        # which fronts the ISOLATED cilium-gateway-console (NOT the apps cilium-gateway).
         # The console Gateway carries the *.<pool> wildcard TLS listener so
         # TLS terminates on the wildcard cert and no per-host Certificate is
         # needed; parenting the apps gateway → envoy 404 on the console ELB.
-        name: cilium-gateway-console
-        namespace: kube-system
+        name: {{.Gateway}}
+        namespace: {{.GatewayNamespace}}
         # sectionName omitted — the console Gateway exposes a single
         # apex-bound HTTPS listener per Org zone, matched by hostname filter.
         # The chart guards the field with a 'with' conditional.
@@ -581,8 +589,8 @@ spec:
     ingress:
       webmail:
         host: {{.MailHost}}
-        # #4307 — parent the DEDICATED cilium-gateway-console (NOT the apps
-        # cilium-gateway): mail.<slug>.<pool> resolves to the console-ELB EIP
+        # #4307 — parent the console Gateway, CATALYST_CONSOLE_GATEWAY_* (isolated:
+        # cilium-gateway-console): mail.<slug>.<pool> resolves to the console-ELB EIP
         # fronting the console Gateway, which carries the *.<pool> wildcard
         # listener. Parenting the apps gateway makes the HTTPRoute go
         # Accepted=False/NoMatchingListenerHostname → 404 despite a healthy Pod
@@ -591,8 +599,8 @@ spec:
         # here so the overlay intent is explicit and survives a chart-default
         # regression.
         parentRef:
-          name: cilium-gateway-console
-          namespace: kube-system
+          name: {{.Gateway}}
+          namespace: {{.GatewayNamespace}}
         tls:
           enabled: true
           issuer: letsencrypt-prod

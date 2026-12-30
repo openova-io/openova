@@ -868,6 +868,15 @@ spec:
             # Organization names itself, else the seeded set of the org services.
             - name: CATALYST_ORG_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            # The console's own Gateway, which the organization-controller gives
+            # an Organization's listener pair: an Organization's application
+            # routes (bp-agenity, bp-openova-mcp, the initial Applications)
+            # parent the same one. Without console isolation it is the shared
+            # cilium-gateway.
+            - name: CATALYST_CONSOLE_GATEWAY_NAME
+              value: {{ .Values.ingress.gateway.parentRef.name | default "cilium-gateway-console" | quote }}
+            - name: CATALYST_CONSOLE_GATEWAY_NAMESPACE
+              value: {{ .Values.ingress.gateway.parentRef.namespace | default "kube-system" | quote }}
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # The address, realm and client id are plain coordinates of the
             # Sovereign's own Keycloak. The client secret is no env var: the
