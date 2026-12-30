@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -44,7 +46,63 @@ type Store interface {
 // access-key-id and secret-access-key.
 type S3 struct {
 	Dir       string
-	Transport http.RoundTripper // nil: the default
+	Transport http.RoundTripper // nil: the shared one, which bounds each wait
+}
+
+// The bounds of a call to the store. A call holds the reconciler of a session
+// or a reader, so a store that cannot be reached or does not answer must end
+// it: storeDial is the wait for a connection, storeQuiet the wait for the next
+// byte in either direction, storeTries how often a request is sent. A long
+// list or body that keeps moving is never cut. A store that is silent ends a
+// request after storeTries times storeQuiet, about 30 seconds.
+const (
+	storeDial  = 5 * time.Second
+	storeQuiet = 15 * time.Second
+	storeTries = 2
+)
+
+// shared is the transport of every S3 without one of its own, made once, so
+// that the calls also share their connections.
+var shared = sync.OnceValues(func() (http.RoundTripper, error) { return boundTransport(storeDial, storeQuiet) })
+
+// boundTransport is the client's default transport with these waits.
+func boundTransport(dial, quiet time.Duration) (http.RoundTripper, error) {
+	t, err := minio.DefaultTransport(true) // its TLS settings serve an https endpoint only
+	if err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Timeout: dial, KeepAlive: 30 * time.Second}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &quietConn{Conn: c, quiet: quiet}, nil
+	}
+	t.TLSHandshakeTimeout, t.ResponseHeaderTimeout = dial, quiet
+	t.IdleConnTimeout = quiet / 2 // an idle connection is closed before its read deadline ends it
+	return t, nil
+}
+
+// quietConn ends a read or a write once nothing moved for quiet. The transport
+// waits in Read while it sends a request, so a write moves that deadline too.
+type quietConn struct {
+	net.Conn
+	quiet time.Duration
+}
+
+func (c *quietConn) Read(b []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(c.quiet)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(b)
+}
+
+func (c *quietConn) Write(b []byte) (int, error) {
+	if err := c.SetDeadline(time.Now().Add(c.quiet)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
 }
 
 func (s S3) open() (*minio.Client, string, error) {
@@ -64,8 +122,14 @@ func (s S3) open() (*minio.Client, string, error) {
 	if v["path-style"] == "true" {
 		lookup = minio.BucketLookupPath
 	}
+	transport := s.Transport
+	if transport == nil {
+		if transport, err = shared(); err != nil {
+			return nil, "", err
+		}
+	}
 	c, err := minio.New(u.Host, &minio.Options{Creds: credentials.NewStaticV4(v["access-key-id"], v["secret-access-key"], ""),
-		Secure: u.Scheme == "https", Region: v["region"], BucketLookup: lookup, Transport: s.Transport})
+		Secure: u.Scheme == "https", Region: v["region"], BucketLookup: lookup, Transport: transport, MaxRetries: storeTries})
 	return c, v["bucket"], err
 }
 

@@ -67,6 +67,7 @@ var (
 // sessRig records the kinds created and deleted, in order; it can refuse a
 // create (failCreate) or hide a stored object from the reader (hideGet).
 type sessRig struct {
+	mu                  sync.Mutex // of creates and deletes, which passes side by side write
 	c                   client.WithWatch
 	r                   *SessionReconciler
 	now                 time.Time
@@ -83,6 +84,7 @@ type sessRig struct {
 // lookups and the revokes; created holds a token's creation time where it is
 // not t0; lookFail leaves a lookup unanswered and fail refuses the revokes.
 type tokens struct {
+	mu              sync.Mutex
 	logins          map[string]map[string]string
 	created         map[string]time.Time
 	looked, revoked []string
@@ -101,6 +103,8 @@ func (k *tokens) LookupAccessor(_ context.Context, accessor string) (map[string]
 	if k.lookFail != nil {
 		return nil, time.Time{}, false, k.lookFail
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	k.looked = append(k.looked, accessor)
 	m, known := k.logins[accessor]
 	created, ok := k.created[accessor]
@@ -114,6 +118,8 @@ func (k *tokens) RevokeAccessor(_ context.Context, accessor string) error {
 	if k.fail != nil {
 		return k.fail
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	k.revoked = append(k.revoked, accessor)
 	return nil
 }
@@ -145,7 +151,9 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 				if kindOf(o) == g.failCreate {
 					return errors.New("refused")
 				}
+				g.mu.Lock()
 				g.creates = append(g.creates, kindOf(o))
+				g.mu.Unlock()
 				return c.Create(ctx, o, opts...)
 			},
 			Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
@@ -153,7 +161,9 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 				if do := (&client.DeleteOptions{}).ApplyOptions(opts); do.GracePeriodSeconds != nil && *do.GracePeriodSeconds == 0 {
 					kind += " at once"
 				}
+				g.mu.Lock()
 				g.deletes = append(g.deletes, kind)
+				g.mu.Unlock()
 				return c.Delete(ctx, o, opts...)
 			},
 		}).Build()

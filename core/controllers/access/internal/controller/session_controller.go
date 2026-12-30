@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -93,7 +94,17 @@ type SessionReconciler struct {
 	indexing *sync.WaitGroup
 	// sealing holds a *sealTries per session whose seal is refused.
 	sealing sync.Map
+	// accessors holds, by token accessor, the UID of the session that takes it
+	// or took it, until that session is final: two passes side by side, or one
+	// on a cache that lags, never take one accessor for two sessions.
+	accessors sync.Map
 }
+
+// sessionWorkers is how many sessions are reconciled side by side. A session
+// whose store, OpenBao or event stream does not answer holds its worker until
+// the call ends, and the others go on. The queue never gives one session to
+// two workers.
+const sessionWorkers = 4
 
 // sealTries is what the passes of one seal remember of each other. It is lost
 // at a restart, and only makes the next leader wait once more.
@@ -109,6 +120,8 @@ const indexWait = 30 * time.Second
 
 // recordingGrace is how long the store may refuse a session's chunks before
 // the session ends recording-failed; the agent gives up after the same time.
+// It is also how long, from the session's creation, the store may refuse the
+// reminder without which the session does not start.
 // sealRetry is the first wait before a seal the store refused is tried again,
 // sealRetryMax the longest one (sealWait). A manifest is also built twice,
 // sealRetry apart, before it is written.
@@ -205,6 +218,10 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if final {
 		r.Ingest.Forget(s.UID)
 		r.forgetDecisions(string(s.UID))
+		r.accessors.Range(func(accessor, _ any) bool {
+			r.accessors.CompareAndDelete(accessor, s.UID)
+			return true
+		})
 	}
 	if final && controllerutil.RemoveFinalizer(&s, SessionFinalizer) {
 		err = r.Update(ctx, &s)
@@ -354,6 +371,13 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 			due := recording.ChunkLock(s.CreationTimestamp.Time, days)
 			if err := recording.Remind(ctx, r.Store, due, recording.Reminder{Prefix: prefix, SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name,
 				Organization: recording.Organization(prefix), Target: s.Spec.TargetRef.Name, ReviewerGroups: groups, KeepDays: days}); err != nil {
+				// The call itself may have waited long: the clock is read again.
+				if failed := r.Now(); failed.Sub(s.CreationTimestamp.Time) >= recordingGrace {
+					meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, Reason: "StoreFailing",
+						Message: "the session did not start, as the store does not take its recording: " + err.Error(), LastTransitionTime: metav1.NewTime(failed)})
+					end(s, accessv1.EndRecordingFailed, failed)
+					return nil
+				}
 				return fmt.Errorf("session %s: the removal of its recording is not stored: %w", client.ObjectKeyFromObject(s), err)
 			}
 			r.Remover.Expect(due)
@@ -735,7 +759,16 @@ func (r *SessionReconciler) take(ctx context.Context, s *accessv1.AccessSession,
 			return nil
 		}
 	}
-	return r.adopt(ctx, s, reported, now)
+	// The status of a session that takes the accessor at this moment does not
+	// say so yet. Whether it keeps it is not known, so this one asks again.
+	if holder, held := r.accessors.LoadOrStore(reported, s.UID); held && holder != s.UID {
+		return fmt.Errorf("session %s: the token accessor its pod reports is being taken by another session", client.ObjectKeyFromObject(s))
+	}
+	err := r.adopt(ctx, s, reported, now)
+	if s.Status.TokenAccessor != reported {
+		r.accessors.CompareAndDelete(reported, s.UID)
+	}
+	return err
 }
 
 // adopt keeps the accessor a session's pod reports only once OpenBao names it
@@ -1120,9 +1153,12 @@ func (r *SessionReconciler) expire(ctx context.Context, s *accessv1.AccessSessio
 }
 
 // SetupWithManager watches sessions, the session pods, grants, targets and the
-// reports of the internal port; no ticker.
+// reports of the internal port; no ticker. sessionWorkers sessions are
+// reconciled at once, so what the passes share is locked: Signals, Ingest,
+// Remover, sealing and accessors.
 func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("accesssession").
+		WithOptions(controller.Options{MaxConcurrentReconciles: sessionWorkers}).
 		For(&accessv1.AccessSession{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(sessionOfPod)).
 		Watches(&accessv1.AccessGrant{}, handler.EnqueueRequestsFromMapFunc(r.sessionsOf(func(s *accessv1.AccessSession) string {
