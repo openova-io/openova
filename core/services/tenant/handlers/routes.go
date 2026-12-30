@@ -82,7 +82,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
-	mux.HandleFunc("GET /tenant/orgs/{id}/backing-services", deprecatedAlias("/api/organizations/{id}/backing-services", h.ListBackingServices))
+	// The backing-services alias had no caller left; it is retired in exchange
+	// for the owned-organizations route below (BSS-623): the storefront back
+	// end keeps its number of routes.
 
 	// Internal — unauthenticated service-to-service lookups. Expected to be
 	// reachable only via the in-cluster service IP (no gateway / ingress),
