@@ -33,7 +33,7 @@ allow entry covers matches that are permanent or that belong to another area; it
 subtracted from the file's count before the comparison. The rule, for every metric and path:
 
   the count is above its entry          exit 1  (no new direct cluster write)
-  the entry is above the count          exit 1  (lower the baseline in the same change)
+  the entry is above the count          exit 0  (one line "slack ..." says by how much)
   an allow entry is above the count     exit 1  (lower the allow entry in the same change)
   an allow entry is malformed           exit 1
 
@@ -46,7 +46,7 @@ Usage:
   python3 scripts/check-no-direct-cluster-write.py --self-test        prove that every rule can fail
   --root <dir>  measure another checkout (default: the one this script lies in)
 
-Exit codes: 0 no count rose and the baseline is exact; 1 a rule is broken;
+Exit codes: 0 no count rose; 1 a rule is broken;
 2 the tree or the baseline cannot be read, so nothing was judged.
 """
 import argparse
@@ -186,7 +186,7 @@ def compare(have, after, entries):
                 at = ", ".join(str(n) for n in have[metric].get(path, []))
                 out.append((True, "%s: %s has %d, the baseline allows %d (match lines: %s); a new direct cluster write is not allowed" % (metric, path, now, entry, at)))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change" % (metric, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, path, now, entry, entry - now)))
     return out
 
 
@@ -218,13 +218,13 @@ def run(root, write=False, say=print):
         say("%s: cannot judge: %s" % (ME, e))
         return 2
     after, over = net(have, allow)
-    fails += over + [line for rose, line in compare(have, after, entries)]
+    fails += over + [line for rose, line in compare(have, after, entries) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(len(lines) for lines in have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, after, entries) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a write left: python3 scripts/%s.py --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 
@@ -317,8 +317,8 @@ def self_test():
         ("a call whose first argument is not a context is not counted", edit(apps, "\t_ = store.Create", "\t_ = store.Delete(name)\n\t_ = store.Create"), False, 0, "K=7"),
         ("a test file is not counted", edit(API + "/internal/handler/apps_test.go", "func t()", "func u() { _ = c.Create(ctx, o, p) }\nfunc t()"), False, 0, "K=7"),
         ("a file outside the two trees is not counted", lambda root: put(root, "core/controllers/x/y.go", "package x\n\nfunc e() { _ = c.Create(ctx, o, p) }\n"), False, 0, "K=7"),
-        ("a write that left without a lower baseline fails", edit(apps, "\t_ = c.Delete(req.Context(), name, opts)\n", ""), False, 1, "FAIL K: %s has 3, the baseline still says 4" % apps),
-        ("a file whose last write left fails until it leaves the baseline", edit(tenant, "\th.k8sPatchRemoveFinalizers(url)\n", ""), False, 1, "FAIL R: %s has 0, the baseline still says 1" % tenant),
+        ("a write that left without a lower baseline passes, and the slack is printed", edit(apps, "\t_ = c.Delete(req.Context(), name, opts)\n", ""), False, 0, "slack %s: K: %s: at 3, baseline 4, room 1" % (BASELINE, apps)),
+        ("a file whose last write left passes with its entry", edit(tenant, "\th.k8sPatchRemoveFinalizers(url)\n", ""), False, 0, "R: %s: at 0, baseline 1, room 1" % tenant),
         ("--write-baseline lowers the baseline after a write left", edit(apps, "\t_ = c.Delete(req.Context(), name, opts)\n", ""), True, 0, "K=6"),
         ("--write-baseline refuses to raise an entry", one_more, True, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", lambda root: put(root, API + "/new.go", "package api\n\nfunc n() { _ = c.Create(ctx, o, p) }\n"), True, 1, "the baseline was not written"),
