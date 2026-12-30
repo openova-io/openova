@@ -70466,3 +70466,36 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A change of an Organization reaches its regions in its normal time while a move of a Primary runs. Before, seen at an install of two regions: a delete waited 33 minutes, because Continuum renewed its lease every 20 to 30 seconds by a commit that the GitOps engine took for a new revision of the Organization's source, and the Organization's intent never caught up with the newest one. When done a lease renewal makes no revision that the engine has to apply, and a delete during a move reaches both regions within its normal time."
+- id: CTL-638
+  title: "Continuum writes to a Sovereign's Git server with an identity of its own that carries only the rights it needs"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [CTL-635]
+  touches:
+  - core/controllers/continuum/**
+  - core/controllers/organization/internal/iacbootstrap/**
+  - core/controllers/pkg/gitwrite/**
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
+  - products/catalyst/bootstrap/api/internal/crossregion/**
+  - products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml
+  - products/continuum/chart/**
+  - scripts/secret-guard-baselines/secret-object-register.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Continuum of every region commits to the Sovereign's Git server as a robot of its own, whose token can write the repositories Continuum writes and nothing else. Before: Continuum shares the Git access of the control plane. When done a region that follows holds only Continuum's own token, and the register entry of that copy is closed by this task."
