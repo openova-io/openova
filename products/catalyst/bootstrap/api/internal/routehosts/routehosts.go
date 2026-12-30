@@ -36,6 +36,17 @@ var hostKeys = map[string]bool{"host": true, "hosts": true, "hostname": true, "h
 // ownHostKeys always name a host the chart serves itself.
 var ownHostKeys = map[string]bool{"publicHost": true, "webmailHost": true, "adminHost": true}
 
+// ownHostPaths are the parameters of one chart that become the host of its own
+// route although neither their name nor their block says so: bp-netbird serves
+// its management domain when httproute.hostname is empty, and bp-cortex the
+// hostname of an endpoint when route.host is.
+var ownHostPaths = map[string]bool{
+	"netbird.management.domain": true, "openova.endpoints.hostname": true,
+}
+
+// index is the place in a list, as a parameter's path writes it.
+var index = regexp.MustCompile(`\[\d+\]`)
+
 // routeBlocks are the values blocks of a chart's OWN route, in lower case. A
 // host anywhere else is one the chart calls or announces (smtp.host,
 // postgresql.host, egress.hosts), and only the console's name is refused there.
@@ -81,7 +92,7 @@ func refusalAt(path string, v interface{}, kind hostKind, inRoute bool, o Owners
 			}
 			kind := noHost
 			switch {
-			case ownHostKeys[k], hostKeys[k] && inRoute:
+			case ownHostKeys[k], hostKeys[k] && inRoute, ownHostPaths[index.ReplaceAllString(at, "")]:
 				kind = servedHost
 			case hostKeys[k]:
 				kind = namedHost
@@ -132,7 +143,7 @@ func (o Owners) refuse(raw string, kind hostKind) string {
 		return "a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end."
 	}
 	installation := normalHost(o.Installation)
-	if orgslug.Reserved(o.Namespace) {
+	if orgslug.PlatformNamespace(o.Namespace) {
 		return "" // a namespace of the platform: the admission policy judges it
 	}
 	// The platform's names come first: a zone that is, or holds, the Sovereign's

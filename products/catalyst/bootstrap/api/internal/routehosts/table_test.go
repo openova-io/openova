@@ -88,10 +88,16 @@ func TestRefusalReadsTheRouteOfTheChart(t *testing.T) {
 	for _, path := range []string{
 		"host", "gateway.host", "route.host", "ingress.host", "ingress.hostname", "ingress.webmail.host",
 		"webmail.adminRoute.host", "netbird.httproute.hostname", "publish.hostname", "mail.adminHost",
+		"netbird.management.domain",
 	} {
 		if got := Refusal(m(path, platformHost), tableOwners()); !strings.Contains(got, path) {
 			t.Errorf("%s: %q, want a refusal that names it", path, got)
 		}
+	}
+	endpoints := map[string]interface{}{"openova": map[string]interface{}{"endpoints": []interface{}{
+		map[string]interface{}{"name": "a"}, map[string]interface{}{"hostname": platformHost}}}}
+	if got := Refusal(endpoints, tableOwners()); !strings.Contains(got, "openova.endpoints[1].hostname") {
+		t.Errorf("the host of an endpoint: %q, want a refusal that names it", got)
 	}
 	for _, path := range []string{"smtp.host", "postgresql.host", "powerdns.host", "database.external.host", "egress.hosts"} {
 		if got := Refusal(m(path, platformHost), tableOwners()); got != "" {
@@ -100,6 +106,15 @@ func TestRefusalReadsTheRouteOfTheChart(t *testing.T) {
 		if got := Refusal(m(path, "console.cloud.example"), tableOwners()); got == "" {
 			t.Errorf("%s names a console and is not refused", path)
 		}
+	}
+	// An Organization that has a word reserved for new ones since before the rule.
+	older := tableOwners()
+	older.Namespace, older.ConsoleHost = "docs", "console.docs.orgs.example"
+	if got := Refusal(m("gateway.host", platformHost), older); !strings.Contains(got, "platform") {
+		t.Errorf("a host of the platform for the Organization docs: %q, want a refusal", got)
+	}
+	if got := Refusal(m("gateway.host", "blog.docs.orgs.example"), older); got != "" {
+		t.Errorf("its own host for the Organization docs: %q, want none", got)
 	}
 	// The Organization's zone is not registered yet: its first Application.
 	first := tableOwners()
