@@ -207,12 +207,10 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $pivot }}-{{
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Namespace }}}]
 {{- end }}
 {{- /*
-Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
-the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
-by name here), restarts the tool server (by name above), reads the further
-regions' kubeconfigs (by name above), lists Secrets, Deployments, DaemonSets
-and Pods, gets cloud-controller-status (custody proof, bring-up wait) and lists
-the nodes (which one still uploads its etcd snapshots with the replaced key; a
+Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes the parent's access (ServiceAccount
+and token by name above, ClusterRoleBinding by name here), restarts the tool server (by name above), reads the further
+regions' kubeconfigs (by name above), lists Secrets, Deployments, DaemonSets and Pods, gets cloud-controller-status
+(custody proof, bring-up wait) and lists the nodes (which one still uploads its etcd snapshots with the replaced key; a
 rotation does the same). In a peer region it acts with that region's credential.
 */}}
 ---

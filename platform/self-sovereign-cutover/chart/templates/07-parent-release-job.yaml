@@ -1,10 +1,9 @@
 {{- /*
 Step 07 - parent-release (SOV-435).
 
-The command is parent-release of the platform's sovereign-ops image
-(core/cmd/sovereign-ops/internal/release). It runs after ownership-pivot and
-before egress-block-test, and ends the parent's hold on the Sovereign in five
-sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
+The command is parent-release of the platform's sovereign-ops image (core/cmd/sovereign-ops/internal/release). It runs
+after ownership-pivot and before egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it
+records in the cutover's status ConfigMap (release.<name>: done):
 
   credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
                      no key and reads one of the Sovereign in every region's
@@ -27,14 +26,11 @@ sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
                      for the cutover's retry and its trigger until the chain is
                      complete: custodyBundleDeletionOwed records the deletion.
 
-A failure before release-call leaves the hand-over where it was, and a repeat
-run continues from the first sub-step that does not hold. The step reads the
-bootstrap cloud key through the API server into memory (the Secret is in
-flux-system) and the peer regions' kubeconfigs from the optional Secret of
-secondaryRegions.kubeconfigSecretName; every other value comes from OpenBao,
-logged in with the token of audience openbao of the sovereign-ops
-ServiceAccount (rbac.yaml). Its last line is the result line
-{"command","result","evidence","error"}; exit 75 means a transient failure.
+A failure before release-call leaves the hand-over where it was, and a repeat run continues from the first sub-step that
+does not hold. The step reads the bootstrap cloud key through the API server into memory (the Secret is in flux-system)
+and the peer regions' kubeconfigs from the optional Secret of secondaryRegions.kubeconfigSecretName; every other value
+comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml). Its
+last line is the result line {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
 {{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
 {{- if le (int .Values.stepTimeouts.parentReleaseSeconds) 0 }}
