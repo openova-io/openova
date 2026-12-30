@@ -1665,8 +1665,8 @@ cmd_joined() {
   bad="$(jq -rn --slurpfile p "$1" --slurpfile r "$2" '
     def rank: {"PASS": 0, "SKIP": 1, "FAIL": 2}[tostring] // -1;       # an unknown word is better than no result
     def counted: group_by([.journey, .id, .name, .status]) | map({key: (.[0] | [.journey, .id, .name, .status] | map(tostring) | join(" ")), value: length}) | from_entries;
-    # What part two adds to: every other field of the run is one of part one. The first five are the partial record alone.
-    ["part", "regions", "region_ips", "logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
+    # What part two adds to: every other field of the run is one of part one. The first seven are the partial record alone.
+    ["part", "regions", "region_ips", "logins", "organization_namespaces", "peer_logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
     | $p[0] as $p | $r[0] as $r | [$r.checks[]?] as $checks | ([$r.steps[]?] | counted) as $steps
     | (if $p.part != "one" then "the first file is not a partial record of part one" else empty end),
       (if $r | has("part") then "the record is a partial one" else empty end),
@@ -2089,6 +2089,9 @@ STUB
   joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
   joins 'del(.part) | .finished_at = "b" | .checks += [{id: "SOV-G05", status: "PASS"}] | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'
   ok $? "joined: the record with every check and step of part one, more of part two and two checks that got worse is accepted"
+  jq '. + {regions: ["r-1"], region_ips: {}, logins: {}, organization_namespaces: {"r-1": []}, peer_logins: {}, unmet_needs: []}' "$p" > "$T/part/alone.json"
+  jq 'del(.part)' "$p" > "$T/part/r.json"; ( cmd_joined "$T/part/alone.json" "$T/part/r.json" ) > "$T/part/out" 2>&1
+  ok $? "joined: the fields that only the partial record holds are not missed in the one record"
   u=''
   for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
     'del(.part) | .suite_git_sha = "0b"' 'del(.part) | .artifacts.release = "sha256:2"' 'del(.part) | del(.checks[0])' \
