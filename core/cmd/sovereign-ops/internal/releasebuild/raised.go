@@ -140,12 +140,12 @@ func (c *raise) versionsAt(ctx context.Context, commit string) (chartVersions, e
 	return v, nil
 }
 
-// resolve asks the registry with ask, and takes an image the registry does not
-// hold when it is built after the merge. Every other answer stands.
+// resolve asks the registry with ask, and takes an image the registry answers
+// 404 for when it is built after the merge. Every other answer stands.
 func (c *raise) resolve(ask func(context.Context, ref) (string, error)) func(context.Context, ref) (string, error) {
 	return func(ctx context.Context, r ref) (string, error) {
 		digest, err := ask(ctx, r)
-		if err == nil || !c.notHeld(ctx, r, err) {
+		if !errors.Is(err, imageorigin.ErrNotHeld) {
 			return digest, err
 		}
 		b, why := c.built(ctx, r)
@@ -155,21 +155,6 @@ func (c *raise) resolve(ask func(context.Context, ref) (string, error)) func(con
 		c.later = append(c.later, fmt.Sprintf("%s: is built after the merge (%s, from %s)", r, b.workflow, b.file))
 		return "", nil
 	}
-}
-
-// notHeld says whether the answer err means that the registry does not hold r:
-// a 404, or a 403 for a repository the base names nowhere, because ghcr.io
-// refuses the token of a package that was never published with 403. Of a package
-// the base names, a 403 is a fault of the login and stands.
-func (c *raise) notHeld(ctx context.Context, r ref, err error) bool {
-	if errors.Is(err, imageorigin.ErrNotHeld) {
-		return true
-	}
-	if !strings.HasSuffix(err.Error(), "answered 403 Forbidden") {
-		return false
-	}
-	named, gitErr := c.baseNames(ctx, r.Repo)
-	return gitErr == nil && !named
 }
 
 // baseNames says whether a file of the base, prose aside, holds text as a word.
@@ -224,8 +209,9 @@ func (c *raise) built(ctx context.Context, r ref) (imageBuild, error) {
 }
 
 // builtByDigest is built for an image named by its digest. The list must hold
-// that digest, the change must bring it into the build file, and a push that
-// changes the build file must start the workflow.
+// that digest, the change must bring it into the build file, and a push to main
+// that changes the build file must start the workflow. A path filter with an
+// exclusion is not judged, so it counts as one that does not start it.
 func (c *raise) builtByDigest(ctx context.Context, r ref) (imageBuild, error) {
 	builds := c.builds[r.Host+"/"+r.Repo+"@"+r.Digest]
 	if len(builds) == 0 {
@@ -250,13 +236,18 @@ func (c *raise) builtByDigest(ctx context.Context, r ref) (imageBuild, error) {
 	}
 	// The key "on" is a boolean in YAML 1.1, so it is read as "true".
 	var w struct {
-		On struct{ Push struct{ Paths []string } } `json:"true"`
+		On struct {
+			Push struct{ Branches, Paths []string }
+		} `json:"true"`
 	}
 	if err := yaml.Unmarshal(text, &w); err != nil {
 		return b, fmt.Errorf("%s: %w", b.workflow, err)
 	}
-	if !slices.Contains(w.On.Push.Paths, path.Dir(b.file)+"/**") {
-		return b, fmt.Errorf("a push that changes %s does not start %s", b.file, b.workflow)
+	push := w.On.Push
+	if len(push.Branches) > 0 && !slices.Contains(push.Branches, "main") ||
+		!slices.Contains(push.Paths, path.Dir(b.file)+"/**") ||
+		slices.ContainsFunc(push.Paths, func(p string) bool { return strings.HasPrefix(p, "!") }) {
+		return b, fmt.Errorf("a push to main that changes %s does not start %s for certain", b.file, b.workflow)
 	}
 	return b, nil
 }

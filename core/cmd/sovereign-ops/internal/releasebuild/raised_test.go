@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,7 +90,18 @@ func TestChartCheckOfAPullRequest(t *testing.T) {
 			}
 		}
 	}
-	refused := errors.New("the token service https://ghcr.io/token answered 403 Forbidden")
+	// starts makes on.push of the workflow that publishes the model.
+	starts := func(push string) func(string) {
+		return and(model(modelDigest), func(tree string) { write(t, tree, modelWorkflow, "on:\n  push:\n"+push) })
+	}
+	remove := func(name string) func(string) {
+		return func(tree string) {
+			if err := os.Remove(filepath.Join(tree, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const paths, notStarted = "    paths:\n      - 'tools/models/**'\n", "a push to main that changes " + modelFile + " does not start " + modelWorkflow
 	aside := filepath.Join(t.TempDir(), "chart")
 	move := func(from, to string) {
 		if err := os.Rename(from, to); err != nil {
@@ -119,20 +128,24 @@ func TestChartCheckOfAPullRequest(t *testing.T) {
 			base: func(tree string) { write(t, tree, "clusters/other.yaml", "image: ghcr.io/openova-io/gamma:0.3.10\n") }},
 		{name: "a digest its build file states", pass: true, want: "ghcr.io/openova-io/model@" + modelDigest + ": is built after the merge (" + modelWorkflow + ", from " + modelFile + ")",
 			head: model(modelDigest)},
-		{name: "the package was never published, so the registry refuses it", pass: true, want: "ghcr.io/openova-io/model@" + modelDigest + ": is built after the merge", head: model(modelDigest), answer: refused},
+		{name: "a push to main starts the workflow of the digest", pass: true, want: "ghcr.io/openova-io/model@" + modelDigest + ": is built after the merge",
+			head: starts("    branches: [main]\n" + paths)},
 
 		{name: "a digest with a typing mistake", want: "no build file of the tree states this one", head: model(dg("8"))},
-		{name: "a refused digest that no build file states", want: "answered 403 Forbidden (and it is not built after the merge: a digest", head: model(dg("8")), answer: refused},
+		{name: "an answer for a digest that is not 404", want: "ghcr.io/openova-io/model@" + modelDigest + ": the token service answered 403 Forbidden", head: model(modelDigest), answer: errors.New("the token service answered 403 Forbidden")},
 		{name: "the base states the digest", want: "the base names this digest already", head: model(modelDigest),
 			base: func(tree string) { write(t, tree, modelFile, modelDigest) }},
 		{name: "a list written after the checkout", want: "the change does not state this digest in " + modelFile,
 			head:  and(model(modelDigest), func(tree string) { write(t, tree, modelFile, "{}") }),
 			later: func(tree string) { write(t, tree, modelFile, modelDigest) }},
-		{name: "a merge does not start the workflow of the digest", want: "a push that changes " + modelFile + " does not start " + modelWorkflow,
+		{name: "a merge does not start the workflow of the digest", want: notStarted,
 			head: and(model(modelDigest), func(tree string) {
 				write(t, tree, modelWorkflow, "on:\n  pull_request:\n    paths:\n      - 'tools/models/**'\n  push:\n    paths:\n      - 'other/**'\n")
 			})},
-		{name: "a refused read of a package the base names", want: "ghcr.io/openova-io/gamma:0.3.1: the token service https://ghcr.io/token answered 403 Forbidden", head: raiseApp, answer: refused},
+		{name: "the workflow of the digest starts on another branch", want: notStarted, head: starts("    branches: [other]\n" + paths)},
+		{name: "the workflow of the digest leaves its list out", want: notStarted, head: starts(paths + "      - '!" + modelFile + "'\n")},
+		{name: "the list of the digest is not in the change", want: "show HEAD:./" + modelFile, head: and(model(modelDigest), remove(modelFile))},
+		{name: "the workflow of the digest is not in the tree", want: modelWorkflow + ": no such file", head: and(model(modelDigest), remove(modelWorkflow))},
 		{name: "the chart has the version at the base", want: "the base has this version already",
 			head: func(tree string) { write(t, tree, "platform/gamma/main.go", "package main\n") }},
 		{name: "another file of the base names the version", want: "the base names it already", head: raiseApp,
@@ -215,29 +228,17 @@ func TestChartCheckNeedsItsBaseAndTheBuilds(t *testing.T) {
 	}
 }
 
-// A registry that refuses the token of a package gives the answer that notHeld
-// reads: the words are those of the package imageorigin.
-func TestARefusedPackageIsReadFromTheAnswerOfTheAsker(t *testing.T) {
+// A base that git cannot search is no proof that the base does not name the image.
+func TestAnImageStaysAProblemWhenTheBaseCannotBeSearched(t *testing.T) {
 	tree := raisedTree(t)
 	commit(t, tree)
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		if q.URL.Path == "/token" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Www-Authenticate", `Bearer realm="`+srv.URL+`/token",service="s",scope="p"`)
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer srv.Close()
-	rs := &resolver{imageorigin.New(imageorigin.Transport{Parent: "parent.invalid"}, nil)}
-	rs.Base = func(string) string { return srv.URL }
-	c := raise{tree: tree, base: "HEAD"}
-	for repo, want := range map[string]bool{"openova-io/model": true, "openova-io/gamma": false} {
-		r := ref{Host: "ghcr.io", Repo: repo, Tag: "1"}
-		_, err := rs.Resolve(t.Context(), r)
-		if err == nil || c.notHeld(t.Context(), r, err) != want {
-			t.Errorf("%s: %v; want not held: %v", repo, err, want)
+	model := "ghcr.io/openova-io/model@" + modelDigest
+	c := raise{tree: tree, base: "no-such-commit", after: chartVersions{app: "0.3.1"},
+		builds: map[string][]imageBuild{"ghcr.io/openova-io/gamma": {{}}, model: {{}}}}
+	resolve := c.resolve(func(context.Context, ref) (string, error) { return "", imageorigin.ErrNotHeld })
+	for _, r := range []ref{{Host: "ghcr.io", Repo: "openova-io/gamma", Tag: "0.3.1"}, {Host: "ghcr.io", Repo: "openova-io/model", Digest: modelDigest}} {
+		if _, err := resolve(t.Context(), r); !errors.Is(err, imageorigin.ErrNotHeld) || !strings.Contains(err.Error(), "grep") || len(c.later) != 0 {
+			t.Errorf("%s: %v, %q", r, err, c.later)
 		}
 	}
 }
