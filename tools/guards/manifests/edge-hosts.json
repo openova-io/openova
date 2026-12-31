@@ -1,0 +1,25 @@
+{
+  "holds": "Every public hostname the primary region's edge routes is routed by the secondary region's edge",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "cd \"$GITHUB_WORKSPACE\"",
+        "export IMAGE_PATH_BIN=\"$(command -v image-path)\"",
+        "mkdir \"$RUNNER_TEMP/edge-primary\" \"$RUNNER_TEMP/edge-secondary\"",
+        "KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-primary.env \\",
+        "  KIT_RENDER_DIR=\"$RUNNER_TEMP/edge-primary\" bash scripts/check-freshprov-image-registry.sh --list-images > /dev/null",
+        "KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env \\",
+        "  KIT_RENDER_DIR=\"$RUNNER_TEMP/edge-secondary\" bash scripts/check-freshprov-image-registry.sh --list-images > /dev/null",
+        "edge-hosts -primary \"$RUNNER_TEMP/edge-primary\" -secondary \"$RUNNER_TEMP/edge-secondary\""
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    }
+  ]
+}

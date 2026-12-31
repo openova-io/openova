@@ -5,7 +5,7 @@
 #
 # Cases 1 to 9 use real git repositories: the environment of the rendered Gitea
 # container, the rendered hooks in the folder it names, and the git command
-# Gitea 1.22 runs for a push mirror (services/mirror/mirror_push.go).
+# Gitea runs for a push mirror (services/mirror/mirror_push.go).
 #
 # Cases:
 #   1. a follower that is behind is filled

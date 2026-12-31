@@ -69,7 +69,7 @@ func leaseBody(t *testing.T, l transition.LeaseFile) []byte {
 	return b
 }
 
-func record(from, to, outcome string) *transition.Record {
+func moveRecord(from, to, outcome string) *transition.Record {
 	return &transition.Record{ID: from + "-to-" + to, From: from, To: to, StartedAt: oldMark, Outcome: outcome}
 }
 
@@ -78,7 +78,7 @@ func held(by string, at time.Time, rec *transition.Record) transition.LeaseFile 
 }
 
 // The group moved before: main holds the released record of the move back to A.
-var movedBefore = transition.LeaseFile{TTLSeconds: 60, Transition: record(regionB, regionA, transition.OutcomeConverged)}
+var movedBefore = transition.LeaseFile{TTLSeconds: 60, Transition: moveRecord(regionB, regionA, transition.OutcomeConverged)}
 
 // handOverWorld is wp with its primary in A and B declared, and both regions'
 // Continuum. aOld, bOld: that region still runs the version before.
@@ -145,7 +145,7 @@ func (w *handOverWorld) commitsOn(key string) (n int) {
 // whichever region ticks first, the move is made once, with the token.
 func TestHandOver_AMoveDuringTheUpgradeKeepsItsToken(t *testing.T) {
 	inFlight := func(t *testing.T, w *handOverWorld) { // A began the move and committed its first step
-		w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, record(regionA, regionB, transition.OutcomeTransitioning)))
+		w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, moveRecord(regionA, regionB, transition.OutcomeTransitioning)))
 		w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionB, regionB)
 	}
 	for _, tc := range []struct {
@@ -207,7 +207,7 @@ func TestHandOver_AMoveDuringTheUpgradeKeepsItsToken(t *testing.T) {
 // and the condition and one log line say why.
 func TestHandOver_WithoutALeaseOnTheBranchAnUnexplainedStateStandsStill(t *testing.T) {
 	mark := transition.HandOverMark("acme--dr-wp", handOverClock)
-	behind := held(regionA, handOverClock, record(regionA, regionB, transition.OutcomeTransitioning))
+	behind := held(regionA, handOverClock, moveRecord(regionA, regionB, transition.OutcomeTransitioning))
 	behind.HandedOver = oldMark
 	branchOf := func(l transition.LeaseFile) func(*testing.T, *handOverWorld) {
 		return func(t *testing.T, w *handOverWorld) { w.store.files[branchLease] = leaseBody(t, l) }
@@ -366,7 +366,7 @@ func TestHandOver_AfterARollbackAMoveThatDoesNotStartIsNotHealthy(t *testing.T) 
 // Primary back ends it, and the next move hands the lease over.
 func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 	w := newHandOverWorld(t, false, false, false)
-	w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, record(regionA, regionB, transition.OutcomeTransitioning)))
+	w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, moveRecord(regionA, regionB, transition.OutcomeTransitioning)))
 	w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionB, regionB)
 	for i := 0; i < 360; i++ { // an hour in which Flux applies nothing
 		for _, c := range w.order {
@@ -400,7 +400,7 @@ func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
 
 // oldMove is a move A to B of long ago, with the steps it had finished.
 func oldMove(outcome string, loss bool, done ...string) *transition.Record {
-	r := record(regionA, regionB, outcome)
+	r := moveRecord(regionA, regionB, outcome)
 	r.LossMode = loss
 	if !loss {
 		r.Tokens = map[string]string{"acme/wp": "tok-of-long-ago"}

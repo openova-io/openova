@@ -63,16 +63,23 @@ room() {
   fi
   # While an install check runs (it holds host.lock), the light workflows leave it room: on
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
-  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
-  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
-  # ci-runner-1 at load 29 on 16 cores with 10 places).
-  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
-  max_light="${OWNCI_MAX_LIGHT:-10}"
+  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6, or
+  # OWNCI_MAX_LIGHT when that is less) light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
+  # Without an install, no new light workflow at a 1-minute load of twice the machine's cores or more:
+  # one number for all machines (32) let the load of one with 8 cores reach 35, and Go's 15-minute limit ended
+  # the race suite of the acceptance tests there. OWNCI_MAX_LOAD (/etc/ownci/machine.env) wins. The common
+  # line judges a machine by this same line (pick-light.sh -probe).
+  max_load="${OWNCI_MAX_LOAD:-$((2 * $(nproc)))}"
+  # And no more light workflows at once than half the machine's cores, at least 2: a Go job starts as many
+  # compile processes as the machine has cores, and the load shows them too late. Five of them with cold
+  # caches started on 8 cores at load 6.7 and brought it to 89. OWNCI_MAX_LIGHT wins in the same way.
+  max_light="${OWNCI_MAX_LIGHT:-$(($(nproc) / 2))}"
+  [ -n "${OWNCI_MAX_LIGHT:-}" ] || [ "$max_light" -ge 2 ] || max_light=2
   exec 4> "$HOST_LOCK"
   if ! flock -n 4; then
     max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-16}"
-    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-6}"
+    [ "$max_light" -le 6 ] || max_light=6
+    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-$max_light}"
   else
     flock -u 4
   fi
@@ -109,7 +116,7 @@ room() {
   if [ -n "$heavy_others" ]; then
     [ -z "$cap" ] || return 1
     [ "$running" -le "$heavy_others" ] || return 1
-  elif [ -n "$cap" ]; then
+  elif [ -n "$cap" ] && [ "$cap" -lt "$max_light" ]; then
     max_light=$((cap + 1))
   fi
   # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
@@ -157,6 +164,48 @@ admit() {
   flock -u 5
   exec 5>&-
   return "$admit_rc"
+}
+
+# wait_lock <name> <what> <command>...: waits until <command> takes a lock of this machine. A workflow
+# that was admitted and waits here holds no place: its running ticket goes, and the machine starts
+# another one. The waiters of a lock have tickets of their own ($QD/lock-waits/<name>), and only the first
+# one, in the order of the queue, tries. It takes its place back at once, not through a second
+# admission: one that holds a lock and waits for a place could wait for ever behind others that hold
+# the places and wait for its lock. So the machine runs, for a while, at most one workflow over its
+# limit for each lock that was waited for. The mark of a heavy workflow stays: few others may start
+# meanwhile, as when it runs. elsewhere (run-workflow.sh) ends a workflow that another machine can take.
+# shellcheck disable=SC2154 # as above
+wait_lock() {
+  lock_line="$QD/lock-waits/$1"
+  lock_what="$2"
+  shift 2
+  mkdir -p "$lock_line"
+  lock_ticket="$lock_line/${ticket##*/}"
+  : > "$lock_ticket"
+  gave_back=0
+  until [ "$(first_ticket "$lock_line")" = "${ticket##*/}" ] && "$@"; do
+    elsewhere "$lock_what"
+    if [ "$gave_back" = 0 ]; then
+      echo "run-workflow: $wf waits for $lock_what on this machine and gives its place back meanwhile"
+      rm -f "$QD/running/$$"
+      gave_back=1
+    fi
+    sleep 3
+  done
+  [ "$gave_back" = 0 ] || : > "$QD/running/$$"
+  rm -f "$lock_ticket"
+}
+
+# lock_folder <folder>: takes the lock that is a folder with the pid of its holder; a holder that is
+# gone frees it.
+lock_folder() {
+  if ! mkdir "$1" 2> /dev/null; then
+    o="$(cat "$1/pid" 2> /dev/null)"
+    [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null || return 1
+    rm -rf "$1"
+    mkdir "$1" 2> /dev/null || return 1
+  fi
+  echo "$$" > "$1/pid"
 }
 
 # wait_turn waits until this workflow is admitted, or until it gives its place up (moved: the

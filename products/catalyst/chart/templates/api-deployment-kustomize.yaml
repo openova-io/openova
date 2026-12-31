@@ -418,17 +418,16 @@ spec:
             # allowedPlatformNamespaces (see network-policies/
             # baseline-catalyst-system.yaml) so no extra CNP is needed.
             - name: CATALYST_NATS_URL
-              # G105 #2697 default flipped to the syncer-mangled name —
-              # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
-              # and the host's `nats-system` namespace no longer exists.
-              value: '{{ .Values.catalystApi.natsURL | default "nats://nats-jetstream.nats-system.svc.cluster.local:4222" }}'
+              # The default of api-deployment.yaml as a literal: nothing
+              # renders a Helm expression in this file (SVC-652).
+              value: nats://nats-jetstream.nats-system.svc.cluster.local:4222
             # CATALYST_ACCESS_BROKER_URL (ACC-204) — the twin of the entry in
-            # api-deployment.yaml, by the same expression: the internal
+            # api-deployment.yaml, its default as a literal: the internal
             # listener of the access broker (bp-guacamole's access-controller,
             # port 8081) that the finding disposition route forwards to.
             # Egress: rule 3e of network-policies/baseline-catalyst-system.yaml.
             - name: CATALYST_ACCESS_BROKER_URL
-              value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
+              value: http://access-controller.guacamole.svc.cluster.local:8081
             # CATALYST_K8SCACHE_KUBECONFIGS_DIR — issue #321. Directory
             # the k8scache.Factory reads kubeconfigs from at startup.
             # The data-plane SharedInformerFactory opens one informer
@@ -647,6 +646,13 @@ spec:
             # Organization names; this mothership writes them centrally.
             - name: CATALYST_ORG_DNS
               value: "central"
+            # The console's own Gateway, which an Organization's application
+            # routes parent to: here the Gateway catalyst-api named before
+            # these variables existed (see api-deployment.yaml).
+            - name: CATALYST_CONSOLE_GATEWAY_NAME
+              value: "cilium-gateway-console"
+            - name: CATALYST_CONSOLE_GATEWAY_NAMESPACE
+              value: "kube-system"
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # CATALYST_KC_ADDR — Keycloak base URL. Defaults to in-cluster
             # service FQDN in code; override here for non-standard Sovereign
@@ -848,6 +854,10 @@ spec:
             # never a cutover subject, so no independence proof calls the
             # internal Organization route here.
             - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
+              value: ""
+            # The hours a Sovereign stands complete before its parent lets go
+            # (ADR-0061); a parent runs no cutover and holds nothing.
+            - name: CATALYST_CUTOVER_RELEASE_AFTER_HOURS
               value: ""
             # SOVEREIGN_FQDN — Sovereign's public FQDN. The /auth/handover
             # validator (auth_handover.go) reads this to compute the expected

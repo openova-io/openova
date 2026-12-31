@@ -68,6 +68,7 @@ func runSettle(args []string) error {
 	}
 	ex := contextSet(*exclude)
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	p.maxWait = 0 // poll.sh calls this itself and must go on: a spent budget refuses it at once
 	gate := func() error { return postVerdict(p, "ci-gate", ex) }
 	return settle(p, *dir, sharedContexts(all), ex, time.Now().Add(-*limit).UnixMilli(), gate)
 }

@@ -1,0 +1,81 @@
+{
+  "calls": [
+    {
+      "name": "let in",
+      "line": "2026-12-06T12:40:01.25Z {\"time\":\"2026-12-06T12:40:01.249Z\",\"level\":\"INFO\",\"msg\":\"signed call of the parent\",\"caller\":\"parent\",\"route\":\"/api/v1/sovereign/secondary-kubeconfig\",\"status\":201,\"outcome\":\"let-in\"}",
+      "at": "2026-12-06T12:40:01.25Z",
+      "route": "/api/v1/sovereign/secondary-kubeconfig",
+      "status": 201,
+      "outcome": "let-in"
+    },
+    {
+      "name": "refused",
+      "line": "2026-12-06T12:40:02Z {\"time\":\"2026-12-06T12:40:02Z\",\"level\":\"INFO\",\"msg\":\"signed call of the parent\",\"caller\":\"parent\",\"route\":\"/api/v1/internal/jobs/import\",\"status\":401,\"outcome\":\"refused\"}",
+      "at": "2026-12-06T12:40:02Z",
+      "route": "/api/v1/internal/jobs/import",
+      "status": 401,
+      "outcome": "refused"
+    },
+    {
+      "name": "called, not served",
+      "line": "2026-12-06T12:40:03Z {\"time\":\"2026-12-06T12:40:03Z\",\"level\":\"INFO\",\"msg\":\"signed call of the parent\",\"caller\":\"parent\",\"route\":\"/api/v1/handover/tofu-archive\",\"status\":503,\"outcome\":\"not-served\"}",
+      "at": "2026-12-06T12:40:03Z",
+      "route": "/api/v1/handover/tofu-archive",
+      "status": 503,
+      "outcome": "not-served"
+    }
+  ],
+  "no_calls": [
+    {
+      "name": "a stranger's GET in the access log",
+      "line": "2026-12-06T12:40:01Z 2026/12/06 12:40:01 INFO http method=GET path=/api/v1/internal/jobs/import proto=HTTP/1.1 status=405 bytes=0 elapsedMs=0 remote=198.51.100.7:4431"
+    },
+    {
+      "name": "a child's region in the access log",
+      "line": "2026-12-06T12:40:01Z 2026/12/06 12:40:01 INFO http method=POST path=/api/v1/sovereign/secondary-kubeconfig proto=HTTP/1.1 status=201 bytes=30 elapsedMs=12 remote=198.51.100.7:4431"
+    },
+    {
+      "name": "the refusal of a call that nobody signed",
+      "line": "2026-12-06T12:40:01Z {\"time\":\"2026-12-06T12:40:01Z\",\"level\":\"WARN\",\"msg\":\"hand-over call refused\",\"purpose\":\"handover-jobs-import\",\"path\":\"/api/v1/internal/jobs/import\",\"status\":401,\"error\":\"missing-parent-token\",\"reason\":null}"
+    },
+    {
+      "name": "the line as the path of an access line",
+      "line": "2026-12-06T12:40:01Z 2026/12/06 12:40:01 INFO http method=GET path=\"/x {\\\"msg\\\":\\\"signed call of the parent\\\",\\\"caller\\\":\\\"parent\\\",\\\"route\\\":\\\"/api/v1/internal/jobs/import\\\",\\\"status\\\":201,\\\"outcome\\\":\\\"let-in\\\"}\" proto=HTTP/1.1 status=404 bytes=0 elapsedMs=0 remote=198.51.100.7:4431"
+    },
+    {
+      "name": "the line as a value of another JSON line",
+      "line": "2026-12-06T12:40:01Z {\"time\":\"2026-12-06T12:40:01Z\",\"level\":\"INFO\",\"msg\":\"lookup\",\"name\":\"{\\\"msg\\\":\\\"signed call of the parent\\\",\\\"caller\\\":\\\"parent\\\",\\\"status\\\":201,\\\"outcome\\\":\\\"let-in\\\"}\"}"
+    },
+    {
+      "name": "another caller",
+      "line": "2026-12-06T12:40:01Z {\"time\":\"2026-12-06T12:40:01Z\",\"level\":\"INFO\",\"msg\":\"signed call of the parent\",\"caller\":\"child\",\"route\":\"/api/v1/internal/jobs/import\",\"status\":201,\"outcome\":\"let-in\"}"
+    },
+    {
+      "name": "a line that is cut",
+      "line": "2026-12-06T12:40:01Z {\"time\":\"2026-12-06T12:40:01Z\",\"level\":\"INFO\",\"msg\":\"signed call of the parent\",\"caller\":\"parent\""
+    },
+    {
+      "name": "no time",
+      "line": "x {\"msg\":\"signed call of the parent\",\"caller\":\"parent\",\"route\":\"/api/v1/internal/jobs/import\",\"status\":201,\"outcome\":\"let-in\"}"
+    },
+    {
+      "name": "the refusal for the key as a value of another JSON line",
+      "line": "2026-12-06T12:40:04Z {\"level\":\"INFO\",\"msg\":\"lookup\",\"name\":\"{\\\"time\\\":\\\"2026-12-06T12:40:04Z\\\",\\\"level\\\":\\\"WARN\\\",\\\"msg\\\":\\\"hand-over call refused\\\",\\\"purpose\\\":\\\"handover-jobs-import\\\",\\\"path\\\":\\\"/api/v1/internal/jobs/import\\\",\\\"status\\\":503,\\\"error\\\":\\\"parent-key-unavailable\\\",\\\"reason\\\":\\\"no file\\\"}\"}"
+    },
+    {
+      "name": "the refusal for the key as the path of an access line",
+      "line": "2026-12-06T12:40:04Z 2026/12/06 12:40:04 INFO http method=GET path=\"/x {\\\"time\\\":\\\"2026-12-06T12:40:04Z\\\",\\\"level\\\":\\\"WARN\\\",\\\"msg\\\":\\\"hand-over call refused\\\",\\\"purpose\\\":\\\"handover-jobs-import\\\",\\\"path\\\":\\\"/api/v1/internal/jobs/import\\\",\\\"status\\\":503,\\\"error\\\":\\\"parent-key-unavailable\\\",\\\"reason\\\":\\\"no file\\\"}\" proto=HTTP/1.1 status=404 bytes=0 elapsedMs=0 remote=198.51.100.7:4431"
+    },
+    {
+      "name": "another line with the key's error",
+      "line": "2026-12-06T12:40:04Z {\"time\":\"2026-12-06T12:40:04Z\",\"level\":\"WARN\",\"msg\":\"lookup\",\"purpose\":\"handover-jobs-import\",\"path\":\"/api/v1/internal/jobs/import\",\"status\":503,\"error\":\"parent-key-unavailable\",\"reason\":\"no file\"}"
+    }
+  ],
+  "unknown": [
+    {
+      "name": "the parent's key could not be read",
+      "line": "2026-12-06T12:40:04.5Z {\"time\":\"2026-12-06T12:40:04Z\",\"level\":\"WARN\",\"msg\":\"hand-over call refused\",\"purpose\":\"handover-jobs-import\",\"path\":\"/api/v1/internal/jobs/import\",\"status\":503,\"error\":\"parent-key-unavailable\",\"reason\":\"no file\"}",
+      "at": "2026-12-06T12:40:04.5Z"
+    }
+  ]
+}

@@ -67,16 +67,17 @@ func TestTreeAndBaseline(t *testing.T) {
 	if err != nil || files != 2 || len(found) != 2 {
 		t.Fatalf("files %d, found %v, err %v", files, found, err)
 	}
-	if got := judge(found, nil); len(got) != 2 || !strings.Contains(got[0], "platform/a/chart/templates/job.yaml") || !strings.Contains(got[0], "[2]") {
+	if got, _ := judge(found, nil); len(got) != 2 || !strings.Contains(got[0], "platform/a/chart/templates/job.yaml") || !strings.Contains(got[0], "[2]") {
 		t.Fatalf("without a baseline: %v", got)
 	}
 	allow := []allowance{{Path: "platform/a/chart/templates/job.yaml", Rule: "header", Count: 1}, {Path: "products/b/c/chart/files/run.sh", Rule: "basic", Count: 1}}
-	if got := judge(found, allow); len(got) != 0 {
-		t.Fatalf("with the baseline: %v", got)
+	if got, slack := judge(found, allow); len(got)+len(slack) != 0 {
+		t.Fatalf("with the baseline: %v %v", got, slack)
 	}
 	allow[0].Count = 2
-	if got := judge(found, allow); len(got) != 1 || !strings.Contains(got[0], "lower it") {
-		t.Fatalf("a baseline above the tree: %v", got)
+	const room = "job.yaml header: at 1, baseline 2, room 1"
+	if got, slack := judge(found, allow); len(got) != 0 || len(slack) != 1 || !strings.Contains(slack[0], room) {
+		t.Fatalf("a baseline above the tree passes and names its room: %v %v", got, slack)
 	}
 }
 

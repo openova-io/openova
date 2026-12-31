@@ -9,14 +9,22 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 )
+
+// DroppedAnnotation is the time at which the pull Secret was left without a
+// login of the origin registry. The Sovereign's report of its parent's access
+// reads it with the Secret's metadata alone (parentaccess.DroppedAnnotation of
+// catalyst-api).
+const DroppedAnnotation = "catalyst.openova.io/origin-login-dropped-at"
 
 // Drop removes the login of ORIGIN_REGISTRY_HOST from the pull Secret
 // (REGISTRY_PULL_SECRET) of each region, so nothing the Sovereign keeps can
 // sign in to its origin. An entry named after the origin that holds the login of
 // LOCAL_REGISTRY_HOST stays: it is how a Pod whose image keeps its public name
 // signs in to the Sovereign's own registry (bp-harbor's pull robot). A region
-// without the Secret, or whose Secret has no origin login, is left as it is.
+// without the Secret is left as it is; a Secret that has no origin login keeps
+// its data. Every Secret looked at carries DroppedAnnotation afterwards.
 // ORIGIN_REGISTRY_HOST is a required key: empty only when SOVEREIGN_CONSUME is
 // local, a Sovereign that names no origin and so keeps no login of it.
 func Drop(ctx context.Context, k Kubectl, varsNS, varsName, secretNS string, regions []Region) ([]string, error) {
@@ -67,7 +75,7 @@ func dropOne(ctx context.Context, k Kubectl, r Region, ns, name, origin, local s
 	data, _ := obj["data"].(map[string]any)
 	enc, _ := data[".dockerconfigjson"].(string)
 	if enc == "" {
-		return fmt.Sprintf("%s/%s holds no .dockerconfigjson", ns, name), nil
+		return fmt.Sprintf("%s/%s holds no .dockerconfigjson", ns, name), markDropped(ctx, k, r, obj)
 	}
 	raw, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
@@ -86,15 +94,32 @@ func dropOne(ctx context.Context, k Kubectl, r Region, ns, name, origin, local s
 		}
 	}
 	if len(removed) == 0 {
-		return fmt.Sprintf("%s/%s holds no login of %s", ns, name, origin), nil
+		return fmt.Sprintf("%s/%s holds no login of %s", ns, name, origin), markDropped(ctx, k, r, obj)
 	}
 	raw, _ = json.Marshal(cfg)
 	data[".dockerconfigjson"] = base64.StdEncoding.EncodeToString(raw)
-	body, _ := json.Marshal(obj)
-	if _, err := k(ctx, r.Kubeconfig, body, "replace", "-f", "-"); err != nil {
-		return "", err
+	return fmt.Sprintf("removed the login of %s from %s/%s", origin, ns, name), markDropped(ctx, k, r, obj)
+}
+
+// markDropped writes the Secret back with the time of now on it: the removal
+// and its record are one write.
+func markDropped(ctx context.Context, k Kubectl, r Region, obj map[string]any) error {
+	meta, ok := obj["metadata"].(map[string]any)
+	if !ok {
+		return errors.New("the pull Secret has no metadata")
 	}
-	return fmt.Sprintf("removed the login of %s from %s/%s", origin, ns, name), nil
+	notes, ok := meta["annotations"].(map[string]any)
+	if !ok {
+		notes = map[string]any{}
+		meta["annotations"] = notes
+	}
+	notes[DroppedAnnotation] = time.Now().UTC().Format(time.RFC3339)
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	_, err = k(ctx, r.Kubeconfig, body, "replace", "-f", "-")
+	return err
 }
 
 // registryHost is the host of a registry address or auths key: scheme and

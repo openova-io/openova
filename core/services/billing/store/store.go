@@ -197,8 +197,9 @@ type Settings struct {
 // PromoCode grants a credit amount to the customer when redeemed.
 //
 // Soft-delete semantics (#91): DeletedAt is non-null when an admin retired the
-// code. Retired codes:
-//   - Are excluded from ListPromoCodes output
+// code; RevokedBy names the admin who did. Retired codes:
+//   - Are excluded from ListPromoCodes output, and stay in the operator's
+//     voucher list (ListPromoCodesWithRevoked)
 //   - Cannot be redeemed (RedeemPromoCode returns "promo code not found")
 //   - Still resolve by GetPromoCode only if the caller explicitly asks — the
 //     public surface treats them as absent
@@ -220,6 +221,11 @@ type PromoCode struct {
 	TimesRedeemed  int        `json:"times_redeemed"`
 	CreatedAt      time.Time  `json:"created_at"`
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	// RevokedBy is the person who retired the code: the email of their
+	// verified token, or its subject where the token carries no email.
+	// Empty while the code is live, and on a code retired before the
+	// person was recorded.
+	RevokedBy string `json:"revoked_by,omitempty"`
 }
 
 // CreditLedger tracks credit transactions per customer.
@@ -324,9 +330,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		)`,
 		// #91 — soft-delete column. A non-null deleted_at means the admin
 		// retired the code; the row stays for FK integrity (promo_redemptions
-		// + orders.promo_code both reference it) but the code is hidden from
-		// listings and rejected by RedeemPromoCode.
+		// + orders.promo_code both reference it) but the code is rejected by
+		// RedeemPromoCode.
 		`ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`,
+		// BSS-608 — the person who retired the code, beside the time. Empty
+		// = live, or retired before this column existed.
+		`ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS revoked_by TEXT NOT NULL DEFAULT ''`,
 		// #5223 (UAT row 72) — plan-tier targeting. The BSS Vouchers
 		// issuance form carries a plan tier (catalog plan slug); persisted
 		// here so the voucher list can render it. Empty = credit-only.
@@ -740,8 +749,8 @@ func (s *Store) UpdateSettings(ctx context.Context, st *Settings) error {
 // ---------------------------------------------------------------------------
 
 // GetPromoCode returns a live promo code by code string, or nil if not found
-// OR soft-deleted. Callers that need to audit retired codes must use a
-// dedicated admin-scope method (none exists yet — add when the need appears).
+// OR soft-deleted. The operator's view of retired codes is
+// ListPromoCodesWithRevoked.
 // #91: filtering `deleted_at IS NULL` here means every non-admin lookup
 // (redemption, checkout UI, public Stripe coupons) ignores tombstones.
 func (s *Store) GetPromoCode(ctx context.Context, code string) (*PromoCode, error) {
@@ -767,7 +776,7 @@ func (s *Store) GetPromoCode(ctx context.Context, code string) (*PromoCode, erro
 // UpsertPromoCode creates or updates a promo code.
 //
 // #91 — an upsert of an existing (code, deleted_at IS NOT NULL) row
-// resurrects the promo by clearing deleted_at. This matches the admin mental
+// resurrects the promo by clearing deleted_at and revoked_by. This matches the admin mental
 // model: "creating" a code that already exists should be idempotent and
 // un-delete the tombstone rather than silently failing because of the PK.
 func (s *Store) UpsertPromoCode(ctx context.Context, p *PromoCode) error {
@@ -780,24 +789,37 @@ func (s *Store) UpsertPromoCode(ctx context.Context, p *PromoCode) error {
 		     plan_tier = EXCLUDED.plan_tier,
 		     active = EXCLUDED.active,
 		     max_redemptions = EXCLUDED.max_redemptions,
-		     deleted_at = NULL`,
+		     deleted_at = NULL,
+		     revoked_by = ''`,
 		p.Code, p.CreditOMR, p.Description, p.PlanTier, p.Active, p.MaxRedemptions,
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert promo %s: %w", p.Code, err)
 	}
+	// The stored row is live now. Callers echo p, whose fields may come from
+	// a request body.
+	p.DeletedAt, p.RevokedBy = nil, ""
 	return nil
 }
 
 // ListPromoCodes returns all live promo codes (soft-deleted rows excluded).
-// #91 — the admin promo list must mirror what a customer can see during
-// checkout; including tombstones here would produce a UI where "delete"
-// appears to do nothing.
+// #91 — the admin promo list has no state column, so including tombstones
+// here would produce a UI where "delete" appears to do nothing.
 func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at
-		 FROM promo_codes WHERE deleted_at IS NULL ORDER BY created_at DESC`,
-	)
+	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
+		 FROM promo_codes WHERE deleted_at IS NULL ORDER BY created_at DESC`)
+}
+
+// ListPromoCodesWithRevoked returns every promo code, the retired ones with
+// the time (DeletedAt) and the person (RevokedBy). It is the operator's
+// voucher list, which shows the state of each row (BSS-608).
+func (s *Store) ListPromoCodesWithRevoked(ctx context.Context) ([]PromoCode, error) {
+	return s.queryPromoCodes(ctx, `SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
+		 FROM promo_codes ORDER BY created_at DESC`)
+}
+
+func (s *Store) queryPromoCodes(ctx context.Context, query string) ([]PromoCode, error) {
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("store: list promos: %w", err)
 	}
@@ -806,7 +828,7 @@ func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
 	for rows.Next() {
 		var p PromoCode
 		var deletedAt sql.NullTime
-		if err := rows.Scan(&p.Code, &p.CreditOMR, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt); err != nil {
+		if err := rows.Scan(&p.Code, &p.CreditOMR, &p.Description, &p.PlanTier, &p.Active, &p.MaxRedemptions, &p.TimesRedeemed, &p.CreatedAt, &deletedAt, &p.RevokedBy); err != nil {
 			return nil, err
 		}
 		if deletedAt.Valid {
@@ -832,6 +854,7 @@ func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
 //   - The promo_codes row stays. deleted_at is set to now() and active is
 //     flipped to false (defence-in-depth: any code path that checks
 //     `active` without checking `deleted_at` still treats it as dead).
+//     revoked_by names the person, in the same statement as the time.
 //   - promo_redemptions rows are untouched — historical usage remains
 //     visible and the FK stays intact.
 //   - orders.promo_code values still resolve against this row, which is how
@@ -840,10 +863,10 @@ func (s *Store) ListPromoCodes(ctx context.Context) ([]PromoCode, error) {
 //
 // Returns sql.ErrNoRows when no matching live code exists — matches the
 // previous caller contract so handlers keep returning 404 correctly.
-func (s *Store) DeletePromoCode(ctx context.Context, code string) error {
+func (s *Store) DeletePromoCode(ctx context.Context, code, revokedBy string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE promo_codes SET deleted_at = now(), active = false
-		 WHERE code = $1 AND deleted_at IS NULL`, code,
+		`UPDATE promo_codes SET deleted_at = now(), active = false, revoked_by = $2
+		 WHERE code = $1 AND deleted_at IS NULL`, code, revokedBy,
 	)
 	if err != nil {
 		return fmt.Errorf("store: soft-delete promo %s: %w", code, err)

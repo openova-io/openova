@@ -124,6 +124,34 @@ func TestTransitionFields_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestTransitionFields_PeerStandby(t *testing.T) {
+	objs, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TransitionFields{Primary: "hw-a", PeerStandby: true}
+	if n, err := SetTransitionFields(objs, want); err != nil || n != 1 {
+		t.Fatalf("set: %d %v", n, err)
+	}
+	if n, err := SetTransitionFields(objs, want); err != nil || n != 0 {
+		t.Fatalf("a second set must change nothing: %d %v", n, err)
+	}
+	out, _ := Marshal(objs)
+	if !strings.Contains(string(out), "peerStandby: true") {
+		t.Fatalf("field not written:\n%s", out)
+	}
+	again, _ := Parse(out)
+	if f, ok, err := ReadTransitionFields(again); err != nil || !ok || f != want {
+		t.Fatalf("read back: %+v %v %v", f, ok, err)
+	}
+	if n, err := SetTransitionFields(again, TransitionFields{Primary: "hw-a"}); err != nil || n != 1 {
+		t.Fatalf("clear: %d %v", n, err)
+	}
+	if out, _ = Marshal(again); strings.Contains(string(out), "peerStandby") {
+		t.Fatalf("false must remove the key:\n%s", out)
+	}
+}
+
 func TestPaths(t *testing.T) {
 	if AppPath("hw-a", "wp") != "regions/hw-a/apps/wp.yaml" {
 		t.Fatal(AppPath("hw-a", "wp"))

@@ -142,14 +142,31 @@ export PATH="$TMP/bin:$PATH"
 bao version >/dev/null || die "bao does not run"
 printf 'tries = 2\ntimeout = 10\n' > "$TMP/wgetrc"; export WGETRC="$TMP/wgetrc"
 
-# ── two free port pairs (a dev server also binds port+1) ──────────────────
-open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-for _ in $(seq 40); do
-  PA=$(( 20000 + RANDOM % 30000 )); PB=$(( PA + 10 ))
-  open "$PA" || open "$((PA + 1))" || open "$PB" || open "$((PB + 1))" || break
-done
+# ── the two dev servers ───────────────────────────────────────────────────
+# devserver <a|b>: starts one and sets URL to its address. It binds port 0, so
+# the kernel assigns the port at the bind and two runs on one machine never
+# share one. Its own log names the port: the banner prints port 0 as the
+# listener's address, and the assigned port + 1 as its cluster address (when
+# that one is taken the server serves on without it). Each server writes its
+# root token to a file of its own, whatever BAO_TOKEN_PATH the caller has set.
+devserver() {
+  local pid port="" log="$TMP/dev-$1.log"
+  mkdir -p "$TMP/home-$1"
+  HOME="$TMP/home-$1" BAO_TOKEN_PATH="$TMP/home-$1/token" bao server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:0 > "$log" 2>&1 & pid=$!; PIDS+=("$pid")
+  for _ in $(seq 120); do
+    kill -0 "$pid" 2>/dev/null || die "the dev server $1 ended"
+    port="$(sed -n 's/^ *Listener 1: tcp (addr: "127\.0\.0\.1:0", cluster address: "127\.0\.0\.1:\([0-9]*\)".*/\1/p' "$log")"
+    if [ -n "$port" ]; then
+      URL="http://127.0.0.1:$((port - 1))"
+      if curl -s -o /dev/null --max-time 5 "$URL/v1/sys/health"; then return 0; fi
+    fi
+    sleep 0.5
+  done
+  die "the dev server $1 did not come up (cluster port in its log: '${port:-none}')"
+}
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
-AURL="http://127.0.0.1:$PA"; BURL="http://127.0.0.1:$PB"
+devserver a; AURL="$URL"
+devserver b; BURL="$URL"
 # A peer is named by its TLS listener: a fresh install renders stage tls.
 host() { printf 'https://openbao-%s.openbao.svc.cluster.local:8202' "$1"; }
 
@@ -367,19 +384,12 @@ setup() {  # $1 address $2 desired dir: what the self-initialisation leaves behi
 reconcile() {  # $1 address $2 desired dir
   mint openbao openbao-config > "$TMP/sa-config.jwt"
   BAO_ADDR="$1" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 MAX_TICKS=1 \
-    BAO_CACERT="$TMP/listener-ca.crt" CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
+    BAO_CACERT="$TMP/listener-ca.crt" CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" PAYLOAD_FILE="$TMP/payload.json" \
     timeout 120 sh "$OB/files/openbao-config-reconcile.sh" >> "$TMP/reconcile.log" 2>&1 || true
 }
-mkdir -p "$TMP/home-a" "$TMP/home-b"
 # The dev servers listen plain on loopback, so the CA file the reconciler
 # requires is never read; the TLS path is the chart render's (pki-render).
 : > "$TMP/listener-ca.crt"
-HOME="$TMP/home-a" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
-HOME="$TMP/home-b" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
-for u in "$AURL" "$BURL"; do
-  for _ in $(seq 120); do curl -s -o /dev/null --max-time 5 "$u/v1/sys/health" && break; sleep 0.5; done
-  curl -s -o /dev/null --max-time 5 "$u/v1/sys/health" || die "the dev server at $u did not come up"
-done
 setup "$AURL" "$TMP/desired-A"; setup "$BURL" "$TMP/desired-B"
 reconcile "$AURL" "$TMP/desired-A"; reconcile "$BURL" "$TMP/desired-B"; reconcile "$AURL" "$TMP/desired-A"
 curl -sf "${RT[@]}" "$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme" >/dev/null || die "B's reconciler did not write role secrets-birth-acme on jwt-peer-$A"
@@ -478,7 +488,7 @@ waits5() {
 ROLE5="$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme"
 curl -sf "${RT[@]}" "$ROLE5" | jq -c .data > "$TMP/role5.json"
 curl -sf "${RT[@]}" -X DELETE "$ROLE5" || l5="$l5 role-kept"
-echo "http://127.0.0.1:$((PB + 5))" > "$PEER5"
+echo "http://127.0.0.1:1" > "$PEER5"  # nothing answers: the kernel never assigns port 1
 ( export PATH="$TMP/late-peer:$PATH" LOGIN_WAIT_SECONDS=1; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://peer.invalid" ) & p5=$!; PIDS+=("$p5")
 waits5 "its store does not answer at http://peer.invalid" || l5="$l5 no-wait-unreachable"
 echo "$BURL" > "$PEER5.new"; mv "$PEER5.new" "$PEER5"

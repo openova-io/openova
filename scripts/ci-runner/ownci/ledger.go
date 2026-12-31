@@ -374,6 +374,9 @@ func contextState(parts []share, others map[string]string, own string) (string, 
 	return agg, desc
 }
 
+// postFunc writes one status: context, state, description, target URL.
+type postFunc func(context, state, description, targetURL string) error
+
 // convergeTries bounds the posts of one report while other runs keep writing the same contexts.
 const convergeTries = 5
 
@@ -382,6 +385,11 @@ const convergeTries = 5
 // it whether the ledger has them or not; only filters what is posted (nil: everything). False:
 // the ledger did not answer before anything was posted, the caller posts what it knows itself.
 func (p *poster) postNewest(mine []share, others func(context string) map[string]string, only func(context string, parts []share) bool) bool {
+	return p.postNewestBy(p.post, mine, others, only)
+}
+
+// postNewestBy is postNewest with the way each status is posted: post, or postNote.
+func (p *poster) postNewestBy(post postFunc, mine []share, others func(context string) map[string]string, only func(context string, parts []share) bool) bool {
 	if p.led == nil || len(mine) == 0 {
 		return false
 	}
@@ -415,7 +423,7 @@ func (p *poster) postNewest(mine []share, others func(context string) map[string
 			if posted[c] == state+"\t"+desc {
 				continue
 			}
-			if err := p.post(c, state, desc, ""); err != nil {
+			if err := post(c, state, desc, ""); err != nil {
 				fmt.Fprintln(os.Stderr, "ownci:", err) // ownci restate posts it again (restate.go)
 				continue
 			}

@@ -8,7 +8,7 @@
 //	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
-//	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
+//	ownci supersede  marks an old head as superseded: its ci-gate becomes error
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
 //	ownci turn    which machine takes the next waiting light workflow, across the machines (light-run.sh; turn.go)
@@ -19,7 +19,7 @@
 //	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)
 //	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
 //	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
-//	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
+//	ownci flight   the local flight store in /dev/shm: put, get, end, expire (sovereign-lifecycle.sh, run-workflow.sh, poll.sh; flight.go)
 //	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
 //	ownci installs  the install checks of host-jobs.txt, or those a pull request changes the own inputs of (installs.go)
 //

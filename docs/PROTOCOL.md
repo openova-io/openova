@@ -587,7 +587,7 @@ The conclusion both sessions share: work waited, waiting made joining, and joini
 |---|---|---|
 | 1 | **A task begins as an issue.** | One issue is one task is one pull request. A program makes the plan row from the issue (identifier, points, order); nobody writes a row by hand or by a pull request. What a public issue may not say stands in an issue of the private repository. The rows that stand are not moved. |
 | 2 | **Before a push: two minutes.** | Format, lint and tests of the changed module, and the guard against names. That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
-| 3 | **One round.** | The checks the change affects, each on any check machine that has room. No check runs twice and none is lost. The long install tests are not part of it. |
+| 3 | **One round.** | The checks the change affects. Each job gets a runner of its own, started for it and gone after it: a Pod on Kubernetes ([ADR-0064](adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)); until that is in force, the earlier runner with one common line. No check runs twice and none is lost. The long install tests are not part of it. |
 | 4 | **Merge at the minute of green.** | The runner merges, not a person. A change is tested on the main it lands on, so two changes that are green alone cannot turn main red together. At most two rounds per task; a third means the task is cut smaller. A hold exists only while a second reader is at work. |
 | 5 | **A second reader only where a mistake is costly.** | Keys, access, data, money, and what cannot be undone: every change is read by an independent reader who tries to refute it. Ordinary work: one read per joined batch, none per single change. A reader reads at most twice; a third read means the task is cut smaller. Nothing merges with a must-fix open. |
 | 6 | **The merge books the task.** | The merge commit carries `Work-Package: <ID>` or `Repair-Task: <ID>`. A program books the row from it. There is no second pull request for the booking. |
@@ -616,7 +616,7 @@ The conclusion both sessions share: work waited, waiting made joining, and joini
 | A baseline that must be rewritten exactly by every change that shrinks a count | Two such changes always conflicted in one number. A lower count passes; main lowers the baseline. |
 | A second reader for every single ordinary change | See step 5; whether that was right is measured (12.5). |
 
-Not taken now: a new cluster for builds. Sixteen machines stood partly idle; the queue was the limit, not the count. It is reopened only by the waiting-time number in 12.5.
+Taken the same evening by the founder's order, after it was first set aside: the pipeline gets a cluster of its own. Its jobs run as Pods on Kubernetes, Gitea runs the workflow files, and the cluster grows and shrinks by itself ([ADR-0064](adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)). Nobody names or balances a place for a job any more.
 
 ### 12.5 The measures
 
@@ -637,7 +637,7 @@ The same two scripts that gave 12.1 are run again on 6 January 2027 and after ev
 |---|---|---|
 | 1 issue first, row by a program | being built; until then a row is added by a plan change | FND-668 |
 | 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
-| 3 any free machine | being built | FND-662 |
+| 3 a runner per job, on Kubernetes | being built; until then the earlier runner with one common line (FND-662) | FND-674 to FND-695 |
 | 4 merge at green | in force by a loop that watches one head; the runner's own queue being built | FND-666 |
 | 5 second reader | in force | |
 | 6 the merge books | being built; until then one booking pull request a day | FND-665 |

@@ -24,15 +24,25 @@ or wip), and starts `run-pr.sh` for every head that has no run yet, each in its 
 2. branches `fix/`;
 3. the oldest pull request.
 
-A new head of a pull request stops the run of its old head and marks every status of the old
-head that had not ended as `error` "superseded"; no status is ever written on a head from
-another head's run.
+A new head of a pull request stops the run of its old head, and the poll then marks the old head with one
+status: its `ci-gate` becomes `error` "superseded by the new head ...". Its checks that had not ended stay
+`pending`: nothing reads them, and one write for each of them spent the login's hourly budget at GitHub
+(5,000 calls). No status is ever written on a head from another head's run. The marks are the last work of a poll, after the new runs have started; a poll
+begins no further head after `OWNCI_MARK_SECONDS` (60), and a file `.supersede-owed` in the old head's
+folder tells the next poll what is left. `test-poll.sh` checks this order.
+
+When that budget is spent (403 or 429 with `x-ratelimit-remaining: 0` or a `retry-after`), the first read of a
+poll says so: the poll ends 0 with one line that names the time of the reset, and stops and starts nothing. Any
+other refusal ends the poll as a fault (22).
 
 Inside the runs, every workflow waits in the queue of the machine that runs it (`/var/lib/ci/queue/`, the same
 order: the priority file is read again at every turn, installs included) and starts when the
-1-minute load is under `OWNCI_MAX_LOAD` (20), more than `OWNCI_MIN_FREE_GB` (16) GB of memory
-are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seconds have passed
-since the last start. A light workflow first waits for the run of the same workflow that goes
+1-minute load is under `OWNCI_MAX_LOAD` (twice the machine's cores: 32 with 16 cores, 16 with 8), more
+than `OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (half the
+machine's cores, at least 2: 8 with 16 cores, 4 with 8) light workflows run, and `OWNCI_LIGHT_GAP` (10) seconds have passed since the last start. While an install
+runs on the machine, the load limit is `OWNCI_MAX_LOAD_BESIDE_HOST` (16) and the number is
+`OWNCI_MAX_LIGHT_BESIDE_HOST` (6, or `OWNCI_MAX_LIGHT` when that is less). A value in the machine's `/etc/ownci/machine.env` wins; the common line
+below asks the machine itself, so it judges by the same numbers. A light workflow first waits for the run of the same workflow that goes
 on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (among them the install
 checks `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up,
 and `registry-drain`) run on a machine itself, one at a time on each machine.
@@ -53,13 +63,13 @@ minute, and after `OWNCI_HOST_MOVES` (20) moves the workflow ends with an error 
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
 install starts only when no light workflow waits there, or when the head's host work has waited
 `OWNCI_HOST_MAX_WAIT` (1200) seconds, once for all host workflows of the head (`OWNCI_HOST_SINCE`; on 17 December the light queue was never empty and the
-host workflows the merge gate needs waited for hours); up to 14 light workflows run on a
-machine without an install, 6 beside one. A heavy workflow (`heavy-workflows.txt`:
+host workflows the merge gate needs waited for hours); up to `OWNCI_MAX_LIGHT` light workflows run on a
+machine without an install, at most 6 beside one. A heavy workflow (`heavy-workflows.txt`:
 `<workflow> <others>`; `test-bootstrap-api-integration.yaml` with 6) starts only when at most
 `<others>` light workflows run, and while it runs the machine takes no more than that; a light
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
-checks the gap between starts and both of these rules, `test-host-place.sh` the place of a host
+checks the gap between starts, both of these rules and the limits that follow the cores, `test-host-place.sh` the place of a host
 workflow. `ci-gate` judges every job but the install checks and names their state in its
 description (`ownci gate -exclude`); it is posted when the light workflows have ended, and again
 when the host workflows have.
@@ -96,8 +106,8 @@ lease: every look of `light-remote.sh` renews it, and a unit whose lease nobody 
 machine busy. The first machine gives up after the looks of the same time, which can take up to
 about 280 seconds; when the contact is back before that and the lease has ended the unit, the
 workflow runs again on the first machine too, and nothing of the ended one's results is taken. Its limits
-are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
-memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that wait in
+are in its `/etc/ownci/machine.env` (for example `OWNCI_MAX_LIGHT=14`; without `OWNCI_MAX_LIGHT` and
+`OWNCI_MAX_LOAD` there, both limits follow its cores). `relight.sh <pr>` hands the light workflows of a running head that wait in
 its own machine's queue to it (for a machine that takes no part in the common line below). The unit there is kept when it fails, until its exit status is read: a unit
 that systemd has unloaded answers with status 0.
 
@@ -122,7 +132,12 @@ start and one result that counts:
   900) seconds gives its ticket up (exit 77, nothing of it has run) and waits in the common line again, with its age.
 - A place is held by a workflow that runs, not by one that waits: when another one on that machine holds the service
   containers, kind, a fixed port or a container name that the workflow needs, it gives its place up before anything of
-  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine.
+  it has run (exit 78) and goes to another machine. When no other is left, it waits on its round's machine,
+  and there too without a place (`wait_lock`): its running ticket goes until it has the lock. Of several that wait for
+  one lock the first in the order of the queue gets it. It then takes its place back at once, so a machine can run
+  one workflow over its limit for each lock that was waited for.
+- The lock of the browser port 5173 is for a workflow that names `localhost:5173`, runs `playwright test` or starts a
+  dev or preview server, not for one that builds the front end or runs its unit tests.
 - A machine that does not answer, stops answering or lacks a secret file of the workflow is given up for this
   workflow (exit 78). What still runs there ends by its lease. Its results do not count, because the owner
   fetches them only from the machine it chose last; a status it still posts does not count, because its try began
@@ -203,6 +218,26 @@ no run of the head is alive (a run by name was killed), a person runs that workf
 after it. The price of an outage that lasts to the end of a run is that one run again for
 each workflow that reported during it.
 
+**When GitHub's hourly budget is spent.** All machines write with one login, which has 5,000 API calls an
+hour. A write of a status, or a read of the head's statuses (`ownci restate`, `ownci gate`), that GitHub refuses
+because the budget is spent (403 or 429 with `X-RateLimit-Remaining: 0` and the reset, or with `Retry-After`)
+waits for the reset and 1 to 20 seconds more, then is made again; this is none of its tries. One call waits 70
+minutes at most in all, then it is refused; a caller that must not stand still sets the poster's `maxWait` lower,
+0 is no wait. Each wait is one line on standard error with the time of the reset.
+Any other 403 is refused at once. A run that is stopped stops waiting and posts nothing more. `ownci watch`
+posts beside its reading of act, in order, so a wait never counts against a job's time limit; it ends, and gives its
+place on the machine back, when its last status is written. A start of a round and
+the end of a round wait in the same way. The two calls the poll makes itself (`ownci supersede`, `ownci settle`)
+do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
+old head that was refused is not written again.
+
+While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
+last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
+or the file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
+The check then stays "queued since ..." until its result. Only that note of a workflow's first try is left out, of a check that
+`ownci queue` has posted. Results, the first pending of a check (also of a matrix combination), a run again, a note
+without the ledger and `ci-gate` are always written.
+
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
 did not run:" with the first line of the workflow's output (or "the workflow ended (exit N)
@@ -268,7 +303,7 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
-   when it starts, `success` or `failure` when it ends. The context is the check name GitHub
+   when it starts (left out while GitHub's budget is low), `success` or `failure` when it ends. The context is the check name GitHub
    gives the job (its `name:` with the matrix values in it, or its id); the description names
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
    is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".
@@ -366,13 +401,18 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   wipe, says in one line why it stopped, wipes nothing and ends green) and
   `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
-  of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
+  of another flight; an installation that pauses before its release gets two dispatches, `part=one` and
+  `part=two`, and the store stays between them: `docs/RUNBOOKS.md` section 0.9), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
-  runs the cloud-init size gate, stages its release and signs what it staged, asks the cache the
-  machines pull from for every image of its list (the job `fill`), and installs nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  runs the cloud-init size gate, stages its release and signs what it staged, and installs
+  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
   writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
   candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
   jobs `verdict` and `publish` are left out (`job-drop-push.txt`).
+  After it, `release-fill.yaml` with `candidate_id=<id> commit=<commit of rc/<id>>` asks the cache
+  the machines of an installation pull from for every image of the signed list, so the cache holds
+  them before anybody creates. Nothing starts it by itself; where it has not run, the check before
+  a create does the same fill.
   `foundation-gate.yaml` is not run here by itself: it needs a Sovereign's kubeconfigs from a
   caller (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
   from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
@@ -417,8 +457,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
   `release-train.yaml` read that Harbor with it in the candidate's check 5.
   `BASTION_HARBOR_PULL_TOKEN` (`/etc/ownci/bastion-harbor-pull.token`) is the token of the
-  pull-only robot every node reads that Harbor with; only the job `fill` of `release-train.yaml`
-  gets it, and that workflow does not start while the file is missing or empty. The other workflows
+  pull-only robot every node reads that Harbor with; only `release-fill.yaml` gets it, and that
+  workflow does not start while the file is missing or empty. `release-train.yaml` does not name
+  it and starts without the file. The other workflows
   that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
   `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
@@ -433,7 +474,12 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `GITHUB_TOKEN` line keeps the API token from a dry cut. A dry cut is handed
   `OWNCI_REGISTRY_TOKEN` and nothing else: its chart registry login reads the versions the
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
-  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. Any other
+  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
+  `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file; and
+  `unless-whole` leaves the gate's mailbox file out of one whose `part` is empty, a whole run. `address-only`,
+  on a line of `release-flight.yaml` only, hands the flight the address in the gate's mailbox file and
+  nothing else of it (`ownci secrets -address-of`). Any other
   run without a listed file stops before it starts ("is missing").
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every
@@ -453,7 +499,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `end` overwrites and removes every fact. A store already there when a run begins is refused,
   never reused and never removed: a run that did not finish left it, the message names the store,
   the run that began it and when, and `ownci flight end -store <store>` removes it once a person
-  has read it. `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
+  has read it. `expire`, at the start of every workflow on the machine and at every poll of the first
+  machine, shreds the logins of a flight and the gate's mailbox file that lay there for 72 hours, says
+  so, and leaves the store's other facts.
+  `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
   API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
   that runs on the machine itself (a host job) reaches that folder.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
@@ -506,7 +555,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
 printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
-printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # the job fill of a release
+printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # release-fill.yaml
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```

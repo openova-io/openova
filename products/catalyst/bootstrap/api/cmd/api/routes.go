@@ -21,6 +21,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/productdoor"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/usercredential"
 )
@@ -35,7 +36,10 @@ type routeDeps struct {
 	// ends with it (nil: context.Background()).
 	ctx          context.Context
 	pprofEnabled bool
-	oidcProv     *oidcprovider.Provider
+	// parentGate says whether the parent may still act on this Sovereign
+	// (internal/released). nil: the gate of this cluster.
+	parentGate released.Check
+	oidcProv   *oidcprovider.Provider
 	// self serves GET /api/v1/sovereign/self and its MothershipOnly
 	// wraps the provisioning routes, so both read one kept mode.
 	self *sovself.Route

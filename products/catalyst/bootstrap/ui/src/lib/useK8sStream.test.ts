@@ -31,6 +31,7 @@ class FakeEventSource implements FakeES {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     activeES = this
   }
+  addEventListener = () => {}
   close = () => {
     this.closed = true
   }

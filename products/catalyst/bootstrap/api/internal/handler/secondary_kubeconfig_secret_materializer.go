@@ -1,74 +1,32 @@
-// secondary_kubeconfig_secret_materializer.go — give the secondary-region
-// credential Secret a producer that does not require a cutover.
+// secondary_kubeconfig_secret_materializer.go gives the kubeconfigs of the
+// further regions to the services and Jobs of a Sovereign, as the Secret
+// catalyst/cutover-secondary-kubeconfigs with one "<regionKey>.yaml" each. The
+// organization-controller writes the listeners of an Organization into every
+// region with it, so it must exist without a cutover (#6027): this loop
+// writes it as soon as a delivered file lands and keeps it.
 //
-// THE DEFECT (measured on hw293, dep a0077ba47e3720e5, both regions)
-// ------------------------------------------------------------------
-// The per-Org console surface answered roughly half of all fresh TCP
-// connections. `console.<slug>.<parent>` resolves to one shared EIP whose
-// ELB round-robins every region's envoy, so a host only region A can serve
-// resets whatever share the pool sends to region B. Region B's
-// `kube-system/cilium-gateway-console` carried ZERO per-Org listeners against
-// five pairs in region A.
+// One function writes the Secret, materializeSecondaryKubeconfigsSecret, and
+// each write is a no-op once the object matches. runCutover calls it before
+// its first step and aborts on an error, this loop on an interval and on a
+// kick of the delivery endpoint, and RegionLogins after a login was replaced.
 //
-// The organization-controller writes those listeners into every region it can
-// reach, and it reaches a secondary region through exactly one artefact:
-//
-//	Secret catalyst/cutover-secondary-kubeconfigs
-//	  data: "<regionKey>.yaml" -> kubeconfig bytes
-//
-// On hw293 that Secret was NotFound in both regions. The controls prove the
-// query was live: `catalyst` held 11 other Secrets, `kube-system` held the
-// whole `clustermesh-apiserver-*-cert` family. It was that one object, absent.
-//
-// WHY IT WAS ABSENT — a structural property, not a failure
-// --------------------------------------------------------
-// materializeSecondaryKubeconfigsSecret had exactly ONE production call site:
-// cutover.go, inside runCutover. Counted, not assumed — one, in one file. So
-// the Secret came into existence only on a Sovereign that had already run the
-// self-sovereignty cutover, and bp-self-sovereign-cutover installs DORMANT at
-// bootstrap-kit slot 06a and is operator-gated by design. A 2-region Sovereign
-// that has never cut over — which is every Sovereign, until an operator
-// decides otherwise — therefore could not hold the credential for its own peer
-// region. Nothing was broken; nothing had ever been asked to write it.
-//
-// That is the same shape as #6015 one layer down. There, both producers of the
-// chroot's on-disk kubeconfigs were gated behind `finalStatus == "ready"`, so
-// one dormant HelmRelease blinded the Sovereign to region B. #6015 gave
-// DELIVERY its own level-triggered loop. This file does the same for the step
-// that turns a delivered file into the in-cluster credential the controllers
-// consume: a Sovereign that has a peer region gets a usable Secret for it as
-// soon as the file lands, and keeps having one.
-//
-// ONE PRODUCER, TWO TRIGGERS
-// --------------------------
-// The Secret is still written by exactly one function — materializeSecondary-
-// KubeconfigsSecret. Two producers of one object generate drift by
-// construction, so nothing here re-implements the write: runCutover keeps its
-// pre-flight call (with its fail-loud abort), and this loop calls the same
-// function on an interval plus on a kick from the delivery endpoint. Every
-// write stays idempotent and, since #6027's convergence check, a no-op once
-// the object matches.
-//
-// WHAT SINGLE-REGION DOES
-// -----------------------
-// Nothing, loudly enough to be checkable. When the declared region count is 1,
-// the shared function takes its `expected == 0` arm BEFORE it reads anything
-// off disk: it reaps a stale Secret if one exists and otherwise writes nothing
-// and returns (0, nil). Reading the spec first rather than the disk is what
-// makes that arm reachable — a stray kubeconfig left over from a prior
-// topology used to walk straight past the completeness check and materialize a
-// region the Sovereign does not have. The loop reports "no secondary regions"
-// and keeps ticking. A fix that always writes a Secret would be
-// indistinguishable from the defect it claims to fix, so this is pinned by its
-// own test.
+// The declared number of regions decides, not the files: with one region the
+// function removes a stale Secret and writes none.
 //
 // Refs #6015 #6027.
 package handler
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
 // secondaryKubeconfigSecretIntervalDefault — cadence of the level-triggered
@@ -213,4 +171,38 @@ func secretDataEqualBytes(a, b map[string][]byte) bool {
 		}
 	}
 	return true
+}
+
+// regionLogins is the store of the further regions' kubeconfigs as the route
+// of their logins sees it (crossregion.LoginRoute).
+type regionLogins struct{ h *Handler }
+
+// RegionLogins returns the store of h.
+func RegionLogins(h *Handler) crossregion.LoginStore { return regionLogins{h} }
+
+func (l regionLogins) Files() (map[string]string, error) {
+	res := secondaryKubeconfigsForCutover(l.h.resolveCutoverDeployment(), childDeployments(l.h)...)
+	if len(res.ambiguousPrefixes) > 0 {
+		return nil, fmt.Errorf("the stored kubeconfigs are of more than one deployment: %s", strings.Join(res.ambiguousPrefixes, ", "))
+	}
+	return res.paths, nil
+}
+
+func (l regionLogins) Store(_, path string, doc []byte) error {
+	id := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if _, err := persistSecondaryKubeconfig(filepath.Dir(path), id, string(doc)); err != nil || l.h.k8sCache == nil {
+		return err
+	}
+	return l.h.k8sCache.AddCluster(k8scache.ClusterRef{ID: id, KubeconfigPath: path})
+}
+
+func (l regionLogins) Publish(ctx context.Context) error {
+	deps, err := l.h.cutoverDepsFor()
+	if err != nil {
+		return err
+	}
+	if n, err := l.h.materializeSecondaryKubeconfigsSecret(ctx, deps); err != nil || n > 0 {
+		return err
+	}
+	return errors.New("the kubeconfigs of the further regions were not published: this Sovereign declares none")
 }

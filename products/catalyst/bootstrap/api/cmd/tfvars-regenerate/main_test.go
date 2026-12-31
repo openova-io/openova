@@ -107,7 +107,7 @@ func request(provider string) provisioner.Request {
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",
 		ObjectStorageBucket: "rg-bucket", BcpTopology: "active-active",
-		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off,
+		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off, ReleaseAfterHours: 10,
 		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc", ReleaseVersion: "20260102T030405Z-0123abc",
 		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, RingsDisabled: []string{"ai"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
 		OrgNames:          provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},

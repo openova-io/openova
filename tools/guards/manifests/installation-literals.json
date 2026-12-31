@@ -1,0 +1,17 @@
+{
+  "holds": "The code holds only registered literals, the register only shrinks, documents and tests stay at their baseline",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "set -euo pipefail",
+        "if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then",
+        "  printf '%s\\n' \"$PR_BODY\" > \"$RUNNER_TEMP/body.txt\"",
+        "  installation-literals --base HEAD^1 -body-file \"$RUNNER_TEMP/body.txt\"",
+        "else",
+        "  installation-literals --base HEAD^1",
+        "fi"
+      ]
+    }
+  ]
+}

@@ -101,7 +101,7 @@ func TestAnotherOrNoStoredOpenTofuIsRed(t *testing.T) {
 // releaseWorkflows returns the workflows that make, sign, stage, install and judge a release, and
 // every workflow they call.
 func releaseWorkflows(t *testing.T) []string {
-	next := []string{"release-train.yaml", "release-flight.yaml", "release-gate.yaml", "cut-release-candidate.yaml", "release-key-resign.yaml", "blueprint-release.yaml"}
+	next := []string{"release-train.yaml", "release-fill.yaml", "release-flight.yaml", "release-gate.yaml", "cut-release-candidate.yaml", "release-key-resign.yaml", "blueprint-release.yaml"}
 	seen := map[string]bool{}
 	var names []string
 	for len(next) > 0 {
@@ -142,7 +142,7 @@ func TestAReleaseTakesOpenTofuFromTheStore(t *testing.T) {
 	for _, c := range []struct{ file, job, cond, user string }{
 		{"release-train.yaml", "cut", "github.event_name == 'workflow_dispatch'", "cloudinit-size-check.sh both"},
 		{"release-flight.yaml", "rules", "github.event_name == 'workflow_dispatch'", "cloudinit-size-check.sh both"},
-		{"foundation-gate.yaml", "unit", "github.event_name != 'pull_request'", "go test -count=1 ./..."},
+		{"foundation-gate.yaml", "unit", "github.event_name != 'pull_request'", "go test -count=1 -timeout 30m ./..."},
 	} {
 		store, user, in := -1, -1, false
 		lines := workflowFile(t, c.file)

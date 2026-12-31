@@ -76,7 +76,7 @@ func TestDemotionInterruptedByARecreatedPod_IsIssuedAgainAndConvergesWithinTheBo
 	}
 	// Demote (lost), restore the old primary, demote again, promote with the
 	// token of the demotion that completed.
-	if got, want := commitsString(w.commits), "wp@b:a wp@b:b wp@b:a wp@a:a+tok-b"; got != want {
+	if got, want := commitsString(w.commits), "wp@b:a wp@b:b wp@b:a wp@a:a+tok-b-1"; got != want {
 		t.Fatalf("commits\n got %s\nwant %s", got, want)
 	}
 	if !reasons[ReasonDemotionInterrupted] {
@@ -163,7 +163,7 @@ func TestPhaseRunTwice_IsHarmless(t *testing.T) {
 	if rec.Outcome != OutcomeConverged {
 		t.Fatalf("outcome %s: %s", rec.Outcome, rec.Message)
 	}
-	if rec.Tokens["acme/wp"] != "tok-b" || w.files["acme/wp"]["a"].Fields.PromotionToken != "tok-b" {
+	if rec.Tokens["acme/wp"] != "tok-b-1" || w.files["acme/wp"]["a"].Fields.PromotionToken != "tok-b-1" {
 		t.Fatalf("the new primary must carry the token of the demotion that completed: %v / %+v", rec.Tokens, w.files["acme/wp"]["a"].Fields)
 	}
 	// Converged: evaluating again commits nothing.
@@ -201,7 +201,7 @@ func TestPromotionWithARecreatedPod_Converges(t *testing.T) {
 	if res.Outcome != OutcomeConverged {
 		t.Fatalf("%s: %s", res.Outcome, res.Message)
 	}
-	if got, want := commitsString(w.commits), "wp@b:a wp@a:a+tok-b"; got != want {
+	if got, want := commitsString(w.commits), "wp@b:a wp@a:a+tok-b-1"; got != want {
 		t.Fatalf("commits\n got %s\nwant %s", got, want)
 	}
 }
