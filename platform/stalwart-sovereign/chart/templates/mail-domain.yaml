@@ -76,7 +76,7 @@ true
 
 {{- define "bp-stalwart-sovereign.mailDomainVolumes" -}}
 {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
-# Made for the status route alone (SEC-639, internal/notifydomain).
+{{- /* Made for the status route alone (SEC-639, internal/notifydomain). */}}
 - name: catalyst-api-token
   projected:
     sources:
