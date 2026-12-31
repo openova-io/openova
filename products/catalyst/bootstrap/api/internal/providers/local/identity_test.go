@@ -234,9 +234,9 @@ func TestIdentityFailurePoints(t *testing.T) {
 		fail            string         // the call of the machine driver that fails once
 		before          func(e *idEnv) // runs before the call
 		call            func(e *idEnv) (providers.IdentityOutput, error)
-		lost            bool // the call succeeds and its answer is lost
-		after, final    int  // keys after the call, and after its repeat
-		k1Live          bool // the key k1 is live after the call
+		lost            bool   // the call succeeds and its answer is lost
+		after, final    int    // keys after the call, and after its repeat
+		k1Live          bool   // the key k1 is live after the call
 		refused         bool   // the repeat is refused too
 		says            string // the refusal says
 	}{
