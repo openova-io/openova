@@ -2446,6 +2446,7 @@ func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 		dep.Result.HandoverFiredAt = &now
 		dep.Result.HandoverCompletedAt = &now
 		dep.installation.Owe()
+		dep.archive.Owe()
 		// The post-back bearer was for the installation. It ends here; only
 		// a region the export below still waits for may use it, for as long
 		// as that wait lasts (kubeconfigroute).
@@ -2472,16 +2473,9 @@ func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 	// catalyst-api journal.
 	go h.exportDeploymentToChild(dep, fqdn)
 
-	// #3376 — ship the phase0 tofu archive to the child so its
-	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive and
-	// records phase HandedOver, which un-gates the cutover (425→fires) → its token mint patches
-	// secret/org-services/provisioning-github-token → the org-services/provisioning init
-	// container proceeds → the tenant-Org funnel completes. Before this,
-	// the archive push lived ONLY in the synchronous wizard finalise
-	// path; auto-handover never pushed it, so every fresh prov's
-	// funnel wedged. Fire-and-forget with its own retry, same as the jobs
-	// + deployment exports above.
-	go h.exportTofuArchiveToChild(depID, fqdn)
+	// The archive of the work folders, which un-gates the child's cutover, is
+	// sent until the child confirms it (lifecycle.ArchiveLoop).
+	go archiveLoop(h, dep).Run()
 
 	// Emit the typed SSE event. The Message field IS the data payload
 	// (see writeSSEEvent in deployments.go). It is stored in the event

@@ -29,7 +29,8 @@
 //	                  Object Storage key
 //	standingLoops     the parent's loops (Loops) and helm         cancels them, wakes the
 //	                  watchers of the child                       loops
-//	releaseToken      its SHA-256 on the record                   dropped with the record
+//	releaseToken      the SHA-256 of each valid one on the        dropped with the record
+//	                  record
 //	deploymentRecord  <Records>/<id>.json and the record in       the tombstone
 //	                  memory: full or tombstone
 //
@@ -43,12 +44,17 @@
 // compared, saves the result on the record, and gives that saved result in
 // every report from then on (operatorCredentialSame, credentialKnownElsewhere).
 //
-// The release token. The parent mints it (MintReleaseToken) each time it sends
-// the child its OpenTofu archive, at the hand-over and at every re-mint, keeps
-// only its SHA-256 on the record (saved before the send) and sends it in the
-// archive; the child seals it with the archive. It authorises one call, POST
+// The release token. The parent mints it (MintReleaseToken) when it begins to
+// send the child its OpenTofu archive, at the hand-over, at every re-mint and
+// after a restart that finds the archive not confirmed, puts only its SHA-256 on
+// the record (saved before the send) and sends it in the archive; the child
+// seals it with the archive. It authorises one call, POST
 // /api/v1/handover/finalise/{id} of that deployment, and nothing else. It is
-// valid from that send until the next send replaces it or a release completes:
+// valid from that send until the child confirms a later one or a release
+// completes. A send that was not confirmed replaces no token: the child may have
+// refused it and hold the token before it, or have taken it and its answer was
+// lost. Once the child has released itself no new token reaches it, so the one it
+// holds must stay valid. After the release
 // the tombstone holds no hash, so a second use is refused (401). After a
 // release that is not complete the token is kept, so the child calls again and
 // the purge converges; a hold found only by the scan after the tombstone is
@@ -145,6 +151,15 @@ func MintReleaseToken() (token, hash string, err error) {
 func tokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// releases reports whether token is one of those that release the child.
+func releases(custody store.Custody, token string) bool {
+	match := false
+	for _, hash := range custody.ReleaseTokenHashes() {
+		match = tokenMatches(hash, token) || match
+	}
+	return match
 }
 
 // tokenMatches compares the hash of token with hash in constant time. An
@@ -663,7 +678,7 @@ func (c *Custody) scan(id string, child Child) Report {
 	if s.holds.StandingLoops > 0 {
 		s.found = append(s.found, "standingLoops")
 	}
-	s.holds.ReleaseToken = child.Record.Custody.ReleaseTokenHash != "" || disk.Custody.ReleaseTokenHash != ""
+	s.holds.ReleaseToken = len(child.Record.Custody.ReleaseTokenHashes()) > 0 || len(disk.Custody.ReleaseTokenHashes()) > 0
 	if s.holds.ReleaseToken {
 		s.found = append(s.found, "releaseToken")
 	}
@@ -846,7 +861,7 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 	}
 	defer LockRelease(id)()
 	child, ok := c.child(id)
-	if !ok || !tokenMatches(child.Record.Custody.ReleaseTokenHash, strings.TrimSpace(token)) {
+	if !ok || !releases(child.Record.Custody, strings.TrimSpace(token)) {
 		refuse(w, http.StatusUnauthorized, "bad-token", "not the release token of this deployment")
 		return
 	}

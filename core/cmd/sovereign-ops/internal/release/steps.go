@@ -1360,7 +1360,8 @@ func strays(regionName string, items []secretItem) []string {
 // self. It deletes nothing: the cutover's retry and its internal trigger read
 // the custody bundle until the chain is complete, the egress-block test runs
 // after this step. The deletion of the bundle is recorded as owed
-// (custodyBundleDeletionOwed). In
+// (custodyBundleDeletionOwed); the run of cloud-key-replacement removes it when
+// the cutover is complete (pivot, usedbundle.go). In
 // mode supplied the Sovereign keeps the key it was created with, so there no
 // key is asked to be dead and no rotation is recorded.
 func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string, error) {
@@ -1441,11 +1442,14 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 
 // keyDeletionOwed is the status key that names the custody bundle whose
 // deletion is owed once the cutover chain is complete.
-const keyDeletionOwed = "custodyBundleDeletionOwed"
+const keyDeletionOwed = pivot.KeyBundleDeletionOwed
 
 func (r *releaser) proofHolds(context.Context) (bool, string, error) {
 	if r.status["custodyHolder"] == "self" && r.status[keyDeletionOwed] == custodyPath {
 		return true, "the Sovereign holds its own custody; the deletion of the custody bundle is recorded as owed", nil
+	}
+	if at := r.status[pivot.KeyBundleDeletedAt]; r.status["custodyHolder"] == "self" && at != "" {
+		return true, "the Sovereign holds its own custody; the used custody bundle was removed at " + at, nil
 	}
 	return false, "the custody proof has not passed", nil
 }

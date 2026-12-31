@@ -6,9 +6,11 @@
 // itself when it starts and removes itself when it returns, so a reader (the
 // custody report, a test) asks Standing and reads what runs, never a flag.
 //
-// One loop is the exception: InstallationLoop (SEC-613) goes on after the
-// hand-over until every region holds the installation document, or the
-// installation is wiped or released. While it runs, Standing lists it.
+// Two loops are the exception and go on after the hand-over, until the
+// installation has what it was promised, or is wiped or released:
+// InstallationLoop (SEC-613) until every region holds the installation
+// document, ArchiveLoop (SOV-661) until the installation confirmed the hand-over
+// archive. While they run, Standing lists them.
 package lifecycle
 
 import (

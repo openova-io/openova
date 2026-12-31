@@ -398,6 +398,19 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 			}
 			err = errors.Join(err, failed)
 		}()
+		// The bundle and the cloud key do not wait for each other: a removal that
+		// fails lets the replacement go on, fails the run, and is repeated.
+		dropped, dropErr := p.dropUsedBundle(ctx)
+		defer func() {
+			if dropped != "" {
+				evidence = append(evidence, dropped)
+			}
+			if err == nil {
+				err = dropErr
+			} else if dropErr != nil {
+				evidence = append(evidence, dropErr.Error())
+			}
+		}()
 	}
 	if p.kit.mode == "supplied" {
 		return (&ckRun{rotationRun: &rotationRun{pivot: p, o: o}}).run(ctx)

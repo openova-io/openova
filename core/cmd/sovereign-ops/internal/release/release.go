@@ -60,7 +60,8 @@
 //	                   custody bundle is kept, as the cutover's retry and
 //	                   its internal trigger read it until the chain is
 //	                   complete; its deletion is recorded as owed
-//	                   (custodyBundleDeletionOwed).
+//	                   (custodyBundleDeletionOwed), and the runs of
+//	                   cloud-key-replacement remove it after that.
 //
 // A failure before release-call never reaches the parent, so the parent's
 // record stays as it was and the hand-over stays retryable. The parent's report
