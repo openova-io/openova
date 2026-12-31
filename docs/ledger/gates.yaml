@@ -857,6 +857,17 @@ checks:
   asserts: A unit Workspace of day2/postgresinstance creates a database and writes the contract keys
   implementation: tests/acceptance/sovereign/internal/suite/check_cld_g19.go
   delivered_by: CLD-222
+- id: CLD-G20
+  title: 'One region on Huawei: full life cycle'
+  owner: CLD
+  state: expected-fail
+  runs_in: [cloud]
+  destructive: false
+  needs: [single-region]
+  proof: fresh
+  asserts: 'One region on Huawei: created from a release, kit Ready, one Application installed, answering and deleted, wipe with zero orphans'
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g20.go
+  delivered_by: CLD-602
 - id: CMP-G01
   title: The score moves by push
   owner: CMP

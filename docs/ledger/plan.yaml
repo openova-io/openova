@@ -67560,7 +67560,7 @@ packages:
   - tests/acceptance/sovereign/internal/suite/check_cld_*.go
   - tests/acceptance/sovereign/internal/suite/single_region*.go
   resources: []
-  flips: []
+  flips: [CLD-G20]
   implements: []
   proven_by: null
   precondition: null
