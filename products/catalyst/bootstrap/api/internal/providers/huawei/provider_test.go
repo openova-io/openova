@@ -152,7 +152,7 @@ func TestProvider_Wipe_IsIdempotent(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/vpcs"):
 			_, _ = w.Write([]byte(`{"vpcs":[]}`))
 		default:
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(emptyLists))
 		}
 	}))
 	defer srv.Close()

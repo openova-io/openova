@@ -519,7 +519,7 @@ func listAllSSHKeysWithPublicKey(ctx context.Context, token string) ([]hetznerSS
 	for {
 		q := url.Values{}
 		q.Set("page", strconv.Itoa(page))
-		q.Set("per_page", "50")
+		q.Set("per_page", strconv.Itoa(listPageSize))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			"https://api.hetzner.cloud/v1/ssh_keys?"+q.Encode(), nil)
@@ -546,7 +546,11 @@ func listAllSSHKeysWithPublicKey(ctx context.Context, token string) ([]hetznerSS
 			return nil, fmt.Errorf("hetzner list-all ssh_keys: %w", err)
 		}
 		out = append(out, entries...)
-		if !body.hasNextPage() {
+		more, err := body.hasNextPage(len(entries))
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", "/v1/ssh_keys", err)
+		}
+		if !more {
 			break
 		}
 		page++
@@ -779,7 +783,7 @@ func listAllResources(ctx context.Context, token, path, listKey string) ([]hetzn
 	for {
 		q := url.Values{}
 		q.Set("page", strconv.Itoa(page))
-		q.Set("per_page", "50")
+		q.Set("per_page", strconv.Itoa(listPageSize))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			"https://api.hetzner.cloud"+path+"?"+q.Encode(), nil)
@@ -806,7 +810,11 @@ func listAllResources(ctx context.Context, token, path, listKey string) ([]hetzn
 			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
 		}
 		out = append(out, entries...)
-		if !body.hasNextPage() {
+		more, err := body.hasNextPage(len(entries))
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
+		if !more {
 			break
 		}
 		page++
@@ -850,7 +858,7 @@ func listResources(ctx context.Context, token, path, labelSelector, listKey stri
 		q := url.Values{}
 		q.Set("label_selector", labelSelector)
 		q.Set("page", strconv.Itoa(page))
-		q.Set("per_page", "50")
+		q.Set("per_page", strconv.Itoa(listPageSize))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			"https://api.hetzner.cloud"+path+"?"+q.Encode(), nil)
@@ -877,7 +885,11 @@ func listResources(ctx context.Context, token, path, labelSelector, listKey stri
 			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
 		}
 		out = append(out, entries...)
-		if !body.hasNextPage() {
+		more, err := body.hasNextPage(len(entries))
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
+		if !more {
 			break
 		}
 		page++
@@ -1023,6 +1035,9 @@ type hetznerListBody struct {
 	err error // why the body could not be read whole
 }
 
+// listPageSize is the page size asked of every list, the most the cloud gives.
+const listPageSize = 50
+
 // errListTooLong: a list cut short is not a complete one, so it is no answer.
 var errListTooLong = errors.New("the list has more than 50 pages")
 
@@ -1051,20 +1066,26 @@ func (b hetznerListBody) list(key string) ([]hetznerResource, error) {
 	return entries, err
 }
 
-func (b hetznerListBody) hasNextPage() bool {
-	raw, ok := b.raw["meta"]
-	if !ok {
-		return false
-	}
+// hasNextPage reads whether a page follows this one of n entries. Without a word
+// on the paging a full page may be cut, so that is an error and not the end.
+func (b hetznerListBody) hasNextPage(n int) (bool, error) {
 	var meta struct {
-		Pagination struct {
+		Pagination *struct {
 			NextPage *int `json:"next_page"`
 		} `json:"pagination"`
 	}
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return false
+	if raw, ok := b.raw["meta"]; ok {
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return false, fmt.Errorf("the answer's paging could not be read: %w", err)
+		}
 	}
-	return meta.Pagination.NextPage != nil
+	if meta.Pagination == nil {
+		if n >= listPageSize {
+			return false, errors.New("the answer is a full page and does not say whether another follows")
+		}
+		return false, nil
+	}
+	return meta.Pagination.NextPage != nil, nil
 }
 
 func (b hetznerListBody) errMsg() string {
