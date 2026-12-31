@@ -357,6 +357,42 @@ func withoutAgentPodNetwork(t *testing.T, out map[string][]byte) map[string][]by
 	return cp
 }
 
+// agentCeilingEdits are the places of the synced-pods policy that name the
+// agent Pods' class beside the platform's (CTL-826), each with the text it
+// replaced.
+var agentCeilingEdits = [][2]string{
+	{OrgPlatformPriorityClassName + " or " + OrgAgentPriorityClassName + ".", OrgPlatformPriorityClassName + "."},
+	{"!(object.spec.?priorityClassName.orValue('') in ['" + OrgPlatformPriorityClassName + "', '" + OrgAgentPriorityClassName + "'])",
+		"object.spec.?priorityClassName.orValue('') != '" + OrgPlatformPriorityClassName + "'"},
+}
+
+// withoutAgentCeiling returns a copy of out without the agent Pods' ceiling
+// (CTL-826): its document, its line in the index of the boundary tree, and its
+// class in the synced-pods policy. It fails unless each of them is there.
+func withoutAgentCeiling(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const index, line = "vcluster/kustomization.yaml", "  - " + agentCeilingDoc + "\n"
+	cp := maps.Clone(out)
+	if _, ok := cp["vcluster/"+agentCeilingDoc]; !ok || strings.Count(string(cp[index]), line) != 1 {
+		t.Fatalf("%s is not rendered and indexed exactly once", agentCeilingDoc)
+	}
+	delete(cp, "vcluster/"+agentCeilingDoc)
+	cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+	for _, e := range agentCeilingEdits {
+		n := 0
+		for k, v := range cp {
+			if c := strings.Count(string(v), e[0]); c > 0 {
+				n += c
+				cp[k] = []byte(strings.ReplaceAll(string(v), e[0], e[1]))
+			}
+		}
+		if n == 0 {
+			t.Fatalf("the synced-pods policy does not say %q", e[0])
+		}
+	}
+	return cp
+}
+
 // wrapperHead is what the wrapper chart added to the virtual cluster's values:
 // the one key every value lies below.
 const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
@@ -490,8 +526,9 @@ func withoutModelTrialFence(t *testing.T, out map[string][]byte) map[string][]by
 // of the agent Pod's network; withoutAgentPodNetwork requires them. It is taken
 // without the rule to the notification service (SVC-612);
 // withoutNotificationEgress requires it. It is taken without the fence of the
-// model trial; withoutModelTrialFence requires it. Last, an Organization may have an agent
-// runtime; withoutAgentRuntime requires what that changed for one without.
+// model trial; withoutModelTrialFence requires it. It is taken without the
+// agent Pods' ceiling (CTL-826); withoutAgentCeiling requires it. Last, an
+// Organization may have an agent runtime; withoutAgentRuntime requires what that changed for one without.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -529,7 +566,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutModelTrialFence(t, a))))))))))); got != c.digest {
+		if got := renderDigest(withoutAgentRuntime(t, withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutKindLabel(t, withoutNotificationEgress(t, withoutAgentCeiling(t, withoutModelTrialFence(t, a)))))))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}
