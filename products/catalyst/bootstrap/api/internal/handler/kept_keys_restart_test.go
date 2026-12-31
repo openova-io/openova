@@ -770,13 +770,14 @@ func TestNothingOfARemovedDeploymentComesBack(t *testing.T) {
 	}
 	dep.mu.Lock()
 	dep.Status = "wiping"
+	events := dep.eventsCh
 	dep.mu.Unlock()
 	goOnWithKeptKeys(h, dep, "")
 	dep.mu.Lock()
-	wiping := dep.wipeInFlight
+	wiping := dep.eventsCh != events // a wipe that goes on opens a channel of its own
 	dep.mu.Unlock()
 	if _, err := st.Load(dep.ID); err == nil || wiping || vault.entry(dep.ID) != "" {
-		t.Errorf("record on disk %v, wipe runs %v, entry %v; want none", err == nil, wiping, vault.entry(dep.ID) != "")
+		t.Errorf("record on disk %v, wipe went on %v, entry %v; want none", err == nil, wiping, vault.entry(dep.ID) != "")
 	}
 }
 
