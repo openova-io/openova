@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T05:15:06Z` |
+| Last refreshed | `2026-12-31T05:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T05:22 | [#11869](https://github.com/openova-io/openova/pull/11869) | #7087 | docs(plan): rows FND-698 and AIP-634, the chart check of a p |
 | 2026-12-31T04:08 | [#11866](https://github.com/openova-io/openova/pull/11866) | #7087 | docs(plan): the object store's move to its newest version is |
 | 2026-12-30T21:31 | [#11865](https://github.com/openova-io/openova/pull/11865) | #11768 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-30T21:59 | [#11864](https://github.com/openova-io/openova/pull/11864) | #7087 | fix(ci-runner): a check that waits for a lock of its machine |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
 | 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
-| 2026-12-30T20:41 | [#11820](https://github.com/openova-io/openova/pull/11820) | #7087 | fix(ci): the guards of the tree are found from the tree and  |
 
 ---
 
