@@ -85,7 +85,7 @@ func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string
 // announceLaunch sends the events of the launch that is written on the record,
 // also when the caller has hung up meanwhile: nobody else knows of it.
 //
-// When the broker does not take tenant.created, the tenant gets the status
+// When the broker does not take every event, the tenant gets the status
 // `back` and the caller an error, so the next attempt (billing's reconciler, or
 // the administrator) launches it. Otherwise it would stay at provisioning with
 // nobody working on it. A tenant that was at provisioning already gets failed:
@@ -143,7 +143,9 @@ func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, c 
 // runs server-to-server with no user context, still emits a complete
 // tenant.created.
 //
-// An error means tenant.created did not go out; nothing else was sent then.
+// An error means that not everything went out. The launch is announced again as a
+// whole then; what did go out is known by its order and its keys. The error is an
+// *announcedError when tenant.created went out: the Organization is being made.
 func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) error {
 	return h.launchTenantRun(ctx, t, "")
 }
@@ -206,9 +208,16 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 	// Funnel cart-placement (#4360): render each deployable cart app into the
 	// per-Org gitops tree. Absent here, the customer's purchased apps never land
 	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t, run)
+	if err := h.dispatchFunnelCartInstall(ctx, t, run); err != nil {
+		return &announcedError{err}
+	}
 	return nil
 }
+
+// announcedError: the launch failed after its tenant.created went out.
+type announcedError struct{ error }
+
+func (e *announcedError) Unwrap() error { return e.error }
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
 // provisioning and fires its launch — the settlement gate for #4956. It is
@@ -255,7 +264,13 @@ func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "the Organization could not be launched, try again")
+		// Billing keeps `announced`: from then on the customer may have used the
+		// Organization, and no money goes back by itself.
+		var announced *announcedError
+		respond.JSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":     "the Organization could not be launched, try again",
+			"announced": errors.As(err, &announced),
+		})
 		return
 	}
 	if t != nil {

@@ -786,7 +786,7 @@ func eventOrder(slug, eventID string) map[string]any {
 }
 
 // TestInternalOrgCreate_ACommerceBlockWithoutAnOrder — such a block is
-// accepted as before CTL-205, written unchanged, once per event: the file
+// accepted as before CTL-205, written unchanged, once per Organization: the file
 // keeps the event's id in the label openova.io/event-id.
 func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 	t.Run("no order: created, the block unchanged, the event in the file", func(t *testing.T) {
@@ -810,12 +810,27 @@ func TestInternalOrgCreate_ACommerceBlockWithoutAnOrder(t *testing.T) {
 			t.Fatalf("%d then %d %v; %d Organization commits, want 201, 200 already-accepted, 1", c1, c2, a2, f.orgCommits())
 		}
 	})
-	t.Run("another event, the same name: told it exists, never overwritten", func(t *testing.T) {
+	t.Run("a new launch of the same Organization, an event of its own: accepted, the file unchanged", func(t *testing.T) {
+		for name, held := range map[string]map[string]any{"without an order": eventOrder("zeta", "evt-1"), "with one": order("zeta", "order-1", "m")} {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			_, first := f.call(t, provisioningBearer, intakeJSON(t, held), false)
+			before := f.org.orgFile(t, "zeta")
+			code, ans := f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-2")), false)
+			if code != http.StatusOK || ans["status"] != "already-accepted" || ans["order"] != first["order"] ||
+				f.orgCommits() != 1 || !reflect.DeepEqual(f.org.orgFile(t, "zeta").Object, before.Object) {
+				t.Errorf("first launched %s: %d %v; %d Organization commits, want 200 already-accepted for %v, the file unchanged", name, code, ans, f.orgCommits(), first["order"])
+			}
+		}
+	})
+	t.Run("another Organization, the same name: told it exists, never overwritten", func(t *testing.T) {
 		f := newIntakeFixture(t)
 		f.controllerRan(t, "zeta")
 		_, _ = f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-1")), false)
 		before := f.org.orgFile(t, "zeta")
-		code, ans := f.call(t, provisioningBearer, intakeJSON(t, eventOrder("zeta", "evt-2")), false)
+		other := eventOrder("zeta", "evt-2")
+		other["tenantID"] = "tenant-other"
+		code, ans := f.call(t, provisioningBearer, intakeJSON(t, other), false)
 		if detail, _ := ans["detail"].(string); code != http.StatusConflict || ans["error"] != "organization-taken" || !strings.Contains(detail, "exists") ||
 			f.orgCommits() != 1 || before == nil || !reflect.DeepEqual(f.org.orgFile(t, "zeta").Object, before.Object) {
 			t.Fatalf("%d %v; %d Organization commits, want 409 organization-taken that says it exists, the file unchanged", code, ans, f.orgCommits())
