@@ -271,7 +271,7 @@ spec:
       #   organization-controller registers; a per-Org console's sign-out no
       #   longer 400s "Invalid redirect uri" at Keycloak (a test Sovereign). Pairs with the
       #   catalyst-api end-session URL fix (public issuer + catalyst-ui + /login).
-      version: 1.5.41
+      version: 1.5.42
       sourceRef:
         kind: HelmRepository
         name: bp-keycloak
