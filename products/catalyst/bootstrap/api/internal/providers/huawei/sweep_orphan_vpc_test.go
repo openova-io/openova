@@ -26,8 +26,8 @@ func TestIsReclaimableOrphanVPC(t *testing.T) {
 		{"in-flight prov region b", "catalyst-omantel-biz-deadbeef-me-east-215-b-vpc", false},
 
 		// No deployment ID in the name: nobody can say whose it is.
-		{"no deployment id", "catalyst-t38-omani-works-me-east-215-a-vpc", false},
-		{"id cut short", "catalyst-t38-omani-works-aabbccd-me-east-215-a-vpc", false},
+		{"no deployment id", "catalyst-t38-example-test-region-1-vpc", false},
+		{"id cut short", "catalyst-t38-example-test-aabbccd-region-1-vpc", false},
 
 		// Hard-protected: bastion + non-catalyst.
 		{"bastion vpc", "bastion-openova-vpc", false},

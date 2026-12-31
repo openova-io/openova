@@ -57,8 +57,8 @@ func (c *sweptCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // owner, so that a failure names the row.
 func foreignRows() []*owRes {
 	return []*owRes{
-		{owner: "a network without an installation id", kind: "vpc", id: "f1", name: "catalyst-t1-omani-works-me-east-215-a-vpc"},
-		{owner: "a network whose name only begins like ours", kind: "vpc", id: "f2", name: owPA + "bb-me-east-215-a-vpc"},
+		{owner: "a network without an installation id", kind: "vpc", id: "f1", name: strings.TrimSuffix(owPA, "-aaaaaaaa") + "-region-1-vpc"},
+		{owner: "a network whose name only begins like ours", kind: "vpc", id: "f2", name: owPA + "bb-region-1-vpc"},
 		{owner: "a key pair whose name only begins like ours", kind: "keypair", id: "f3", name: owPA + "bb-key"},
 		{owner: "an address without an installation id", kind: "eip", id: "f4", name: "catalyst-nat-bw"},
 		{owner: "the user of a registry's store", kind: "user", id: "f5", name: "registry-store"},
@@ -122,7 +122,7 @@ func TestSweepOrphans_RemovesOnlyWhatTheEndedInstallationOwns(t *testing.T) {
 		t.Errorf("Deleted = %v, want the bucket and the disk", res.Deleted)
 	}
 	for _, want := range []string{
-		"networks " + providers.OfAnother + ", not touched: " + owPA + "bb-me-east-215-a-vpc",
+		"networks " + providers.OfAnother + ", not touched: " + owPA + "bb-region-1-vpc",
 		"iam_users " + providers.WithoutMark + ", not touched: admin, provisioning-engine, registry-store",
 		"volumes " + providers.WithoutMark + ", not touched: pvc-of-nobody, pvc-short",
 	} {
