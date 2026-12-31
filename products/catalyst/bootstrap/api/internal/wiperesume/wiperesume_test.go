@@ -93,7 +93,10 @@ func TestDecide(t *testing.T) {
 		}, []string{`"aws"`, "credentials.aws_access_key", "ended with it"}},
 		{"asked before the order existed", func(*Wipe) {}, []string{`"aws"`, "credentials.aws_access_key"}},
 		{"asked before the order existed, the name is taken", func(w *Wipe) { w.Others = taken }, []string{"one.example.com", "other"}},
-		{"an old record of the same name stands beside", func(w *Wipe) { w.Order, w.Others = &store.WipeOrder{Access: parent}, taken }, nil},
+		{"the name is taken, with an order", func(w *Wipe) { w.Order, w.Others = &store.WipeOrder{Access: parent}, taken }, []string{"one.example.com", "other"}},
+		{"a wiped record of the same name stands beside", func(w *Wipe) {
+			w.Order, w.Others = &store.WipeOrder{Access: parent}, []provisioner.Holder{{ID: "other", Wiped: true, Request: taken[0].Request}}
+		}, nil},
 		{"the fifth time", func(w *Wipe) { w.Order = &store.WipeOrder{Access: parent, TakenUp: maxTakenUp - 1} }, nil},
 		{"the sixth time", func(w *Wipe) { w.Order = &store.WipeOrder{Access: parent, TakenUp: maxTakenUp} }, []string{"5 times"}},
 		{"this Sovereign itself", func(w *Wipe) { w.Order, w.Self = &store.WipeOrder{Access: parent}, "One.example.com" }, []string{"never wipes itself"}},

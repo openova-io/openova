@@ -160,6 +160,13 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, out)
 		return
 	}
+	hold, err := holdWipe(h, dep) // also a wipe that another program runs
+	if err != nil {
+		out.Note = "nothing was deleted; read the deployment again: " + err.Error()
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	defer hold.End()
 
 	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
 	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {

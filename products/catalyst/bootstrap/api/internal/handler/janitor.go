@@ -107,6 +107,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
 )
 
 const (
@@ -395,6 +396,14 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	var req provisioner.Request
 	v, _ := h.deployments.Load(id)
 	if dep, ok := v.(*Deployment); ok && dep != nil {
+		if leftToItsWipe(dep, reason == "failed-too-long") {
+			return errors.New("nothing was reaped: only a wipe removes this deployment")
+		}
+		hold, err := holdWipe(h, dep)
+		if err != nil {
+			return fmt.Errorf("nothing was reaped: %w", err)
+		}
+		defer hold.End()
 		errMoved := errors.New("nothing was reaped: a wipe or a retry took the record since it was judged")
 		dep.mu.Lock()
 		stands, owner := t.stands(dep), dep.OwnerEmail
@@ -454,6 +463,13 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 	return firstErr
 }
 
+// leftToItsWipe: the clean-up never touches the Sovereign this API runs on, nor a failed deployment whose wipe was ordered.
+func leftToItsWipe(dep *Deployment, failed bool) bool {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	return (failed && dep.wipeOrder != nil) || wiperesume.OwnName(os.Getenv("SOVEREIGN_FQDN"), dep.Request.SovereignFQDN)
+}
+
 // gateFailedReap decides whether a "failed-too-long" reap target may proceed
 // to reapDeployment (#5327). The reap deletes the record, the tofu workdir
 // INCLUDING STATE (the only handle that can ever destroy the env) and the
@@ -461,6 +477,7 @@ func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
 // (DEBUG-BEFORE-WIPE): ungated it left live servers without an owner.
 //
 // Contract (every ambiguity PROTECTS, mirroring cleanGhostRecords):
+//   - a wipe of its own was ordered, or it is this API's Sovereign → false.
 //   - infra GONE → true: today's reap is correct local cleanup.
 //   - a disk left (store.Record.DisksLeft) or a wipe asked and not ended counts as ALIVE.
 //   - infra ALIVE, log-only (default) → false: ONE loud Warn; the record +
@@ -488,6 +505,10 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	if status != "failed" || wipeInFlight {
 		// Status moved since the Range snapshot (operator retry / wipe took
 		// ownership) — this pass must not touch it; next pass re-evaluates.
+		return false
+	}
+	if leftToItsWipe(dep, true) {
+		h.log.Warn("[JANITOR] failed record left alone: it has a wipe of its own, ask that again, or it is the Sovereign this API runs on", "id", id)
 		return false
 	}
 
@@ -518,15 +539,22 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 		destroy = h.destroyFailedDeploymentInfra
 	}
 	// The probe took its time: a hand-over or a retry may have taken the record.
-	if err := markWipeAsked(h, dep, func() bool {
-		return dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep)
-	}); err != nil {
+	hold, err := holdWipe(h, dep)
+	if err == nil {
+		defer hold.End()
+		err = markWipeAsked(h, dep, func() bool {
+			return dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep)
+		})
+	}
+	if err != nil {
 		h.log.Warn("[JANITOR] failed record not destroyed: its wipe mark was not saved", "id", id, "err", err)
 		return false
 	}
 	// Same wall-clock budget the wipe handler grants its async destroy
 	// (#5193) — a 2-region tofu destroy legitimately takes tens of minutes.
-	destroyCtx, dcancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, release := hold.Context(context.Background())
+	defer release()
+	destroyCtx, dcancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer dcancel()
 	derr := destroy(destroyCtx, dep, tofuWorkDir)
 	dep.mu.Lock()

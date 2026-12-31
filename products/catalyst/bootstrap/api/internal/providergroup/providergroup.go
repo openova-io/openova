@@ -24,6 +24,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume/lease"
 )
 
 // Call is what the cloud calls of one provider group of a deployment need:
@@ -275,10 +276,14 @@ var ErrDisksLeft = errors.New("a disk is left or could not be looked for")
 // apply. The first error, including a Wipe that reports per-resource errors,
 // stops there, so the groups before it keep their infrastructure and their
 // state. protected is the ProtectedIDs of every Wipe; log receives the
-// adapter's progress prefixed with its provider.
+// adapter's progress prefixed with its provider. A lease that ctx carries is
+// asked before each group (lease.Check).
 func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[string]struct{}, log func(string)) error {
 	for k := len(calls) - 1; k >= 0; k-- {
 		name := calls[k].Provider()
+		if err := lease.Check(ctx); err != nil {
+			return fmt.Errorf("%s: not destroyed: %w", name, err)
+		}
 		cp, err := providers.Get(name)
 		if err != nil {
 			return fmt.Errorf("providers.Get(%s): %w", name, err)
@@ -346,13 +351,19 @@ type WipeInput struct {
 // last group first, group 0 (the group of the primary cluster) last. A group
 // whose wipe fails stops the wipe there: the groups before it keep their
 // infrastructure and their state, and their report says so (NotWiped). It
-// returns the reports in group order.
+// returns the reports in group order. The same holds once the lease that ctx
+// carries is lost (lease.Check): no further group begins.
 func WipeAll(ctx context.Context, in WipeInput, calls []Call, emit Emit) []Report {
 	groups := make([]Report, len(calls))
 	stoppedAt := -1
 	for k := len(calls) - 1; k >= 0; k-- {
 		if stoppedAt >= 0 {
 			groups[k] = NotWiped(calls[k], calls[stoppedAt])
+			emit("wipe", "error", groups[k].Errors[0])
+			continue
+		}
+		if err := lease.Check(ctx); err != nil {
+			groups[k] = untouched(calls[k], err.Error())
 			emit("wipe", "error", groups[k].Errors[0])
 			continue
 		}
@@ -399,6 +410,10 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 	}
 	if home && in.Drain != nil {
 		in.Drain(ctx)
+		if err := lease.Check(ctx); err != nil {
+			g.Errors = append(g.Errors, name+" wipe: not begun: "+err.Error())
+			return g, false
+		}
 	}
 	spec := providers.WipeSpec{
 		DeploymentID:  in.DeploymentID,
@@ -429,11 +444,15 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 // wipe of the group of failed, which runs before it, failed: its
 // infrastructure and its state are untouched, so a retried wipe finds them.
 func NotWiped(c, failed Call) Report {
+	return untouched(c, "the wipe of provider "+failed.Provider()+" ("+filepath.Base(failed.Dir)+") failed first")
+}
+
+func untouched(c Call, why string) Report {
 	g := Report{Provider: c.Provider(), Workdir: filepath.Base(c.Dir)}
 	for _, r := range c.Request.Regions {
 		g.Regions = append(g.Regions, r.CloudRegion)
 	}
-	g.Errors = []string{"provider " + c.Provider() + " (" + g.Workdir + "): not wiped: the wipe of provider " + failed.Provider() + " (" + filepath.Base(failed.Dir) + ") failed first; its infrastructure and its state are untouched"}
+	g.Errors = []string{"provider " + c.Provider() + " (" + g.Workdir + "): not wiped: " + why + "; its infrastructure and its state are untouched"}
 	return g
 }
 

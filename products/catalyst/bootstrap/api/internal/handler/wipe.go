@@ -68,6 +68,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume/lease"
 
 	// Side-effect import — registers every cloud-provider adapter so
 	// providers.Get(dep.Request.Provider) returns a usable instance.
@@ -339,12 +340,18 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Single flight (#5193): refused only while a goroutine of this process
-	// runs the wipe, never for the bare status.
+	// Single flight (#5193) over all programs: refused only while one of them
+	// holds the lease on the removal (package lease), never for the bare status.
 	order := wiperesume.OrderOf(admin, calls)
+	hold, err := holdWipe(h, dep)
+	if lease.Busy(err) {
+		http.Error(w, "wipe already in progress for this deployment, or its record has just changed; read it again: "+err.Error(), http.StatusConflict)
+		return
+	}
 	dep.mu.Lock()
 	if dep.wipeInFlight {
 		dep.mu.Unlock()
+		hold.End()
 		http.Error(w, "wipe already in progress for this deployment", http.StatusConflict)
 		return
 	}
@@ -353,7 +360,11 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.wipeOrder = order
 	dep.wipeInFlight = true
 	dep.mu.Unlock()
-	if err := markWipeAsked(h, dep, func() bool { return false }); err != nil {
+	if err == nil {
+		err = markWipeAsked(h, dep, func() bool { return false })
+	}
+	if err != nil {
+		hold.End()
 		dep.mu.Lock()
 		dep.Status, dep.wipeInFlight = prevStatus, false
 		dep.mu.Unlock()
@@ -378,7 +389,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	})
 
 	notifyRegistrar(h).Remove(id)
-	go h.runWipePurge(dep, id, calls, prevStatus)
+	go h.runWipePurge(dep, id, calls, prevStatus, hold)
 }
 
 // runWipePurge runs the full destructive purge sequence for a wipe —
@@ -387,10 +398,21 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 // it (#5193): every context created in here is rooted in
 // context.Background(), so a client that disconnects never cancels it.
 //
-// Always clears dep.wipeInFlight on return, success or failure. takeUpWipe
+// It runs under hold and stops before its next step once that is lost; the
+// record then stays as it is and takeUpWipe waits for the program that has it.
+// Otherwise it clears dep.wipeInFlight on return, success or failure. takeUpWipe
 // runs it again for a wipe that ended with an earlier process.
-func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string) {
+func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup.Call, prevStatus string, hold *lease.Hold) {
+	ctx, release := hold.Context(context.Background())
+	stopped := false
 	defer func() {
+		release()
+		hold.End()
+		if stopped {
+			closeEvents(dep)
+			takeUpWipe(h, dep)
+			return
+		}
 		dep.mu.Lock()
 		dep.wipeInFlight = false
 		dep.mu.Unlock()
@@ -429,6 +451,13 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		case ch <- ev:
 		default:
 		}
+	}
+	lost := func() bool {
+		if err := hold.Check(); err != nil {
+			stopped = true
+			emit("wipe", "error", "the wipe stops here and removes nothing more: "+err.Error())
+		}
+		return stopped
 	}
 	emit("wipe", "info", "Wipe initiated for "+dep.Request.SovereignFQDN+" (was: "+prevStatus+")")
 	// Step 0 — read the Organizations from the LIVE Sovereign before anything is destroyed; release their record sets (orgrecords).
@@ -499,8 +528,11 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// run to completion even though nginx's 60s proxy-timeout closes
 	// the original client connection almost immediately (the handler
 	// already responded 202 before this goroutine was even launched).
-	tofuCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	tofuCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	if lost() {
+		return
+	}
 
 	// The Sovereign's model key first (AIP-321), within a bound: the destroy goes on also when the key could not be ended, and
 	// then the record stays with the note, which the janitor retries (AIP-623).
@@ -529,9 +561,12 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 				})
 			}
 		},
-		Summary: func(g providergroup.Report) { emitWipeGroupSummary(emit, g) },
+		Summary: func(g providergroup.Report) { wipereport.Summary(emit, g) },
 	}
 	groups := providergroup.WipeAll(tofuCtx, in, calls, emit)
+	if lost() {
+		return
+	}
 	report.AddGroups(groups)
 	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
 	if !report.TofuDestroyed || report.DisksLeft {
@@ -543,19 +578,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// resolving a released EIP. Best-effort + idempotent: never blocks the purge or record cleanup.
 	{
 		fqdn := dep.Request.SovereignFQDN
-		parents := make([]string, 0, len(dep.Request.ParentDomains))
-		for _, pd := range dep.Request.ParentDomains {
-			if pd.Name != "" {
-				parents = append(parents, pd.Name)
-			}
-		}
-		if len(parents) == 0 && fqdn != "" {
-			if idx := strings.IndexByte(fqdn, '.'); idx > 0 {
-				parents = append(parents, fqdn[idx+1:])
-			}
-		}
-		dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 60*time.Second)
-		for _, parent := range parents {
+		dnsCtx, dnsCancel := context.WithTimeout(ctx, 60*time.Second)
+		for _, parent := range wiperesume.ParentZones(dep.Request) {
 			// WithFallback mirrors the write-side 404 retry: a BYO Sovereign's
 			// ParentDomains[0].Name is the FQDN itself, whose authoritative zone
 			// is the tail label — so a DELETE against the sub-FQDN 404s and the
@@ -578,6 +602,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 			report.Errors = append(report.Errors, "sovereign dns teardown: "+err.Error())
 		}
 		dnsCancel()
+	}
+	if lost() {
+		return
 	}
 	// Step 2c — release them again, now that no organization-controller re-asserts them; this pass is reported.
 	report.OrgRecordSets = orgSets.Release(h.powerdnsZoneClient, emit)
@@ -614,7 +641,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 			// an operator-console disconnect during the cloud purge cannot
 			// cancel the release. 90s covers up to 5 retry attempts of the
 			// 15s-timeout PDM client.
-			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 90*time.Second)
+			releaseCtx, releaseCancel := context.WithTimeout(ctx, 90*time.Second)
 			if err := h.pdm.ReleaseWithRetry(releaseCtx, poolDomain, subdomain, pdm.CommitRetryConfig{}); err != nil {
 				pdmReleaseFailed = true
 				report.Errors = append(report.Errors, "pdm release: "+err.Error())
@@ -627,6 +654,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}
 	} else {
 		emit("wipe", "info", "BYO or unresolvable pool — no PDM allocation to release")
+	}
+	if lost() {
+		return
 	}
 
 	// Step 4 — local state cleanup. Three things to clean:
@@ -665,7 +695,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// reprovs of the same FQDN existed in sequence.
 	// The directories (<id>, then <id>~r<i>) stay or go together, by the verdict of the whole wipe.
 	for k := len(calls) - 1; k >= 0; k-- {
-		retainOrRemoveGroupDir(&report, &groups[k], providergroup.Dir(prov.WorkDir, id, dep.Request, calls[k].Group), emit)
+		report.RetainOrRemoveDir(&groups[k], providergroup.Dir(prov.WorkDir, id, dep.Request, calls[k].Group), emit)
 	}
 	if len(groups) > 1 {
 		report.Groups = groups
@@ -693,6 +723,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		report.LocalCleaned = true
 	} else {
 		emit("wipe", "info", "on-disk deployment record retained — PDM allocation still active; retry release via DELETE /api/v1/deployments/"+id+"/release-subdomain")
+	}
+	if lost() {
+		return
 	}
 
 	// Step 5 — finalize. Mark the deployment "wiped" in memory and close
@@ -738,16 +771,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// replaying the purge log.
 	//
 	// Wave 5.156: the recover covers a concurrent close (runProvisioning's defer).
-	dep.mu.Lock()
-	ch := dep.eventsCh
-	dep.eventsCh = nil
-	dep.mu.Unlock()
-	if ch != nil {
-		func() {
-			defer func() { _ = recover() }()
-			close(ch)
-		}()
-	}
+	closeEvents(dep)
 
 	// #5193: GET /deployments/{id} answers with the report; dep.Error is its
 	// summary in plain text, empty on a clean wipe.
@@ -764,39 +788,15 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	h.persistDeployment(dep)
 }
 
-// emitWipeGroupSummary emits one provider group's orphan-purge and G103 lines.
-func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.Report) {
-	if !g.Wiped {
-		return
-	}
-	if wipereport.PurgeTotal(g.ProviderPurge) > 0 {
-		emit("wipe", "info", g.Provider+" orphan purge removed "+itoa(wipereport.PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
-	} else {
-		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
-	}
-	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
-	if g.VerifiedZeroOrphans {
-		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
-	} else if residualTotal := wipereport.PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
-		emit("wipe", "error", g.Provider+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
-	}
-}
-
-// retainOrRemoveGroupDir judges provider group g's working directory by the verdict of the WHOLE wipe:
-// report's TofuDestroyed and VerifiedZeroOrphans hold only when they hold for every group (AddGroups).
-// Refs #5193 (item 3) — RETAIN the tofu workdir (tfvars + terraform.tfstate) unless the wipe is
-// VERIFIED complete: removing it unconditionally clobbered the state a retried wipe re-destroys
-// against after a PARTIAL destroy (the #5193 shape), leaving only the name-prefix orphan sweep.
-// Reclaim only when tofu destroy returned clean AND the post-wipe zero-orphan verify passed; on a
-// partial wipe the next (idempotent) wipe re-destroys against the preserved tfstate and reclaims it.
-func retainOrRemoveGroupDir(report *wipeResponse, g *providergroup.Report, tofuWorkDir string, emit func(phase, level, msg string)) {
-	if report.TofuDestroyed && report.VerifiedZeroOrphans {
-		if err := os.RemoveAll(tofuWorkDir); err != nil {
-			report.Errors = append(report.Errors, "remove tofu workdir: "+err.Error())
-		}
-	} else {
-		g.WorkdirRetained = true
-		emit("wipe", "warn", "tofu workdir RETAINED at "+tofuWorkDir+" — wipe not verified complete (tofuDestroyed="+boolStr(report.TofuDestroyed)+", verifiedZeroOrphans="+boolStr(report.VerifiedZeroOrphans)+"); a retried wipe re-destroys against the preserved tfstate until it converges (Refs #5193)")
+// closeEvents ends the live stream of the events of dep.
+func closeEvents(dep *Deployment) {
+	defer func() { _ = recover() }()
+	dep.mu.Lock()
+	ch := dep.eventsCh
+	dep.eventsCh = nil
+	dep.mu.Unlock()
+	if ch != nil {
+		close(ch)
 	}
 }
 
@@ -987,27 +987,6 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		Subdomain:    subdomain,
 		PDMReleased:  true,
 	})
-}
-
-// kindCountSummary returns a stable "kind=N, kind=N, ..." string for
-// the SSE wipe-summary banner. Sorted by kind so the banner reads
-// consistently across runs.
-func kindCountSummary(p map[string][]string) string {
-	keys := make([]string, 0, len(p))
-	for k := range p {
-		keys = append(keys, k)
-	}
-	// Stable order via simple insertion sort (avoid sort import bloat).
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j-1] > keys[j]; j-- {
-			keys[j-1], keys[j] = keys[j], keys[j-1]
-		}
-	}
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, k+"="+itoa(len(p[k])))
-	}
-	return strings.Join(parts, ", ")
 }
 
 // decodeJSONBody is a thin error-wrapping helper for request bodies. Other

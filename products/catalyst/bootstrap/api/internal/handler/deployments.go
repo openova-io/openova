@@ -19,6 +19,7 @@ package handler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -54,6 +55,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume/lease"
 
 	// Side-effect import: registers every CloudProvider adapter so
 	// providers.Get(...) returns a live value in this package's tests
@@ -672,34 +674,90 @@ func takeUpDelegation(h *Handler, dep *Deployment) {
 	}
 }
 
-// takeUpWipe goes on with the wipe a restart broke off, or ends it as failed with the reason (wiperesume.Wipe.TakeUp). It
-// claims the wipe before it returns, so a request after the start is refused as one during any wipe.
+// takeUpWipe goes on with the wipe a restart broke off once no other program holds its lease; until then the deployment says
+// for whom it waits. It claims the wipe before it returns, so a request after the start is refused as one during any wipe.
 func takeUpWipe(h *Handler, dep *Deployment) {
-	dep.mu.Lock()
-	defer dep.mu.Unlock()
-	dep.wipeInFlight = true
-	w := wiperesume.Wipe{ID: dep.ID, Request: dep.Request, Root: h.tofuWorkDir(), Order: dep.wipeOrder, Self: os.Getenv("SOVEREIGN_FQDN")}
-	go func() {
-		w.Others = holdersBeside(h, w.ID)
-		calls, report := w.TakeUp(h.log, func(order *store.WipeOrder) error {
-			dep.mu.Lock()
-			dep.wipeOrder, dep.eventsCh = order, make(chan provisioner.Event, 256)
-			dep.mu.Unlock()
-			return markWipeAsked(h, dep, func() bool { return false })
-		})
-		if report == nil {
-			h.runWipePurge(dep, w.ID, calls, "wiping")
-			return
-		}
+	claim := func(text string) {
 		dep.mu.Lock()
-		dep.Status, dep.FinishedAt, dep.lastWipeReport = "failed", time.Now().UTC(), report
-		dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
-		dep.mu.Unlock()
-		h.persistDeployment(dep)
+		defer dep.mu.Unlock()
+		dep.wipeInFlight, dep.Error = true, text
+	}
+	claim("")
+	h.store.Wipes().Follow(dep.ID, func(why string) {
+		claim("the wipe waits: " + why)
+		dep.recordEvent(wiperesume.Event("the wipe waits: " + why))
+	}, func(hold *lease.Hold, waited string) { go goOnWithWipe(h, dep, hold, waited) })
+}
+
+// goOnWithWipe goes on with the wipe of dep under hold, or ends it as failed with the reason (wiperesume.Wipe.TakeUp). What
+// the program it waited for (waited) left counts, not the copy of the record from before: a wipe that one ended stays ended.
+func goOnWithWipe(h *Handler, dep *Deployment, hold *lease.Hold, waited string) {
+	end := func(dep *Deployment) {
+		hold.End()
 		dep.mu.Lock()
 		dep.wipeInFlight = false
 		dep.mu.Unlock()
-	}()
+	}
+	if hold.Moved() {
+		cur, err := readAgain(h, dep, hold)
+		if err != nil {
+			h.log.Error("a wipe that a restart broke off cannot go on: its record cannot be read", "id", dep.ID, "err", err)
+		}
+		if cur == nil || cur.Status != "wiping" {
+			end(dep)
+			return
+		}
+		dep = cur
+	}
+	dep.mu.Lock()
+	dep.wipeInFlight, dep.Error = true, ""
+	w := wiperesume.Wipe{ID: dep.ID, Request: dep.Request, Root: h.tofuWorkDir(), Order: dep.wipeOrder, Self: os.Getenv("SOVEREIGN_FQDN")}
+	dep.mu.Unlock()
+	if w.Others = holdersBeside(h, w.ID); waited != "" {
+		dep.recordEvent(wiperesume.Event("the wipe goes on; it waited for the end of the lease: " + waited))
+	}
+	calls, report := w.TakeUp(h.log, func(order *store.WipeOrder) error {
+		dep.mu.Lock()
+		dep.wipeOrder, dep.eventsCh = order, make(chan provisioner.Event, 256)
+		dep.mu.Unlock()
+		return markWipeAsked(h, dep, func() bool { return false })
+	})
+	if report == nil {
+		h.runWipePurge(dep, w.ID, calls, "wiping", hold)
+		return
+	}
+	dep.mu.Lock()
+	dep.Status, dep.FinishedAt, dep.lastWipeReport = "failed", time.Now().UTC(), report
+	dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
+	dep.mu.Unlock()
+	h.persistDeployment(dep)
+	end(dep)
+}
+
+// holdWipe takes the lease on the removal of dep. A record that another program changed is read again and not removed now.
+func holdWipe(h *Handler, dep *Deployment) (*lease.Hold, error) {
+	hold, err := h.store.Wipes().Try(dep.ID)
+	if err != nil || !hold.Moved() {
+		return hold, err
+	}
+	defer hold.End()
+	_, err = readAgain(h, dep, hold)
+	return nil, cmp.Or(err, lease.ErrMoved)
+}
+
+// readAgain puts what the store holds under hold in the place of dep, nothing (nil) when the record is gone.
+func readAgain(h *Handler, dep *Deployment, hold *lease.Hold) (cur *Deployment, err error) {
+	rec, err := h.store.Load(dep.ID)
+	if errors.Is(err, os.ErrNotExist) {
+		h.deployments.CompareAndDelete(dep.ID, dep)
+		err = nil
+	} else if err == nil {
+		cur = fromRecord(rec)
+		h.deployments.CompareAndSwap(dep.ID, dep, cur)
+		hold.Reread()
+	}
+	h.loops.Wake(dep.ID) // the standing loops of dep end
+	return cur, err
 }
 
 // startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.

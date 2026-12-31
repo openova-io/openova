@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wiperesume/lease"
 )
 
 // redactedMarker is the literal value substituted for any field that the
@@ -588,6 +589,18 @@ type Store struct {
 	// record for that id, so neither a late save of the full record nor a
 	// save that adds to the tombstone (an event, a field) changes it.
 	released map[string][]byte
+	// wipes says which program may remove an installation. No record is saved or
+	// deleted while another program does, nor from a copy older than its work.
+	wipes *lease.Leases
+}
+
+// Wipes returns the leases on the removal of the records' installations, nil
+// for a nil Store.
+func (s *Store) Wipes() *lease.Leases {
+	if s == nil {
+		return nil
+	}
+	return s.wipes
 }
 
 // noteReleased keeps the tombstone of a released record. Called with s.mu
@@ -644,7 +657,7 @@ func New(dir string) (*Store, error) {
 	}
 	_ = f.Close()
 	_ = os.Remove(probe)
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, wipes: lease.New(dir)}, nil
 }
 
 // Dir returns the directory the store is rooted at. Used by tests and
@@ -685,6 +698,14 @@ func (s *Store) Save(rec Record) error {
 
 // save is Save and SaveHeld with s.mu held.
 func (s *Store) save(rec Record) error {
+	if _, err := s.path(rec.ID); err != nil {
+		return err
+	}
+	return s.wipes.Write(rec.ID, func() error { return s.replace(rec) })
+}
+
+// replace writes the file of rec.
+func (s *Store) replace(rec Record) error {
 	final, err := s.path(rec.ID)
 	if err != nil {
 		return err
@@ -756,6 +777,7 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 			continue
 		}
 		full := filepath.Join(s.dir, name)
+		s.wipes.Look(strings.TrimSuffix(name, ".json")) // before the read: a later change counts as one
 		raw, err := os.ReadFile(full)
 		if err != nil {
 			if onErr != nil {
@@ -817,7 +839,7 @@ func (s *Store) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(final); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.wipes.Write(id, func() error { return os.Remove(final) }); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("store: remove %q: %w", final, err)
 	}
 	delete(s.released, id)

@@ -3,6 +3,12 @@
 package wipereport
 
 import (
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 )
@@ -95,4 +101,50 @@ func (r *Report) AddGroups(groups []providergroup.Report) {
 	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft
 	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
 	r.Errors = append(r.Errors, f.Errors...)
+}
+
+// Summary emits one provider group's orphan-purge and G103 lines.
+func Summary(emit func(phase, level, msg string), g providergroup.Report) {
+	if !g.Wiped {
+		return
+	}
+	if PurgeTotal(g.ProviderPurge) > 0 {
+		emit("wipe", "info", g.Provider+" orphan purge removed "+strconv.Itoa(PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
+	} else {
+		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
+	}
+	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
+	if g.VerifiedZeroOrphans {
+		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
+	} else if residualTotal := PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
+		emit("wipe", "error", g.Provider+" G103 verification: "+strconv.Itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
+	}
+}
+
+// RetainOrRemoveDir judges provider group g's working directory by the verdict of the WHOLE wipe:
+// r's TofuDestroyed and VerifiedZeroOrphans hold only when they hold for every group (AddGroups).
+// Refs #5193 (item 3) — RETAIN the tofu workdir (tfvars + terraform.tfstate) unless the wipe is
+// VERIFIED complete: removing it unconditionally clobbered the state a retried wipe re-destroys
+// against after a PARTIAL destroy (the #5193 shape), leaving only the name-prefix orphan sweep.
+// Reclaim only when tofu destroy returned clean AND the post-wipe zero-orphan verify passed; on a
+// partial wipe the next (idempotent) wipe re-destroys against the preserved tfstate and reclaims it.
+func (r *Report) RetainOrRemoveDir(g *providergroup.Report, dir string, emit func(phase, level, msg string)) {
+	if r.TofuDestroyed && r.VerifiedZeroOrphans {
+		if err := os.RemoveAll(dir); err != nil {
+			r.Errors = append(r.Errors, "remove tofu workdir: "+err.Error())
+		}
+	} else {
+		g.WorkdirRetained = true
+		emit("wipe", "warn", "tofu workdir RETAINED at "+dir+" — wipe not verified complete (tofuDestroyed="+strconv.FormatBool(r.TofuDestroyed)+", verifiedZeroOrphans="+strconv.FormatBool(r.VerifiedZeroOrphans)+"); a retried wipe re-destroys against the preserved tfstate until it converges (Refs #5193)")
+	}
+}
+
+// kindCountSummary returns "kind=N, kind=N, ..." for the wipe-summary banner,
+// sorted by kind so that the banner reads the same in every run.
+func kindCountSummary(p map[string][]string) string {
+	parts := make([]string, 0, len(p))
+	for _, k := range slices.Sorted(maps.Keys(p)) {
+		parts = append(parts, k+"="+strconv.Itoa(len(p[k])))
+	}
+	return strings.Join(parts, ", ")
 }

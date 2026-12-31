@@ -112,6 +112,7 @@ func TestWipeOfTwoClouds_EndsAfterARestartInTheMiddle(t *testing.T) {
 			twoCloudFiles(t, nil)
 			const id = "dep-two-clouds-restart"
 			storeDir := wipeRestartedDuring(t, id, c.during)
+			shortLease(t) // of the killed program
 
 			st, err := store.New(storeDir)
 			if err != nil {

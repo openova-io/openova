@@ -64,6 +64,7 @@ func TestWipeBrokenOffByARestart_GoesOnWithoutARequest(t *testing.T) {
 	})
 	noCredentialInRecords(t, storeDir)
 
+	shortLease(t) // of the killed program
 	h, dep, logs := restarted(t, storeDir, id)
 	reached, release := make(chan struct{}), make(chan struct{})
 	s5During(s5B, func() { close(reached); <-release })
@@ -123,6 +124,7 @@ func TestWipeBrokenOffByARestart_FailsWithTheReasonWhenAnAccessIsMissing(t *test
 					c.created(dep)
 				}
 			})
+			shortLease(t) // of the killed program
 			h, dep, logs := restarted(t, storeDir, id)
 			StartRestored(h)
 			waitForWipeDone(t, dep, 60*time.Second)

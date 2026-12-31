@@ -14,6 +14,9 @@
 // An access that came with a request ended with the process; another one never
 // takes its place, because it may open another account, where the destroy finds
 // nothing and would call the wipe complete.
+//
+// Which program may take a wipe up is said by the lease beside the record
+// (package lease): Decide is asked only under it.
 package wiperesume
 
 import (
@@ -98,7 +101,7 @@ func Decide(w Wipe) Plan {
 	order.TakenUp++
 	p := Plan{Order: &order}
 	fqdn := strings.TrimSpace(w.Request.SovereignFQDN)
-	if self := strings.TrimSpace(w.Self); self != "" && strings.EqualFold(self, fqdn) {
+	if OwnName(w.Self, fqdn) {
 		p.Stopped = "the record is that of the Sovereign this API runs on, which never wipes itself"
 		return p
 	}
@@ -106,13 +109,10 @@ func Decide(w Wipe) Plan {
 		p.Stopped = "the record names no cloud provider"
 		return p
 	}
-	// While the API is down no other deployment takes the name. Only a record
-	// from before the order may have stood long enough for that.
-	if w.Order == nil {
-		if other := provisioner.NameHolder(w.Others, fqdn); other != "" {
-			p.Stopped = "the name " + fqdn + " is also that of deployment " + other + ", whose names and addresses the wipe could remove"
-			return p
-		}
+	// Asked with an order too: the name may have gone to another one while the wipe stood still.
+	if other := provisioner.NameHolder(w.Others, fqdn); other != "" {
+		p.Stopped = "the name " + fqdn + " is also that of deployment " + other + ", whose names and addresses the wipe could remove"
+		return p
 	}
 	if order.TakenUp > maxTakenUp {
 		p.Stopped = fmt.Sprintf("it was taken up %d times and the API restarted during it each time", maxTakenUp)
@@ -131,6 +131,13 @@ func Decide(w Wipe) Plan {
 	}
 	p.Calls = calls
 	return p
+}
+
+// OwnName says whether fqdn is self, the name of the Sovereign this API runs on
+// ("" outside one).
+func OwnName(self, fqdn string) bool {
+	self = strings.TrimSpace(self)
+	return self != "" && strings.EqualFold(self, strings.TrimSpace(fqdn))
 }
 
 // noAccess says why the cloud of group k cannot be wiped with what is left of
@@ -176,4 +183,25 @@ func (w Wipe) TakeUp(log *slog.Logger, save func(*store.WipeOrder) error) ([]pro
 	}
 	r.RetainRecord(w.ID)
 	return nil, r
+}
+
+// Event is a line about the wipe for the history of the record.
+func Event(msg string) provisioner.Event {
+	return provisioner.Event{Time: time.Now().UTC().Format(time.RFC3339), Phase: "wipe", Level: "info", Message: msg}
+}
+
+// ParentZones are the zones that hold the DNS records of the Sovereign of req:
+// its parent domains, or without one the domain above its own name.
+func ParentZones(req provisioner.Request) (zones []string) {
+	for _, pd := range req.ParentDomains {
+		if pd.Name != "" {
+			zones = append(zones, pd.Name)
+		}
+	}
+	if len(zones) == 0 {
+		if idx := strings.IndexByte(req.SovereignFQDN, '.'); idx > 0 {
+			zones = append(zones, req.SovereignFQDN[idx+1:])
+		}
+	}
+	return zones
 }
