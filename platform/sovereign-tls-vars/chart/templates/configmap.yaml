@@ -110,7 +110,11 @@ parses it as the materialised listener list.
        Only an absent key takes 443 / 80: a value set to 0 or empty fails
        the range check instead of rendering the default. A shared port moved
        off 443 / 80 must not be a consoleGateway port: on a hostNetwork cloud
-       both Gateways bind the same edge nodes' host ports. */}}
+       both Gateways bind the same edge nodes' host ports.
+       The two ports move together: the firewall in front takes 443 and 80,
+       so a Gateway that kept one of them would claim it a second time. And
+       they stay below 30000: the node-port range is never used in this
+       platform (ADR-0050). */}}
 {{- $sharedCfg := default dict .Values.sharedGateway }}
 {{- $sharedHttpsPort := 443 }}
 {{- if hasKey $sharedCfg "httpsPort" }}
@@ -122,6 +126,12 @@ parses it as the materialised listener list.
 {{- end }}
 {{- if or (lt $sharedHttpsPort 1) (gt $sharedHttpsPort 65535) (lt $sharedHttpPort 1) (gt $sharedHttpPort 65535) (eq $sharedHttpsPort $sharedHttpPort) }}
 {{-   fail (printf "sharedGateway ports %d / %d: each must be 1-65535 and the two must differ" $sharedHttpsPort $sharedHttpPort) }}
+{{- end }}
+{{- if or (ge $sharedHttpsPort 30000) (ge $sharedHttpPort 30000) }}
+{{-   fail (printf "sharedGateway ports %d / %d: each must be below 30000, node ports are never used" $sharedHttpsPort $sharedHttpPort) }}
+{{- end }}
+{{- if ne (eq $sharedHttpsPort 443) (eq $sharedHttpPort 80) }}
+{{-   fail (printf "sharedGateway ports %d / %d: the two move together, 443 / 80 without the firewall and two inner ports with it" $sharedHttpsPort $sharedHttpPort) }}
 {{- end }}
 {{- $consolePorts := list (int (default 443 (default dict .Values.consoleGateway).httpsPort)) (int (default 80 (default dict .Values.consoleGateway).httpPort)) }}
 {{- if or (and (ne $sharedHttpsPort 443) (has $sharedHttpsPort $consolePorts)) (and (ne $sharedHttpPort 80) (has $sharedHttpPort $consolePorts)) }}

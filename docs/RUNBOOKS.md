@@ -4158,6 +4158,77 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 
 ---
 
+## §16 — The web application firewall in front of the shared Gateway
+
+### What it covers
+
+Off by default ([ADR-0050](adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)). Not proven on an installation yet. The statements below come from the code and from runs of the proxy by itself; the first installation that switches it on proves them.
+
+| Hosts | Switched on |
+|---|---|
+| `auth.<fqdn>`, the sign-in host | an attack is refused with 403 |
+| every other host of the shared Gateway, for example Grafana | an attack is passed on and written to the log. **A request body of 128 KiB or more is refused with 413**, although the host is only watched, unless the host has `requestBody: pass` |
+| the registry, Git, OpenBao, Grafana, `models.<fqdn>` and `mcp.<fqdn>` | the same for an attack in the address or a header; a body of any size passes and is not read (`requestBody: pass`) |
+| a request whose `Host` is not a well-formed name: letters, digits, dots, hyphens and underscores, then at most one port of digits | refused by the proxy itself on every host and both ports, mostly with 403 (`RBAC: access denied`), whatever state the filter is in. This includes an IPv6 address, for which no route exists |
+| `console.<fqdn>`, `api.<fqdn>`, `marketplace.<fqdn>` and every host of an Organization | **not covered**: they use the console Gateway. An installation without that second Gateway has them on the shared one: there they are watched like every other host, and the 413 above reaches their uploads |
+
+What the firewall does not judge, on purpose:
+
+- These secrets, so that none is refused and none is written to the log:
+  - on the paths under `/realms/`, in a form sent with `POST`, the fields `password`, `password-new`, `password-confirm`, `otp`, `totp`, `totpSecret`, `recoveryCodeInput`, `generatedRecoveryAuthnCodes`, `client_secret`, `client_assertion`, `token`, `refresh_token` and `subject_token`;
+  - on `POST /admin/realms`, the import of a whole realm: the body;
+  - on the paths under `/admin/realms/`, in JSON sent with `POST` or `PUT`: a user's password, the secret of an application, of an identity provider and of the mail server, and a directory's credential;
+  - on every host with `requestBody: pass`: every body.
+
+  The list is exact: a secret under another name or on another path is judged, for example in a partial import (`/admin/realms/<realm>/partialImport`).
+
+  An attack placed in one of them is not seen either. **Every other field is judged, a password of another application included.** Where such a value looks like an attack, the log holds the part that matched, and on a host in `block` the request is refused. So is a secret in an address, on every host. The list was measured with a stand-in behind the proxy, not with the real applications.
+- gRPC on a host that is only watched: its body passes, and the log has a line of rule 10033.
+
+**Before a host goes from `detect` to `block`**, read the matches in the log of `cilium-envoy` on every edge node. A host with `requestBody: pass` shows no match for its bodies: before that is taken away, know that a body of 128 KiB or more is refused from then on. A line names the path (`uri`), not the host that was asked: its field `hostname` is the server's own address.
+
+**An application that takes uploads on the shared Gateway** needs an entry in `hostOverrides` with `requestBody: pass`; the object takes at most eight entries, and seven are in use at the start. `requestBodyLimitKb` raises the limit for all hosts together.
+
+### Switching it on
+
+1. Read that each edge node holds the filter file: `kubectl -n kube-system get ds coraza-filter`. Desired and ready must be equal.
+2. For each region, commit two keys to `platform/root/sovereign-variables.yaml` in the region's fleet folder: `SOVEREIGN_GATEWAY_HTTPS_PORT: "8444"` and `SOVEREIGN_GATEWAY_HTTP_PORT: "8081"`. Both together: the chart refuses one without the other. It also refuses the console Gateway's ports and every port from 30000 on. One region after the other.
+3. Follow it: `kubectl -n flux-system get kustomization | grep sovereign-firewall`. The order is `sovereign-firewall-gate` (edge nodes labelled), `sovereign-firewall` (the object), `sovereign-firewall-intent` (what the console has changed, if anything).
+4. `kubectl -n kube-system get webapplicationfirewall cilium-gateway` shows `Ready`.
+5. Run the gate check NET-G15. It sends attacks and ordinary requests to the public hosts of the shared Gateway of every region, by their names. A name leads to any edge node behind it, so read `kubectl get nodes -L catalyst.openova.io/coraza-filter` too: every edge node must have the label.
+
+**On a running installation the hosts of the shared Gateway of that region do not answer between the moment the Gateway leaves 443 and the moment the firewall takes it.** About five minutes is an estimate from the kit's intervals, not a limit and not measured: if no edge node holds the filter file, the hosts stay dark until one does, which is why step 1 comes first. Nobody can sign in to that region then; the console, whose Gateway stays, goes on for those already signed in. A new installation has no users in that time.
+
+### Switching it off
+
+Set both keys back to `"443"` and `"80"` (or remove them) in the same file. The kit waits until the Gateway carries the public ports again and only then removes the firewall, so the ports always have an owner. This also holds when the console has changed the firewall: its file `kube-system.cilium-gateway` in the fleet intent folder stays in Git, is not applied, and holds again when the firewall is switched on again.
+
+The console refuses to delete this firewall (409) while the Gateway is on its inner ports. That is not the way to switch it off; the two keys are. A file deleted from Git by hand while the firewall is on leaves the region's shared hosts dark until the kit has created the firewall again, about a minute.
+
+### What fail-open covers, and what it does not
+
+`failureMode` is `closed` at the start and can be set to `open` per firewall.
+
+| What happens | `closed` | `open` | What a sovereign-admin sees |
+|---|---|---|---|
+| The filter crashes at a request | 503 for every request on that worker of the proxy | one 503, then requests pass unjudged | the log of `cilium-envoy` on that node names a Wasm `RuntimeError`; the object still says Ready |
+| The filter file is missing | the listener is refused | **the same** | the port does not answer on that node. `cilium-envoy` there logs `Invalid path` |
+| The filter file is damaged | the listener is refused | **the same** | as above, with `Failed to parse corrupted Wasm module` |
+| The filter does not start in one worker of the proxy | requests on that worker are refused, or pass unjudged | the same | `cilium-envoy` on that node logs `proxy_on_configure failed`; NET-G15 and the hourly proof fail when a request of theirs meets that worker. Find the cause, then start the `cilium-envoy` Pod of that node again: a worker does not try twice, and the line stays in the log until then |
+| A rule the filter cannot read | the listener is refused | **the same** | as above; the log names the rule |
+| The file goes away under a running listener | the listener goes on | the same | nothing, until the proxy restarts or the listener changes |
+
+So `open` is no answer to a dark port 443. That answer is to switch off, above. The console and the hosts of Organizations are not affected by any row.
+
+### Edge nodes
+
+- **A new edge node** takes the listener only after `coraza-filter-node` has seen the file there and set the label `catalyst.openova.io/coraza-filter=placed`. Until then its port 443 does not answer and its load balancer must not send traffic to it. `kubectl get nodes -L catalyst.openova.io/coraza-filter` shows which nodes have it.
+- **A node installed again under its old name** keeps the label of the old one, although its disk is empty. Delete the `Node` object before the new machine joins.
+- **`catalystOverlay.corazaFilter.enabled: false` while the firewall is switched on** leaves the gate waiting and port 443 dark. Switch the firewall off first.
+- **A new version of the filter** is its own ordered change: first the new file on every edge node, then the listener that names it.
+
+---
+
 ## See also
 
 - [`DOD.md`](DOD.md) — end-user Definition of Done (5 pillars + Phase 0/1/2 deterministic test)

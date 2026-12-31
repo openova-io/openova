@@ -26,6 +26,8 @@
 #      the render (SEC-648).
 #   7. The variables of what stands in front of the shared Gateway hold
 #      every zone, certificate and the HTTP port of its listeners (NET-633).
+#   8. The Kustomizations that bring the firewall render with two inner ports
+#      and not with 443 / 80 (ADR-0050).
 #
 # Usage: bash tests/sovereign-tls-vars-render.sh [CHART_DIR]
 #
@@ -275,6 +277,27 @@ for bad in "sharedGateway.httpsPort=70000" "sharedGateway.httpPort=0x" "sharedGa
     exit 1
   }
 done
+# The two ports move together or not at all: with one of them left on its
+# public port the firewall and the Gateway would both claim it, or nobody
+# would. And neither may lie in the range Kubernetes hands out as node ports.
+refuse_ports() { # refuse_ports <word of the sentence> <values>
+  if helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works \
+      --set "$2" > /dev/null 2> "$TMP/sharedpair.err"; then
+    echo "FAIL: $2 rendered; the chart must refuse it." >&2
+    exit 1
+  fi
+  grep -q "sharedGateway ports.*$1" "$TMP/sharedpair.err" || {
+    echo "FAIL: $2 failed without '$1':" >&2
+    cat "$TMP/sharedpair.err" >&2
+    exit 1
+  }
+}
+refuse_ports 'move together' sharedGateway.httpsPort=8444
+refuse_ports 'move together' sharedGateway.httpPort=8081
+refuse_ports 'move together' sharedGateway.httpsPort=8444,sharedGateway.httpPort=80
+refuse_ports 'below 30000' sharedGateway.httpsPort=30443,sharedGateway.httpPort=30080
+refuse_ports 'below 30000' sharedGateway.httpsPort=8444,sharedGateway.httpPort=30000
+refuse_ports 'below 30000' sharedGateway.httpsPort=32767,sharedGateway.httpPort=8081
 helm template smoke-sovereign-tls-vars . \
   --set global.sovereignFQDN=t99.omani.works \
   --set consoleGateway.httpsPort=8443 --set consoleGateway.httpPort=8080 \
@@ -352,6 +375,30 @@ for f in single multi shareddefault sharedport; do
     exit 1
   fi
 done
+echo "  PASS"
+
+# ── Case 8: the Kustomizations that bring the firewall (ADR-0050) ──
+# 443 renders none, two inner ports render the three, in every region the same.
+# The way back to 443 needs a cluster to look into: the Go test
+# tests/e2e/bootstrap-kit/sovereign_firewall_switch_net626_test.go renders it.
+echo "[render] Case 8: the firewall Kustomizations render only at moved shared ports"
+expect_firewall() { # expect_firewall <names> [helm arguments]
+  local want="$1" got
+  shift
+  helm template smoke-sovereign-tls-vars . --set global.sovereignFQDN=t99.omani.works "$@" > "$TMP/fw.yaml"
+  got="$(yq -N 'select(.kind == "Kustomization") | .metadata.name' "$TMP/fw.yaml" | paste -sd ' ')"
+  [ "$got" = "$want" ] || {
+    echo "FAIL: with '$*': want Kustomizations '$want', got '$got'" >&2
+    exit 1
+  }
+}
+expect_firewall ""
+expect_firewall "sovereign-firewall-gate sovereign-firewall sovereign-firewall-intent" \
+  --set sharedGateway.httpsPort=8444 --set sharedGateway.httpPort=8081
+if grep -q 'deletionPolicy' "$TMP/fw.yaml"; then
+  echo "FAIL: a firewall Kustomization that leaves its objects behind cannot be switched off" >&2
+  exit 1
+fi
 echo "  PASS"
 
 echo "[render] All bp-sovereign-tls-vars render gates green."

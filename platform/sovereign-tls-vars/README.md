@@ -1,6 +1,12 @@
 # bp-sovereign-tls-vars
 
-Renders the `sovereign-tls-vars` ConfigMap in `flux-system` — nothing else.
+Renders the `sovereign-tls-vars` ConfigMap in `flux-system`. Where the shared
+Gateway gave up port 443 (`sharedGateway.httpsPort`, off by default) it also
+renders the Flux Kustomizations that bring the firewall in front of the Gateway
+([ADR-0050](../../docs/adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)):
+`sovereign-firewall-gate`, `sovereign-firewall` and `sovereign-firewall-intent`.
+After the ports went back to 443 and 80 it renders the form that takes the
+firewall away again, once the Gateway holds its public listeners.
 
 ## What it is
 

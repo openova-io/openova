@@ -13,21 +13,27 @@
 #      a StringValue (NET-633). Every directive slot a patch writes exists in
 #      that list and no two patches write one slot; every '#' placeholder is
 #      written by exactly one patch and no patch writes over a fixed
-#      directive; in every pack slots 1, 22 and 55 to 59 read, word for word,
+#      directive; in every pack slots 1, 22 and 55 to 69 read, word for word,
 #      the engine on, the detect switch, the request-body switch, the gRPC
-#      switch and the Core Rule Set include, the last slot; each of the 32 rules on SERVER_NAME
+#      switch, the ordinary methods, the sign-in server's credentials and the
+#      Core Rule Set include, the last slot; one entry holds one directive;
+#      each of the 32 rules on SERVER_NAME
 #      carries t:none,t:lowercase and its patch lower-cases the host it writes.
 #   4. Both front listeners of waf-coraza carry the annotation
 #      cec.cilium.io/use-original-source-address "false" (WF2) and the
 #      spec.nodeSelector catalyst.openova.io/node-role=edge, the nodes where
-#      the filter file lies and the Gateway binds (WF2, WF3); in every pack
-#      both connection managers accept the websocket upgrade, and the HTTPS
-#      front takes host names and certificates from the variables of
-#      bp-sovereign-tls-vars and offers h2 and http/1.1 (NET-633).
+#      the Gateway binds, with catalyst.openova.io/coraza-filter=placed, the
+#      label the filter's DaemonSet gives a node that holds the file (WF2,
+#      WF3); in every pack both connection managers accept the websocket
+#      upgrade, and the HTTPS front takes host names and certificates from the
+#      variables of bp-sovereign-tls-vars and offers h2 and http/1.1
+#      (NET-633); both bind [::] with ipv4Compat, 443 and 80, and check the
+#      form of the host before the filter reads the request (ADR-0050).
 #   5. The admission policy renders waf.ruleSetVersions into its version rule
 #      (judged only when the version changes), refuses pathPrefix "/" and an
-#      exclusion expiring in the past or more than 180 days ahead, and its
-#      binding denies (WF4).
+#      exclusion expiring in the past or more than 180 days ahead, admits
+#      waf-coraza for the shared Gateway only (ADR-0050), and its binding
+#      denies (WF4).
 #   6. waf-native turns mode and level into vars[2] protection_mode and
 #      vars[3] level by string Replace (detect = log; the level as text, 4 =
 #      3), the transform the test of the workspace module renders over the
@@ -124,7 +130,7 @@ if [ "$uses" != 2 ]; then
   echo "FAIL: $uses resources of $CORAZA apply the patch set filter; both listeners must" >&2
   exit 1
 fi
-config=typedConfig.httpFilters[0].typedConfig.config.configuration
+config=typedConfig.httpFilters[1].typedConfig.config.configuration
 handover="$(yq '.spec.pipeline[0].input.patchSets[] | select(.name == "filter") | .patches[] | select(.type == "FromEnvironmentFieldPath") | .fromFieldPath + " > " + .toFieldPath + ": " + ([.transforms[] | .string.type + "=" + .string.convert] | join(" ")) + ", " + .policy.fromFieldPath' "$CORAZA")"
 if [ "$handover" != "coraza > spec.resources[0].filterChains[0].filters[0].$config.value: Convert=ToJson, Required" ]; then
   echo "FAIL: the patch set filter hands the directive list over as: $handover" >&2
@@ -149,8 +155,10 @@ fi
 # the detect switch reads detect, the request-body switch reads pass and lifts
 # only what an upload needs (bodies, methods, content types; .git/ for git's
 # own addresses alone), the gRPC switch lifts the reading of the body and no
-# rule (rule 920420 must go on refusing the content type in mode block), the
-# Core Rule Set is included, after all of them.
+# rule (rule 920420 must go on refusing the content type in mode block), PUT,
+# PATCH and DELETE are ordinary methods, the credentials sent to the sign-in
+# server are neither judged nor logged, and the Core Rule Set is included,
+# after all of them.
 fixed_want="$(printf '%s\n' \
   'SecRuleEngine On' \
   'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"' \
@@ -158,17 +166,34 @@ fixed_want="$(printf '%s\n' \
   'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"' \
   'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"' \
   'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,log,msg:'\''gRPC, the request body is not inspected'\'',severity:'\''WARNING'\'',ctl:requestBodyAccess=Off"' \
+  'SecAction "id:10040,phase:1,pass,t:none,nolog,setvar:'\''tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'\''"' \
+  'SecRule &ARGS_GET:password|&ARGS_GET:password-new|&ARGS_GET:password-confirm|&ARGS_GET:client_secret|&ARGS_GET:otp|&ARGS_GET:totp|&ARGS_GET:totpSecret|&ARGS_GET:recoveryCodeInput|&ARGS_GET:generatedRecoveryAuthnCodes|&ARGS_GET:refresh_token|&ARGS_GET:token|&ARGS_GET:subject_token|&ARGS_GET:client_assertion "@gt 0" "id:10045,phase:1,pass,t:none,nolog,setvar:tx.credential_in_query=1"' \
+  'SecRule REQUEST_FILENAME "@beginsWith /realms/" "id:10041,phase:1,pass,t:none,nolog,chain"' \
+  'SecRule REQUEST_METHOD "@streq POST" "t:none,chain"' \
+  'SecRule &TX:credential_in_query "@eq 0" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-new,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:password-confirm,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:otp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totp,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:totpSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:recoveryCodeInput,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:generatedRecoveryAuthnCodes,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:refresh_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:subject_token,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:client_assertion,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"' \
+  'SecRule REQUEST_FILENAME "@beginsWith /admin/realms/" "id:10042,phase:1,pass,t:none,nolog,chain"' \
+  'SecRule REQUEST_METHOD "@within POST PUT" "t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.secret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.0.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.credentials.1.value,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.smtpServer.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.clientSecret,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.bindCredential,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.config.bindCredential.0,ctl:ruleRemoveTargetByTag=OWASP_CRS;REQUEST_BODY"' \
+  'SecRule REQUEST_FILENAME "@beginsWith /admin/realms" "id:10046,phase:1,pass,t:none,nolog,chain"' \
+  'SecRule REQUEST_FILENAME "@within /admin/realms/" "t:none,chain"' \
+  'SecRule REQUEST_METHOD "@streq POST" "t:none,ctl:requestBodyAccess=Off"' \
   'Include @owasp_crs/*.conf')"
 for pack in $CORAZA_PACKS; do
-  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22], .[55], .[56], .[57], .[58], .[59]] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22]] + .[55:70] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
   if [ "$fixed_got" != "$fixed_want" ]; then
-    echo "FAIL: $pack waf-coraza: slots 1, 22 and 55 to 59 read:" >&2
+    echo "FAIL: $pack waf-coraza: slots 1, 22 and 55 to 69 read:" >&2
     printf '%s\n' "$fixed_got" >&2
     exit 1
   fi
 done
-if [ "$SLOTS" != 60 ]; then
-  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 59, must be the last" >&2
+if [ "$SLOTS" != 70 ]; then
+  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 69, must be the last" >&2
+  exit 1
+fi
+# One entry, one directive: with several in one entry the filter's memory was
+# damaged at some starts (docs/ledger/plan/spikes/NET-626.md).
+several="$(yq '[.. | select(has("directives_map")) | .directives_map.default[] | select(test("\n"))] | length' "$CORAZA")"
+if [ "$several" != 0 ]; then
+  echo "FAIL: $several entries of the directive list hold more than one directive" >&2
   exit 1
 fi
 # Envoy matches a host without regard to case. Every rule on SERVER_NAME
@@ -199,7 +224,7 @@ if [ "$fixed_host" != 0 ]; then
   echo "FAIL: $fixed_host fixed directives match SERVER_NAME without t:none,t:lowercase" >&2
   exit 1
 fi
-echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, handed to both listeners as JSON text; 7 fixed directives in 4 packs; $host_count host rules lower-cased)"
+echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, handed to both listeners as JSON text; 17 fixed directives in 4 packs; $host_count host rules lower-cased)"
 
 echo "[waf-composition] Case 4: both front listeners keep the source address off"
 n="$(yq '[.. | select(has("cec.cilium.io/use-original-source-address")) | .["cec.cilium.io/use-original-source-address"] | select(. == "false")] | length' "$CORAZA")"
@@ -214,6 +239,26 @@ fi
 edge="$(yq '[.. | select(has("base")) | .base | select(.kind == "CiliumEnvoyConfig") | select(.spec.nodeSelector.matchLabels["catalyst.openova.io/node-role"] == "edge")] | length' "$CORAZA")"
 if [ "$edge" != "$kinds" ]; then
   echo "FAIL: $kinds CiliumEnvoyConfig bases, $edge carry spec.nodeSelector catalyst.openova.io/node-role=edge" >&2
+  exit 1
+fi
+placed="$(yq '[.. | select(has("base")) | .base | select(.kind == "CiliumEnvoyConfig") | select(.spec.nodeSelector.matchLabels["catalyst.openova.io/coraza-filter"] == "placed")] | length' "$CORAZA")"
+if [ "$placed" != "$kinds" ]; then
+  echo "FAIL: $kinds CiliumEnvoyConfig bases, $placed carry spec.nodeSelector catalyst.openova.io/coraza-filter=placed" >&2
+  exit 1
+fi
+# [::] beside the 0.0.0.0 of the Gateway's listeners: Envoy refuses a second
+# listener on one address and does not try again.
+bind="$(yq '.spec.pipeline[0].input.resources[].base.spec.resources[0] | .name + " " + .address.socketAddress.address + " " + (.address.socketAddress.ipv4Compat | tostring) + " " + (.address.socketAddress.portValue | tostring)' "$CORAZA")"
+if [ "$bind" != "$(printf '%s\n' 'front-https :: true 443' 'front-http :: true 80')" ]; then
+  echo "FAIL: the front listeners bind: $bind" >&2
+  exit 1
+fi
+# The check of the host stands before the filter that judges by the host.
+hosts_first="$(yq '.. | select(has("httpFilters")) | .statPrefix + " " + ([.httpFilters[].name | sub("envoy.filters.http.", "")] | join(" ")) + " " + .httpFilters[0].typedConfig.rules.action + " " + .httpFilters[0].typedConfig.rules.policies.well-formed-host.permissions[0].header.name + " " + .httpFilters[0].typedConfig.rules.policies.well-formed-host.permissions[0].header.stringMatch.safeRegex.regex' "$CORAZA")"
+form='rbac wasm router ALLOW :authority [A-Za-z0-9._-]+(:[0-9]*)?'
+if [ "$hosts_first" != "$(printf '%s\n' "front-https $form" "front-http $form")" ]; then
+  echo "FAIL: the HTTP filters of the two listeners read:" >&2
+  printf '%s\n' "$hosts_first" >&2
   exit 1
 fi
 filter_nodes="$(grep -A1 -E '^ *nodeSelector:' "$REPO/platform/cilium/chart/templates/coraza-filter.yaml" || true)"
@@ -257,12 +302,12 @@ if [ "$source_got" != "ConfigMap true" ]; then
   echo "FAIL: provider-compositions reads sovereign-tls-vars as '$source_got', expected an optional ConfigMap" >&2
   exit 1
 fi
-echo "  PASS ($kinds listeners, edge nodes only, websocket upgrade on both, zones and certificates of the shared Gateway, HTTP/2, in every pack)"
+echo "  PASS ($kinds listeners, on edge nodes that hold the filter, on [::], the host checked first, websocket upgrade on both, zones and certificates of the shared Gateway, HTTP/2, in every pack)"
 
 echo "[waf-composition] Case 5: the admission policy renders the rules of WF4"
 helm template smoke-cp . --skip-tests --show-only templates/policies/waf-admission.yaml > "$TMP/vap.yaml"
 yq 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression' "$TMP/vap.yaml" > "$TMP/rules.txt"
-for want_rule in 'object.spec.ruleSet.version in ["4.14.0"]' 'oldObject.spec.ruleSet.version == object.spec.ruleSet.version' "e.pathPrefix == '/'" '>= variables.today' "duration('4320h')"; do
+for want_rule in 'object.spec.ruleSet.version in ["4.14.0"]' 'oldObject.spec.ruleSet.version == object.spec.ruleSet.version' "e.pathPrefix == '/'" '>= variables.today' "duration('4320h')" "object.spec.gatewayRef.name == 'cilium-gateway'"; do
   if ! grep -qF "$want_rule" "$TMP/rules.txt"; then
     echo "FAIL: no validation of the admission policy holds: $want_rule" >&2
     exit 1
@@ -291,7 +336,7 @@ for bad in 'waf.ruleSetVersions=null' 'waf.ruleSetVersions={4.14}' 'waf.ruleSetV
     exit 1
   fi
 done
-echo "  PASS (version list from values, empty or malformed list refused, pathPrefix /, past and 180-day expiry, Fail and Deny)"
+echo "  PASS (version list from values, empty or malformed list refused, pathPrefix /, past and 180-day expiry, one front for the shared Gateway, Fail and Deny)"
 
 echo "[waf-composition] Case 6: waf-native turns mode and level into the module's strings"
 # Each patch into vars or status.effectiveMode, as from > to: its transforms,

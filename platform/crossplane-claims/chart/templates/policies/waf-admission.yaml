@@ -1,4 +1,5 @@
-# waf-admission.yaml - the three rules of ADR-0038 WF4 that the definition
+# waf-admission.yaml - the three rules of ADR-0038 WF4 and the one of ADR-0050
+# (rule 4) that the definition
 # WebApplicationFirewall (templates/xrds/webapplicationfirewall.yaml) cannot
 # hold in its schema (NET-257). A native admission policy with one binding in
 # Deny and failurePolicy Fail, so it holds while no policy engine runs:
@@ -14,6 +15,15 @@
 #      180 days ahead. An exclusion the update leaves as it was is not judged
 #      again, so an object whose waiver has lapsed can still be edited; the
 #      lapsed waiver is removed by its owner, the filter keeps applying it.
+#   4. waf-coraza is accepted only for the shared Gateway kube-system/
+#      cilium-gateway and only under that Gateway's name (ADR-0050). Its front
+#      listener holds the one HTTPS port of the region's edge nodes, so a
+#      region has one; Kubernetes allows one object of a name, so a second is
+#      refused here and is never reported ready. waf-native runs no listener
+#      of ours and is not judged. An object without a compositionRef gets the
+#      default (defaults.waf), and one with a compositionSelector may get
+#      waf-coraza: both are judged. An object that stood before this rule
+#      stays editable while its implementation and its Gateway stay.
 #
 # An admission expression has no clock, so rule 3 reads the API server's time
 # from the object itself: on CREATE metadata.creationTimestamp, which the
@@ -62,6 +72,17 @@ spec:
       expression: "oldObject != null && has(oldObject.spec.exclusions) ? oldObject.spec.exclusions : []"
     - name: judged
       expression: "variables.exclusions.filter(e, !variables.oldExclusions.exists(o, o == e))"
+    - name: front
+      expression: >-
+        has(object.spec.crossplane) && has(object.spec.crossplane.compositionRef) && has(object.spec.crossplane.compositionRef.name)
+        ? object.spec.crossplane.compositionRef.name == 'waf-coraza'
+        : {{ eq (toString .Values.defaults.waf) "waf-coraza" }} || (has(object.spec.crossplane) && has(object.spec.crossplane.compositionSelector))
+    - name: oldFront
+      expression: >-
+        oldObject != null && (
+        has(oldObject.spec.crossplane) && has(oldObject.spec.crossplane.compositionRef) && has(oldObject.spec.crossplane.compositionRef.name)
+        ? oldObject.spec.crossplane.compositionRef.name == 'waf-coraza'
+        : {{ eq (toString .Values.defaults.waf) "waf-coraza" }} || (has(oldObject.spec.crossplane) && has(oldObject.spec.crossplane.compositionSelector)))
   validations:
     - expression: >-
         (oldObject != null && oldObject.spec.ruleSet.version == object.spec.ruleSet.version) ||
@@ -77,6 +98,12 @@ spec:
       reason: Invalid
     - expression: "variables.judged.all(e, timestamp(e.expires + 'T00:00:00Z') <= variables.today + duration('4320h'))"
       messageExpression: "'an exclusion expires more than 180 days ahead: ' + variables.judged.filter(e, timestamp(e.expires + 'T00:00:00Z') > variables.today + duration('4320h')).map(e, e.id + ' ' + e.expires).join(', ')"
+      reason: Invalid
+    - expression: >-
+        !variables.front ||
+        (object.metadata.namespace == 'kube-system' && object.metadata.name == 'cilium-gateway' && object.spec.gatewayRef.name == 'cilium-gateway') ||
+        (variables.oldFront && oldObject.spec.gatewayRef.name == object.spec.gatewayRef.name)
+      message: "waf-coraza holds the one HTTPS port of the region's edge nodes: a region has one such firewall, named cilium-gateway in kube-system, for the Gateway cilium-gateway"
       reason: Invalid
 ---
 apiVersion: admissionregistration.k8s.io/v1

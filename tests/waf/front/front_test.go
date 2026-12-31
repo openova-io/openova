@@ -187,7 +187,7 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 		if change == nil {
 			return
 		}
-		at := "filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value"
+		at := "filterChains[0].filters[0].typedConfig.httpFilters[1].typedConfig.config.configuration.value"
 		value, _ := get(l, at)
 		coraza := decode(t, value.(string)).(object)
 		directives, _ := get(coraza, "directives_map.default")
@@ -225,8 +225,7 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 	for name, port := range map[string]int{"front-https": f.https, "front-http": f.http} {
 		l := listeners[name]
 		edit(l)
-		set(t, l, "address.socketAddress.address", "127.0.0.1")
-		set(t, l, "address.socketAddress.portValue", port)
+		set(t, l, "address.socketAddress", object{"address": "127.0.0.1", "portValue": port})
 		for _, raw := range list(l, "filterChains") {
 			chain := raw.(object)
 			cfg, _ := get(chain, "filters[0].typedConfig")
@@ -234,7 +233,7 @@ func startWith(t *testing.T, waf object, missing map[string]bool, edit func(obje
 			delete(hcm, "rds")
 			hcm["routeConfig"] = object{"name": name, "virtualHosts": []any{object{"name": "all", "domains": []any{"*"},
 				"routes": []any{object{"match": object{"prefix": "/"}, "route": object{"cluster": "backend", "timeout": "60s"}}}}}}
-			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
+			set(t, hcm, "httpFilters[1].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
 			certs, ok := get(chain, "transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs")
 			if !ok {
 				continue
