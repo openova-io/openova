@@ -10,6 +10,9 @@ variables {
   min_replicas            = 1
   max_replicas            = 2
   k3s_token               = "agenttoken0123456789"
+  join_token              = "abc123.0123456789abcdef"
+  join_token_expires      = timeadd(timestamp(), "12h")
+  sovereign_consume       = "local"
   region_code             = "region-a"
   network_ids_json        = "{\"region-a\":\"network-a-0001\",\"region-b\":\"network-b-0002\"}"
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\",\"region-b\":\"subnet-b-0002\"}"
@@ -100,12 +103,41 @@ run "the_node_carries_the_machines_identifier" {
   }
 }
 
-# A pool of a fixed number keeps its boot data: no provider id.
+# The start data of the group stands as long as the group: the token in it is
+# the one that ends, and neither the region's agent token nor the login of the
+# parent registry is in it.
+run "the_start_data_holds_no_lasting_token" {
+  command = plan
+
+  assert {
+    condition     = join(",", flatten(regexall("K3S_TOKEN=([^ ]*) ", one(huaweicloud_as_configuration.pool[0].instance_config).user_data))) == "abc123.0123456789abcdef"
+    error_message = "The machines of the group do not join with join_token."
+  }
+  assert {
+    condition     = !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, var.k3s_token) && !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, var.harbor_robot_token) && !strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, "robot$openova-bot")
+    error_message = "The start data of the group holds a token that has no end."
+  }
+}
+
+run "a_new_join_token_is_another_configuration" {
+  command = plan
+  variables { join_token = "K10${sha256("ca")}::def456.0123456789abcdef" }
+
+  assert {
+    condition     = strcontains(one(huaweicloud_as_configuration.pool[0].instance_config).user_data, "::def456.0123456789abcdef ") && huaweicloud_as_configuration.pool[0].scaling_configuration_name != "catalyst-t01-omani-works-0123abcd-gpu-${substr(nonsensitive(sha256(jsonencode(merge(local.configuration, { user_data = replace(local.user_data, var.join_token, "abc123.0123456789abcdef") })))), 0, 6)}"
+    error_message = "A new token does not reach the machines the group starts next."
+  }
+}
+
+# A pool of a fixed number keeps its boot data: no provider id, and the token
+# it had, also without a join_token.
 run "a_fixed_pool_has_no_group_and_no_provider_id" {
   command = plan
   variables {
-    min_replicas = -1
-    max_replicas = -1
+    min_replicas       = -1
+    max_replicas       = -1
+    join_token         = ""
+    join_token_expires = ""
   }
 
   assert {
@@ -113,7 +145,7 @@ run "a_fixed_pool_has_no_group_and_no_provider_id" {
     error_message = "A pool without bounds is not instances alone."
   }
   assert {
-    condition     = !can(regex("provider-id|meta_data", huaweicloud_compute_instance.node[0].user_data))
+    condition     = !can(regex("provider-id|meta_data", huaweicloud_compute_instance.node[0].user_data)) && strcontains(huaweicloud_compute_instance.node[0].user_data, "K3S_TOKEN=agenttoken0123456789 ")
     error_message = "The boot data of a fixed pool changed."
   }
 }
@@ -390,6 +422,54 @@ run "a_region_without_a_network_fact_refused" {
 run "no_key_pair_refused" {
   command = plan
   variables { keypair_name = "" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "no_join_token_refused" {
+  command = plan
+  variables { join_token = "" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "the_agent_token_as_join_token_refused" {
+  command = plan
+  variables { join_token = "agenttoken0123456789" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "the_agent_token_with_its_server_form_refused" {
+  command = plan
+  variables { join_token = "K10${sha256("ca")}::node:agenttoken0123456789" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "an_agent_token_in_the_form_of_a_join_token_refused" {
+  command = plan
+  variables { k3s_token = "abc123.0123456789abcdef" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "a_join_token_without_an_end_refused" {
+  command = plan
+  variables { join_token_expires = "" }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "a_join_token_that_has_ended_refused" {
+  command = plan
+  variables { join_token_expires = timeadd(timestamp(), "-1m") }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "a_join_token_that_ends_in_two_days_refused" {
+  command = plan
+  variables { join_token_expires = timeadd(timestamp(), "48h") }
+  expect_failures = [huaweicloud_as_configuration.pool]
+}
+
+run "a_region_that_logs_in_to_the_parent_registry_refused" {
+  command = plan
+  variables { sovereign_consume = "" }
   expect_failures = [huaweicloud_as_configuration.pool]
 }
 

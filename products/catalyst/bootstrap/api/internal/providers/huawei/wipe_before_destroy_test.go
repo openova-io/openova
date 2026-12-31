@@ -235,6 +235,8 @@ func (c *bdCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bdAnswer(w, 204, nil)
 	case m == http.MethodGet && (strings.HasSuffix(p, "/cloudservers/detail") || strings.HasSuffix(p, "/publicips")): // the account holds none
 		bdAnswer(w, 200, map[string]any{})
+	case m == http.MethodGet && strings.Contains(p, "/autoscaling-api/"): // no scaling group either
+		bdAnswer(w, 200, map[string]any{"total_number": 0, "scaling_groups": []any{}, "scaling_configurations": []any{}})
 	case m == http.MethodGet || m == http.MethodDelete && strings.Contains(p, "/elb/listeners/"):
 		bdAnswer(w, 404, nil)
 	case m == http.MethodPost && strings.HasSuffix(p, "/resource_instances/action"): // the purge's server listing by tag
@@ -256,14 +258,15 @@ func bdServe(t *testing.T, cloud *bdCloud, bucket bool) *obsFakeS3 {
 	}
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS, origPoll, origL, origN := endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait
-	origP, origS := beforeDestroyPoolWait, beforeDestroyScalingWait
+	origP, origS, origG := beforeDestroyPoolWait, beforeDestroyScalingWait, purgeScalingWait
+	purgeScalingWait = 20 * time.Millisecond
 	beforeDestroyPoolWait, beforeDestroyScalingWait = 200*time.Millisecond, 200*time.Millisecond
 	endpointFor = func(string, string, string) string { return api.URL }
 	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(obs.URL, "https://") }
 	beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() {
 		endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = origAPI, origOBS, origPoll, origL, origN
-		beforeDestroyPoolWait, beforeDestroyScalingWait = origP, origS
+		beforeDestroyPoolWait, beforeDestroyScalingWait, purgeScalingWait = origP, origS, origG
 		api.Close()
 		obs.Close()
 	})

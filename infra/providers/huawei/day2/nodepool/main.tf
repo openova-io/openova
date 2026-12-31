@@ -98,7 +98,7 @@ locals {
   # Comment lines are dropped, as for the bootstrap workers.
   user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     k3s_version                = var.k3s_version
-    k3s_token                  = var.k3s_token
+    k3s_token                  = local.bounded ? var.join_token : var.k3s_token
     server_url                 = local.server
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban

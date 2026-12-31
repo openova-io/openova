@@ -4,10 +4,17 @@
 # bounds plans nothing of this file.
 #
 # A machine of the group is the machine main.tf makes for a fixed pool: the same
-# image, network, security group, key pair, disk and boot data. Two things
+# image, network, security group, key pair, disk and boot data. Three things
 # differ. Its node carries the machine's identifier as its provider id, by which
-# the autoscaler tells which node is which machine. And new boot data or a new
-# image reaches the machines that start after it, never a running one.
+# the autoscaler tells which node is which machine. New boot data or a new image
+# reaches the machines that start after it, never a running one. And the token
+# it joins with ends.
+#
+# The boot data of a group stands in the cloud as long as the group, not only
+# until a machine has joined. So it holds nothing that lasts: join_token ends
+# within a day, and a region that still logs in to the parent registry gets no
+# such pool. A new token is new boot data, so the group moves to a new
+# configuration with it.
 
 locals {
   scaled = local.bounded ? 1 : 0
@@ -38,6 +45,10 @@ locals {
   # is, moved only as far as new bounds need.
   current = one([for g in flatten(data.huaweicloud_as_groups.pool[*].groups) : g.desire_instance_number if g.scaling_group_name == local.group_name])
   desired = max(var.min_replicas, min(var.max_replicas, coalesce(local.current, var.replicas)))
+
+  # Whether join_token_expires is after this plan and at most a day after it.
+  # What is not a time is neither.
+  join_token_ends = try(timecmp(var.join_token_expires, plantimestamp()) > 0 && timecmp(var.join_token_expires, timeadd(plantimestamp(), "24h")) <= 0, false)
 
   # What the autoscaler reads on the group of a pool that has no node: its
   # taints, and as a label every tag that is no taint. A tag's key takes no
@@ -85,6 +96,18 @@ resource "huaweicloud_as_configuration" "pool" {
     precondition {
       condition     = length(local.configuration_name) + 9 <= 63
       error_message = "The machines of the pool would be named ${local.configuration_name} and nine more characters, longer than 63 characters, the longest host name: shorten pool_name."
+    }
+    precondition {
+      condition     = can(regex("^(K10[0-9a-f]{64}::)?[a-z0-9]{6}\\.[a-z0-9]{16}$", var.join_token)) && var.join_token != var.k3s_token
+      error_message = "A pool with min_replicas and max_replicas needs join_token, a bootstrap token of the region's cluster: the start data of its scaling group stands in the cloud as long as the group, so the region's agent token, which has no end, is not taken."
+    }
+    precondition {
+      condition     = local.join_token_ends
+      error_message = "join_token_expires is \"${var.join_token_expires}\"; a pool with min_replicas and max_replicas needs the end of join_token, a time after this plan (${plantimestamp()}) and at most 24 hours after it. A token that has ended is replaced by a new one."
+    }
+    precondition {
+      condition     = !local.node_registry_origin_on || var.harbor_robot_token == ""
+      error_message = "The nodes of region ${var.region_code} still log in to the parent registry, and the start data of a scaling group would keep that login. A pool with min_replicas and max_replicas needs a region that pulls from its own registry (sovereign_consume local)."
     }
   }
 }

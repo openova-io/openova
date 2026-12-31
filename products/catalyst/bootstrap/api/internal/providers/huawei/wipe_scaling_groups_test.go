@@ -31,13 +31,17 @@ type sgCloud struct {
 	refuse  bool     // group deletes answer 500
 	badFrom int      // this list and every later one answers 500; 0: none
 	lists   int
-	absent  bool // the cloud has no scaling service
-	log     []string
-	behind  http.Handler
+	absent  bool   // the gateway publishes no scaling API
+	own     string // the name prefix of the wiped deployment
+	keep    bool   // configuration deletes answer 500
+	// page, when set, answers a list call from item start on; false: the stand-in answers.
+	page   func(w http.ResponseWriter, kind string, start int) bool
+	log    []string
+	behind http.Handler
 }
 
 func newSGCloud(t *testing.T) *sgCloud {
-	c := &sgCloud{t: t, groups: map[string]string{}, leaving: map[string]int{}, configs: map[string]bool{}}
+	c := &sgCloud{t: t, groups: map[string]string{}, leaving: map[string]int{}, configs: map[string]bool{}, own: sgPrefix}
 	other := newBDCloud(t)
 	other.lbs, other.nats = map[string]string{}, map[string]string{}
 	c.behind = other
@@ -62,7 +66,7 @@ func (c *sgCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	kind, id, one := strings.Cut(rest, "/")
 	c.log = append(c.log, r.Method+" "+rest)
 	name := strings.TrimPrefix(id, "id-")
-	if r.Method == http.MethodDelete && !strings.HasPrefix(name, sgPrefix+"-") {
+	if r.Method == http.MethodDelete && !strings.HasPrefix(name, c.own+"-") {
 		c.t.Errorf("deleted %s of another deployment", rest)
 	}
 	if r.Method == http.MethodGet {
@@ -73,7 +77,8 @@ func (c *sgCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case c.absent:
-		bdAnswer(w, 404, nil)
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(noIdentityBody))
 	case r.Method == http.MethodGet && !one:
 		var all []map[string]string
 		for _, n := range c.order {
@@ -92,6 +97,9 @@ func (c *sgCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		start, _ := strconv.Atoi(r.URL.Query().Get("start_number"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if c.page != nil && c.page(w, kind, start) {
+			return
+		}
 		page := []map[string]string{}
 		for i := start; i < len(all) && i < start+limit; i++ {
 			page = append(page, all[i])
@@ -109,6 +117,8 @@ func (c *sgCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.leaving[name] = 1
 		}
 		bdAnswer(w, 204, nil)
+	case r.Method == http.MethodDelete && kind == "scaling_configuration" && c.keep:
+		bdAnswer(w, 500, map[string]string{"error_msg": "internal"})
 	case r.Method == http.MethodDelete && kind == "scaling_configuration":
 		for _, used := range c.groups {
 			if used == name {
