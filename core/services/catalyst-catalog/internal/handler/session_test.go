@@ -73,12 +73,12 @@ func TestAnAgentIsAskedForItsPersonAtEveryRequest(t *testing.T) {
 	var log strings.Builder
 	h.Logger = slog.New(slog.NewTextHandler(&log, nil))
 
-	status, body, asked, bearer := http.StatusOK, `{"stands":true}`, 0, ""
+	status, body, asked, sent := http.StatusOK, `{"stands":true}`, 0, ""
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != auth.StandingPath {
 			t.Errorf("asked %s %s", r.Method, r.URL.Path)
 		}
-		asked, bearer = asked+1, r.Header.Get("Authorization")
+		asked, sent = asked+1, r.Header.Get("Authorization")
 		w.Header().Set("Location", "/elsewhere")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
@@ -100,8 +100,8 @@ func TestAnAgentIsAskedForItsPersonAtEveryRequest(t *testing.T) {
 	call("nobody to ask", forPerson, http.StatusServiceUnavailable)
 	h.Sessions.Standing = auth.URLStanding(api.Client(), api.URL+"/")
 	call("the person has the role", forPerson, http.StatusOK)
-	if asked != 4 || bearer != "Bearer "+forPerson {
-		t.Errorf("asked %d times with the token itself = %v; want once at each of 4 requests", asked, bearer == "Bearer "+forPerson)
+	if asked != 4 || sent != "Bearer "+forPerson {
+		t.Errorf("asked %d times with the token itself = %v; want once at each of 4 requests", asked, sent == "Bearer "+forPerson)
 	}
 	log.Reset()
 	status, body = http.StatusForbidden, `{"error":"acting-person-not-admin"}`
