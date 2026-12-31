@@ -38,6 +38,10 @@ class Backend {
           ],
         })
       }
+      if (url.pathname.endsWith('/tenant/orgs/t-1')) {
+        if (!this.valid.has(bearer)) return json(401, { error: 'invalid token' })
+        return json(200, { id: 't-1', slug: 'acme', status: 'provisioning' })
+      }
       if (url.pathname.endsWith('/auth/refresh')) {
         const sent = JSON.parse(route.request().postData() || '{}').refresh_token
         const accepted = sent === this.refresh
