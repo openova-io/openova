@@ -517,9 +517,22 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	if destroy == nil {
 		destroy = h.destroyFailedDeploymentInfra
 	}
-	// The probe took its time: a hand-over or a retry may have taken the record.
+	// The probe took its time: a hand-over or a retry may have taken the record. From here to the
+	// return a removal and a wipe are refused: the destroy reads the state in the work folder.
+	marked := false
+	defer func() {
+		if marked {
+			dep.mu.Lock()
+			dep.wipeInFlight = false
+			dep.mu.Unlock()
+		}
+	}()
 	if err := markWipeAsked(h, dep, func() bool {
-		return dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep)
+		if dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep) {
+			return true
+		}
+		dep.wipeInFlight, marked = true, true
+		return false
 	}); err != nil {
 		h.log.Warn("[JANITOR] failed record not destroyed: its wipe mark was not saved", "id", id, "err", err)
 		return false

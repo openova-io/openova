@@ -96,6 +96,52 @@ func TestDeleteDeployment_RefusedWhileAWipeRuns(t *testing.T) {
 	}
 }
 
+// The janitor's own destroy of a failed record reads the state in the work folder as a
+// wipe does: a removal and a wipe that arrive meanwhile are refused, and the state stays.
+// Once the destroy has ended, also by a panic, the removal is served.
+func TestDeleteDeployment_RefusedWhileTheJanitorDestroys(t *testing.T) {
+	for name, panics := range map[string]bool{"a disk is left": false, "the destroy panics": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CATALYST_JANITOR_DESTRUCTIVE", "true")
+			h, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6b05")
+			dep.Request.Provider, dep.Request.Regions[0].Provider = wipeHookName, wipeHookName
+			h.janitorFailedInfraProbe = func(context.Context, *Deployment, string) (bool, error) { return true, nil }
+			destroys := 0
+			hook := func() {
+				destroys++
+				if w := deleteAnswer(h, dep.ID); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "a wipe of this deployment is running") {
+					t.Errorf("the removal during the janitor's destroy answered %d %s, want 409 naming the wipe", w.Code, w.Body)
+				}
+				if _, err := os.Stat(filepath.Join(root, dep.ID, "terraform.tfstate")); err != nil {
+					t.Errorf("the destroy finds no state to destroy from: %v", err)
+				}
+				if w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody); w.Code != http.StatusConflict {
+					t.Errorf("the wipe during the janitor's destroy answered %d %s, want 409", w.Code, w.Body)
+				}
+				if panics {
+					panic("the adapter failed")
+				}
+			}
+			wipeHook.Store(&hook)
+			func() {
+				defer func() {
+					if got := recover(); (got != nil) != panics {
+						t.Errorf("the pass ended with the panic %v", got)
+					}
+				}()
+				h.runJanitorPass(root, 24*time.Hour, time.Hour)
+			}()
+			if destroys != 1 {
+				t.Fatalf("the janitor destroyed %d times, want once", destroys)
+			}
+			wantKept(t, h, st, dep.ID, root, kubeconfig)
+			if w := deleteAnswer(h, dep.ID); w.Code != http.StatusOK {
+				t.Errorf("the removal after the janitor's destroy answered %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 // The janitor asks the cloud for up to two minutes. A retry accepted meanwhile
 // keeps its record and its state, also when the retry has already failed again.
 func TestJanitor_KeepsARecordRetriedDuringItsProbe(t *testing.T) {
