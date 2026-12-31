@@ -149,28 +149,9 @@ jobs:
 
 ### Actions Runner
 
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: gitea-runner
-  namespace: gitea
-spec:
-  replicas: 2
-  template:
-    spec:
-      containers:
-        - name: runner
-          image: gitea/act_runner:latest
-          env:
-            - name: GITEA_INSTANCE_URL
-              value: https://gitea.<location-code>.<sovereign-domain>
-            - name: GITEA_RUNNER_REGISTRATION_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: gitea-runner-token
-                  key: token
-```
+The runner is a Blueprint of its own, [`platform/gitea-runner`](../gitea-runner/README.md)
+([ADR-0064](../../docs/adr/0064-the-delivery-pipeline-runs-as-gitea-actions-jobs-each-a-pod-on-kubernetes.md)):
+each job gets a Pod of its own, and the registration token is a mounted file.
 
 ---
 

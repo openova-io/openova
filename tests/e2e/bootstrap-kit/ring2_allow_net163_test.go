@@ -190,6 +190,8 @@ var n163Edges = []n162Edge{
 	// local Gitea; a follower without its own copy goes through the gateway.
 	{from: "flux-system", to: "gitea", port: 3000},
 	{from: "entity:remote-node", to: "gitea", port: 3000},
+	// The pipeline runner takes its jobs, and a job's pod clones (FND-676).
+	{from: "gitea-runner", to: "gitea", port: 3000},
 }
 
 // n163OrgRules are the only rules of the allow objects that name the
