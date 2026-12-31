@@ -19,6 +19,7 @@ import (
 	"net/textproto"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -173,6 +174,7 @@ func (c *Channel) submit(ctx context.Context, sender, to string, body []byte) (s
 	defer func() { _ = client.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = client.Close() })()
 
+	reports := c.cfg.BounceDomain != "" && offersReports(client, c.cfg.domain())
 	if err := client.Mail(sender); err != nil {
 		return answered(err), stageError("the sender", err)
 	}
@@ -181,7 +183,7 @@ func (c *Channel) submit(ctx context.Context, sender, to string, body []byte) (s
 			return true, &channel.Refusal{Reason: notice.RecipientRefused}
 		}
 	}
-	if err := client.Rcpt(to); err != nil {
+	if err := addRecipient(client, to, reports); err != nil {
 		if permanent(err) {
 			return true, &channel.Refusal{Reason: notice.RecipientRefused}
 		}
@@ -203,6 +205,43 @@ func (c *Channel) submit(ctx context.Context, sender, to string, body []byte) (s
 	// The server has the message; how the connection ends changes nothing.
 	_ = client.Quit()
 	return true, nil
+}
+
+// offersReports greets the server again and says whether it writes delivery
+// reports (RFC 3461). A mail server may offer them only to a session that is
+// logged in, and smtp.Client does not read the extensions again after the login.
+// A server that refuses the second greeting is not asked for reports.
+func offersReports(client *smtp.Client, domain string) bool {
+	id, err := client.Text.Cmd("EHLO %s", domain)
+	if err != nil {
+		return false
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	_, answer, err := client.Text.ReadResponse(250)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(answer, "\n")[1:], func(line string) bool {
+		return strings.EqualFold(strings.TrimSpace(line), "DSN")
+	})
+}
+
+// addRecipient names the recipient and asks for the reports of the delivery,
+// where they come back to the notice. A server that does not offer them still
+// returns a mail that failed.
+func addRecipient(client *smtp.Client, to string, reports bool) error {
+	if !reports || strings.ContainsAny(to, "\r\n") {
+		return client.Rcpt(to)
+	}
+	id, err := client.Text.Cmd("RCPT TO:<%s> NOTIFY=SUCCESS,FAILURE,DELAY", to)
+	if err != nil {
+		return err
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	_, _, err = client.Text.ReadResponse(25)
+	return err
 }
 
 // connect returns a client that is encrypted and logged in, or an error. The

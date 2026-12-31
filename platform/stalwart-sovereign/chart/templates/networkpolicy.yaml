@@ -123,6 +123,14 @@ spec:
           port: 8202
         - protocol: TCP
           port: 8200
+    # The notification service: the delivery reports of its notices.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "notifyDomain.reports.namespace" .Values.notifyDomain.reports.namespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.notifyDomain.reports.port }}
     {{- end }}
     {{- else }}
     # Outbound SMTP delivery.

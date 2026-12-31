@@ -66,8 +66,8 @@ func TestUpTwiceAndTogether(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM schema_steps`).Scan(&steps); err != nil {
 		t.Fatal(err)
 	}
-	if steps != 2 {
-		t.Errorf("recorded steps = %d, want 2", steps)
+	if steps != 3 {
+		t.Errorf("recorded steps = %d, want 3", steps)
 	}
 	for _, table := range []string{"callers", "caller_keys", "notices", "idempotency_keys", "outbox", "product_callers", "notice_types"} {
 		var there bool

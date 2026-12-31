@@ -6,7 +6,9 @@
 #       one ClusterIP Service without a node port, no Secret object, every
 #       credential a mounted file, and mail leaves only to the mail server's
 #       submission port. The Pods of the Organizations are admitted on 8080
-#       alone, by the label the platform writes on their namespaces.
+#       alone, by the label the platform writes on their namespaces. The mail
+#       server's pods alone reach the port for delivery reports, and only where
+#       the envelope names the notice.
 #   R2  The mode "own" without an offer (a new Sovereign before its owner
 #       turned anything on): no mail login, no way out for mail, no route.
 #   R3  The mode "parent": the one way out is the parent's address on 443, no
@@ -91,6 +93,16 @@ is "the database address holds no credential" "$(envof offer NOTIFICATION_DATABA
 is "mail leaves only to the mail server on 587" \
   "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toPorts[0].ports[0].port == "587") | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + "/" + .toEndpoints[0].matchLabels["k8s:app.kubernetes.io/name"]')" \
   platform/bp-stalwart-sovereign
+REPORTS='.spec.ingress[] | select(.toPorts[].ports[].port == "2525") | .fromEndpoints[].matchLabels'
+is "the service listens for delivery reports" "$(envof offer NOTIFICATION_REPORT_ADDR)" :2525
+is "the port for delivery reports" "$(get offer Service notification '.spec.ports[] | select(.name == "reports") | .port')" 2525
+is "the Pod names that port" "$(get offer Deployment notification '.spec.template.spec.containers[0].ports[] | select(.name == "reports") | .containerPort')" 2525
+is "delivery reports come from the mail server's pods alone" \
+  "$(get offer CiliumNetworkPolicy notification "$REPORTS | .[\"k8s:io.kubernetes.pod.namespace\"] + \"/\" + .[\"k8s:app.kubernetes.io/name\"]")" platform/bp-stalwart-sovereign
+out outsiderelay "${OFFER[@]}" --set mail.namespace= --set mail.host=relay.example.org
+for r in ownsender closed parent outsiderelay; do
+  is "$r: no port for delivery reports" "$(grep -Ec '2525|NOTIFICATION_REPORT_ADDR' "$TMP/$r.yaml" || true)" 0
+done
 is "no way outside the cluster" "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toFQDNs or .toCIDR or .toCIDRSet) | .toPorts[0].ports[0].port')" ""
 is "the ports out, all of them" \
   "$(get offer CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 587 4222 5432 6379 6443"

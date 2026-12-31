@@ -62,6 +62,11 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            {{- if include "notification.reports" . }}
+            - name: reports
+              containerPort: 2525
+              protocol: TCP
+            {{- end }}
           env:
             - name: NOTIFICATION_LISTEN_ADDR
               value: ":8080"
@@ -94,6 +99,10 @@ spec:
               value: {{ printf "%s@%s" .Values.mail.fromUser .Values.offer.domain | quote }}
             - name: NOTIFICATION_MAIL_BOUNCE_DOMAIN
               value: {{ ternary "" .Values.offer.domain (eq .Values.mail.envelopeSender "sender") | quote }}
+            {{- if include "notification.reports" . }}
+            - name: NOTIFICATION_REPORT_ADDR
+              value: ":2525"
+            {{- end }}
             - name: NOTIFICATION_MAIL_USER_FILE
               value: /etc/notification/mail-user
             - name: NOTIFICATION_MAIL_PASSWORD_FILE

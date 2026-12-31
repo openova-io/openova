@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	netmail "net/mail"
+	"net/smtp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -339,8 +340,9 @@ func TestChildSendsThroughItsParent(t *testing.T) {
 			Host: "127.0.0.1", Port: box.port, From: netmail.Address{Address: "no-reply@example.org"}, BounceDomain: "example.org",
 			UserFile: filepath.Join(login, "user"), PasswordFile: filepath.Join(login, "password"),
 		}}, texts, system),
-		Events: testEvents{}, Signals: signalsOf(parentDSN), Clock: system,
+		Events: testEvents{}, Signals: signalsOf(parentDSN), Clock: system, Bounces: "example.org",
 	})
+	parentService.reportsFrom = listen(t)
 	start(t, parentService, tls.NewListener(inner, &tls.Config{
 		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pairCertificate},
 	}))
@@ -397,6 +399,28 @@ func TestChildSendsThroughItsParent(t *testing.T) {
 	if count, right := box.mails(); count != 2 || !right {
 		t.Fatalf("one more notice made %d mails in all, the right one: %t", count, right)
 	}
+
+	// The mail server took the mail and says later what became of it: the
+	// console reads that at the child.
+	notice := childURL + "/v1/notices/" + accepted.ID
+	waitFor(t, notice, "console", `"delivery":"accepted"`)
+	var atParent string
+	if err := childDB.QueryRow(`SELECT provider_ref FROM notices WHERE id = $1`, accepted.ID).Scan(&atParent); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct{ action, code, want string }{
+		{"delayed", "4.4.1", `"delivery":"waiting"`},
+		{"failed", "5.1.1", `"state":"failed"`},
+	} {
+		report := "Content-Type: multipart/report; report-type=delivery-status; boundary=b\r\n\r\n--b\r\n" +
+			"Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns;mail.example.org\r\n\r\n" +
+			"Final-Recipient: rfc822;" + recipient + "\r\nAction: " + r.action + "\r\nStatus: " + r.code + "\r\n\r\n--b--\r\n"
+		if err := smtp.SendMail(parentService.reportsFrom.Addr().String(), nil, "", []string{atParent + "@example.org"}, []byte(report)); err != nil {
+			t.Fatalf("the report %s is not taken: %v", r.action, err)
+		}
+		waitFor(t, notice, "console", r.want)
+	}
+	waitFor(t, notice, "console", `"reason":"recipient-refused"`)
 
 	// A key the parent does not know.
 	wrong := childToken(t, newKey(t), parentURL)

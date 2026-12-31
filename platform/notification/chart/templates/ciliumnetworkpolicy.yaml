@@ -3,7 +3,8 @@ The service's own policy. In: the console API of any region of this Sovereign,
 the Pods of the Organizations (a product sends its own notices, SVC-612; they
 are chosen by the label openova.io/tier that the platform writes on an
 Organization's namespace, and the service asks each for its token), the
-kubelet's probes and, only while the public route renders, the shared Gateway.
+kubelet's probes and, only while the public route renders, the shared Gateway;
+on 2525 the mail server's pods alone, with their delivery reports.
 Out: DNS, the private database, Valkey, NATS and the API server; and
 exactly one way for a notice: the mail server's submission port (mode own with
 an offer) or the parent's address on 443 (mode parent). The service itself
@@ -63,6 +64,18 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    {{- if include "notification.reports" . }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Values.mail.namespace }}
+            {{- range $key, $value := .Values.mail.podLabels }}
+            k8s:{{ $key }}: {{ $value | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "2525"
+              protocol: TCP
+    {{- end }}
   egress:
     - toEndpoints:
         - matchLabels:

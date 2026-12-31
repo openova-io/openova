@@ -789,7 +789,18 @@ components:
           enum: [queued, sent, delivered, failed]
           description: |
             `sent`: the provider or the recipient's server took it. For mail this
-            can be the last state. `delivered`: a delivery report proves it.
+            can be the last state. `delivered`: a delivery report proves it; for
+            mail it says that the next mail server took the mail, which is the
+            recipient's server or a relay, not that it lies in the mailbox.
+            `failed` can follow both: a mail can come back after it was taken.
+        delivery:
+          type: string
+          enum: [accepted, waiting]
+          description: |
+            Only in the state `sent`: what is known since then. `accepted`: the
+            mail server took it and has reported nothing since. `waiting`: the
+            mail server reported that it could not deliver it yet and tries
+            again. A caller that does not know the field reads the state alone.
         channel:
           type: string
           description: The channel of the last attempt

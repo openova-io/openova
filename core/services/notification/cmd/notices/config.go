@@ -36,6 +36,7 @@ type config struct {
 	Limits      quota.Limits
 	Mail        mail.Config
 	Parent      parent.Config
+	ReportAddr  string // where the mail server hands on delivery reports; empty: nowhere
 }
 
 // databaseConfig is the address of the database and, apart from it, the folder
@@ -95,6 +96,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 				BounceDomain: r.or("NOTIFICATION_MAIL_BOUNCE_DOMAIN", ""),
 				UserFile:     r.need("NOTIFICATION_MAIL_USER_FILE"),
 				PasswordFile: r.need("NOTIFICATION_MAIL_PASSWORD_FILE"),
+			}
+			c.ReportAddr = r.or("NOTIFICATION_REPORT_ADDR", "")
+			if c.ReportAddr != "" && c.Mail.BounceDomain == "" {
+				r.wrong("NOTIFICATION_REPORT_ADDR needs NOTIFICATION_MAIL_BOUNCE_DOMAIN")
 			}
 		}
 	case modeParent:

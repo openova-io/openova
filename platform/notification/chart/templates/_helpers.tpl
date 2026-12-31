@@ -42,6 +42,12 @@ catalyst.openova.io/blueprint: bp-notification
 {{- if and (eq (include "notification.mode" .) "own") .Values.offer.domain -}}true{{- end -}}
 {{- end -}}
 
+{{/* "true" when the service takes the mail server's delivery reports: each mail
+carries its notice in the envelope, and the mail server is one of the cluster. */}}
+{{- define "notification.reports" -}}
+{{- if and (include "notification.offer" .) .Values.mail.namespace (ne .Values.mail.envelopeSender "sender") -}}true{{- end -}}
+{{- end -}}
+
 {{/* "true" when the public route renders. */}}
 {{- define "notification.route" -}}
 {{- if and (include "notification.offer" .) .Values.offer.publicRoute -}}true{{- end -}}

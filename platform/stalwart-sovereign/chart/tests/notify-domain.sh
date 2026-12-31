@@ -11,6 +11,9 @@
 #   D3  on: the Job has the OpenBao token (audience openbao), the listener's CA and
 #       the address of the listener stage; the egress to OpenBao is open.
 #   D4  values that cannot work are refused at render time.
+#   D9  on: a delivery report of a notice goes to the notification service before
+#       every other rule, other mail keeps the server's own rules, and the egress
+#       to that one port is open.
 #   D5  a first run makes the domain, both DKIM signatures and a user that may
 #       only send, stores the login in OpenBao and the public keys in the ConfigMap.
 #   D6  a second run changes no login; without the note, or without the user, it
@@ -91,6 +94,23 @@ refused "${on[@]}" --set 'notifyDomain.selectors={a,a}'
 refused "${on[@]}" --set 'notifyDomain.user=a@b'
 refused "${on[@]}" --set dnsRecords.enabled=false
 refused "${on[@]}" --set global.openbaoListenerStage=none
+
+# D9
+awk '/^    \[queue.strategy\]$/{f=1} f&&/^    #/{exit} f{print}' "$work/on" > "$work/strategy"
+report="is_empty(sender) && rcpt_domain == 'notify.example.org'"
+if [ "$(grep -c -F "{ if = \"$report\", then = \"'notice-reports'\" }," "$work/strategy")" != 2 ]; then bad D9 "a delivery report has no route or no schedule of its own"; fi
+for list in route schedule; do
+  if ! grep -A1 "^    $list = \[" "$work/strategy" | grep -F "$report" >/dev/null; then bad D9 "$list: the rule for the delivery reports is not the first one"; fi
+done
+for want in "is_local_domain('*', rcpt_domain)\", then = \"'local'\"" "else = \"'mx'\"" "source == 'dsn'\", then = \"'dsn'\"" \
+  "source == 'report'\", then = \"'report'\"" "else = \"'remote'\"" "sender_domain == 'notify.example.org'\", then = \"'notices'\""; do
+  if ! grep -q -F "$want" "$work/strategy"; then bad D9 "no rule with $want"; fi
+done
+for want in 'address = "notification.notification.svc.cluster.local"' 'port = 2525' 'notify = ["3m", "1d"]' 'port: 2525' \
+  'kubernetes.io/metadata.name: "notification"'; do
+  if ! grep -q -F "$want" "$work/on"; then bad D9 "the render has no line with $want"; fi
+done
+if grep -q -e 'queue.strategy' -e 2525 "$work/off"; then bad D9 "the default render changes the mail queue"; fi
 
 # The Job's script against stand-ins.
 w="$work/run"

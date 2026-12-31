@@ -35,6 +35,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
 	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
+	"github.com/openova-io/openova/core/services/notification/internal/report"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -125,10 +126,16 @@ func run(ctx context.Context, getenv func(string) string) error {
 		Signals:   signals,
 		Clock:     system,
 		Source:    cfg.EventSource,
+		Bounces:   cfg.Mail.BounceDomain,
 	})
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	if cfg.ReportAddr != "" {
+		if s.reportsFrom, err = net.Listen("tcp", cfg.ReportAddr); err != nil {
+			return errors.Join(fmt.Errorf("listen for delivery reports: %w", err), listener.Close())
+		}
 	}
 	slog.Info("notices started", "mode", cfg.Mode, "address", cfg.ListenAddr, "offerOutside", cfg.Caller.OfferOutside)
 	sayWhatBouncesLose(slog.Default(), cfg)
@@ -138,7 +145,12 @@ func run(ctx context.Context, getenv func(string) string) error {
 // sayWhatBouncesLose says once, at the start, what the operator gives up where
 // the mail server takes only the login's own address as envelope sender.
 func sayWhatBouncesLose(log *slog.Logger, cfg config) {
-	if cfg.Mail.Host == "" || cfg.Mail.BounceDomain != "" {
+	if cfg.Mail.Host == "" || cfg.ReportAddr != "" {
+		return
+	}
+	if cfg.Mail.BounceDomain != "" {
+		log.Warn("no address for delivery reports is set: a mail that bounces later stays sent",
+			"setting", "NOTIFICATION_REPORT_ADDR")
 		return
 	}
 	log.Warn("no bounce domain is set: every mail leaves with the sender's own address as envelope sender; "+
@@ -176,18 +188,23 @@ type parts struct {
 	Signals   store.Signals
 	Clock     clock.Clock
 	Source    string
+	Bounces   string // the domain the delivery reports come back to
 }
 
 type service struct {
 	handler    http.Handler
 	dispatcher *dispatch.Dispatcher
 	path       *path
+	reports    *report.Receiver
+	// reportsFrom is the mail server's way in; nil: no report arrives.
+	reportsFrom net.Listener
 }
 
 func newService(database *sql.DB, p parts) *service {
 	notices := store.NewPostgres(database, p.Clock).WithSource(p.Source)
 	s := &service{
-		path: newPath(p.Channels),
+		path:    newPath(p.Channels),
+		reports: report.New(p.Bounces, notices, slog.Default()),
 		dispatcher: dispatch.New(dispatch.Deps{
 			Store: notices, Signals: p.Signals, Channels: p.Channels, Catalogue: p.Catalogue,
 			Vault: p.Vault, Events: p.Events, Clock: p.Clock,
@@ -200,10 +217,21 @@ func newService(database *sql.DB, p parts) *service {
 		Callers: p.Callers, Quota: p.Quota, Catalogue: p.Catalogue, Channels: p.Channels,
 		Products: product.NewPostgres(database, p.Clock),
 		Vault:    p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
+		Follow: follower(p.Channels, notices),
 	})
 	caller.Routes(mux, p.Callers, p.Registry)
 	s.handler = middleware.Chain(mux, middleware.Recovery, middleware.RequestID, middleware.Logger)
 	return s
+}
+
+// follower asks the parent for the later state, where a parent sends.
+func follower(channels []channel.Channel, notices report.Sent) intake.Follower {
+	for _, c := range channels {
+		if p, ok := c.(report.Parent); ok {
+			return report.NewFollower(p, notices, slog.Default())
+		}
+	}
+	return nil
 }
 
 // serve answers and dispatches until ctx ends. The requests in flight finish
@@ -220,7 +248,7 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 		IdleTimeout:       time.Minute,
 	}
 	var work sync.WaitGroup
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
 	work.Add(2)
 	go func() {
 		defer work.Done()
@@ -232,6 +260,15 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 		defer work.Done()
 		s.path.watch(working)
 	}()
+	if s.reportsFrom != nil {
+		work.Add(1)
+		go func() {
+			defer work.Done()
+			if err := s.reports.Serve(working, s.reportsFrom); err != nil {
+				failed <- fmt.Errorf("delivery reports: %w", err)
+			}
+		}()
+	}
 	go func() {
 		if err := server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 			failed <- fmt.Errorf("server: %w", err)
