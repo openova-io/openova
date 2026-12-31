@@ -311,7 +311,8 @@ var tofuDestroy = func(ctx context.Context, req provisioner.Request, events chan
 // Wipe runs the canonical purge sequence:
 //
 //  0. Before it (CLD-116, wipe_before_destroy.go), by named steps, what the
-//     destroy cannot remove on this cloud: the bucket, the listeners, the
+//     destroy cannot remove on this cloud: the scaling groups of the node
+//     pools with bounds, the bucket, the listeners, the
 //     pools with their members and the NAT rules; the report names them under before_destroy_<step>.
 //  1. `tofu destroy` against the per-deployment workdir.
 //  2. Huawei-side orphan sweep — query ECS / VPC / EIP / SG by the
