@@ -47,9 +47,9 @@ import (
 
 // metricsResponse is the wire shape returned to the UI.
 type metricsResponse struct {
-	Kind      string                 `json:"kind"`
-	Namespace string                 `json:"namespace,omitempty"`
-	Name      string                 `json:"name"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 	// Current — point-in-time CPU / memory totals (across owned Pods
 	// for workload kinds).
 	Current map[string]any `json:"current"`

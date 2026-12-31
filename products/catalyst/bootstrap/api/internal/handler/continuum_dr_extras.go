@@ -41,7 +41,6 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-
 // ── Wire shapes ──────────────────────────────────────────────────────
 
 // continuumReplicationStatus — body of GET /continuum/{name}/replication-status.
@@ -51,16 +50,16 @@ import (
 // switchover preview also surfaces; `walLagSeconds` mirrors what the
 // CNPGPair status reports for the active replica.
 type continuumReplicationStatus struct {
-	Continuum         string                  `json:"continuum"`
-	Namespace         string                  `json:"namespace"`
-	PrimaryRegion     string                  `json:"primaryRegion"`
-	CurrentPrimary    string                  `json:"currentPrimary"`
-	WALLagSeconds     float64                 `json:"walLagSeconds"`
-	WALLagBytes       int64                   `json:"walLagBytes"`
-	ReplicaPromotable bool                    `json:"replicaPromotable"`
-	StreamingState    string                  `json:"streamingState"`
-	SyncState         string                  `json:"syncState"`
-	LastHeartbeat     string                  `json:"lastHeartbeat"`
+	Continuum         string  `json:"continuum"`
+	Namespace         string  `json:"namespace"`
+	PrimaryRegion     string  `json:"primaryRegion"`
+	CurrentPrimary    string  `json:"currentPrimary"`
+	WALLagSeconds     float64 `json:"walLagSeconds"`
+	WALLagBytes       int64   `json:"walLagBytes"`
+	ReplicaPromotable bool    `json:"replicaPromotable"`
+	StreamingState    string  `json:"streamingState"`
+	SyncState         string  `json:"syncState"`
+	LastHeartbeat     string  `json:"lastHeartbeat"`
 	// StandbyAvailable is the TRI-STATE standby-leg verdict (#4923/#4901):
 	// true  — the standby half was verified reachable+following off the live
 	//         cnpg cluster-pair;
@@ -69,7 +68,7 @@ type continuumReplicationStatus struct {
 	// nil (omitted) — no cnpg pair resolvable, so the standby leg cannot be
 	//         verified from live cluster state; reported as unknown, NOT as
 	//         a fabricated healthy.
-	StandbyAvailable *bool                   `json:"standbyAvailable,omitempty"`
+	StandbyAvailable *bool `json:"standbyAvailable,omitempty"`
 	// Phase / LeaseHolder / LeaseExpiresAt are the CONTINUUM'S OWN reconciled
 	// status, relayed verbatim so the DR panel can render the live Continuum
 	// state instead of a static badge (UAT row 62). The controller writes all
@@ -79,14 +78,14 @@ type continuumReplicationStatus struct {
 	// and then dropped it, so the console had no way to show WHO holds the
 	// witness lease or whether the Continuum reconciled Healthy. Omitted when
 	// the CR does not report them — never defaulted to a green-looking value.
-	Phase             string                  `json:"phase,omitempty"`
-	LeaseHolder       string                  `json:"leaseHolder,omitempty"`
-	LeaseExpiresAt    string                  `json:"leaseExpiresAt,omitempty"`
-	Replicas          []continuumReplicaInfo  `json:"replicas"`
-	HealthGates       []continuumHealthGate   `json:"healthGates"`
+	Phase          string                 `json:"phase,omitempty"`
+	LeaseHolder    string                 `json:"leaseHolder,omitempty"`
+	LeaseExpiresAt string                 `json:"leaseExpiresAt,omitempty"`
+	Replicas       []continuumReplicaInfo `json:"replicas"`
+	HealthGates    []continuumHealthGate  `json:"healthGates"`
 	// ObservedAt — when the live state was read; absent when it was not.
-	ObservedAt        string                  `json:"observedAt,omitempty"`
-	Source            string                  `json:"source"` // "live" | "pending"
+	ObservedAt string `json:"observedAt,omitempty"`
+	Source     string `json:"source"` // "live" | "pending"
 
 	// Desired-state projection — desiredPrimaryRegion, converged,
 	// switchoverInProgress, step, lastSwitchover, convergeReason/Message
@@ -106,17 +105,17 @@ type continuumHealthGate struct {
 // continuumSwitchoverHistoryItem — one row in the switchover history
 // audit trail. Mirrors the rbac-audit envelope shape (TC-325 pattern).
 type continuumSwitchoverHistoryItem struct {
-	AuditType        string `json:"auditType"`
-	Timestamp        string `json:"ts"`
-	Actor            string `json:"actor"`
-	Sovereign        string `json:"sovereignId"`
+	AuditType string `json:"auditType"`
+	Timestamp string `json:"ts"`
+	Actor     string `json:"actor"`
+	Sovereign string `json:"sovereignId"`
 	// Continuum and Result are absent when the audit event does not carry
 	// them. The event has no regions, duration, RPO or RTO, so the row has
 	// none either (CTL-617).
-	Continuum        string `json:"continuum,omitempty"`
-	Reason           string `json:"reason"`
-	Result           string `json:"result,omitempty"` // the event's own result
-	AuditEventID     string `json:"auditEventId"`
+	Continuum    string `json:"continuum,omitempty"`
+	Reason       string `json:"reason"`
+	Result       string `json:"result,omitempty"` // the event's own result
+	AuditEventID string `json:"auditEventId"`
 }
 
 // continuumSwitchoverHistoryResponse — body of
@@ -134,28 +133,28 @@ type continuumSwitchoverHistoryResponse struct {
 // against pdm-{1,2,3} for the same TXT record; this endpoint surfaces
 // the same lease state via HTTP for the SovereignConsole.
 type drQuorumStatus struct {
-	Sovereign     string              `json:"sovereign"`
-	Zone          string              `json:"zone"`
-	RecordName    string              `json:"recordName"`
-	LeaseHolder   string              `json:"leaseHolder"`
-	LeaseExpires  string              `json:"leaseExpires"`
-	Quorum        string              `json:"quorum"` // "in-quorum" | "split" | "lost"
-	QuorumOf      string              `json:"quorumOf"` // "2of3" | "1of3" etc
-	PrimaryRegion string              `json:"primaryRegion"`
-	Witnesses     []drQuorumWitness   `json:"witnesses"`
-	ObservedAt    string              `json:"observedAt,omitempty"`
-	Source        string              `json:"source"`
+	Sovereign     string            `json:"sovereign"`
+	Zone          string            `json:"zone"`
+	RecordName    string            `json:"recordName"`
+	LeaseHolder   string            `json:"leaseHolder"`
+	LeaseExpires  string            `json:"leaseExpires"`
+	Quorum        string            `json:"quorum"`   // "in-quorum" | "split" | "lost"
+	QuorumOf      string            `json:"quorumOf"` // "2of3" | "1of3" etc
+	PrimaryRegion string            `json:"primaryRegion"`
+	Witnesses     []drQuorumWitness `json:"witnesses"`
+	ObservedAt    string            `json:"observedAt,omitempty"`
+	Source        string            `json:"source"`
 }
 
 // drQuorumWitness — per-PDM witness state.
 type drQuorumWitness struct {
-	Name        string `json:"name"`
-	Endpoint    string `json:"endpoint"`
-	Region      string `json:"region"`
-	Phase       string `json:"phase"` // "Healthy" | "Degraded" | "Lost"
-	Agreement   bool   `json:"agreement"`
-	LastProbed  string `json:"lastProbed"`
-	TXTRecord   string `json:"txtRecord,omitempty"`
+	Name       string `json:"name"`
+	Endpoint   string `json:"endpoint"`
+	Region     string `json:"region"`
+	Phase      string `json:"phase"` // "Healthy" | "Degraded" | "Lost"
+	Agreement  bool   `json:"agreement"`
+	LastProbed string `json:"lastProbed"`
+	TXTRecord  string `json:"txtRecord,omitempty"`
 }
 
 // continuumSettings — body of GET / PUT /continuum/{name}/settings.
@@ -165,16 +164,16 @@ type drQuorumWitness struct {
 // CR. PUT uses RFC-7396 merge-patch semantics; only the fields the
 // caller supplies are mutated.
 type continuumSettings struct {
-	Continuum            string  `json:"continuum"`
-	Namespace            string  `json:"namespace"`
-	RPOSeconds           int64   `json:"rpoSeconds"`
-	RTOSeconds           int64   `json:"rtoSeconds"`
-	AutoFailover         bool    `json:"autoFailover"`
-	AutoFailoverThreshold float64 `json:"autoFailoverThresholdSeconds"`
-	HotStandbyRegions    []string `json:"hotStandbyRegions"`
-	NotificationChannels []string `json:"notificationChannels"`
-	MaintenanceWindow    string   `json:"maintenanceWindow,omitempty"`
-	UpdatedBy            string   `json:"updatedBy,omitempty"`
+	Continuum             string   `json:"continuum"`
+	Namespace             string   `json:"namespace"`
+	RPOSeconds            int64    `json:"rpoSeconds"`
+	RTOSeconds            int64    `json:"rtoSeconds"`
+	AutoFailover          bool     `json:"autoFailover"`
+	AutoFailoverThreshold float64  `json:"autoFailoverThresholdSeconds"`
+	HotStandbyRegions     []string `json:"hotStandbyRegions"`
+	NotificationChannels  []string `json:"notificationChannels"`
+	MaintenanceWindow     string   `json:"maintenanceWindow,omitempty"`
+	UpdatedBy             string   `json:"updatedBy,omitempty"`
 }
 
 // ── Handlers ─────────────────────────────────────────────────────────
@@ -514,20 +513,20 @@ func (h *Handler) HandleDRReplicationStatus(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	out := struct {
-		Sovereign         string                       `json:"sovereign"`
-		ContinuumCount    int                          `json:"continuumCount"`
-		ReplicasHealthy   int                          `json:"replicasHealthy"`
-		ReplicasDegraded  int                          `json:"replicasDegraded"`
+		Sovereign        string `json:"sovereign"`
+		ContinuumCount   int    `json:"continuumCount"`
+		ReplicasHealthy  int    `json:"replicasHealthy"`
+		ReplicasDegraded int    `json:"replicasDegraded"`
 		// ReplicasUnknown counts continuums whose standby leg could not be
 		// verified from live cluster state (no cnpg pair resolvable — e.g.
 		// dr-spine/raft continuums). Reported honestly as UNKNOWN instead of
 		// being folded into healthy (#4923 evidence: all four dr-spine-*
 		// read Healthy while region-B ran zero workloads).
-		ReplicasUnknown   int                          `json:"replicasUnknown"`
-		MaxWALLagSeconds  float64                      `json:"maxWalLagSeconds"`
-		Continuums        []continuumReplicationStatus `json:"continuums"`
-		ObservedAt        string                       `json:"observedAt,omitempty"`
-		Source            string                       `json:"source"`
+		ReplicasUnknown  int                          `json:"replicasUnknown"`
+		MaxWALLagSeconds float64                      `json:"maxWalLagSeconds"`
+		Continuums       []continuumReplicationStatus `json:"continuums"`
+		ObservedAt       string                       `json:"observedAt,omitempty"`
+		Source           string                       `json:"source"`
 	}{
 		Sovereign:  depID,
 		Continuums: []continuumReplicationStatus{},
@@ -660,14 +659,14 @@ func (h *Handler) collectContinuumSwitchoverHistory(depID, contName string) []co
 			cName = contName
 		}
 		out = append(out, continuumSwitchoverHistoryItem{
-			AuditType:       e.AuditType,
-			Timestamp:       e.Timestamp.UTC().Format(time.RFC3339),
-			Actor:           e.Actor,
-			Sovereign:       e.SovereignID,
-			Continuum:       cName,
-			Reason:          e.Detail,
-			Result:          e.Result,
-			AuditEventID:    fmt.Sprintf("%s-%d", e.AuditType, e.Timestamp.UnixNano()),
+			AuditType:    e.AuditType,
+			Timestamp:    e.Timestamp.UTC().Format(time.RFC3339),
+			Actor:        e.Actor,
+			Sovereign:    e.SovereignID,
+			Continuum:    cName,
+			Reason:       e.Detail,
+			Result:       e.Result,
+			AuditEventID: fmt.Sprintf("%s-%d", e.AuditType, e.Timestamp.UnixNano()),
 		})
 	}
 	return out
@@ -1072,4 +1071,3 @@ func settingsFromContinuumCR(cr *unstructured.Unstructured) continuumSettings {
 	out.MaintenanceWindow, _, _ = unstructured.NestedString(cr.Object, "spec", "maintenanceWindow")
 	return out
 }
-

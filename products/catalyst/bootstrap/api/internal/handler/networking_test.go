@@ -62,14 +62,14 @@ func mkUnstructured(apiVersion, kind, namespace, name string, spec, status map[s
 func netFixtureClients(objs ...*unstructured.Unstructured) (*dynamicfake.FakeDynamicClient, *kfake.Clientset) {
 	scheme := runtime.NewScheme()
 	gvrToListKind := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "configmaps"}:                                                    "ConfigMapList",
-		{Version: "v1", Resource: "secrets"}:                                                       "SecretList",
-		{Group: "apps", Version: "v1", Resource: "daemonsets"}:                                     "DaemonSetList",
-		{Group: "apps", Version: "v1", Resource: "deployments"}:                                    "DeploymentList",
-		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}:                   "NetworkPolicyList",
-		{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"}:                     "CiliumNetworkPolicyList",
-		{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"}:          "CiliumClusterwideNetworkPolicyList",
-		{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}:                        "VClusterList",
+		{Version: "v1", Resource: "configmaps"}:                                           "ConfigMapList",
+		{Version: "v1", Resource: "secrets"}:                                              "SecretList",
+		{Group: "apps", Version: "v1", Resource: "daemonsets"}:                            "DaemonSetList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:                           "DeploymentList",
+		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}:          "NetworkPolicyList",
+		{Group: "cilium.io", Version: "v2", Resource: "ciliumnetworkpolicies"}:            "CiliumNetworkPolicyList",
+		{Group: "cilium.io", Version: "v2", Resource: "ciliumclusterwidenetworkpolicies"}: "CiliumClusterwideNetworkPolicyList",
+		{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}:               "VClusterList",
 	}
 	rtObjs := make([]runtime.Object, 0, len(objs))
 	for _, o := range objs {

@@ -8,27 +8,27 @@
 // object (HelmRelease, Kustomization, GitRepository, OCIRepository,
 // HelmRepository, HelmChart) — with three capabilities:
 //
-//   GET  /api/v1/deployments/{depId}/reconcilers
-//        → list with live status + last-reconcile + message + revision +
-//          suspended flag + the controller that owns each kind.
+//	GET  /api/v1/deployments/{depId}/reconcilers
+//	     → list with live status + last-reconcile + message + revision +
+//	       suspended flag + the controller that owns each kind.
 //
-//   GET  /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs
-//        → page the owning controller's logs (helm-controller /
-//          kustomize-controller / source-controller) FILTERED to this
-//          object, mirroring the GET /actions/executions/{id}/logs shape.
+//	GET  /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs
+//	     → page the owning controller's logs (helm-controller /
+//	       kustomize-controller / source-controller) FILTERED to this
+//	       object, mirroring the GET /actions/executions/{id}/logs shape.
 //
-//   POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action}
-//        action ∈ {reconcile, suspend, resume}:
-//          reconcile → annotate reconcile.fluxcd.io/requestedAt=<RFC3339>,
-//                      plus …/forceAt and …/resetAt with the SAME token on a
-//                      HelmRelease so an exhausted install actually retries
-//                      (#6795 — requestedAt alone is a no-op on Stalled=
-//                      RetriesExceeded)
-//          suspend, resume → 409 managed-by-git: Git owns spec.suspend
-//        reconcile is an operation, audited before and after it, via the
-//        IN-CLUSTER DYNAMIC CLIENT only — NEVER a shell-out
-//        (PRINCIPLES #61). Owner-checked (404 cross-tenant) + RBAC-gated to
-//        operator tier (403 otherwise), the SAME gate jobs_retry.go uses.
+//	POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action}
+//	     action ∈ {reconcile, suspend, resume}:
+//	       reconcile → annotate reconcile.fluxcd.io/requestedAt=<RFC3339>,
+//	                   plus …/forceAt and …/resetAt with the SAME token on a
+//	                   HelmRelease so an exhausted install actually retries
+//	                   (#6795 — requestedAt alone is a no-op on Stalled=
+//	                   RetriesExceeded)
+//	       suspend, resume → 409 managed-by-git: Git owns spec.suspend
+//	     reconcile is an operation, audited before and after it, via the
+//	     IN-CLUSTER DYNAMIC CLIENT only — NEVER a shell-out
+//	     (PRINCIPLES #61). Owner-checked (404 cross-tenant) + RBAC-gated to
+//	     operator tier (403 otherwise), the SAME gate jobs_retry.go uses.
 package handler
 
 import (

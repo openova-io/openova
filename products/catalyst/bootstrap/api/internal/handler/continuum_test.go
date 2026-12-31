@@ -218,7 +218,6 @@ func TestHandleContinuumGet_404WhenMissing(t *testing.T) {
 	}
 }
 
-
 // A live record is only derived for a GENUINE 2-region pair. A single
 // region (both halves same region) must NOT fabricate a cross-region DR
 // record — the honest 404 / placeholder stands.

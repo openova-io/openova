@@ -5,9 +5,9 @@
 // (hz-fsn-rtz-prod / hz-hel-rtz-prod) plus invented telemetry on a Huawei-only
 // Sovereign — the exact synthesized-data anti-theater the founder bans:
 //
-//   synthesizedSwitchoverHistoryItem -> GET /continuum/{name}/switchover/history
-//   synthesizedQuorumStatus          -> GET /dr/quorum/status
-//   synthesizedContinuumSettings     -> GET /continuum/{name}/settings
+//	synthesizedSwitchoverHistoryItem -> GET /continuum/{name}/switchover/history
+//	synthesizedQuorumStatus          -> GET /dr/quorum/status
+//	synthesizedContinuumSettings     -> GET /continuum/{name}/settings
 //
 // These tests lock in the fix: each endpoint's fallback NEVER emits a `hz-`
 // region, derives real regions from SOVEREIGN_PRIMARY_REGION /
