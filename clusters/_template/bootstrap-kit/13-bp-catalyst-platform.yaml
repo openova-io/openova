@@ -2018,8 +2018,10 @@ spec:
       # times out → cutover wedges (live on a test Sovereign, 2026-07-10). Setting this true
       # makes the chart emit a hard worker-only nodeAffinity. Sovereign-only:
       # values.yaml defaults it false so mothership / catalyst-zero on contabo is
-      # unaffected.
-      avoidControlPlane: true
+      # unaffected. A pack whose storage driver runs on the control-plane node
+      # too sets the key to "false" in its provider-variables: where that node
+      # is the only one, the API would otherwise be placed nowhere.
+      avoidControlPlane: ${CATALYST_API_AVOID_CONTROL_PLANE:=true}
       # SVC-620: the processor request of the API, by default the chart's (its
       # values.yaml says why it is modest). A pack whose machines cannot spare
       # it sets the key in its provider-variables.
