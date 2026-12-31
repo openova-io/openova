@@ -754,14 +754,35 @@ func keepKeysAtCreate(h *Handler, dep *Deployment) error {
 	return err
 }
 
-// dropCreate forgets a deployment nothing was made for. While its entry of the
-// secret store may stand, the record stays and names it.
-func dropCreate(h *Handler, dep *Deployment) {
-	if dep.keys.End(keyOwner(h, dep)) != nil {
-		return
+// waitingCreate is the state keepKeysAtCreate gives the row of dep. A delete, a
+// retry or a wipe of that row moves it, and then the create goes on no more.
+func waitingCreate(dep *Deployment) reapTarget {
+	return reapTarget{ID: dep.ID, Status: "failed", FinishedAt: dep.StartedAt}
+}
+
+// startCreate moves dep to provisioning, or reports false when another request
+// took its row. The name goes back when the row is gone; else the one who took it has it.
+func startCreate(h *Handler, dep *Deployment) bool {
+	dep.mu.Lock()
+	held := holdsRecord(h, dep)
+	starts := held && waitingCreate(dep).stands(dep)
+	if starts {
+		dep.Status, dep.Error, dep.FinishedAt = "provisioning", "", time.Time{}
 	}
-	h.deployments.Delete(dep.ID)
-	if h.store == nil {
+	pool, sub := dep.pdmPoolDomain, dep.pdmSubdomain
+	dep.mu.Unlock()
+	if !held {
+		h.releaseOrphanedReservation(dep.ID, pool, sub)
+		_ = dep.keys.End(keyOwner(h, dep)) // logged there
+	}
+	return starts
+}
+
+// dropCreate forgets a deployment nothing was made for. The record stays while
+// its entry of the secret store may stand, and when another request took it.
+func dropCreate(h *Handler, dep *Deployment) {
+	t := waitingCreate(dep)
+	if t.endKeys(h, dep) != nil || !t.endHold(h, dep) || h.store == nil {
 		return
 	}
 	if err := h.store.Delete(dep.ID); err != nil {
@@ -1781,9 +1802,13 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		dep.pdmReservationToken, dep.pdmPoolDomain, dep.pdmSubdomain = reservation.ReservationToken, reservation.PoolDomain, reservation.Subdomain
 		dep.mu.Unlock()
 	}
-	dep.mu.Lock()
-	dep.Status, dep.Error, dep.FinishedAt = "provisioning", "", time.Time{}
-	dep.mu.Unlock()
+	if !startCreate(h, dep) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "deployment-taken",
+			"detail": "This deployment was deleted, retried or wiped while its name was being reserved, so the create stopped. Read the list of deployments again.",
+		})
+		return
+	}
 
 	// On disk before the goroutine starts: a restart in between takes it up.
 	h.persistDeployment(dep)
