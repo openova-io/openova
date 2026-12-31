@@ -31,21 +31,15 @@ fi
 mkdir -p "$work/module"
 cp "$here/copier_test.go" "$work/module/copier_test.go"
 
-# L4 takes the platform's Git token Secret as bp-catalyst-platform renders it:
-# its one template in a chart of its own. The template renders only when the
-# cluster holds gitea/gitea-admin-secret, so its lookups answer from a file.
-token="$work/token-chart"
+# L4 installs and upgrades the platform's Git token with Helm: the one template
+# of bp-catalyst-platform in a chart of its own. TOKEN_TEMPLATE=<file> takes
+# another template, such as the one of an older commit.
+token="$work/module/token-chart"
 mkdir -p "$token/templates"
-printf 'apiVersion: v2\nname: token\nversion: 0.0.0\n' > "$token/Chart.yaml"
+printf 'apiVersion: v2\nname: token\nversion: 0.0.1\n' > "$token/Chart.yaml"
 printf 'giteaWait: {}\n' > "$token/values.yaml"
-sed -E 's#lookup "v1" "Secret" ([^ )}]+) ([^ )}]+)#(include "live" (list \1 \2) | fromYaml)#g' \
-  "$here/../../../../../products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml" \
-  > "$token/templates/token.yaml"
-printf '%s\n' '{{- define "live" -}}' \
-  '{{- if eq (join "/" .) "gitea/gitea-admin-secret" }}{data: {username: dQ==, password: cA==}}{{ end -}}' \
-  '{{- end -}}' > "$token/templates/_live.tpl"
-helm template catalyst-platform "$token" --namespace catalyst-system > "$work/token.yaml"
-yq -e -o=json 'select(.kind == "Secret")' "$work/token.yaml" > "$work/module/hook-token.json"
+cp "${TOKEN_TEMPLATE:-$here/../../../../../products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml}" \
+  "$token/templates/token.yaml"
 
 cd "$work/module"
 [ -f go.mod ] || go mod init copier-live

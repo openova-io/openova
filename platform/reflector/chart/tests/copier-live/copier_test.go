@@ -8,10 +8,11 @@
 //	L3  why the chart still ends a watch session after some minutes: a copy
 //	    that is gone before the copier deletes it stops the handling of
 //	    Secrets until the session ends;
-//	L4  a Secret that Helm deletes and makes again on an upgrade stays when
-//	    its reflection lists do not name its own namespace, as the platform's
-//	    Git token (run.sh renders it from its chart); and what the command in
-//	    products/catalyst/README.md does to one that still names it.
+//	L4  the platform's Git token stays over upgrades and a rollback, also the
+//	    one of an installation from before SOV-662, whose reflection lists name
+//	    its own namespace. Helm itself installs and upgrades it here, from the
+//	    chart's own template (run.sh). Red with a template that deletes the
+//	    Secret and makes it again.
 //
 // L1 and L2 are red with reflector 7.1.288. L3 turns red when the copier no
 // longer waits for the session's end: then configuration.watcher.timeout can
@@ -27,7 +28,6 @@ package copierlive
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -40,9 +40,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -61,10 +63,10 @@ const (
 
 var direct *kubernetes.Clientset // past the proxy
 var restConfig *rest.Config
+var environment = &envtest.Environment{}
 
 func TestMain(m *testing.M) {
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
+	cfg, err := environment.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest:", err)
 		os.Exit(1)
@@ -73,7 +75,7 @@ func TestMain(m *testing.M) {
 	restConfig = cfg
 	direct = kubernetes.NewForConfigOrDie(cfg)
 	code := m.Run()
-	if err := env.Stop(); err != nil {
+	if err := environment.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "envtest stop:", err)
 	}
 	os.Exit(code)
@@ -530,139 +532,212 @@ func TestL3TheEndOfASessionIsStillNeeded(t *testing.T) {
 	t.Log("the change came with the next session, not before")
 }
 
-// hookToken is the Secret catalyst-gitea-token as its chart renders it.
-func hookToken(t *testing.T) *corev1.Secret {
+// before is the hook Secret as bp-catalyst-platform rendered it before SOV-662:
+// deleted and made again on each upgrade, its lists naming its own namespace.
+const before = `apiVersion: v1
+kind: Secret
+metadata:
+  name: catalyst-gitea-token
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/resource-policy: keep
+    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "{{ .Release.Namespace }},l4-to"
+    reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "{{ .Release.Namespace }},l4-to"
+type: Opaque
+stringData:
+  url: http://gitea-http.gitea.svc.cluster.local:3000
+  token: first-token
+{{- if .Values.adminKeys }}
+  admin-username: admin
+  admin-password: read-by-nobody
+{{- end }}
+`
+
+// cluster is what L4 needs beside the API server: the Helm program, and a
+// stand-in for the controllers that would run a hook Job.
+type cluster struct{ kubeconfig, bin string }
+
+func newCluster(t *testing.T) cluster {
 	t.Helper()
-	text, err := os.ReadFile("hook-token.json")
+	dir := t.TempDir()
+	user, err := environment.AddUser(envtest.User{Name: "helm", Groups: []string{"system:masters"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &corev1.Secret{}
-	if err := json.Unmarshal(text, s); err != nil {
+	text, err := user.KubeConfig()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Namespace == "" || s.Name != "catalyst-gitea-token" {
-		t.Fatalf("hook-token.json holds %q in namespace %q", s.Name, s.Namespace)
+	c := cluster{kubeconfig: filepath.Join(dir, "kubeconfig"), bin: filepath.Join(dir, "bin")}
+	kubectl, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return s
+	if err := os.Mkdir(c.bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string][]byte{
+		c.kubeconfig: text,
+		// The Job's kubectl acts with the rights of the Job's account only.
+		filepath.Join(c.bin, "kubectl"): fmt.Appendf(nil, "#!/bin/sh\nexec %s --kubeconfig %s --as \"$JOB_ACCOUNT\" \"$@\"\n", kubectl, c.kubeconfig),
+		// The Git server: it answers, and mints one token.
+		filepath.Join(c.bin, "curl"): []byte("#!/bin/sh\ncase \"$*\" in\n*/version*) printf 200 ;;\n*/tokens*) echo '{\"sha1\":\"minted-token\"}' ;;\nesac\n"),
+	} {
+		if err := os.WriteFile(path, body, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
 }
 
-func TestL4AHookSecretMadeAgainStays(t *testing.T) {
+// runJobs runs the script of every Job of the namespace, as a Pod would, and
+// writes the Job's end into its status. It counts the Jobs.
+func (c cluster) runJobs(t *testing.T, ns string) func() int {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var ran atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		jobs := direct.BatchV1().Jobs(ns)
+		seen := map[types.UID]bool{}
+		for ; ctx.Err() == nil; time.Sleep(100 * time.Millisecond) {
+			list, err := jobs.List(ctx, metav1.ListOptions{})
+			if err != nil {
+				continue
+			}
+			for _, job := range list.Items {
+				if seen[job.UID] {
+					continue
+				}
+				seen[job.UID] = true
+				ran.Add(1)
+				pod := job.Spec.Template.Spec
+				cmd := exec.CommandContext(ctx, pod.Containers[0].Command[0], append(pod.Containers[0].Command[1:], pod.Containers[0].Args...)...)
+				cmd.Env = []string{"PATH=" + c.bin + ":/usr/bin:/bin", "HOME=" + filepath.Dir(c.bin),
+					"JOB_ACCOUNT=system:serviceaccount:" + ns + ":" + pod.ServiceAccountName}
+				out, err := cmd.CombinedOutput()
+				t.Logf("Job %s: error %v\n%s", job.Name, err, out)
+				if err != nil {
+					continue // Helm's own timeout ends the test
+				}
+				now := metav1.Now()
+				job.Status = batchv1.JobStatus{Succeeded: 1, StartTime: &now, CompletionTime: &now,
+					Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now}}}
+				if _, err := jobs.UpdateStatus(ctx, &job, metav1.UpdateOptions{}); err != nil {
+					t.Logf("Job %s: status: %v", job.Name, err)
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return func() int { return int(ran.Load()) }
+}
+
+func (c cluster) helm(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("helm", append(args, "--kubeconfig", c.kubeconfig, "--timeout", "60s")...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helm %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func TestL4TheGitTokenStaysOverUpgrades(t *testing.T) {
+	const name = "catalyst-gitea-token"
 	ctx := context.Background()
 	from, to := home+"-l4", "l4-to"
 	makeNamespace(t, from)
 	makeNamespace(t, to)
-	chart := hookToken(t)
-	// own is the chart's Secret in another namespace, with the lists that name
-	// that namespace, as the chart rendered it before SOV-662; bare is the same
-	// without them.
-	own := func(ns string) *corev1.Secret {
-		s := chart.DeepCopy()
-		s.Namespace = ns
-		for k, v := range auto(ns + "," + to) {
-			s.Annotations[k] = v
-		}
-		return s
+	makeNamespace(t, "gitea")
+	admin := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gitea-admin-secret"},
+		StringData: map[string]string{"username": "admin", "password": "read-by-nobody"}}
+	if _, err := direct.CoreV1().Secrets("gitea").Create(ctx, admin, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
 	}
-	bare := func(ns string) *corev1.Secret {
-		s := own(ns)
-		for k := range auto("") {
-			delete(s.Annotations, k)
+	c := newCluster(t)
+	chart := "token-chart" // run.sh lays the chart's own template into it
+	old := filepath.Join(t.TempDir(), "old")
+	if err := os.MkdirAll(filepath.Join(old, "templates"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{"Chart.yaml": "apiVersion: v2\nname: token\nversion: 0.0.0\n", "templates/token.yaml": before} {
+		if err := os.WriteFile(filepath.Join(old, file), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		return s
 	}
 
-	for i, c := range []struct {
-		name          string
-		live, next    *corev1.Secret // before the upgrade, and what the upgrade makes
-		annotate      map[string]any // the change by hand before it; nil takes one off
-		lostByHand    bool
-		lostByUpgrade bool
+	for i, tc := range []struct {
+		name  string
+		first []string // the chart of the installation, before the upgrade
+		token string
+		jobs  int // over the whole test
 	}{
-		{name: "the chart's Secret", live: chart, next: chart},
-		{name: "own namespace listed, nothing done before the upgrade",
-			live: own("l4-nothing"), next: bare("l4-nothing"), lostByUpgrade: true},
-		{name: "own namespace listed, the four annotations taken off",
-			live: own("l4-off"), next: bare("l4-off"), lostByHand: true,
-			annotate: map[string]any{
-				prefix + "reflection-allowed": nil, prefix + "reflection-allowed-namespaces": nil,
-				prefix + "reflection-auto-enabled": nil, prefix + "reflection-auto-namespaces": nil,
-			}},
-		{name: "own namespace listed, the command of the README",
-			live: own("l4-command"), next: bare("l4-command"),
-			annotate: map[string]any{prefix + "reflects": "l4-command/catalyst-gitea-token"}},
+		{"installed from before, all keys current", []string{old, "--set", "adminKeys=true"}, "first-token", 0},
+		{"installed from before, without the admin keys", []string{old}, "first-token", 1},
+		{"fresh install", []string{chart}, "minted-token", 1},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			ns, name := c.live.Namespace, c.live.Name
-			secrets := direct.CoreV1().Secrets(ns)
+		t.Run(tc.name, func(t *testing.T) {
+			ns := fmt.Sprintf("l4-system-%d", i)
 			makeNamespace(t, ns)
-			live, err := secrets.Create(ctx, c.live.DeepCopy(), metav1.CreateOptions{})
+			jobs := c.runJobs(t, ns)
+			install := append([]string{"install", "platform"}, tc.first...)
+			c.helm(t, append(install, "-n", ns)...)
+			live, err := direct.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			marker := fmt.Sprintf("l4-marker-%d", i)
 			putSecret(t, from, marker, "one", auto(to))
 			p, apiURL := newProxy(t)
-			// The copier's deletion waits a moment, so that it always meets the
+			// The copier's deletion waits a moment, so that it always meets a
 			// Secret made again and never the short gap before it.
 			p.set(func() { p.onDelete = func(string) { time.Sleep(500 * time.Millisecond) } })
 			startCopier(t, apiURL)
 			within(t, 60*time.Second, "the copier runs", func() bool { return holds(to, marker, "one") })
-			relisted := func() {
-				time.Sleep(time.Second)
+
+			// stays looks after the copier had its time, then lists the
+			// namespaces again: only then is the Secret among its own copies.
+			stays := func(after string, uid types.UID) {
+				t.Helper()
+				time.Sleep(3 * time.Second)
+				s, err := direct.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("after %s: the Git token is gone: %v", after, err)
+				}
+				if string(s.Data["token"]) != tc.token {
+					t.Fatalf("after %s: the Git token has changed", after)
+				}
+				if s.UID != uid {
+					t.Fatalf("after %s: the Secret was deleted and made again", after)
+				}
 				p.endSessionOf(t, namespacesPath)
 				time.Sleep(2 * time.Second)
 			}
-			is := func(uid types.UID) bool {
-				s, err := secrets.Get(ctx, name, metav1.GetOptions{})
-				return err == nil && s.UID == uid && string(s.Data["url"]) == string(chart.Data["url"])
-			}
-
-			relisted()
-			if !is(live.UID) {
-				t.Fatal("the Secret is gone or changed before anything was done")
-			}
-			if c.annotate != nil {
-				patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": c.annotate}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := secrets.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-					t.Fatal(err)
-				}
-				time.Sleep(2 * time.Second)
-				if lost := !is(live.UID); lost != c.lostByHand {
-					t.Fatalf("after the change by hand: Secret lost = %v, want %v", lost, c.lostByHand)
-				}
-				if c.lostByHand {
-					return
-				}
-				relisted()
-				if !is(live.UID) {
-					t.Fatal("the Secret is gone after the namespaces were listed again")
-				}
-			}
-
-			// The upgrade: Helm deletes the hook Secret and makes it again.
-			if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			again, err := secrets.Create(ctx, c.next.DeepCopy(), metav1.CreateOptions{})
+			stays("the first listing", live.UID)
+			c.helm(t, "upgrade", "platform", chart, "-n", ns)
+			stays("the upgrade", live.UID)
+			s, err := direct.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(3 * time.Second)
-			if lost := !is(again.UID); lost != c.lostByUpgrade {
-				t.Fatalf("after the upgrade: Secret lost = %v, want %v", lost, c.lostByUpgrade)
+			if string(s.Data["admin-username"]) != "admin" || string(s.Data["admin-password"]) != "read-by-nobody" {
+				t.Fatal("after the upgrade: the Secret lacks the admin credential")
 			}
-			if c.lostByUpgrade {
-				return
-			}
-			relisted()
+			c.helm(t, "rollback", "platform", "1", "-n", ns)
+			stays("the rollback", live.UID)
+			c.helm(t, "upgrade", "platform", chart, "-n", ns)
+			stays("the second upgrade", live.UID)
+			c.helm(t, "upgrade", "platform", chart, "-n", ns)
+			stays("the third upgrade", live.UID)
 			p.endSession(t)
-			time.Sleep(2 * time.Second)
-			if !is(again.UID) {
-				t.Fatal("the Secret made again is gone after the next listings")
+			stays("the next Secret session", live.UID)
+			if got := jobs(); got != tc.jobs {
+				t.Errorf("%d Jobs ran, want %d", got, tc.jobs)
 			}
 		})
 	}
