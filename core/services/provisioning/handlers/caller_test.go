@@ -226,7 +226,7 @@ func TestDay2Change_TenantServiceCannotAnswer(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/provisioning/apps/install", bytes.NewReader(body))
 		req.Header.Set("Authorization", bearerOf(t, "u-owner"))
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		time.Sleep(50 * time.Millisecond)
 		var got map[string]string
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
