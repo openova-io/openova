@@ -58,10 +58,10 @@ traffic inside the namespace, which the helper adds, admits this flow too:
 the two entries name the first flow by the identity of both ends, so that it stands on
 its own when that wide rule is narrowed. From auth only
 (label app=org-auth, the list pods), on 8080: catalyst-api of namespace
-catalyst-system, which sends the storefront's sign-in code through the parent,
+catalyst-system, which sends the storefront's sign-in code,
 POST /api/v1/internal/sign-in-codes (CATALYST_API_URL of
 templates/org-services/auth.yaml, ADR-0056); its receiving side is admitted by
-baseline-allow-gateway-org-stream of bp-catalyst-platform where it is used.
+baseline-allow-gateway-org-stream of bp-catalyst-platform.
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
 of a database that does not archive stand.

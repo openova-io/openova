@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"slices"
 	"strings"
 	"testing"
@@ -71,11 +72,11 @@ func TestHandleCode(t *testing.T) {
 		want   string // part of the answer
 		sent   bool   // whether a send was tried
 	}{
-		"sent":              {storefront, "Bearer t", good, nil, 200, `"carrier":"notification","outcome":"sent"`, true},
-		"not carried":       {storefront, "Bearer t", good, signinmail.ErrNotCarried, 200, `{"carrier":"own"}`, true},
+		"sent":              {storefront, "Bearer t", good, nil, 200, `{"outcome":"sent"}`, true},
 		"outcome unknown":   {storefront, "Bearer t", good, fmt.Errorf("%w: reset", signinmail.ErrUnconfirmed), 504, "notice-unconfirmed", true},
 		"address refused":   {storefront, "Bearer t", good, signinmail.ErrRecipient, 422, "invalid-recipient", true},
 		"service refuses":   {storefront, "Bearer t", good, errors.New("answered 503"), 502, "notice-failed", true},
+		"mailbox refused":   {storefront, "Bearer t", good, &textproto.Error{Code: 550, Msg: "<" + address + "> unknown"}, 502, "notice-failed", true},
 		"no bearer":         {storefront, "", good, nil, 401, "missing-bearer", false},
 		"another scheme":    {storefront, "Basic t", good, nil, 401, "missing-bearer", false},
 		"token rejected":    {reviewer(""), "Bearer t", good, nil, 502, "token-review-failed", false},
@@ -139,12 +140,13 @@ func TestHandleCode_WaitsForTheRealOutcome(t *testing.T) {
 	}{
 		"fails late": {func(string, string) error { <-time.After(50 * time.Millisecond); return errors.New("answered 503") }, 502, "notice-failed"},
 		"sent late":  {func(string, string) error { <-time.After(50 * time.Millisecond); return nil }, 200, `"outcome":"sent"`},
+		"no answer":  {func(string, string) error { <-t.Context().Done(); return nil }, 504, "notice-unconfirmed"},
 		"panics":     {func(_, pin string) error { panic("at " + pin) }, 504, "notice-unconfirmed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged bytes.Buffer
 			rt := New(slog.New(slog.NewTextHandler(&logged, nil)), reviewer(SignInServiceAccount))
-			rt.send = c.send
+			rt.send, rt.wait = c.send, time.Second
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/sign-in-codes", strings.NewReader(good))
 			req.Header.Set("Authorization", "Bearer t")
 			rec := httptest.NewRecorder()

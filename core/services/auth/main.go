@@ -14,7 +14,6 @@ import (
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
-	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/valkey-io/valkey-go"
 )
@@ -37,11 +36,6 @@ func main() {
 	googleClientID := getEnv("GOOGLE_CLIENT_ID", "")
 	googleClientSecret := getEnv("GOOGLE_CLIENT_SECRET", "")
 	baseURL := getEnv("BASE_URL", "http://localhost:8081")
-	smtpHost := getEnv("SMTP_HOST", "localhost")
-	smtpPort := getEnv("SMTP_PORT", "587")
-	smtpFrom := getEnv("SMTP_FROM", "noreply@openova.io")
-	smtpUser := getEnv("SMTP_USER", "")
-	smtpPass := getEnv("SMTP_PASS", "")
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8081")
 
@@ -88,12 +82,6 @@ func main() {
 		GoogleClientID:     googleClientID,
 		GoogleClientSecret: googleClientSecret,
 		BaseURL:            baseURL,
-		SMTPHost:           smtpHost,
-		SMTPPort:           smtpPort,
-		FromEmail:          smtpFrom,
-		SMTPUser:           smtpUser,
-		SMTPPass:           smtpPass,
-		SMTPSettingsDir:    os.Getenv(mailsettings.DirEnv),
 		CodeCarrier:        codecarrier.FromEnv(),
 	}
 
