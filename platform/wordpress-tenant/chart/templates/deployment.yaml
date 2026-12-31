@@ -409,15 +409,20 @@ spec:
                    renewed ID token comes straight from the realm over TLS and
                    carries the groups of that moment.
                    Whoever still has a session at the realm comes back to the
-                   same page without a question. */
+                   same page without a question; when the first renewal after a
+                   sign-in fails (its tokens carry no time yet), the sign-in
+                   page says so instead, or the two would call each other
+                   without end. */
                 $GLOBALS['wp_filter']['init'][11]['openova_session_from_realm'] = array(
                   'accepted_args' => 0,
                   'function' => function () use ($openova_role) {
                     if (defined('WP_CLI') || !is_user_logged_in()) {
                       return;
                     }
-                    $back = function ($to) {
-                      if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || wp_doing_ajax()) {
+                    $last = get_user_option('openid-connect-generic-last-token-response');
+                    $renewed = is_array($last) && !empty($last['time']);
+                    $back = function ($to) use ($renewed) {
+                      if (!$renewed || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || wp_doing_ajax()) {
                         return $to;
                       }
                       return WP_HOME . (($GLOBALS['pagenow'] ?? '') === 'wp-login.php' ? '/' : ($_SERVER['REQUEST_URI'] ?? '/'));
@@ -431,7 +436,7 @@ spec:
                     $tokens = is_array($tokens) ? $tokens : array();
                     if (time() >= (int) ($tokens['time'] ?? 0) + (int) ($tokens['expires_in'] ?? 0)) {
                       wp_logout();
-                      wp_redirect($back(wp_login_url()));
+                      wp_redirect($back(wp_login_url() . '?login-error=session-ended&message=Please+sign+in+again.'));
                       exit;
                     }
                     $part = explode('.', (string) ($tokens['id_token'] ?? ''))[1] ?? '';

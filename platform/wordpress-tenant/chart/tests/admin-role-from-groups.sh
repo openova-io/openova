@@ -125,7 +125,7 @@ class WP_User {
   function set_role($role) { $this->roles = array($role); }
 }
 $user = new WP_User();
-$tokens = $case['stored'] === null ? false : array('expires_in' => 900, 'time' => time() - $case['age'], 'id_token' => token($case['stored']));
+$tokens = $case['stored'] === null ? false : array('expires_in' => 900, 'time' => $case['age'] === null ? null : time() - $case['age'], 'id_token' => token($case['stored']));
 $redirect = array();
 $out = false;
 function get_option($name) { return $name === 'default_role' ? 'subscriber' : false; }
@@ -169,7 +169,10 @@ PHP
   open "a renewal without the claim loses it"        "signed in subscriber"    "{\"stored\":$O,\"age\":901,\"renew\":{}}"
   open "a removed owner is out"                      "$H/wp-admin/ signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\"}"
   open "a session without a renewal is out"          "$H/wp-admin/ signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"none\"}"
-  open "a session that never had tokens is out"      "$H/wp-admin/ signed out" "{\"stored\":null,\"renew\":\"none\"}"
+  open "the first renewal gives the session its time" "signed in administrator" "{\"stored\":$O,\"age\":null,\"renew\":$O}"
+  open "a first renewal refused does not go round"   "https://site/wp-login.php?login-error=invalid_grant signed out" "{\"stored\":$O,\"age\":null,\"renew\":\"refused\"}"
+  open "nor does a first one that never came"        "https://site/wp-login.php?login-error=session-ended&message=Please+sign+in+again. signed out" "{\"stored\":$O,\"age\":null,\"renew\":\"none\"}"
+  open "a session that never had tokens is out"      "https://site/wp-login.php?login-error=session-ended&message=Please+sign+in+again. signed out" "{\"stored\":null,\"renew\":\"none\"}"
   open "a removed owner's form goes to the sign-in"  "https://site/wp-login.php?login-error=invalid_grant signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"method\":\"POST\"}"
   open "a background call goes there too"            "https://site/wp-login.php?login-error=invalid_grant signed out" "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"ajax\":true}"
   open "the sign-out page leads to the site"         "$H/ signed out"          "{\"stored\":$O,\"age\":901,\"renew\":\"refused\",\"page\":\"wp-login.php\",\"uri\":\"/wp-login.php?action=logout\"}"
