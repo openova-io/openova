@@ -59,8 +59,9 @@ catalyst-api alone, the incidents and judgements of namespace ops-records on
 8081 and the controller of machine migrations of namespace vm-migration-system
 on 8080, each of which admits it; the continuum
 controller of the peer region on 8082; from the continuum controller alone, the
-metrics of the database instances of namespace shared-data on 9187 (does the
-peer region's member stream from the writer?), which admits it; the API server;
+metrics of the database instances of the namespaces shared-data and cnpg and of
+the Organizations on 9187 (does the peer region's member stream from the
+writer?), which admit it; the API server;
 the API server of the
 follower region on 6443, the private address of its control-plane node in the
 kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
@@ -205,6 +206,10 @@ pods:
   - matchLabels: {app.kubernetes.io/name: continuum-controller}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {cnpg.io/podRole: instance}, matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
         toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: catalyst-catalog}
     egress:

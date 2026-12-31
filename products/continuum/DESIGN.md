@@ -58,7 +58,7 @@ them with these before it demotes them again, so their last writes go along.
 
 **The writer's synchronous standbys.** While a stateful member's region file
 carries `database.topology.peerStandby: true`, its writer confirms a commit only
-when the peer region has it on disk (ADR-0004) and, where a region runs several
+when the peer region has it on disk (ADR-0004, ADR-0054) and, where a region runs several
 instances, one instance of its own region too, so that a failover inside the
 region loses nothing either. It then waits while the peer region is away.
 Continuum alone sets and removes the value, in the writer's file: in steady state
@@ -72,8 +72,9 @@ be released first. So each half alone behaves as before: a chart that knows the
 field but no controller that writes it renders the standby inside the region; a
 controller that knows the rule applies it only to a Cluster whose chart declares
 it (annotation `openova.io/peer-standby-rule: "true"`). A Cluster without the
-annotation, which includes every pair of another chart, is planned without any
-reading of its standbys and gets none of the conditions below.
+annotation is planned without any
+reading of its standbys and gets none of the conditions below. The charts that
+declare it are `bp-postgres`, `bp-cnpg-pair` and `bp-wordpress-tenant`.
 
 *No requirement that nobody could release.* The release is a commit to the writer
 Git server. If that server lies in the peer region (the writer was moved away from

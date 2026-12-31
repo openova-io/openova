@@ -2529,7 +2529,7 @@ The two load-bearing traps are the **suspend-latch** (an HR-value patch alone is
 
 ```mermaid
 flowchart TD
-  Write["Write into primary CNPG (region A), sync remote_apply"] --> Kill["region-kill-drill.sh kill --arm<br/>HARD os-stop region-A ECS (bastion excluded)"]
+  Write["Write into primary CNPG (region A), synchronous"] --> Kill["region-kill-drill.sh kill --arm<br/>HARD os-stop region-A ECS (bastion excluded)"]
   Kill --> Detect{"region-B dr-promoter, TWO signals:<br/>local walreceiver ABSENT AND<br/>region-A primary-mesh pg_isready UNREACHABLE"}
   Detect -- "only one signal" --> NoProm["Replication fault — do NOT promote"]
   Detect -- "both, armed + steady-state seen" --> Hold["Wait primaryDownHoldSeconds (120s)"]
@@ -2545,7 +2545,7 @@ flowchart TD
 
 The deterministic failover test for two independent CNPG clusters:
 
-1. Place a write into the primary CNPG cluster (synchronous replication, `remote_apply`, PR #2071)
+1. Place a write into the primary CNPG cluster (synchronous replication, ADR-0054)
 2. Kill the primary region (canonical driver: `scripts/region-kill-drill.sh kill --arm` — batch HARD os-stop of the region-a ECS via the HCS action API; bastion hard-excluded)
 3. **AUTOMATIC (bp-cnpg-pair ≥ 0.2.14, #5137 + #5178)**: region-B's `<pair>-dr-promoter`
    Deployment (side=replica; a Deployment NOT a CronJob per #5157 — it survives
@@ -2978,7 +2978,7 @@ Required pattern: lease-based failover with cloud-witness. DMZ data plane over p
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
-`bp-cnpg-pair` ships two independent CNPG clusters across two regions over Cilium ClusterMesh, with synchronous replication (`remote_apply`). Cross-region pairing via `ReplicaCluster` over ClusterMesh. CRD: `cnpgpair.dr.openova.io/v1` in `products/catalyst/chart/crds/cnpgpair.yaml`.
+`bp-cnpg-pair` ships two independent CNPG clusters across two regions over Cilium ClusterMesh, with synchronous replication ([ADR-0054](adr/0054-paired-database-write-confirmation.md)). Cross-region pairing via `ReplicaCluster` over ClusterMesh. CRD: `cnpgpair.dr.openova.io/v1` in `products/catalyst/chart/crds/cnpgpair.yaml`.
 
 Provisioning generalised beyond WP-only by PR #2073 (`feat(provisioning): generalize bp-cnpg-pair install path`).
 

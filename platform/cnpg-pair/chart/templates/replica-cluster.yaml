@@ -42,7 +42,8 @@ replica pattern; only the apply TARGET was wrong.
 {{- $activePrimary := "" }}
 {{- if $planned }}{{- $activePrimary = include "cnpg-pair.activePrimary" . }}{{- end }}
 {{- $selfPrimary := and $planned (eq $activePrimary (include "cnpg-pair.replicaName" .)) }}
-{{- $syncFence := and $selfPrimary (eq (default "sync" .Values.cnpgPair.replication.mode) "sync") }}
+{{- $fence := dict "ctx" . "instances" .Values.cnpgPair.replica.instances "peer" (include "cnpg-pair.primaryName" .) }}
+{{- $syncFence := and $selfPrimary (include "cnpg-pair.syncOn" $fence) }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -58,6 +59,9 @@ metadata:
     catalyst.openova.io/cnpg-pair-name: {{ include "cnpg-pair.fullname" . | quote }}
     {{- with (include "cnpg-pair.topologyAnnotations" . | trim) }}
     {{- . | nindent 4 }}
+    {{- end }}
+    {{- if (include "cnpg-pair.peerRule" $fence) }}
+    openova.io/peer-standby-rule: "true"
     {{- end }}
 spec:
   {{- if .Values.cnpgPair.application.enabled }}
@@ -288,7 +292,7 @@ spec:
       max_replication_slots: "10"
       wal_level: "logical"
       {{- if $syncFence }}
-      synchronous_commit: {{ default "remote_apply" .Values.cnpgPair.replication.sync.commit | quote }}
+      synchronous_commit: {{ include "cnpg-pair.syncCommit" $fence | quote }}
       {{- end }}
     {{- if $syncFence }}
     # ── Synchronous fence — follows the PLANNED primary role (0.2.29) ──
@@ -299,13 +303,9 @@ spec:
     # dr-promoter (unplanned) promotion keeps the legacy shape with NO
     # fence — region-A is dead then, and a required sync standby would
     # block every write on the survivor.
+    # Under the topology contract: ADR-0054 (cnpg-pair.synchronous).
     synchronous:
-      method: first
-      number: {{ int (default 1 .Values.cnpgPair.replication.sync.numSync) }}
-      dataDurability: required
-      maxStandbyNamesFromCluster: 0
-      standbyNamesPre:
-        - {{ include "cnpg-pair.primaryName" . | quote }}
+      {{- include "cnpg-pair.synchronous" $fence | nindent 6 }}
     {{- end }}
 
   enableSuperuserAccess: false

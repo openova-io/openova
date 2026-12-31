@@ -91,6 +91,20 @@ spec:
           email:
             type: string
             description: "Admin email (must match Keycloak realm email claim)."
+      database:
+        type: object
+        properties:
+          topology:
+            type: object
+            properties:
+              # The customer is not billed for the instances this adds (ADR-0054).
+              # The chart honours no more than three.
+              haInstances:
+                type: integer
+                default: 3
+                minimum: 1
+                maximum: 3
+                description: "Database instances per region of a pair that the platform keeps. More are ordered with database.cluster.instances."
   # placementSchema aligned with spec.topology below (#4212 Seam 4). The
   # application-controller derives the effective placement from
   # default / defaultOnMultiRegion (EffectiveDefault) and validates it
