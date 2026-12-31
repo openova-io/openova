@@ -298,6 +298,36 @@ func TestDay2Tail_AnEndTheBrokerRefusedLeavesAtALaterLook(t *testing.T) {
 	}
 }
 
+// The store refuses the end of a wait. It stays in memory, and each later look
+// asks for it again until the store has taken it.
+func TestDay2Tail_AnEndTheStoreRefusedIsKeptAtALaterLook(t *testing.T) {
+	looks := make(chan func(), 10)
+	jobs, pub := newMemJobs(), &recordingPublisher{}
+	away := &awayStore{outboxStore: &memOutbox{}}
+	away.away.Store(true)
+	h := &Handler{Jobs: &panickingJobs{memJobs: jobs}, Outbox: away, Producer: pub, Wake: NewWake(),
+		after: func(_ time.Duration, f func()) { looks <- f }}
+	job, data := committed(jobs, "install")
+	h.launchDay2Tail(data, job) // ends at once, by the panic
+	waitFor(t, "the wait sets its look", func() bool { return len(looks) == 1 })
+	<-h.Wake // the notice of the end itself; nobody answers it here
+
+	(<-looks)()
+	if len(looks) != 1 || len(h.Wake) != 1 {
+		t.Fatalf("%d looks set and %d notices given while the end is not kept, want one of each", len(looks), len(h.Wake))
+	}
+
+	away.away.Store(false)
+	runOutbox(t, h)
+	waitFor(t, "the end is told", func() bool { return len(pub.events()) == 1 && noneWaits(t, h) })
+	if e := pub.byType("provision.app_failed"); jobs.get("k").Status != "failed" || requestOf(t, e) != 7 {
+		t.Fatalf("the Job is %s, want failed and the failure of request 7", jobs.get("k").Status)
+	}
+	if (<-looks)(); len(looks) != 0 {
+		t.Fatal("one more look was set although nothing waits")
+	}
+}
+
 func TestDay2Tail_TheDeletionOfTheOrganizationIsSilent(t *testing.T) {
 	for _, kind := range []string{"install", "uninstall"} {
 		t.Run(kind, func(t *testing.T) {
