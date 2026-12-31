@@ -44,9 +44,12 @@
 # the way the pipeline releases a chart of main again (blueprint=<name> tree=<platform|products>).
 # FND-663: a cut of a release candidate starts only when each long test of main-tests.txt has a green
 # run that covers the commit it is cut from (base=, else commit=, else main's head) and main is not
-# red (ownci main-judge -hold). A cut with dry_run=true, which publishes nothing, starts anyway. A
-# HELD cut is no failure: the rest of the chain goes on, and a chain without another fault ends with
-# exit 3. poll.sh starts a held cut with release=true again once its commit is green (push/held-cuts).
+# red (ownci main-judge -hold). A cut that names no commit gets base=<main's head at that moment>: it
+# is made from the commit that was judged, also when main moves on or the cut waits. A cut with
+# dry_run=true, which publishes nothing, starts anyway. A HELD cut is no failure: the rest of the
+# chain goes on, and a chain without another fault ends with the line "ENDED WITH A HELD CUT" and
+# exit 3; ownci chain-judge reads it as not green. poll.sh starts a held cut with release=true again
+# once its commit is green (push/held-cuts).
 # One release chain at a time on this machine (/var/lib/ci/push.lock). Logs go to
 # /var/lib/ci/push/<commit>/ (one log per job, results.tsv) and the run folders below it.
 # Commit statuses are not written for main's commits.
@@ -326,9 +329,14 @@ while [ -s "$chain" ]; do
               commit=?*) [ -n "$of" ] || of="${kv#commit=}" ;;
             esac
           done
-          if ! ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -hold -commit "${of:-$sha}" -cut "$wf $*" > "$chain.hold" 2>&1; then
+          # Without a name the cut would take the main of when it runs, which nobody judged.
+          if [ -z "$of" ]; then
+            of="$sha"
+            set -- "$@" "base=$of"
+          fi
+          if ! ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -hold -commit "$of" -cut "$wf $*" > "$chain.hold" 2>&1; then
             held="$wf $*: $(tr '\n' ';' < "$chain.hold")"
-            log "HELD, no release is cut from ${of:-$sha} before the long tests are green on it: $held"
+            log "HELD, no release is cut from $of before the long tests are green on it: $held"
             continue
           fi
           while read -r l; do log "long tests on main: $l"; done < "$chain.hold"
@@ -489,5 +497,8 @@ if [ -n "$failed" ]; then
   exit 1
 fi
 [ -z "$refused$again" ] || exit 1
-[ -z "$held" ] || exit 3
+if [ -n "$held" ]; then
+  log "ENDED WITH A HELD CUT after $done_items other item(s): $held"
+  exit 3
+fi
 log "chain done: $done_items item(s)"

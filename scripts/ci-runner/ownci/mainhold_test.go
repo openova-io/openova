@@ -123,6 +123,9 @@ func TestACutNeedsAGreenRunOfItsCommit(t *testing.T) {
 		if c.runs && (ran == "" || code != 0) || !c.runs && (ran != "" || code != 3) {
 			t.Errorf("%s: exit %d, cuts %q\n%s", c.name, code, ran, log)
 		}
+		if c.args == "" && ran != fixed {
+			t.Errorf("%s: cut from %q, judged on %s", c.name, ran, fixed)
+		}
 		if !strings.Contains(log, c.says) {
 			t.Errorf("%s: the log has no %q\n%s", c.name, c.says, log)
 		}
@@ -183,6 +186,79 @@ func TestAHeldCutStartsOnceItsCommitIsGreen(t *testing.T) {
 	}
 	if got := l.heldCuts(); got != "" {
 		t.Errorf("still waiting: %q", got)
+	}
+}
+
+// A cut that names no commit is judged on main's head of that moment, and waits for that commit: main moves
+// on while it waits, and neither the cut nor the hold moves with it.
+func TestACutThatNamesNoCommitKeepsTheJudgedOne(t *testing.T) {
+	l := newCutLab(t)
+	judged := l.merge("a/1")
+	if ran, code, log := l.cut("release=true"); ran != "" || code != 3 {
+		t.Fatalf("exit %d, cuts %q\n%s", code, ran, log)
+	}
+	args := "release=true base=" + judged
+	if want := judged + " cut-release-candidate.yaml " + args + "\n"; l.heldCuts() != want {
+		t.Fatalf("waiting: %q, want %q", l.heldCuts(), want)
+	}
+	next := l.merge("a/2")
+	l.state(`{"Green":"` + judged + `","Run":{"Commit":"` + next + `","Why":"head","Unit":"u"},"Results":[{"Commit":"` + judged + `","Verdict":"green"}]}`)
+	poll := func() string {
+		t.Helper()
+		put(t, filepath.Join(l.dir, "active"), "u.service\n", 0o600)
+		var out strings.Builder
+		if code := runMainJudge([]string{"-ci", l.ci, "-tests", filepath.Join(l.here, "main-tests.txt"), "-active", filepath.Join(l.dir, "active")}, &out, &out); code != 0 {
+			t.Fatalf("exit %d: %s", code, out.String())
+		}
+		return out.String()
+	}
+	_, line, _ := strings.Cut(poll(), " cut-release-candidate.yaml ")
+	if line, _, _ = strings.Cut(line, "\n"); line != args {
+		t.Fatalf("the poll starts the cut with %q, want %q", line, args)
+	}
+	if ran, code, log := l.cut(line); ran != judged || code != 0 {
+		t.Fatalf("exit %d, cut from %q, want the judged %s\n%s", code, ran, judged, log)
+	}
+	if out := poll(); strings.Contains(out, "cut ownci-push") || l.heldCuts() != "" {
+		t.Errorf("started, and still waiting: %q\n%s", l.heldCuts(), out)
+	}
+}
+
+// A cut that starts holds everything an older one would have released; a newer one still waits.
+func TestAStartedCutDropsTheOlderHeldOnes(t *testing.T) {
+	l := newCutLab(t)
+	var c [4]string
+	for i := range c {
+		c[i] = l.merge("a/" + string(rune('1'+i)))
+		if i == 2 {
+			continue // the one that will start never waited
+		}
+		if ran, code, log := l.cut("base=" + c[i] + " release=true"); ran != "" || code != 3 {
+			t.Fatalf("exit %d, cuts %q\n%s", code, ran, log)
+		}
+	}
+	if n := strings.Count(l.heldCuts(), "\n"); n != 3 {
+		t.Fatalf("%d cuts wait, want 3: %q", n, l.heldCuts())
+	}
+	l.state(`{"Green":"` + c[2] + `","Results":[{"Commit":"` + c[2] + `","Verdict":"green"}]}`)
+	if ran, code, log := l.cut("base=" + c[2] + " release=true"); ran != c[2] || code != 0 {
+		t.Fatalf("exit %d, cuts %q\n%s", code, ran, log)
+	}
+	if want := c[3] + " cut-release-candidate.yaml base=" + c[3] + " release=true\n"; l.heldCuts() != want {
+		t.Errorf("waiting: %q, want only the newer one %q", l.heldCuts(), want)
+	}
+}
+
+// The log of a chain that held its cut has an end, and it is not green.
+func TestTheChainJudgeReadsAHeldChain(t *testing.T) {
+	l := newCutLab(t)
+	b := l.merge("a/1")
+	_, code, log := l.cut("base=" + b + " release=true")
+	f := filepath.Join(l.dir, "chain.log")
+	put(t, f, log, 0o600)
+	var out strings.Builder
+	if got := runChainJudge([]string{"-log", f, "-workflow", "cut-release-candidate.yaml"}, &out, &out); code != 3 || got != chainRed || !strings.Contains(out.String(), "ENDED WITH A HELD CUT") {
+		t.Errorf("the chain ended %d, the judge says %d, want %d with the reason:\n%s\n%s", code, got, chainRed, out.String(), log)
 	}
 }
 

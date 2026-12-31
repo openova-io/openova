@@ -112,8 +112,15 @@ exceptions:
   commit it is cut from (`base=`, else `commit=`, else main's head): a green run of that commit, or of
   one with no change of the test's paths between the two, and no red one in that stretch that has not
   passed since. Never run, still running, stopped, out of time, unreadable: held. Main red: held, with
-  the change's name. A cut with `dry_run=true` is not held.
-- **A held cut is no failure.** Its chain says "HELD", goes on, and ends with exit 3. A cut with
+  the change's name. A cut with `dry_run=true` is not held. A cut that names no commit gets
+  `base=<main's head at that moment>` added: what was judged is what is cut, also after a wait.
+- **To lift a hold.** The only lift that leaves a record is a merged change of `main-tests.txt` (the
+  test's line taken out) and a deploy; a list without any test holds every cut. Taking a state file
+  away lifts nothing: the test must then have a new green run. A test that hangs has no verdict and
+  holds until it is repaired. A commit behind the last green one that never had a run gets none any
+  more: name a later base.
+- **A held cut is no failure.** Its chain says "HELD", goes on, and ends with the line "ENDED WITH A
+  HELD CUT" and exit 3 (`ownci chain-judge`: 1, not green). A cut with
   `release=true` waits in `push/held-cuts`: its commit runs before newer ones, and the poll starts it
   once it is green, before the next batch's chain. A cut that starts drops the older ones; a line taken
   out by hand is not cut.
@@ -593,7 +600,7 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   the line `end` it is pending, so an attempt that was cut short does not pass.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
-  stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
+  stopped, held a cut, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
   usage, an unreadable file, or more than one chain in the log. 3: the chain has not written its
   last word. 4: ended, but a job has no result. Only 0 lets a release go on. A chain that was
   killed never writes a last word, so its log gives 3 for ever: on 3 the caller asks whether the
