@@ -219,6 +219,23 @@ func AllBlueprints() ([]Blueprint, error) {
 	return out, nil
 }
 
+// HasRow reports whether the Blueprint has a row of its own in the
+// Sovereign's application list (BSS-605). A listed one always has: it is
+// offered. An unlisted one is never offered, but while its own HelmRelease
+// is on the cluster (runs) it has a row, because its console menu entry
+// (spec.consoleUI) opens what that list names; one adopted by an Application
+// already has that Application's card. A private one never has a row.
+func (b Blueprint) HasRow(runs, adopted bool) bool {
+	switch b.Visibility {
+	case VisibilityListed:
+		return true
+	case VisibilityUnlisted:
+		return runs && !adopted
+	default:
+		return false
+	}
+}
+
 // BlueprintByID returns the catalog entry for a full bp-<name> id.
 // (#3370 — the contextSchema fallback resolution path when the
 // in-cluster Blueprint CR is absent/unwired.)

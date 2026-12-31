@@ -132,7 +132,7 @@ export function VouchersPage({
   async function onRevoke(v: Voucher) {
     if (
       !confirm(
-        `Revoke voucher "${v.code}"? Past redemptions remain attributed; only NEW redemptions will be blocked.`,
+        `Revoke voucher "${v.code}"? Past redemptions remain attributed; only NEW redemptions will be blocked. The voucher stays in this list as revoked.`,
       )
     ) {
       return
@@ -341,6 +341,14 @@ function VoucherRow({
         </td>
         <td className="py-2 pr-3">
           <StatusPill status={status} testCode={voucher.code} />
+          {status === 'revoked' && (
+            <div
+              data-testid={`bss-voucher-revoked-${voucher.code}`}
+              className="mt-1 break-words text-xs text-[var(--color-text-dim)]"
+            >
+              by {voucher.revoked_by || 'not recorded'}, {formatDateTime(voucher.deleted_at)}
+            </div>
+          )}
         </td>
         <td className="py-2 pr-3 text-xs text-[var(--color-text-dim)]">
           {issued}
@@ -414,7 +422,14 @@ function VoucherDrawer({ voucher, sovereignFQDN, onRevoke }: VoucherDrawerProps)
           </span>
         </Field>
         <Field label="Redeem URL">
-          {redeemURL ? (
+          {status === 'revoked' ? (
+            <span
+              data-testid={`bss-voucher-redeem-refused-${voucher.code}`}
+              className="text-sm text-[var(--color-text-dim)]"
+            >
+              The link is refused: this voucher is revoked.
+            </span>
+          ) : redeemURL ? (
             <a
               data-testid={`bss-voucher-redeem-url-${voucher.code}`}
               href={redeemURL}
@@ -514,6 +529,10 @@ function formatDate(iso: string): string {
   return d.toLocaleDateString()
 }
 
+function formatDateTime(iso: string | undefined): string {
+  const d = new Date(iso ?? '')
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+}
 
 interface IssueVoucherModalProps {
   onClose: () => void
