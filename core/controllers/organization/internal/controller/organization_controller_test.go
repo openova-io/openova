@@ -1805,7 +1805,7 @@ func TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener(t *testing.T) {
 			map[string]any{
 				"name":     "console-https",
 				"hostname": "*.omantel.biz",
-				"port":     int64(31443),
+				"port":     int64(8443),
 				"protocol": "HTTPS",
 			},
 		},
@@ -1969,11 +1969,11 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 	gw.Object["spec"] = map[string]any{
 		"gatewayClassName": "cilium",
 		"listeners": []any{
-			map[string]any{"name": "console-https", "hostname": "*.omantel.biz", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-https-acme", "hostname": "*.acme.omani.homes", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-http-acme", "hostname": "*.acme.omani.homes", "port": int64(31080), "protocol": "HTTP"},
-			map[string]any{"name": "console-https-globex", "hostname": "*.globex.omani.homes", "port": int64(31443), "protocol": "HTTPS"},
-			map[string]any{"name": "console-http-globex", "hostname": "*.globex.omani.homes", "port": int64(31080), "protocol": "HTTP"},
+			map[string]any{"name": "console-https", "hostname": "*.omantel.biz", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-https-acme", "hostname": "*.acme.omani.homes", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-http-acme", "hostname": "*.acme.omani.homes", "port": int64(8080), "protocol": "HTTP"},
+			map[string]any{"name": "console-https-globex", "hostname": "*.globex.omani.homes", "port": int64(8443), "protocol": "HTTPS"},
+			map[string]any{"name": "console-http-globex", "hostname": "*.globex.omani.homes", "port": int64(8080), "protocol": "HTTP"},
 		},
 	}
 	if err := r.Create(ctx, gw); err != nil {

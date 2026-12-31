@@ -129,7 +129,7 @@ func (c errOnGetClient) Get(ctx context.Context, key client.ObjectKey, obj clien
 func TestVerifyProvisioned_UnreachedSecondaryRegionHoldsTheOrgBack_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 	seedDeliveredBridgeSecret(t, f)
 	// The endpoint is in neither region, so no client can be used against it.
@@ -183,7 +183,7 @@ func TestVerifyProvisioned_UnreachedSecondaryRegionHoldsTheOrgBack_6107(t *testi
 func TestVerifyProvisioned_ReachedSecondaryRegionStaysComplete_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 	seedDeliveredBridgeSecret(t, f)
 	f.r.RegionClientBuilder = func([]byte) (client.Client, error) { return f.region, nil }
@@ -217,7 +217,7 @@ func TestVerifyProvisioned_ReachedSecondaryRegionStaysComplete_6107(t *testing.T
 func TestVerifyProvisioned_AbsentKeyStillMissing_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	f.r.ConfiguredRegions = hw293ConfiguredRegions
 
 	res := f.r.consoleRegionTargets(ctx)
@@ -241,7 +241,7 @@ func TestVerifyProvisioned_AbsentKeyStillMissing_6107(t *testing.T) {
 func TestVerifyProvisioned_UndecidableCountIsUnverifiable_6107(t *testing.T) {
 	ctx := context.Background()
 
-	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+	f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 	// Single-region topology: with the mesh witness readable there would be no
 	// remote at all, so anything reported here comes from the unreadable
 	// witness and nothing else.
@@ -289,7 +289,7 @@ func TestVerifyProvisioned_UnreachedVacuity_6107(t *testing.T) {
 	ctx := context.Background()
 
 	verdict := func(buildFails bool) provisioningPostconditions {
-		f := newMultiRegionFixture(t, false, false, regionGatewayListeners(9443, 9080))
+		f := newMultiRegionFixture(t, false, false, regionGatewayListeners(443, 80))
 		f.r.ConfiguredRegions = hw293ConfiguredRegions
 		seedDeliveredBridgeSecret(t, f)
 		if buildFails {
