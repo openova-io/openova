@@ -187,7 +187,7 @@ var variableClasses = map[string]varClass{
 	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
 	"CATALOG_URL": classCopied, "CILIUM_CLUSTERMESH_PROXY_ENABLED": classCopied,
 	"CILIUM_CLUSTERMESH_PROXY_PORT": classCopied, "CILIUM_GATEWAY_HOSTNETWORK_ENABLED": classCopied,
-	"CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
+	"CILIUM_AGENT_MEMORY_LIMIT": classCopied, "CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
 	"CLOUD_API_DOMAIN": classCopied, "CLOUD_API_INSECURE_TLS": classCopied, "CLOUD_AUTH_URL": classCopied,
 	"CLOUD_INSTALLATION": classCopied, "CLOUD_OBJECT_CHECKSUM_ALGORITHM": classCopied,
 	"CLOUD_STORAGE_DRIVER":       classCopied,
@@ -233,6 +233,9 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
+	// The Secret the kit's object store takes its login from: one word for the
+	// Sovereign, whose object store is this one or is not.
+	"SEAWEEDFS_LOGIN_SECRET": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,
