@@ -232,6 +232,8 @@ jobs:
       # NET-254: the coraza-filter DaemonSet of bp-cilium runs its file-place
       # on the edge nodes; its pin in the cilium chart values moves with it,
       # one line marked sovereign-ops pin.
+      # SOV-627: the hook of slot 06d runs it in every region; its slot holds
+      # exactly one line marked sovereign-ops pin.
       # SOV-520: the CronJob release-sync of slot 06c runs it in every region;
       # its slot holds exactly one newTag line, like slot 12b. The Job
       # release-sync-login of bp-harbor runs it too; its pin in the harbor
@@ -265,6 +267,10 @@ jobs:
           test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$r")" = 1
           sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$r"
           grep -x "      newTag: ${SHA_SHORT}" "$r"
+          g=clusters/_template/bootstrap-kit/06d-capability-images.yaml
+          test "$(grep -c '^      tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$g")" = 1
+          sed -i "s/^      tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/      tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$g"
+          grep -x "      tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$g"
           v=platform/self-sovereign-cutover/chart/values.yaml
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$v")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$v"
@@ -307,8 +313,8 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml platform/openbao/chart/values.yaml platform/kagent/chart/values.yaml clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml clusters/_template/sovereign-region/base/seed-repo-kustomization.yaml clusters/_template/bootstrap-secrets/kustomization.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer, the node SSH trust Plan, the OpenBao listener CA writer, the agent platform's CA pools, the credential rotation, the region repository seed and the Flux step before the kit (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240 SEC-330 SOV-730 FND-142 CTL-833)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml clusters/_template/bootstrap-kit/06d-capability-images.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml platform/openbao/chart/values.yaml platform/kagent/chart/values.yaml clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml clusters/_template/sovereign-region/base/seed-repo-kustomization.yaml clusters/_template/bootstrap-secrets/kustomization.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, the capability image gate, cutover step 05, the Coraza filter placer, the node SSH trust Plan, the OpenBao listener CA writer, the agent platform's CA pools, the credential rotation, the region repository seed and the Flux step before the kit (Refs SOV-175 SOV-520 SOV-627 SOV-240 NET-254 ACC-240 SEC-330 SOV-730 FND-142 CTL-833)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       # The pin commit is pushed with a key that starts no workflow, so the
