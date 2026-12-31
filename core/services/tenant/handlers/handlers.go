@@ -105,6 +105,8 @@ type Handler struct {
 	// internal call that carries no Authorization header at all is admitted.
 	// Nil: a token is demanded.
 	OlderBillingRuns func(context.Context) (bool, error)
+	// team replaces Store for the team of an Organization (team.go); nil = Store.
+	team teamStore
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher
@@ -129,6 +131,10 @@ type Handler struct {
 	// BillingURL is the internal base URL of billing, which alone knows whether
 	// an order is paid (paidOrder). Empty: billing inside the cluster.
 	BillingURL string
+
+	// TeamRecord writes a change of a team into the Organization's record
+	// (team_record.go).
+	TeamRecord TeamRecord
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -201,7 +207,18 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	role, err := h.teamStore().GetMemberRole(r.Context(), tenantID, userID)
+	if err == nil && role == "" {
+		// An invited person's first call may be for the Organization itself.
+		wait, cancel := personWait(r)
+		defer cancel()
+		if err = h.claimInvitations(wait, userID); err == nil {
+			role, err = h.teamStore().GetMemberRole(r.Context(), tenantID, userID)
+		} else if waitedInVain(wait, err) {
+			stillChanging(w, tenantID, err)
+			return "", false
+		}
+	}
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
 		return "", false
@@ -678,7 +695,18 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenants, err := h.Store.ListTenantsByOwner(r.Context(), userID)
+	wait, cancel := personWait(r)
+	defer cancel()
+	if err := h.claimInvitations(wait, userID); err != nil {
+		if !waitedInVain(wait, err) {
+			respond.Error(w, http.StatusInternalServerError, "failed to list organizations")
+			return
+		}
+		// One Organization that is still changing hides none of the others;
+		// the next call takes the invitation up.
+		slog.Warn("ListOrgs: an invitation waits for another change of its organization", "error", err)
+	}
+	tenants, err := h.teamStore().ListTenantsByOwner(r.Context(), userID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to list organizations")
 		return
@@ -923,122 +951,6 @@ func (h *Handler) announceDeleted(t *store.Tenant) {
 	if err := h.Producer.Publish(ctx, "org.tenant.events", evt); err != nil {
 		slog.Error("failed to publish tenant.deleted event", "tenant_id", t.ID, "error", err)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Members
-// ---------------------------------------------------------------------------
-
-// ListMembers returns all members of an organization (membership required).
-func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := h.requireMembership(w, r, id); !ok {
-		return
-	}
-
-	members, err := h.Store.ListMembers(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to list members")
-		return
-	}
-	respond.OK(w, members)
-}
-
-// InviteMember adds a new member to an organization (owner/admin only).
-func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
-		return
-	}
-
-	var body struct {
-		Email  string `json:"email"`
-		Role   string `json:"role"`
-		UserID string `json:"user_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-
-	if body.Email == "" {
-		respond.Error(w, http.StatusBadRequest, "email is required")
-		return
-	}
-	if body.Role == "" {
-		body.Role = "member"
-	}
-	// Prevent adding a second owner.
-	if body.Role == "owner" {
-		respond.Error(w, http.StatusBadRequest, "cannot assign owner role via invitation")
-		return
-	}
-	if body.Role != "admin" && body.Role != "member" && body.Role != "viewer" {
-		respond.Error(w, http.StatusBadRequest, "role must be admin, member, or viewer")
-		return
-	}
-
-	member := &store.Member{
-		TenantID: id,
-		UserID:   body.UserID,
-		Email:    body.Email,
-		Role:     body.Role,
-		JoinedAt: time.Now().UTC(),
-	}
-	wait, cancel := personWait(r)
-	defer cancel()
-	if err := h.Store.AddMember(wait, member); err != nil {
-		if wait.Err() != nil {
-			stillChanging(w, id, err)
-			return
-		}
-		respond.Error(w, http.StatusInternalServerError, "failed to add member")
-		return
-	}
-	respond.JSON(w, http.StatusCreated, member)
-}
-
-// RemoveMember removes a member from an organization (owner/admin only, can't remove owner).
-func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	targetUserID := r.PathValue("userId")
-
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
-		return
-	}
-
-	org, ok := h.lockOrganization(w, r, id)
-	if !ok {
-		return
-	}
-	defer org.Release()
-
-	// Check the target's role — cannot remove the owner.
-	targetRole, err := org.GetMemberRole(r.Context(), id, targetUserID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to check member role")
-		return
-	}
-	if targetRole == "" {
-		respond.Error(w, http.StatusNotFound, "member not found")
-		return
-	}
-	if targetRole == "owner" {
-		respond.Error(w, http.StatusForbidden, "cannot remove the owner")
-		return
-	}
-
-	wait, cancel := personWait(r)
-	defer cancel()
-	if err := org.RemoveMember(wait, id, targetUserID); err != nil {
-		if wait.Err() != nil {
-			stillChanging(w, id, err)
-			return
-		}
-		respond.Error(w, http.StatusInternalServerError, "failed to remove member")
-		return
-	}
-	respond.JSON(w, http.StatusOK, map[string]string{"status": "removed"})
 }
 
 // ---------------------------------------------------------------------------

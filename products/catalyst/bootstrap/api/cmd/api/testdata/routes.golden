@@ -243,6 +243,8 @@ POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleA
 POST /api/v1/internal/organizations/{org}/products/{product}/items productdoor.(*Door).HandleItem-fm 1
 POST /api/v1/internal/region-logins/renew crossregion.(*LoginRoute).HandleRenew-fm 1
 POST /api/v1/internal/session-key/renew sessionkey.(*Route).HandleRenew-fm 1
+POST /api/v1/internal/organizations/{id}/members orgintake.(*Route).HandleSetMember-fm 1
+POST /api/v1/internal/organizations/{id}/members/remove orgintake.(*Route).HandleRemoveMember-fm 1
 POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 3
 POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 3
 POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3

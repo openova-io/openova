@@ -92,10 +92,12 @@ type googleTokenResponse struct {
 }
 
 type googleUserInfo struct {
-	ID      string `json:"id"`
-	Email   string `json:"email"`
-	Name    string `json:"name"`
-	Picture string `json:"picture"`
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	// VerifiedEmail: Google checked that the address is this person's.
+	VerifiedEmail bool   `json:"verified_email"`
+	Name          string `json:"name"`
+	Picture       string `json:"picture"`
 }
 
 // --- Endpoints ---
@@ -385,6 +387,13 @@ func (h *Handler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("google userinfo fetch failed", "error", err)
 		respond.Error(w, http.StatusBadRequest, "failed to fetch user info")
+		return
+	}
+
+	// The address decides which account this is, and which invitations to an
+	// Organization are the person's: it has to be proven.
+	if userInfo.Email == "" || !userInfo.VerifiedEmail {
+		respond.Error(w, http.StatusForbidden, "Google has not confirmed the e-mail address of this account. Sign in with a code sent to your address.")
 		return
 	}
 

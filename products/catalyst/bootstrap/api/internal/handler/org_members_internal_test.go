@@ -1,0 +1,155 @@
+// org_members_internal_test.go: the two routes the organizations service calls
+// for a change of the console's Team page, with the paths and the body of the
+// shared contract package orgmembers, down to the committed owner list
+// (ACC-630).
+package handler
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/core/services/shared/orgmembers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
+)
+
+const organizationsBearer = "Bearer organizations-token"
+
+func (f *intakeFixture) member(t *testing.T, path, bearer string, change orgmembers.RecordChange) (int, map[string]any) {
+	t.Helper()
+	r := chi.NewRouter()
+	r.Post(orgmembers.RecordSetPattern, f.rt.HandleSetMember)
+	r.Post(orgmembers.RecordRemovePattern, f.rt.HandleRemoveMember)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(intakeJSON(t, change)))
+	if bearer != "" {
+		req.Header.Set("Authorization", bearer)
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("the answer is not JSON: %q", rec.Body.String())
+	}
+	return rec.Code, out
+}
+
+// roleInRecord is the role the committed file of Organization slug gives the
+// person, "" when the person is not on its list.
+func (f *intakeFixture) roleInRecord(t *testing.T, slug, email string) string {
+	t.Helper()
+	owners, _, err := unstructured.NestedSlice(f.org.orgFile(t, slug).Object, "spec", "owners")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range owners {
+		if m := o.(map[string]interface{}); m["email"] == email {
+			return m["role"].(string)
+		}
+	}
+	return ""
+}
+
+func TestInternalOrgMembers_AnInvitationReachesTheRecordAndARemovalLeavesIt(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, ans)
+	}
+	installTokenReviewReactor(t, f.core, orgintake.OrganizationsServiceAccount)
+	const dev = "dev@example.test"
+	set, remove := orgmembers.RecordSet("zeta"), orgmembers.RecordRemove("zeta")
+	before := f.org.orgFile(t, "zeta").Object["spec"]
+	for role, recorded := range map[string]string{orgmembers.RoleAdmin: "admin", orgmembers.RoleMember: "developer", orgmembers.RoleViewer: "viewer"} {
+		change := orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: role}
+		if code, ans := f.member(t, set, organizationsBearer, change); code != http.StatusOK && code != http.StatusAccepted {
+			t.Fatalf("set %s: %d %v", role, code, ans)
+		}
+		if got := f.roleInRecord(t, "zeta", dev); got != recorded {
+			t.Fatalf("role %s is recorded as %q, want %q", role, got, recorded)
+		}
+		n := f.orgCommits()
+		if code, ans := f.member(t, set, organizationsBearer, change); code != http.StatusOK || ans["status"] != "present" || f.orgCommits() != n {
+			t.Fatalf("set %s again: %d %v, %d commits more; want 200 present and none", role, code, ans, f.orgCommits()-n)
+		}
+	}
+	if code, ans := f.member(t, remove, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev}); code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("remove: %d %v", code, ans)
+	}
+	if after := f.org.orgFile(t, "zeta").Object["spec"]; !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the removal:\n%v\nwant it as before the invitation:\n%v", after, before)
+	}
+	n := f.orgCommits()
+	if code, ans := f.member(t, remove, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev}); code != http.StatusOK || ans["status"] != "absent" || f.orgCommits() != n {
+		t.Fatalf("remove again: %d %v; want 200 absent and no commit", code, ans)
+	}
+
+	owners, _, _ := unstructured.NestedSlice(f.org.orgFile(t, "zeta").Object, "spec", "owners")
+	owner := owners[0].(map[string]interface{})["email"].(string)
+	for name, c := range map[string]struct {
+		path, bearer string
+		change       orgmembers.RecordChange
+		code         int
+		err          string
+	}{
+		"no caller":       {set, "", orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: "viewer"}, http.StatusUnauthorized, ""},
+		"owner":           {set, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: owner, Role: "viewer"}, http.StatusConflict, "is-owner"},
+		"remove an owner": {remove, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: owner}, http.StatusConflict, "is-owner"},
+		"role owner":      {set, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: "owner"}, http.StatusUnprocessableEntity, "invalid-role"},
+		"no address":      {set, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: "nobody", Role: "viewer"}, http.StatusUnprocessableEntity, "invalid-email"},
+		"unknown":         {orgmembers.RecordSet("nobody"), organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: dev, Role: "viewer"}, http.StatusNotFound, "no-organization"},
+	} {
+		code, ans := f.member(t, c.path, c.bearer, c.change)
+		if code != c.code || (c.err != "" && ans["error"] != c.err) || f.orgCommits() != n {
+			t.Errorf("%s: %d %v, %d commits more; want %d %s and none", name, code, ans, f.orgCommits()-n, c.code, c.err)
+		}
+	}
+
+	for _, email := range []string{"jane.doe@example.test", "jane_doe@example.test", "o'brien@example.test"} {
+		if code, ans := f.member(t, set, organizationsBearer, orgmembers.RecordChange{TenantID: "tenant-zeta", Email: email, Role: "viewer"}); code != http.StatusOK && code != http.StatusAccepted {
+			t.Fatalf("set %s: %d %v", email, code, ans)
+		}
+		if got := f.roleInRecord(t, "zeta", email); got != "viewer" {
+			t.Fatalf("%s is recorded as %q, want viewer", email, got)
+		}
+	}
+}
+
+// TestInternalOrgMembers_OnlyTheOrganizationsServiceMayCall — a team is
+// changed by the service that judged the person who asks, and by no other: not
+// by the provisioning service, not by a caller CallersEnv admits to the other
+// routes. And the organizations service creates no Organization.
+func TestInternalOrgMembers_OnlyTheOrganizationsServiceMayCall(t *testing.T) {
+	const named = "system:serviceaccount:org-services:named"
+	f := newIntakeFixture(t)
+	f.env[orgintake.CallersEnv] = named
+	f.controllerRan(t, "zeta")
+	if code, ans := f.call(t, provisioningBearer, intakeJSON(t, order("zeta", "order-1", "m")), false); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, ans)
+	}
+	n := f.orgCommits()
+	const dev = "dev@example.test"
+	for _, user := range []string{orgintake.ProvisioningServiceAccount, named, "system:serviceaccount:default:organizations"} {
+		installTokenReviewReactor(t, f.core, user)
+		for path, change := range map[string]orgmembers.RecordChange{
+			orgmembers.RecordSet("zeta"):    {TenantID: "tenant-zeta", Email: dev, Role: orgmembers.RoleViewer},
+			orgmembers.RecordRemove("zeta"): {TenantID: "tenant-zeta", Email: dev},
+		} {
+			if code, ans := f.member(t, path, organizationsBearer, change); code != http.StatusForbidden || ans["error"] != "unauthorized-sa" {
+				t.Errorf("%s on %s: %d %v; want 403 unauthorized-sa", user, path, code, ans)
+			}
+		}
+	}
+	installTokenReviewReactor(t, f.core, orgintake.OrganizationsServiceAccount)
+	if code, ans := f.call(t, organizationsBearer, intakeJSON(t, order("eta", "order-2", "m")), false); code != http.StatusForbidden || ans["error"] != "unauthorized-sa" {
+		t.Errorf("the organizations service creates an Organization: %d %v; want 403 unauthorized-sa", code, ans)
+	}
+	if got := f.orgCommits(); got != n {
+		t.Errorf("%d commits by callers who are refused", got-n)
+	}
+}

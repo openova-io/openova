@@ -1,7 +1,7 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getMembers, inviteMember, type User, type Org, type Member } from '../lib/api';
-  import { failureText, listState, SIGN_IN_NOTE } from '../lib/team';
+  import { getMembers, inviteMember, removeMember, type User, type Org, type Member } from '../lib/api';
+  import { failureText, listState, memberName, memberTitle, SIGN_IN_NOTE,withMember, withoutMember } from '../lib/team';
 
   let members = $state<Member[]>([]);
   let loading = $state(true);
@@ -10,6 +10,8 @@
   let inviteRole = $state('member');
   let inviting = $state(false);
   let inviteFailure = $state('');
+  let removing = $state(''); // the id of the row that is being removed
+  let removeFailure = $state('');
   let orgId = $state('');
 
   const list = $derived(listState(loading, loadFailure, members));
@@ -33,6 +35,7 @@
       if (!next || next === orgId) return;
       orgId = next;
       members = [];
+      removeFailure = '';
       loadMembers(next);
     };
     read(id);
@@ -45,12 +48,29 @@
     inviteFailure = '';
     try {
       const member = await inviteMember(orgId, inviteEmail, inviteRole);
-      members = [...members, member];
+      members = withMember(members, member);
       inviteEmail = '';
     } catch (err) {
-      inviteFailure = failureText('The invitation was not saved.', err);
+      inviteFailure = failureText('The invitation was not completed.', err);
+      // The service keeps the row of an invitation it could not finish: show it.
+      loadMembers(orgId);
     }
     inviting = false;
+  }
+
+  async function handleRemove(member: Member) {
+    if (removing || !orgId) return;
+    if (!confirm(`Remove ${memberName(member)} from this Organization? The person can then no longer sign in to it or to its applications.`)) return;
+    const id = orgId;
+    removing = member.id;
+    removeFailure = '';
+    try {
+      await removeMember(id, member.id);
+      if (id === orgId) members = withoutMember(members, member);
+    } catch (err) {
+      if (id === orgId) removeFailure = failureText(`${memberTitle(member)} was not removed.`, err);
+    }
+    removing = '';
   }
 </script>
 
@@ -101,14 +121,30 @@
             <div class="flex items-center justify-between px-5 py-3">
               <div class="flex items-center gap-3">
                 <div class="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)]/10 text-xs font-bold text-[var(--color-accent)]">
-                  {member.email[0].toUpperCase()}
+                  {memberTitle(member)[0].toUpperCase()}
                 </div>
-                <span class="text-sm text-[var(--color-text)]">{member.email}</span>
+                <span class="text-sm text-[var(--color-text)]">{memberTitle(member)}</span>
               </div>
-              <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{member.role}</span>
+              <div class="flex items-center gap-3">
+                <span class="rounded-full bg-[var(--color-bg)] px-3 py-1 text-xs text-[var(--color-text-dim)]">{member.role}</span>
+                {#if member.role !== 'owner'}
+                  <button
+                    type="button"
+                    onclick={() => handleRemove(member)}
+                    disabled={removing !== ''}
+                    aria-label={`Remove ${memberName(member)}`}
+                    class="text-xs font-semibold text-[var(--color-danger)] disabled:opacity-50"
+                  >
+                    {removing === member.id ? 'Removing...' : 'Remove'}
+                  </button>
+                {/if}
+              </div>
             </div>
           {/each}
         </div>
+        {#if removeFailure}
+          <p role="alert" class="mt-3 text-sm text-[var(--color-danger)]">{removeFailure}</p>
+        {/if}
       {:else if list === 'failed'}
         <p role="alert" class="text-sm text-[var(--color-danger)]">{loadFailure}</p>
         <button type="button" onclick={() => loadMembers(orgId)} class="mt-2 text-sm font-semibold text-[var(--color-accent)]">Read again</button>

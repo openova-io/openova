@@ -44,6 +44,12 @@ func main() {
 	// The installation's domain pool: what the storefront offers and what
 	// CreateOrg accepts. The provisioning and domain services read the same.
 	pool := orgpool.FromEnv()
+	// catalyst-api commits the change of a team into the Organization's record;
+	// this service identifies itself with its projected ServiceAccount token.
+	teamRecord := handlers.TeamRecord{
+		URL:       getEnv("CATALYST_API_URL", "http://catalyst-api.catalyst-system.svc.cluster.local:8080"),
+		TokenFile: getEnv("CATALYST_API_TOKEN_FILE", "/var/run/secrets/catalyst-api/token"),
+	}
 	port := getEnv("PORT", "8083")
 
 	// Connect to MongoDB (FerretDB).
@@ -106,6 +112,7 @@ func main() {
 		Offer:           catalog.NewOffer(billingURL),
 		ProvisioningURL: provisioningURL,
 		BillingURL:      billingURL,
+		TeamRecord:      teamRecord,
 		Pool:            pool,
 		SignInRealm:     os.Getenv("CATALYST_KC_REALM"),
 		// SEC-648: the Sovereign's own name is no Organization's zone.

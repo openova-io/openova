@@ -997,35 +997,114 @@ func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, err
 	return members, nil
 }
 
-// RemoveMember removes a member by tenant ID and user ID.
-func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error {
+// SetMemberRole gives the row its role and the address in the form the
+// Organization's record has.
+func (s *Store) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
 	o, err := s.LockOrganization(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer o.Release()
-	return o.RemoveMember(ctx, tenantID, userID)
+	return o.SetMemberRole(ctx, tenantID, memberID, email, role)
 }
 
-// RemoveMember is Store.RemoveMember under the held lock.
-func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID string) error {
+// SetMemberRole is Store.SetMemberRole under the held lock.
+func (o *LockedOrganization) SetMemberRole(ctx context.Context, tenantID, memberID, email, role string) error {
 	if err := o.holds(tenantID); err != nil {
 		return err
 	}
-	filter := bson.D{
-		{Key: "tenant_id", Value: tenantID},
-		{Key: "user_id", Value: userID},
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	res, err := o.store.members().UpdateOne(ctx, memberFilter(tenantID, memberID), memberRoleUpdate(email, role))
+	if err != nil {
+		return fmt.Errorf("store: set role of member %s: %w", memberID, err)
+	}
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("store: member %s not found", memberID)
+	}
+	return nil
+}
+
+func memberFilter(tenantID, memberID string) bson.D {
+	return bson.D{{Key: "_id", Value: memberID}, {Key: "tenant_id", Value: tenantID}}
+}
+
+func memberRoleUpdate(email, role string) bson.D {
+	return bson.D{{Key: "$set", Value: bson.D{{Key: "email", Value: email}, {Key: "role", Value: role}}}}
+}
+
+// RemoveMemberByID removes one row of a tenant. A row that is gone is no error.
+func (s *Store) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveMemberByID(ctx, tenantID, memberID)
+}
+
+// RemoveMemberByID is Store.RemoveMemberByID under the held lock.
+func (o *LockedOrganization) RemoveMemberByID(ctx context.Context, tenantID, memberID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
 	}
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	res, err := o.store.members().DeleteOne(ctx, filter)
-	if err != nil {
-		return fmt.Errorf("store: remove member %s from %s: %w", userID, tenantID, err)
-	}
-	if res.DeletedCount == 0 {
-		return fmt.Errorf("store: member %s not found in tenant %s", userID, tenantID)
+	if _, err := o.store.members().DeleteOne(ctx, memberFilter(tenantID, memberID)); err != nil {
+		return fmt.Errorf("store: remove member %s from %s: %w", memberID, tenantID, err)
 	}
 	return nil
+}
+
+// InvitationsOf returns the rows written for an address whose person has not
+// signed in yet. The address is compared as it stands.
+func (s *Store) InvitationsOf(ctx context.Context, email string) ([]Member, error) {
+	if email == "" {
+		return nil, nil
+	}
+	cursor, err := s.members().Find(ctx, invitationsFilter(email))
+	if err != nil {
+		return nil, fmt.Errorf("store: list invitations: %w", err)
+	}
+	var members []Member
+	if err := cursor.All(ctx, &members); err != nil {
+		return nil, fmt.Errorf("store: decode invitations: %w", err)
+	}
+	return members, nil
+}
+
+func invitationsFilter(email string) bson.D {
+	return bson.D{{Key: "email", Value: email}, {Key: "user_id", Value: ""}}
+}
+
+// BindInvitation gives an invitation of a tenant to the person who signed in
+// with its address. One that is already bound stays with its person, and one
+// that was withdrawn is not written again.
+func (s *Store) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.BindInvitation(ctx, tenantID, memberID, userID)
+}
+
+// BindInvitation is Store.BindInvitation under the held lock.
+func (o *LockedOrganization) BindInvitation(ctx context.Context, tenantID, memberID, userID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	update := bson.D{{Key: "$set", Value: bson.D{{Key: "user_id", Value: userID}}}}
+	if _, err := o.store.members().UpdateOne(ctx, bindFilter(tenantID, memberID), update); err != nil {
+		return fmt.Errorf("store: bind invitation %s: %w", memberID, err)
+	}
+	return nil
+}
+
+func bindFilter(tenantID, memberID string) bson.D {
+	return append(memberFilter(tenantID, memberID), bson.E{Key: "user_id", Value: ""})
 }
 
 // DeleteMembersByTenant removes every member row whose tenant_id matches.

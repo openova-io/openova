@@ -37,7 +37,11 @@ which must resolve to a public address, the Sovereign's own front door: by
 the names under each parent domain of the value parentDomains and through
 the gateway, the entities ingress, host and remote-node; on 8080, catalyst-api
 of namespace catalyst-system, the Organization create POST
-/api/v1/internal/organizations (CATALYST_API_URL, CTL-205). From the gateway
+/api/v1/internal/organizations (CATALYST_API_URL, CTL-205). From the
+organizations service only (label app=org-organizations, the list pods), on
+8080: catalyst-api of namespace catalyst-system, the change of a team POST
+/api/v1/internal/organizations/{id}/members and .../members/remove
+(CATALYST_API_URL of templates/org-services/organization.yaml, ACC-630). From the gateway
 only (label app=org-gateway, the list pods), on 8080: catalyst-api of
 namespace catalyst-system, the state stream of an Organization the gateway
 relays, GET /api/v1/internal/organizations/{id}/stream (CATALYST_API_URL of
@@ -127,6 +131,8 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - matchLabels: {cnpg.io/cluster: org-pg, cnpg.io/podRole: instance}
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-organizations}}]
