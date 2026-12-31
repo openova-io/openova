@@ -76,8 +76,8 @@ ships:
      token is limited to a project (see "Agent tokens"). The parameters given
      are merged into those the Application's file in Git holds, on condition
      that the file has not moved since. The catalyst-api lets such an agent set
-     only numbers, booleans, fixed choices and what the Blueprint marks
-     `x-catalyst-agent-settable`; its refusal lists them. Nothing uninstalls an
+     only the number of instances (`replicas` or `instances`) and what the
+     Blueprint marks `x-catalyst-agent-settable`; its refusal lists them. Nothing uninstalls an
      Application.
 
 ## How the thin-facade + RBAC parity holds

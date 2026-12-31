@@ -114,7 +114,7 @@ func TestDescriptionsNameTheProject(t *testing.T) {
 	}
 	for _, tl := range reg.List(id) {
 		changes := tl.Name == "create_application" || tl.Name == "update_application"
-		for part, want := range map[string]bool{`the project "shop" alone`: changes, "x-catalyst-agent-settable": changes, "1 to 40 small letters": tl.Name == "create_application"} {
+		for part, want := range map[string]bool{`the project "shop" alone`: changes, "x-catalyst-agent-settable": changes, "calls replicas or instances": changes, "1 to 40 small letters": tl.Name == "create_application"} {
 			if strings.Contains(tl.Description, part) != want {
 				t.Errorf("%s: %q in the description is %v, want %v: %s", tl.Name, part, !want, want, tl.Description)
 			}
@@ -229,8 +229,8 @@ func TestUpdateApplicationAnswers(t *testing.T) {
 		t.Errorf("a sibling's Application: %v", err)
 	}
 	// The list of what the agent may set arrives whole.
-	b.answer = `{"error":"parameter-refused","detail":"an agent may set ` + strings.Repeat("gpu.count (integer), ", 60) + `the.last (boolean)."}`
-	if _, err := b.update(t, `{"name":"web","version":"1.2.4"}`); err == nil || !strings.Contains(err.Error(), "the.last (boolean)") {
+	b.answer = `{"error":"parameter-refused","detail":"an agent may set ` + strings.Repeat("gpu.count (integer), ", 60) + `the.last (any value its schema allows)."}`
+	if _, err := b.update(t, `{"name":"web","version":"1.2.4"}`); err == nil || !strings.Contains(err.Error(), "the.last (any value its schema allows)") {
 		t.Errorf("a refused parameter: %v", err)
 	}
 }

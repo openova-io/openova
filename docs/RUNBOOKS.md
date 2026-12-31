@@ -1845,7 +1845,7 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
-An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets only parameters that this schema declares by name under `properties` as a number, a boolean, an `enum` or a `const`. A text, a list or an object opens to it with the extension key on that very property:
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
 
 ```yaml
 properties:
@@ -1854,7 +1854,7 @@ properties:
     x-catalyst-agent-settable: true
 ```
 
-Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value: the agent writes into it whatever the schema allows. `x-catalyst-agent-settable: false` closes a number, a boolean or a choice to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
 
 Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
 

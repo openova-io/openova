@@ -141,6 +141,9 @@ func TestVersionOfTheBlueprintInTheCluster(t *testing.T) {
 		plain.SetName("bp-plain")
 		unstructured.RemoveNestedField(plain.Object, "spec", InstallableField)
 		r.live["blueprint//bp-plain"] = plain
+		older := now.DeepCopy()
+		_ = unstructured.SetNestedField(older.Object, "1.0.0", "spec", "version")
+		r.catalog = serving(older)
 		mine := app("web", c.blueprint, shopMark, nil) // at 1.0.0
 		r.put(t, mine, mine)
 		r.live["helmrelease/acme/web"] = release("web", "web", "web")
@@ -206,7 +209,7 @@ func TestInstallableBlueprints(t *testing.T) {
 
 // TestNoPublishedParameterIsAnAddress: an agent takes no public address, such
 // as mail or console, by a parameter: of no published Blueprint can it set a
-// text, but for one of a list, nor anything called after a host.
+// text, nor anything called after a host.
 func TestNoPublishedParameterIsAnAddress(t *testing.T) {
 	address := regexp.MustCompile(`(?i)host|domain|url|fqdn|address|gateway|route`)
 	for _, bp := range publishedAll(t) {
@@ -247,8 +250,8 @@ func TestEnabledIsNotAnAgents(t *testing.T) {
 			}
 		}
 	}
-	schema := decoded(t, `{"properties":{"Enabled":{"type":"boolean","`+SettableKey+`":true},"backup":{"properties":{"enabled":{"type":"boolean"},"days":{"type":"integer"}}}}}`)
-	if got := strings.Join(settable(schema, nil), "; "); got != "backup.days (integer)" {
+	schema := decoded(t, `{"properties":{"Enabled":{"type":"boolean","`+SettableKey+`":true},"backup":{"properties":{"enabled":{"type":"boolean"},"replicas":{"type":"integer"}}}}}`)
+	if got := strings.Join(settable(schema, nil), "; "); got != "backup.replicas (integer)" {
 		t.Errorf("settable: %s", got)
 	}
 	for _, parameters := range []string{`{"Enabled":true}`, `{"backup":{"enabled":true}}`} {

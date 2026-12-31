@@ -14,11 +14,16 @@ import (
 // SettableKey is the extension key of a Blueprint's configSchema that opens a
 // property to a limited agent: with `x-catalyst-agent-settable: true` the
 // agent sets it to any value the schema allows, false closes it. Without the
-// key the agent sets only what cannot name an object: a number, a boolean, or
-// one of the values of an enum or a const. The key belongs on a text only when
-// no template of the chart makes a name, a namespace, an address, a reference
-// or a manifest of it.
+// key the agent sets the number of instances alone (instanceCounts). The key
+// belongs only where no template of the chart makes a name, a namespace, an
+// address, a reference or a manifest of the value, and where the value decides
+// nothing that a person of the Organization decides.
 const SettableKey = "x-catalyst-agent-settable"
+
+// instanceCounts are the names of the properties that say how many instances an
+// Application has. An integer of such a name is a limited agent's to set, at
+// any place that the schema declares, unless SettableKey closes it.
+var instanceCounts = []string{"replicas", "instances"}
 
 // masterSwitch is the name of a property that is never a limited agent's to
 // set, at any place, not even with SettableKey: what it switches off is
@@ -100,49 +105,20 @@ func kindOf(key string, node map[string]any) string {
 	if _, refers := node["$ref"]; refers {
 		return ""
 	}
-	if values, listed := choices(node); listed {
-		return "one of " + strings.Join(values, ", ")
-	}
-	switch kind, _ := node["type"].(string); kind {
-	case "integer", "number", "boolean":
-		return kind
+	if node["type"] == "integer" && slices.Contains(instanceCounts, key) {
+		return "integer"
 	}
 	return ""
 }
 
-// accepts reports whether value is of the kind kindOf names for node. The
-// route validates it against the whole schema after that.
+// accepts reports whether value is of the kind kindOf names for node, which is
+// a number for an instance count. The route validates it against the whole schema after that.
 func accepts(node map[string]any, value any) bool {
 	if node[SettableKey] == true {
 		return value != nil
 	}
-	if values, listed := choices(node); listed {
-		return slices.Contains(values, text(value))
-	}
-	switch value.(type) {
-	case json.Number:
-		return node["type"] == "integer" || node["type"] == "number"
-	case bool:
-		return node["type"] == "boolean"
-	}
-	return false
-}
-
-// choices are the plain values of node's const or enum as JSON; listed is
-// false when it has neither.
-func choices(node map[string]any) (values []string, listed bool) {
-	of, listed := node["enum"].([]any)
-	if only, fixed := node["const"]; fixed {
-		of, listed = []any{only}, true
-	}
-	for _, v := range of {
-		switch v.(type) {
-		case nil, map[string]any, []any:
-		default:
-			values = append(values, text(v))
-		}
-	}
-	return values, listed && len(values) > 0
+	_, number := value.(json.Number)
+	return number
 }
 
 // settable lists the parameters under node that a limited agent may set, each

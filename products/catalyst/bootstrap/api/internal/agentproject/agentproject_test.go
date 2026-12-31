@@ -68,6 +68,7 @@ type rig struct {
 	live    cache
 	as      func(cache) intent.ObjectCache // when set, what the gate gets of live
 	depsErr error
+	catalog Catalog
 	bus     *audit.Bus
 	status  int // the answer of the route behind the gate
 	// What reached the route behind the gate.
@@ -121,7 +122,7 @@ func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[str
 	}
 	gate := New(func(context.Context, string) (intent.Deps, error) {
 		return intent.Deps{Git: r.git, Cache: live, ClusterID: "c"}, r.depsErr
-	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.bus, func(*http.Request) string { return "dep" }, nil)
+	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.catalog, r.bus, func(*http.Request) string { return "dep" }, nil)
 	next := func(w http.ResponseWriter, q *http.Request) {
 		b, _ := io.ReadAll(q.Body)
 		r.calls++

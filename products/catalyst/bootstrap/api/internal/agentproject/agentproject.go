@@ -35,9 +35,10 @@
 //	                          that of the Blueprint in the cluster
 //	                          (versionRefusal)
 //	403 parameter-refused     a parameter is not an agent's to set
-//	                          (parameterRefusal): Flux gives a release every
-//	                          live object of the name it renders, also a
-//	                          sibling's, so no value of an agent may name one
+//	                          (parameterRefusal): it sets the number of
+//	                          instances and what the Blueprint opens to it, in
+//	                          the version that the Application runs and in the
+//	                          one of the cluster alike (Gate.runningRefusal)
 //	403 name-refused          an object of the Application, new or changed, can
 //	                          have the name of a sibling's (nameRefusal)
 //	403 multi-instance-disabled, max-per-org-exceeded
@@ -142,10 +143,15 @@ func limitedAgent(ctx context.Context) (*auth.Claims, bool) {
 	return claims, claims != nil && strings.EqualFold(strings.TrimSpace(claims.Typ), agentType) && claims.Project.Set
 }
 
+// Catalog returns a Blueprint at one version, the whole object as the catalog
+// serves it to the caller of r.
+type Catalog func(r *http.Request, blueprint, version string) (map[string]any, error)
+
 // Gate wraps the routes. See the package comment.
 type Gate struct {
 	deps    intent.DepsFunc
 	own     appmanage.OwnOrg
+	catalog Catalog
 	bus     *audit.Bus
 	cluster func(*http.Request) string
 	log     *slog.Logger
@@ -153,13 +159,14 @@ type Gate struct {
 
 // New returns the Gate. deps gives the Organization's intent dependencies (nil
 // answers 503 intent-not-configured), own the Organization a new Application
-// goes to, as the install route resolves it, bus records each change before it
-// is made, cluster names the deployment of the audit event.
-func New(deps intent.DepsFunc, own appmanage.OwnOrg, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
+// goes to, as the install route resolves it, catalog the versions of a Blueprint
+// that the cluster does not carry (nil: there are none), bus records each change
+// before it is made, cluster names the deployment of the audit event.
+func New(deps intent.DepsFunc, own appmanage.OwnOrg, catalog Catalog, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gate{deps: deps, own: own, bus: bus, cluster: cluster, log: log}
+	return &Gate{deps: deps, own: own, catalog: catalog, bus: bus, cluster: cluster, log: log}
 }
 
 // createBody is what a limited agent may ask of the install route: the body
@@ -289,7 +296,8 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			g.refuse(w, claims, name, "workspace-refused", "an agent does not change an agent workspace: its settings say what its agents may do")
 			return
 		}
-		if has, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "version"); body.Version != "" && body.Version != has {
+		has, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "version")
+		if body.Version != "" && body.Version != has {
 			if refused := versionRefusal(blueprint, d.Cache.Get(d.ClusterID, "blueprint", "", blueprint), body.Version); refused != "" {
 				g.refuse(w, claims, name, "blueprint-refused", refused+". Nothing was changed.")
 				return
@@ -297,7 +305,11 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if body.Parameters != nil {
 			stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
-			if refused := parameterRefusal(configSchema(d, blueprint), body.Parameters, stands); refused != "" {
+			refused := parameterRefusal(configSchema(d, blueprint), body.Parameters, stands)
+			if refused == "" {
+				refused = g.runningRefusal(r, d, blueprint, has, body.Parameters, stands)
+			}
+			if refused != "" {
 				g.refuse(w, claims, name, "parameter-refused", refused)
 				return
 			}
@@ -317,6 +329,34 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 		}
 		g.run(w, r, claims, "update", name, body, blob, next)
 	}
+}
+
+// runningRefusal is parameterRefusal by the version has of blueprint, which the
+// Application runs, when that is not the one the cluster carries: a version opens
+// its parameters to an agent only once the Application runs it. A version that
+// cannot be read opens none. Without a change of a parameter nothing is read.
+func (g *Gate) runningRefusal(r *http.Request, d intent.Deps, blueprint, has string, asked, stands map[string]any) string {
+	at := refusedAt(nil, asked, stands, nil) // without a schema every change is refused, so this is the first one
+	now := ""
+	if bp := d.Cache.Get(d.ClusterID, "blueprint", "", blueprint); bp != nil {
+		now = versionOf(bp)
+	}
+	if at == nil || has == now && has != "" {
+		return ""
+	}
+	bp, err := map[string]any(nil), errors.New("there is no catalog")
+	if g.catalog != nil {
+		bp, err = g.catalog(r, blueprint, has)
+	}
+	if served, _, _ := unstructured.NestedString(bp, "spec", "version"); err != nil || served != has {
+		g.log.Warn("agent project: the version that an Application runs could not be read", "blueprint", blueprint, "version", has, "served", served, "err", err)
+		return fmt.Sprintf("parameter %s was not changed: what an agent may set in version %q of Blueprint %s, which the Application runs, could not be read. Move the Application to version %q in a change of its own, then set the parameter.", spelled(at), has, blueprint, now)
+	}
+	schema, _, _ := unstructured.NestedMap(bp, "spec", "configSchema")
+	if refused := parameterRefusal(schema, asked, stands); refused != "" {
+		return fmt.Sprintf("version %s of Blueprint %s, which the Application runs, decides this too: %s", has, blueprint, refused)
+	}
+	return ""
 }
 
 // configSchema is the schema of the parameters of blueprint: of the object in

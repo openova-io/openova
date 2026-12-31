@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
@@ -28,9 +30,21 @@ func ownOrgApplication(h *handler.Handler) appmanage.OwnOrg {
 
 // agentProjectGate keeps the changes of an agent that is limited to a project
 // inside that project (package agentproject). It reads the same Application
-// files as the change proposals.
+// files as the change proposals, and the versions of a Blueprint from the
+// catalog that the install and the update read, as the caller.
 func agentProjectGate(d routeDeps) *agentproject.Gate {
-	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
+	catalog := func(r *http.Request, blueprint, version string) (map[string]any, error) {
+		client := d.h.CatalogClient()
+		if client == nil {
+			return nil, errors.New("no catalog is configured")
+		}
+		bp, err := client.GetVersion(r.Context(), blueprint, version, (&auth.Config{}).ReadSessionToken(r))
+		if err != nil {
+			return nil, err
+		}
+		return bp.Raw, nil
+	}
+	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), catalog, d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
 }
 
 // orgApplicationRoutes are the Sovereign Application handlers the

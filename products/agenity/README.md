@@ -257,16 +257,15 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   as it is; so is a second workspace. The agent installs only a listed
   Blueprint that says so (`spec.agentInstallable: true`), and only the version
   that the Blueprint in the cluster has; to that one it also moves an
-  Application. Of the parameters the agent sets only the
-  numbers, booleans and fixed choices that the Blueprint's `configSchema`
-  declares, never `enabled`, and what the schema marks
-  `x-catalyst-agent-settable`; a name, a
-  host, a list or a free text is a person's to set, and so is a name of a new
+  Application. Of the parameters the agent sets only the number of
+  instances (`replicas` or `instances`) and what the Blueprint's
+  `configSchema` marks `x-catalyst-agent-settable`, never `enabled`; every
+  other one is a person's to set, and so is a name of a new
   Application that belongs to a sibling's objects
   (`docs/contracts/model-contract.md` section 2.4). Uninstalling stays a
-  person's. The value is the workspace's own promise: another workload under the
-  same ServiceAccount can ask for a token without it. Only `project` in the
-  caller's entry (`agentTokens.callers`) binds the account. The limit
+  person's. The value holds for the tokens this workspace asks for; `project`
+  in the caller's entry (`agentTokens.callers`) holds for every token of the
+  ServiceAccount. The limit
   is on what the agent asks of the platform: the project's Applications still
   run beside the others in the Organization's namespace.
 - A first pass runs as the init container `tool-identity-init`, so the first

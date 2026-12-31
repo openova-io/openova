@@ -46,8 +46,8 @@ type projectRig struct {
 func newProjectRig(t *testing.T) *projectRig {
 	t.Helper()
 	h, client, sim, _ := intentFixture(t, false)
-	// The Blueprint in the cluster: an agent may set its domain and, a number,
-	// its replicas, and nothing else.
+	// The Blueprint in the cluster: an agent may set its domain, which is
+	// marked, and its replicas, and nothing else.
 	bps := client.Resource(blueprintCRGVR())
 	bp, err := bps.Get(context.Background(), "bp-wordpress", metav1.GetOptions{})
 	if err != nil {
@@ -84,7 +84,13 @@ func newProjectRig(t *testing.T) *projectRig {
 		d, err := sim.deps(ctx, org)
 		d.Cache = simLister{sim}
 		return d, err
-	}, own, rig.bus, h.SelfDeploymentID, nil)
+	}, own, func(r *http.Request, blueprint, version string) (map[string]any, error) {
+		bp, err := served.GetVersion(r.Context(), blueprint, version, "")
+		if err != nil {
+			return nil, err
+		}
+		return bp.Raw, nil
+	}, rig.bus, h.SelfDeploymentID, nil)
 	r := chi.NewRouter()
 	r.Use(agenttoken.Restrict)
 	r.Post("/api/v1/org/applications", gate.Create(func(w http.ResponseWriter, r *http.Request) {
