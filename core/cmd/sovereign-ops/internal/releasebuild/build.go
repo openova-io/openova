@@ -44,7 +44,8 @@
 // kit runs is built for linux/amd64 and linux/arm64, else it fails the build too
 // (nodeplatforms.go). An image of release.OnDemand
 // is listed with its origin and size and is fetched there alone. An OpenTofu provider package is
-// asked for at the origin the cutover copies it from, by its listed digest
+// asked for at the origin the cutover copies it from, by its listed digest, and
+// holds a zip for linux/amd64 and linux/arm64, or its pack's list says why not
 // (tofuorigin.go); --tofu-providers asks that alone, before a candidate
 // exists. The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
@@ -310,13 +311,16 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	absent, unread := askTofuOrigin(ctx, d, packages)
-	problems = append(append(problems, absent...), unread...)
+	tofu := askTofuOrigin(ctx, d, packages)
 	lacking, notes := judgePlatforms(ctx, d, m, onNodes)
+	notes = append(notes, tofu.notes...)
 	var refused []string
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		refused = append(refused, fmt.Sprintf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  ")))
+	}
+	if bad := append(tofu.absent, tofu.unread...); len(bad) > 0 {
+		refused = append(refused, fmt.Sprintf("%d faults of the listed OpenTofu provider packages at their origin:\n  %s", len(bad), strings.Join(bad, "\n  ")))
 	}
 	if len(lacking) > 0 {
 		sort.Strings(lacking)

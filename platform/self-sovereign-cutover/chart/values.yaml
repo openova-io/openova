@@ -2164,7 +2164,7 @@ tofuProviders:
   namespace: "crossplane-system"
   listConfigMapName: "opentofu-providers"
   cliConfigMapName: "opentofu-cli-config"
-  localPath: "openova-io/tofu-providers"
+  localPath: "openova-io/tofu-providers-2"
 
 # The pull secret of the chart's two ServiceAccounts, so every Pod that runs as
 # one names it: the step Jobs catalyst-api

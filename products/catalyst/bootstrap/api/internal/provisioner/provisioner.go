@@ -3920,7 +3920,7 @@ func legacyOwnVariables(apiURL string) (string, upstream.Variables, error) {
 		PathRelease:       "openova-io/release",
 		PathProviderPacks: "openova-io/provider-packs",
 		PathXpkg:          "proxy-xpkg",
-		PathTofuProviders: "openova-io/tofu-providers",
+		PathTofuProviders: "openova-io/tofu-providers-2",
 		PathNodeArtifacts: "openova-io/node-artifacts",
 		ProxyProjects: map[string]string{
 			"docker.io":            "proxy-dockerhub",

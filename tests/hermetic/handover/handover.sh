@@ -1154,7 +1154,7 @@ self_test() {
   same "source_of: an image of a proxy project comes from its host" "quay.io/jetstack/cert-manager-controller" source_of image proxy-quay/jetstack/cert-manager-controller "$t/set.env"
   same "source_of: a first-party image comes from ghcr.io at its path" "ghcr.io/openova-io/openova/catalyst-api" source_of image openova-io/openova/catalyst-api "$t/set.env"
   same "source_of: a Crossplane package comes from xpkg.upbound.io" "xpkg.upbound.io/crossplane-contrib/provider-helm" source_of xpkg proxy-xpkg/crossplane-contrib/provider-helm "$t/set.env"
-  same "source_of: an OpenTofu provider comes from the mirror of the workflow mirror-tofu-providers" "ghcr.io/openova-io/tofu-providers/hashicorp/random" source_of tofu-provider openova-io/tofu-providers/hashicorp/random "$t/set.env"
+  same "source_of: an OpenTofu provider comes from the mirror of the workflow mirror-tofu-providers" "ghcr.io/openova-io/tofu-providers-2/hashicorp/random" source_of tofu-provider openova-io/tofu-providers-2/hashicorp/random "$t/set.env"
   expect 1 "source_of: an image under no proxy project is refused" source_of image proxy-nowhere/x/y "$t/set.env"
   expect 1 "source_of: a one-part image path is refused" source_of image busybox "$t/set.env"
   expect 1 "source_of: a Crossplane package outside REGISTRY_PATH_XPKG is refused" source_of xpkg other/x "$t/set.env"
