@@ -283,6 +283,27 @@ func TestRunWholeBootOnFakeRoot(t *testing.T) {
 	}
 }
 
+// The server's own timer uploads and cleans up its etcd snapshots from the first
+// day; a systemd that refuses it does not end the boot.
+func TestTheSnapshotTimerIsStarted(t *testing.T) {
+	b, f, log := newTestBoot(t, "", nil)
+	b.hostname = func() (string, error) { return "CP-Test", nil }
+	if err := b.snapshotTimer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	service, err := os.ReadFile(filepath.Join(b.root, "/etc/systemd/system/etcd-snapshot-key.service"))
+	if err != nil || !strings.Contains(string(service), "\nExecStart="+b.self+" etcd-snapshot-key --timer --host / --node cp-test\n") {
+		t.Errorf("service %q, %v", service, err)
+	}
+	if !exists(b.root, "/etc/systemd/system/etcd-snapshot-key.timer") || f.count("systemctl enable --now etcd-snapshot-key.timer") != 1 || log.Len() != 0 {
+		t.Errorf("not started: %s", log)
+	}
+	f.fail["etcd-snapshot-key.timer"] = 1
+	if err := b.snapshotTimer(context.Background()); err != nil || !strings.Contains(log.String(), "is not started") {
+		t.Errorf("a refused timer: %v, log %q", err, log)
+	}
+}
+
 func TestEveryStepContinuesAfterAFailure(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
 	for i, s := range steps {

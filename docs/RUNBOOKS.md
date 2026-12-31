@@ -1494,7 +1494,13 @@ The next run that finds every node recorded clears the warning.
 2. Restart k3s on the node and wait until the node is Ready.
 3. Take a snapshot with `k3s etcd-snapshot save` and see it arrive under `etcd/<region>/<node>/`. Only then go on to the next node.
 
-This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The snapshots directly under `etcd/<region>/` stay, and the restore drill FND-G16 reads both places. Nothing removes them, nor the last five of a server that is gone. They cost only room, so keep them when in doubt.
+This removes no snapshot: the first scheduled one in the new folder is the only one its count sees. The restore drill FND-G16 reads both places.
+
+*What is removed by itself.* The timer `etcd-snapshot-key.timer` of the first Ready control-plane server of a region, by name, removes twice a day the folder of a server that `kubectl get nodes` no longer lists, and the snapshots directly under `etcd/<region>/`, once the newest of them is 30 days old ([ADR-0071](adr/0071-each-server-keeps-its-etcd-snapshots-in-its-own-folder.md), "Amended 2027-01-01"). Everything stays when the newest snapshot of the region's own servers is older than 24 hours or cannot be read whole. The annotation `catalyst.openova.io/etcd-snapshot-cleanup` of that server says when it looked, what it removed, and what stays and why:
+
+`kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.metadata.annotations.catalyst\.openova\.io/etcd-snapshot-cleanup}{"\n"}{end}'`
+
+The line with the latest time counts. When the status begins with an error, `journalctl -u etcd-snapshot-key.service` on that server holds the same text. A server has the timer from its first boot when its machine image carries the program, and otherwise from the first change of the bucket's key by the system-upgrade-controller. In a region where no line is printed for any server, nothing is removed by itself. The steps below are for such a region, for a folder that the status says stays, and for room that is needed earlier. They cost only room, so keep them when in doubt.
 
 *For a restore*, the snapshots of a lost server are read from that server's own folder: a replacement with another name looks into its own, empty one, so give `k3s etcd-snapshot ls` and `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` the option `--etcd-s3-folder=etcd/<region>/<lost node>`, with `<snapshot>` the bare name from the listing.
 
@@ -1514,9 +1520,10 @@ This removes no snapshot: the first scheduled one in the new folder is the only 
 *The snapshots directly under `etcd/<region>/`.*
 
 1. On every control-plane server of the region, run `grep etcd-s3-folder /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. If one still names `etcd/<region>` without a node, stop: that server uploads there.
-2. List only those that lie directly in the folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/ | grep -E ' s3://[^/]+/etcd/<region>/[^/ ]+ '`. Without the `grep` the list also holds the snapshots of every server's own folder.
-3. Delete by name, with the names of step 2 only: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/ <snapshot> <snapshot>`. A copy of the same name on the disk of the server you are on goes too.
-4. Run the command of step 2 again: it prints nothing. Then run `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/` and see the snapshots of every server that `kubectl get nodes` shows as a control-plane node.
+2. For every server that `kubectl get nodes` shows as a control-plane node, run `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/<node>/`. The newest `s3://` line of each must be less than 24 hours old. If one is older, or a server has none, stop: its uploads do not arrive, and the files you are about to delete may be its only copy.
+3. List only those that lie directly in the folder: `k3s etcd-snapshot ls --etcd-s3-folder=etcd/<region>/ | grep -E ' s3://[^/]+/etcd/<region>/[^/ ]+ '`. Without the `grep` the list also holds the snapshots of every server's own folder.
+4. Delete by name, with the names of step 3 only: `k3s etcd-snapshot delete --etcd-s3-folder=etcd/<region>/ <snapshot> <snapshot>`. A copy of the same name on the disk of the server you are on goes too.
+5. Run the command of step 3 again: it prints nothing. Then run the commands of step 2 again: they print the same snapshots as before.
 
 Never delete `etcd/<region>/` or a part of a name as a prefix with a tool of the object store: that folder holds the backups of every live server.
 
