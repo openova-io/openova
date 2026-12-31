@@ -108,6 +108,11 @@ on:
       - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
+      # The parameters the platform writes into these are named here or in its own list.
+      - 'platform/postgres/blueprint.yaml'
+      - 'platform/wordpress-tenant/blueprint.yaml'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/openova-mcp/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
@@ -145,6 +150,11 @@ on:
       - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/stalwart-tenant/blueprint.yaml'
+      # The parameters the platform writes into these are named here or in its own list.
+      - 'platform/postgres/blueprint.yaml'
+      - 'platform/wordpress-tenant/blueprint.yaml'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/openova-mcp/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'

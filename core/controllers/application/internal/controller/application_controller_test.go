@@ -179,7 +179,11 @@ func (f *fakeGitea) Commit(_ context.Context, ch gitwrite.Change) (gitwrite.Resu
 	if err := gitwrite.Check(ch); err != nil {
 		return gitwrite.Result{}, err
 	}
-	if hook := f.beforeCommit; hook != nil {
+	account := true // the release account's own commit, which the hook lets pass
+	for _, fc := range ch.Files {
+		account = account && strings.Contains(fc.Path, "/_release-account-")
+	}
+	if hook := f.beforeCommit; hook != nil && !account {
 		f.beforeCommit = nil
 		hook()
 	}
@@ -1109,9 +1113,8 @@ func TestReconcile_ADR0015_RetiresLegacyHostFluxPair(t *testing.T) {
 // render template targets AppNamespace for both fields. The Org slug
 // is still stamped on labels for traceability.
 //
-// Also asserts `spec.install.createNamespace = true` — per
-// docs/INVIOLABLE-PRINCIPLES.md #1 (target-state) the controller MUST
-// install successfully without an operator pre-creating the namespace.
+// Also asserts that the release creates no namespace: it is itself an object
+// of its target namespace, and its account may write into that namespace only.
 func TestReconcile_HelmReleaseTargetNamespaceIsAppNamespace(t *testing.T) {
 	bp := makeBlueprint("bp-qa-app", "0.1.0", nil, []string{"single-region"})
 	// Live shape: App in `qa-omantel`, Organization is `omantel-platform`,
@@ -1148,10 +1151,8 @@ func TestReconcile_HelmReleaseTargetNamespaceIsAppNamespace(t *testing.T) {
 	if strings.Contains(hrStr, "targetNamespace: omantel-platform") {
 		t.Errorf("HelmRelease spec.targetNamespace must NOT be the Org slug (omantel-platform); got:\n%s", hrStr)
 	}
-	// Positive: createNamespace must be true so missing namespaces are
-	// provisioned on install.
-	if !strings.Contains(hrStr, "createNamespace: true") {
-		t.Errorf("HelmRelease spec.install.createNamespace must be true (target-state per docs/INVIOLABLE-PRINCIPLES.md #1); got:\n%s", hrStr)
+	if !strings.Contains(hrStr, "createNamespace: false") {
+		t.Errorf("a release creates no namespace, its account may not; got:\n%s", hrStr)
 	}
 	// Org-as-label still present for traceability.
 	if !strings.Contains(hrStr, "catalyst.openova.io/organization: omantel-platform") {
@@ -1366,10 +1367,11 @@ func TestReconcile_RegionFilesAreOneCommit(t *testing.T) {
 	r := newReconciler(t, fg, app, env, org, bp)
 
 	reconcileFromCluster(t, r, "acme", "api")
-	if len(fg.commits) != 1 {
-		t.Fatalf("%d commits, want 1 for both regions' files", len(fg.commits))
+	// The account their releases run as is committed first, in a commit of its own.
+	if len(fg.commits) != 2 {
+		t.Fatalf("%d commits, want 2: the release account, then both regions' files", len(fg.commits))
 	}
-	ch := fg.commits[0]
+	ch := fg.commits[1]
 	var paths []string
 	for _, f := range ch.Files {
 		if f.Op == gitwrite.OpUpsert {
@@ -1383,7 +1385,7 @@ func TestReconcile_RegionFilesAreOneCommit(t *testing.T) {
 	}
 
 	reconcileFromCluster(t, r, "acme", "api")
-	if len(fg.commits) != 1 {
-		t.Fatalf("a steady-state reconcile made %d more commits", len(fg.commits)-1)
+	if len(fg.commits) != 2 {
+		t.Fatalf("a steady-state reconcile made %d more commits", len(fg.commits)-2)
 	}
 }

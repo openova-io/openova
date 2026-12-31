@@ -14,7 +14,7 @@ The Blueprint's `configSchema` (`blueprint.yaml`) is the chart's parameters; the
 
 | Value | Meaning |
 |---|---|
-| `home`, `enabled` | Set by the kit slot. Both true: the chart renders its workloads. Otherwise it renders the Namespace only. |
+| `home`, `enabled` | Set by the kit slot. Both true: the chart renders its workloads. Otherwise it renders the Namespace only. The release of an Application renders no Namespace: it installs into the Organization's own (ADR-0070). |
 | `embedding` | `source`, `revision`, `servedName`, `dimensions`. Default: `hf://ibm-granite/granite-embedding-107m-multilingual` at `d6cffd33…`, 384 dimensions. |
 | `reranker` | Optional. `source`, `revision`, `servedName`. Default: `hf://cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` at `1427fd65…`. |
 | `cache` | Optional weights claim: `sizeGi` (at least 10), `storageClass`. Without it, an emptyDir of 10Gi. |

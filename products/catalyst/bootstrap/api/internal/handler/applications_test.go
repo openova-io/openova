@@ -132,7 +132,8 @@ func sampleWordpressBlueprint() *CatalogBlueprint {
 		Source: "public",
 		Raw: map[string]interface{}{
 			"spec": map[string]interface{}{
-				"version": "1.2.3",
+				"version":    "1.2.3",
+				"visibility": "listed",
 				"manifests": map[string]interface{}{
 					"chart": "wordpress",
 					"source": map[string]interface{}{
