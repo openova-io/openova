@@ -356,16 +356,27 @@ bus, and `GET /billing/admin/erasures/{id}` is the report. Billing's own part
   erasure becomes `erased:<erasure id>`.
 - **Stays, and the report says so:** orders, paid or not, ledger entries,
   redeemed vouchers and the invoices of the former card checkout (amount,
-  period, date), each with the day on which the keeping time of this Sovereign
-  ends; the user id, also where it is itself a mail address; the address of
+  period, date), each kind with the day on which the keeping time of this
+  Sovereign ends for its last record; the user id, also where it is itself a mail address; the address of
   another account that has the same one.
 - **Goes on its end day:** `store/erasure_ended.go`, run by every replica at its
   start and once a day (`handlers/erasure_ended.go`), deletes the records whose
   keeping time is over. An order counts from the last ledger entry that names it,
   and the ledger goes as a whole with its newest entry, so a later debit moves
-  the day. Each customer is one transaction under the lock of its row: a second
+  the day. "Today" is the UTC date of the database's clock, read in the
+  transaction that deletes, and a record goes at the start of its day. Each
+  customer is one transaction under the lock of its row: a second
   run changes nothing. The report counts what went under `ended`, and the log
-  names the erasure, the kind and the count, never the person.
+  names the erasure, the kind and the count, never the person. `GET /metrics`
+  counts the runs by result (`billing_ended_records_runs_total`) and the records
+  (`billing_ended_records_deleted_total`); a failed run is tried again a day
+  later.
+- **Has no end day while the Organization runs:** a paid order, and an unpaid one
+  that a ledger entry names, until billing has the event that its Organization was
+  deleted (`deleted_organizations`). While such an order stands, the credit
+  account and the redeemed vouchers of its customer stay too, because the next
+  debit needs them. The report names these records in lines of their own. An
+  unpaid order whose report was given without an end day keeps that promise.
 - **Accounts:** the report lists under `accounts` every account that held the
   person's address, and says for each whether it is erased. A request erases the
   one account it names.

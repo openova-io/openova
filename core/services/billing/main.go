@@ -238,6 +238,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
+	mux.HandleFunc("GET /metrics", endedRecords.Metrics)
 
 	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))))
 

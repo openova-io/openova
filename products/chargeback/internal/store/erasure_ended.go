@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/lib/pq"
 )
@@ -18,7 +17,9 @@ import (
 // The records of one closed customer go together, on the day the last of them
 // ends: an invoice, its payment and its credit note refer to each other. A
 // document of another customer that names the person stays that customer's; on
-// its end day only the address in it becomes the pseudonym.
+// its end day only the address in it becomes the pseudonym. An electronic
+// invoice of another customer stays as it is: it is the copy that was signed,
+// and another text would not match its hash and signature.
 
 // erasureEndedMigrationSQL adds to an answered erasure what is still to do for
 // it: customers are the person's customers whose records still stand,
@@ -55,6 +56,7 @@ const (
 	erasureTogetherReason = erasureDocumentReason + " The records of this customer go together, on the day the last of them ends."
 	erasureServedReason   = erasureDocumentReason + " The customer is still served; its records go once it is closed and their keeping time is over."
 	erasureOthersReason   = erasureDocumentReason + " They belong to other customers and name the person; each loses the address on its own end day, the last one on this day."
+	erasureSignedReason   = "They belong to other customers and are kept as they were signed: another text would not match the signature. No day ends their keeping."
 	erasureOthersSuffix   = " of other customers that name the person"
 )
 
@@ -74,12 +76,16 @@ func erasureEndDay(at, months string) string {
 		+ (extract(day FROM ` + at + ` AT TIME ZONE 'UTC')::int - 1))`
 }
 
+// databaseToday is the UTC date by the clock of the database. A replica whose
+// own clock runs ahead would delete too early, and nothing brings that back.
+const databaseToday = `(now() AT TIME ZONE 'UTC')::date`
+
 // customerEndDay is the day on which all records of a customer have ended, ""
-// where it has none. A draft counts from the end of its period.
+// where it has none.
 func (e *erasure) customerEndDay(ctx context.Context, id string, months int) (string, error) {
-	parts := []string{`SELECT ` + erasureEndDay("(period_end::timestamp AT TIME ZONE 'UTC')", "$2::int") + ` AS day FROM statements WHERE customer_id = $1::uuid AND status = 'draft'`}
+	var parts []string
 	for _, d := range erasureDocuments {
-		parts = append(parts, `SELECT `+erasureEndDay(d.at, "$2::int")+` FROM `+d.from+` WHERE `+d.customer+` = $1::uuid`+d.only)
+		parts = append(parts, `SELECT `+erasureEndDay(d.at, "$2::int")+` AS day FROM `+d.from+` WHERE `+d.customer+` = $1::uuid`+d.only)
 	}
 	var day string
 	if err := e.tx.QueryRowContext(ctx, `SELECT COALESCE(max(day)::text, '') FROM (`+strings.Join(parts, " UNION ALL ")+`) t`, id, months).Scan(&day); err != nil {
@@ -107,6 +113,9 @@ func (d erasureDocument) others() string {
 }
 
 func (d erasureDocument) table() string { return strings.Fields(d.from)[0] }
+
+// signed says that a document of another customer is never rewritten.
+func (d erasureDocument) signed() bool { return d.table() == "einvoice_documents" }
 
 // documents reports the purchase records that stay and notes what the daily
 // run needs to end their keeping.
@@ -165,7 +174,11 @@ func (e *erasure) documents(ctx context.Context, ids, closed []string) error {
 			pq.Array(ids), e.pattern, e.req.KeepMonths).Scan(&n, &until); err != nil {
 			return fmt.Errorf("%s: %w", d.what, err)
 		}
-		if n > 0 {
+		switch {
+		case n == 0:
+		case d.signed():
+			e.out.Kept = append(e.out.Kept, KeptItem{What: d.what + erasureOthersSuffix, Count: n, Reason: erasureSignedReason})
+		default:
 			e.out.Kept = append(e.out.Kept, KeptItem{What: d.what + erasureOthersSuffix, Count: n, Reason: erasureOthersReason, Until: &until})
 			last = max(last, until)
 		}
@@ -188,11 +201,11 @@ func (e *erasure) documents(ctx context.Context, ids, closed []string) error {
 }
 
 // nextMention is the first end day of a document of another customer than own
-// that carries the address, nil where there is none.
+// that carries the address and may lose it, nil where there is none.
 func (e *erasure) nextMention(ctx context.Context, own []string) (*string, error) {
 	var parts []string
 	for _, d := range erasureDocuments {
-		if where := d.others(); where != "" {
+		if where := d.others(); where != "" && !d.signed() {
 			parts = append(parts, `SELECT `+erasureEndDay(d.at, "$3::int")+` AS day FROM `+d.from+` WHERE `+where)
 		}
 	}
@@ -205,15 +218,21 @@ func (e *erasure) nextMention(ctx context.Context, own []string) (*string, error
 }
 
 // DeleteEndedRecords deletes the records of erased persons whose keeping time
-// has ended on or before the UTC date of now, and returns what it deleted.
-// Each erasure is one transaction under the lock an erasure takes and the locks
+// has ended on or before today, and returns what it deleted. Today is read
+// from the database in the transaction that deletes. Each erasure is one transaction under the lock an erasure takes and the locks
 // of its customers' rows, which every new record of a customer needs too. A
 // second run, also one at the same time on another replica, finds nothing left
 // and changes nothing. An erasure that fails does not stop the others; the next
 // run takes it again.
-func (s *Store) DeleteEndedRecords(ctx context.Context, now time.Time) ([]EndedRecords, error) {
-	today := now.UTC().Format(time.DateOnly)
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM erasures WHERE customers <> '{}' OR mentions_due <= $1::date ORDER BY done_at, id`, today)
+func (s *Store) DeleteEndedRecords(ctx context.Context) ([]EndedRecords, error) {
+	return s.deleteEndedRecords(ctx, databaseToday)
+}
+
+// deleteEndedRecords is DeleteEndedRecords for the date of a constant SQL
+// expression; the tests give another day.
+func (s *Store) deleteEndedRecords(ctx context.Context, today string) ([]EndedRecords, error) {
+	//nolint:gosec // G202: today is databaseToday or the date of a test
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM erasures WHERE customers <> '{}' OR mentions_due <= `+today+` ORDER BY done_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("ended records: %w", err)
 	}
@@ -242,6 +261,16 @@ func (s *Store) DeleteEndedRecords(ctx context.Context, now time.Time) ([]EndedR
 	return deleted, errors.Join(failed...)
 }
 
+// ErasuresWithoutEndDay counts the erasures that were answered before the
+// engine kept what the daily run needs. Their report names a day, but the
+// person can no longer be found by it, so their records do not go.
+func (s *Store) ErasuresWithoutEndDay(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM erasures WHERE keep_months = 0
+		AND jsonb_path_exists(answer, '$.kept[*] ? (@.until != null)')`).Scan(&n)
+	return n, mapErr(err)
+}
+
 // erasedCustomer is a customer of an erased person as the daily run finds it.
 type erasedCustomer struct {
 	id     string
@@ -253,7 +282,7 @@ type erasedCustomer struct {
 	named bool
 }
 
-func (s *Store) deleteEndedOf(ctx context.Context, erasureID, today string) ([]EndedRecords, error) {
+func (s *Store) deleteEndedOf(ctx context.Context, erasureID, todaySQL string) ([]EndedRecords, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -265,9 +294,11 @@ func (s *Store) deleteEndedOf(ctx context.Context, erasureID, today string) ([]E
 	e := erasure{tx: tx, req: ErasureRequest{ID: erasureID}, alias: "erased:" + erasureID}
 	var listed []string
 	var mentions bool
-	if err := tx.QueryRowContext(ctx, `SELECT keep_months, customers::text[], address_digest, COALESCE(mentions_due <= $2::date, false), mentions_due::text
-		FROM erasures WHERE id = $1 FOR UPDATE`, erasureID, today).
-		Scan(&e.req.KeepMonths, pq.Array(&listed), &e.req.AddressDigest, &mentions, &e.mentionsDue); err != nil {
+	var today string
+	//nolint:gosec // G202: todaySQL is databaseToday or the date of a test
+	if err := tx.QueryRowContext(ctx, `SELECT keep_months, customers::text[], address_digest, COALESCE(mentions_due <= `+todaySQL+`, false), mentions_due::text, (`+todaySQL+`)::text
+		FROM erasures WHERE id = $1 FOR UPDATE`, erasureID).
+		Scan(&e.req.KeepMonths, pq.Array(&listed), &e.req.AddressDigest, &mentions, &e.mentionsDue, &today); err != nil {
 		return nil, err
 	}
 	customers, err := e.lockListed(ctx, listed)
@@ -337,10 +368,16 @@ func (e *erasure) lockListed(ctx context.Context, listed []string) ([]erasedCust
 // endCustomer takes the records of a closed customer away once the last of
 // them has ended, and with them what the customer's row still says of the
 // person. The longest keeping time of the erasures that list the customer
-// holds. It reports whether nothing is left to do.
+// holds. A customer that still gets an invoice waits for it, however old its
+// other records are: the invoice needs the name and tax data. It reports
+// whether nothing is left to do.
 func (e *erasure) endCustomer(ctx context.Context, c erasedCustomer, today string) (bool, error) {
 	if !c.closed {
 		return false, nil
+	}
+	var waits bool
+	if err := e.tx.QueryRowContext(ctx, `SELECT `+erasureNotInvoiced+` FROM customers d WHERE d.id = $1::uuid`, c.id).Scan(&waits); err != nil || waits {
+		return false, err
 	}
 	var months int
 	if err := e.tx.QueryRowContext(ctx, `SELECT max(keep_months) FROM erasures WHERE $1::uuid = ANY(customers)`, c.id).Scan(&months); err != nil {
@@ -351,12 +388,14 @@ func (e *erasure) endCustomer(ctx context.Context, c erasedCustomer, today strin
 		return false, err
 	}
 	// Everything is counted before anything goes: an invoice takes others along.
+	named := false
 	for _, d := range erasureDocuments {
 		var n int64
 		if err := e.tx.QueryRowContext(ctx, `SELECT count(*) FROM `+d.from+` WHERE `+d.customer+` = $1::uuid`+d.only, c.id).Scan(&n); err != nil {
 			return false, fmt.Errorf("%s: %w", d.what, err)
 		}
 		e.ended(d.what, n)
+		named = named || d.table() == "customers" && n > 0
 	}
 	for _, d := range erasureDocuments {
 		if d.end == "" {
@@ -366,17 +405,37 @@ func (e *erasure) endCustomer(ctx context.Context, c erasedCustomer, today strin
 			return false, err
 		}
 	}
-	// The payment methods of a customer that was still served at the erasure go
-	// now; its name is counted above where an invoice carried it.
-	if _, _, err := e.forget(ctx, []string{c.id}); err != nil {
+	// What the row of the customer still says of the person goes now: all of it
+	// where the customer was still served at the erasure. The name is counted
+	// above where an invoice carried it.
+	methods, names, err := e.forget(ctx, []string{c.id})
+	if err != nil {
 		return false, err
 	}
-	if _, err := e.exec(ctx, `DELETE FROM role_bindings b USING customers c WHERE c.id = $1 AND b.customer_id = c.id
-		AND lower(btrim(b.subject_email)) = lower(btrim(c.admin_email))`, c.id); err != nil {
+	e.ended("stored payment methods", methods)
+	if !named {
+		e.ended("name and tax data of closed customers without an invoice", names)
+	}
+	rights, err := e.exec(ctx, `DELETE FROM role_bindings b USING customers c WHERE c.id = $1 AND b.customer_id = c.id
+		AND lower(btrim(b.subject_email)) = lower(btrim(c.admin_email))`, c.id)
+	if err != nil {
 		return false, err
 	}
-	_, err = e.exec(ctx, `UPDATE customers SET admin_email = '', po_reference = '', external_account_id = '', suspension_reason = '', updated_at = now()
-		WHERE id = $1`, c.id)
+	e.ended("access rights", rights)
+	contacts, err := e.exec(ctx, `UPDATE customers SET admin_email = '', updated_at = now() WHERE id = $1 AND admin_email <> ''`, c.id)
+	if err != nil {
+		return false, err
+	}
+	e.ended("contact address", contacts)
+	references, err := e.exec(ctx, `UPDATE customers SET po_reference = '', external_account_id = '', suspension_reason = '', updated_at = now()
+		WHERE id = $1 AND (po_reference, external_account_id, suspension_reason) <> ('', '', '')`, c.id)
+	if err != nil {
+		return false, err
+	}
+	e.ended("references of closed customers", references)
+	// Another erasure that lists the customer has nothing left to do for it:
+	// without its invoices, its use would look as if it was never invoiced.
+	_, err = e.exec(ctx, `UPDATE erasures SET customers = array_remove(customers, $1::uuid) WHERE $1::uuid = ANY(customers)`, c.id)
 	return err == nil, err
 }
 
@@ -391,7 +450,7 @@ func (e *erasure) endMentions(ctx context.Context, own []string, today string) e
 	e.pattern = erasurePattern(e.address)
 	for _, d := range erasureDocuments {
 		where := d.others()
-		if where == "" {
+		if where == "" || d.signed() {
 			continue
 		}
 		where += ` AND ` + erasureEndDay(d.at, "$3::int") + ` <= $4::date`

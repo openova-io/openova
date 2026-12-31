@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // The end of the keeping time (BSS-639). An erasure keeps the records of a
 // purchase and names the day on which their keeping ends; DeleteEndedRecords
-// deletes them from that day on. The day is computed by erasureEndDay for the
-// report and for the run alike, so nothing goes before the day the report named.
+// deletes them from that day on. Both compute the day with erasureEndDay. The
+// report names one day for each kind, that of the last record: an older record
+// of the kind goes earlier, on its own day, and the reason beside it says so.
 
 // erasureEndedMigrations holds what an erasure deleted after its keeping time,
 // one line per kind and day, and the accounts of the erased person. A user id
@@ -62,13 +62,24 @@ func erasureEndDay(at, months string) string {
 		+ (extract(day FROM ` + at + ` AT TIME ZONE 'UTC')::int - 1))`
 }
 
+// databaseToday is the UTC date by the clock of the database. A replica whose
+// own clock runs ahead would delete too early, and nothing brings that back.
+const databaseToday = `(now() AT TIME ZONE 'UTC')::date`
+
 // DeleteEndedRecords deletes the records of erased customers whose keeping
-// time has ended on or before the UTC date of now, and returns what it
-// deleted. Each customer is one transaction under the lock of the customer's
-// row, which a checkout and a debit take too. A second run, also one at the
-// same time on another replica, finds nothing left and changes nothing. A
-// customer that fails does not stop the others; the next run takes it again.
-func (s *Store) DeleteEndedRecords(ctx context.Context, now time.Time) ([]EndedRecords, error) {
+// time has ended on or before today, and returns what it deleted. Today is read
+// from the database in the transaction that deletes. Each customer is one
+// transaction under the lock of the customer's row, which a checkout and a
+// debit take too. A second run, also one at the same time on another replica,
+// finds nothing left and changes nothing. A customer that fails does not stop
+// the others; the next run takes it again.
+func (s *Store) DeleteEndedRecords(ctx context.Context) ([]EndedRecords, error) {
+	return s.deleteEndedRecords(ctx, databaseToday)
+}
+
+// deleteEndedRecords is DeleteEndedRecords for the date of a constant SQL
+// expression; the tests give another day.
+func (s *Store) deleteEndedRecords(ctx context.Context, today string) ([]EndedRecords, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT c.id FROM customers c
 		JOIN customer_erasures e ON e.user_id = c.user_id WHERE e.billing_answer IS NOT NULL`)
 	if err != nil {
@@ -86,7 +97,6 @@ func (s *Store) DeleteEndedRecords(ctx context.Context, now time.Time) ([]EndedR
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: ended records: list: %w", err)
 	}
-	today := now.UTC().Format(time.DateOnly)
 	var deleted []EndedRecords
 	var failed []error
 	for _, id := range customers {
@@ -100,7 +110,7 @@ func (s *Store) DeleteEndedRecords(ctx context.Context, now time.Time) ([]EndedR
 	return deleted, errors.Join(failed...)
 }
 
-func (s *Store) deleteEndedOf(ctx context.Context, customerID, today string) ([]EndedRecords, error) {
+func (s *Store) deleteEndedOf(ctx context.Context, customerID, todaySQL string) ([]EndedRecords, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("store: ended records: begin: %w", err)
@@ -113,13 +123,22 @@ func (s *Store) deleteEndedOf(ctx context.Context, customerID, today string) ([]
 	}
 	// An account erased twice keeps its records as long as the longer time
 	// says; the last erasure's report counts what goes.
+	// An answer from before the daily run promised no end day for the unpaid
+	// orders, so none of them goes.
 	var months int
-	if err := tx.QueryRowContext(ctx, `SELECT (array_agg(id ORDER BY requested_at DESC, id))[1], max(keep_months)
-		FROM customer_erasures WHERE user_id = $1 AND billing_answer IS NOT NULL`, userID).Scan(&erasureID, &months); err != nil {
+	var today string
+	var unpaidStay bool
+	//nolint:gosec // G202: todaySQL is databaseToday or the date of a test
+	if err := tx.QueryRowContext(ctx, `SELECT (array_agg(id ORDER BY requested_at DESC, id))[1], max(keep_months), (`+todaySQL+`)::text,
+		bool_or(billing_answer @> jsonb_build_object('kept', jsonb_build_array(jsonb_build_object('what', $2::text, 'until', NULL))))
+		FROM customer_erasures WHERE user_id = $1 AND billing_answer IS NOT NULL`, userID, erasureUnpaidOrders).Scan(&erasureID, &months, &today, &unpaidStay); err != nil {
 		return nil, fmt.Errorf("store: ended records: read erasure: %w", err)
 	}
 	var deleted []EndedRecords
 	for _, r := range erasureRecords {
+		if unpaidStay && r.what == erasureUnpaidOrders {
+			continue
+		}
 		if r.optional {
 			has, err := hasTable(ctx, tx, r.table)
 			if err != nil {
@@ -131,9 +150,9 @@ func (s *Store) deleteEndedOf(ctx context.Context, customerID, today string) ([]
 		}
 		end := erasureEndDay(r.at, "$2::int")
 		//nolint:gosec // G202: the tables and conditions are constants of this package
-		query := `DELETE FROM ` + r.table + ` d WHERE d.customer_id = $1` + r.only + ` AND ` + end + ` <= $3::date`
+		query := `DELETE FROM ` + r.table + ` d WHERE d.customer_id = $1` + r.only + ` AND NOT ` + r.runs + ` AND ` + end + ` <= $3::date`
 		if r.whole {
-			query = `DELETE FROM ` + r.table + ` WHERE customer_id = $1 AND
+			query = `DELETE FROM ` + r.table + ` WHERE customer_id = $1 AND NOT ` + r.runs + ` AND
 				(SELECT max(` + end + `) FROM ` + r.table + ` d WHERE d.customer_id = $1` + r.only + `) <= $3::date`
 		}
 		res, err := tx.ExecContext(ctx, query, customerID, months, today)

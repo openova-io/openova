@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,13 +16,13 @@ import (
 	"time"
 )
 
-func day(t *testing.T, s string) time.Time {
+const endedOrder = "0a000000-0000-4000-8000-00000000000a"
+
+// orgsGone reports every Organization of the orders as deleted, as
+// MarkOrganizationDeleted does at the event of its deletion.
+func orgsGone(t *testing.T, db *sql.DB) {
 	t.Helper()
-	d, err := time.Parse(time.DateOnly, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d.Add(15 * time.Hour)
+	mustExec(t, db, `INSERT INTO deleted_organizations (tenant_id) SELECT DISTINCT tenant_id FROM orders`)
 }
 
 // erase requests the erasure of a user and runs billing's part.
@@ -44,7 +45,7 @@ func erase(t *testing.T, s *Store, user string, months int) *ErasureReport {
 // runOn runs the deletion on a day and returns what it says it deleted.
 func runOn(t *testing.T, s *Store, on string) map[string]int64 {
 	t.Helper()
-	deleted, err := s.DeleteEndedRecords(context.Background(), day(t, on))
+	deleted, err := s.deleteEndedRecords(context.Background(), "'"+on+"'::date")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +71,7 @@ func TestDeleteEndedRecords_EachKindGoesOnTheDayTheReportNamed(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	rep := seedPerson(t, s, db)
+	orgsGone(t, db)
 	if err := s.EraseCustomer(ctx, rep.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +164,7 @@ func TestDeleteEndedRecords_YesterdayTodayTomorrow(t *testing.T) {
 			('y', 'pending', '2026-05-09T00:00:00Z'), ('t', 'pending', '2026-05-10T00:00:00Z'), ('m', 'pending', '2026-05-11T00:00:00Z')) v(tenant, status, at)`, c.ID)
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, created_at) VALUES
 		($1, 10, 'grant', '2026-05-09T00:00:00Z'), ($1, -3, 'order', '2026-05-11T00:00:00Z')`, c.ID)
+	orgsGone(t, db)
 	erase(t, s, "user-c1", 12)
 
 	if got, want := runOn(t, s, "2027-05-10"), (map[string]int64{"paid orders": 2, "orders without a payment": 2}); !maps.Equal(got, want) {
@@ -196,8 +199,8 @@ func TestErasureEndDay_IsTheDayOfAddDate(t *testing.T) {
 	}
 }
 
-// An Organization that is still debited keeps its order: the day moves with
-// the last debit, and the debit goes on finding the order.
+// The last invoices of a deleted Organization still find its order: the day
+// moves with the last debit.
 func TestDeleteEndedRecords_AnOrderThatIsStillDebitedStays(t *testing.T) {
 	s, db, cleanup := freshSchema(t)
 	defer cleanup()
@@ -205,6 +208,7 @@ func TestDeleteEndedRecords_AnOrderThatIsStillDebitedStays(t *testing.T) {
 	mustExec(t, db, `INSERT INTO orders (id, customer_id, tenant_id, plan_id, amount_omr, status, created_at)
 		VALUES ('0a000000-0000-4000-8000-00000000000a', $1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, created_at) VALUES ($1, 10, 'grant', '2026-01-10T00:00:00Z')`, c.ID)
+	orgsGone(t, db)
 	erase(t, s, "user-c1", 12)
 	mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id, external_ref, created_at)
 		VALUES ($1, -1, 'usage', '0A000000-0000-4000-8000-00000000000A', 'st-1', '2026-12-31T00:00:00Z')`, c.ID)
@@ -218,6 +222,160 @@ func TestDeleteEndedRecords_AnOrderThatIsStillDebitedStays(t *testing.T) {
 	mustExec(t, db, `DELETE FROM credit_ledger WHERE external_ref = 'st-2'`)
 	if got, want := runOn(t, s, "2027-12-31"), (map[string]int64{"paid orders": 1, "entries of the credit account": 2}); !maps.Equal(got, want) {
 		t.Fatalf("%v went, want %v", got, want)
+	}
+}
+
+// keptLines are the lines of the report's records, "what: count, day".
+func keptLines(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	sent := answersSent(t, db)
+	var a ErasureAnswer
+	if err := json.Unmarshal([]byte(sent[len(sent)-1]), &a); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, k := range a.Kept {
+		if strings.HasPrefix(k.What, "user id") {
+			continue
+		}
+		until := "no end"
+		if k.Until != nil {
+			until = *k.Until
+		}
+		out = append(out, fmt.Sprintf("%s: %d, %s", k.What, k.Count, until))
+	}
+	return out
+}
+
+// A running Organization keeps its paid order, the credit and the vouchers of
+// its erased buyer, however long nothing is debited, and the report names no
+// end day for them. Once its deletion is reported they go.
+func TestDeleteEndedRecords_ARunningOrganizationKeepsItsOrderAndCredit(t *testing.T) {
+	for _, c := range []struct {
+		name, status string
+		months       int
+		debit        string // the last debit, "" for none
+		day          string // the day the records would have ended on
+	}{
+		{"never debited", "completed", 12, "", "2027-01-03"},
+		{"debited every month, kept one month", "completed", 1, "2026-02-03T09:00:00Z", "2026-03-03"},
+		{"debited on an order that was not paid", "pending", 1, "2026-02-03T09:00:00Z", "2026-03-03"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, db, cleanup := freshSchema(t)
+			defer cleanup()
+			ctx := context.Background()
+			customer := mkCustomer(t, s, "c1")
+			mustExec(t, db, `INSERT INTO orders (id, customer_id, tenant_id, plan_id, amount_omr, status, created_at)
+				VALUES ('`+endedOrder+`', $1, 'org-runs', 'm', 1, $2, '2026-01-03T09:00:00Z')`, customer.ID, c.status)
+			mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, created_at) VALUES ($1, 50, 'grant', '2026-01-03T00:00:00Z')`, customer.ID)
+			mustExec(t, db, `INSERT INTO promo_codes (code, credit_omr) VALUES ('A', 5)`)
+			mustExec(t, db, `INSERT INTO promo_redemptions (customer_id, code, created_at) VALUES ($1, 'A', '2026-01-03T00:00:00Z')`, customer.ID)
+			credit, entries := int64(50), int64(1)
+			if c.debit != "" {
+				mustExec(t, db, `INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id, created_at) VALUES ($1, -1, 'usage', '`+endedOrder+`', $2)`, customer.ID, c.debit)
+				credit, entries = 49, 2
+			}
+			erase(t, s, "user-c1", c.months)
+			kind := "paid orders"
+			if c.status != "completed" {
+				kind = erasureUnpaidOrders
+			}
+			for _, what := range []string{kind + ": 1", fmt.Sprintf("entries of the credit account: %d", entries), "redeemed vouchers: 1"} {
+				line := strings.Replace(what, ": ", " while the Organization runs: ", 1) + ", no end"
+				if kept := keptLines(t, db); !slices.Contains(kept, line) || len(kept) != 3 {
+					t.Errorf("the report keeps %q, want three lines with %q", kept, line)
+				}
+			}
+
+			if got := runOn(t, s, c.day); len(got) != 0 {
+				t.Errorf("%v went from a running Organization", got)
+			}
+			if got, err := s.GetCreditBalanceMicroOMR(ctx, customer.ID); err != nil || got != credit*MicroPerOMR {
+				t.Errorf("credit = %d, %v; want %d", got, err, credit*MicroPerOMR)
+			}
+			if o, err := s.PaidOrderOfTenant(ctx, "org-runs"); err != nil || (o != nil) != (c.status == "completed") {
+				t.Errorf("paid order = %v, %v", o, err)
+			}
+			if _, _, _, err := s.DebitWallet(ctx, endedOrder, -MicroPerOMR, "usage", "st-9"); err != nil {
+				t.Errorf("the next debit: %v", err)
+			}
+			mustExec(t, db, `DELETE FROM credit_ledger WHERE external_ref = 'st-9'`)
+
+			if err := s.MarkOrganizationDeleted(ctx, "org-runs"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := runOn(t, s, c.day), (map[string]int64{kind: 1, "entries of the credit account": entries, "redeemed vouchers": 1}); !maps.Equal(got, want) {
+				t.Errorf("after the deletion %v went, want %v", got, want)
+			}
+		})
+	}
+}
+
+// What an erased account buys through a session that is still open is the
+// purchase of a running Organization too.
+func TestDeleteEndedRecords_APurchaseAfterTheErasureStays(t *testing.T) {
+	s, _, cleanup := freshSchema(t)
+	defer cleanup()
+	ctx := context.Background()
+	c := mkCustomer(t, s, "c1")
+	mkPromo(t, s, "GIFT", 20, 0)
+	erase(t, s, "user-c1", 1)
+	if _, err := s.CreditOnlyCheckout(ctx, &Order{CustomerID: c.ID, TenantID: "org-new", PlanID: "m", AmountOMR: 5, Status: "completed", PromoCode: "GIFT", PriceSource: "catalog"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetCreditBalanceMicroOMR(ctx, c.ID)
+	if err != nil || before != 15*MicroPerOMR {
+		t.Fatalf("credit = %d, %v", before, err)
+	}
+	if got := runOn(t, s, "2099-01-01"); len(got) != 0 {
+		t.Errorf("%v went", got)
+	}
+}
+
+// Billing's answers from before the daily run named no end day for an order
+// without a payment: such an order stays, the others go.
+func TestDeleteEndedRecords_AnOlderReportWithoutAnEndDayHolds(t *testing.T) {
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	c := mkCustomer(t, s, "c1")
+	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at) VALUES
+		($1, 'org', 'm', 1, 'pending', '2026-01-10T00:00:00Z'), ($1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
+	orgsGone(t, db)
+	rep := erase(t, s, "user-c1", 12)
+	mustExec(t, db, `UPDATE customer_erasures SET billing_answer = jsonb_set(billing_answer, '{kept,1,until}', 'null')
+		WHERE billing_answer->'kept'->1->>'what' = 'orders without a payment'`)
+	if got, want := runOn(t, s, "2027-01-10"), (map[string]int64{"paid orders": 1}); !maps.Equal(got, want) {
+		t.Errorf("%v went, want %v", got, want)
+	}
+	r, err := s.GetErasure(context.Background(), rep.ID)
+	if err != nil || len(r.Ended) != 1 || r.Ended[0].What != "paid orders" {
+		t.Errorf("the report says %+v went, %v", r.Ended, err)
+	}
+}
+
+// The run takes the day from the clock of the database, in UTC, whatever time
+// zone a connection has.
+func TestDeleteEndedRecords_TodayIsTheDayOfTheDatabase(t *testing.T) {
+	s, db, cleanup := freshSchema(t)
+	defer cleanup()
+	db.SetMaxOpenConns(1)
+	c := mkCustomer(t, s, "c1")
+	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
+		SELECT $1, org, 'm', 1, 'completed', (date_trunc('day', now(), 'UTC') + since) - interval '48 months' FROM (VALUES
+			('today', interval '23 hours 59 minutes'), ('tomorrow', interval '24 hours')) v(org, since)`, c.ID)
+	orgsGone(t, db)
+	erase(t, s, "user-c1", 48)
+	for i, zone := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
+		mustExec(t, db, `SET timezone = '`+zone+`'`)
+		deleted, err := s.DeleteEndedRecords(context.Background())
+		if err != nil || len(deleted) != 1-i {
+			t.Fatalf("%s: %+v, %v; want the order that ends today once", zone, deleted, err)
+		}
+	}
+	var left string
+	if err := db.QueryRow(`SELECT string_agg(tenant_id, ',') FROM orders`).Scan(&left); err != nil || left != "tomorrow" {
+		t.Errorf("left: %q, %v; want the order that ends tomorrow", left, err)
 	}
 }
 
@@ -240,10 +398,11 @@ func TestDeleteEndedRecords_TwoReplicasAndACut(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	seedPerson(t, s, db)
+	orgsGone(t, db)
 	first, second := erase(t, s, "user-c1", 84), erase(t, s, "user-c2", 84)
 	mustExec(t, db, `ALTER TABLE customer_erasure_ended ADD CONSTRAINT cut CHECK (erasure_id <> '`+first.ID+`' OR what <> 'orders without a payment')`)
 	before := contents(t, db)["credit_ledger"]
-	deleted, err := s.DeleteEndedRecords(ctx, day(t, "2040-01-01"))
+	deleted, err := s.deleteEndedRecords(ctx, `'2040-01-01'::date`)
 	if err == nil {
 		t.Fatal("a customer that failed is not reported")
 	}
@@ -267,7 +426,7 @@ func TestDeleteEndedRecords_TwoReplicasAndACut(t *testing.T) {
 	results := make(chan result, 2)
 	for range 2 {
 		go func() {
-			d, err := s.DeleteEndedRecords(ctx, day(t, "2040-01-01"))
+			d, err := s.deleteEndedRecords(ctx, `'2040-01-01'::date`)
 			results <- result{len(d), err}
 		}()
 	}
@@ -293,6 +452,7 @@ func TestDeleteEndedRecords_TheLongerKeepingTimeCounts(t *testing.T) {
 	c := mkCustomer(t, s, "c1")
 	mustExec(t, db, `INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
 		VALUES ($1, 'org', 'm', 1, 'completed', '2026-01-10T00:00:00Z')`, c.ID)
+	orgsGone(t, db)
 	first := erase(t, s, "user-c1", 24)
 	mustExec(t, db, `UPDATE customer_erasures SET completed_at = now()`)
 	mustExec(t, db, `UPDATE customers SET email = 'c1@example.com'`)

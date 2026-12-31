@@ -26,11 +26,19 @@ const erasureOwnAnswer = `ALTER TABLE customer_erasures ADD COLUMN IF NOT EXISTS
 const (
 	erasureLawReason = "The law on invoices asks to keep the records of a purchase."
 
-	erasureOrderReason = erasureLawReason + " A debit that is booked on the order later moves the day."
+	erasureEachReason = " Each goes on its own day, the last one on this day."
+
+	erasureOrderReason = erasureLawReason + erasureEachReason + " A debit that is booked on the order later moves the day."
 
 	erasureLedgerReason = erasureLawReason + " The entries go together, so that the balance stays right; an entry booked later moves the day."
 
-	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number. A debit that is booked on the order later moves the day."
+	erasureUnpaidReason = "An Organization may have been set up from it, and its bill is settled by the order's id. It names the customer only by the row's number." + erasureEachReason + " A debit that is booked on the order later moves the day."
+
+	erasureRunsReason = "Billing has no report that the Organization was deleted, and a running Organization is billed on its paid order and from its credit account. After that report they go once their keeping time is over."
+
+	// erasureRunsSuffix tells a record without an end day from one of the same
+	// kind that has a day.
+	erasureRunsSuffix = " while the Organization runs"
 
 	erasureUserIDReason = "By the user id a repeated request finds this report, and a session that is still open cannot write the address again. The list of accounts in this report holds it too. It names no person by itself." + erasureDigestReason
 
@@ -65,22 +73,37 @@ var erasureMentions = []erasureMention{
 const erasureOrderAt = `GREATEST(d.created_at, (SELECT max(l.created_at) FROM credit_ledger l
 	WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text))`
 
+// erasureOrderRuns is true for an order d that a running Organization is billed
+// on: a paid one, or one the credit account names, whose Organization was not
+// reported deleted. It has no end day, however old it is.
+const erasureOrderRuns = `(NOT EXISTS (SELECT 1 FROM deleted_organizations g WHERE g.tenant_id = d.tenant_id)
+	AND (d.status = 'completed' OR EXISTS (SELECT 1 FROM credit_ledger l
+		WHERE l.customer_id = d.customer_id AND lower(l.order_id) = d.id::text)))`
+
+// erasureCustomerRuns is true while customer $1 has such an order: the next
+// debit needs the credit too.
+const erasureCustomerRuns = `EXISTS (SELECT 1 FROM orders d WHERE d.customer_id = $1 AND ` + erasureOrderRuns + `)`
+
+// erasureUnpaidOrders is the kind of the orders that led to no payment. The
+// answers given before the daily run existed name no end day for it.
+const erasureUnpaidOrders = "orders without a payment"
+
 // erasureRecords are the records of a purchase, which stay for the keeping
-// time of the Sovereign and then go (erasure_ended.go). d is the record and
-// at the date the keeping time counts from. A whole kind goes together, when
-// its last record has ended: a part of the credit account would be another
-// balance. The optional tables are those of the former card checkout: only
-// an older database has them.
+// time of the Sovereign and then go (erasure_ended.go). d is the record, at the
+// date the keeping time counts from, and runs what holds the record without an
+// end day. A whole kind goes together, when its last record has ended: a part
+// of the credit account would be another balance. The optional tables are those
+// of the former card checkout: only an older database has them.
 var erasureRecords = []struct {
-	what, table, at, only, reason string
-	whole, optional               bool
+	what, table, at, only, runs, reason string
+	whole, optional                     bool
 }{
-	{what: "paid orders", table: "orders", at: erasureOrderAt, only: " AND d.status = 'completed'", reason: erasureOrderReason},
-	{what: "entries of the credit account", table: "credit_ledger", at: "d.created_at", reason: erasureLedgerReason, whole: true},
-	{what: "redeemed vouchers", table: "promo_redemptions", at: "d.created_at", reason: erasureLawReason},
-	{what: "invoices of the former card checkout", table: "invoices", at: "d.created_at", reason: erasureLawReason, optional: true},
-	{what: "subscriptions of the former card checkout", table: "subscriptions", at: "d.updated_at", reason: erasureLawReason, optional: true},
-	{what: "orders without a payment", table: "orders", at: erasureOrderAt, only: " AND d.status <> 'completed'", reason: erasureUnpaidReason},
+	{what: "paid orders", table: "orders", at: erasureOrderAt, only: " AND d.status = 'completed'", runs: erasureOrderRuns, reason: erasureOrderReason},
+	{what: "entries of the credit account", table: "credit_ledger", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLedgerReason, whole: true},
+	{what: "redeemed vouchers", table: "promo_redemptions", at: "d.created_at", runs: erasureCustomerRuns, reason: erasureLawReason + erasureEachReason},
+	{what: "invoices of the former card checkout", table: "invoices", at: "d.created_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
+	{what: "subscriptions of the former card checkout", table: "subscriptions", at: "d.updated_at", runs: "false", reason: erasureLawReason + erasureEachReason, optional: true},
+	{what: erasureUnpaidOrders, table: "orders", at: erasureOrderAt, only: " AND d.status <> 'completed'", runs: erasureOrderRuns, reason: erasureUnpaidReason},
 }
 
 // erasureAddressPattern matches address as a whole address inside a text or
@@ -233,6 +256,8 @@ func (e *ownErasure) mentions(ctx context.Context) error {
 }
 
 // records reports the records of a purchase, with the day their keeping ends.
+// What a running Organization still needs stands in a line of its own, without
+// a day.
 func (e *ownErasure) records(ctx context.Context) error {
 	for _, r := range erasureRecords {
 		if r.optional {
@@ -244,13 +269,15 @@ func (e *ownErasure) records(ctx context.Context) error {
 				continue
 			}
 		}
-		var n int64
+		var ends, runs int64
 		var until *string
-		if err := e.tx.QueryRowContext(ctx, `SELECT count(*), max(`+erasureEndDay(r.at, "$2::int")+`)::text FROM `+r.table+` d
-			WHERE d.customer_id = $1`+r.only, e.customerID, e.keepMonths).Scan(&n, &until); err != nil {
+		if err := e.tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE NOT runs), max(day) FILTER (WHERE NOT runs)::text, count(*) FILTER (WHERE runs)
+			FROM (SELECT `+erasureEndDay(r.at, "$2::int")+` AS day, `+r.runs+` AS runs FROM `+r.table+` d WHERE d.customer_id = $1`+r.only+`) t`,
+			e.customerID, e.keepMonths).Scan(&ends, &until, &runs); err != nil {
 			return fmt.Errorf("store: erase: %s: %w", r.what, err)
 		}
-		e.keep(r.what, n, r.reason, until)
+		e.keep(r.what, ends, r.reason, until)
+		e.keep(r.what+erasureRunsSuffix, runs, erasureRunsReason, nil)
 	}
 	return nil
 }

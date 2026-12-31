@@ -236,6 +236,10 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 		}
 		return micro
 	}
+	// One of the two Organizations runs on; c1's is reported deleted.
+	if err := s.MarkOrganizationDeleted(ctx, "org-user-c1"); err != nil {
+		t.Fatal(err)
+	}
 	before := balance("user-c1")
 	if err := s.EraseCustomer(ctx, rep.ID); err != nil {
 		t.Fatal(err)
@@ -248,7 +252,7 @@ func TestEraseCustomer_LeavesNoAddressAndSaysWhatItKept(t *testing.T) {
 				t.Errorf("%s still holds %s:\n%s", table, gone, text)
 			}
 		}
-		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts", "event_outbox", "orders"}, table) {
+		if strings.Contains(low, "user-c1") && !slices.Contains([]string{"customers", "customer_erasures", "customer_erasure_accounts", "event_outbox", "orders", "deleted_organizations"}, table) {
 			t.Errorf("%s holds the user id, which the report does not say:\n%s", table, text)
 		}
 		for _, stays := range map[string][]string{

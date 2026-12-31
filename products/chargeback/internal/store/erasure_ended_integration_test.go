@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -68,7 +69,7 @@ func eraseRecords(t *testing.T, db *sql.DB, id string) int {
 
 func eraseRun(t *testing.T, st *store.Store, now time.Time) []store.EndedRecords {
 	t.Helper()
-	d, err := st.DeleteEndedRecords(context.Background(), now)
+	d, err := st.DeleteEndedRecordsOn(context.Background(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +141,8 @@ func TestErasureEnded_YesterdayTodayTomorrow(t *testing.T) {
 				}
 				return
 			}
-			if len(deleted) != 10 {
-				t.Errorf("deleted %+v, want each of the ten kinds once", deleted)
+			if len(deleted) != 11 {
+				t.Errorf("deleted %+v, want each of the ten kinds and the references once", deleted)
 			}
 			for _, d := range deleted {
 				if d.ErasureID != eraseID || d.Count != 1 || strings.Contains(d.What, "@") {
@@ -169,8 +170,8 @@ func TestErasureEnded_YesterdayTodayTomorrow(t *testing.T) {
 			if err := db.QueryRow(`SELECT count(*), sum(count) FROM erasure_ended WHERE erasure_id = $1 AND deleted_on = '2027-03-10'`, eraseID).Scan(&lines, &counted); err != nil {
 				t.Fatal(err)
 			}
-			if lines != 10 || counted != 10 {
-				t.Errorf("%d lines count %d records, want ten each", lines, counted)
+			if lines != 11 || counted != 11 {
+				t.Errorf("%d lines count %d records, want eleven each", lines, counted)
 			}
 			after := eraseWhole(t, db)
 			if again := eraseRun(t, st, eraseToday.AddDate(1, 0, 0)); len(again) != 0 || eraseWhole(t, db) != after {
@@ -266,7 +267,8 @@ func TestErasureEnded_ServedCustomer(t *testing.T) {
 }
 
 // TestErasureEnded_DocumentsOfOtherCustomers: another customer's invoice that
-// names the person stays; each loses the address on its own end day.
+// names the person stays; each loses the address on its own end day. The
+// signed copy is never rewritten, and the report says that it stays.
 func TestErasureEnded_DocumentsOfOtherCustomers(t *testing.T) {
 	st := testdb.Open(t)
 	db := st.DB()
@@ -279,18 +281,34 @@ func TestErasureEnded_DocumentsOfOtherCustomers(t *testing.T) {
 	eraseExec(t, db, `UPDATE finance_journal_lines SET customer_name = 'Other', memo = ''`)
 	eraseExec(t, db, `UPDATE finance_reconciliation_lines SET customer_name = 'Other'`)
 	eraseExec(t, db, `UPDATE statements SET po_reference = 'for ' || $1 || ' and x' || $1, tax_snapshot = jsonb_build_object('note', E'line\n' || $1)`, erasePerson)
-	eraseExec(t, db, `UPDATE einvoice_documents SET document = jsonb_build_object('buyer', $1::text)`, erasePerson)
+	eraseExec(t, db, `UPDATE einvoice_documents SET document = jsonb_build_object('buyer', $1::text), xml = '<b>' || $1 || '</b>', state = 'signed',
+		signature = 'sig', hash = encode(sha256(convert_to('<b>' || $1 || '</b>', 'UTF8')), 'hex')`, erasePerson)
+	signed := func() string {
+		t.Helper()
+		var s string
+		if err := db.QueryRow(`SELECT string_agg(d::text, E'\n' ORDER BY statement_id) FROM einvoice_documents d`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	archived := signed()
 	a := erasePersonNow(t, st)
 	if k := eraseKeptItem(a, "issued invoices of other customers that name the person"); k == nil || k.Count != 2 || k.Until == nil || *k.Until != "2027-03-11" {
 		t.Errorf("issued invoices kept as %+v, want two until 2027-03-11", k)
 	}
+	if k := eraseKeptItem(a, "electronic invoices of other customers that name the person"); k == nil || k.Count != 2 || k.Until != nil || !strings.Contains(k.Reason, "signature") {
+		t.Errorf("electronic invoices kept as %+v, want two without an end day and the reason", k)
+	}
+	if k := eraseKeptItem(a, "digest of the address"); k == nil || k.Until == nil || *k.Until != "2027-03-11" {
+		t.Errorf("digest kept as %+v, want it until 2027-03-11", k)
+	}
 	if d := eraseRun(t, st, eraseToday.AddDate(0, 0, -1)); len(d) != 0 {
 		t.Errorf("deleted %+v a day too early", d)
 	}
-	for i, want := range []map[string]int{{"statements": 1, "einvoice_documents": 1}, {}} {
+	for i, want := range []map[string]int{{"statements": 1, "einvoice_documents": 2}, {"einvoice_documents": 2}} {
 		d := eraseRun(t, st, eraseToday.AddDate(0, 0, i))
-		if len(d) != 2 || d[0].Count != 1 || d[1].Count != 1 {
-			t.Errorf("day %d: %+v, want one invoice and one electronic invoice", i, d)
+		if len(d) != 1 || d[0].Count != 1 {
+			t.Errorf("day %d: %+v, want one invoice", i, d)
 		}
 		if hits := eraseHits(t, db, erasePerson); fmt.Sprint(hits) != fmt.Sprint(want) {
 			t.Errorf("day %d: the address is in %v, want %v", i, hits, want)
@@ -304,6 +322,9 @@ func TestErasureEnded_DocumentsOfOtherCustomers(t *testing.T) {
 	}
 	if statements != 2 || neighbours != 2 || digest != "" {
 		t.Errorf("%d invoices, %d with the pseudonym and the neighbour, digest %q; want 2, 2 and none", statements, neighbours, digest)
+	}
+	if signed() != archived {
+		t.Error("a signed copy was rewritten")
 	}
 	after := eraseWhole(t, db)
 	if d := eraseRun(t, st, eraseToday.AddDate(0, 0, 2)); len(d) != 0 || eraseWhole(t, db) != after {
@@ -325,7 +346,7 @@ func TestErasureEnded_TwoRunsAtOnce(t *testing.T) {
 	results := make([][]store.EndedRecords, 4)
 	errs := make([]error, len(results))
 	for i := range results {
-		wg.Go(func() { results[i], errs[i] = st.DeleteEndedRecords(context.Background(), eraseToday) })
+		wg.Go(func() { results[i], errs[i] = st.DeleteEndedRecordsOn(context.Background(), eraseToday) })
 	}
 	wg.Wait()
 	total := 0
@@ -339,14 +360,138 @@ func TestErasureEnded_TwoRunsAtOnce(t *testing.T) {
 	if err := db.QueryRow(`SELECT sum(count) FROM erasure_ended`).Scan(&counted); err != nil {
 		t.Fatal(err)
 	}
-	if total != 10 || counted != 10 {
-		t.Errorf("the runs report %d kinds and the table %d records, want 10 and 10", total, counted)
+	if total != 11 || counted != 11 {
+		t.Errorf("the runs report %d kinds and the table %d records, want 11 and 11", total, counted)
 	}
 }
 
-// TestErasureEnded_DraftHoldsUntilItsOwnEnd: a draft written after the erasure
-// is no reason to keep the records for ever, nor one to lose it early.
-func TestErasureEnded_DraftHoldsUntilItsOwnEnd(t *testing.T) {
+// TestErasureEnded_WaitsForTheLastInvoice: a closed customer that still gets
+// an invoice keeps its name, tax data, contact and records, however old they
+// are; whatever goes after that is counted.
+func TestErasureEnded_WaitsForTheLastInvoice(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		sold  bool // an old invoice stands beside the use
+		draft bool // a draft stands in the place of the use
+	}{{"use before the first invoice", false, false}, {"use after an old invoice", true, false}, {"a draft", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			st := testdb.Open(t)
+			db := st.DB()
+			ctx := context.Background()
+			eraseBooks(t, db)
+			eraseCustomer(t, db, eraseServed, "served", "external", "active")
+			eraseExec(t, db, `UPDATE customers SET charging = 'billed', payment_model = 'postpaid', payment_method = 'transfer'`)
+			eraseExec(t, db, `INSERT INTO customer_payment_methods (customer_id, status, token, label) VALUES ($1, 'active', 'tok', 'card')`, eraseServed)
+			want := map[string]int64{"stored payment methods": 1, "contact address": 1, "access rights": 1, "references of closed customers": 1,
+				"name and tax data of closed customers without an invoice": 1}
+			if c.sold {
+				eraseSold(t, db, eraseServed, "I-1", "2020-01-10")
+			}
+			if c.draft {
+				eraseExec(t, db, `INSERT INTO statements (customer_id, period_start, period_end, currency, status) VALUES ($1, '2020-01-01', '2020-01-31', 'OMR', 'draft')`, eraseServed)
+			} else {
+				src, _, err := st.UpsertSource(ctx, eraseServed, "openova-org", "", "served")
+				if err != nil {
+					t.Fatal(err)
+				}
+				eraseExec(t, db, `INSERT INTO usage_records (customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end)
+					VALUES ($1, $2, 'r', 'server', 'server.small', 1, 'hour', '2020-01-20 10:00Z', '2020-01-20 11:00Z')`, eraseServed, src.ID)
+			}
+			erasePersonNow(t, st)
+			eraseClose(t, st, eraseServed)
+			before := eraseWhole(t, db)
+			if d := eraseRun(t, st, eraseToday); len(d) != 0 || eraseWhole(t, db) != before {
+				t.Errorf("deleted %+v or changed a row before the last invoice was written", d)
+			}
+
+			if c.draft {
+				eraseExec(t, db, `UPDATE statements SET status = 'issued', issued_at = '2020-02-10', invoice_number = 'L-1' WHERE status = 'draft'`)
+			} else {
+				eraseExec(t, db, `INSERT INTO statements (customer_id, period_start, period_end, currency, status, issued_at, invoice_number)
+					VALUES ($1, '2020-01-11', '2020-01-31', 'OMR', 'issued', '2020-02-10', 'L-1')`, eraseServed)
+			}
+			delete(want, "name and tax data of closed customers without an invoice")
+			want["name and tax data of the customer on its invoices"], want["issued invoices"] = 1, 1
+			if c.sold {
+				want["issued invoices"] = 2
+				for _, what := range []string{"electronic invoices", "credit notes", "payments", "payment requests", "entries of the customer's account",
+					"invoice records handed to the finance system", "booking lines", "reconciliation lines"} {
+					want[what] = 1
+				}
+			}
+			got := map[string]int64{}
+			for _, d := range eraseRun(t, st, eraseToday) {
+				got[d.What] += d.Count
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("deleted %v, want %v", got, want)
+			}
+			if hits := eraseHits(t, db, erasePerson); len(hits) != 0 {
+				t.Errorf("the address is still in %v", hits)
+			}
+			after := eraseWhole(t, db)
+			if d := eraseRun(t, st, eraseToday.AddDate(1, 0, 0)); len(d) != 0 || eraseWhole(t, db) != after {
+				t.Errorf("a second run deleted %+v or changed a row", d)
+			}
+		})
+	}
+}
+
+// TestErasureEnded_ACustomerThatWasNeverInvoiced: what goes with a customer
+// that has no record of a purchase is counted too.
+func TestErasureEnded_ACustomerThatWasNeverInvoiced(t *testing.T) {
+	st := testdb.Open(t)
+	db := st.DB()
+	eraseCustomer(t, db, eraseServed, "served", "external", "active")
+	erasePersonNow(t, st)
+	eraseClose(t, st, eraseServed)
+	got := map[string]int64{}
+	for _, d := range eraseRun(t, st, eraseToday) {
+		got[d.What] += d.Count
+	}
+	if want := (map[string]int64{"name and tax data of closed customers without an invoice": 1, "contact address": 1,
+		"references of closed customers": 1, "access rights": 1}); !maps.Equal(got, want) {
+		t.Errorf("deleted %v, want %v", got, want)
+	}
+	if hits := eraseHits(t, db, erasePerson); len(hits) != 0 {
+		t.Errorf("the address is still in %v", hits)
+	}
+}
+
+// TestErasureEnded_TodayIsTheDayOfTheDatabase: the run takes the day from the
+// clock of the database, in UTC, whatever time zone a connection has.
+func TestErasureEnded_TodayIsTheDayOfTheDatabase(t *testing.T) {
+	st := testdb.Open(t)
+	db := st.DB()
+	db.SetMaxOpenConns(1)
+	eraseBooks(t, db)
+	var today, tomorrow string
+	if err := db.QueryRow(`SELECT (day - interval '84 months')::date::text, (day + 1 - interval '84 months')::date::text
+		FROM (SELECT (now() AT TIME ZONE 'UTC')::date AS day) t`).Scan(&today, &tomorrow); err != nil {
+		t.Fatal(err)
+	}
+	eraseExec(t, db, `SET timezone = 'UTC'`)
+	eraseCustomer(t, db, eraseClosed, "first", "organization", "active")
+	eraseCustomer(t, db, eraseEmpty, "second", "organization", "active")
+	eraseSold(t, db, eraseClosed, "I-1", today)
+	eraseSold(t, db, eraseEmpty, "I-2", tomorrow)
+	eraseClose(t, st, eraseClosed)
+	eraseClose(t, st, eraseEmpty)
+	erasePersonNow(t, st)
+	for _, zone := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
+		eraseExec(t, db, `SET timezone = '`+zone+`'`)
+		if _, err := st.DeleteEndedRecords(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if first, second := eraseRecords(t, db, eraseClosed), eraseRecords(t, db, eraseEmpty); first != 0 || second != 6 {
+			t.Errorf("%s: %d and %d records, want none that ended today and the 6 that end tomorrow", zone, first, second)
+		}
+	}
+}
+
+// TestErasureEnded_AnOlderErasureIsCounted: an erasure answered before the
+// migration names a day, and nothing goes on it; the run says how many.
+func TestErasureEnded_AnOlderErasureIsCounted(t *testing.T) {
 	st := testdb.Open(t)
 	db := st.DB()
 	eraseBooks(t, db)
@@ -354,12 +499,14 @@ func TestErasureEnded_DraftHoldsUntilItsOwnEnd(t *testing.T) {
 	eraseSold(t, db, eraseClosed, "I-1", "2020-01-10")
 	eraseClose(t, st, eraseClosed)
 	erasePersonNow(t, st)
-	eraseExec(t, db, `INSERT INTO statements (customer_id, period_start, period_end, currency, status) VALUES ($1, '2020-02-10', '2020-03-11', 'OMR', 'draft')`, eraseClosed)
-	if d := eraseRun(t, st, eraseToday); len(d) != 0 {
-		t.Errorf("deleted %+v beside a draft that has not ended", d)
+	for i, reset := range []string{`SELECT 1`, `UPDATE erasures SET keep_months = DEFAULT, customers = DEFAULT, address_digest = DEFAULT, mentions_due = DEFAULT`} {
+		eraseExec(t, db, reset)
+		if n, err := st.ErasuresWithoutEndDay(context.Background()); err != nil || n != int64(i) {
+			t.Errorf("%d erasures without an end day, %v; want %d", n, err, i)
+		}
 	}
-	if d := eraseRun(t, st, eraseToday.AddDate(0, 0, 1)); len(d) != 10 || eraseRecords(t, db, eraseClosed) != 0 {
-		t.Errorf("deleted %+v, want everything on the day the draft ends", d)
+	if d := eraseRun(t, st, eraseToday); len(d) != 0 {
+		t.Errorf("deleted %+v", d)
 	}
 }
 
@@ -380,11 +527,22 @@ func TestErasureEnded_LongestKeepingTimeHolds(t *testing.T) {
 		}
 	}
 	eraseClose(t, st, eraseServed)
+	src, _, err := st.UpsertSource(ctx, eraseServed, "openova-org", "", "served")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eraseExec(t, db, `UPDATE customers SET charging = 'billed', payment_model = 'postpaid', payment_method = 'transfer'`)
+	eraseExec(t, db, `INSERT INTO usage_records (customer_id, source_id, resource_id, resource_kind, sku, quantity, unit, window_start, window_end)
+		VALUES ($1, $2, 'r', 'server', 'server.small', 1, 'hour', '2020-02-10 10:00Z', '2020-02-10 11:00Z')`, eraseServed, src.ID)
 	if d := eraseRun(t, st, eraseToday); len(d) != 0 {
 		t.Errorf("deleted %+v before the longer time ended", d)
 	}
-	if d := eraseRun(t, st, eraseToday.AddDate(1, 0, 0)); len(d) != 10 {
-		t.Errorf("deleted %+v, want the ten kinds once", d)
+	if d := eraseRun(t, st, eraseToday.AddDate(1, 0, 0)); len(d) != 13 {
+		t.Errorf("deleted %+v, want the ten kinds, the contact, its access and the references once", d)
+	}
+	var waiting int
+	if err := db.QueryRow(`SELECT count(*) FROM erasures WHERE customers <> '{}' OR address_digest <> ''`).Scan(&waiting); err != nil || waiting != 0 {
+		t.Errorf("%d erasures still wait for the customer, %v", waiting, err)
 	}
 }
 

@@ -411,21 +411,24 @@ func (e *erasure) customers(ctx context.Context) (ids, closed []string, err erro
 	return ids, closed, rows.Err()
 }
 
-// allInvoiced refuses while a closed customer still gets an invoice: a draft
-// statement, or use of a billed customer in no issued statement. An
-// informational customer pays nothing, so only its drafts count. The lock on
-// the customer rows keeps a new draft out until this transaction ends.
+// erasureNotInvoiced is true while the closed customer d still gets an
+// invoice: a draft statement, or use of a billed customer in no issued
+// statement. An informational customer pays nothing, so only its drafts count.
+const erasureNotInvoiced = `(EXISTS (SELECT 1 FROM statements WHERE customer_id = d.id AND status = 'draft')
+	OR d.charging = 'billed' AND EXISTS (
+		SELECT 1 FROM usage_records u JOIN cost_sources s ON s.id = u.source_id AND NOT s.internal
+		WHERE u.customer_id = d.id AND u.` + metricSKUFilter + `
+		AND NOT EXISTS (SELECT 1 FROM statements i WHERE i.customer_id = d.id AND i.status <> 'draft'
+			AND u.window_start >= i.period_start::timestamp AT TIME ZONE 'UTC'
+			AND u.window_start < (i.period_end + 1)::timestamp AT TIME ZONE 'UTC')))`
+
+// allInvoiced refuses while a closed customer still gets an invoice. The lock
+// on the customer rows keeps a new draft out until this transaction ends.
 func (e *erasure) allInvoiced(ctx context.Context, closed []string) error {
 	var id string
 	err := e.tx.QueryRowContext(ctx, `SELECT d.id::text FROM customers d WHERE d.closed_at IS NOT NULL
 		AND (d.id = ANY($1::uuid[]) OR d.name ~* $2)
-		AND (EXISTS (SELECT 1 FROM statements WHERE customer_id = d.id AND status = 'draft')
-			OR d.charging = 'billed' AND EXISTS (
-				SELECT 1 FROM usage_records u JOIN cost_sources s ON s.id = u.source_id AND NOT s.internal
-				WHERE u.customer_id = d.id AND u.`+metricSKUFilter+`
-				AND NOT EXISTS (SELECT 1 FROM statements i WHERE i.customer_id = d.id AND i.status <> 'draft'
-					AND u.window_start >= i.period_start::timestamp AT TIME ZONE 'UTC'
-					AND u.window_start < (i.period_end + 1)::timestamp AT TIME ZONE 'UTC')))
+		AND `+erasureNotInvoiced+`
 		ORDER BY d.id LIMIT 1`, pq.Array(closed), e.pattern).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -460,13 +463,15 @@ func (e *erasure) closedCustomers(ctx context.Context, closed []string) error {
 func (e *erasure) forget(ctx context.Context, closed []string) (methods, names int64, err error) {
 	methods, err = e.exec(ctx, `UPDATE customer_payment_methods SET status = 'removed', token = '', setup_id = '', setup_url = '',
 		brand = '', last4 = '', exp_month = NULL, exp_year = NULL, label = '', removed_at = COALESCE(removed_at, now())
-		WHERE customer_id = ANY($1::uuid[])`, pq.Array(closed))
+		WHERE customer_id = ANY($1::uuid[]) AND NOT (status = 'removed' AND (token, setup_id, setup_url, brand, last4, label) = ('', '', '', '', '', '')
+			AND exp_month IS NULL AND exp_year IS NULL)`, pq.Array(closed))
 	if err != nil {
 		return 0, 0, err
 	}
 	names, err = e.exec(ctx, `UPDATE customers d SET name = $2, tax_registration_number = '', tax_exempt_reason = '',
 		tax_exemption_number = '', tax_exemption_scan_ref = '', updated_at = now()
 		WHERE id = ANY($1::uuid[])
+		AND (name, tax_registration_number, tax_exempt_reason, tax_exemption_number, tax_exemption_scan_ref) <> ($2, '', '', '', '')
 		AND (`+erasureIssued+`) IS NULL`, pq.Array(closed), e.alias)
 	return methods, names, err
 }

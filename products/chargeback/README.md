@@ -1043,19 +1043,28 @@ day, ends it:
   are deleted together, on the day the last of them ends, with the name and tax
   data on the customer's row. The booking and reconciliation lines lose the name
   and the references; their amounts stay, so a closed period stays balanced. A
-  draft counts from the end of its period.
+  customer with a draft, or with use that no issued invoice holds, waits for that
+  invoice first: it needs the name and tax data. The turnover of a period that was
+  never closed is computed from the account entries and shrinks with them.
 - **A customer that is still served:** no end day; its records go once it is
-  closed and their keeping time is over. Once somebody else is its contact, the
+  closed and their keeping time is over, together with its contact, payment
+  methods and access rights. Once somebody else is its contact, the
   records are no longer the person's and stay.
 - **A document of another customer that names the person:** stays; on its own end
-  day the address in it becomes `erased:<erasure id>`. The signature of such an
-  electronic invoice does not match its text from then on.
+  day the address in it becomes `erased:<erasure id>`. An electronic invoice is
+  left as it was signed, because another text would not match its hash and
+  signature; the answer names it without an end day and says why.
 
 The run finds the address through the salted digest of the request, which goes
-with its last use. Each erasure is one transaction: a second run, also one at the
+with its last use. "Today" is the UTC date of the database's clock, read in the
+transaction that deletes. Each erasure is one transaction: a second run, also one at the
 same time on another replica, changes nothing. The table `erasure_ended` and the
-log name the erasure, the kind and the count, never the person. An erasure
-answered before the migration that adds this has no end day here.
+log name the erasure, the kind and the count, never the person. The metrics
+`chargeback_ended_records_runs_total` (by result) and
+`chargeback_ended_records_deleted_total` count the runs and the records. An
+erasure answered before the migration that adds this has no end day here: its
+records do not go by themselves although its answer names a day, and each run logs
+how many such erasures there are.
 
 ## Operational notes
 
