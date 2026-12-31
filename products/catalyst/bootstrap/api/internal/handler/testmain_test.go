@@ -255,6 +255,8 @@ func TestSeamsOfTestMainNameATestThatDidNotAsk(t *testing.T) {
 		t.Fatalf("trips written down:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
+	// The ask ends with the test: a second run in this process (-count=2) begins unasked.
+	t.Cleanup(func() { seamAsks.Delete(seamOrgCatalog + " " + t.Name()) })
 	askSeam(t, seamOrgCatalog)
 	_, _ = orgCatalog().PublishedBySlug(context.Background())
 	if got := takeSeamTrips(func(line string) bool { return !mine(line) }); len(got) != 0 {
