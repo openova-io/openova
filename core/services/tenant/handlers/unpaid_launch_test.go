@@ -10,7 +10,7 @@ func TestAnOrderNobodyPaidIsNotCalledPaid(t *testing.T) {
 	if got := paymentRefusal(&s.t); got != "" {
 		t.Errorf("the payment is refused with %q", got)
 	}
-	if got := takenSlugRefusal(&s.t, s.t.OwnerID, s.t.ParentDomain, true, func(string) bool { return true }); got != "" {
+	if got := takenSlugRefusal(&s.t, s.t.OwnerID, s.t.ParentDomain, func(string) bool { return true }); got != "" {
 		t.Errorf("the owner's own order is refused with %q", got)
 	}
 	if relaunchable(&s.t) {
