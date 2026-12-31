@@ -201,6 +201,10 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// of the mail server reads here whether SPF, DKIM and DMARC are published;
 	// its ServiceAccount is the only caller.
 	r.Get("/api/v1/internal/mail-domain/records-status", ownMailStatus.HandleStatus)
+	// The storefront's sign-in codes (ADR-0056): its sign-in service hands a
+	// code over here, authenticated like the routes above, and the
+	// notification service that carries the console's codes carries it.
+	r.Post("/api/v1/internal/sign-in-codes", d.signInRelay.HandleCode)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

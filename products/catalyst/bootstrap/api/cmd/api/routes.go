@@ -22,6 +22,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/productdoor"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinrelay"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/usercredential"
 )
@@ -61,6 +62,9 @@ type routeDeps struct {
 	// door serves the two internal routes through which a product takes part
 	// in a release (internal/productdoor, SEC-635). buildRouter makes it.
 	door *productdoor.Door
+	// signInRelay sends the codes of the storefront's sign-in service
+	// (internal/signinrelay, ADR-0056). buildRouter makes it.
+	signInRelay *signinrelay.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -84,6 +88,7 @@ func buildRouter(d routeDeps) chi.Router {
 	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
 	d.door = productdoor.New(log, jobauth.InCluster, os.Getenv, h.AuditBus(),
 		usercredential.New(log, os.Getenv("CATALYST_OPENBAO_ADDR")).Put, h.HandleCreateInstance)
+	d.signInRelay = signinrelay.New(log, jobauth.InCluster)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

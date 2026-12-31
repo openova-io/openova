@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/services/auth/handlers"
+	"github.com/openova-io/openova/core/services/auth/internal/codecarrier"
 	"github.com/openova-io/openova/core/services/auth/internal/secretfile"
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/db"
@@ -93,6 +94,7 @@ func main() {
 		SMTPUser:           smtpUser,
 		SMTPPass:           smtpPass,
 		SMTPSettingsDir:    os.Getenv(mailsettings.DirEnv),
+		CodeCarrier:        codecarrier.FromEnv(),
 	}
 
 	// Build the main mux.

@@ -238,15 +238,12 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 				},
 				"backendRefs": apiBackendRefs,
 			},
-			// CTL-205: the gateway forwards nothing under
-			// /api/v1/internal/organizations (no backendRefs; the longest prefix
-			// wins over /api/). Only workloads inside the cluster call it, on
-			// catalyst-api's Service.
-			map[string]any{
-				"matches": []any{
-					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api/v1/internal/organizations"}},
-				},
-			},
+			// CTL-205, SVC-621: the gateway forwards nothing under these internal
+			// paths (no backendRefs; the longest prefix wins over /api/). Only
+			// workloads inside the cluster call them, on catalyst-api's Service.
+			closedPath("/api/v1/internal/organizations"),
+			closedPath("/api/v1/internal/sign-in-codes"),
+			closedPath("/api/v1/internal/cutover/trigger"),
 			map[string]any{
 				"matches": []any{
 					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api/"}},
@@ -499,4 +496,14 @@ func (r *Reconciler) reapLabelledRoutes(ctx context.Context, c client.Client, or
 		changed = true
 	}
 	return changed, nil
+}
+
+// closedPath is a route rule without a backend: the gateway forwards nothing
+// under prefix.
+func closedPath(prefix string) map[string]any {
+	return map[string]any{
+		"matches": []any{
+			map[string]any{"path": map[string]any{"type": "PathPrefix", "value": prefix}},
+		},
+	}
 }

@@ -108,9 +108,10 @@ Then, against the target Sovereign:
 # 1. Mint the runner-SA token (namespace catalyst)
 TOK=$(kubectl -n catalyst create token bp-self-sovereign-cutover-runner)
 
-# 2. Fire the internal trigger (re-POST resumes a partial chain; 409 = already in flight)
-curl -s -X POST "https://api.<sovereign-fqdn>/api/v1/internal/cutover/trigger" \
-  -H "Authorization: Bearer ${TOK}"
+# 2. Fire the internal trigger inside the API's own pod: no public host forwards this path
+#    (re-POST resumes a partial chain; 409 = already in flight). The token goes in over standard input.
+printf 'Authorization: Bearer %s' "${TOK}" | kubectl -n catalyst-system exec -i deploy/catalyst-api -- \
+  curl -s -X POST -H @- http://localhost:8080/api/v1/internal/cutover/trigger
 
 # 3. Poll the step Jobs + status ConfigMap (the Harbor prewarm step takes ~16 min — normal)
 kubectl -n catalyst get jobs -l app.kubernetes.io/part-of=self-sovereign-cutover

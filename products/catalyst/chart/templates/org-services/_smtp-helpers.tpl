@@ -95,3 +95,28 @@ the console API does.
       - {key: smtp-user, path: smtp-user}
       - {key: smtp-pass, path: smtp-pass}
 {{- end -}}
+
+{{/*
+The address of the parent's notification service where catalyst-api sends the
+sign-in codes there (ADR-0045), else "": a Sovereign with its own mail server
+that offers no service itself.
+*/}}
+{{- define "catalyst.parentNotify" -}}
+{{- $n := (.Values.catalystApi | default dict).notification | default dict -}}
+{{- if and $n.parentURL (eq ($n.mailMode | default "local") "local") (not $n.offerDomain) -}}
+{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $n.parentURL) -}}
+{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $n.parentURL) -}}
+{{- end -}}
+{{- $n.parentURL -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" where a parent carries the sign-in codes: catalyst-api sends them there,
+or this Sovereign's own notification service forwards them (MAIL_MODE parent).
+auth then hands the storefront's codes to catalyst-api (ADR-0056).
+*/}}
+{{- define "catalyst.signInCodesByNotification" -}}
+{{- $mode := dig "notification" "mailMode" "local" (.Values.catalystApi | default dict) -}}
+{{- if or (include "catalyst.parentNotify" .) (eq (toString $mode) "parent") -}}true{{- end -}}
+{{- end -}}

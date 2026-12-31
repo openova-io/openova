@@ -2,13 +2,14 @@
 // request. The workload presents its projected ServiceAccount token as
 // `Authorization: Bearer`; a TokenReview of the cluster the API runs in
 // judges the token and names the account. The token is never read here:
-// the review checks its signature, its expiry, its audience and that the
-// ServiceAccount still exists.
+// the review checks its signature, its expiry and that the ServiceAccount
+// still exists. Validate takes a token of the cluster's default audience;
+// ValidateFor takes only a token made for the one named audience.
 //
 // The internal routes of internal/handler (internal_auth.go) and the
 // agent-token route of internal/agenttoken call the same function. A route
 // whose token is made for one purpose asks for that audience (ValidateFor,
-// internal/productdoor).
+// internal/productdoor, internal/signinrelay).
 package sacaller
 
 import (
