@@ -54,14 +54,15 @@ func TestMadeResources(t *testing.T) {
 		files    map[string]string
 		ids      int
 		recorded bool
+		known    bool // a state names a resource: the account can be told
 	}{
-		{"no state", nil, 0, false},
-		{"a file no apply wrote", map[string]string{"terraform.tfstate": `{"a":1}`}, 0, false},
-		{"a state", map[string]string{"terraform.tfstate": made}, 1, true},
-		{"a state a destroy emptied", map[string]string{"terraform.tfstate": emptied, "terraform.tfstate.backup": made}, 1, true},
-		{"an emptied state alone", map[string]string{"terraform.tfstate": emptied}, 0, true},
-		{"a state that cannot be read", map[string]string{"terraform.tfstate": "{"}, 0, true},
-		{"only the backup", map[string]string{"terraform.tfstate.backup": made}, 1, true},
+		{"no state", nil, 0, false, false},
+		{"a file no apply wrote", map[string]string{"terraform.tfstate": `{"a":1}`}, 0, false, false},
+		{"a state", map[string]string{"terraform.tfstate": made}, 1, true, true},
+		{"a state a destroy emptied", map[string]string{"terraform.tfstate": emptied, "terraform.tfstate.backup": made}, 1, true, true},
+		{"an emptied state alone, as a destroy in an empty folder writes it", map[string]string{"terraform.tfstate": emptied}, 0, true, false},
+		{"a state that cannot be read", map[string]string{"terraform.tfstate": "{"}, 0, true, true},
+		{"only the backup", map[string]string{"terraform.tfstate.backup": made}, 1, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := workFolder(t, c.files)
@@ -69,8 +70,8 @@ func TestMadeResources(t *testing.T) {
 			if len(got) != c.ids || recorded != c.recorded || (c.ids == 1 && (got[0].Type != "m" || got[0].Attribute("id") != "1")) {
 				t.Errorf("got %v, recorded %v; want %d, %v", got, recorded, c.ids, c.recorded)
 			}
-			if Unrecorded([]Call{{Dir: dir}}) == c.recorded {
-				t.Errorf("Unrecorded = %v", !c.recorded)
+			if Unrecorded([]Call{{Dir: dir}}) == c.known {
+				t.Errorf("Unrecorded = %v", c.known)
 			}
 		})
 	}
@@ -124,6 +125,54 @@ func TestCheckAccounts(t *testing.T) {
 	}
 	if len(first.made) == 0 || first.made[0].Access["key"] != "KEPT-VALUE" || len(first.made[0].Resources) != 1 {
 		t.Errorf("the adapter was asked with %+v; want the kept access and the one managed resource", first.made)
+	}
+}
+
+// A wipe of an installation whose account nothing tells runs once and keeps the
+// record; asked again it is refused with the one step that closes the record.
+func TestCheckWipe(t *testing.T) {
+	const cloud = "s666-check"
+	fake := &asked{}
+	providers.RegisterProvider(cloud, fake)
+	call := func(files map[string]string) Call {
+		return Call{Group: provisioner.ProviderGroup{Provider: cloud}, Dir: workFolder(t, files), Creds: map[string]string{"key": "GIVEN-VALUE"}}
+	}
+	state := func(body string) map[string]string { return map[string]string{stateFile: body} }
+	spent := map[string]string{stateFile: emptied, stateBackup: made}
+	other := &providers.FieldError{Field: "key", Message: "another account"}
+	const byHand = "DELETE /api/v1/deployments/dep-1"
+	for _, tc := range []struct {
+		name             string
+		installed, asked bool
+		err              error
+		calls            []Call
+		says             []string // empty: the wipe may start
+	}{
+		{"the first wipe of an unknown account", true, false, nil, []Call{call(nil)}, nil},
+		{"the second one", true, true, nil, []Call{call(nil)}, []string{"cannot tell which account", "a wipe was asked before", "Nothing was removed", "record stays", byHand}},
+		{"the second one, after the first wrote an empty state", true, true, nil, []Call{call(state(emptied))}, []string{"cannot tell which account", byHand}},
+		{"an empty state and an access that does not fit", true, false, other, []Call{call(state(emptied))}, []string{"another account", "cannot tell which account", byHand}},
+		{"never made, asked again", false, true, nil, []Call{call(nil)}, nil},
+		{"a known account, asked again", true, true, nil, []Call{call(spent)}, nil},
+		{"a known account, another access", true, true, other, []Call{call(state(made))}, []string{"another account", "ask for the wipe again"}},
+		{"one cloud unknown, the state of the other still names a resource", true, true, nil, []Call{call(nil), call(state(made))}, nil},
+		{"one cloud unknown, the other destroyed", true, true, nil, []Call{call(nil), call(spent)}, []string{"cannot tell which account", byHand}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake.err = tc.err
+			fe := CheckWipe(context.Background(), "dep-1", tc.installed, tc.asked, tc.calls)
+			if (fe != nil) != (len(tc.says) > 0) {
+				t.Fatalf("got %v; want a refusal: %v", fe, len(tc.says) > 0)
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(fe.Message, want) {
+					t.Errorf("the refusal does not say %q: %s", want, fe.Message)
+				}
+			}
+			if fe != nil && strings.Contains(fe.Message, "-VALUE") {
+				t.Errorf("the refusal carries a value: %s", fe.Message)
+			}
+		})
 	}
 }
 

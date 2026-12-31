@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -592,6 +593,12 @@ func wipeRetryShouldBreak(out *providers.WipeResult) bool {
 	return out.VerifiedZeroOrphans
 }
 
+// unreadKinds are the kinds the module makes and no wipe reads afterwards.
+var unreadKinds = []string{"other volumes", "images", "managed clusters", "databases", "web application firewalls", "address groups", "buckets", "users"}
+
+// sweptKind is the kind reapDetachedVolumes reads.
+const sweptKind = "detached volumes of the storage driver"
+
 // verifyZeroOrphans walks every cleanup-bearing resource kind and records
 // in out.ResidualOrphans what still carries the wiped deployment's identity
 // (deployment_scope.go; the bastion never matches). Sets
@@ -614,12 +621,15 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 		out.ResidualOrphans = map[string][]string{}
 	}
 	unread := 0
+	out.KindsRead, out.KindsNotRead = nil, slices.Clone(unreadKinds) // of this pass alone
 	read := func(kind string, err error) bool {
 		if err != nil {
 			unread++
+			out.KindsNotRead = append(out.KindsNotRead, kind)
 			out.Errors = append(out.Errors, "the wipe is not verified, "+kind+" could not be listed: "+err.Error())
 		} else {
 			answered = true
+			out.KindsRead = append(out.KindsRead, kind)
 		}
 		return err == nil
 	}
@@ -699,7 +709,7 @@ func verifyZeroOrphans(ctx context.Context, client *http.Client, hw hwCreds, reg
 	}
 	if totalResiduals == 0 {
 		out.VerifiedZeroOrphans = true
-		progress("verified zero orphans — wipe contract honoured")
+		progress("verified zero orphans among the kinds read")
 		// Drop the empty map so consumers can compare against nil.
 		out.ResidualOrphans = nil
 		return answered

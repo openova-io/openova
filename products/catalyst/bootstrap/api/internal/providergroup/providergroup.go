@@ -235,8 +235,13 @@ func AddArchives(archive map[string]string, root, id string, req provisioner.Req
 // (ListServers), then, when that is empty, the adapter's
 // providers.LivenessProber. The first group found alive, or whose probe
 // failed, decides; a missing adapter, a failed probe or an access that is not
-// the installation's (CheckAccounts) reports alive=true (fail-closed).
-func InfraAlive(ctx context.Context, id, fqdn string, calls []Call) (bool, error) {
+// the installation's (CheckAccounts) reports alive=true (fail-closed). An
+// installation that was made (installed) and whose account nothing tells any more
+// is not asked for at all: it is ErrAccountUnknown, with what a person does.
+func InfraAlive(ctx context.Context, id, fqdn string, installed bool, calls []Call) (bool, error) {
+	if installed && Unrecorded(calls) {
+		return true, fmt.Errorf("the record is skipped: %w. %s", ErrAccountUnknown, CloseByHand(id))
+	}
 	for _, c := range calls {
 		if alive, err := groupAlive(ctx, id, fqdn, c); alive || err != nil {
 			return alive, err
@@ -278,9 +283,14 @@ var ErrDisksLeft = errors.New("a disk is left or could not be looked for")
 // apply. The first error, including a Wipe that reports per-resource errors,
 // stops there, so the groups before it keep their infrastructure and their
 // state. An access that is not the installation's (CheckAccounts) stops all of
-// them before the first. protected is the ProtectedIDs of every Wipe; log receives the
+// them before the first, and so does an installed one whose account nothing
+// tells (ErrAccountUnknown). An adapter that read nothing after its destroy ends
+// in an error too. protected is the ProtectedIDs of every Wipe; log receives the
 // adapter's progress prefixed with its provider.
-func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[string]struct{}, log func(string)) error {
+func Destroy(ctx context.Context, id, fqdn string, installed bool, calls []Call, protected map[string]struct{}, log func(string)) error {
+	if installed && Unrecorded(calls) {
+		return fmt.Errorf("the record is skipped: %w. %s", ErrAccountUnknown, CloseByHand(id))
+	}
 	if fe := CheckAccounts(ctx, calls); fe != nil {
 		return fe
 	}
@@ -306,27 +316,51 @@ func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[s
 		if res != nil && (res.NotEmpty || len(res.Errors) > 0) {
 			return fmt.Errorf("%s wipe reported %d error(s), the account not found empty: %v: %s", name, len(res.Errors), res.NotEmpty, strings.Join(res.Errors, "; "))
 		}
+		if res == nil || len(res.KindsRead) == 0 {
+			return fmt.Errorf("%s: %s", name, nothingRead)
+		}
 	}
 	return nil
 }
+
+// nothingRead says why a destroy that ended well closes no record.
+const nothingRead = "the destroy completed, but nothing of the account was read after it"
 
 // Report is the outcome of the wipe of one provider group: its provider, its
 // regions, its working directory and what its adapter reported. The wipe
 // report lists it per group only when the deployment has more than one group.
 type Report struct {
-	Provider            string              `json:"provider"`
-	Regions             []string            `json:"regions,omitempty"`
-	Workdir             string              `json:"workdir"`
-	Wiped               bool                `json:"wiped"`
-	TofuDestroyed       bool                `json:"tofuDestroyed"`
-	VerifiedZeroOrphans bool                `json:"verifiedZeroOrphans"`
-	DisksLeft           bool                `json:"disksLeft,omitempty"` // providers.WipeResult.DisksLeft
-	NotEmpty            bool                `json:"notEmpty,omitempty"`  // providers.WipeResult.NotEmpty
-	WorkdirRetained     bool                `json:"workdirRetained"`
-	ProviderPurge       map[string][]string `json:"providerPurge,omitempty"`
-	ResidualOrphans     map[string][]string `json:"residualOrphans,omitempty"`
-	S3Buckets           []string            `json:"s3Buckets,omitempty"`
-	Errors              []string            `json:"errors,omitempty"`
+	Provider            string   `json:"provider"`
+	Regions             []string `json:"regions,omitempty"`
+	Workdir             string   `json:"workdir"`
+	Wiped               bool     `json:"wiped"`
+	TofuDestroyed       bool     `json:"tofuDestroyed"`
+	VerifiedZeroOrphans bool     `json:"verifiedZeroOrphans"`
+	DisksLeft           bool     `json:"disksLeft,omitempty"` // providers.WipeResult.DisksLeft
+	NotEmpty            bool     `json:"notEmpty,omitempty"`  // providers.WipeResult.NotEmpty
+	// NothingRead: the destroy ended well and no kind of resource was read after it.
+	NothingRead bool `json:"nothingRead,omitempty"`
+	// KindsRead and KindsNotRead: what was read after the destroy (providers.WipeResult).
+	KindsRead       []string            `json:"kindsRead,omitempty"`
+	KindsNotRead    []string            `json:"kindsNotRead,omitempty"`
+	WorkdirRetained bool                `json:"workdirRetained"`
+	ProviderPurge   map[string][]string `json:"providerPurge,omitempty"`
+	ResidualOrphans map[string][]string `json:"residualOrphans,omitempty"`
+	S3Buckets       []string            `json:"s3Buckets,omitempty"`
+	Errors          []string            `json:"errors,omitempty"`
+}
+
+// AccountRead says which kinds of resources of the group were read in its
+// account after the destroy, and which were not.
+func (g Report) AccountRead() string {
+	read, not := "nothing", "every kind"
+	if len(g.KindsRead) > 0 {
+		read, not = strings.Join(g.KindsRead, ", "), "none that the adapter knows of"
+	}
+	if len(g.KindsNotRead) > 0 {
+		not = strings.Join(g.KindsNotRead, ", ")
+	}
+	return g.Provider + ": read after the destroy: " + read + "; not read: " + not
 }
 
 // Emit sends one line of the wipe's event stream.
@@ -401,7 +435,8 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		if err := in.Fallback(ctx, wipeReq); err != nil {
 			g.Errors = append(g.Errors, "tofu destroy: "+err.Error())
 		} else {
-			g.TofuDestroyed = true
+			g.TofuDestroyed, g.NothingRead = true, true
+			emit("wipe", "info", g.AccountRead())
 		}
 		return g, false
 	}
@@ -425,10 +460,15 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		g.ProviderPurge = res.ProviderPurge
 		g.S3Buckets = res.S3Buckets
 		g.DisksLeft, g.NotEmpty = res.DisksLeft, res.NotEmpty
+		g.KindsRead, g.KindsNotRead = res.KindsRead, res.KindsNotRead
+		g.NothingRead = res.TofuDestroyed && len(res.KindsRead) == 0
 		// A repeated wipe needs the working directory, which a verified wipe removes.
-		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans && !res.DisksLeft && !res.NotEmpty
+		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans && !res.DisksLeft && !res.NotEmpty && !g.NothingRead
 		g.ResidualOrphans = res.ResidualOrphans
 		g.Errors = append(g.Errors, res.Errors...)
+		if g.TofuDestroyed {
+			emit("wipe", "info", g.AccountRead())
+		}
 	}
 	return g, werr == nil && g.TofuDestroyed
 }
@@ -447,9 +487,10 @@ func NotWiped(c, failed Call) Report {
 
 // Fold folds the groups' reports into one: one group's report as it is; for
 // several, the tofu destroy and the zero-orphan verification hold only when
-// they hold for every group, what one group left is left by the wipe, the purged and
-// residual resources are merged per kind, and the buckets and errors follow the
-// order of the wipe.
+// they hold for every group, what one group left or did not read is left by the
+// wipe, the purged and residual resources are merged per kind, and the buckets
+// and errors follow the order of the wipe. The kinds read stay with each group:
+// they are said per cloud (AccountRead).
 func Fold(groups []Report) Report {
 	if len(groups) == 1 {
 		return groups[0]
@@ -461,6 +502,7 @@ func Fold(groups []Report) Report {
 		f.VerifiedZeroOrphans = f.VerifiedZeroOrphans && g.VerifiedZeroOrphans
 		f.DisksLeft = f.DisksLeft || g.DisksLeft
 		f.NotEmpty = f.NotEmpty || g.NotEmpty
+		f.NothingRead = f.NothingRead || g.NothingRead
 		for kind, ids := range g.ProviderPurge {
 			f.ProviderPurge[kind] = append(f.ProviderPurge[kind], ids...)
 		}

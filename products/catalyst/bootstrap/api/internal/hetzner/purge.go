@@ -1104,6 +1104,9 @@ type VerifyReport struct {
 
 	// VolumesUnknown is true when the list of the volumes could not be read.
 	VolumesUnknown bool
+
+	// Read are the kinds whose list was answered, Unread those whose list failed.
+	Read, Unread []string
 }
 
 // Total returns the count of surviving catalyst-* resources across kinds.
@@ -1202,8 +1205,10 @@ func VerifyZeroOrphans(ctx context.Context, token, sovereignFQDN string, progres
 		if err != nil {
 			report.Errors = append(report.Errors, "verify list "+k.listKey+": "+err.Error())
 			report.VolumesUnknown = report.VolumesUnknown || k.listKey == "volumes"
+			report.Unread = append(report.Unread, k.listKey)
 			continue
 		}
+		report.Read = append(report.Read, k.listKey)
 		for _, r := range survivors {
 			if strings.HasPrefix(r.Name, "bastion") || strings.Contains(r.Name, "bastion") {
 				continue
@@ -1213,7 +1218,7 @@ func VerifyZeroOrphans(ctx context.Context, token, sovereignFQDN string, progres
 	}
 
 	if report.Total() == 0 {
-		progress("verified zero orphans — wipe contract honoured")
+		progress("verified zero orphans among the kinds read")
 		return report, true
 	}
 	progress(fmt.Sprintf("RESIDUAL ORPHANS: %d catalyst-* resource(s) survived wipe (bastion-* excluded)", report.Total()))

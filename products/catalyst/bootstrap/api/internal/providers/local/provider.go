@@ -372,6 +372,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	if err != nil {
 		out.Errors = append(out.Errors, "sweep and verification not run: "+err.Error())
 		out.NotEmpty = true
+		out.KindsNotRead = append(leftovers{}.kinds(), "images")
 		out.WipedAt = time.Now().UTC()
 		return out, nil
 	}
@@ -395,7 +396,9 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// Step 3: the verification.
 	left, err = e.leftovers(ctx, prefix)
+	out.KindsRead, out.KindsNotRead = leftovers{}.kinds(), []string{"images"}
 	if err != nil {
+		out.KindsRead, out.KindsNotRead = nil, append(leftovers{}.kinds(), "images")
 		out.Errors = append(out.Errors, "verify the wipe of "+prefix+": "+err.Error())
 	} else if left.count() == 0 {
 		out.VerifiedZeroOrphans = true

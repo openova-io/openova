@@ -318,6 +318,13 @@ type WipeResult struct {
 	// that does not read the account leaves it false.
 	NotEmpty bool
 
+	// KindsRead are the kinds of resources the adapter listed in the account
+	// after its destroy, each list answered. KindsNotRead are the kinds it makes
+	// and did not list then, or whose list failed. The report of a wipe names
+	// both, and a destroy after which nothing was read closes no record.
+	KindsRead    []string
+	KindsNotRead []string
+
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time
 }

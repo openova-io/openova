@@ -79,7 +79,7 @@ func TestWipeRemovesTheCaller(t *testing.T) {
 			stub := startNoticeStub(t, noticeAnswer(status, ""))
 			withNotifySeams(t, nil)
 			// The helper waits until the wipe is done, whatever the service says.
-			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}})
+			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, ProviderPurge: map[string][]string{}})
 			want := 1
 			if status != http.StatusNoContent {
 				want = notifycallers.RemoveTries

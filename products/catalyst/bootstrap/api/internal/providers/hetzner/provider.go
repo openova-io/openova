@@ -288,6 +288,8 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	verifyReport, verified := hcloudpurge.VerifyZeroOrphans(ctx, token, spec.SovereignFQDN, progress)
 	out.VerifiedZeroOrphans = verified
 	out.NotEmpty = !verified || len(verifyReport.Errors) > 0
+	// The purge above deletes the buckets; no list afterwards tells that they are gone.
+	out.KindsRead, out.KindsNotRead = verifyReport.Read, append(verifyReport.Unread, "s3_buckets")
 	out.DisksLeft = len(verifyReport.Volumes) > 0 || verifyReport.VolumesUnknown
 	if !verified {
 		out.ResidualOrphans = verifyReport.AsMap()

@@ -193,7 +193,7 @@ type wipeResponse = wipereport.Report
 //   - 400 Bad Request when the body cannot be parsed, when the record
 //     names no provider ("provider unknown", never defaulted), or when a
 //     cloud lacks its access, the body names a wrong one or the access opens
-//     another account (providergroup.Refused, Bodies, CheckAccounts). Nothing is removed before that.
+//     another account, or nothing tells the account and a wipe was asked before (providergroup.Refused, Bodies, CheckWipe). Nothing is removed before that.
 //   - 404 Not Found when the deployment id is unknown
 //   - 409 Conflict if a purge goroutine is ALREADY running for this
 //     deployment in this process (dep.wipeInFlight==true), OR (issue
@@ -289,7 +289,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.mu.Lock()
 	depStatus := dep.Status
 	depStartedAt := dep.StartedAt
-	depFQDN := dep.Request.SovereignFQDN
+	depFQDN, asked := dep.Request.SovereignFQDN, dep.wipeAskedAt != nil
 	depHandover := lifecycle.HandoverStamps(dep.AdoptedAt, dep.Result)
 	dep.mu.Unlock()
 
@@ -339,7 +339,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// SOV-666: the last check, the only one that asks the clouds.
-	if fe := providergroup.CheckAccounts(r.Context(), calls); fe != nil {
+	if fe := providergroup.CheckWipe(r.Context(), id, dep.Result != nil && depStatus != "wiped", asked, calls); fe != nil {
 		writeInvalidField(w, fe)
 		return
 	}
@@ -803,11 +803,11 @@ func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.R
 	if wipereport.PurgeTotal(g.ProviderPurge) > 0 {
 		emit("wipe", "info", g.Provider+" orphan purge removed "+itoa(wipereport.PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
 	} else {
-		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
+		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove")
 	}
 	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
 	if g.VerifiedZeroOrphans {
-		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
+		emit("wipe", "info", g.Provider+" G103 verification: zero orphans among the kinds read")
 	} else if residualTotal := wipereport.PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
 	}

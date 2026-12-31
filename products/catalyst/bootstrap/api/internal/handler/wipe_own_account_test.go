@@ -6,13 +6,18 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -54,7 +59,7 @@ func (p *twoAccounts) Wipe(_ context.Context, spec providers.WipeSpec, _ func(st
 	if p.left != nil {
 		return p.left, nil
 	}
-	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true}, nil
+	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, KindsRead: []string{"servers"}, KindsNotRead: []string{"buckets"}}, nil
 }
 
 func (p *twoAccounts) counts() (standing, wipes int) {
@@ -150,6 +155,10 @@ func TestWipe_TheOwnAccessEndsClean(t *testing.T) {
 	if status != "wiped" || report.RecordRetained || recordStands(t, records, dep.ID) {
 		t.Errorf("status %q, report %+v; want wiped and the record closed", status, report)
 	}
+	const read = accountCloud + ": read after the destroy: servers; not read: buckets"
+	if !slices.Equal(report.AccountRead, []string{read}) || !slices.ContainsFunc(dep.snapshotEvents(), func(ev provisioner.Event) bool { return ev.Message == read }) {
+		t.Errorf("the closing says %q of what was read, want %q there and in the event log", report.AccountRead, read)
+	}
 }
 
 // A destroy that ended well closes the record only when the account was read
@@ -162,7 +171,9 @@ func TestWipe_TheRecordStaysUntilTheOwnAccountIsReadAndEmpty(t *testing.T) {
 		says        string
 		stays       bool
 	}{
-		{"something stands", ownState, true, &providers.WipeResult{TofuDestroyed: true, NotEmpty: true, ResidualOrphans: map[string][]string{"networks": {"n"}}}, "is not empty", true},
+		{"something stands", ownState, true, &providers.WipeResult{TofuDestroyed: true, NotEmpty: true, KindsRead: []string{"servers"}, ResidualOrphans: map[string][]string{"networks": {"n"}}}, "networks: 1", true},
+		{"a list failed", ownState, true, &providers.WipeResult{TofuDestroyed: true, NotEmpty: true, KindsRead: []string{"servers"}, Errors: []string{"list networks: status 503"}}, "could not be read whole", true},
+		{"nothing was read", ownState, true, &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true}, "nothing of the account was read", true},
 		{"no state of an installation that was made", "", true, nil, "cannot tell which account", true},
 		{"no state of one that never was", "", false, nil, "", false},
 	} {
@@ -205,5 +216,71 @@ func TestJanitor_TheAccessOfAnotherAccountProvesNothing(t *testing.T) {
 	}
 	if fe := providergroup.CheckAccounts(context.Background(), janitorCalls(silentLogger(), dep, root)); fe == nil {
 		t.Error("the check of the janitor's calls passed")
+	}
+}
+
+func callDelete(h *Handler, id string) *httptest.ResponseRecorder {
+	r := chi.NewRouter()
+	r.Delete("/api/v1/deployments/{id}", h.DeleteDeployment)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/"+id, nil))
+	return w
+}
+
+// The record of an installation whose account nothing tells is closed by nobody
+// but a person: not by a second wipe, not by the janitor, in neither of its modes.
+func TestAccountUnknown_OnlyAPersonClosesTheRecord(t *testing.T) {
+	for _, c := range []struct{ name, state string }{
+		{"no state", ""},
+		{"the empty state a destroy writes into an empty folder", `{"version":4,"lineage":"l","resources":[]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, dep, records := ownInstallation(t, "dep-unknown", c.state, nil)
+			dep.Result = &provisioner.Result{SovereignFQDN: dep.Request.SovereignFQDN}
+			stands := func(after string, wipes int) {
+				t.Helper()
+				standing, asked := accountFake.counts()
+				if _, held := h.deployments.Load(dep.ID); standing != 3 || asked != wipes || !held || !recordStands(t, records, dep.ID) {
+					t.Errorf("after %s: %d of 3 objects, %d wipes (want %d), record held %v and on disk %v", after, standing, asked, wipes, held, recordStands(t, records, dep.ID))
+				}
+			}
+			root := os.Getenv("CATALYST_TOFU_WORKDIR")
+			twoCloudFiles(t, map[string]string{"cloud-credential." + accountCloud + ".access_key": "OWN-VALUE"})
+			reap := func(when string, wipes int) {
+				t.Helper()
+				for _, destructive := range []string{"", "true"} {
+					t.Setenv("CATALYST_JANITOR_DESTRUCTIVE", destructive)
+					if h.gateFailedReap(dep.ID, root) {
+						t.Errorf("%s, destructive %q: the janitor may reap the record", when, destructive)
+					}
+					stands("the janitor "+when, wipes)
+				}
+				if alive, err := h.failedDeploymentInfraAlive(context.Background(), dep, root); !alive || !errors.Is(err, providergroup.ErrAccountUnknown) || !strings.Contains(err.Error(), "DELETE /api/v1/deployments/"+dep.ID) {
+					t.Errorf("the janitor's reason: %v, %v; want the unknown account and what a person does", alive, err)
+				}
+				if err := h.destroyFailedDeploymentInfra(context.Background(), dep, root); !errors.Is(err, providergroup.ErrAccountUnknown) {
+					t.Errorf("the janitor's destroy: %v, want it refused", err)
+				}
+			}
+			reap("before a wipe", 0)
+			asked := 0
+			if c.state == "" { // with the empty state the access is compared, and refused here
+				if w := callWipeDeployment(h, dep.ID, "", `{"credentials":{"access_key":"b-secret"}}`); w.Code != http.StatusAccepted {
+					t.Fatalf("the first wipe answered %d: %s", w.Code, w.Body)
+				}
+				waitForWipeDone(t, dep, 60*time.Second)
+				asked = 1
+				stands("the first wipe", asked)
+				reap("after a wipe", asked)
+			}
+			w := callWipeDeployment(h, dep.ID, "", `{"credentials":{"access_key":"b-secret"}}`)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot tell which account") || !strings.Contains(w.Body.String(), "DELETE /api/v1/deployments/"+dep.ID) {
+				t.Errorf("the wipe answered %d: %s; want a refusal that says what a person does", w.Code, w.Body)
+			}
+			stands("the refused wipe", asked)
+			if w := callDelete(h, dep.ID); w.Code != http.StatusOK || recordStands(t, records, dep.ID) {
+				t.Errorf("the record-only delete answered %d: %s; want the record closed", w.Code, w.Body)
+			}
+		})
 	}
 }

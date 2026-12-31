@@ -114,6 +114,7 @@ func TestWipeGivesTheOrganizationPoolDomainBackToTheParent(t *testing.T) {
 	p := &nsPDM{}
 	h, client := poolHandler(t, p)
 	dep := stored(h, "failed", poolDeployment("wipe0330pool0000", "t330.omani.works", local("omani.homes", true)))
+	s5Seed(t, filepath.Join(os.Getenv("CATALYST_TOFU_WORKDIR"), dep.ID), ownState) // it was installed, so its state is there
 	wipeOnce(t, h, dep)
 	if got, want := p.got(), []string{"dynadot omani.homes key:secret ns1.parent.test,ns2.parent.test"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("registrar requests %q, want %q", got, want)
