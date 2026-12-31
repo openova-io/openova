@@ -155,16 +155,17 @@ type Reconciler struct {
 	// pre-#5364 behavior. Interface for testability + nil-safety.
 	TenantEventPublisher TenantEventPublisher
 
-	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
-	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
-	// after the Org slug (alongside the always-on Sovereign-realm group)
-	// and the finalizer tears it down on Org delete. Defaults to false
-	// (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
-	// envBoolDefaultFalse: unset == disabled); the unit-test Reconciler
-	// leaves it false unless a test opts in. When false the controller
-	// surfaces status.perOrgRealm.state=Disabled, and an Organization that
-	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
+	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0069):
+	// Reconcile then keeps the realm named after the slug through Realms, and
+	// the finalizer erases it when the Organization is deleted. When false the
+	// controller surfaces status.perOrgRealm.state=Disabled, and an
+	// Organization that asks for a realm profile gets
+	// RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
+
+	// Realms writes and reads back the realms of Organizations. Required when
+	// PerOrgRealmEnabled is true.
+	Realms OrganizationRealms
 
 	// AgentSpaceEnabled says whether the agent-space Deployment
 	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
@@ -632,10 +633,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// Per-Org realm teardown (#3084 Part 2): delete the realm AFTER
 		// the iac-bootstrap teardown so the auth boundary is the last
-		// artifact removed. DeleteRealm is absent-as-success.
+		// artifact removed. DeleteRealm is absent-as-success. The finalizer
+		// decides, not PerOrgRealmEnabled (teardownPerOrgRealm).
 		if containsFinalizer(org.Finalizers, PerOrgRealmFinalizer) {
 			if err := r.teardownPerOrgRealm(ctx, &org); err != nil {
 				log.Error(err, "per-org-realm teardown")
+				r.noteTeardown(ctx, &org, "WaitingForRealm",
+					"the Organization's sign-in realm with its people's accounts is not removed yet: "+err.Error())
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
 			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
@@ -748,8 +752,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
 		return ctrl.Result{}, err
 	}
-	fail := func(reason, message string) (ctrl.Result, error) {
-		res, err := r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+	// What was last read of the Organization's own realm: the live status until
+	// step 1b has run, that step's result from then on. A step that fails says
+	// nothing about the realm, so its status carries this. The applications take
+	// their sign-in values from it and would lose them with an empty one.
+	realmStatus := org.Status.PerOrgRealm
+	fail := func(reason, message string, more ...orgapi.Condition) (ctrl.Result, error) {
+		conds := append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)
+		st := r.failed(&org, reason, message, append(conds, more...)...)
+		st.PerOrgRealm = realmStatus
+		res, err := r.failWith(ctx, &org, reason, st)
 		return requeueWithin(res, tlsRepeatIn), err
 	}
 	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
@@ -759,25 +771,38 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		"org":  {org.Spec.Slug},
 		"tier": {org.Spec.Tier},
 	}
-	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
-	if err != nil {
-		return fail("KeycloakGroupFailed", err.Error())
-	}
-	// Its members are the owner roster: the `groups` claim of a sign-in
-	// carries the group's name, and the workspace's gate admits by it.
-	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
-		return fail("KeycloakGroupMembersFailed", err.Error())
+	kcID, kcPath, kcRealm, groupErr := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
+	groupReason := "KeycloakGroupFailed"
+	if groupErr == nil {
+		// Its members are the owner roster: the `groups` claim of a sign-in
+		// carries the group's name, and the workspace's gate admits by it.
+		groupReason = "KeycloakGroupMembersFailed"
+		groupErr = r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org))
 	}
 
-	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
-	// named after the Org slug so Tier-3 per-Org SSO has its own
-	// isolation boundary (distinct from the Sovereign-realm group above).
-	// The realm is auth-critical — a hard failure fails the whole
-	// reconcile so it requeues (unlike iac-bootstrap which is non-fatal).
-	// When the feature flag is off this returns State=Disabled / ok=true.
-	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
+	// 1b. The Organization's own realm (ADR-0069), after the members above:
+	// EnsureGroupMembers has created every person of the roster in the
+	// Sovereign realm, whose verified address the realm's sign-in links to.
+	// Applications sign in with the realm, so a failure fails the reconcile,
+	// which is tried again. Switched off, it returns State=Disabled, ok=true.
+	//
+	// It runs also after a refusal above, which is reported behind it: the
+	// refusal of one owner must not leave an account to somebody who was taken
+	// off the roster.
+	var realmOK bool
+	realmStatus, realmOK = r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	if groupErr != nil && realmOK {
+		return fail(groupReason, groupErr.Error())
+	}
 	if !realmOK {
-		return fail("PerOrgRealmFailed", realmStatus.LastError)
+		reason, message := "PerOrgRealmFailed", realmStatus.LastError
+		if groupErr != nil {
+			reason = groupReason
+			message = groupErr.Error() + "; the Organization's own realm: " + message
+		}
+		// realmStatus keeps a realm Ready that was read so before and could not
+		// be looked at now; the condition says that this look failed, and why.
+		return fail(reason, message, realmFailedCondition(realmStatus))
 	}
 
 	// 1c. The realm profile the Organization's registration asks for
@@ -1303,21 +1328,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// asking again every 30 seconds. A Ready or observedGeneration change of a
 	// HelmRelease labelled openova.io/organization=<slug> (the vCluster HR) and
 	// a Programmed change of the console Gateway enqueue the Org at once
-	// (organization_watches.go). A steady-state (Ready) Org needs no periodic
-	// requeue: the Organization watch re-triggers on spec changes.
+	// (organization_watches.go). The Organization watch re-triggers on spec
+	// changes. A Ready Org is read again once an hour (realmResync) for its realm
+	// alone: Keycloak announces no change of a realm.
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
 	// announces: a transient failure of the console-serving trio (#4999) or of
 	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
-	// console Gateways of the other regions. It is still what
+	// console Gateways of the other regions, and a region without the registrar
+	// of the Organization's applications (PeerRegionsError). It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	if !vcReady || consoleServingDegraded || (realmStatus.State == "Ready" && realmStatus.LastError != "") ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
@@ -1325,11 +1352,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// next billing-period start). Nothing else would wake this Org then, so
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
+	//
+	// Keycloak announces no change of a realm to anybody, so the realm is read
+	// again after realmResync: a setting changed by hand is put back then.
+	var next time.Duration
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		next = stopLifts + time.Second
 	}
-	return ctrl.Result{}, nil
+	if r.PerOrgRealmEnabled && (next == 0 || realmResync < next) {
+		next = realmResync
+	}
+	return ctrl.Result{RequeueAfter: next}, nil
 }
+
+// realmResync is how long a change made by hand in an Organization's realm can
+// stand before the controller puts the desired state back.
+const realmResync = time.Hour
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
 // event so the provisioning service's tenant.deleted consumer runs the SECOND
@@ -1563,14 +1601,21 @@ func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organizat
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
 // steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
-// TLSReady, CTL-204).
+// TLSReady, CTL-204). perOrgRealm stays as the status has it (failed).
 // Returns a controller-runtime requeue so transient failures (network blips)
 // self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
+	return r.failWith(ctx, org, reason, r.failed(org, reason, message, ran...))
+}
+
+// failed logs a failure and is the status fail writes for it. It keeps the live
+// perOrgRealm: a failure elsewhere is no news of the realm. A pass that has read
+// the realm replaces it with what it read (Reconcile).
+func (r *Reconciler) failed(org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) orgapi.OrganizationStatus {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
-	return r.failWith(ctx, org, reason, orgapi.OrganizationStatus{
+	return orgapi.OrganizationStatus{
 		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
@@ -1580,8 +1625,9 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 				LastTransitionTime: metav1.NewTime(time.Now()),
 			},
 		}, ran...),
+		PerOrgRealm:        org.Status.PerOrgRealm,
 		ObservedGeneration: org.Generation,
-	})
+	}
 }
 
 // failWith writes the status of a reconcile that fails closed and returns its
@@ -1603,10 +1649,10 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // holdStatus is the status of a reconcile that fails closed before anything is
 // written to Git (BSS-103: the committed offer is unknown, or a plan slug is
 // not a label value). Unlike fail, which rebuilds the status from one Ready
-// condition and so wipes what earlier reconciles established, it keeps every
-// field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
-// iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// condition and perOrgRealm and so wipes the rest of what earlier reconciles
+// established, it keeps every field as it was — vcluster, keycloakGroup,
+// perOrgRealm, giteaOrg, iacBootstrap, observedGeneration and every other
+// condition — and replaces (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
 // that is no longer true was withdrawn before (withdrawServing). It returns through
 // failWith, so it requeues in 30 s like fail; the offer source also enqueues
 // every Organization when the offer arrives or changes.
@@ -1941,6 +1987,13 @@ func federationAlias(provider, slug string) string {
 	return fmt.Sprintf("%s-%s", provider, slug)
 }
 
+// knownAccountFlow is the first sign-in through a company's sign-in service,
+// kept by the keycloak chart in the Sovereign's realm: it links an account that
+// exists after a proof and never makes one. An account made there would carry
+// an address nobody proved. A realm without the flow refuses the sign-in
+// service, and the condition says so.
+const knownAccountFlow = "first broker login known account"
+
 // reconcileFederation is the F2 wire-up. Returns the two status
 // conditions (IdentityProviderConfigured + IdentityProviderClaimMappersConfigured)
 // and a non-nil error iff the reconcile failed in a way that should
@@ -2017,7 +2070,7 @@ func (r *Reconciler) reconcileFederation(ctx context.Context, org *orgapi.Organi
 		DisplayName:               displayName,
 		ProviderID:                "oidc",
 		Enabled:                   true,
-		FirstBrokerLoginFlowAlias: "first broker login",
+		FirstBrokerLoginFlowAlias: knownAccountFlow,
 		Config:                    buildIdPConfig(cfg, clientSecret),
 	}
 
