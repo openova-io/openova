@@ -795,8 +795,8 @@ locals {
     object_storage_endpoint    = local.object_storage_endpoint
     object_storage_region      = local.cloud_region
     object_storage_bucket_name = aws_s3_bucket.obj.bucket
-    object_storage_access_key  = aws_iam_access_key.obj.id
-    object_storage_secret_key  = aws_iam_access_key.obj.secret
+    object_storage_access_key  = aws_iam_access_key.obj[tostring(var.object_storage_key_in_use)].id
+    object_storage_secret_key  = aws_iam_access_key.obj[tostring(var.object_storage_key_in_use)].secret
     handover_jwt_public_key    = var.handover_jwt_public_key
     kubeconfig_bearer_token    = var.kubeconfig_bearer_token
     catalyst_api_url           = var.catalyst_api_url
@@ -970,8 +970,19 @@ resource "aws_iam_user" "obj" {
   name = "${local.short_prefix}-obj"
 }
 
+# The keys of that user, one per generation the installation keeps. A new
+# generation is one more key and a generation that is no longer kept is one key
+# less, each in an apply of its own: the pack never replaces a key in one step.
+# Only a first boot reads the generation in use (local.control_plane_render).
 resource "aws_iam_access_key" "obj" {
-  user = aws_iam_user.obj.name
+  for_each = toset([for g in var.object_storage_key_generations : tostring(g)])
+  user     = aws_iam_user.obj.name
+}
+
+# The one key of an installation made before the generations is its generation 1.
+moved {
+  from = aws_iam_access_key.obj
+  to   = aws_iam_access_key.obj["1"]
 }
 
 resource "aws_iam_user_policy" "obj" {

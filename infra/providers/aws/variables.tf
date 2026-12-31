@@ -492,6 +492,32 @@ variable "seal_key_generation" {
   default     = 1
 }
 
+# The keys of the object storage (main.tf, Object storage). A replacement is
+# three values, one after another: [1], [1, 2], [2].
+variable "object_storage_key_generations" {
+  type        = list(number)
+  description = "Generations of the object-storage key the installation keeps, each a key of its own. One more generation adds a key; a generation left out ends its key for good. The cloud lets a user hold two keys."
+  default     = [1]
+  validation {
+    condition     = alltrue([for g in var.object_storage_key_generations : g >= 1 && floor(g) == g]) && length(distinct(var.object_storage_key_generations)) == length(var.object_storage_key_generations)
+    error_message = "object_storage_key_generations must be whole numbers from 1 on, each named once."
+  }
+  validation {
+    condition     = contains([1, 2], length(var.object_storage_key_generations))
+    error_message = "object_storage_key_generations must name one or two generations: without a key nothing reaches the object storage, and the cloud lets a user hold two."
+  }
+}
+
+variable "object_storage_key_in_use" {
+  type        = number
+  description = "Generation of the object-storage key in use: the key a control plane made from now on starts with. A change of this number alone changes nothing in the cloud."
+  default     = 1
+  validation {
+    condition     = contains(var.object_storage_key_generations, var.object_storage_key_in_use)
+    error_message = "object_storage_key_in_use must be one of object_storage_key_generations: the key in use is never the one that is taken away."
+  }
+}
+
 variable "region_count_total" {
   type        = number
   description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet."
