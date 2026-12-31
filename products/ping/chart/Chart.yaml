@@ -2,7 +2,7 @@ apiVersion: v2
 name: bp-ping
 description: |
   Ping, peer-to-peer money transfer settled in USDC on Solana: the back-end services, the claim
-  pages, the public site, the back office behind the sign-in gate and the scheduled jobs. The three
+  pages, the public site, the back office behind the sign-in gate and the scheduled jobs. The four
   databases arrive as bindings of capability postgres, the two caches are Applications of
   bp-valkey-instance, and every credential as a file of the Secrets Store driver. The chart renders
   no Secret object, no ClusterRole and no database. See products/ping/README.md.
@@ -12,7 +12,7 @@ appVersion: "0.1.0"
 annotations:
   # No upstream chart: the workloads are the images of the Ping repository.
   catalyst.openova.io/no-upstream: "true"
-  # The workloads render only when the three database bindings are set (the application controller
+  # The workloads render only when the four database bindings are set (the application controller
   # writes them), so the default values render the ServiceAccounts and the network fence alone.
   catalyst.openova.io/smoke-render-mode: default-off
   # So a release cannot see an image in that render and reads them here, by their public names. It

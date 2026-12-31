@@ -37,7 +37,7 @@ yq -o=json '.' "$CHART/values.yaml" >"$TMP/values.json"
 IMAGE='{"tag":"0.0.0-test","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}'
 jq --argjson image "$IMAGE" '{global: {imageRegistry: "registry.example.com"}, cache: {instance: "ping-data-rtz-a", authInstance: "ping-auth-rtz-a"}, secretsBirth: {enabled: true},
   services: (.services | map_values({image: $image})),
-  bindings: ([("ledger", "transfer", "usersvc") | {(.): {capability: "postgres", contract: "v1", path: "mounted/data/default/shared/binding-\(.)/e1", mountPath: "/bindings/\(.)"}}] | add),
+  bindings: ([("ledger", "offramp", "transfer", "usersvc") | {(.): {capability: "postgres", contract: "v1", path: "mounted/data/default/shared/binding-\(.)/e1", mountPath: "/bindings/\(.)"}}] | add),
   openova: {endpoints: [{name: "app", hostname: "ping.acme.example.com"}]}}' "$TMP/values.json" >"$TMP/base.json"
 BOOKS=11111111111111111111111111111111 FILMS=11111111111111111111111111111112 THIRD=11111111111111111111111111111113 FOURTH=11111111111111111111111111111114
 cat >"$TMP/gateway.yaml" <<YAML

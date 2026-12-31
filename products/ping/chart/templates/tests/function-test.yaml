@@ -3,7 +3,7 @@ Function test of bp-ping, as the platform asks of every chart (docs/RUNBOOKS.md 
 it. The Job runs it again until it passes, seven days at most, so a store that comes late is still tested;
 one run ends within functionTest.timeoutSeconds. The Job and its network rule stay until the next test.
 
-It waits until the services that own a store answer that they reach it: the three databases and
+It waits until five services that own a store answer that they reach it: three of the databases and
 the cache, with the credentials of this release. Then it asks the user service who has
 a phone number nobody has. Without the internal secret the answer must be a refusal (401), with
 it "nobody" (404), which the service can only say after a look into its migrated table.

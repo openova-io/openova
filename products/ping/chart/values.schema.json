@@ -443,7 +443,7 @@
     "secrets": {
       "description": "Variable to a name of generatedSecrets.",
       "type": "object",
-      "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$"},
+      "propertyNames": {"enum": ["COMPLIANCE_SERVICE_TOKEN", "INTERNAL_SERVICE_SECRET"]},
       "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}
     },
     "quantities": {
@@ -500,15 +500,23 @@
         "calls": {"type": "array", "items": {"type": "string"}},
         "urlPath": {"type": "string", "pattern": "^(/.*)?$"},
         "cache": {"type": "boolean"},
-        "database": {"enum": ["", "ledger", "transfer", "usersvc"]},
+        "database": {"enum": ["", "ledger", "offramp", "transfer", "usersvc"]},
         "env": {
           "type": "object",
-          "propertyNames": {"not": {"pattern": "^(CLAIM_(ESCROW_PROGRAM_ID|LINKS_PAUSED)|JWT_(SECRET|PRIVATE_KEY|PUBLIC_KEYS|KEY_SEEDS)(_.*)?|AUTH_SERVICE_ACCOUNT|CLUSTER_(KEYS|ISSUER))$"}},
+          "description": "A closed list, the same as in the helper ping.names.",
+          "additionalProperties": false,
           "properties": {
+            "HOME": {"const": "/tmp"},
+            "NPM_CONFIG_CACHE": {"const": "/tmp/.npm"},
+            "NPM_CONFIG_UPDATE_NOTIFIER": {"const": "false"},
+            "CHECKPOINT_DISABLE": {"const": "1"},
+            "NODE_ENV": {"const": "production"},
+            "PUBLIC_ORIGIN": {"const": "{{ include \"ping.origin\" (dict \"root\" . \"entry\" \"app\" \"component\" \"web-claim\") }}"},
+            "APP_ORIGIN": {"const": "{{ include \"ping.origin\" (dict \"root\" . \"entry\" \"app\" \"component\" \"web-claim\") }}"},
+            "SITE_ORIGIN": {"const": "{{ include \"ping.siteOrigin\" . }}"},
             "IOS_BUILD": {"type": "string", "pattern": "^(adhoc-[0-9]+/[A-Za-z0-9_.-]+\\.ipa@sha256:[0-9a-f]{64})?$"},
             "ANDROID_BUILD": {"type": "string", "pattern": "^(android-[0-9]+/[A-Za-z0-9_.-]+\\.apk@sha256:[0-9a-f]{64})?$"}
-          },
-          "additionalProperties": {"type": "string"}
+          }
         },
         "secrets": {"$ref": "#/definitions/secrets"},
         "liveness": {"$ref": "#/definitions/probe"},

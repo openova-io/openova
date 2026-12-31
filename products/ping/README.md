@@ -27,7 +27,7 @@ helm test ping
 | Need | Where it is named | What it must be |
 |---|---|---|
 | A cluster with Cilium | `networkPolicy.enabled` | An install without `cilium.io/v2` is refused, see [Network rules](#network-rules) |
-| Three PostgreSQL databases | `requires` of the card: the aliases `ledger`, `transfer`, `usersvc` | Ordered with Ping, see [The order](#the-order). The role owns its database: three services run their migrations with it |
+| Four PostgreSQL databases | `requires` of the card: the aliases `ledger`, `offramp`, `transfer`, `usersvc` | Ordered with Ping, see [The order](#the-order). All four or none, that of the payouts also while they are off. The role owns its database: four services run their migrations with it |
 | Two instances of [bp-valkey-instance](../../platform/valkey-instance/) | `cache.instance`, `cache.authInstance` | Ordered before Ping in the same Organization, each with the profile `durable`, see [Cache](#cache) |
 | Images of Ping | `services.<name>.image` | Built and signed by the platform as `ghcr.io/openova-io/openova/ping-<name>`, by tag and digest. A bound release refuses a service whose image is not published. All of one commit, and one that knows the seeds of the [sign-in](#sign-in): older ones do not start |
 | The registry address of the installation | `global.imageRegistry` of the chart | The platform supplies it; an order that names it is refused. It takes the place of `ghcr.io` in every image under `ghcr.io/openova-io/`, and oauth2-proxy and curl come through its proxy paths. An image whose repository names a host of its own keeps its address and may need a further name in `imagePullSecrets`; so can a private copy of one of the two. The render refuses an empty registry as soon as something that runs one of the two without such a copy is on |
@@ -47,7 +47,8 @@ Nothing bound, the chart renders its ServiceAccounts and the network fence, and 
 is under way, though nobody pays, so it stays off until that is repaired and a provider is given.
 Meanwhile `wallet` refuses a withdrawal and `claim` a payout. Turned on, it needs the address that
 collects the money, `settings.OFFRAMP_TREASURY_USDC_ADDRESS`: the chart has none, or it would collect
-the money of this installation's customers for somebody else.
+the money of this installation's customers for somebody else. On the main network the render refuses the
+payout service, whatever `VENDORS_LIVE` says: see [Cache](#cache).
 
 **Payments from 200 USD are refused:** they need an identity check, and Ping has none here yet. Who
 names the address of that check gets the phone number and country of every customer, and his answer
@@ -84,18 +85,19 @@ sends no `values`, and without the names of its caches Ping does not render.
   },
   "backing": [
     {"capability": "postgres", "alias": "ledger", "mode": "reuse", "instance": "ping-db"},
+    {"capability": "postgres", "alias": "offramp", "mode": "reuse", "instance": "ping-db"},
     {"capability": "postgres", "alias": "transfer", "mode": "reuse", "instance": "ping-db"},
     {"capability": "postgres", "alias": "usersvc", "mode": "reuse", "instance": "ping-db"}
   ]
 }
 ```
 
-`ping-db` is a server of `bp-postgres` ordered before. It holds three databases, each with an owner of its
+`ping-db` is a server of `bp-postgres` ordered before. It holds four databases, each with an owner of its
 own: with one owner for all, the service that holds the names of the customers could write into the ledger.
 With `"mode": "create"` and no `instance` an alias gets a server of its own. The chart is the same in both
 cases: it reads the files of each alias and never the name of a server.
 
-**One server for each alias does not fit any plan today.** Three servers request 1500m CPU, the two caches
+**One server for each alias does not fit any plan today.** Four servers request 2000m CPU, the two caches
 200m and Ping 545m, and the largest plan admits 2073m for everything its products run. With one server it is
 1245m.
 
@@ -257,6 +259,12 @@ of its own on it yet. `testPhones.numbers` takes at most ten complete numbers fr
 
 A value is text: `{{` in it stays as it is written.
 
+**`services.<name>.env`, `serviceDefaults.env` and `services.<name>.secrets` are closed as well.** `env` takes
+ten names. Eight have the one value of [values.yaml](chart/values.yaml); only `IOS_BUILD` and `ANDROID_BUILD`
+can be chosen, each as a file and its SHA-256. `secrets` takes the two credentials that Ping makes for itself.
+Any other name or value fails the render, so no setting goes past this table and no credential stands there in
+clear text: one of a provider is named under `vendors` and reaches the pod as a mounted file.
+
 ## Claim links
 
 A claim link sends money to somebody who is not on Ping: a program on the chain keeps it until the link is
@@ -291,17 +299,20 @@ know, and read the last field of that line in the log of `web`. It has to end wi
 
 ## Cache
 
-Ping keeps claims, payout records with their guards against a double payment and run-time settings in
-the cache and nowhere else: `cache.instance`. `auth` keeps sessions and paired devices in one of its own,
+Ping keeps claims and run-time settings in the cache and nowhere else: `cache.instance`. The record that
+keeps a payout from being made twice stands in the database `offramp`; the cache holds the marks that show
+that this database lost one. `auth` keeps sessions and paired devices in one of its own,
 `cache.authInstance`. The render refuses one name for both. So each instance is a store and needs the
 profile `durable`: an append-only file on a volume, no eviction, one server. The chart cannot see the
 profile of an instance; with `cache` it would lose everything at a restart.
 
 - **The file is written once a second,** not before each answer. A server that dies can forget its last
-  second, also the guard of a payout that has just gone out. **So the render refuses the payout service
-  together with `VENDORS_LIVE`:** real money is paid out only with a store that writes before it answers.
-- **Losing the volume of the first can pay out twice;** losing that of `auth` signs every user out. No
-  backup of either exists; until one does and was restored once, move test money only. The volumes stay
+  second, also the mark of a payout that has just gone out.
+- **The render refuses the payout service on the main network.** When the cache is lost together with the
+  database, or the database goes back to an older state just after a mark was lost, nothing shows that a payout
+  was made, and it can go out twice. This chart makes no backup of either.
+- **Losing the volume of the first loses the claims and those marks;** losing that of `auth` signs every
+  user out. No backup of either exists; until one does and was restored once, move test money only. The volumes stay
   when an instance is removed.
 - **Every ServiceAccount of the namespace can mount both passwords,** also those of another product of the
   Organization, and so read the sessions. Give Ping a namespace it shares with nobody before real money
@@ -312,7 +323,7 @@ profile of an instance; with `cache` it would lose everything at a restart.
   contain Ping's commit `ac7e86f2`: older ones give a cache up for good after 1.2 seconds, and somebody has to
   start them anew.
 
-**What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and the volume of the first
+**What a backup must hold:** the databases `ledger`, `offramp`, `transfer` and `usersvc`, and the volume of the first
 instance, all of one moment. The platform makes none by installing Ping.
 
 ## Public paths
@@ -404,7 +415,7 @@ One template makes every Deployment and its Service from `services` on top of `s
   published by 24 December 2026, and the chart takes v7.15.6, which also has the newer Go.
 - **`compliance` is ready once it has seen a whole sanctions list.** A new pod finds it in the cache.
   The first one loads it, so the list needs its entry in `vendors` from the start.
-- **Migrations run at the start** of `ledger`, `transfer` and `user`, which have 300 seconds for it.
+- **Migrations run at the start** of `ledger`, `offramp`, `transfer` and `user`, which have 300 seconds for it.
   The old pod works on meanwhile, so a migration must suit the version before it as well.
 - **The root file system is read-only.** Each folder a program writes to is an `emptyDir` with a
   size limit.

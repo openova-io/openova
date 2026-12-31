@@ -3466,12 +3466,15 @@ spec:
   card:
     title: Ping
     summary: Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.
-    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs three PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
+    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs four PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
     tags: [payments, money-transfer, usdc, solana]
   requires:
   - capability: postgres
     contract: v1
     alias: ledger
+  - capability: postgres
+    contract: v1
+    alias: offramp
   - capability: postgres
     contract: v1
     alias: transfer
@@ -3745,7 +3748,7 @@ spec:
               enabled:
                 type: boolean
                 default: false
-                description: Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS.
+                description: Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS, and not on the main network.
       jobs:
         type: object
         additionalProperties: false
@@ -3826,6 +3829,24 @@ spec:
             properties:
               OFFRAMP_TREASURY_USDC_ADDRESS:
                 minLength: 1
+    - description: "No payouts on the main network: the chart makes no backup of their record."
+      if:
+        required: [services]
+        properties:
+          services:
+            required: [offramp]
+            properties:
+              offramp:
+                required: [enabled]
+                properties:
+                  enabled:
+                    const: true
+      then:
+        properties:
+          settings:
+            properties:
+              SOLANA_CLUSTER:
+                const: devnet
     - description: Real money is not paid for test money.
       if:
         required: [settings]

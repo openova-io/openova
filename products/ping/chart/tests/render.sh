@@ -5,7 +5,7 @@
 # U  Nothing bound (the defaults): the three ServiceAccounts and the network fence, whole; no workload.
 # D  The defaults: whatever runs an image that is not ours is off, no host outside is open, and the
 #    images of Ping are the platform's, by tag and digest once they are published.
-# M  The three bindings, published images, the two cache instances and the birth Job alone: 15
+# M  The four bindings, published images, the two cache instances and the birth Job alone: 15
 #    services, one pod each, on the test network, with no payout, public route, job, gate or fixed
 #    sign-in code. And without the birth Job: no switch on, no registry needed.
 # W  Every pod of ci/render-values.yaml (everything on): non-root by number, read-only root, no
@@ -36,6 +36,7 @@
 #    listener of its stage, by the pods as by the birth Job.
 # L  What an order may name under settings and vendors: closed lists, the same in the card, in the
 #    schema and in the helper. Every name that once slipped through is refused in each of the three.
+#    The plain variables and the generated credentials of a service are closed too, in schema and helper.
 # T  The text of an order is no template.
 # S  The sign-in: a fixed code for the test phones alone, never outside production.
 # E  The refusals.
@@ -102,12 +103,12 @@ def names: sort | join(" ");
 def images: [.. | objects | .image? | strings] | unique | .[];
 def files: (.spec.parameters.objects | [scan("objectName: \"([^\"]+)\"\\s+secretPath: \"([^\"]+)\"\\s+secretKey: \"([^\"]+)\"")]);
 '
-# the values that bind the three databases and publish the images (with the invented tag and digest of
+# the values that bind the four databases and publish the images (with the invented tag and digest of
 # the ci values), and nothing else; and what a real order adds to them
 yq -o=json '.' "$CI" | jq '{services: (.services | map_values({image}))}' >"$TMP/images.json"
 BOUND=(-f "$TMP/images.json")
 ORDER=(--set global.imageRegistry=registry.example.com,cache.instance=ping-data-rtz-a,cache.authInstance=ping-auth-rtz-a,secretsBirth.enabled=true)
-for a in ledger transfer usersvc; do
+for a in ledger offramp transfer usersvc; do
   BOUND+=(--set "bindings.$a.capability=postgres,bindings.$a.contract=v1,bindings.$a.mountPath=/bindings/$a,bindings.$a.path=mounted/data/default/shared/binding-$a/e1")
 done
 
@@ -227,8 +228,8 @@ render first -f "$CI" --set services.fx.rollingUpdate.maxSurge=0,services.fx.rol
 is "W6 one service can be told to stop first" "$(j first "$UPDATE"' | map(select(test("^(fx|token|user)="))) | names')" "fx=0/1 token=Recreate user=1/0"
 is "W6 the memory of compliance: 116 MiB while it loads the list" "$(j on 'one("Deployment"; "ping-compliance").spec.template.spec.containers[0].resources | .requests.memory + " " + .limits.memory')" "128Mi 256Mi"
 is "W7 a budget and a spread for the one service with two pods" "$(j on '([of("PodDisruptionBudget") | comp + ":" + (.spec.maxUnavailable | tostring)] | names) + " " + ([of("Deployment") | select(.spec.template.spec.topologySpreadConstraints) | comp] | names)')" "auth:1 auth"
-is "W8 the three services with a database have 300 seconds for their migrations" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | select(.startupProbe) | .name + "=" + (.startupProbe.periodSeconds * .startupProbe.failureThreshold | tostring)] | names')" "ledger=300 transfer=300 user=300"
-is "W8 and a home they can write to" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | .name as $n | .env[]? | select(.name == "HOME") | $n + "=" + .value] | names')" "ledger=/tmp transfer=/tmp user=/tmp"
+is "W8 the four services with a database have 300 seconds for their migrations" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | select(.startupProbe) | .name + "=" + (.startupProbe.periodSeconds * .startupProbe.failureThreshold | tostring)] | names')" "ledger=300 offramp=300 transfer=300 user=300"
+is "W8 and a home they can write to" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | .name as $n | .env[]? | select(.name == "HOME") | $n + "=" + .value] | names')" "ledger=/tmp offramp=/tmp transfer=/tmp user=/tmp"
 is "W9 the health paths are those each program answers" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | {name, at: (.livenessProbe.httpGet.path + " " + .readinessProbe.httpGet.path)}] | group_by(.at)[] | .[0].at + ": " + ([.[].name] | names)')" "/ /: back-office web web-claim
 /health/live /health/ready: transfer
 /healthz /readyz: ${BACKEND/transfer /}
@@ -280,13 +281,13 @@ offramp: ACMEPAY_API_KEY_FILE SOLANA_RPC_URL_FILE
 wallet: ACMEPAY_WEBHOOK_SECRET_FILE SOLANA_RPC_URL_FILE
 web-claim: GITHUB_RELEASE_TOKEN_FILE"
 is "C5 the databases" "$(j on '[of("Deployment") | .spec.template.spec | . as $s | .containers[0] | (.env[]? | select(.name == "POSTGRES_BINDING_DIR").value) as $d | .name + " " + $d + " " + (.volumeMounts[] | select(.name == "database").mountPath) + " " + ($s.volumes[] | select(.name == "database").csi.volumeAttributes.secretProviderClass)] | join("|")')" \
-  "ledger /bindings/ledger /bindings/ledger ping-binding-ledger|transfer /bindings/transfer /bindings/transfer ping-binding-transfer|user /bindings/usersvc /bindings/usersvc ping-binding-usersvc"
+  "ledger /bindings/ledger /bindings/ledger ping-binding-ledger|offramp /bindings/offramp /bindings/offramp ping-binding-offramp|transfer /bindings/transfer /bindings/transfer ping-binding-transfer|user /bindings/usersvc /bindings/usersvc ping-binding-usersvc"
 want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/postgres.yaml" | tr '\n' ' ')
-for a in ledger transfer usersvc; do
+for a in ledger offramp transfer usersvc; do
   is "C5 $a: the files are the keys of postgres v1 in the contract's order" "$(j on "one(\"SecretProviderClass\"; \"ping-binding-$a\") | files | map(select(.[1] == \"mounted/data/default/shared/binding-$a/e1\" and .[0] == .[2]) | .[0]) | join(\" \")") " "$want"
 done
-render far -f "$CI" --set bindings.ledger.path=mounted/data/default/shared/binding-ledger/e4 --set bindings.transfer.path=mounted/data/default/shared/binding-transfer/e12 --set bindings.usersvc.path=mounted/data/default/shared/binding-usersvc/e5
-is "C5 each database is read at the place the platform names, one server or three" "$(j far '[of("SecretProviderClass") | select(.metadata.name | startswith("ping-binding-")) | [files[] | .[1]] | unique | .[]] | names')" "mounted/data/default/shared/binding-ledger/e4 mounted/data/default/shared/binding-transfer/e12 mounted/data/default/shared/binding-usersvc/e5"
+render far -f "$CI" --set bindings.ledger.path=mounted/data/default/shared/binding-ledger/e4 --set bindings.offramp.path=mounted/data/default/shared/binding-offramp/e7 --set bindings.transfer.path=mounted/data/default/shared/binding-transfer/e12 --set bindings.usersvc.path=mounted/data/default/shared/binding-usersvc/e5
+is "C5 each database is read at the place the platform names, one server or four" "$(j far '[of("SecretProviderClass") | select(.metadata.name | startswith("ping-binding-")) | [files[] | .[1]] | unique | .[]] | names')" "mounted/data/default/shared/binding-ledger/e4 mounted/data/default/shared/binding-offramp/e7 mounted/data/default/shared/binding-transfer/e12 mounted/data/default/shared/binding-usersvc/e5"
 is "C5 no object names a database server" "$(grep -c -i -E 'postgresql?://|:5432|-rw\.' "$TMP/far.yaml" || true)" 0
 is "C6 OpenBao is asked as the role workload with a token of audience openbao" "$(j on '[of("SecretProviderClass") | .spec | [.provider, .parameters.openbaoAddress, .parameters.roleName, .parameters.audience] | join(" ")] | unique | join("|")')" "openbao https://openbao.openbao.svc.cluster.local:8202 workload openbao"
 BORN=$(grep -o 'default/sa/[^ ]*' "$TMP/on.yaml" | grep -v '"' | sort -u | tr '\n' ' ')
@@ -368,7 +369,9 @@ render fits "${BOUND[@]}" --set "cache.authInstance=ping-auth-rtz-a,cache.instan
 is "V5 the longest name an instance can have gives no label over 63 characters" "$(j fits '[of("Deployment").spec.template.metadata.labels | keys[] | split("/")[-1] | length] | max | . <= 63')" true
 is "V5 payouts with test providers render" "$(helm template ping "$CHART" -f "$CI" --set services.offramp.enabled=true >/dev/null 2>&1 && echo yes)" yes
 LIVE=settings.OFFRAMP_TREASURY_USDC_ADDRESS=ExampLeTreasuryAddress1111111111111111111111,settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
-no_cache "services.offramp.enabled cannot go with settings.VENDORS_LIVE" --set cache.instance=ping-data-rtz-a,cache.authInstance=ping-auth-rtz-a --set-string "$LIVE" --set services.offramp.enabled=true
+for live in true false; do
+  no_cache "services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta" --set cache.instance=ping-data-rtz-a,cache.authInstance=ping-auth-rtz-a --set-string "$LIVE,settings.VENDORS_LIVE=$live" --set services.offramp.enabled=true
+done
 yq ea -o=json -I=0 '[select(. != null)]' "$TMP/on.yaml" >"$TMP/printed.json"
 is "V6 no text of ours changes when an install cuts its last line break; the script of the library may" "$(jq -rn --slurpfile a "$TMP/printed.json" --slurpfile b "$TMP/on.raw.json" '
   [range($a[0] | length) as $i | $a[0][$i] as $x | $b[0][$i] as $y | if ($x.kind + $x.metadata.name) == ($y.kind + $y.metadata.name) then $x | paths(strings) as $p | select(getpath($p) != ($y | getpath($p))) | $p[-1] else "another object" end] | unique | join(" ")')" birth.sh
@@ -588,9 +591,9 @@ helper '{}' >/dev/null; yq '.names' "$TMP/out" >"$TMP/names.json" 2>/dev/null ||
 BARE='def put($d): if type == "object" then (if has("$ref") then $d[.["$ref"] | ltrimstr("#/definitions/")] | put($d) else map_values(put($d)) end) elif type == "array" then map(put($d)) else . end; .definitions as $d | put($d) | walk(if type == "object" then del(.description, .default) else . end) | .properties'
 SHARED='{settings, vendors, hosts, testPhones, cache, groups: .gate.properties.allowedGroups}'
 is "L1 the form of the card is as narrow as the schema of the values" "$(diff <(jq -S "$BARE | $SHARED" "$TMP/schema.json") <(jq -S "$BARE | $SHARED" "$CHART/values.schema.json") | sed -n '1,20p')" ""
-is "L1 the helper holds the same lists" "$(jq -S . "$TMP/names.json")" "$(jq -S "$BARE"' | {settings: (.settings.properties | map_values(.pattern)), address: .settings.properties.SOLANA_RPC_URL.pattern, inside: .settings.properties.SOLANA_RPC_URL.not.pattern, providerAddress: (.settings.patternProperties | keys[0]), credential: .vendors.additionalProperties.properties.credentials.propertyNames.pattern, services: .vendors.additionalProperties.properties.services.items.enum}' "$CHART/values.schema.json")"
+is "L1 the helper holds the same lists" "$(jq -S . "$TMP/names.json")" "$(jq -S "$BARE"' | {settings: (.settings.properties | map_values(.pattern)), address: .settings.properties.SOLANA_RPC_URL.pattern, inside: .settings.properties.SOLANA_RPC_URL.not.pattern, providerAddress: (.settings.patternProperties | keys[0]), credential: .vendors.additionalProperties.properties.credentials.propertyNames.pattern, services: .vendors.additionalProperties.properties.services.items.enum} + (.serviceDefaults.properties | {env: (.env.properties | map_values(.const // empty)), builds: (.env.properties | map_values(.pattern // empty)), secrets: .secrets.propertyNames.enum})' "$CHART/values.schema.json")"
 is "L1 and one list of words for hosts inside the cluster, for each address and each host" "$(jq -r "$BARE | [(.settings | .properties, .patternProperties | .[] | select(.pattern | startswith(\"^(https:\"))), .vendors.additionalProperties.properties.hosts.items] | (length | tostring) + \" \" + (map(.not.pattern) | unique | length | tostring)" "$CHART/values.schema.json")" "5 1"
-is "L1 both are closed" "$(jq -c "$BARE | [.settings.additionalProperties, (.settings.patternProperties | length), .vendors.additionalProperties.additionalProperties]" "$CHART/values.schema.json")" "[false,1,false]"
+is "L1 all three are closed" "$(jq -c "$BARE | [.settings.additionalProperties, (.settings.patternProperties | length), .vendors.additionalProperties.additionalProperties, .serviceDefaults.properties.env.additionalProperties]" "$CHART/values.schema.json")" "[false,1,false,false]"
 # Each once came through, or belongs to a kind that did: what weakens a check, the addresses of our
 # own services and what is sent to them, the runtime with npm and Prisma, the sign-in, the stores,
 # what the chart fixes itself, a credential in clear text, and names nobody knows.
@@ -616,6 +619,13 @@ is "L2 for credentials too" "$(schema "{\"vendors\": {\"x\": {\"services\": [\"a
 is "L2 and the helper behind it, name by name" "$(for name in $INSETTINGS; do [ "$(helper "{\"settings\": {\"$name\": \"x\"}}")" = "bp-ping: settings.$name is not a setting of this chart (products/ping/README.md, Settings)" ] || echo "$name"; done | xargs)" ""
 is "L2 for credentials too, also in an entry that is off" "$(for name in $INVENDORS; do [ "$(helper "{\"vendors\": {\"x\": {\"services\": [\"auth\"], \"credentials\": {\"$name\": \"x\"}}}}")" = "bp-ping: vendors.x.credentials.$name is not a credential of this chart (products/ping/README.md, Outside providers and hosts)" ] || echo "$name"; done | xargs)" ""
 is "L2 and a service that uses no provider" "$(helper '{"vendors": {"x": {"services": ["back-office"], "hosts": ["a.example"]}}}')" "bp-ping: vendors.x.services: back-office is no service that uses a provider"
+# The plain variables of a service: the same names, none of which an installation may give there, in
+# the schema and in the helper behind it, for one service and for all.
+INENV=$(for name in $INSETTINGS LOG_LEVEL VENDORS_LIVE VENDORS_LIVE_FILE SOLANA_CLUSTER ACMEPAY_API_BASE_URL; do case $name in HOME | NODE_ENV) ;; *) echo "$name" ;; esac; done | xargs)
+for at in '"services": {"offramp": {"env": @}}' '"serviceDefaults": {"env": @}'; do
+  is "L4 the schema refuses each of them in ${at%%: \{\"env*}" "$(schema "{${at/@/$(many "$INENV")}}") $(unnamed "$INENV")" "refused "
+  is "L4 so does the helper, name by name" "$(for name in $INENV; do helm template ping "$CHART" -f "$CI" --skip-schema-validation --show-only templates/workloads.yaml -f - <<<"{${at/@/{\"$name\": \"x\"\}}}" >/dev/null 2>"$TMP/err"; grep -q -E "bp-ping: services\.[a-z-]+\.env\.$name is not a setting of this chart" "$TMP/err" || echo "$name"; done | xargs)" ""
+done
 # What is on the lists: every name with a value it takes, in all three.
 TAKEN='{"settings": {"LOG_LEVEL": "debug", "TRUSTED_PROXY_HOPS": "0", "VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "SOLANA_RPC_URL": "https://a.example", "DEVNET_SOLANA_RPC_URL": "https://b.example", "MAINNET_SOLANA_RPC_URL": "https://c.example", "OFFRAMP_TREASURY_USDC_ADDRESS": "ExampLeTreasuryAddress1111111111111111111111", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25", "ACMEPAY_API_BASE_URL": "https://pay.example"}, "testPhones": {"enabled": false}}'
 is "L3 the example holds every setting of the list" "$(jq -r '.settings | keys - ["ACMEPAY_API_BASE_URL"] | sort | join(" ")' <<<"$TAKEN")" "$(jq -r '.settings // {} | keys | sort | join(" ")' "$TMP/names.json")"
@@ -696,9 +706,11 @@ refused 'is "postgres/v2", want postgres/v1' --set bindings.ledger.contract=v2
 refused "is not mounted/data/default/shared/binding-ledger/e<N>" --set bindings.ledger.path=mounted/data/other/shared/binding-ledger/e1
 refused "is not mounted/data/default/shared/binding-ledger/e<N>, or binding-ping-ledger in its place" --set bindings.ledger.path=mounted/data/default/shared/binding-other-ledger/e1
 refused "is not mounted/data/default/shared/binding-ledger/e<N>" --set bindings.ledger.path=mounted/data/default/shared/binding-ping-transfer/e1
-render own -f "$CI" --set bindings.ledger.path=mounted/data/default/shared/binding-ping-ledger/e1 --set bindings.transfer.path=mounted/data/default/shared/binding-ping-transfer/e1 --set bindings.usersvc.path=mounted/data/default/shared/binding-ping-usersvc/e1
+render own -f "$CI" --set bindings.ledger.path=mounted/data/default/shared/binding-ping-ledger/e1 --set bindings.offramp.path=mounted/data/default/shared/binding-ping-offramp/e1 --set bindings.transfer.path=mounted/data/default/shared/binding-ping-transfer/e1 --set bindings.usersvc.path=mounted/data/default/shared/binding-ping-usersvc/e1
 is "C5 products that share a namespace put the name of the release before the alias" "$(j own '[of("SecretProviderClass") | select(.metadata.name | startswith("ping-binding-")) | [files[] | .[1]] | unique | .[]] | names')" \
-  "mounted/data/default/shared/binding-ping-ledger/e1 mounted/data/default/shared/binding-ping-transfer/e1 mounted/data/default/shared/binding-ping-usersvc/e1"
+  "mounted/data/default/shared/binding-ping-ledger/e1 mounted/data/default/shared/binding-ping-offramp/e1 mounted/data/default/shared/binding-ping-transfer/e1 mounted/data/default/shared/binding-ping-usersvc/e1"
+refused "bindings.offramp is missing or not a map" --set bindings.offramp=null
+refused "is not mounted/data/default/shared/binding-offramp/e<N>" --set bindings.offramp.path=mounted/data/other/shared/binding-offramp/e1
 refused 'want /bindings/ledger' --set bindings.ledger.mountPath=/etc
 refused "services.fx.image has no tag or no digest" --set services.fx.image.digest=
 refused "services.fx.image has no tag or no digest" --set services.fx.image.tag=
@@ -713,11 +725,47 @@ refused "is not an entry of services" --set-json 'routes.api=[{"path":"/x","serv
 refused "SOLANA_RPC_URL of claim is both a plain value and a credential" --set settings.SOLANA_RPC_URL=https://solana.example.com
 refused "vendors.acme-webhook: notify has another credential ACMESMS_AUTH_TOKEN already" --set vendors.acme-webhook.credentials.ACMESMS_AUTH_TOKEN=ping-x
 refused "meet the specifications of the schema" --set-json 'vendors.acme-list.hosts=[]'
-refused "is not an entry of generatedSecrets" --set services.fx.secrets.X=nothing
+refused "is not an entry of generatedSecrets" --set services.fx.secrets.INTERNAL_SERVICE_SECRET=nothing
 MAIN=(--set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25)
 refused "real money would be paid for test money" --set-string settings.VENDORS_LIVE=true
 refused "cannot go with settings.VENDORS_LIVE or the main network" "${MAIN[@]}"
 refused "cannot go with settings.VENDORS_LIVE or the main network" "${MAIN[@]}" --set-string settings.VENDORS_LIVE=true
+# What settings and testPhones refuse finds no second way in: each case at the schema and, without it, in
+# the templates. A refusal names the variable and never repeats its value.
+closed() {  # closed <where the name stands> <value> <message of the templates> <helm flags>
+  refused "meet the specifications of the schema" "${@:4}" --set-string "$1=$2"
+  if grep -q -F -- "$2" "$TMP/err"; then echo "  FAIL  E  the refusal repeats the value of $1"; FAIL=1; fi
+  refused "$3" --skip-schema-validation "${@:4}" --set-string "$1=$2"
+  if grep -q -F -- "$2" "$TMP/err"; then echo "  FAIL  E  the refusal repeats the value of $1"; FAIL=1; fi
+}
+MAIN+=(--set testPhones.enabled=false)
+REAL=("${MAIN[@]}" --set-string settings.VENDORS_LIVE=true --set services.offramp.enabled=false)
+for live in true false; do
+  refused "services.offramp.enabled cannot go with settings.SOLANA_CLUSTER mainnet-beta" "${MAIN[@]}" --set-string "settings.VENDORS_LIVE=$live"
+done
+render real -f "$CI" "${REAL[@]}"
+closed services.offramp.env.VENDORS_LIVE yes-live "services.offramp.env.VENDORS_LIVE is not a setting of this chart" "${MAIN[@]}"
+closed services.offramp.env.VENDORS_LIVE_FILE /tmp/live "services.offramp.env.VENDORS_LIVE_FILE is not a setting of this chart" "${MAIN[@]}"
+closed serviceDefaults.env.VENDORS_LIVE yes-live ".env.VENDORS_LIVE is not a setting of this chart" "${MAIN[@]}"
+closed services.auth.env.OTP_TEST_PHONES +447700900123 "services.auth.env.OTP_TEST_PHONES is not a setting of this chart" "${REAL[@]}"
+closed services.auth.env.ALLOW_TEST_PHONES_IN_PROD yes-allow "services.auth.env.ALLOW_TEST_PHONES_IN_PROD is not a setting of this chart" "${REAL[@]}"
+closed services.auth.env.AUTH_TEST_BYPASS_SECRET not-a-secret "services.auth.env.AUTH_TEST_BYPASS_SECRET is not a setting of this chart" "${REAL[@]}"
+closed services.auth.secrets.AUTH_TEST_BYPASS_SECRET internal "services.auth.secrets.AUTH_TEST_BYPASS_SECRET is not a credential of this chart" "${REAL[@]}"
+closed services.auth.env.NODE_ENV development "services.auth.env.NODE_ENV has a value that this chart does not take" "${REAL[@]}"
+closed serviceDefaults.env.VENDORS_ALLOW_INVENTED_DEMO yes-allow ".env.VENDORS_ALLOW_INVENTED_DEMO is not a setting of this chart" "${REAL[@]}"
+closed services.claim.env.CLAIM_ALLOW_UNFUNDED_DEMO yes-allow "services.claim.env.CLAIM_ALLOW_UNFUNDED_DEMO is not a setting of this chart" "${REAL[@]}"
+closed services.compliance.env.OFAC_SDN_XML_URL https://list.example "services.compliance.env.OFAC_SDN_XML_URL is not a setting of this chart" "${REAL[@]}"
+closed services.wallet.env.ACMEPAY_API_KEY not-a-key "services.wallet.env.ACMEPAY_API_KEY is not a setting of this chart"
+closed services.wallet.env.TREASURY_PRIVATE_KEY_BASE64 not-a-key "services.wallet.env.TREASURY_PRIVATE_KEY_BASE64 is not a setting of this chart"
+# an address can carry a user, a password or a key in its path
+for value in https://user:word@app.example https://app.example/not-a-key https://app.example 'x{{ .Release.Name }}'; do
+  closed services.web-claim.env.PUBLIC_ORIGIN "$value" "services.web-claim.env.PUBLIC_ORIGIN has a value that this chart does not take"
+done
+closed services.web-claim.env.APP_ORIGIN https://app.example "services.web-claim.env.APP_ORIGIN has a value that this chart does not take"
+closed services.web-claim.env.SITE_ORIGIN https://app.example "services.web-claim.env.SITE_ORIGIN has a value that this chart does not take"
+refused "meet the specifications of the schema" --set services.web-claim.env.IOS_BUILD=not-a-build
+refused "services.web-claim.env.IOS_BUILD has a value that this chart does not take" --skip-schema-validation --set services.web-claim.env.IOS_BUILD=not-a-build
+render builds -f "$CI" --set "services.web-claim.env.IOS_BUILD=adhoc-1/a.ipa@sha256:$(printf 'a%.0s' {1..64})"
 refused "offramp has no OFFRAMP_TREASURY_USDC_ADDRESS: neither settings nor an entry of vendors gives it" --set settings.OFFRAMP_TREASURY_USDC_ADDRESS=
 refused "hosts: ping.acme.example.com stands for more than one entry point" --set 'hosts.backOffice={ping.acme.example.com}'
 refused "hosts: ping.acme.example.com stands for more than one entry point" --set 'hosts.site={ping.acme.example.com}'
@@ -897,7 +945,7 @@ yq 'del(.merchant.shops.acme-films)' "$TMP/shops.yaml" >"$TMP/one-shop.yaml"
 render fewer -f "$CI" -f "$TMP/one-shop.yaml" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2
 is "X9 one shop more: a class with a new name for the new pod, and no other pod of Ping starts anew" "$(renamed fewer pay)$(restarted fewer pay)" "ping-merchant ping-merchant"
 is "X9 every pod names a class of its own release" "$(strangers pay)$(strangers fewer)" ""
-refused "merchant.enabled works on the test network alone" "${PAY[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25 --set testPhones.enabled=false
+refused "merchant.enabled works on the test network alone" "${PAY[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25 --set testPhones.enabled=false,services.offramp.enabled=false
 refused "merchant.enabled needs the address of the node in settings" -f "$TMP/shops.yaml" --api-versions cilium.io/v2
 refused "merchant.enabled needs merchant.host" "${PAY[@]}" --set merchant.host=
 refused "hosts: ping.acme.example.com stands for more than one entry point" "${PAY[@]}" --set merchant.host=ping.acme.example.com
@@ -932,7 +980,7 @@ is "X10 no order from the catalog turns it on" "$(form '{"merchant": {"enabled":
 
 echo "B  blueprint.yaml"
 is "B1 one name and one version" "$(yq '.metadata.name + " " + .spec.manifests.chart + " " + .spec.version' "$BP")" "$(yq '.name + " " + .name + " " + .version' "$CHART/Chart.yaml")"
-is "B2 it requires the three databases" "$(yq '.spec.requires[] | .capability + "/" + .contract + " " + .alias' "$BP" | tr '\n' '|')" "postgres/v1 ledger|postgres/v1 transfer|postgres/v1 usersvc|"
+is "B2 it requires the four databases" "$(yq '.spec.requires[] | .capability + "/" + .contract + " " + .alias' "$BP" | tr '\n' '|')" "postgres/v1 ledger|postgres/v1 offramp|postgres/v1 transfer|postgres/v1 usersvc|"
 is "B3 its endpoints are the entry points of the chart" "$(yq '.spec.endpoints[].name' "$BP" | sort | tr '\n' ' ')" "$(yq '.hosts | keys | .[]' "$CHART/values.yaml" | sed 's/backOffice/back-office/' | sort | tr '\n' ' ')"
 is "B5 it brings no volume, so the card declares none" "$(j on '[of("PersistentVolumeClaim", "StatefulSet") | .metadata.name] | names') $(yq '.spec.regionLocalVolumes' "$BP")" " null"
 is "B7 the form takes an order" "$(form '{"cache": {"instance": "ping-data-rtz-a", "authInstance": "ping-auth-rtz-a"}}')" taken
@@ -949,6 +997,7 @@ is "B11 nor another address, path or schedule for one" "$(form '{"jobs": {"items
 OFFICE='"services": {"back-office": {"enabled": true}}' PAYOUT='"services": {"offramp": {"enabled": true}}' PHONES='"testPhones": {"enabled": true, "numbers": ["+447700900000"]}'
 is "B12 no back office without a group" "$(form "{$OFFICE}") $(form "{$OFFICE, \"gate\": {}}") $(form "{$OFFICE, \"gate\": {\"allowedGroups\": []}}") $(form "{$OFFICE, \"gate\": {\"allowedGroups\": [\"staff\"]}}")" "refused refused refused taken"
 is "B12 no payouts without the address that collects the money" "$(form "{$PAYOUT}") $(form "{$PAYOUT, \"settings\": {\"OFFRAMP_TREASURY_USDC_ADDRESS\": \"\"}}") $(form "{$PAYOUT, \"settings\": {\"OFFRAMP_TREASURY_USDC_ADDRESS\": \"ExampLeTreasuryAddress1111111111111111111111\"}}")" "refused refused taken"
+is "B12 no payouts on the main network, live or not" "$(for settings in '"SOLANA_CLUSTER": "mainnet-beta"' '"SOLANA_CLUSTER": "mainnet-beta", "VENDORS_LIVE": "true"' '"SOLANA_CLUSTER": "devnet"'; do form "{$PAYOUT, \"settings\": {\"OFFRAMP_TREASURY_USDC_ADDRESS\": \"ExampLeTreasuryAddress1111111111111111111111\", \"MIN_APP_BUILD_IOS\": \"364\", \"MIN_APP_BUILD_ANDROID\": \"25\", $settings}}"; done | xargs)" "refused refused taken"
 is "B12 nothing live on the test network" "$(form '{"settings": {"VENDORS_LIVE": "true"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "devnet"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25"}}')" "refused refused taken"
 is "B12 no main network without the lowest build of both apps" "$(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta"}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364"}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": ""}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25"}}')" "refused refused refused taken"
 is "B12 no test phones on the main network, live or not, and none without a number" "$(form "{$PHONES, \"settings\": {\"SOLANA_CLUSTER\": \"mainnet-beta\", \"MIN_APP_BUILD_IOS\": \"364\", \"MIN_APP_BUILD_ANDROID\": \"25\"}}") $(form "{$PHONES, \"settings\": {\"VENDORS_LIVE\": \"true\", \"SOLANA_CLUSTER\": \"mainnet-beta\", \"MIN_APP_BUILD_IOS\": \"364\", \"MIN_APP_BUILD_ANDROID\": \"25\"}}") $(form '{"testPhones": {"enabled": true}}') $(form "{$PHONES}")" "refused refused refused taken"

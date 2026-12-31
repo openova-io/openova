@@ -15,7 +15,7 @@ spec:
   card:
     title: Ping
     summary: Peer-to-peer money transfer settled in USDC on Solana, claimed by a link. Installs on the test network.
-    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs three PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
+    description: The back-end services of Ping, the claim pages, the public site, the back office behind the sign-in gate and the scheduled jobs. Needs four PostgreSQL databases, ordered beside it, two Valkey instances, ordered before it, and a provider of text messages, which carry the sign-in code.
     tags: [payments, money-transfer, usdc, solana]
   # Ordered as part of an installation, never bought on the storefront.
   storefront:
@@ -23,14 +23,17 @@ spec:
   owner:
     team: ping
     contact: platform@openova.io
-  # Three databases, each owned by its login role: the services run their migrations with it. The
-  # chart reads only the files of each binding, so they may lie on one server or on three
+  # Four databases, each owned by its login role: the services run their migrations with it. The
+  # chart reads only the files of each binding, so they may lie on one server or on four
   # (products/ping/README.md, "The order"). The two caches are Applications of bp-valkey-instance,
   # ordered before and named in `cache`: that Blueprint offers no capability to require here.
   requires:
     - capability: postgres
       contract: v1
       alias: ledger
+    - capability: postgres
+      contract: v1
+      alias: offramp
     - capability: postgres
       contract: v1
       alias: transfer
@@ -202,7 +205,7 @@ spec:
             type: object
             additionalProperties: false
             properties:
-              enabled: {type: boolean, default: false, description: "Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS."}
+              enabled: {type: boolean, default: false, description: "Payouts to banks and wallets. Only with a provider among the vendors and settings.OFFRAMP_TREASURY_USDC_ADDRESS, and not on the main network."}
       jobs:
         type: object
         additionalProperties: false
@@ -242,6 +245,9 @@ spec:
       - description: "Payouts need the address that collects the money."
         if: {required: [services], properties: {services: {required: [offramp], properties: {offramp: {required: [enabled], properties: {enabled: {const: true}}}}}}}
         then: {required: [settings], properties: {settings: {required: [OFFRAMP_TREASURY_USDC_ADDRESS], properties: {OFFRAMP_TREASURY_USDC_ADDRESS: {minLength: 1}}}}}
+      - description: "No payouts on the main network: the chart makes no backup of their record."
+        if: {required: [services], properties: {services: {required: [offramp], properties: {offramp: {required: [enabled], properties: {enabled: {const: true}}}}}}}
+        then: {properties: {settings: {properties: {SOLANA_CLUSTER: {const: devnet}}}}}
       - description: "Real money is not paid for test money."
         if: {required: [settings], properties: {settings: {required: [VENDORS_LIVE], properties: {VENDORS_LIVE: {const: "true"}}}}}
         then: {properties: {settings: {required: [SOLANA_CLUSTER], properties: {SOLANA_CLUSTER: {const: mainnet-beta}}}}}

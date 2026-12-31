@@ -39,12 +39,12 @@ chart/tests/render.sh compares them with that file.
 */ -}}
 {{- define "ping.contracts" -}}
 {{- $keys := list "type" "provider" "host" "port" "database" "username" "password" "sslmode" "ca.crt" -}}
-{{- toJson (dict "aliases" (list "ledger" "transfer" "usersvc") "keys" $keys) -}}
+{{- toJson (dict "aliases" (list "ledger" "offramp" "transfer" "usersvc") "keys" $keys) -}}
 {{- end }}
 
 {{- /*
 ping.bindings: the checked bindings as a JSON map of alias to path, empty when .Values.bindings is
-empty: then only the ServiceAccounts and the network fence render. Once anything is bound, all three
+empty: then only the ServiceAccounts and the network fence render. Once anything is bound, all four
 aliases must be, each with its contract, a path in this namespace's shared tier and the mount path
 /bindings/<alias>. The name in the path is the alias, or the alias behind the name of the release:
 products that share a namespace share that tier, so there each must use names of its own. The render
@@ -252,6 +252,10 @@ check, the address of the sanctions list. Nobody can name them all, so the chart
   word is free and the rest is closed. A credential reaches a service as <NAME>_FILE, and our code
   reads only the names it knows.
 - services: those whose code calls a provider or checks its calls.
+- env, builds, secrets: the plain variables and the generated credentials of a service. No order carries
+  them, so values.schema.json alone holds the same. What an installation chooses, and every credential, has
+  another place. Each of env has the one text of values.yaml, compared before the template runs; the two
+  builds take a file and its digest.
 The card and values.schema.json hold the same; chart/tests/render.sh compares the three.
 */ -}}
 {{- define "ping.names" -}}
@@ -267,8 +271,24 @@ The card and values.schema.json hold the same; chart/tests/render.sh compares th
   "OFFRAMP_TREASURY_USDC_ADDRESS" `^([1-9A-HJ-NP-Za-km-z]{32,44})?$`
   "MIN_APP_BUILD_IOS" `^([1-9][0-9]{0,8})?$`
   "MIN_APP_BUILD_ANDROID" `^([1-9][0-9]{0,8})?$` -}}
+{{- $origin := `{{ include "ping.origin" (dict "root" . "entry" "app" "component" "web-claim") }}` -}}
+{{- $env := dict
+  "HOME" `/tmp`
+  "NPM_CONFIG_CACHE" `/tmp/.npm`
+  "NPM_CONFIG_UPDATE_NOTIFIER" `false`
+  "CHECKPOINT_DISABLE" `1`
+  "NODE_ENV" `production`
+  "PUBLIC_ORIGIN" $origin
+  "APP_ORIGIN" $origin
+  "SITE_ORIGIN" `{{ include "ping.siteOrigin" . }}` -}}
+{{- $builds := dict
+  "IOS_BUILD" `^(adhoc-[0-9]+/[A-Za-z0-9_.-]+\.ipa@sha256:[0-9a-f]{64})?$`
+  "ANDROID_BUILD" `^(android-[0-9]+/[A-Za-z0-9_.-]+\.apk@sha256:[0-9a-f]{64})?$` -}}
 {{- toJson (dict
   "settings" $settings
+  "env" $env
+  "builds" $builds
+  "secrets" (list "COMPLIANCE_SERVICE_TOKEN" "INTERNAL_SERVICE_SECRET")
   "address" $address
   "inside" `(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$`
   "providerAddress" `^[A-Z]{2,20}_API_BASE_URL$`
@@ -488,6 +508,9 @@ them signs, so their order counts. Arguments: root, name.
 {{- $refs := deepCopy $service.secrets -}}
 {{- $found := dict -}}
 {{- range $variable, $ref := $refs -}}
+{{- if not (has $variable (include "ping.names" $root | fromJson).secrets) -}}
+{{- fail (printf "bp-ping: services.%s.secrets.%s is not a credential of this chart: one of a provider is named under vendors" $.name $variable) -}}
+{{- end -}}
 {{- $_ := set $found $variable (set (include "ping.credential" (dict "root" $root "ref" $ref) | fromJson) "folder" "ping") -}}
 {{- end -}}
 {{- range $vendor := include "ping.vendorsOf" . | fromJsonArray -}}
@@ -672,7 +695,7 @@ by the words with which platform/secrets-lib finds it for the birth Job. Argumen
 
 {{- /*
 ping.env: the environment variables of a service: its port, the addresses of the services it
-calls, its cache and database, its own plain values, the test phones (sign-in alone), how auth shows and
+calls, its cache and database, its own plain values (a closed list, ping.names), the test phones (sign-in alone), how auth shows and
 user and wallet check who calls, what it needs for claim links, the way to the payment gateway (wallet
 alone) and the path of each credential.
 
@@ -713,9 +736,13 @@ opens links as soon as it sees it. Arguments: root, name.
 - name: POSTGRES_BINDING_DIR
   value: /bindings/{{ . }}
 {{- end }}
+{{- $names := include "ping.names" $root | fromJson }}
 {{- range $variable, $value := $service.env }}
-{{- if regexMatch "^(CLAIM_(ESCROW_PROGRAM_ID|LINKS_PAUSED)|JWT_(SECRET|PRIVATE_KEY|PUBLIC_KEYS|KEY_SEEDS)(_.*)?|AUTH_SERVICE_ACCOUNT|CLUSTER_(KEYS|ISSUER))$" $variable }}
-{{- fail (printf "bp-ping: services.%s.env.%s is not a setting of this chart: it follows from other values, for claim links from claimLinks and solana.networks" $.name $variable) }}
+{{- if not (or (hasKey $names.env $variable) (hasKey $names.builds $variable)) }}
+{{- fail (printf "bp-ping: services.%s.env.%s is not a setting of this chart, nor under serviceDefaults.env: what an installation chooses stands under settings, testPhones and claimLinks, and a credential is named under vendors and reaches the pod as a mounted file" $.name $variable) }}
+{{- end }}
+{{- if not (ternary (eq (get $names.env $variable) (toString $value)) (regexMatch (get $names.builds $variable) (toString $value)) (hasKey $names.env $variable)) }}
+{{- fail (printf "bp-ping: services.%s.env.%s has a value that this chart does not take: only IOS_BUILD and ANDROID_BUILD can be chosen, each as a file and its SHA-256" $.name $variable) }}
 {{- end }}
 {{- /* A template that gives nothing leaves its variable out. */}}
 {{- with tpl $value $root }}
@@ -768,7 +795,7 @@ opens links as soon as it sees it. Arguments: root, name.
 {{- $paths := dict }}
 {{- range $files }}
 {{- /* The programs refuse a setting that is given twice, as a value and as a file. */}}
-{{- if or (hasKey $service.env .variable) (and $service.sharedSettings (get $settings .variable)) }}
+{{- if and $service.sharedSettings (get $settings .variable) }}
 {{- fail (printf "bp-ping: %s of %s is both a plain value and a credential" .variable $.name) }}
 {{- end }}
 {{- $_ := set $paths .variable (append (get $paths .variable | default list) (printf "/run/secrets/%s/%s" .folder .file)) }}

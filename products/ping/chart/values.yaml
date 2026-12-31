@@ -24,11 +24,11 @@ imagePullSecrets:
   - name: ghcr-pull
 
 # ── What the platform writes ────────────────────────────────────────────────────────────────
-# The bound databases by alias (ledger, transfer, usersvc), written by the application controller:
+# The bound databases by alias (ledger, offramp, transfer, usersvc), written by the application controller:
 #   ledger: {capability: postgres, contract: v1,
 #            path: mounted/data/<namespace>/shared/binding-ledger/e<N>, mountPath: /bindings/ledger}
 # or binding-<release>-ledger, where products share a namespace.
-# Nothing bound: only the ServiceAccounts and the network fence render. All three or none.
+# Nothing bound: only the ServiceAccounts and the network fence render. All four or none.
 bindings: {}
 
 # Written by the application controller too: topology, application, endpoints and identity. The chart
@@ -290,8 +290,8 @@ vendorStore:
   key: value
 
 # ── Cache ───────────────────────────────────────────────────────────────────────────────────
-# Ping keeps claims, payout records with their double-payment guards, sessions and run-time settings
-# here and nowhere else. The servers are two Applications of bp-valkey-instance in the namespace of the
+# Ping keeps claims, sessions and run-time settings here and nowhere else, and the marks that show that
+# the database of the payouts lost one. The servers are two Applications of bp-valkey-instance in the namespace of the
 # release, ordered before it with `profile: durable`: the profile cache forgets everything at a restart
 # and evicts what it has no room for. The Application of Ping names both in spec.dependsOn, or the fence
 # of the platform keeps their port closed. Without the two names a bound release does not render.
@@ -329,6 +329,8 @@ serviceDefaults:
   cache: false
   # The alias of its database: POSTGRES_BINDING_DIR and the mount /bindings/<alias>.
   database: ""
+  # A closed list (ping.names), here and in each service: what an installation chooses stands under
+  # settings, and a credential is named under vendors.
   env: {}
   # Its generated credentials: variable to name of generatedSecrets.
   secrets: {}
@@ -436,13 +438,17 @@ services:
       limits: {cpu: 500m, memory: 256Mi}
 
   # Payouts. Off: without a provider its code still answers that a payout is under way, though
-  # nobody pays. Turn it on with a provider in vendors, once that is repaired.
+  # nobody pays. Turn it on with a provider in vendors, once that is repaired. The render refuses it on
+  # the main network, see products/ping/README.md, Cache.
   offramp:
     enabled: false
     image: {repository: ghcr.io/openova-io/openova/ping-offramp-service, tag: "", digest: ""}
     port: 3007
     requiredSettings: [SOLANA_RPC_URL, OFFRAMP_TREASURY_USDC_ADDRESS]
     cache: true
+    database: offramp
+    env: *migrations
+    startupSeconds: 300
     calls: [auth, compliance, fx, notify]
     secrets:
       INTERNAL_SERVICE_SECRET: internal

@@ -12,6 +12,11 @@ bindings:
     contract: v1
     path: mounted/data/default/shared/binding-ledger/e1
     mountPath: /bindings/ledger
+  offramp:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-offramp/e1
+    mountPath: /bindings/offramp
   transfer:
     capability: postgres
     contract: v1
