@@ -10,14 +10,19 @@
 #   rolled  as halfway, and the failed upgrade is rolled back, as Flux does by
 #           default: the old chart hands the new login on, so the next upgrade
 #           renews that one too.
+#   again-* as handed, one server for each step: after that step the Job's Pod is
+#           replaced once (its node restarts, it is evicted), so every step of
+#           that Job runs from the first again. The upgrade passes all the same,
+#           and the login changes once.
 #   kept    installed by today's chart: the upgrade changes nothing.
 #   A second upgrade changes nothing in any of them.
 #
 # Real here: helm, kubectl, the API server with RBAC, every command of the Job
 # with the rights of its ServiceAccount, PostgreSQL's password check. Played by
 # this script: CloudNativePG (the Secret, the password of the role), the mirroring
-# controller (the copies), the kubelet (runs the Job's commands, gives an
-# application the Secret as it is when it starts).
+# controller (the copies), the controller that removes ended Jobs, the kubelet
+# (runs the Job's commands, gives an application the Secret as it is when it
+# starts).
 #
 # It downloads the API server, so no workflow runs it; ../login-renewal.sh is the
 # test of each round. Run it again when the Job of login-renewal.yaml changes.
@@ -102,6 +107,7 @@ operator() { # one look of CloudNativePG at the Cluster $1
       metadata: {name: ($n + "-app"), annotations: $a}, stringData: {username: $n, password: $p, dbname: "postgres", host: ($n + "-rw"), port: "5432"}}' \
       | kubectl -n "$NS" create -f - > /dev/null
     echo "$1" >> "$RUN/logins-made"
+    { echo "$pw"; printf %s "$pw" | base64; } >> "$RUN/login-values"
     # The server takes the password a moment later than the Secret is there.
     sleep 1
     sql "do \$\$ begin if not exists (select 1 from pg_roles where rolname = '$1') then create role \"$1\" login; end if; end \$\$; alter role \"$1\" password '$pw'"
@@ -122,6 +128,7 @@ reflector() { # copies while the mark is "true"; taking copies away is left to t
 controllers() {
   while [ ! -e "$RUN/stop" ]; do
     for c in $(kubectl -n "$NS" get clusters -o json | jq -r '.items[].metadata.name'); do operator "$c"; reflector "$c"; done || true
+    echo look >> "$RUN/looks"
     sleep 0.3
   done
 }
@@ -141,14 +148,17 @@ step() { # runs container $2 of the Job $1 as its ServiceAccount
     env -i PATH="$PATH" "${env[@]}" PGHOST=127.0.0.1 PGPORT="$DBPORT" psql "${args[@]}"
   fi
 }
-kubelet() { # runs each new Job; file $RUN/stop-before names a step at which the Job fails
+# Runs each new Job. File $RUN/stop-before names a step at which the Job fails;
+# $RUN/replace-after one after which its Pod is replaced, once: the Job has no
+# result then, and the next turn runs all its steps again.
+kubelet() {
   local job name sa d="$RUN/pod" ok i s now
   while [ ! -e "$RUN/stop" ]; do
     for name in $(kubectl -n "$NS" get jobs -o json | jq -r '.items[] | select(.status.conditions == null) | .metadata.name'); do
       job=$(kubectl -n "$NS" get job "$name" -o json)
       sa=$(jq -r .spec.template.spec.serviceAccountName <<< "$job")
       rm -rf "$d"; mkdir -p "$d/cache"
-      kubectl -n "$NS" get configmap "$name" -o json > "$d/cm"
+      kubectl -n "$NS" get configmap "$(jq -r '.spec.template.spec.volumes[] | select(.configMap) | .configMap.name' <<< "$job")" -o json > "$d/cm"
       for i in mark.json copies.json; do jq -r --arg k "$i" '.data[$k]' "$d/cm" > "$d/$i"; done
       kubectl -n "$NS" create token "$sa" > "$d/token"
       jq -r .data.kubeconfig "$d/cm" | D="$d" S="https://127.0.0.1:$API" yq '.clusters[0].cluster = {"server": strenv(S), "insecure-skip-tls-verify": true}
@@ -162,7 +172,9 @@ kubelet() { # runs each new Job; file $RUN/stop-before names a step at which the
         done
         [ "$i" = 0 ] || { echo "step $s failed" >> "$RUN/job.log"; ok=Failed; break; }
         echo "$s" >> "$RUN/steps"
+        if [ "$(cat "$RUN/replace-after" 2> /dev/null)" = "$s" ]; then rm "$RUN/replace-after"; ok=replaced; break; fi
       done
+      [ "$ok" != replaced ] || continue
       now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       jq -n --arg t "$now" --arg ok "$ok" '{status: ({startTime: $t, conditions: [{type: (if $ok == "Complete" then "SuccessCriteriaMet" else "FailureTarget" end), status: "True", lastTransitionTime: $t},
         {type: $ok, status: "True", lastTransitionTime: $t}]} + (if $ok == "Complete" then {completionTime: $t, succeeded: 1} else {failed: 1} end))}' > "$d/status"
@@ -191,14 +203,27 @@ starts() { kubectl -n "$NS" get deployment "app-$1" -o json | jq -r '.spec.templ
 copies() { kubectl get secrets -A -o json | jq --arg r "$NS/$1-app" '[.items[] | select(.metadata.annotations["reflector.v1.k8s.emberstack.com/reflects"] == $r)] | length'; }
 due() { kubectl -n "$NS" get cluster "$1" -o json | jq -r '.metadata.annotations["openova.io/login-renewal"] // "none"'; }
 made() { grep -cx "$1" "$RUN/logins-made"; }
-left() { kubectl get roles,rolebindings,jobs,serviceaccounts,configmaps -A -o json | jq '[.items[] | select(.metadata.name | endswith("-login-renewal"))] | length'; }
-settle() { sleep 8; }
+left() { kubectl get roles,rolebindings,jobs,serviceaccounts,configmaps -A -o json | jq -r '[.items[] | select(.metadata.name | test("-login-renewal(-mark)?$")) | .kind + "/" + .metadata.name] | join(" ")'; }
+a_day_later() { # the controller that removes a Job which ended, after its ttlSecondsAfterFinished
+  kubectl -n "$NS" get jobs -o json | jq -r '.items[] | select(.status.conditions and .spec.ttlSecondsAfterFinished <= 86400 and .spec.ttlSecondsAfterFinished != null) | .metadata.name' \
+    | xargs -r kubectl -n "$NS" delete job > /dev/null
+}
+looks() { wc -l < "$RUN/looks"; }
+settle() { # until the controllers have looked at every server three times more
+  local until=$(($(looks) + 3))
+  for _ in $(seq 240); do [ "$(looks)" -lt "$until" ] || return 0; sleep 0.5; done
+  echo "the controllers of this test stand still"; exit 1
+}
+touch "$RUN/looks"
+STEPS="mark copies change created login restart done"
+again=(); for s in $STEPS; do again+=("again-$s"); done
+renewed=(handed halfway rolled "${again[@]}")
 
-for s in handed halfway rolled; do chart install "$s" "$RUN/old"; app "$s"; done
+for s in "${renewed[@]}"; do chart install "$s" "$RUN/old"; app "$s"; done
 chart install kept "$CHART"; app kept
 settle
 declare -A old
-for s in handed halfway rolled kept; do old[$s]=$(password "$s"); same "$s: the application logs in before the upgrade" "$(login "$s" "${old[$s]}")" 1; done
+for s in "${renewed[@]}" kept; do old[$s]=$(password "$s"); same "$s: the application logs in before the upgrade" "$(login "$s" "${old[$s]}")" 1; done
 same "handed: copies before the upgrade" "$(copies handed)" 3
 same "kept: copies before the upgrade" "$(copies kept)" 0
 cat > "$RUN/state.jq" <<'JQ'
@@ -209,7 +234,13 @@ state > "$RUN/kept.before"
 
 for s in handed kept; do chart upgrade "$s" "$CHART" || { cat "$RUN/helm.log" "$RUN/job.log"; same "$s: the upgrade" failed passed; }; done
 settle
-same "handed: the steps, in order" "$(tr '\n' ' ' < "$RUN/steps")" "mark copies change created login restart done "
+same "handed: the steps, in order" "$(tr '\n' ' ' < "$RUN/steps")" "$STEPS "
+for s in $STEPS; do
+  echo "$s" > "$RUN/replace-after"
+  got=passed; chart upgrade "again-$s" "$CHART" || got=failed
+  same "again-$s: the upgrade whose Pod is replaced after the step $s" "$got $([ -e "$RUN/replace-after" ] || echo replaced)" "passed replaced"
+  rm -f "$RUN/replace-after"
+done
 echo restart > "$RUN/stop-before"
 got=passed; chart upgrade halfway "$CHART" || got=failed
 same "halfway: the upgrade whose Job stops before the restart" "$got" failed
@@ -224,7 +255,7 @@ chart upgrade rolled "$CHART" || { cat "$RUN/helm.log" "$RUN/job.log"; same "rol
 chart upgrade halfway "$CHART" || { cat "$RUN/helm.log" "$RUN/job.log"; same "halfway: the next upgrade" failed passed; }
 settle
 
-for s in handed halfway rolled; do
+for s in "${renewed[@]}"; do
   new=$(password "$s")
   same "$s: no copy is left" "$(copies "$s")" 0
   same "$s: logins made, the first included" "$(made "$s")" "$([ "$s" = rolled ] && echo 3 || echo 2)"
@@ -236,12 +267,20 @@ done
 same "rolled: the password that was handed on again" "$(login rolled "$handed_again")" refused
 state > "$RUN/kept.after"
 same "kept: the login, the Cluster and the application" "$(diff "$RUN/kept.before" "$RUN/kept.after" && echo unchanged)" unchanged
-same "no object of a renewal is left" "$(left)" 0
+same "left of the renewals: the first Job of the one that stopped, which is complete" "$(left)" Job/halfway-login-renewal-mark
+a_day_later
+same "a day later no object of a renewal is left" "$(left)" ""
+{ cat "$RUN/job.log"
+  for s in "${renewed[@]}"; do helm get all "$s" --namespace "$NS"; done
+  kubectl get jobs,pods,configmaps,roles,clusters,deployments,events -A -o json
+  kubectl get secrets -A -o json | jq '.items[].metadata'; } > "$RUN/open"
+same "no login value in a step's output, an argument, an event or an annotation" \
+  "$(grep -c login-renewal "$RUN/open" | sed 's/^[1-9].*/read/') $(grep -cF -f "$RUN/login-values" "$RUN/open" || true)" "read 0"
 
 steps=$(wc -l < "$RUN/steps")
-for s in handed halfway rolled kept; do old[$s]="$(password "$s") $(starts "$s")"; chart upgrade "$s" "$CHART" || same "$s: the second upgrade" failed passed; done
+for s in "${renewed[@]}" kept; do old[$s]="$(password "$s") $(starts "$s")"; chart upgrade "$s" "$CHART" || same "$s: the second upgrade" failed passed; done
 settle
-for s in handed halfway rolled kept; do same "$s: a second upgrade changes nothing" "$(password "$s") $(starts "$s")" "${old[$s]}"; done
+for s in "${renewed[@]}" kept; do same "$s: a second upgrade changes nothing" "$(password "$s") $(starts "$s")" "${old[$s]}"; done
 same "a second upgrade runs no step" "$(wc -l < "$RUN/steps")" "$steps"
 [ "$rc" = 0 ] || tail -q -n 30 "$RUN/job.log" "$RUN/players.log" | cut -c1-300
 exit "$rc"

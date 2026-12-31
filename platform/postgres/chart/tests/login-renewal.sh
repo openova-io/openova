@@ -54,12 +54,16 @@ render() { # render <case> [<helm argument> ...]
     --api-versions postgresql.cnpg.io/v1 "$@" > "$TMP/$out.out" || { echo "[login-renewal] FAIL $out does not render"; exit 1; }
 }
 JOB='select(.kind == "Job" and .metadata.name == "pg-login-renewal")'
-steps() { yq ea -N "[$JOB | .spec.template.spec | (.initContainers + .containers)[] | .name] | join(\" \")" "$TMP/$1.out"; }
+MARK='select(.kind == "Job" and .metadata.name == "pg-login-renewal-mark")'
+steps() { yq ea -N "[${2:-$JOB} | .spec.template.spec | (.initContainers[], .containers[]) | .name] | join(\" \")" "$TMP/$1.out"; }
 marked() { yq ea -N 'select(.kind == "Cluster") | .metadata.annotations."openova.io/login-renewal" // "none"' "$TMP/$1.out"; }
 rules() { yq ea -N -o=json -I=0 "select(.kind == \"Role\" and .metadata.namespace == \"$2\" and .metadata.name == \"pg-login-renewal\") | .rules[] | [.resources[0], .resourceNames, .verbs]" "$TMP/$1.out"; }
 
 render handed -f "$TMP/handed.yaml"
-same "a login that was handed on: the steps" "$(steps handed)" "mark copies change created login restart done"
+same "a login that was handed on: the steps" "$(steps handed)" "copies change created login restart done"
+same "the step that holds for the old Secret only has a Job of its own, which runs before" \
+  "$(steps handed "$MARK") $(yq ea -N '[select(.kind == "Job" and .metadata.annotations."helm.sh/hook" == "post-upgrade")] | sort_by(.metadata.annotations."helm.sh/hook-weight" | tonumber) | .[].metadata.name' "$TMP/handed.out" | tr '\n' ' ')" \
+  "mark pg-login-renewal-mark pg-login-renewal "
 same "the Cluster holds what is due" "$(marked handed)" u-1
 same "it runs after the upgrade" "$(yq ea -N "$JOB | .metadata.annotations.\"helm.sh/hook\"" "$TMP/handed.out")" post-upgrade
 same "the workloads that read the Secret restart, no other" \
@@ -72,7 +76,7 @@ same "the rights in the server's namespace" "$(rules handed org-acme | sort | tr
 same "no right for the whole cluster" "$(yq ea -N '[select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding")] | length' "$TMP/handed.out")" 0
 
 render halfway -f "$TMP/halfway.yaml"
-same "a renewal that stopped after the change: no second change" "$(steps halfway) $(marked halfway)" "created login done u-1"
+same "a renewal that stopped after the change: no second change" "$(steps halfway "$MARK")$(steps halfway) $(marked halfway)" "created login done u-1"
 same "the rights a stopped renewal left are rendered again, to go with the hook" \
   "$(yq ea -N '[select(.kind == "Role" and .metadata.name == "pg-login-renewal") | .metadata.namespace] | join(" ")' "$TMP/halfway.out")" "org-acme org-other"
 render new

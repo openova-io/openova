@@ -15,23 +15,33 @@ that is not the writer today renews when it is. Without either, nothing of this
 file renders: a new installation, a login that was never copied, and every
 upgrade after the renewal.
 
-The Job runs after the upgrade. Each step is one plain command, and each may run
-again without a second change of the login:
+Two Jobs run after the upgrade, one after the other. Each step is one plain
+command. When the Pod of a Job is replaced (its node restarts, it is evicted),
+every step of that Job runs from the first again, so each must be safe to run
+twice; "again:" says why it is.
+
+The first Job, only where the old Secret still stands:
   mark     the old Secret gets the marks "false" and a label with its own uid.
            The uid is also the patch's precondition: another Secret of that name
-           is refused.
-  copies   every copy found in the render is deleted.
-  change   the Secret with that label is deleted. The new one has no label, so
-           a repeated step finds nothing. CloudNativePG creates the Secret again
+           is refused. Again: the same patch of the same Secret. That holds only
+           while the old Secret stands, so mark has a Job of its own: Helm starts
+           the second Job when the first is complete, and a complete Job does not
+           run again.
+The second Job:
+  copies   every copy found in the render is deleted. Again: they are gone, which
+           is no error, and none comes back, for the source is marked "false".
+  change   the Secret with that label is deleted. CloudNativePG creates it again
            with a new password, without "true", and sets that password on the
-           role.
-  created  waits until the new Secret is there.
+           role. Again: the new one has no label, so nothing is found.
+  created  waits until the new Secret is there. Again: it only reads.
   login    logs in with the new Secret; it is tried again until the server has
-           taken the password.
+           taken the password. Again: it only reads.
   restart  restarts the workloads of the namespace whose pod template names the
-           Secret, so that they read the new one.
+           Secret, so that they read the new one. Again: one more rolling
+           restart, with the same login.
   done     takes the annotation off the Cluster. It is last: whatever fails
-           before it leaves the renewal due.
+           before it leaves the renewal due. Again: an annotation that is gone is
+           no error.
 
 A Job that fails, fails the upgrade. Where Flux then rolls the release back, the
 earlier chart marks the new Secret "true" again; the next upgrade reads that mark
@@ -40,9 +50,10 @@ handed on.
 
 The rights are for this one Secret name, this Cluster and those workloads, and
 in another namespace only to delete the copy that stands there. They are hook
-objects and go with the Job. Those of a Job that failed stay; the next renewal
+objects and go with the Jobs. Those of a Job that failed stay; the next renewal
 renders them again wherever they stand, also where no copy is left, and so takes
-them away.
+them away. A Job that ended is removed after a day in any case: the renewal that
+follows a stopped one has no first Job, so Helm would not remove the old one.
 
 Limits: a server whose upgrade to SEC-616 ran before this file came has no mark
 left; the annotation with the uid of its Secret, set on the Cluster, orders the
@@ -83,10 +94,8 @@ namespace is not restarted.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $mark := dict "name" "mark" "args" (list "patch" "secret" $secret (printf "--namespace=%s" $ns) "--type=merge" "--patch-file=/etc/login-renewal/mark.json") }}
 {{- $steps := list }}
-{{- if $old }}
-{{- $steps = append $steps (dict "name" "mark" "args" (list "patch" "secret" $secret (printf "--namespace=%s" $ns) "--type=merge" "--patch-file=/etc/login-renewal/mark.json")) }}
-{{- end }}
 {{- if $copies }}
 {{- $steps = append $steps (dict "name" "copies" "args" (list "delete" "--filename=/etc/login-renewal/copies.json" "--ignore-not-found" "--wait=false")) }}
 {{- end }}
@@ -98,7 +107,7 @@ namespace is not restarted.
 {{- if $restart }}
 {{- $steps = append $steps (dict "name" "restart" "args" (concat (list "rollout" "restart" (printf "--namespace=%s" $ns)) $restart)) }}
 {{- end }}
-{{- $done := dict "name" "done" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "openova.io/login-renewal-") }}
+{{- $steps = append $steps (dict "name" "done" "args" (list "annotate" "clusters.postgresql.cnpg.io" $instance (printf "--namespace=%s" $ns) "openova.io/login-renewal-")) }}
 {{- $rules := list
   (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $secret) "verbs" (list "get" "list" "patch" "delete"))
   (dict "apiGroups" (list "postgresql.cnpg.io") "resources" (list "clusters") "resourceNames" (list $instance) "verbs" (list "get" "patch")) }}
@@ -189,60 +198,11 @@ subjects:
     name: {{ $name }}
     namespace: {{ $ns }}
 {{- end }}
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: {{ $name }}
-  namespace: {{ $ns }}
-  labels:
-    {{- include "bp-postgres.labels" . | nindent 4 }}
-    app.kubernetes.io/component: login-renewal
-  annotations:
-    {{- include "bp-postgres.loginRenewalHook" "0" | nindent 4 }}
-spec:
-  backoffLimit: 6
-  activeDeadlineSeconds: 840
-  template:
-    metadata:
-      # app.kubernetes.io/instance is this release, which the server's network
-      # policies admit (bp-postgres.admittedReleases).
-      labels:
-        {{- include "bp-postgres.labels" . | nindent 8 }}
-        app.kubernetes.io/component: login-renewal
-    spec:
-      restartPolicy: OnFailure
-      serviceAccountName: {{ $name }}
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65534
-        runAsGroup: 65534
-        seccompProfile:
-          type: RuntimeDefault
-      initContainers:
-        {{- range $steps }}
-        {{- include "bp-postgres.loginRenewalStep" (dict "root" $ "step" . "secret" $secret) | nindent 8 }}
-        {{- end }}
-      containers:
-        {{- include "bp-postgres.loginRenewalStep" (dict "root" . "step" $done) | nindent 8 }}
-      volumes:
-        - name: files
-          configMap:
-            name: {{ $name }}
-        - name: cache
-          emptyDir:
-            sizeLimit: 32Mi
-        - name: kube
-          projected:
-            sources:
-              - serviceAccountToken:
-                  expirationSeconds: 3600
-                  path: token
-              - configMap:
-                  name: kube-root-ca.crt
-                  items:
-                    - {key: ca.crt, path: ca.crt}
+{{- $job := dict "root" . "objects" $name "secret" $secret }}
+{{- if $old }}
+{{ include "bp-postgres.loginRenewalJob" (merge (dict "name" (printf "%s-mark" $name) "weight" "-1" "steps" (list $mark)) $job) }}
+{{- end }}
+{{ include "bp-postgres.loginRenewalJob" (merge (dict "name" $name "weight" "0" "steps" $steps) $job) }}
 {{- end }}
 
 {{- /* The uid of the Secret <instance>-app whose login is to be renewed; empty when none is. A
@@ -269,7 +229,68 @@ helm.sh/hook-weight: {{ . | quote }}
 helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 {{- end -}}
 
-{{- /* One container of the Job: kubectl with the step's arguments, or, for the step without
+{{- /* A Job of the renewal: its steps one after another, the last one as the container. */ -}}
+{{- define "bp-postgres.loginRenewalJob" -}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .name }}
+  namespace: {{ include "bp-postgres.namespace" .root }}
+  labels:
+    {{- include "bp-postgres.labels" .root | nindent 4 }}
+    app.kubernetes.io/component: login-renewal
+  annotations:
+    {{- include "bp-postgres.loginRenewalHook" .weight | nindent 4 }}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 840
+  template:
+    metadata:
+      # app.kubernetes.io/instance is this release, which the server's network
+      # policies admit (bp-postgres.admittedReleases).
+      labels:
+        {{- include "bp-postgres.labels" .root | nindent 8 }}
+        app.kubernetes.io/component: login-renewal
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .objects }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with initial .steps }}
+      initContainers:
+        {{- range . }}
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" $.root "step" . "secret" $.secret) | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      containers:
+        {{- include "bp-postgres.loginRenewalStep" (dict "root" .root "step" (last .steps) "secret" .secret) | nindent 8 }}
+      volumes:
+        - name: files
+          configMap:
+            name: {{ .objects }}
+        - name: cache
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: kube
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+{{- end -}}
+
+{{- /* One container of a Job: kubectl with the step's arguments, or, for the step without
      arguments, psql of the server's own image with the new Secret as its environment. */ -}}
 {{- define "bp-postgres.loginRenewalStep" -}}
 {{- $image := .root.Values.retireGate.image -}}
