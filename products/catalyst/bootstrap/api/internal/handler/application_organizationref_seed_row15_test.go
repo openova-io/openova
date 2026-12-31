@@ -56,12 +56,12 @@ import (
 // fixture that disagrees between the two would not represent any real call.
 func seedForOrg(org string) instances.ApplicationSeed {
 	return instances.ApplicationSeed{
-		Name:       "uatco-openclaw",
+		Name:         "uatco-openclaw",
 		Namespace:    org,
 		Organization: org,
 		Blueprint:    "bp-openclaw",
-		Topology:   "single-region",
-		InstanceID: "inst-abc123",
+		Topology:     "single-region",
+		InstanceID:   "inst-abc123",
 		Labels: map[string]string{
 			"catalyst.openova.io/managed-by":   "catalyst-api",
 			"catalyst.openova.io/organization": org,

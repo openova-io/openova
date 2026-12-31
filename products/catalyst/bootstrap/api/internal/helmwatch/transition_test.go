@@ -2,19 +2,19 @@
 //
 // Background — otech48 incident (2026-05-03):
 //
-//   All 37 bp-* HelmReleases on the Sovereign cluster reached
-//   Ready=True, but the catalyst-api deployment record stayed
-//   status=phase1-watching. The wizard's POST /mint-handover-token
-//   call returned 409 not-handover-ready, blocking the auto-redirect
-//   to the Sovereign Console handover page.
+//	All 37 bp-* HelmReleases on the Sovereign cluster reached
+//	Ready=True, but the catalyst-api deployment record stayed
+//	status=phase1-watching. The wizard's POST /mint-handover-token
+//	call returned 409 not-handover-ready, blocking the auto-redirect
+//	to the Sovereign Console handover page.
 //
-//   Root cause: the watcher's `terminate-on-all-done` gate required
-//   `len(observed) >= MinBootstrapKitHRs`. The chart's
-//   CATALYST_PHASE1_MIN_BOOTSTRAP_KIT_HRS env was hardcoded to 38,
-//   the actual bootstrap-kit cardinality had drifted to 37, so the
-//   gate was permanently unsatisfiable. The watch ran until its
-//   60-minute WatchTimeout fired — 60 minutes too late for the
-//   wizard's redirect.
+//	Root cause: the watcher's `terminate-on-all-done` gate required
+//	`len(observed) >= MinBootstrapKitHRs`. The chart's
+//	CATALYST_PHASE1_MIN_BOOTSTRAP_KIT_HRS env was hardcoded to 38,
+//	the actual bootstrap-kit cardinality had drifted to 37, so the
+//	gate was permanently unsatisfiable. The watch ran until its
+//	60-minute WatchTimeout fired — 60 minutes too late for the
+//	wizard's redirect.
 //
 // Fix: gate terminate-on-all-done on the informer's HasSynced
 // signal instead of the brittle count. The HasSynced signal flips
