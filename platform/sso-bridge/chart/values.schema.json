@@ -6,7 +6,7 @@
     "appRegistration": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["platformNamespaces", "releaseNamespaces", "realmNamespaces"],
+      "required": ["platformNamespaces", "releaseNamespaces"],
       "properties": {
         "platformNamespaces": {
           "description": "Namespaces of the platform that may register sign-in clients in keycloak.realm. Closed list: a new platform namespace is added here by a reviewed change of this chart.",
@@ -24,15 +24,6 @@
           "items": {
             "type": "string",
             "enum": ["flux-system"]
-          }
-        },
-        "realmNamespaces": {
-          "description": "Namespaces whose ConfigMaps may create the realm of an Organization. Closed list: a new platform namespace is added here by a reviewed change of this chart.",
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "enum": ["keycloak"]
           }
         }
       }

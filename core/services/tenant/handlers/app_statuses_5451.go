@@ -82,7 +82,7 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 
 	installed := selectOpenableApps(org.Apps, byID)
 	if len(installed) == 0 {
-		respond.OK(w, map[string]any{"apps": []AppStatus{}})
+		respond.OK(w, map[string]any{"apps": []AppStatus{}, "sign_in": "unknown"})
 		return
 	}
 
@@ -90,9 +90,9 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r, orgID, org.Slug, slugs)
+	statuses, signIn := h.fetchPodStatuses(r, orgID, org.Slug, slugs)
 
-	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses)})
+	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses), "sign_in": signIn})
 }
 
 // selectOpenableApps narrows the Organization's Apps list to the applications

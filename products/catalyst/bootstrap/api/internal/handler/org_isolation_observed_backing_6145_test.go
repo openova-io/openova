@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -337,8 +338,8 @@ func TestObservedIsolationFromCR_VacuityAndValueNotKey_6145(t *testing.T) {
 	seen := map[string]bool{}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := observedIsolationFromCR(statusOf(tc.status)); got != tc.want {
-				t.Fatalf("observedIsolationFromCR() = %q, want %q", got, tc.want)
+			if got := orgstatus.Isolation(statusOf(tc.status)); got != tc.want {
+				t.Fatalf("orgstatus.Isolation() = %q, want %q", got, tc.want)
 			}
 		})
 		seen[tc.want] = true

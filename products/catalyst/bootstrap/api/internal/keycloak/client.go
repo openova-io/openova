@@ -40,6 +40,15 @@ import (
 // concurrent-/pin/issue race (TC-R-089) doesn't surface as a 502.
 var errUserAlreadyExists = errors.New("keycloak: user already exists")
 
+// errAddressNotProven refuses an account whose address nobody proved: whoever
+// made it may be another person than the holder of the address.
+var errAddressNotProven = errors.New("keycloak: the account with this address never proved it: " +
+	"a sovereign-admin confirms or removes the account (runbook 2.13)")
+
+// signedInGroup is the one group a person gets by the sign-in itself, with the
+// code mailed to the address a moment before.
+const signedInGroup = "openova-users"
+
 // Client wraps the Keycloak Admin REST API for the /auth/handover flow.
 type Client struct {
 	addr         string // e.g. "http://keycloak.keycloak.svc:8080"
@@ -70,7 +79,8 @@ func NewWithHTTP(addr, realm, saClientID, saClientSecret string, hc *http.Client
 //
 // On create, emailVerified is set to true and requiredActions is seeded with
 // ["UPDATE_PASSWORD", "CONFIGURE_PASSKEY"]. On find, neither is modified
-// (idempotent).
+// (idempotent), and an account whose address is not verified gets no group but
+// the one of a person who has just proven the address.
 //
 // Returns the Keycloak user ID (UUID string) on success.
 func (c *Client) EnsureUser(ctx context.Context, email, group string) (string, error) {
@@ -103,7 +113,7 @@ func (c *Client) EnsureUser(ctx context.Context, email, group string) (string, e
 	}
 
 	// Try to find existing user by email.
-	userID, err := c.findUserByEmail(ctx, saToken, email)
+	userID, unproven, err := c.findUserByEmail(ctx, saToken, email)
 	if err != nil {
 		return "", fmt.Errorf("keycloak.EnsureUser: find user: %w", err)
 	}
@@ -118,7 +128,7 @@ func (c *Client) EnsureUser(ctx context.Context, email, group string) (string, e
 		// operator (TC-R-089 regression).
 		userID, err = c.createUser(ctx, saToken, email)
 		if errors.Is(err, errUserAlreadyExists) {
-			userID, err = c.findUserByEmail(ctx, saToken, email)
+			userID, unproven, err = c.findUserByEmail(ctx, saToken, email)
 			if err != nil {
 				return "", fmt.Errorf("keycloak.EnsureUser: re-find after 409: %w", err)
 			}
@@ -128,6 +138,10 @@ func (c *Client) EnsureUser(ctx context.Context, email, group string) (string, e
 		} else if err != nil {
 			return "", fmt.Errorf("keycloak.EnsureUser: create user: %w", err)
 		}
+	}
+
+	if unproven && group != signedInGroup {
+		return "", fmt.Errorf("keycloak.EnsureUser: %w", errAddressNotProven)
 	}
 
 	// Add to group.
@@ -232,37 +246,41 @@ func (c *Client) serviceAccountToken(ctx context.Context) (string, error) {
 	return tok.AccessToken, nil
 }
 
-func (c *Client) findUserByEmail(ctx context.Context, saToken, email string) (string, error) {
+// findUserByEmail finds the account with the address, or none ("").
+// unproven says that Keycloak holds the address as not verified.
+func (c *Client) findUserByEmail(ctx context.Context, saToken, email string) (id string, unproven bool, err error) {
 	u := fmt.Sprintf("%s/admin/realms/%s/users?email=%s&exact=true",
 		c.addr, c.realm, url.QueryEscape(email))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+saToken)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("keycloak: GET users: %w", err)
+		return "", false, fmt.Errorf("keycloak: GET users: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("keycloak: GET users %d: %s", resp.StatusCode, body)
+		return "", false, fmt.Errorf("keycloak: GET users %d: %s", resp.StatusCode, body)
 	}
 
 	var users []struct {
-		ID string `json:"id"`
+		ID            string `json:"id"`
+		EmailVerified *bool  `json:"emailVerified"`
 	}
 	if err := json.Unmarshal(body, &users); err != nil {
-		return "", fmt.Errorf("keycloak: decode users: %w", err)
+		return "", false, fmt.Errorf("keycloak: decode users: %w", err)
 	}
 	if len(users) == 0 {
-		return "", nil
+		return "", false, nil
 	}
-	return users[0].ID, nil
+	verified := users[0].EmailVerified
+	return users[0].ID, verified != nil && !*verified, nil
 }
 
 func (c *Client) createUser(ctx context.Context, saToken, email string) (string, error) {

@@ -97,6 +97,10 @@ describe('subOrgRowFromRecord', () => {
     expect(row.status).toBe('active')
   })
 
+  it('keeps the reason why an Organization is not ready', () => {
+    expect(subOrgRowFromRecord({ ...record, lastError: 'why' }).lastError).toBe('why')
+  })
+
   // #3378 badge-fidelity regression: an Internal org must badge what the feed
   // reports (kind/tier/billing from the spec, isolation as MEASURED), NOT a
   // hardcoded customer/real/vcluster. The 'namespace' here is the measured
