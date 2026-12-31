@@ -78,6 +78,7 @@ A product of an Organization sends its own notices with its own service account;
 - **Scaling.** Two replicas; the worker takes notices with row locks, so more replicas share the work. The database has one instance.
 - **Regions.** One installation in the primary region. The console of the other region calls the same Service name over the cluster mesh; the stub is `services.notification` of [bp-catalyst-edge-routes](../catalyst-edge-routes).
 - **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again), the notice types of the products (each product registers them again at its start) and the record of past notices.
+- **A deleted Organization.** Its notices, notice types, caller names and counters go when the organization-controller's event of the deletion arrives, also when it arrives again or late. While NATS or Valkey does not answer the removal waits and is repeated for up to 14 days; the log says so with the Organization's name.
 - **New vault key.** Add `notification-vault-<id>` to `generatedSecrets` and the id to `vaultKeys.ids`; when it is mounted set `vaultKeys.current`; remove the old id after 15 minutes.
 
 ## Tests

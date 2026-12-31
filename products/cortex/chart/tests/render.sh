@@ -28,6 +28,9 @@
 #    not an http address, a schedule on an upload source, a schedule that is not five numeric
 #    fields in range, a range that starts past its end, and a scheduled source whose id is not
 #    one or is named twice. A missing Organization is never refused.
+# L  helm lint passes for the defaults, for the bound values with scheduled sources, and for the same
+#    with the fetch Jobs' Cilium deny; there every network rule renders once. helm template cuts its
+#    output at each separator, also at one with text behind it, so only the lint shows that text.
 # G  Without a realm no sign-on client renders; without a host neither the client nor the route.
 set -euo pipefail
 CHART=${1:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -222,6 +225,19 @@ check "S6 a release name of 36 characters fits: the CronJob name is 52" \
   test "$(helm template "$R36" "$CHART" -f "$CI" --set-json "sources=$SRC" | yq ea '[select(.kind == "CronJob") | .metadata.name | length] | join(" ")')" = "52 52"
 long() { ! helm template "${R36}x" "$CHART" -f "$CI" --set-json "sources=$SRC" >/dev/null 2>"$TMP/err" && grep -q -F "$1" "$TMP/err"; }
 check "S6 a release name of 37 characters is refused" long "is longer than 52 characters; a release name of at most 36 fits"
+
+echo "L  lint"
+lints() { helm lint "$@" >"$TMP/lint" 2>&1 || { cat "$TMP/lint"; return 1; }; }
+check "L1 the defaults" lints "$CHART"
+check "L2 bound, with scheduled sources" lints "$CHART" -f "$CI" --set-json "sources=$SRC"
+# helm lint takes no --api-versions: a copy of the chart answers the one question for cilium.io/v2 with yes.
+cp -R "$CHART" "$TMP/served"
+sed -i 's|\.Capabilities\.APIVersions\.Has "cilium\.io/v2"|true|' "$TMP/served/templates/networkpolicy.yaml"
+check "L3 the copy renders the Cilium deny" \
+  test "$(helm template x "$TMP/served" | yq ea '[select(.kind == "CiliumNetworkPolicy") | .metadata.name] | join(" ")')" = "x-fetch-deny"
+check "L3 bound, with scheduled sources and the Cilium deny" lints "$TMP/served" -f "$CI" --set-json "sources=$SRC"
+check "L4 every network rule of that release renders once" \
+  test "$(helm template x "$CHART" -f "$CI" --set-json "sources=$SRC" --api-versions cilium.io/v2 | yq ea '[select(.kind == "NetworkPolicy" or .kind == "CiliumNetworkPolicy") | .metadata.name] | sort | join(" ")')" = "x-egress x-fetch x-fetch-deny x-schedule"
 
 echo "R  refusals"
 check "R1 one alias bound alone" refused "bindings.originals is missing or not a map" --set bindings.originals=null

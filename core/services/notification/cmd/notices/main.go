@@ -115,19 +115,22 @@ func run(ctx context.Context, getenv func(string) string) error {
 	if err != nil {
 		return fmt.Errorf("catalogue: %w", err)
 	}
+	limits, channels := quota.New(limiter, cfg.Limits, system), newChannels(cfg, texts, system)
 	s := newService(database, parts{
 		Callers:   caller.NewTokens(cfg.Caller, reviewer, registry, system),
 		Registry:  registry,
-		Quota:     quota.New(limiter, cfg.Limits, system),
+		Quota:     limits,
 		Catalogue: texts,
 		Vault:     keys,
-		Channels:  newChannels(cfg, texts, system),
+		Channels:  channels,
 		Events:    outgoing,
 		Signals:   signals,
 		Clock:     system,
 		Source:    cfg.EventSource,
 		Bounces:   cfg.Mail.BounceDomain,
 	})
+	gone := newLeaving(database, system, cfg.EventSource, limits, channels)
+	s.follow = func(ctx context.Context) { gone.follow(ctx, outgoing) }
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -195,6 +198,7 @@ type service struct {
 	handler    http.Handler
 	dispatcher *dispatch.Dispatcher
 	path       *path
+	follow     func(context.Context) // consumes events until its context ends; nil: none
 	reports    *report.Receiver
 	// reportsFrom is the mail server's way in; nil: no report arrives.
 	reportsFrom net.Listener
@@ -260,6 +264,13 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 		defer work.Done()
 		s.path.watch(working)
 	}()
+	if s.follow != nil {
+		work.Add(1)
+		go func() {
+			defer work.Done()
+			s.follow(working)
+		}()
+	}
 	if s.reportsFrom != nil {
 		work.Add(1)
 		go func() {
@@ -349,19 +360,27 @@ func (p *path) watch(ctx context.Context) {
 	if p.probe == nil {
 		return
 	}
-	for pause := p.first; ; pause = min(2*pause, probeMax) {
+	repeat(ctx, p.first, "the path to the parent is closed", func() error {
 		attempt, cancel := context.WithTimeout(ctx, probeTimeout)
-		err := p.probe.Probe(attempt)
-		cancel()
-		if err == nil {
-			p.open.Store(true)
-			slog.Info("the path to the parent is open")
+		defer cancel()
+		if err := p.probe.Probe(attempt); err != nil {
+			return err
+		}
+		p.open.Store(true)
+		slog.Info("the path to the parent is open")
+		return nil
+	})
+}
+
+// repeat runs do until it succeeds or ctx ends, with a growing pause after each
+// failure, which it logs as failed.
+func repeat(ctx context.Context, first time.Duration, failed string, do func() error) {
+	for pause := first; ; pause = min(2*pause, probeMax) {
+		err := do()
+		if err == nil || ctx.Err() != nil {
 			return
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		slog.Warn("the path to the parent is closed", "error", err, "again", pause.String())
+		slog.Warn(failed, "error", err, "again", pause.String())
 		select {
 		case <-ctx.Done():
 			return

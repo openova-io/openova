@@ -18,6 +18,7 @@ switched to it; until then the console uses it only in mode `parent`.
 |---|---|---|
 | Delivery | At least once: a transactional outbox in the service's own PostgreSQL, a dispatcher with a lease, and an idempotent receiver at the parent (the caller's id plus the notice's key) | A process may die between the send and the note of the send. A second mail with the same code does no harm, a lost code locks a user out |
 | Coupling | Asynchronous for the caller: `POST /v1/notices` answers after the write, the state is read by id | The mail server's answer time must not hold the sign-in page |
+| A deleted Organization, an erased person | The service's part of a saga by choreography: a durable consumer for each event, at least once; each step and its counters in one transaction; the time of the event is the limit of what goes | A step cut in the middle ends the same when the event comes again, and an old event cannot touch a newer Organization of the same name |
 | Two Sovereigns | The child calls the parent over HTTPS with a token of its own issuer; the parent verifies it against the key set registered for exactly that child | No shared secret between two Sovereigns, and one child cannot speak for another |
 | Inside one Sovereign | Projected service-account tokens with the audience `notification`, checked by TokenReview | No static token exists |
 | A product's notice type | An immutable version per definition; a notice keeps the version it was taken with | A product changes its text while notices wait; none may leave with values of one version and the text of another |
@@ -42,6 +43,17 @@ limit for each child, and an open relay after one mistake).
   removed version goes with the next registration of its Organization, an hour later at the
   earliest and when no notice needs it any more. The name of a caller without a type goes when
   another caller needs the room. Neither holds a recipient or a value.
+- When an Organization is deleted (`catalyst.tenant.deleted`), the notices, types and names of its
+  callers and their counters go with it. Only the event of the organization-controller counts: the
+  tenant service sends the same type for an order, which can have the name of an Organization that
+  is not its own. Only what is older than the deletion goes, so an
+  Organization that takes the name later keeps what it sends and registers itself.
+- When a person is erased (`catalyst.erasure.requested.v1`), every notice to the address goes, with
+  its hash, and the service answers what it removed. The request carries a digest, never the
+  address: it finds a person to whom a notice of the last 7 days went. Older notices alone hold
+  only a keyed hash, which the digest cannot name, and go after 90 days. The answer names the
+  copies a parent Sovereign still holds; passing the erasure on to the parent is not built yet.
+- An event that has not left yet outlives its notice. It names ids and states, no person.
 
 ## Surface and fences
 

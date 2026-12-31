@@ -281,7 +281,7 @@ func (p *Postgres) Claim(ctx context.Context, k Kind, limit int, lease time.Dura
 			UPDATE outbox SET lease_token = $4, attempts = attempts + 1,
 			  leased_until = clock_timestamp() + $5::bigint * interval '1 millisecond'
 			FROM due WHERE outbox.id = due.id
-			RETURNING outbox.id, outbox.notice_id, outbox.attempts, outbox.subject, outbox.event_id, outbox.payload,
+			RETURNING outbox.id, COALESCE(outbox.notice_id, ''), outbox.attempts, outbox.subject, outbox.event_id, outbox.payload,
 			  outbox.leased_until`,
 			string(k), now, limit, token, lease.Milliseconds())
 		if err != nil {
@@ -505,6 +505,9 @@ func (p *Postgres) Purge(ctx context.Context) (int, error) {
 			(SELECT caller_id, key FROM idempotency_keys WHERE expires_at <= $1 LIMIT $2 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM notices WHERE id IN
 			(SELECT id FROM notices WHERE delete_at <= $1 LIMIT $2 FOR UPDATE SKIP LOCKED)`,
+		// what DeleteNotices and Erase left to be published
+		`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE notice_id IS NULL
+			AND done_at <= $1::timestamptz - interval '7 days' LIMIT $2 FOR UPDATE SKIP LOCKED)`,
 	} {
 		for {
 			res, err := p.db.ExecContext(ctx, query, now, batch)
@@ -526,19 +529,20 @@ func (p *Postgres) Purge(ctx context.Context) (int, error) {
 
 // envelope is a CloudEvents 1.0 event in its JSON form.
 type envelope struct {
-	SpecVersion     string            `json:"specversion"`
-	ID              string            `json:"id"`
-	Type            string            `json:"type"`
-	Source          string            `json:"source"`
-	Subject         string            `json:"subject,omitempty"` // the Organization's slug
-	Time            time.Time         `json:"time"`
-	DataContentType string            `json:"datacontenttype"`
-	Data            map[string]string `json:"data"`
+	SpecVersion     string    `json:"specversion"`
+	ID              string    `json:"id"`
+	Type            string    `json:"type"`
+	Source          string    `json:"source"`
+	Subject         string    `json:"subject,omitempty"` // the Organization's slug
+	Time            time.Time `json:"time"`
+	DataContentType string    `json:"datacontenttype"`
+	Data            any       `json:"data"`
 }
 
 // addEvent adds an event row and wakes the dispatchers. The data names ids,
-// states and reasons only: never a recipient, a value or a text.
-func (p *Postgres) addEvent(ctx context.Context, tx *sql.Tx, noticeID string, c caller.Caller, subject string, now time.Time, data map[string]string) error {
+// states, reasons and counts only: never a recipient, a value or a text. An event
+// about no single notice has an empty noticeID.
+func (p *Postgres) addEvent(ctx context.Context, tx *sql.Tx, noticeID string, c caller.Caller, subject string, now time.Time, data any) error {
 	id, err := NewID(now)
 	if err != nil {
 		return err
@@ -560,7 +564,7 @@ func (p *Postgres) addEvent(ctx context.Context, tx *sql.Tx, noticeID string, c 
 		return errors.New("store: encode an event")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (notice_id, kind, subject, event_id, payload, next_attempt_at)
-		VALUES ($1, 'event', $2, $3, $4, $5)`, noticeID, subject, id, payload, now); err != nil {
+		VALUES (NULLIF($1, ''), 'event', $2, $3, $4, $5)`, noticeID, subject, id, payload, now); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, '')`, workDue)
