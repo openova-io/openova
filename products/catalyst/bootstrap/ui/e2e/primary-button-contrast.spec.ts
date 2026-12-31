@@ -152,7 +152,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     await email.fill('person@example.com')
     await page.getByTestId('pin-modal-submit-email').click()
-    await expectReadableHint(dialog.getByText('We sent a 6-digit PIN to'), 'where the code went')
+    await expectReadableHint(dialog.getByText('We sent a 6-digit code to'), 'where the code went')
     await expectReadableHint(dialog.getByText('check your spam folder'), 'how long the code lives')
   })
 
