@@ -120,6 +120,9 @@ spec:
   visibility: listed
   class: data-service
   lifecycle: supported
+  # An agent that is limited to one project may install it: every object of the chart is called after its
+  # Application (chart/tests/agent-installable.sh proves it; docs/RUNBOOKS.md 3.4).
+  agentInstallable: true
   storefront:
     sold: false
   # Implements capability postgres, contract v1 (platform/_capabilities/postgres.yaml): a
@@ -199,6 +202,7 @@ spec:
             type: string
             enum: [singleton, active-hot-standby]
             default: singleton
+            x-catalyst-agent-settable: false # it follows the placement: a switch back takes the standby away
             description: |
               singleton = single-instance Cluster (no cross-region HA).
               active-hot-standby = multi-instance Cluster with synchronous

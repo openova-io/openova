@@ -1884,6 +1884,27 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets the number of instances: an integer that this schema declares under `properties` with the name `replicas` or `instances`. Any other parameter, of whatever type, opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value, and where the value decides nothing that a person of the Organization decides: the agent writes into it whatever the schema allows. The key counts for an Application once it runs a version whose schema has it. `x-catalyst-agent-settable: false` closes a count of instances to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook, no Pod with access to its host, no `NodePort` or `LoadBalancer` Service and no route without a host. Flux gives a release every live object of a name it renders, and removes it with the release. The releases of an Application that carries the mark of a project set `disableTakeOwnership` and fail instead; that does not cover the objects of a chart's hooks, so the names stay the first condition. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed. It holds for the version the Blueprint in the cluster carries: the agent installs no other version that the catalog serves.
+
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
 The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:
@@ -3043,7 +3064,7 @@ Common failure modes + first-look diagnostics, condensed from 18 documented inci
 
 **Phase 1 timed out but the Sovereign converged on its own (#6795 / #6799).** The record reads `status=failed`, `phase1Outcome=timeout`, yet both clusters are alive, the bootstrap-kit HelmReleases are Ready and `https://console.<sovereign-fqdn>/` answers 200 (hw307, 2026-09-02). When the cloud is intact and only convergence was late, use the re-watch: `POST /api/v1/deployments/{id}/phases/phase1-watch/retry`. It re-attaches only the HelmRelease watcher (no `tofu`, no cloud writes) and, on convergence, flips the record to `ready` and fires the handover exactly as the first-run watch does. Do not re-run `tofu apply` (a Phase-0 retry) on a converged Sovereign: on kom4dc the NAT-EIP rotation leaves region B's SNAT rule + EIP outside tofu state, so the re-apply plans additions and fails `VPC.20xx` while the record stays `failed`. The re-watch answers 409 with the reason when a watch is already attached, the record is adopted, Phase 0 produced no result, or no kubeconfig exists on the PVC.
 
-**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
+**`ready` means every region (#7902).** On a deployment with more than one region, the record stays `phase1-watching` (substate `waiting-for-every-region`) after the primary region's releases are installed. The parent starts its cross-region work at that moment (mesh, database Secrets, admin Secrets, database pair), waits for it to land, and then watches every region that reported in, the primary too, with the Phase-1 watcher. The record becomes `ready`, and the hand-over fires, only when one List of every region, taken together, reads every region as having applied its current desired state (the Kustomizations `bootstrap-kit`, `provider-pack` and `provider-compositions`; a region of a release that has no `provider-compositions` yet is not held for it) with every `bp-*` release installed; suspended releases do not count. The wait is `CATALYST_PHASE1_REGION_GATE_BUDGET` (default 90m; a region's watch runs on while its count of installed releases still rises, never past twice the budget). A wait that ends short gives `status=failed`, `phase1Outcome=timeout` and an `error` that names each region and the releases it is short of. Nothing is torn down: the regions keep converging, and the re-watch above re-evaluates. A declared region that never reported in (no kubeconfig) is not part of this wait; the record says `standby-region-absent` for it.
 
 ### 7.4 Failure decision tree
 

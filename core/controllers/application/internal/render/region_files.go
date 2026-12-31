@@ -71,6 +71,10 @@ type Identity struct {
 	// IDPHint — the realm's identity-provider alias a client appends as
 	// kc_idp_hint so the user signs in silently with their console session.
 	IDPHint string
+	// MemberGroup — in a realm that several Organizations share, the group of
+	// this Organization there, as the groups claim names it. Empty in a realm
+	// of the Organization's own.
+	MemberGroup string
 }
 
 // WithTopologyContract returns a COPY of values carrying
@@ -115,6 +119,9 @@ func WithTopologyContract(values map[string]interface{}, c TopologyContract) map
 		id := map[string]interface{}{"realm": c.Identity.Realm, "issuerURL": c.Identity.IssuerURL}
 		if c.Identity.IDPHint != "" {
 			id["idpHint"] = c.Identity.IDPHint
+		}
+		if c.Identity.MemberGroup != "" {
+			id["memberGroup"] = c.Identity.MemberGroup
 		}
 		ns["identity"] = id
 	}
