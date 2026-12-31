@@ -39,7 +39,9 @@ spec:
     mode: supplied
     # Whether the identity address of this cloud lets a user make and end a key
     # of its own is not measured, so the pack does not claim it. The measurement
-    # (docs/RUNBOOKS.md 2.37) asks that address first.
+    # (docs/RUNBOOKS.md 2.37) asks that address first. Each installation of this
+    # cloud has an identity address of its own, and a record counts only where that
+    # is the address it names.
     ownKey: {api: none, keysPerIdentity: 2, keyIdField: access_key, keySecretField: secret_key}
     # The console's address belongs to the installation (CLOUD_ACCESS_KEYS_URL).
     console:

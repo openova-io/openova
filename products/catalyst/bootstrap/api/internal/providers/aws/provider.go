@@ -67,10 +67,11 @@ type Provider struct {
 	destroy func(ctx context.Context, req provisioner.Request, events chan<- provisioner.Event) error
 	// client sends the signed requests. A test replaces it.
 	client *http.Client
-	// sts, iam and ec2 return the base address of the service; a test points them
-	// at its own server.
+	// sts, iam, s3 and ec2 return the base address of the service; a test points
+	// them at its own server.
 	sts func() string
 	iam func() string
+	s3  func() string
 	ec2 func(region string) string
 	// now is the clock the signatures are dated with.
 	now func() time.Time
@@ -87,6 +88,7 @@ func New() *Provider {
 		client: &http.Client{Timeout: 30 * time.Second},
 		sts:    func() string { return stsEndpoint },
 		iam:    func() string { return iamEndpoint },
+		s3:     func() string { return s3Endpoint },
 		ec2:    func(region string) string { return "https://ec2." + region + ".amazonaws.com" },
 		now:    time.Now,
 		wait:   waitFor,

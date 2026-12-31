@@ -100,6 +100,50 @@ func TestCandidateIsNoManager(t *testing.T) {
 	}
 }
 
+// TestIdentityAddress: one address in one form, however the installation wrote it,
+// and none where there is none.
+func TestIdentityAddress(t *testing.T) {
+	for given, want := range map[string]string{
+		"https://iam.cloud.test/v3":     "https://iam.cloud.test",
+		"https://IAM.cloud.test/v3/":    "https://iam.cloud.test",
+		" https://iam.cloud.test:8443 ": "https://iam.cloud.test:8443",
+		"https://cloud.test/iam/v3":     "https://cloud.test/iam",
+		"http://iam.cloud.test/v3":      "",
+		"iam.cloud.test":                "",
+		"":                              "",
+	} {
+		creds := probeCreds()
+		creds.Raw[authURLKey] = given
+		if got, err := candidate().IdentityAddress(creds); got != want || (err != nil) != (want == "") {
+			t.Errorf("%q: %q, %v", given, got, err)
+		}
+	}
+}
+
+// TestAnswerToCall: each kind is one read at its own service, and a refusal is
+// told as that service gave it.
+func TestAnswerToCall(t *testing.T) {
+	const api, obs = `!401 {"error_code":"APIGW.0301"}`, `!403 <Error><Code>InvalidAccessKeyId</Code><Message>AKPROBE</Message></Error>`
+	for kind, c := range map[string]struct{ path, body, off, said string }{
+		"identity": {"/vpcs", `{"vpcs":[]}`, api, "401 APIGW.0301"},
+		"machines": {"/cloudservers/detail", `{"servers":[]}`, api, "401 APIGW.0301"},
+		"storage":  {"/", buckets("b"), obs, "403 InvalidAccessKeyId"},
+	} {
+		// Every other path answers 404.
+		fakeCloud(t, map[string]string{c.path: c.body})
+		if ok, said, err := candidate().AnswerToCall(context.Background(), probeCreds(), kind); !ok || said != "200" || err != nil {
+			t.Errorf("%s: %v, %q, %v", kind, ok, said, err)
+		}
+		fakeCloud(t, map[string]string{c.path: c.off})
+		if ok, said, err := candidate().AnswerToCall(context.Background(), probeCreds(), kind); ok || said != c.said || err != nil {
+			t.Errorf("%s, refused: %v, %q, %v", kind, ok, said, err)
+		}
+	}
+	if _, _, err := candidate().AnswerToCall(context.Background(), probeCreds(), "database"); err == nil {
+		t.Error("a kind that is not known is taken")
+	}
+}
+
 func TestCandidateInspect(t *testing.T) {
 	one := func(more string) [2]string {
 		return [2]string{"200", `{"credential":{"user_id":"u1","access":"AKPROBE","status":"active"` + more + `}}`}

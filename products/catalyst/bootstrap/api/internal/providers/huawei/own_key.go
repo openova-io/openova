@@ -6,8 +6,8 @@
 //
 // Nobody ran them on the cloud that this pack is measured on, so the adapter is
 // no providers.OwnKeyManager and the pack says ownKey.api: none. The one caller
-// is the measurement (sovereign-ops measure-cloud-key), with a key of the gate's
-// own. When it has ended well, the adapter takes these methods as its own.
+// is the measurement (sovereign-ops measure-cloud-key), with two keys made for it.
+// When it has ended well, the adapter takes these methods as its own.
 //
 // The address is the identity address of the installation, the credential key
 // cloud_auth_url (its spec.api.authURL). It is never guessed: every host name
@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minio/minio-go/v7"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
@@ -71,6 +72,52 @@ func (p *Provider) OwnKeysPublished(ctx context.Context, creds providers.Provide
 
 // ownKeys is the candidate. Its probe is the adapter's own.
 type ownKeys struct{ *Provider }
+
+// IdentityAddress implements providers.OwnKeyManager: the address that every call
+// on a key goes to.
+func (o ownKeys) IdentityAddress(creds providers.ProviderCreds) (string, error) {
+	return identityRoot(creds)
+}
+
+// AnswerToCall implements providers.OwnKeyManager. The machines are the list of
+// one server of the project, the storage is the list of the buckets.
+func (o ownKeys) AnswerToCall(ctx context.Context, creds providers.ProviderCreds, call string) (bool, string, error) {
+	switch call {
+	case providers.CallIdentity:
+		return o.AnswerToKey(ctx, creds)
+	case providers.CallMachines, providers.CallStorage:
+	default:
+		return false, "", fmt.Errorf("huawei: %q is no kind of call", call)
+	}
+	hw, err := credsFromProviderCreds(creds)
+	if err != nil {
+		return false, "", err
+	}
+	if call == providers.CallStorage {
+		_, err := listBuckets(ctx, httpClientFor(hw).Transport, hw, hw.Region)
+		if err == nil {
+			return true, "200", nil
+		}
+		var said minio.ErrorResponse
+		if !errors.As(err, &said) || said.StatusCode == 0 {
+			return false, "", fmt.Errorf("huawei: the object storage did not answer: %w", err)
+		}
+		answer := fmt.Sprint(said.StatusCode)
+		if answerCode.MatchString(said.Code) {
+			answer += " " + said.Code
+		}
+		return false, answer, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/%s/cloudservers/detail?limit=1", endpointFor("ecs", hw.Region, hw.Domain), hw.ProjectID), nil)
+	if err != nil {
+		return false, "", fmt.Errorf("huawei: build the read of the machines: %w", err)
+	}
+	status, body, err := send(req, hw, nil)
+	if err != nil {
+		return false, "", err
+	}
+	return status == http.StatusOK, answerOf(status, body), nil
+}
 
 // AnswerToKey implements providers.OwnKeyManager with the request of ProbeKey.
 func (o ownKeys) AnswerToKey(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
@@ -229,6 +276,17 @@ func answered(method string, status int, body []byte) error {
 	return &providers.OwnKeyError{Kind: kind, Said: fmt.Sprintf("huawei: %s of the access keys: %s (status %d)", method, code, status)}
 }
 
+// identityRoot is the identity address of the installation without its version:
+// https, a lower-case host, no slash at the end. It is never guessed.
+func identityRoot(creds providers.ProviderCreds) (string, error) {
+	base, err := url.Parse(strings.TrimSpace(creds.Get(authURLKey)))
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return "", fmt.Errorf("huawei: %s is no https address: it is the identity address of the installation, and none is guessed; the call is refused before any request", authURLKey)
+	}
+	path := strings.TrimSuffix(strings.TrimRight(base.Path, "/"), "/v3")
+	return base.Scheme + "://" + strings.ToLower(base.Host) + strings.TrimRight(path, "/"), nil
+}
+
 // identityCall sends one signed call to the identity address and returns the
 // status and the body of the answer. A call goes out once.
 func identityCall(ctx context.Context, creds providers.ProviderCreds, method, path string, in any) (int, []byte, error) {
@@ -236,9 +294,9 @@ func identityCall(ctx context.Context, creds providers.ProviderCreds, method, pa
 	if err != nil {
 		return 0, nil, err
 	}
-	base, err := url.Parse(strings.TrimSpace(creds.Get(authURLKey)))
-	if err != nil || base.Scheme != "https" || base.Host == "" {
-		return 0, nil, fmt.Errorf("huawei: %s is no https address: it is the identity address of the installation, and none is guessed; the call is refused before any request", authURLKey)
+	root, err := identityRoot(creds)
+	if err != nil {
+		return 0, nil, err
 	}
 	// The keys belong to the user, not to a project.
 	hw.ProjectID = ""
@@ -248,7 +306,6 @@ func identityCall(ctx context.Context, creds providers.ProviderCreds, method, pa
 			return 0, nil, err
 		}
 	}
-	root := base.Scheme + "://" + base.Host + strings.TrimSuffix(strings.TrimSuffix(base.Path, "/"), "/v3")
 	req, err := http.NewRequestWithContext(ctx, method, root+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, fmt.Errorf("huawei: build the request to the identity address: %w", err)

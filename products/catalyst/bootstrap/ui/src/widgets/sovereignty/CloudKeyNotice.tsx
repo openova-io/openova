@@ -97,7 +97,7 @@ function wordsOf(view: CloudKeyView, n: CloudKeyNoticeData): Words {
     case 'use-unreadable':
       return { title: 'Does anything else use the old cloud key?', ask: `This Sovereign runs on its new key. It could not prove that the old key${ending(n)} is unused, because ${cloud} does not tell when it was last used. If nothing else uses it, say so here and the Sovereign ends it by itself.` }
     case 'cloud-not-measured':
-      return { title: 'The old cloud key stays valid for now', ask: `This Sovereign runs on its new key. It does not end the old key${ending(n)} yet, because it is not known how ${cloud} behaves when a key is ended. An upgrade brings that, and the Sovereign then ends the key by itself. Nothing is asked of you.` }
+      return { title: 'The old cloud key stays valid for now', ask: `This Sovereign runs on its new key. It does not end the old key${ending(n)} yet, because no measurement of this cloud shows how ${cloud} behaves when a key is ended. It ends the key only by such a measurement, and there may never be one that allows it. Nothing is asked of you.` }
     case 'end-refused':
       return { title: 'The old cloud key could not be ended', ask: `This Sovereign runs on its new key, but ${cloud} did not let it end the old one.` }
     case 'first-key-still-valid':

@@ -553,7 +553,7 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	}
 	// Nothing stands in for the measurement, the owner's word neither: without it
 	// nobody knows what the switch-off does or how to read its proof.
-	if why := c.pack.Measured.Why(c.now()); why != "" {
+	if why, _ := c.unmeasured(ctx, s.Credentials); why != "" {
 		return &ckPause{until: hour, reason: whyUnmeasured, keyID: s.FirstKeyID,
 			detail: "the old key is not switched off and stays valid: " + why}
 	}
@@ -744,7 +744,7 @@ func (c *ckRun) switchOff(ctx context.Context) error {
 			return c.leaveAlone(ctx, m, why)
 		}
 		if err := c.change(ctx, "own-key-disable", s.Credentials, s.FirstKeyID); err != nil {
-			if ckCode(err) < codeUnsupported {
+			if ckCode(err) < codeUnsupported && !errors.Is(err, errUnmeasured) {
 				return err
 			}
 			s.DisableIntentAt = "" // The cloud changed nothing.
@@ -830,7 +830,7 @@ func (c *ckRun) delete(ctx context.Context) error {
 	}
 	// A key that was switched off before the measurement was asked for, or whose
 	// record is gone, works again until there is one.
-	if why := c.pack.Measured.Why(c.now()); why != "" {
+	if why, _ := c.unmeasured(ctx, s.Credentials); why != "" {
 		if err := c.switchOn(ctx); err != nil {
 			return ops.Transient(fmt.Errorf("the old key is not to be ended (%s) and could not be switched on again: %w", why, err))
 		}
@@ -882,6 +882,9 @@ func (c *ckRun) delete(ctx context.Context) error {
 		return c.leaveAlone(ctx, m, why)
 	}
 	if err := c.change(ctx, "own-key-delete", s.Credentials, s.FirstKeyID); err != nil && ckCode(err) != codeNoKey {
+		if errors.Is(err, errUnmeasured) {
+			return noCall(err)
+		}
 		if ckCode(err) < codeUnsupported {
 			return err // It may be deleted: the next run reads the list.
 		}

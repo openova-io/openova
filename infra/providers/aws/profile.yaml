@@ -50,7 +50,8 @@ spec:
     # The user of a supplied key makes, switches off and deletes a key of its
     # own (README.md, the rights); this cloud lets one user hold two keys.
     # `measured` is missing: nobody measured this cloud yet, so a Sovereign makes
-    # its new key and leaves the first one valid (docs/RUNBOOKS.md 2.37).
+    # its new key and leaves the first one valid (docs/RUNBOOKS.md 2.37). A record
+    # counts only on the cloud whose identity address it names.
     ownKey: {api: caller, keysPerIdentity: 2, keyIdField: aws_access_key, keySecretField: aws_secret_key}
     console:
       accessKeysURL: https://console.aws.amazon.com/iam/home#/security_credentials

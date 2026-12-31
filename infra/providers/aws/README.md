@@ -117,7 +117,9 @@ the same user, moves every reader to it, waits until the first one is no longer
 used, switches it off, and deletes it after seven days. The last two come only
 when `spec.identity.ownKey.measured` of `profile.yaml` records how this cloud
 behaves with a key that is ended (`docs/RUNBOOKS.md` 2.37); until then the first
-key stays valid and the console says why. It needs a user with one key: the
+key stays valid and the console says why. The user of a measurement needs the six
+rights too, and two that only read, one for each other kind of call:
+`ec2:DescribeRegions` and `s3:ListAllMyBuckets`. The replacement needs a user with one key: the
 cloud lets a user hold two. Without the rights, with the account's root
 or with a role's session nothing is changed, and the console asks the owner for a
 new key.

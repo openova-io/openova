@@ -272,6 +272,16 @@ type IdentityOutput struct {
 // InspectOwnKeys. No error text holds a value of a credential.
 type OwnKeyManager interface {
 	KeyProber
+	// IdentityAddress is the address of the identity service that the own-key
+	// calls go to with creds: https, a lower-case host, no slash at the end. The
+	// record of a measurement names it, so that a Sovereign tells whether its own
+	// cloud was measured. It is read from creds and the pack, without a call.
+	IdentityAddress(creds ProviderCreds) (string, error)
+	// AnswerToCall is AnswerToKey with one read-only call of a kind that a
+	// Sovereign's key is used for: CallIdentity, CallMachines or CallStorage. A
+	// cloud may report the use of a key at each of its services after another
+	// time, so the measurement asks for each. Another kind is an error.
+	AnswerToCall(ctx context.Context, creds ProviderCreds, call string) (accepted bool, answer string, err error)
 	// AnswerToKey makes the call of ProbeKey and returns the cloud's answer to
 	// creds in its own words, "<status> <error code>", or the status alone where
 	// the answer holds no code. It judges nothing: which answer means that a key
@@ -293,6 +303,13 @@ type OwnKeyManager interface {
 	DeleteOwnKey(ctx context.Context, creds ProviderCreds, keyID string) error
 }
 
+// The kinds of call of AnswerToCall. CallIdentity is the call of AnswerToKey.
+const (
+	CallIdentity = "identity"
+	CallMachines = "machines"
+	CallStorage  = "storage"
+)
+
 // OwnKeys is the answer of InspectOwnKeys.
 type OwnKeys struct {
 	// User is the cloud's name of the identity.
@@ -302,7 +319,7 @@ type OwnKeys struct {
 
 // OwnKeyCandidate has the calls of an OwnKeyManager as the vendor documents
 // them, for a cloud on which nobody ran them. Its pack says ownKey.api: none,
-// and only the measurement of the cloud uses them, on a key of the gate's own.
+// and only the measurement of the cloud uses them, on two keys made for it.
 type OwnKeyCandidate interface {
 	// OwnKeysPublished asks with one read whether the identity address of the
 	// cloud publishes the calls on a caller's keys. An answer that says neither

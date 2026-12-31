@@ -2,7 +2,7 @@
 // identity of one Sovereign, and works on the keys of the identity a supplied
 // key belongs to, through the adapter of its provider pack.
 //
-// Usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]
+// Usage: provider-identity <mint|rotate|revoke|probe|own-key-address|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--call <kind>] [--candidate]
 //
 // It reads one JSON object on standard input and writes one on standard
 // output. A credential comes in and goes out only there: never in an
@@ -16,6 +16,7 @@
 //	revoke  {"credentials":{...},"keyId":"..."}                          {}
 //	probe   {"credentials":{...}}                                        {"accepted":true}
 //
+//	own-key-address  {"credentials":{...}}                 {"address":"https://..."}
 //	own-key-inspect  {"credentials":{...}}                 {"user":"...","keys":[{"keyId":"...","active":true,"createdAt":"...","lastUsedAt":"...","lastUsedUnread":"..."}]}
 //	own-key-answer   {"credentials":{...}}                 {"accepted":false,"answer":"<status> <error code>"}
 //	own-key-route    {"credentials":{...}}                 {"published":true,"answer":"<status> <error code>"}
@@ -25,8 +26,13 @@
 // lastUsedAt is there only when the cloud answered a time; without it
 // lastUsedUnread says why, and nothing says that the key was not used.
 //
+// own-key-address tells, without a call to the cloud, at which address of an
+// identity service the own-key verbs work; the record of a measurement names it.
+//
 // own-key-answer tells what the cloud answers to a call signed with the key and
-// judges nothing. own-key-route asks, on a pack without own-key verbs, whether
+// judges nothing. The call is the one of probe; --call takes one of the kinds
+// that a Sovereign's key is used for instead: identity (the call of probe),
+// machines or storage, each read-only. own-key-route asks, on a pack without own-key verbs, whether
 // the cloud's identity address publishes them. With --candidate the own-key
 // verbs run on the calls that such a pack has from the vendor's documentation;
 // only the measurement of a cloud (sovereign-ops measure-cloud-key) uses that.
@@ -106,7 +112,7 @@ const maxInput = 1 << 20
 // redacted replaces a credential value in a line of standard error.
 const redacted = "[redacted]"
 
-const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--candidate]"
+const usage = "usage: provider-identity <mint|rotate|revoke|probe|own-key-address|own-key-inspect|own-key-answer|own-key-route|own-key-make|own-key-disable|own-key-enable|own-key-delete> --provider <name> [--call <identity|machines|storage>, own-key-answer only] [--candidate]"
 
 // request is the input of every verb. fields names which keys each verb
 // takes; a key a verb does not take is refused.
@@ -125,6 +131,7 @@ var fields = map[string][]string{
 	"revoke": {"keyId"},
 	"probe":  {},
 
+	"own-key-address": {},
 	"own-key-inspect": {},
 	"own-key-answer":  {},
 	"own-key-route":   {},
@@ -133,6 +140,9 @@ var fields = map[string][]string{
 	"own-key-enable":  {"keyId"},
 	"own-key-delete":  {"keyId"},
 }
+
+// calls are the kinds of call of own-key-answer; "" is the call of probe.
+var calls = map[string]bool{"": true, providers.CallIdentity: true, providers.CallMachines: true, providers.CallStorage: true}
 
 // The value rules of the input keys. A value that breaks one is refused with
 // the key's name, never with the value.
@@ -176,7 +186,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.SetOutput(io.Discard)
 	name := fs.String("provider", "", "the provider pack")
 	candidate := fs.Bool("candidate", false, "use the own-key calls that nobody ran on this cloud yet")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" {
+	kind := fs.String("call", "", "the kind of call of own-key-answer")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || strings.TrimSpace(*name) == "" ||
+		!calls[*kind] || *kind != "" && verb != "own-key-answer" {
 		return fail(exitFailed, "%s", usage)
 	}
 	cp, err := get(*name)
@@ -228,7 +240,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	var answer any
 	if own {
-		a, made, err := ownKey(ctx, owner, unproven, verb, in)
+		a, made, err := ownKey(ctx, owner, unproven, verb, *kind, in)
 		secrets = append(secrets, made...)
 		var said *providers.OwnKeyError
 		switch {
@@ -292,10 +304,20 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitDone
 }
 
-// ownKey runs one own-key verb and returns its answer. secrets are the values
+// ownKey runs one own-key verb and returns its answer. call is the kind of call
+// of own-key-answer. secrets are the values
 // of a key the call made, also of one it answers with an error.
-func ownKey(ctx context.Context, m providers.OwnKeyManager, route providers.OwnKeyCandidate, verb string, in providers.IdentityInput) (answer any, secrets []string, err error) {
+func ownKey(ctx context.Context, m providers.OwnKeyManager, route providers.OwnKeyCandidate, verb, call string, in providers.IdentityInput) (answer any, secrets []string, err error) {
 	switch verb {
+	case "own-key-address":
+		address, err := m.IdentityAddress(in.Creds)
+		if err != nil {
+			return nil, nil, err
+		}
+		if address == "" {
+			return nil, nil, errors.New("the pack answered no address")
+		}
+		return map[string]string{"address": address}, nil, nil
 	case "own-key-inspect":
 		got, err := m.InspectOwnKeys(ctx, in.Creds)
 		if err != nil {
@@ -306,7 +328,13 @@ func ownKey(ctx context.Context, m providers.OwnKeyManager, route providers.OwnK
 		}
 		return inspectAnswer(got), nil, nil
 	case "own-key-answer":
-		ok, said, err := m.AnswerToKey(ctx, in.Creds)
+		ask := m.AnswerToKey
+		if call != "" {
+			ask = func(ctx context.Context, creds providers.ProviderCreds) (bool, string, error) {
+				return m.AnswerToCall(ctx, creds, call)
+			}
+		}
+		ok, said, err := ask(ctx, in.Creds)
 		if err != nil {
 			return nil, nil, err
 		}

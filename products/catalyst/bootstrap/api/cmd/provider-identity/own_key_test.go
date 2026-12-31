@@ -33,6 +33,14 @@ func (o owner) InspectOwnKeys(_ context.Context, creds providers.ProviderCreds) 
 	return providers.OwnKeys{User: "u", Keys: []providers.OwnKey{{ID: "key-1", Active: true, CreatedAt: at, LastUsedAt: at}, {ID: "key-2"}}}, o.did("inspect", creds)
 }
 
+func (o owner) IdentityAddress(creds providers.ProviderCreds) (string, error) {
+	return "https://identity.example.test", o.did("address", creds)
+}
+
+func (o owner) AnswerToCall(_ context.Context, creds providers.ProviderCreds, call string) (bool, string, error) {
+	return true, "200", o.did("answer "+call, creds)
+}
+
 func (o owner) AnswerToKey(_ context.Context, creds providers.ProviderCreds) (bool, string, error) {
 	return false, "403 Off", o.did("answer", creds)
 }
@@ -57,11 +65,11 @@ func (o owner) DeleteOwnKey(_ context.Context, creds providers.ProviderCreds, id
 	return o.did("delete "+id, creds)
 }
 
-var ownKeyVerbs = []string{"own-key-inspect", "own-key-answer", "own-key-make", "own-key-disable", "own-key-enable", "own-key-delete"}
+var ownKeyVerbs = []string{"own-key-address", "own-key-inspect", "own-key-answer", "own-key-make", "own-key-disable", "own-key-enable", "own-key-delete"}
 
 func ownKeyInput(verb string) string {
 	in := `{"credentials":{"access_key":"key-1","secret_key":` + jsonString(inSecret) + `}`
-	if !strings.Contains("own-key-inspect own-key-answer own-key-route own-key-make", verb) {
+	if !strings.Contains("own-key-address own-key-inspect own-key-answer own-key-route own-key-make", verb) {
 		in += `,"keyId":"key-0"`
 	}
 	return in + "}"
@@ -78,6 +86,7 @@ func ownerPack(err func(string) error) (func(string) (providers.CloudProvider, e
 // the request, and answers what the reader needs.
 func TestOwnKeyVerbs(t *testing.T) {
 	want := map[string][2]string{
+		"own-key-address": {"address", `{"address":"https://identity.example.test"}`},
 		"own-key-inspect": {"inspect", `{"user":"u","keys":[{"keyId":"key-1","active":true,"createdAt":"2025-12-01T08:00:00Z","lastUsedAt":"2025-12-01T08:00:00Z"},` +
 			`{"keyId":"key-2","active":false,"lastUsedUnread":"the cloud answered no time"}]}`},
 		"own-key-answer":  {"answer", `{"accepted":false,"answer":"403 Off"}`},
@@ -102,10 +111,28 @@ func TestOwnKeyVerbs(t *testing.T) {
 			t.Errorf("%s on a pack that has no own-key verbs: exit %d, stdout %q", verb, r.code, r.stdout)
 		}
 	}
-	for _, verb := range ownKeyVerbs[3:] {
+	for _, verb := range ownKeyVerbs[4:] {
 		get, sent := ownerPack(nil)
 		if r := runWith(get, ownKeyInput("own-key-make"), verb, "--provider", "owns"); r.code != 1 || len(*sent) != 0 {
 			t.Errorf("%s without a key id: exit %d, sent %v", verb, r.code, *sent)
+		}
+	}
+}
+
+// TestAnswerToCall: each kind of call is asked for by its name, and a kind that is
+// not known, or one for another verb, is refused before the pack is asked.
+func TestAnswerToCall(t *testing.T) {
+	for _, kind := range []string{"identity", "machines", "storage"} {
+		get, sent := ownerPack(nil)
+		r := runWith(get, ownKeyInput("own-key-answer"), "own-key-answer", "--provider", "owns", "--call", kind)
+		if r.code != 0 || strings.TrimSpace(r.stdout) != `{"accepted":true,"answer":"200"}` || strings.Join(*sent, ",") != "answer "+kind {
+			t.Errorf("%s: exit %d, %s, sent %v", kind, r.code, r.stdout, *sent)
+		}
+	}
+	for _, args := range [][]string{{"own-key-answer", "--call", "database"}, {"own-key-delete", "--call", "identity"}, {"probe", "--call", "storage"}} {
+		get, sent := ownerPack(nil)
+		if r := runWith(get, ownKeyInput(args[0]), append(args, "--provider", "owns")...); r.code != 1 || r.stdout != "" || len(*sent) != 0 {
+			t.Errorf("%v: exit %d, sent %v", args, r.code, *sent)
 		}
 	}
 }

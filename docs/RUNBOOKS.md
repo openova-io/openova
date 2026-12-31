@@ -1739,24 +1739,39 @@ Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
 
 **The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. The delay with which the cloud reports a use is added to the first; it stands in the pack's profile.
 
-**A cloud that was not measured.** The old key is switched off only on a pack whose `infra/providers/<pack>/profile.yaml` holds `spec.identity.ownKey.measured`. Without it every reader still moves to the new key, the old key stays valid, and `cloudKey.notice` says `cloud-not-measured` with what is missing. The owner has nothing to do and cannot lift it. An upgrade to a release with the record lets the replacement go on by itself. A key that was already switched off is switched on again.
+**A cloud that was not measured.** The old key is switched off only by a record of a measurement of this very cloud: `spec.identity.ownKey.measured` in `infra/providers/<pack>/profile.yaml`. The record counts when it is whole and names
 
-**Measure a cloud.** This is done once for each cloud, outside any installation. It takes about a day, because it uses a key for 40 minutes and then leaves it alone for at least six hours, three times.
+- this pack (`pack`),
+- the address of the identity service that this Sovereign's own key works with (`address`),
+- the three kinds of call with which the last use was measured (`calls`: `identity`, `machines`, `storage`), and
+- the form that the release knows (`version: 2`).
 
-1. In an account of the gate make a user that nothing else uses, with one key and the rights for its own keys (for `aws` the six in `infra/providers/aws/README.md`). Never take the key of an installation or one that is shared: the command refuses a user with a second key, but it cannot see who else uses the first.
-2. Put the credentials into a file that only you can read, as one JSON object with the pack's credential fields: for `aws` `aws_access_key` and `aws_secret_key`; for `huawei` `access_key`, `secret_key`, `project_id`, `region`, where the installation needs it `cloud_api_domain`, and `cloud_auth_url`, the identity address of the cloud.
-3. At the root of the repository build the two programs, `(cd core/cmd/sovereign-ops && go build -o "$OUT/sovereign-ops" .)` and `(cd products/catalyst/bootstrap/api && go build -o "$OUT/provider-identity" ./cmd/provider-identity)`, and run
+A record of another pack or of another address is refused. So is one without `version`, the older form: it names no cloud, and the cloud is to be measured again. Then every reader still moves to the first new key, the old key stays valid, and `cloudKey.notice` says `cloud-not-measured` with what is missing. A key that was already switched off is switched on again. The monthly change rests: it makes no new key, because the one before could not be ended. The owner has nothing to do and cannot lift it, and nothing promises that such a record will come: a measurement may also find that the cloud does not allow it (`caller: false`).
+
+**Measure a cloud.** This is done once for each identity address, outside any installation. It takes about two days: for each of the three kinds of call it uses a key for 40 minutes and then leaves it alone for at least six hours, twice.
+
+1. In an account that carries no installation make a user that nothing else uses, with two keys, both made now and for this. One signs the calls and is never changed; the other one is used, switched off and deleted. The user needs the rights for its own keys and one read of each kind (for `aws` see `infra/providers/aws/README.md`). Never take the key of an installation, of a person, or one that is shared.
+2. Put both keys into a file that only you can read. The mark says what the key is used by and names it by its id; the command refuses a key without a mark, with another use, or with the id of another key, before it calls the cloud:
+
+   ```json
+   {"signer":   {"credentials": {}, "mark": {"usedBy": "measurement", "keyId": "<its id>"}},
+    "measured": {"credentials": {}, "mark": {"usedBy": "measurement", "keyId": "<its id>"}}}
+   ```
+
+   `credentials` holds the pack's credential fields: for `aws` `aws_access_key` and `aws_secret_key`; for `huawei` `access_key`, `secret_key`, `project_id`, `region`, where the installation needs them `cloud_api_domain` and `cloud_api_insecure_tls`, and `cloud_auth_url`, the identity address of the cloud.
+3. At the root of the repository build the two programs, `(cd core/cmd/sovereign-ops && go build -o "$OUT/sovereign-ops" .)` and `(cd products/catalyst/bootstrap/api && go build -o "$OUT/provider-identity" ./cmd/provider-identity)`, and run it first with `--dry-run`:
 
    ```bash
    "$OUT/sovereign-ops" measure-cloud-key --provider <pack> --pack infra/providers/<pack> \
-     --provider-identity "$OUT/provider-identity" --key-is-the-gates-own < "$KEY_FILE"
+     --provider-identity "$OUT/provider-identity" --dry-run < "$KEY_FILE"
    ```
 
-4. Exit 0: the last line begins with `measured:`. Put it as it is into `spec.identity.ownKey` of the pack's profile, in a pull request of its own. `caller: false` means that the cloud's identity address does not publish the calls. For a pack with `ownKey.api: none` whose address does publish them, the first line of the output names the two changes that belong into the same pull request.
-5. Any other exit: nothing is recorded. The key the command was given is never changed. Stop the command with an interrupt, never harder: it then deletes the key it made. If an error names a key that is left, its last four characters are there; delete that key at the cloud before the next run.
+   It changes nothing and does not use the second key. It reads that the user holds exactly the two keys and that the cloud reports no use of the second one, makes one call of each kind with the first one, and says what a measurement would do. When it ends with exit 0, run the same command without `--dry-run`.
+4. Exit 0: the last line begins with `measured:`. Put it as it is into `spec.identity.ownKey` of the pack's profile, in a pull request of its own. `caller: false` means that the cloud's identity address does not publish the calls. For a pack with `ownKey.api: none` whose address does publish them, the output names the two changes that belong into the same pull request. An address that belongs to one installation is not published: such a record goes into the pack in that installation's own Git and not into this repository.
+5. Any other exit: nothing is recorded. The key that signs is unchanged. The measured key, where it still exists, is switched on again and stays, and a key that the command made is deleted; the output says which. Stop the command with an interrupt, never harder, so that it can do this. If an error names a key that is left, its last four characters are there; look at that key at the cloud before the next run, which needs a new second key.
 6. Delete the user and the file.
 
-**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it. The runs that follow do the same without a hand.
+**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it, and also when it cannot read what the pack says about this cloud. The runs that follow do the same without a hand.
 
 **A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
 
