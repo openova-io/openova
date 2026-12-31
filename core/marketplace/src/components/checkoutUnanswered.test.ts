@@ -113,6 +113,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/order-domains.json') return ok({ domains: [CART.tld] });
   if (sessionOver) return { status: 401, body: { error: 'the session is over' } };
   if (path === '/api/auth/me') return ok({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo' } });
+  // Signing out ends the session on the server first and throws where it does not.
+  if (path === '/api/auth/logout' && method === 'POST') return ok({ status: 'ok' });
   if (path === '/api/billing/offer') return ok(OFFER);
   if (path === '/api/billing/quote') {
     return ok({ currency: 'OMR', price_source: 'offer', plan_id: body.plan_id, package_sku: body.package_sku,
