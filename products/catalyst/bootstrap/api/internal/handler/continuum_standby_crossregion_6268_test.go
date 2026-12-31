@@ -135,7 +135,6 @@ func setCNPGReady(u *unstructured.Unstructured, ready string) {
 
 // ── THE FIX ──────────────────────────────────────────────────────────────
 
-
 // ── CONTROLS — one mutated behaviour each ────────────────────────────────
 
 // Remove the region-B cluster and NOTHING else. The verdict must collapse to
@@ -163,9 +162,6 @@ func TestReplicationStatus_Row60_NoRegionBClusterStaysUnknown(t *testing.T) {
 		t.Fatalf("standby-available gate: got %q (%q) want Warn", g.Status, g.Message)
 	}
 }
-
-
-
 
 // 🔒 Organization isolation: the replica half lives in ANOTHER namespace. The
 // resolver must not reach across the Org boundary — no determination.

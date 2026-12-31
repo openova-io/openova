@@ -45,7 +45,7 @@ const (
 	examplesFile = "products/vm-migration/api/v1alpha1/testdata/examples.yaml"
 	// waveExampleFile holds the worked example of a MigrationWave.
 	waveExampleFile = "products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml"
-	offered      = "example.xlarge.8"
+	offered         = "example.xlarge.8"
 )
 
 var (

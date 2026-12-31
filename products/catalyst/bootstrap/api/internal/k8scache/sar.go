@@ -37,17 +37,17 @@ const sarTTL = 30 * time.Second
 // of the key because the same user might have different roles on
 // different Sovereigns.
 type sarKey struct {
-	User      string
-	Cluster   string
-	Kind      string // canonical name (the GVR resource string is
+	User    string
+	Cluster string
+	Kind    string // canonical name (the GVR resource string is
 	// derived from the registry on miss)
 	Namespace string
 	Verb      string
 }
 
 type sarEntry struct {
-	allowed  bool
-	expires  time.Time
+	allowed bool
+	expires time.Time
 }
 
 // SARCache wraps the per-process decision cache.
