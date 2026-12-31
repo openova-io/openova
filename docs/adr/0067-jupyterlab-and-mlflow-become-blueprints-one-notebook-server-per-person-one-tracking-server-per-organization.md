@@ -1,4 +1,4 @@
-# ADR-0065 — JupyterLab and MLflow become Blueprints: one notebook server per person, one tracking server per Organization
+# ADR-0067 — JupyterLab and MLflow become Blueprints: one notebook server per person, one tracking server per Organization
 
 Status: Accepted
 Date: 2026-12-31
