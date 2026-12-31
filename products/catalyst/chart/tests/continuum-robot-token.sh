@@ -5,8 +5,10 @@
 # The hook Job catalyst-gitea-token-mint creates the user
 # catalyst-continuum-bot, without administrator rights, and mints its token
 # with the scope write:repository into the key continuum-token of the Secret
-# catalyst-gitea-token. Which repositories the robot writes is granted by the
-# organization-controller (core/controllers/organization/internal/iacbootstrap).
+# catalyst-gitea-token. Before the token it gives the robot write access to the
+# fleet repository and to <org>/catalyst-tenant of every Organization the Git
+# server has; the organization-controller does the same for those made later
+# (core/controllers/organization/internal/iacbootstrap).
 #
 # helm template has no cluster, so the test renders copies of the chart in
 # which each lookup of a Secret answers through a fake, as
@@ -23,6 +25,15 @@
 #      neither creates nor knows fails the Job
 #   5. no credential of these calls is an argument of curl or kubectl, and
 #      none is printed
+#   6. an Organization whose reconcile fails before its end: no controller runs
+#      here, and the robot can write its repository all the same, before the
+#      token is there. Every page of the Organizations is read; one without the
+#      repository is passed over; no other repository is given
+#   7. a region that takes over: neither user nor token is there, the
+#      repositories are, and no program but the Git server is asked: the
+#      sign-in service does not answer
+#   8. access that is refused, or Organizations that cannot be listed, fail the
+#      Job before a token is minted
 #
 # On main this fails at case 1.
 
@@ -74,7 +85,16 @@ in=""
 case " $* " in *" -K - "*) in="$(cat)" ;; esac
 printf '%s\n%s\n' "$*" "$in" >> "$T/calls"
 case "$*" in
+  *" http://gitea-http.gitea.svc.cluster.local:3000/api/v1/"*) ;;
+  *) echo "no answer" >&2; exit 7 ;;
+esac
+case "$*" in
   *"/version"*) printf 403 ;;
+  *"/repos/gone/catalyst-tenant/collaborators/"*) printf '{"message":"not found"}\n404' ;;
+  *"/collaborators/"*) printf '\n%s' "${GRANT:-204}" ;;
+  *"/admin/orgs?limit=50&page=1") printf '[{"id":1,"name":"acme","full_name":"A \\"name\\":\\"x\\" Corp","username":"acme"},{"id":2,"name":"gone","full_name":"","username":"gone"}]\n%s' "${ORGS:-200}" ;;
+  *"/admin/orgs?limit=50&page=2") printf '[{"id":3,"name":"held-org","full_name":"Held","username":"held-org"}]\n200' ;;
+  *"/admin/orgs?"*) printf '[]\n200' ;;
   *"/users/gitea_admin/tokens"*) printf '{"sha1":"minted-admin"}' ;;
   *"/admin/users"*) printf '{}\n%s' "$CREATE" ;;
   *"/users/catalyst-continuum-bot/tokens"*) printf '{"id":2,"sha1":"minted-robot"}\n201' ;;
@@ -146,5 +166,31 @@ grep -qF "$robot_token" "$tmp/patches" || fail "a robot that exists gets no toke
 ! grep -q 'DELETE' "$tmp/args" || fail "the Job deletes the robot: its access to the repositories goes with it"
 if run upgrade kept-admin "" 422 404; then fail "the Job succeeds without a robot"; fi
 [ ! -s "$tmp/patches" ] || fail "the Job writes a token without a robot"
+
+# granted: the repositories the robot got write access to, in order.
+granted() { sed -n 's#^.*-X PUT .*/api/v1/repos/\(.*\)/collaborators/catalyst-continuum-bot$#\1#p' "$tmp/args" | tr '\n' ' '; }
+want_granted="openova/sovereign-regions acme/catalyst-tenant gone/catalyst-tenant held-org/catalyst-tenant "
+
+echo "[continuum-robot-token] Case 6: the hook alone gives the robot access to every Organization's repository, before the token"
+run upgrade kept-admin "" 201 404 || { cat "$tmp/out" >&2; fail "the mint of an upgrade with Organizations failed"; }
+[ "$(granted)" = "$want_granted" ] || fail "the robot was given access to '$(granted)', want '$want_granted'"
+[ "$(grep -cxF 'data = "{\"permission\":\"write\"}"' "$tmp/calls")" = "4" ] || fail "the access is not write on each repository"
+grep -qF 'can write held-org/catalyst-tenant' "$tmp/out" || fail "the Job does not name a repository it gave"
+! grep -qF 'can write gone/catalyst-tenant' "$tmp/out" || fail "the Job names a repository that is not there"
+last_grant="$(grep -n '/collaborators/' "$tmp/args" | tail -n 1 | cut -d: -f1)"
+first_token="$(grep -n -e '/users/catalyst-continuum-bot/tokens' -e ' patch ' "$tmp/args" | head -n 1 | cut -d: -f1)"
+[ "$last_grant" -lt "$first_token" ] || fail "the token comes before the access"
+
+echo "[continuum-robot-token] Case 7: a region that takes over asks the Git server alone"
+run fresh "" "" 201 404 || { cat "$tmp/out" >&2; fail "the Job of a region that takes over failed"; }
+[ "$(granted)" = "$want_granted" ] || fail "in a region that takes over the robot was given access to '$(granted)', want '$want_granted'"
+grep -qF "$robot_token" "$tmp/patches" || fail "a region that takes over gets no token of Continuum"
+
+echo "[continuum-robot-token] Case 8: refused access fails the Job before a token is minted"
+for refused in GRANT=422 GRANT=500 ORGS=500; do
+  if (export "${refused?}"; run upgrade kept-admin "" 422 200); then fail "$refused: the Job succeeds"; fi
+  ! grep -qF '/tokens' "$tmp/args" || fail "$refused: a token is minted"
+  [ ! -s "$tmp/patches" ] || fail "$refused: the Job writes a token"
+done
 
 echo "[continuum-robot-token] PASS"

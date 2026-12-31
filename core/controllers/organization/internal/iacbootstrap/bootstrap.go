@@ -31,7 +31,10 @@
 // controller starts (catalyst-gitea-token-secret.yaml): Continuum reads the
 // token from a Secret, and the token of a user that is made again is lost.
 // The grant comes before the steps that need the token store, so Continuum
-// does not wait for that store.
+// does not wait for that store. For the repositories that are there when the
+// hook runs, the hook gives the access itself: Bootstrap is the last step of
+// an Organization's reconcile, and an Organization that is held or fails
+// before it must not lose its failover.
 //
 // No repository is created here. The per-Organization `iac` repository
 // of ADR-0009, its seeded tree, its pre-check workflow and its branch

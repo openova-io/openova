@@ -202,9 +202,10 @@ Continuum's scopes (CTL-638): Continuum of every region commits as its own robot
 `ContinuumOrg()` in an Organization repository, with `RobotTokenFile`. The robot is a
 restricted user of the writer region's Git server, without administrator rights. The hook of
 the platform chart creates it and mints its token (scope `write:repository`) into the key
-`continuum-token` of `catalyst-system/catalyst-gitea-token`; the organization-controller gives
-it write access to the fleet repository and to each `<slug>/catalyst-tenant`; the Sovereign's
-API copies that key alone to each region that is not the writer.
+`continuum-token` of `catalyst-system/catalyst-gitea-token`. Before the token it gives the
+robot write access to the fleet repository and to each `<slug>/catalyst-tenant` that is there;
+the organization-controller gives it for those made later. The Sovereign's API copies that key
+alone to each region that is not the writer.
 
 Semantics:
 

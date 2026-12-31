@@ -3,9 +3,13 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
@@ -19,6 +23,9 @@ func TestGiteaStore_WritesThroughTheCommitLibrary(t *testing.T) {
 	w := fake.New()
 	defer w.Close()
 	store := GiteaStore{Writer: w}
+	for _, r := range []gitwrite.Repo{{Owner: "acme", Name: "catalyst-tenant"}, {Owner: "openova", Name: "sovereign-regions"}} {
+		w.Put(r, "README.md", []byte("made with a first commit\n"))
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -62,6 +69,45 @@ func TestGiteaStore_WritesThroughTheCommitLibrary(t *testing.T) {
 		if c.Committer.Name != gitwrite.ContinuumRobot || len(c.Paths) != 1 || !strings.Contains(c.Message, "\nRequested-Via: controller") {
 			t.Errorf("commit %+v: want one file, committer %s, Requested-Via controller", c, gitwrite.ContinuumRobot)
 		}
+	}
+}
+
+// TestGiteaStore_ARepositoryWithoutAccessIsAnError: a repository the robot
+// sees nothing of is an error, on the branch of the region files and on the
+// lease branch, and the group's status is Blocked and names it. It does not
+// read like a group whose region files are not committed yet.
+func TestGiteaStore_ARepositoryWithoutAccessIsAnError(t *testing.T) {
+	ctx := context.Background()
+	g := fake.New()
+	defer g.Close()
+	store := GiteaStore{Writer: g}
+	org := Repo{Owner: "acme", Name: "catalyst-tenant", Branch: "main"}
+	for _, repo := range []Repo{org, org.Leases()} {
+		if _, _, found, err := store.Read(ctx, repo, "regions/r1/apps/wp.yaml"); !errors.Is(err, ErrNoAccess) || found {
+			t.Errorf("branch %s: found=%v err=%v, want ErrNoAccess", repo.Branch, found, err)
+		}
+	}
+
+	w := newHandOverWorld(t, false, false, true)
+	c := w.order[0]
+	c.Store = store
+	status := func() string {
+		t.Helper()
+		if err := c.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		list, err := c.Dyn.Resource(ContinuumGVR).Namespace("").List(ctx, metav1.ListOptions{})
+		if err != nil || len(list.Items) == 0 {
+			t.Fatalf("Continuums: %d, %v", len(list.Items), err)
+		}
+		return fmt.Sprint(list.Items[0].Object["status"])
+	}
+	if s := status(); !strings.Contains(s, transition.OutcomeBlocked) || !strings.Contains(s, "acme/catalyst-tenant") || strings.Contains(s, "no region files committed yet") {
+		t.Errorf("status without access: %s, want Blocked with the repository's name", s)
+	}
+	g.Put(org.gitRepo(), "README.md", []byte("made with a first commit\n"))
+	if s := status(); strings.Contains(s, "acme/catalyst-tenant") {
+		t.Errorf("status with access and no region file: %s, want no word on the access", s)
 	}
 }
 

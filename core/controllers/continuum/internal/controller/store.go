@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
@@ -38,6 +39,10 @@ func (r Repo) Leases() Repo {
 // read. Not a failure; the next tick re-reads.
 var ErrConflict = errors.New("continuum: git compare-and-swap lost")
 
+// ErrNoAccess: the writer's Git server shows Continuum's robot nothing of a
+// repository.
+var ErrNoAccess = errors.New("continuum: " + gitwrite.ContinuumRobot + " sees nothing in the repository: it is missing or empty, or the robot has no access to it")
+
 // Store is the Git surface Continuum uses: read a file with its blob SHA, and
 // write it only if the SHA still matches. It is the ONLY write path the
 // controller has to the platform (plus status on its own CRs).
@@ -72,11 +77,22 @@ func (r Repo) gitRepo() gitwrite.Repo {
 	return gitwrite.Repo{Owner: r.Owner, Name: r.Name, Branch: r.Branch}
 }
 
-// Read implements Store. A missing file is not found; a missing repository
-// is an error.
+// Read implements Store. A missing file is not found; a repository that is
+// missing, or that Continuum's robot has no access to, is an error. Gitea
+// answers both with the 404 of a missing file, so a file that is not found
+// counts as missing only where the robot sees something in the repository: its
+// default branch is never empty, the Organization's and the fleet's repository
+// are both made with a first commit.
 func (g GiteaStore) Read(ctx context.Context, repo Repo, path string) ([]byte, string, bool, error) {
 	data, sha, err := g.Writer.Read(ctx, repo.scope(), repo.gitRepo(), path)
 	if errors.Is(err, gitwrite.ErrNotFound) && !errors.Is(err, gitea.ErrRepoNotFound) {
+		root, err := g.Writer.List(ctx, repo.scope(), gitwrite.Repo{Owner: repo.Owner, Name: repo.Name}, "")
+		if err != nil {
+			return nil, "", false, err
+		}
+		if len(root) == 0 {
+			return nil, "", false, fmt.Errorf("%w: %s/%s", ErrNoAccess, repo.Owner, repo.Name)
+		}
 		return nil, "", false, nil
 	}
 	if err != nil {
