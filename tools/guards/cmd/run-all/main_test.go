@@ -184,10 +184,11 @@ func TestTheSteps(t *testing.T) {
 			{"name": "b", "run": ["test \"$GREETING\" = \"$HOME/x\""], "env": {"GREETING": "$HOME/x"}, "events": ["push"]},
 			{"name": "c", "run": ["true"], "events": ["workflow_dispatch", "pull_request"]}`),
 	})
+	// The first line of each: the count, and with it every step that does not run is named.
 	for event, lines := range map[string][]string{
-		"pull_request":      {"s | a", "s | c", "hello | check"},
-		"push":              {"s | a", "s | b", "hello | check"},
-		"workflow_dispatch": {"s | c"},
+		"pull_request":      {"LEFT OUT  s | b: it runs on push, not on pull_request\n4 steps: 3 run on pull_request, 1 left out\n", "s | a", "s | c"},
+		"push":              {"LEFT OUT  s | c: it runs on workflow_dispatch, pull_request, not on push\n4 steps: 3 run on push, 1 left out\n", "s | b", "hello | check"},
+		"workflow_dispatch": {"4 steps: 1 run on workflow_dispatch, 3 left out\n"},
 	} {
 		code, out := start(t, root, "-event", event)
 		want(t, code, 0, out, lines...)
