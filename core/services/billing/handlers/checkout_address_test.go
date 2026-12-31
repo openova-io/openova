@@ -64,7 +64,7 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 		},
 		{
 			// Not the answer about an Organization: nothing could be set up.
-			name:       "the answer names no address",
+			name:       "the answer says nothing",
 			answer:     func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
 			wantStatus: http.StatusServiceUnavailable,
 			wantText:   []string{"could not be confirmed", "Nothing was charged."},
@@ -132,7 +132,7 @@ func TestMayBePaid_AlwaysAsks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rec := httptest.NewRecorder()
-	if (&Handler{}).mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil).WithContext(ctx), "org-a") {
+	if (&Handler{}).mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil).WithContext(ctx), &store.Order{TenantID: "org-a"}, "") {
 		t.Fatal("an order was let through to its payment without a question to the tenant service")
 	}
 	if rec.Code != http.StatusServiceUnavailable {
@@ -149,7 +149,7 @@ func TestMayBePaid_Passes(t *testing.T) {
 	defer tenant.Close()
 	rec := httptest.NewRecorder()
 	h := &Handler{TenantURL: tenant.URL}
-	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
+	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), &store.Order{TenantID: "org-a"}, "") {
 		t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
 	}
 }

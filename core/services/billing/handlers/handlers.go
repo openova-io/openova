@@ -294,7 +294,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 
 	// A read of the caller's own orders does not count as a checkout attempt.
 	if beforeOrganization {
-		h.answerWhetherOrdered(w, r, req, userID)
+		h.answerWhetherOrdered(w, r, req)
 		return
 	}
 
@@ -377,7 +377,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// The order still waits for a payment and its address is made as it is
 	// sold, or nothing is charged: the last question before the customer row,
 	// the voucher and the debit.
-	if !h.mayBePaid(w, r, req.TenantID) {
+	order := req.order("", topology, priced)
+	if !h.mayBePaid(w, r, order, req.BesidesOrder) {
 		return
 	}
 
@@ -401,7 +402,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// names the exact shortfall in micro-OMR, and the transaction rolls back,
 	// so no order, no debit, and the voucher is not redeemed. The balance
 	// never goes below zero.
-	order := req.order(cust.ID, topology, priced)
+	order.CustomerID = cust.ID
 	// Asked before the transaction, so that no request to another service runs
 	// under the customer's row lock.
 	var living []string
@@ -1611,6 +1612,9 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 // address (GET /tenant/internal/tenants/{id}/subdomain).
 type tenantAddress struct {
 	Subdomain string `json:"subdomain"`
+	// Status is the state of the Organization; "" in an answer that is not
+	// about one.
+	Status string `json:"status"`
 	// Refusal is the sentence for the customer when the address of an order
 	// that is not paid yet cannot be made as sold; "" when it can.
 	Refusal string `json:"address_refusal"`
@@ -1630,6 +1634,10 @@ const (
 // organizationGone is the answer to a payment for an Organization that the
 // tenant service does not hold.
 const organizationGone = "This Organization does not exist any more. Nothing was charged."
+
+// organizationWithoutAddress is the answer to a payment for an Organization
+// that has no address. Asking again changes nothing, so it does not say so.
+const organizationWithoutAddress = "This Organization has no address, so it cannot be set up. Choose a name and order again. Nothing was charged."
 
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
@@ -1678,16 +1686,18 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 
 // mayBePaid answers the checkout's last question before money moves: does the
 // order wait for a payment, and can the installation make the address it sells?
-// It writes the refusal itself and returns false when the checkout must stop:
-// also when the tenant service holds no such Organization (it was deleted in
-// another tab meanwhile, and nothing could launch it), and when that service
-// does not answer or its answer names no address: an Organization without one
-// cannot be set up after it is paid. Two payments at the same moment both pass here;
-// CreditOnlyCheckout lets one of them through.
-func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+// It writes the refusal itself and returns false when the checkout must stop.
+// "Try again" (503) is only for a tenant service that did not answer about the
+// Organization. What it did answer is final and is judged by the state first: a
+// deleted Organization, or one whose order is paid, may well name no address. An
+// Organization that waits for its payment and has none cannot be set up after it
+// is paid. Two payments at the same moment both pass here; CreditOnlyCheckout
+// lets one of them through.
+func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, order *store.Order, besides string) bool {
+	tenantID := order.TenantID
 	address, err := h.fetchTenantAddress(r.Context(), tenantID)
-	if err == nil && address.Subdomain == "" {
-		err = errors.New("the tenant service's answer names no address")
+	if err == nil && address == (tenantAddress{}) {
+		err = errors.New("the tenant service's answer is not about an Organization")
 	}
 	switch {
 	case errors.Is(err, errTenantUnknown):
@@ -1704,9 +1714,20 @@ func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID str
 			"tenant_id", tenantID, "reason", address.PaymentRefusal)
 		respond.Error(w, http.StatusConflict, address.PaymentRefusal+nothingChargedNow)
 		return false
+	case address.Status == "deleted":
+		slog.Warn("checkout: refused, the Organization is deleted — nothing charged", "tenant_id", tenantID)
+		living, err := h.findSamePurchase(r.Context(), order, besides)
+		if !answerSamePurchase(w, err, living) {
+			respond.Error(w, http.StatusConflict, organizationGone)
+		}
+		return false
 	case address.Refusal != "":
 		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)
 		respond.Error(w, http.StatusUnprocessableEntity, address.Refusal+" Nothing was charged.")
+		return false
+	case address.Subdomain == "":
+		slog.Error("checkout: refused, the Organization has no address — nothing charged", "tenant_id", tenantID, "status", address.Status)
+		respond.Error(w, http.StatusUnprocessableEntity, organizationWithoutAddress)
 		return false
 	}
 	return true
