@@ -1,0 +1,108 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-agenity-hub
+spec:
+  version: 0.1.0
+  class: platform-component
+  # Becomes `supported` once an installation has proven it (README, "Proof").
+  lifecycle: experimental
+  visibility: unlisted
+  card:
+    title: Agenity hub
+    summary: One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.
+    description: |
+      A workspace of Agenity runs in one place. The hub brings workspaces of
+      different places into one project: a member invites another workspace, and
+      the two exchange messages directly or, when their networks do not allow
+      it, over the hub's relay.
+
+      A sovereign-admin installs it. It needs a host name behind the platform's
+      gateway and a reserved public IPv4 address for the relay, which speaks UDP.
+      It keeps no data: the projects live in the workspaces.
+    license: MIT
+    tags: [ai, agents, hub, relay]
+  owner:
+    team: ai-platform
+    contact: ai-platform@openova.io
+  # Installed by a sovereign-admin; not sold in the storefront.
+  storefront:
+    sold: false
+  # The hub holds its rooms in memory: one Pod, in one place.
+  topology:
+    supported: [singleton]
+    defaults:
+      single-region: singleton
+      multi-region: singleton
+  configSchema:
+    type: object
+    additionalProperties: false
+    required: [httpRoute, relay]
+    properties:
+      httpRoute:
+        type: object
+        additionalProperties: false
+        required: [hostnames]
+        properties:
+          hostnames:
+            type: array
+            minItems: 1
+            items: {type: string}
+            description: The name that the workspaces call, behind the platform's gateway.
+      relay:
+        type: object
+        additionalProperties: false
+        required: [publicAddress]
+        properties:
+          publicAddress:
+            type: string
+            format: ipv4
+            description: The reserved public IPv4 address of the relay's load balancer.
+          serviceAnnotations:
+            type: object
+            additionalProperties: {type: string}
+            default: {}
+            description: What makes the load balancer of this Sovereign take that address.
+          minPort:
+            type: integer
+            minimum: 1024
+            maximum: 65535
+            default: 49160
+            description: First UDP port of the relay's range.
+          maxPort:
+            type: integer
+            minimum: 1024
+            maximum: 65535
+            default: 49199
+            description: Last UDP port of the relay's range, at most 99 above the first.
+      forwardedAddress:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: Read the caller's address from X-Forwarded-For. Only where the proxy in front sets that header itself and sees the caller's real address.
+      global:
+        type: object
+        additionalProperties: false
+        properties:
+          imageRegistry:
+            type: string
+            default: ""
+            description: The Sovereign's own registry, from which both images are pulled. Empty pulls each image from its public registry.
+      generatedSecrets:
+        type: object
+        additionalProperties: false
+        properties:
+          turn-secret:
+            type: object
+            additionalProperties: false
+            properties:
+              epoch:
+                type: integer
+                minimum: 1
+                default: 1
+                description: A higher number gives the relay a new shared secret. Calls that run at that moment ask for new credentials.
+  manifests:
+    chart: bp-agenity-hub

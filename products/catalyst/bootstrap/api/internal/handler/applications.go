@@ -395,9 +395,10 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 // (HandleOrgApplicationInstall, addressed by the OrgScopeGuard-allowlisted
 // `/api/v1/org/applications` route). The caller is responsible for resolving
 // `dep`, decoding+normalizing+validating `body`, and applying the right
-// authz BEFORE calling this — the core reimplements NO authz so the two
+// authz BEFORE calling this — the core reimplements NO tier gate so the two
 // callers can apply their own (tier-admin for the sovereign path; own-org
-// binding for the org path). `body.OrganizationRef` MUST already be the
+// binding for the org path). The Blueprint's class and lifecycle (contract C1)
+// are judged here, for both. `body.OrganizationRef` MUST already be the
 // resolved Org identity (the org path forces it to the tenant's real
 // namespace before calling).
 func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest) {
@@ -429,10 +430,15 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if ref := instances.InstallRefusal(body.BlueprintRef.Name, bp.Raw, mayInstallPlatformComponent(r)); ref != nil {
+		writeApplicationInstallSoftError(w, ref.Code, ref.Status, ref.Message)
+		return
+	}
+
 	// 2. Validate user parameters against Blueprint.spec.configSchema.
 	//    Same code the application-controller runs at admission, so a
 	//    400 here mirrors the eventual reconcile rejection.
-	configSchema := blueprintConfigSchema(bp)
+	configSchema := instances.ConfigSchema(bp.Raw)
 	rep, vErr := validate.Parameters(configSchema, body.Parameters)
 	if vErr != nil {
 		// Internal error compiling the schema — Blueprint itself is
@@ -940,6 +946,12 @@ func validateApplicationInstallRequest(req applicationInstallRequest) (string, b
 	return "", true
 }
 
+// mayInstallPlatformComponent: a sovereign-admin, never a session confined to an Organization.
+func mayInstallPlatformComponent(r *http.Request) bool {
+	claims := auth.ClaimsFromContext(r.Context())
+	return applicationInstallCallerAuthorized(claims) && !auth.ClaimsAreOrgScoped(claims)
+}
+
 // applicationInstallCallerAuthorized — same authorization shape as
 // rbacAssignCallerAuthorized + policyModeCallerAuthorized: realm-role
 // check OR custom `tier` claim. Conservative-by-default: any
@@ -1153,21 +1165,6 @@ func getApplicationCR(
 	)
 }
 
-// blueprintConfigSchema — extracts `spec.configSchema` from the
-// upstream Blueprint's `Raw` field. Returns nil when the Blueprint
-// declares no configSchema (empty schema = no constraints, per
-// validate.Parameters' contract).
-func blueprintConfigSchema(bp *CatalogBlueprint) interface{} {
-	if bp == nil || bp.Raw == nil {
-		return nil
-	}
-	spec, ok := bp.Raw["spec"].(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	return spec["configSchema"]
-}
-
 // applicationSessionToken extracts the catalyst-api session token from
 // the request so the proxy hop to catalyst-catalog carries the same
 // caller identity. We accept either the Authorization header or the
@@ -1188,22 +1185,7 @@ func applicationSessionToken(r *http.Request) string {
 // isValidK8sName checks the RFC 1123 label rules: 1..63 chars,
 // lowercase letters + digits + hyphens, no leading/trailing hyphen.
 func isValidK8sName(s string) bool {
-	if len(s) < 1 || len(s) > 63 {
-		return false
-	}
-	for i, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= '0' && r <= '9':
-		case r == '-':
-			if i == 0 || i == len(s)-1 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
+	return len(validation.IsDNS1123Label(s)) == 0
 }
 
 // isValidOrgRef checks the Organization-reference shape (#3830). The Org
