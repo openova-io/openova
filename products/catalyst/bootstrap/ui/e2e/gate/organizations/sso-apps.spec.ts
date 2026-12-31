@@ -5,7 +5,7 @@
 // clause. Nothing here writes to the Sovereign.
 import { test, expect, openHost } from '../fixtures.ts'
 import type { Page } from '@playwright/test'
-import { asOwner, expectNoLoginForm, host, ticksOf, until } from './lib.ts'
+import { asOwner, expectNoLoginForm, host, kcadm, ticksOf, until } from './lib.ts'
 import { fqdn } from '../env.ts'
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -193,6 +193,35 @@ test('40 Marketplace bare URL → renders the anonymous storefront (public, by d
     await expect(p.locator('header').first(), 'the storefront renders').toBeVisible({ timeout: 60_000 })
   } finally {
     await ctx.close()
+  }
+})
+
+test('ACC-653 The public page that Harbor names opens for a visitor without a session, with 200 and no redirect; a page that is not named still asks for a sign-in, and the sign-in page leads back to the named one.', async ({ browser }) => {
+  // The name stands in the registration of the running realm, so this also says that an installed Sovereign took it up.
+  const clients = await kcadm<Array<{ attributes?: Record<string, string> }>>(['get', 'clients', '-r', 'sovereign', '-q', 'clientId=harbor'])
+  const named = host('registry', '/devcenter-api-2.0')
+  expect(clients.map((c) => c.attributes?.['bp-sso-bridge.public-page']), 'the public page in the registration of Harbor').toEqual([named])
+  const visitor = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+  try {
+    const p = await visitor.newPage()
+    const opened = async (r: Awaited<ReturnType<Page['goto']>>, how: string) => {
+      expect(r?.status(), `${how}: the answer`).toBe(200)
+      expect(r?.request().redirectedFrom() ?? null, `${how}: no redirect`).toBeNull()
+      await expect(p.locator('#swagger-ui-container').getByText('Harbor API').first(), `${how}: the page renders`).toBeVisible({ timeout: 60_000 })
+      await expect(p, `${how}: the visitor stays on the page`).toHaveURL(named)
+      await expectNoLoginForm(p, 'the public page')
+    }
+    await opened(await p.goto(named), 'opened by its address')
+
+    await p.goto(host('registry', '/harbor/projects'))
+    await expect(p.getByTestId('login-email'), 'a page that is not named asks for a sign-in').toBeVisible({ timeout: 60_000 })
+    expect(new URL(p.url()).hostname, 'the sign-in is not on the host of Harbor').not.toBe(new URL(named).hostname)
+    const back = p.getByTestId('login-back')
+    await expect(back, 'the way back').toHaveAttribute('href', named)
+    const [answer] = await Promise.all([p.waitForResponse((r) => r.url() === named && r.request().isNavigationRequest()), back.click()])
+    await opened(answer, 'opened by the way back')
+  } finally {
+    await visitor.close()
   }
 })
 
