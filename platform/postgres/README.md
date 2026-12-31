@@ -180,6 +180,14 @@ rules stand at `databases` in `chart/values.yaml` (SEC-622).
   the role and hub Secrets are written by ExternalSecrets from the owners'
   passwords in OpenBao, which outlive the release (SEC-231). Destructive teardown
   is an explicit operator action.
+- **A login that was handed on.** A server without `databases[]` is logged in to
+  with its own `<instance>-app`. Where an earlier version had that Secret copied,
+  the next upgrade takes the copies away, renews the login once and restarts the
+  workloads of the namespace that name the Secret
+  (`templates/login-renewal.yaml`, SEC-644). The annotation
+  `openova.io/login-renewal` on the Cluster says that a renewal is still due. A
+  workload that keeps its own copy of the password, or runs in another
+  namespace, must take the new one itself.
 - **Cold-install ordering.** The Cluster + Database templates are gated on the
   `postgresql.cnpg.io/v1` Capabilities check, so a misordered overlay surfaces
   as "no Cluster yet" rather than a hard install failure. The Flux `dependsOn
