@@ -50,7 +50,7 @@ block() { awk -v b="# $2 BEGIN" -v e="# $2 END" '$0 == b {f = 1} f {print} $0 ==
 fn() { awk -v n="$2() {" '$0 == n {f = 1} f {print} f && $0 == "}" {f = 0}' "$1"; }
 block "${TMP}/s08.sh" step-record >"${TMP}/record.sh"
 block "${TMP}/s08.sh" closure-check >"${TMP}/closure.sh"
-{ for f in roll_failed roll_and_check_workload workload_rwo_evs_reason run_fresh_pull_proof run_fresh_pull_all; do fn "${TMP}/s08.sh" "${f}"; done
+{ for f in long roll_failed roll_and_check_workload workload_rwo_evs_reason run_fresh_pull_proof run_fresh_pull_all; do fn "${TMP}/s08.sh" "${f}"; done
   block "${TMP}/s08.sh" fresh-pull-run; } >"${TMP}/roll.sh"
 for f in status_record step_fail workload_pod_states; do
   grep -q "^${f}() {$" "${TMP}/record.sh" || { echo "[step08-at-once] step 08 of the render has no block step-record with ${f}: nothing to run"; exit 1; }
@@ -92,7 +92,7 @@ kubectl() {
     "get nodes -o jsonpath="*) echo me-east-215-a ;;
     "get deployment "*" -o jsonpath={range .spec.template.spec.volumes"*) ;;
     "patch deployment/"*) ;;
-    "rollout status deployment/"*) ! grep -qxF "${3#deployment/}" "${D}/stuck" ;;
+    "rollout status deployment/"*) [ ! -f "${D}/slow" ] || exec sleep 40; ! grep -qxF "${3#deployment/}" "${D}/stuck" ;;
     "get deployment harbor-registry -n harbor -o json") echo '{"spec": {"selector": {"matchLabels": {"app": "harbor", "component": "registry"}}}}' ;;
     "get pods -n harbor -l app=harbor,component=registry -o jsonpath="*) echo "ImagePullBackOff ImagePullBackOff " ;;
     "get pods -n harbor -l app=harbor,component=registry -o json") cat "${D}/../pods.json" ;;
@@ -187,6 +187,17 @@ KEY="" run 5 closure
 if [ "$(cat "${TMP}/5/rc")" != 0 ] && ! has 5 "STEP WENT ON" && has 5 "no release public key" && [ ! -s "${TMP}/5/copies" ]; then
   pass "no key: no verify, the step fails"
 else fail "case 5"; show 5; fi
+
+echo "── Case 6: the Pod is ended during a roll: the network opens at once, no further workload is rolled (SOV-694) ──"
+mkdir -p "${TMP}/6"; cp "${TMP}/1/workloads" "${TMP}/6/workloads"; : >"${TMP}/6/slow"; : >"${TMP}/6/kubectl.log"
+{ echo 'echo $$ >"${D}/pid"; hold_release() { echo RELEASED; }'; block "${TMP}/s08.sh" hold-guard; cat "${TMP}/roll.sh"; } >"${TMP}/ended.sh"
+run 6 ended &
+for _ in $(seq 100); do grep -q 'rollout status' "${TMP}/6/kubectl.log" && break; sleep 0.1; done
+began=${SECONDS}; kill -TERM "$(cat "${TMP}/6/pid")"; wait
+if [ "$(cat "${TMP}/6/rc")" = 143 ] && [ $((SECONDS - began)) -lt 10 ] && [ "$(grep -c RELEASED "${TMP}/6/out")" = 2 ] \
+    && ! grep -q 'deployment/harbor-portal' "${TMP}/6/kubectl.log"; then
+  pass "the step ends within the roll and releases the hold"
+else fail "case 6, after $((SECONDS - began)) s"; show 6; fi
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step08-at-once] ${FAILURES} case(s) FAILED"; exit 1; fi

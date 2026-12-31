@@ -662,7 +662,7 @@ func TestDelete_KeepsTheRecordUntilTheKeysAreGone(t *testing.T) {
 	if w := remove(); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "nothing was deleted") {
 		t.Errorf("with a silent secret store the delete answered %d: %s", w.Code, w.Body)
 	}
-	if err := h.reapDeployment(dep.ID, "failed-too-long", storeDir); err == nil || !strings.Contains(err.Error(), "nothing was reaped") {
+	if err := h.reapDeployment(judgedNow(h, dep.ID, "failed-too-long"), storeDir); err == nil || !strings.Contains(err.Error(), "nothing was reaped") {
 		t.Errorf("with a silent secret store the janitor answered %v", err)
 	}
 	if !markIn(t, recordText(t, storeDir, dep.ID)) {
@@ -676,6 +676,107 @@ func TestDelete_KeepsTheRecordUntilTheKeysAreGone(t *testing.T) {
 	}
 	if text := recordText(t, storeDir, dep.ID); text != "" {
 		t.Errorf("the record stays: %s", text)
+	}
+}
+
+// removingVault calls during once, in the middle of a removal.
+type removingVault struct {
+	*memVault
+	during func()
+}
+
+func (v *removingVault) Remove(ctx context.Context, id string) error {
+	if f := v.during; f != nil {
+		v.during = nil
+		f()
+	}
+	return v.memVault.Remove(ctx, id)
+}
+
+// sealedFailure is a failed installation past its 24 hours whose keys still lie in the store.
+func sealedFailure(t *testing.T, id string) (h *Handler, dep *Deployment, st *store.Store, root string, vault *memVault) {
+	t.Helper()
+	useBounds(t, func(b *provisioner.KeptKeysBounds) { b.Failed = 100 * time.Hour })
+	vault = useVault(t, newMemVault())
+	h, dep, st, root, _ = diskLeftRecord(t, id)
+	t.Cleanup(func() { retriesEnded(t, h) })
+	if err := keepKeys(h, dep, dep.Request, true); err != nil {
+		t.Fatal(err)
+	}
+	return h, dep, st, root, vault
+}
+
+// The keys of a wipe or a retry that began after the record was judged stay.
+func TestEndKeys_RefusedOnceTheRecordMoved(t *testing.T) {
+	for name, move := range map[string]func(dep *Deployment){
+		"a retry began":        func(dep *Deployment) { dep.Status, dep.FinishedAt = "provisioning", time.Time{} },
+		"a retry failed again": func(dep *Deployment) { dep.FinishedAt = time.Now() },
+		"a wipe runs":          func(dep *Deployment) { dep.wipeInFlight = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dep, _, _, vault := sealedFailure(t, "0a1b2c3d4e5f6c01")
+			target := judgedNow(h, dep.ID, "")
+			dep.mu.Lock()
+			move(dep)
+			dep.mu.Unlock()
+			if err := target.endKeys(h, dep); !errors.Is(err, provisioner.ErrKeysInUse) || vault.entry(dep.ID) == "" || !dep.keys.Marked() {
+				t.Errorf("%v; entry kept %v, marked %v", err, vault.entry(dep.ID) != "", dep.keys.Marked())
+			}
+		})
+	}
+}
+
+// A retry that begins while the janitor or a delete ends the keys keeps its
+// record, and the store holds its keys again.
+func TestRetryDuringTheEndOfTheKeysKeepsRecordAndKeys(t *testing.T) {
+	for name, remove := range map[string]func(h *Handler, id, root string) bool{
+		"janitor": func(h *Handler, id, root string) bool { return reapNow(h, id, "failed-too-long", root) != nil },
+		"delete":  func(h *Handler, id, _ string) bool { return deleteAnswer(h, id).Code == http.StatusConflict },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dep, st, root, vault := sealedFailure(t, "0a1b2c3d4e5f6c02")
+			provisioner.SetKeyVault(&removingVault{memVault: vault, during: func() {
+				w := httptest.NewRecorder()
+				if h.retryPhase0(w, dep, "tofu-apply"); w.Code != http.StatusOK {
+					t.Errorf("the retry answered %d %s", w.Code, w.Body)
+				}
+			}})
+			if !remove(h, dep.ID, root) {
+				t.Error("the removal was not refused")
+			}
+			retriesEnded(t, h)
+			rec, err := st.Load(dep.ID)
+			if err != nil || !rec.KeysSealed || !holdsRecord(h, dep) || vault.entry(dep.ID) == "" {
+				t.Errorf("record %v, mark %v, held %v, entry %v; want all", err, rec.KeysSealed, holdsRecord(h, dep), vault.entry(dep.ID) != "")
+			}
+		})
+	}
+}
+
+// A retry of a removed deployment writes neither its record nor its keys, and
+// the wipe that a restart interrupted does not go on for it.
+func TestNothingOfARemovedDeploymentComesBack(t *testing.T) {
+	h, dep, st, _, vault := sealedFailure(t, "0a1b2c3d4e5f6c03")
+	if w := deleteAnswer(h, dep.ID); w.Code != http.StatusOK {
+		t.Fatalf("the removal answered %d %s", w.Code, w.Body)
+	}
+	w := httptest.NewRecorder()
+	if h.retryPhase0(w, dep, "tofu-apply"); w.Code != http.StatusConflict {
+		t.Errorf("the retry answered %d %s, want 409", w.Code, w.Body)
+	}
+	retriesEnded(t, h)
+	if keepKeys(h, dep, dep.Request, true) == nil {
+		t.Error("keys were sealed for a removed deployment")
+	}
+	dep.mu.Lock()
+	dep.Status = "wiping"
+	dep.mu.Unlock()
+	goOnWithKeptKeys(h, dep, "")
+	dep.mu.Lock()
+	wiping := dep.wipeInFlight
+	dep.mu.Unlock()
+	if _, err := st.Load(dep.ID); err == nil || wiping || vault.entry(dep.ID) != "" {
+		t.Errorf("record on disk %v, wipe runs %v, entry %v; want none", err == nil, wiping, vault.entry(dep.ID) != "")
 	}
 }
 
@@ -708,7 +809,9 @@ func TestKeptKeys_NoFieldOfARequestIsLostByARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{log: silentLogger(), store: st}
-	if err := keepKeys(h, &Deployment{ID: "dep-fields", Status: "provisioning", Request: req}, req, true); err != nil {
+	dep := &Deployment{ID: "dep-fields", Status: "provisioning", Request: req}
+	h.deployments.Store(dep.ID, dep)
+	if err := keepKeys(h, dep, req, true); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := st.Load("dep-fields")

@@ -194,14 +194,14 @@ func (p *pivot) inputs(ctx context.Context) (*baseVars, error) {
 // this step runs after upstream-flip, and the base inputs are what the module
 // renders a machine's registry file from: with origin, a worker replaced later
 // would ask the parent's registry first and offer it the Sovereign's own pull
-// login. A run without the key keeps its document.
+// login. A run without the key keeps its document. Inputs that an earlier
+// release committed are corrected after an upgrade (correctConsume).
 func consumeLocal(doc map[string]json.RawMessage) error {
-	const key = "SOVEREIGN_CONSUME"
 	var vars map[string]json.RawMessage
-	if json.Unmarshal(doc["variables"], &vars) != nil || vars[key] == nil {
+	if json.Unmarshal(doc["variables"], &vars) != nil || vars[consumeKey] == nil {
 		return nil
 	}
-	vars[key] = json.RawMessage(`"local"`)
+	vars[consumeKey] = json.RawMessage(`"local"`)
 	b, err := json.Marshal(vars)
 	doc["variables"] = b
 	return err

@@ -282,3 +282,17 @@ func TestKeptKeys_End(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// EndIf asks before it removes: work that moved on keeps its entry and its mark.
+func TestKeptKeys_EndIfTheDeploymentMoved(t *testing.T) {
+	c := newKeptCase(t)
+	if err := c.keys.Seal(c.owner(), keptRequest(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.keys.EndIf(c.owner(), func() bool { return false }); !errors.Is(err, ErrKeysInUse) || !c.held() || !c.keys.Marked() {
+		t.Errorf("%v, held %v, marked %v", err, c.held(), c.keys.Marked())
+	}
+	if err := c.keys.EndIf(c.owner(), func() bool { return true }); err != nil || c.held() || c.keys.Marked() {
+		t.Errorf("%v, held %v, marked %v", err, c.held(), c.keys.Marked())
+	}
+}

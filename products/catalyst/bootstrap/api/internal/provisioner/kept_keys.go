@@ -31,8 +31,10 @@ var (
 	ErrNoKeptKeys = errors.New("the secret store holds no keys for this deployment")
 	// ErrNothingSealed: the secret store was not reached for the write.
 	ErrNothingSealed = errors.New("nothing was written to the secret store")
-	errKeysStay      = errors.New("the secret store did not confirm that the keys kept for it are removed; it is tried again")
-	errNoKeyVault    = fmt.Errorf("%w: this process has no secret store", ErrNothingSealed)
+	// ErrKeysInUse: the deployment moved since the caller of EndIf judged it.
+	ErrKeysInUse  = errors.New("a wipe or a retry took the deployment since it was judged; its keys stay")
+	errKeysStay   = errors.New("the secret store did not confirm that the keys kept for it are removed; it is tried again")
+	errNoKeyVault = fmt.Errorf("%w: this process has no secret store", ErrNothingSealed)
 )
 
 // keyVault is atomic for the same reason as modelKeyIssuer.
@@ -291,10 +293,21 @@ func (k *KeptKeys) Settle(o KeyOwner) {
 // entry may stand and the record, which names it, has to stay; the removal is
 // then tried again by itself.
 func (k *KeptKeys) End(o KeyOwner) error {
+	return k.EndIf(o, func() bool { return true })
+}
+
+// EndIf is End for a caller that judged the deployment some time before: it
+// ends nothing, with ErrKeysInUse, once stands is false. stands is asked under
+// the lock that Seal takes, and a retry or a wipe changes the state before it
+// seals: either stands sees it, or its entry is written after this removal.
+func (k *KeptKeys) EndIf(o KeyOwner, stands func() bool) error {
 	k.work.Lock()
 	defer k.work.Unlock()
 	if !k.marked.Load() {
 		return nil
+	}
+	if !stands() {
+		return ErrKeysInUse
 	}
 	if k.remove(o) != nil {
 		b := *keptKeysBounds.Load()

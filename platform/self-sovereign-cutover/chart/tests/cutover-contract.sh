@@ -1601,7 +1601,7 @@ if grep -A1 'toEndpoints:' "$S08" | grep_q -e '- {}'; then
   echo "FAIL: step-08 hold manifest allows toEndpoints [{}] — that is the LOCAL cluster only (#7900)" >&2
   c71_fail=1
 fi
-if ! grep -q "trap 'hold_release || exit 1' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
+if ! grep -q "trap 'hold_release || exit 1; wait' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
   echo "FAIL: step-08 does not release the hold of every region on its way out — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
   c71_fail=1
 fi

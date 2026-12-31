@@ -253,11 +253,11 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		switch status {
 		case "failed":
 			if age >= failedMaxAge {
-				toReap = append(toReap, reapTarget{ID: id, Reason: "failed-too-long", AgeSec: int(age.Seconds())})
+				toReap = append(toReap, reapTarget{ID: id, Reason: "failed-too-long", AgeSec: int(age.Seconds()), Status: status, FinishedAt: finishedAt})
 			}
 		case "wiped":
 			if age >= wipedMaxAge {
-				toReap = append(toReap, reapTarget{ID: id, Reason: "wiped-bookkeeping", AgeSec: int(age.Seconds())})
+				toReap = append(toReap, reapTarget{ID: id, Reason: "wiped-bookkeeping", AgeSec: int(age.Seconds()), Status: status, FinishedAt: finishedAt})
 			}
 		}
 		return true
@@ -281,12 +281,8 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 				continue
 			}
 		}
-		if err := h.reapDeployment(t.ID, t.Reason, tofuWorkDir); err != nil {
-			h.log.Warn("[JANITOR] reap failed",
-				"id", t.ID,
-				"reason", t.Reason,
-				"err", err.Error(),
-			)
+		if err := h.reapDeployment(t, tofuWorkDir); err != nil {
+			h.log.Warn("[JANITOR] reap failed", "id", t.ID, "reason", t.Reason, "err", err.Error())
 			stats.ReapErrors++
 		} else {
 			h.log.Info("[JANITOR] reaped",
@@ -357,10 +353,34 @@ type sweptKind struct {
 	count int
 }
 
+// reapTarget is a record to remove, with the state that was judged.
 type reapTarget struct {
-	ID     string
-	Reason string
-	AgeSec int
+	ID, Reason, Status string
+	AgeSec             int
+	FinishedAt         time.Time
+}
+
+// stands is false once a wipe or a retry took dep, also one that ended since; the caller holds dep.mu.
+func (t reapTarget) stands(dep *Deployment) bool {
+	return !dep.wipeInFlight && dep.Status == t.Status && dep.FinishedAt.Equal(t.FinishedAt)
+}
+
+// endHold drops the row under the lock in which a wipe and a retry begin: one that began before
+// keeps the record, one that begins after cannot save (store.ErrNotHeld) and starts nothing.
+func (t reapTarget) endHold(h *Handler, dep *Deployment) bool {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	return t.stands(dep) && h.deployments.CompareAndDelete(t.ID, dep)
+}
+
+// endKeys ends the keys kept for dep while the record that names them stands, so before endHold;
+// the keys of a wipe or a retry that began since dep was judged stay (provisioner.ErrKeysInUse).
+func (t reapTarget) endKeys(h *Handler, dep *Deployment) error {
+	return dep.keys.EndIf(keyOwner(h, dep), func() bool {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		return t.stands(dep)
+	})
 }
 
 type janitorStats struct {
@@ -375,43 +395,45 @@ type janitorStats struct {
 // reapDeployment is the cleanup primitive used by the janitor. It
 // mirrors the wipe handler's local-cleanup steps (kubeconfig, tofu
 // workdir, record) WITHOUT calling cloud-provider destroy — see file
-// header for rationale. Idempotent. The cloud key of a record whose Sovereign
+// header for rationale. Idempotent. A record that moved since it was judged
+// stays whole, for the next pass. The cloud key of a record whose Sovereign
 // may still run is kept first (cloudkeyuse.DeletedRecord), as the record-only
 // delete does, and nothing is reaped when that fails. A failed-too-long record
 // comes here only once its cloud was read and holds nothing (gateFailedReap).
-func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
+func (h *Handler) reapDeployment(t reapTarget, tofuWorkDir string) error {
+	id, reason := t.ID, t.Reason
+	var req provisioner.Request
 	v, _ := h.deployments.Load(id)
-	if dep, ok := v.(*Deployment); ok && dep != nil && modelKeyEnds(dep) {
-		if note := endModelKey(h, dep); note != "" {
-			return errors.New("nothing was reaped, the record keeps the note: " + note)
-		}
-	}
 	if dep, ok := v.(*Deployment); ok && dep != nil {
-		if err := dep.keys.End(keyOwner(h, dep)); err != nil {
+		errMoved := errors.New("nothing was reaped: a wipe or a retry took the record since it was judged")
+		dep.mu.Lock()
+		stands, owner := t.stands(dep), dep.OwnerEmail
+		req = dep.Request
+		dep.mu.Unlock()
+		if !stands {
+			return errMoved
+		}
+		if modelKeyEnds(dep) {
+			if note := endModelKey(h, dep); note != "" {
+				return errors.New("nothing was reaped, the record keeps the note: " + note)
+			}
+		}
+		if err := t.endKeys(h, dep); err != nil {
 			return fmt.Errorf("nothing was reaped: %w", err)
 		}
-	}
-	if v, ok := h.deployments.Load(id); ok && h.store != nil && reason != "failed-too-long" {
-		if dep, ok := v.(*Deployment); ok && dep != nil {
-			dep.mu.Lock()
-			status, owner, req := dep.Status, dep.OwnerEmail, dep.Request
-			dep.mu.Unlock()
-			if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, tofuWorkDir)); ok {
-				if err := h.store.KeepDeleted(kept); err != nil {
-					return fmt.Errorf("nothing was reaped: the fingerprint of the cloud key could not be kept: %w", err)
-				}
+		if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, t.Status, owner, req, tofuWorkDir)); ok && h.store != nil && reason != "failed-too-long" {
+			if err := h.store.KeepDeleted(kept); err != nil {
+				return fmt.Errorf("nothing was reaped: the fingerprint of the cloud key could not be kept: %w", err)
 			}
+		}
+		if !t.endHold(h, dep) {
+			return errMoved
 		}
 	}
 	var firstErr error
 	addErr := func(label string, err error) {
 		if err != nil && !os.IsNotExist(err) {
-			h.log.Warn("[JANITOR] reap step failed",
-				"id", id,
-				"reason", reason,
-				"step", label,
-				"err", err.Error(),
-			)
+			h.log.Warn("[JANITOR] reap step failed", "id", id, "reason", reason, "step", label, "err", err.Error())
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", label, err)
 			}
@@ -423,24 +445,16 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 
 	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
-	if v, ok := h.deployments.Load(id); ok {
-		if dep, ok := v.(*Deployment); ok && dep != nil {
-			groups := provisioner.ProviderGroups(&dep.Request)
-			for k := 1; k < len(groups); k++ {
-				dir := providergroup.Dir(tofuWorkDir, id, dep.Request, groups[k])
-				addErr("remove tofu workdir "+filepath.Base(dir), os.RemoveAll(dir))
-			}
-		}
+	groups := provisioner.ProviderGroups(&req)
+	for k := 1; k < len(groups); k++ {
+		dir := providergroup.Dir(tofuWorkDir, id, req, groups[k])
+		addErr("remove tofu workdir "+filepath.Base(dir), os.RemoveAll(dir))
 	}
 
-	// On-disk record.
+	// The hold ended above: a writer that still has the deployment saves nothing after this Delete (saveHeld).
 	if h.store != nil {
 		addErr("store delete", h.store.Delete(id))
 	}
-
-	// In-memory cache. Evict only after the on-disk pieces are gone so
-	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
-	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 

@@ -541,13 +541,8 @@ func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) pro
 	rec := d.toRecord()
 	d.mu.Unlock()
 
-	if h.store != nil {
-		if err := h.store.Save(rec); err != nil {
-			h.log.Warn("persist deployment after event failed",
-				"id", d.ID,
-				"err", err,
-			)
-		}
+	if err := saveHeld(h, d, rec); err != nil {
+		h.log.Warn("persist deployment after event failed", "id", d.ID, "err", err)
 	}
 	return ev
 }
@@ -697,13 +692,18 @@ func (h *Handler) persistDeployment(d *Deployment) {
 
 // saveDeployment is persistDeployment for a caller that must know the outcome.
 func saveDeployment(h *Handler, d *Deployment) error {
-	if h.store == nil {
-		return nil
-	}
 	d.mu.Lock()
 	rec := d.toRecord()
 	d.mu.Unlock()
-	return h.store.Save(rec)
+	return saveHeld(h, d, rec)
+}
+
+// saveHeld is the one place that saves rec, a state of d; it saves only while the handler holds d itself (store.SaveHeld).
+func saveHeld(h *Handler, d *Deployment, rec store.Record) error {
+	if h.store == nil {
+		return nil
+	}
+	return h.store.SaveHeld(rec, func() bool { cur, ok := h.deployments.Load(d.ID); return ok && cur == d })
 }
 
 // keyOwner is d as the keeper of its keys sees it.
@@ -776,7 +776,7 @@ func goOnWithKeptKeys(h *Handler, dep *Deployment, abandoned string) {
 	dep.mu.Unlock()
 	err := dep.keys.OpenAtStart(keyOwner(h, dep))
 	dep.mu.Lock()
-	moved, wipe := dep.Status != was || dep.wipeInFlight, was == "wiping"
+	moved, wipe := dep.Status != was || dep.wipeInFlight || !holdsRecord(h, dep), was == "wiping"
 	switch {
 	case moved:
 	case wipe:
@@ -888,7 +888,7 @@ func (h *Handler) restoreFromStore() {
 		}
 		// A status that fromRecord rewrote goes to disk too.
 		if dep.Status != rec.Status && h.store != nil {
-			if err := h.store.Save(dep.toRecord()); err != nil {
+			if err := saveHeld(h, dep, dep.toRecord()); err != nil {
 				h.log.Warn("re-persist rewritten in-flight record failed",
 					"id", dep.ID,
 					"err", err,
