@@ -4,7 +4,10 @@
 #
 #   C1  the collector renders as one DaemonSet, and no Deployment or StatefulSet (O2);
 #   C2  exactly three pipelines, metrics, logs and traces, each with the processors
-#       memory_limiter then batch, the receivers of the record and one writer (O3);
+#       memory_limiter then batch, the receivers of the record and one writer (O3).
+#       The logs pipeline marks the refused database logins between the two and
+#       hands them to a count, whose pipeline metrics/database_logins ends at the
+#       same metric store (SOV-663; tests/refused-logins.sh runs it);
 #   C3  the writers are the store endpoints of the record, each sending
 #       X-Scope-OrgID anonymous; no other exporter is defined: debug left (O3);
 #   C4  the receivers: OTLP, the node's container logs, the node's kubelet (cAdvisor),
@@ -62,13 +65,14 @@ c1() {
 c2() {
   local r="$1" bad=0 got want p
   got="$(yq '.service.pipelines | keys | sort | join(",")' "$r")"
-  [ "$got" = "logs,metrics,traces" ] || { echo "    pipelines: '$got'"; bad=1; }
+  [ "$got" = "logs,metrics,metrics/database_logins,traces" ] || { echo "    pipelines: '$got'"; bad=1; }
   for want in \
     "metrics|otlp,prometheus,prometheus/kubelet,prometheus/catalyst-api,prometheus/cnpg,prometheus/continuum|memory_limiter,batch|otlp_http/mimir" \
-    "logs|otlp,filelog|memory_limiter,batch|otlp_http/loki" \
+    "logs|otlp,filelog|memory_limiter,transform/database_logins,batch|otlp_http/loki,count/database_logins" \
+    "metrics/database_logins|count/database_logins|memory_limiter,deltatocumulative/database_logins,batch|otlp_http/mimir" \
     "traces|otlp|memory_limiter,batch|otlp_grpc/tempo"; do
     p="${want%%|*}"
-    got="$p|$(yq ".service.pipelines.$p.receivers | join(\",\")" "$r")|$(yq ".service.pipelines.$p.processors | join(\",\")" "$r")|$(yq ".service.pipelines.$p.exporters | join(\",\")" "$r")"
+    got="$p|$(yq ".service.pipelines[\"$p\"].receivers | join(\",\")" "$r")|$(yq ".service.pipelines[\"$p\"].processors | join(\",\")" "$r")|$(yq ".service.pipelines[\"$p\"].exporters | join(\",\")" "$r")"
     [ "$got" = "$want" ] || { echo "    pipeline: want '$want', got '$got'"; bad=1; }
   done
   return "$bad"
@@ -139,7 +143,7 @@ relay "$tmp/r.yaml" "$tmp/relay.yaml"
 echo "[bp-opentelemetry] C1: one DaemonSet"
 c1 "$tmp/r.yaml" && pass "the collector is DaemonSet $ds, the only workload" || fail "C1"
 echo "[bp-opentelemetry] C2: three pipelines"
-c2 "$tmp/relay.yaml" && pass "metrics, logs and traces, memory_limiter then batch, one writer each" || fail "C2"
+c2 "$tmp/relay.yaml" && pass "metrics, logs and traces, memory_limiter then batch, one writer each; the refused database logins are counted on the way" || fail "C2"
 echo "[bp-opentelemetry] C3: the writers"
 c3 "$tmp/relay.yaml" && pass "mimir, loki and tempo at the record's endpoints with X-Scope-OrgID anonymous; no debug" || fail "C3"
 echo "[bp-opentelemetry] C4: the receivers"

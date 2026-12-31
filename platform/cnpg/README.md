@@ -163,6 +163,9 @@ backup in the Sovereign's object store, below
   of a running database, unless it does not archive and the name is a later one.
 - The alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting` report a
   database that does not archive: `docs/RUNBOOKS.md`, "A database does not archive".
+- A database that never archived takes the setting with an upgrade of its release:
+  while it does not archive, its primary restarts in place. A switchover would wait
+  for an upload that the old primary cannot do.
 - The databases that an Organization orders are not covered yet.
 
 ### Change the database image

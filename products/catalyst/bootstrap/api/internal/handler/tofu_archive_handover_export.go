@@ -156,10 +156,7 @@ func mintReleaseToken(h *Handler, depID string) (string, bool) {
 	dep.custody.ReleaseTokenHash = hash
 	rec := dep.toRecord()
 	dep.mu.Unlock()
-	if h.store == nil {
-		return token, true
-	}
-	if err := h.store.Save(rec); err != nil {
+	if err := saveHeld(h, dep, rec); err != nil {
 		dep.mu.Lock()
 		if dep.custody.ReleaseTokenHash == hash {
 			dep.custody.ReleaseTokenHash = old

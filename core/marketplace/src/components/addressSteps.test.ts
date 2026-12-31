@@ -265,6 +265,15 @@ describe('checkout step — nothing is paid for an address that cannot be made a
     expect(count(`POST ${PAY}`)).toBe(1);
   });
 
+  it('the name of an unpaid order under a domain that is gone: another name is advised, and no purchase', async () => {
+    slug = ok({ available: false });
+    mine = ok([{ id: 'tenant-1', slug: 'acme', status: 'pending_payment', parent_domain: 'gone.example' }]);
+    await render(CheckoutStep);
+    await debounce();
+    expect(byId('checkout-address-problem')).toContain('under a domain that is no longer offered. Choose another name.');
+    expect(purchase()?.disabled).toBe(true);
+  });
+
   it('refused by the installation: its sentence, and the payment is never called', async () => {
     const reason = 'Addresses under "one.example" cannot be made here. Choose one of: two.example.';
     made = { status: 422, body: { error: reason } };
