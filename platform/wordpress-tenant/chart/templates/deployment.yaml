@@ -400,49 +400,94 @@ spec:
                   'accepted_args' => 2,
                   'function' => $openova_role,
                 );
-                /* openova-session-from-realm: a session lives as long as the
-                   realm renews it. The plugin adds its token renewal to `init`
-                   while that same priority runs, and WordPress does not call a
-                   function added there, so it is called here, one priority
-                   later. The realm refuses the renewal for an account it no
-                   longer has; a session whose tokens stay expired ends. The
-                   renewed ID token comes straight from the realm over TLS and
-                   carries the groups of that moment.
-                   Whoever still has a session at the realm comes back to the
-                   same page without a question; when the first renewal after a
-                   sign-in fails (its tokens carry no time yet), the sign-in
-                   page says so instead, or the two would call each other
-                   without end. */
+                /* openova-session-from-realm: each browser's session is bound to
+                   the realm session it came from: it is renewed with its own
+                   refresh token, at its first page and then every 15 minutes at
+                   the latest, and its groups and its end are kept in the session
+                   itself, not with the site user, whom several browsers share. It
+                   ends when the realm refuses the renewal, when the realm does not
+                   answer, and when the answer is not for this site user's account.
+                   Whoever still has a session at the realm comes back to the same
+                   page without a question; when the first renewal after a sign-in
+                   fails, the sign-in page says so instead, or the two would call
+                   each other without end. */
                 $GLOBALS['wp_filter']['init'][11]['openova_session_from_realm'] = array(
                   'accepted_args' => 0,
                   'function' => function () use ($openova_role) {
+                    /* a token is issued and read within the same second: two
+                       clocks a few seconds apart are no reason to refuse it,
+                       at the sign-in either (it is answered after `init`) */
+                    if (class_exists('Firebase\\JWT\\JWT')) {
+                      Firebase\JWT\JWT::$leeway = 30;
+                    }
                     if (defined('WP_CLI') || !is_user_logged_in()) {
                       return;
                     }
-                    $last = get_user_option('openid-connect-generic-last-token-response');
-                    $renewed = is_array($last) && !empty($last['time']);
-                    $back = function ($to) use ($renewed) {
-                      if (!$renewed || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || wp_doing_ajax()) {
-                        return $to;
+                    $user = wp_get_current_user();
+                    $manager = WP_Session_Tokens::get_instance($user->ID);
+                    $token = wp_get_session_token();
+                    $session = $manager->get($token);
+                    $mine = $session['openova-realm'] ?? null;
+                    if (!$mine || time() >= $mine['until']) {
+                      $claim = null;
+                      $refresh = (string) ($session['openid-connect-generic-refresh']['refresh_token'] ?? '');
+                      if ($refresh !== '' && class_exists('OpenID_Connect_Generic')) {
+                        /* the plugin's own client and its own checks: signature,
+                           issuer, audience, as at the sign-in */
+                        $client = (function () { return $this->client; })->call(OpenID_Connect_Generic::instance());
+                        $answer = $client->request_new_tokens($refresh);
+                        $answer = is_wp_error($answer) ? $answer : $client->get_token_response($answer);
+                        $claim = is_wp_error($answer) ? $answer : $client->get_id_token_claim($answer);
+                        $claim = is_wp_error($claim) || $client->validate_id_token_claim($claim) !== true ? null : $claim;
                       }
-                      return WP_HOME . (($GLOBALS['pagenow'] ?? '') === 'wp-login.php' ? '/' : ($_SERVER['REQUEST_URI'] ?? '/'));
-                    };
-                    if (class_exists('OpenID_Connect_Generic')) {
-                      add_filter('wp_redirect', $back);
-                      OpenID_Connect_Generic::instance()->client_wrapper->ensure_tokens_still_fresh();
-                      remove_filter('wp_redirect', $back);
+                      /* WordPress keeps all sessions of a user in one row: read it
+                         again, another browser may have changed it meanwhile. */
+                      wp_cache_delete($user->ID, 'user_meta');
+                      $session = $manager->get($token);
+                      if (!$session || !$claim || $claim['sub'] !== get_user_option('openid-connect-generic-subject-identity', $user->ID)) {
+                        wp_logout();
+                        $page = ($GLOBALS['pagenow'] ?? '') === 'wp-login.php' ? '/' : ($_SERVER['REQUEST_URI'] ?? '/');
+                        wp_redirect($mine && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && !wp_doing_ajax()
+                          ? WP_HOME . $page
+                          : wp_login_url() . '?login-error=session-ended&message=Please+sign+in+again.');
+                        exit;
+                      }
+                      $mine = array(
+                        'until' => time() + min(900, (int) ($answer['expires_in'] ?? 0)),
+                        'groups' => $claim['groups'] ?? null,
+                        'id_token' => $answer['id_token'],
+                      );
+                      $session['openova-realm'] = $mine;
+                      $session['openid-connect-generic-refresh'] = array('refresh_token' => $answer['refresh_token'] ?? $refresh);
+                      $manager->update($token, $session);
                     }
-                    $tokens = get_user_option('openid-connect-generic-last-token-response');
-                    $tokens = is_array($tokens) ? $tokens : array();
-                    if (time() >= (int) ($tokens['time'] ?? 0) + (int) ($tokens['expires_in'] ?? 0)) {
-                      wp_logout();
-                      wp_redirect($back(wp_login_url() . '?login-error=session-ended&message=Please+sign+in+again.'));
-                      exit;
-                    }
-                    $part = explode('.', (string) ($tokens['id_token'] ?? ''))[1] ?? '';
-                    $openova_role(wp_get_current_user(), json_decode((string) base64_decode(strtr($part, '-_', '+/')), true));
+                    $openova_role($user, $mine);
+                    /* the plugin's sign-out ends the realm session this names */
+                    add_filter('get_user_option_openid-connect-generic-last-token-response', function () use ($mine) {
+                      return $mine;
+                    });
                   },
                 );
+                /* openova-own-site-user: a site user belongs to one account of the
+                   realm, found by the account's id and never by its mail address
+                   (OIDC_LINK_EXISTING_USERS below). An account that is new here
+                   gets a new site user, and its proven address goes with it: the
+                   earlier site user of that address keeps name, content and role,
+                   without an address and without the new person's sign-in. */
+                $GLOBALS['wp_filter']['openid-connect-generic-alter-user-data'][10]['openova_own_site_user'] = array(
+                  'accepted_args' => 2,
+                  'function' => function ($new, $claim) {
+                    $earlier = email_exists($new['user_email']);
+                    if ($earlier && ($claim['email_verified'] ?? null) === true) {
+                      add_filter('send_email_change_email', '__return_false');
+                      wp_update_user(array('ID' => $earlier, 'user_email' => ''));
+                    } elseif ($earlier) {
+                      $new['user_email'] = '';
+                    }
+                    return $new;
+                  },
+                );
+                define('OIDC_LINK_EXISTING_USERS', 0);
                 /* openova-realm-only: a password of the site signs nobody in
                    (login page, XML-RPC), and application passwords are off.
                    The answer is the same for a right and a wrong password.
