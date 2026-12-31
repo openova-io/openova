@@ -945,8 +945,8 @@ func ppTokenWiring(files map[string][]byte) []string {
 			paths, _ = m["paths"].([]any)
 		}
 	}
-	if len(producers) != 1 || fmt.Sprint(paths) != "[+/shared/binding-*]" {
-		bad = append(bad, fmt.Sprintf("%s: the producers bound to %s/%s are %q, with the paths %v; want one, that writes +/shared/binding-*", ppBaoValues, ns, sa, producers, paths))
+	if len(producers) != 1 || fmt.Sprint(paths) != "[+/shared/binding-* +/backup/binding-*]" {
+		bad = append(bad, fmt.Sprintf("%s: the producers bound to %s/%s are %q, with the paths %v; want one, that writes +/shared/binding-* and +/backup/binding-*", ppBaoValues, ns, sa, producers, paths))
 		producers = append(producers, "")
 	}
 	if m := ppProducerAud.FindSubmatch(files[ppBaoConfig]); m == nil || string(m[1]) != aud {
