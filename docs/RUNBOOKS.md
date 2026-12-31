@@ -1735,6 +1735,34 @@ An Application is the file `intent/applications/<name>.yaml` in its Organization
 
 An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
 
+### 2.39 A database refuses a login
+
+Alert `DatabaseLoginsRefused`. One role was refused again and again for ten minutes: the part of the platform that signs in with it has no data, although its release may read Ready. The alert names the namespace, the PostgreSQL cluster (`entity_name`), the role and the database. It ends about seven minutes after the last refusal. A single mistyped password does not raise it.
+
+1. **Read why, in the words of the database.** Every instance has its own log; the message never holds the password:
+   ```
+   kubectl -n <namespace> logs -l cnpg.io/cluster=<cluster> -c postgres --since=15m --tail=-1 | grep '"sql_state_code":"28' | tail -5
+   ```
+   `connection_from` is the address of the Pod that tries; `kubectl get pods -A -o wide | grep <address>` names the part.
+2. **`password authentication failed`, and `detail` says that the role does not exist:** the role was never made, or the database was restored from a time before it. Look at the state of the managed roles (it shows no password): `kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.managedRolesStatus}'`. Repair the declaration of the role; do not make it by hand.
+3. **`password authentication failed` for a role that exists:** the part and the database hold two passwords.
+   - The password changed after the part started: a Pod reads it at its start. Restart the workload, not the database.
+   - It is still refused after the restart: the database did not take the present password. `managedRolesStatus` says so under `cannotReconcile`; repair what it names.
+   - Never set a password by hand in the database or in a Secret: the next reconcile writes the declared one back. Never print one to compare it.
+4. **`is not permitted to log in`:** the role lost its right to log in; `login: true` belongs into its declaration. **`no pg_hba.conf entry`:** the way in is not allowed, by its address, its database or a missing TLS connection; the message names all three.
+5. **No part of the platform uses the role:** somebody guesses names or passwords. Find the Pod by `connection_from`, and close its way to the database in the network policy.
+6. **The database `replication`** stands for a replica that follows its primary. While it is refused, the cluster has fewer copies than it shows: look at `kubectl -n <namespace> get cluster <cluster>` and at the certificate of `streaming_replica`.
+
+The counts of all databases, in Grafana with the metric store as the source: `sum by (namespace, cluster, database, role) (database_logins_refused_total)`. A total starts again after an hour without a refusal, and when the collector of a node restarts.
+
+**To prove the count on an installation**, let the database refuse one login of a role that does not exist:
+
+```
+kubectl -n <namespace> exec <cluster>-1 -c postgres -- env PGPASSWORD=wrong psql -h 127.0.0.1 -U login-check -d postgres -c 'select 1'
+```
+
+Within a minute or two the query above shows the role `login-check`, with 1 or 2: a client that prefers TLS tries once more without it. No alert follows.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
