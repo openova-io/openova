@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T14:45:05Z` |
+| Last refreshed | `2026-12-31T15:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,8 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T15:39 | [#11959](https://github.com/openova-io/openova/pull/11959) | #7087 | docs(plan): the merged repair NET-632 carries its merge comm |
+| 2026-12-31T15:13 | [#11954](https://github.com/openova-io/openova/pull/11954) | #7087 | docs(plan): 33 new tasks, one cut in parts, decision record  |
 | 2026-12-31T14:37 | [#11951](https://github.com/openova-io/openova/pull/11951) | #7087 | docs(plan): rows FND-704, FND-705 and FND-706, three repairs |
+| 2026-12-31T15:39 | [#11947](https://github.com/openova-io/openova/pull/11947) | #7087 | fix(ci): the check round's time limits fit today's tests |
 | 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
+| 2026-12-31T15:01 | [#11895](https://github.com/openova-io/openova/pull/11895) | #7087 | fix(tenant): one launch of an order wins, whatever the clock |
+| 2026-12-31T14:55 | [#11891](https://github.com/openova-io/openova/pull/11891) | #7087 | test(acceptance): a check judges a Sovereign of one region o |
 | 2026-12-31T13:46 | [#11884](https://github.com/openova-io/openova/pull/11884) | #7087 | fix(release): every cut passes the same release guards on th |
 | 2026-12-31T13:01 | [#11880](https://github.com/openova-io/openova/pull/11880) | #7087 | fix(postgres): an upgrade alone brings a database without an |
 | 2026-12-31T13:01 | [#11879](https://github.com/openova-io/openova/pull/11879) | #7087 | fix(observability): a login that a database keeps refusing r |
@@ -332,11 +337,6 @@ flowchart LR
 | 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
 | 2026-12-31T03:35 | [#11852](https://github.com/openova-io/openova/pull/11852) | #7087 | docs(plan): the delivery pipeline on Kubernetes, rows FND-67 |
 | 2026-12-30T20:22 | [#11851](https://github.com/openova-io/openova/pull/11851) | #7087 | docs(adr): the delivery pipeline runs as Gitea Actions jobs, |
-| 2026-12-31T01:52 | [#11850](https://github.com/openova-io/openova/pull/11850) | fix(organization): an Organization's listeners and applicati |  |
-| 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
-| 2026-12-30T16:00 | [#11839](https://github.com/openova-io/openova/pull/11839) | #7087 | fix(network): one Kustomization owns the shared Gateway, so  |
-| 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
-| 2026-12-30T15:58 | [#11836](https://github.com/openova-io/openova/pull/11836) | #7087 | feat(ci-runner): any check machine with room takes the next  |
 
 ---
 
