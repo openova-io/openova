@@ -1,12 +1,13 @@
-# What the platform writes for one Application in namespace org, and every key switched on: the values the
-# chart is linted and rendered with. nodeport-render-values.yaml holds the same for namespace default.
+# One bound Application with every key switched on: the values the chart is linted and rendered with. The path
+# of the binding names no namespace, so the file holds in each one: the acceptance renders it in org, the
+# guard chart-strict-yaml in default. nodeport-render-values.yaml has the whole path, as the platform writes it.
 global:
   imageRegistry: registry.example.org
 bindings:
   db:
     capability: postgres
     contract: v1
-    path: mounted/data/org/shared/binding-db/e1
+    path: shared/binding-db/e1
     mountPath: /bindings/db
 openova:
   endpoints:

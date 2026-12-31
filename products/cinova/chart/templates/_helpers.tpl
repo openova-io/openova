@@ -7,6 +7,17 @@ platform/_capabilities/postgres.yaml; chart/tests/render.sh compares the two.
 {{- end }}
 
 {{- /*
+cinova.bindingPath: where the database login lies in OpenBao. The platform writes the whole path. A path
+that begins with shared/ or sa/ names no namespace and lies in the part of the release's own one; no form
+leads to the part of another (cinova.ready refuses it).
+*/ -}}
+{{- define "cinova.bindingPath" -}}
+{{- $path := toString .Values.bindings.db.path }}
+{{- if regexMatch "^(shared|sa)/" $path }}{{ $path = printf "mounted/data/%s/%s" .Release.Namespace $path }}{{ end }}
+{{- $path -}}
+{{- end }}
+
+{{- /*
 cinova.ready: "true" once the database is bound. Until then the chart renders its ServiceAccount and its
 network policies alone. The render fails when a bound release names no cache, because both programs refuse
 to start without one, and on another alias, contract or mount path of the binding, or a path outside this
@@ -20,7 +31,7 @@ Organization's part of the store. Where in that part the binding lies is the pla
 {{- if not (kindIs "map" $b) }}{{ fail "bp-cinova: bindings.db is not a map" }}{{ end }}
 {{- $id := printf "%v/%v" $b.capability $b.contract }}
 {{- if ne $id "postgres/v1" }}{{ fail (printf "bp-cinova: bindings.db is %s, want postgres/v1" $id) }}{{ end }}
-{{- if not (regexMatch (printf "^mounted/data/%s(/[a-z0-9-]+)+/e[1-9][0-9]*$" $.Release.Namespace) (toString $b.path)) }}
+{{- if not (regexMatch (printf "^mounted/data/%s(/[a-z0-9-]+)+/e[1-9][0-9]*$" $.Release.Namespace) (include "cinova.bindingPath" $)) }}
 {{- fail (printf "bp-cinova: bindings.db.path %v is not mounted/data/%s/<binding>/e<N>" $b.path $.Release.Namespace) }}
 {{- end }}
 {{- if ne (toString $b.mountPath) "/bindings/db" }}{{ fail (printf "bp-cinova: bindings.db.mountPath %v, want /bindings/db" $b.mountPath) }}{{ end }}
@@ -126,7 +137,7 @@ name it waits until its class is there.
 {{- define "cinova.classes" -}}
 {{- $objects := dict "db" list }}
 {{- range include "cinova.postgresKeys" . | fromJsonArray }}
-{{- $_ := set $objects "db" (append $objects.db (dict "objectName" . "secretPath" $.Values.bindings.db.path "secretKey" .)) }}
+{{- $_ := set $objects "db" (append $objects.db (dict "objectName" . "secretPath" (include "cinova.bindingPath" $) "secretKey" .)) }}
 {{- end }}
 {{- range $name, $secret := include "cinova.secrets" . | fromJson }}
 {{- if and $secret.on (not $secret.class) }}{{ $_ := set $objects $name (list (dict "objectName" "value" "secretPath" $secret.path "secretKey" $secret.field)) }}{{ end }}

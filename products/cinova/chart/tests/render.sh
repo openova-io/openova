@@ -257,9 +257,14 @@ echo "S  switches"
 render unbound --set-json 'bindings={}'
 same "no workload without the database" "$(n unbound "$WORKLOADS")$(n unbound 'select(.kind == "Job" or .kind == "HTTPRoute" or .kind == "SecretProviderClass")')" 00
 helm template p "$CHART" --namespace org -f "$CHART/ci/render-values.yaml" --api-versions cilium.io/v2 >"$TMP/org.yaml"
-same "the values of namespace org render the same workloads" "$(n org "${WORKLOADS//cinova-function-test/p-function-test}")" 7
+same "the values that name no namespace render the same workloads in another" "$(n org "${WORKLOADS//cinova-function-test/p-function-test}")" 7
+bound() { yq -o json '.' "$TMP/$1.yaml" | jq -r -s '[.[] | select(. != null and .kind == "SecretProviderClass" and (.metadata.name | test("-db-[0-9a-f]{8}$")))
+  | .spec.parameters.objects | scan("secretPath: *\"?([^\\s,}\"]+)")[0]] | unique | join(" ")'; }
+same "there the login lies in that namespace's own part" "$(bound org)" "mounted/data/org/shared/binding-db/e1"
+render neutral --set bindings.db.path=shared/binding-db/e1
+same "in its own namespace that path is the whole one of the platform" "$(cmp "$TMP/neutral.yaml" "$TMP/on.yaml" 2>&1)" ""
 same "and are those of namespace default" \
-  "$(yq -o json . "$CHART/ci/render-values.yaml" | sed 's|mounted/data/org/|mounted/data/default/|')" "$(yq -o json . "$CHART/ci/nodeport-render-values.yaml")"
+  "$(yq -o json . "$CHART/ci/render-values.yaml" | sed 's|"shared/binding-db|"mounted/data/default/shared/binding-db|')" "$(yq -o json . "$CHART/ci/nodeport-render-values.yaml")"
 render bare --set modelKey.enabled=false,credentials.tmdb.enabled=false,credentials.youtube.enabled=false,credentials.expo.enabled=false
 same "without the keys from outside the API renders" "$(q bare 'select(.kind == "Deployment" or .kind == "StatefulSet") | .metadata.name')" "cinova-api"
 same "and no class of a key" "$(classes bare | sed -E 's/-[0-9a-f]{8}( |$)/\1/g')" "cinova-db cinova-jwt-secret"
@@ -319,6 +324,10 @@ same "takes the binding under the name of the product" "$(n alias "$WORKLOADS")"
 render elsewhere --set bindings.db.path=mounted/data/default/sa/cinova/binding-db/e3
 same "takes the binding from another place in the Organization's part" "$(n elsewhere "$WORKLOADS")" 7
 refused 'is not mounted/data/other/<binding>/e<N>' --namespace other
+refused 'bindings.db.path mounted/data/other/shared/binding-db/e1 is not mounted/data/default/<binding>/e<N>' --set bindings.db.path=mounted/data/other/shared/binding-db/e1
+for path in shared/../../other/shared/binding-db/e1 sa/../../other/shared/binding-db/e1 other/shared/binding-db/e1 /shared/binding-db/e1 shared/binding-db; do
+  refused "bindings.db.path $path is not mounted/data/default/<binding>/e<N>" --set bindings.db.path="$path"
+done
 refused 'is not mounted/data/default/<binding>/e<N>' --set bindings.db.path=mounted/data/default/shared/binding-db
 refused 'is not mounted/data/default/<binding>/e<N>' --set bindings.db.path=mounted/data/default/../other/shared/binding-db/e1
 for address in http://collector:4317 collector.opentelemetry.svc.cluster.local:4317 http://collector.opentelemetry.svc.cluster.local \
