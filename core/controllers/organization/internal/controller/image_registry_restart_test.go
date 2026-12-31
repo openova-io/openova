@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -51,7 +52,7 @@ func TestReconcile_TheRegistrySwitchSurvivesARestartWithoutTheDocument(t *testin
 	src, run, stop := running.Start(t, srv, writer, originRegistry)
 	r.Registry = src
 	run()
-	running.Until(t, src, "before the switch", host(originRegistry))
+	untilRegistry(t, src, "before the switch", host(originRegistry))
 	if _, err := reconcileAcmeOnce(r); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestReconcile_TheRegistrySwitchSurvivesARestartWithoutTheDocument(t *testin
 		t.Fatalf("a region that has not switched has %d Leases", n)
 	}
 	srv.Switch()
-	running.Until(t, src, "after the switch", host(localRegistry))
+	untilRegistry(t, src, "after the switch", host(localRegistry))
 	if _, err := reconcileAcmeOnce(r); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestReconcile_TheRegistrySwitchSurvivesARestartWithoutTheDocument(t *testin
 	}
 	unchanged("before the document is read")
 	run()
-	running.Until(t, src, "the document is missing", func(_ string, err error) bool {
+	untilRegistry(t, src, "the document is missing", func(_ string, err error) bool {
 		return err != nil && !strings.Contains(err.Error(), upstreamwatch.ErrNotSynced.Error())
 	})
 	unchanged("the document is missing")
@@ -106,11 +107,27 @@ func TestReconcile_TheRegistrySwitchSurvivesARestartWithoutTheDocument(t *testin
 	}
 
 	srv.Restore()
-	running.Until(t, src, "the document is back", host(localRegistry))
+	untilRegistry(t, src, "the document is back", host(localRegistry))
 	if _, err := reconcileAcmeOnce(r); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := acme(); got[vclusterFile] != files[vclusterFile] {
 		t.Fatalf("the document is back and the release has changed:\n%s", got[vclusterFile])
+	}
+}
+
+// untilRegistry waits until src answers as ok wants it.
+func untilRegistry(t *testing.T, src upstreamwatch.Source, what string, ok func(host string, err error) bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		reg, err := src.ImageRegistry()
+		if ok(reg.Host, err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 20s, the last answer is %q, %v", what, reg.Host, err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

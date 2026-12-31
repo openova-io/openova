@@ -6,7 +6,6 @@ package running
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/rest"
@@ -56,20 +55,4 @@ func Start(t testing.TB, srv *upstreamwatchtest.Server, writer, configured strin
 	}
 	t.Cleanup(stop)
 	return src, run, stop
-}
-
-// Until waits until src answers as ok wants it.
-func Until(t testing.TB, src upstreamwatch.Source, what string, ok func(host string, err error) bool) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		reg, err := src.ImageRegistry()
-		if ok(reg.Host, err) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within 20s, the last answer is %q, %v", what, reg.Host, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 }

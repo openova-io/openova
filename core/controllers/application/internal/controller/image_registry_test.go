@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -193,7 +194,7 @@ func TestReconcile_TheRegistrySwitchOfAnApplicationSurvivesARestart(t *testing.T
 		src, run, stop := running.Start(t, srv, writer, originRegistry)
 		r.Registry = src
 		run()
-		running.Until(t, src, "after the switch", func(host string, err error) bool { return err == nil && host == localRegistry })
+		untilRegistry(t, src, "after the switch", func(host string, err error) bool { return err == nil && host == localRegistry })
 		reconcileAndApplyAll(t, r, fg, "acme", "obs")
 		_, release := releaseValues(t, r)
 		if !strings.Contains(release, localRegistry) || strings.Contains(release, originRegistry) {
@@ -211,7 +212,7 @@ func TestReconcile_TheRegistrySwitchOfAnApplicationSurvivesARestart(t *testing.T
 		src, run, _ = running.Start(t, srv, writer, originRegistry)
 		r.Registry = src
 		run()
-		running.Until(t, src, "the document is missing", func(_ string, err error) bool { return errors.Is(err, switched.ErrHeld) })
+		untilRegistry(t, src, "the document is missing", func(_ string, err error) bool { return errors.Is(err, switched.ErrHeld) })
 		if err := r.Reconcile(context.Background(), readApp(t, r, "acme", "obs")); err == nil {
 			t.Fatal("the pass must fail, so that the queue tries it again")
 		}
@@ -222,4 +223,20 @@ func TestReconcile_TheRegistrySwitchOfAnApplicationSurvivesARestart(t *testing.T
 			t.Fatalf("the status is %v, want %v", got, status)
 		}
 	})
+}
+
+// untilRegistry waits until src answers as ok wants it.
+func untilRegistry(t *testing.T, src upstreamwatch.Source, what string, ok func(host string, err error) bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		reg, err := src.ImageRegistry()
+		if ok(reg.Host, err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 20s, the last answer is %q, %v", what, reg.Host, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
