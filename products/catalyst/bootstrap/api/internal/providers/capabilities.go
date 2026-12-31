@@ -272,6 +272,12 @@ type IdentityOutput struct {
 // InspectOwnKeys. No error text holds a value of a credential.
 type OwnKeyManager interface {
 	KeyProber
+	// AnswerToKey makes the call of ProbeKey and returns the cloud's answer to
+	// creds in its own words, "<status> <error code>", or the status alone where
+	// the answer holds no code. It judges nothing: which answer means that a key
+	// is refused stands in the pack's profile, as it was measured. No answer is
+	// an error.
+	AnswerToKey(ctx context.Context, creds ProviderCreds) (accepted bool, answer string, err error)
 	// InspectOwnKeys reads whose key signs the call and every key of that
 	// identity. It changes nothing.
 	InspectOwnKeys(ctx context.Context, creds ProviderCreds) (OwnKeys, error)
@@ -292,8 +298,17 @@ type OwnKeys struct {
 	// User is the cloud's name of the identity.
 	User string
 	Keys []OwnKey
-	// LastUse is what was measured of the times in OwnKey.LastUsedAt.
-	LastUse LastUseAccuracy
+}
+
+// OwnKeyCandidate has the calls of an OwnKeyManager as the vendor documents
+// them, for a cloud on which nobody ran them. Its pack says ownKey.api: none,
+// and only the measurement of the cloud uses them, on a key of the gate's own.
+type OwnKeyCandidate interface {
+	// OwnKeysPublished asks with one read whether the identity address of the
+	// cloud publishes the calls on a caller's keys. An answer that says neither
+	// is an error.
+	OwnKeysPublished(ctx context.Context, creds ProviderCreds) (published bool, answer string, err error)
+	OwnKeyCandidate() OwnKeyManager
 }
 
 // OwnKey is one key of an identity.
@@ -304,19 +319,11 @@ type OwnKey struct {
 	Active    bool
 	CreatedAt time.Time
 	// LastUsedAt is when the cloud last saw a use of the key, as it reports it.
+	// How late and how coarsely it does stands in the pack's profile.
 	// The zero time is no reading, for the reason in LastUsedUnread; it never
 	// means that the key was not used.
 	LastUsedAt     time.Time
 	LastUsedUnread string
-}
-
-// LastUseAccuracy says how late a cloud reports a use of a key and how
-// coarsely. Neither is stated by a cloud: both are measured. While Measured is
-// false no caller may take a time of last use for proof that a key is quiet.
-type LastUseAccuracy struct {
-	Measured bool
-	Delay    time.Duration
-	Rounding time.Duration
 }
 
 // OwnKeyErrorKind is what the cloud answered to a call of OwnKeyManager.

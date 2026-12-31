@@ -86,6 +86,7 @@ describe('each reason', () => {
     ['reader-held', {}, {}, /next restart of that node/, ''],
     ['still-used', REPLACED, {}, /Something still calls aws/, ''],
     ['use-unreadable', REPLACED, ENDED_FOR_ME, /could not prove that the old key whose ID ends in WXYZ is unused/, 'confirm'],
+    ['cloud-not-measured', REPLACED, {}, /does not end the old key whose ID ends in WXYZ yet.*Nothing is asked of you/, ''],
     ['end-refused', REPLACED, ENDS, /did not let it end the old one/, 'delete'],
     ['first-key-still-valid', REPLACED, ENDS, /still accepts the old one/, 'delete'],
     ['a-later-reason', {}, {}, /could not finish the replacement/, ''],
