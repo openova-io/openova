@@ -85,6 +85,8 @@ spec:
               value: {{ ternary "true" "false" (eq $offer "true") | quote }}
             - name: NOTIFICATION_ADMIN_SUBJECTS
               value: {{ join "," .Values.adminSubjects | quote }}
+            - name: NOTIFICATION_RESERVED_DOMAINS
+              value: {{ prepend .Values.senderDomains.reserved .Values.global.sovereignFQDN | join "," | quote }}
             {{- if $offer }}
             - name: NOTIFICATION_MAIL_HOST
               value: {{ .Values.mail.host | quote }}

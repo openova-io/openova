@@ -127,6 +127,9 @@ catalyst.openova.io/blueprint: bp-notification
 {{- if not $v.mail.host }}{{ fail "mail.host is required when offer.domain is set" }}{{ end -}}
 {{- if not (has $v.mail.envelopeSender (list "notice" "sender")) }}{{ fail (printf "mail.envelopeSender must be notice or sender, not %q" ($v.mail.envelopeSender | toString)) }}{{ end -}}
 {{- end -}}
+{{- range $domain := $v.senderDomains.reserved -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" ($domain | toString)) }}{{ fail (printf "senderDomains.reserved: %q is no domain name" ($domain | toString)) }}{{ end -}}
+{{- end -}}
 {{- if not $v.adminSubjects }}{{ fail "adminSubjects must name at least one identity" }}{{ end -}}
 {{- if not (has $v.vaultKeys.current $v.vaultKeys.ids) }}{{ fail "vaultKeys.current must be one of vaultKeys.ids" }}{{ end -}}
 {{- range $id := $v.vaultKeys.ids -}}

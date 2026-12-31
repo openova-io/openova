@@ -55,13 +55,17 @@ func env(change map[string]string) func(string) string {
 func TestConfigOwn(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
 		"NOTIFICATION_OFFER_OUTSIDE": "true", "NOTIFICATION_PUBLIC_URL": "https://notification.example.org/",
-		"NOTIFICATION_ADMIN_SUBJECTS": "system:serviceaccount:a:b, system:serviceaccount:c:d", "NOTIFICATION_QUOTA_CREDENTIALS": "7, 3s",
+		"NOTIFICATION_RESERVED_DOMAINS": "cloud.example.net",
+		"NOTIFICATION_ADMIN_SUBJECTS":   "system:serviceaccount:a:b, system:serviceaccount:c:d", "NOTIFICATION_QUOTA_CREDENTIALS": "7, 3s",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ListenAddr != ":8080" || c.Audience != "notification" || c.Mail.Port != "587" || c.Mail.Host != "mail.example.org" {
 		t.Errorf("defaults or mail settings are wrong: address %s audience %s mail %s:%s", c.ListenAddr, c.Audience, c.Mail.Host, c.Mail.Port)
+	}
+	if strings.Join(c.Reserved, " ") != "cloud.example.net example.org example.org" {
+		t.Errorf("reserved domains: %v", c.Reserved)
 	}
 	if !c.Caller.OfferOutside || c.Caller.PublicURL != "https://notification.example.org" || len(c.Caller.AdminSubjects) != 2 {
 		t.Errorf("caller settings: %+v", c.Caller)
@@ -169,14 +173,14 @@ func TestConfigWithoutMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := newChannels(c, nil, clock.System{}); len(got) != 0 {
+	if got := newChannels(c, nil, nil, clock.System{}); len(got) != 0 {
 		t.Errorf("without a mail server there are %d channels", len(got))
 	}
 }
 
 func TestOneChannelPerMode(t *testing.T) {
 	for mode, want := range map[string]string{modeOwn: "mail", modeParent: catalogue.Parent} {
-		if got := newChannels(config{Mode: mode, Mail: mail.Config{Host: "mail.example.org"}}, nil, clock.System{}); len(got) != 1 || got[0].Name() != want {
+		if got := newChannels(config{Mode: mode, Mail: mail.Config{Host: "mail.example.org"}}, nil, nil, clock.System{}); len(got) != 1 || got[0].Name() != want {
 			t.Errorf("mode %s sends by %v, want %s", mode, got, want)
 		}
 	}
@@ -387,6 +391,7 @@ func TestNoticeGoesThroughTheService(t *testing.T) {
 	out := &outlet{name: catalogue.Parent}
 	s := newService(database, parts{
 		Callers: testCallers{}, Registry: caller.NewPostgres(database, clock.System{}), Quota: openQuota{},
+		Domains:   testDomains(database, noDNS{}),
 		Catalogue: texts, Vault: testVault{}, Channels: []channel.Channel{out}, Events: testEvents{}, Signals: signals, Clock: clock.System{},
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
