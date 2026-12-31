@@ -480,3 +480,85 @@ func TestReconcile_RealmProfile_Failures(t *testing.T) {
 		})
 	}
 }
+
+// The applications of an Organization take their sign-in values from
+// status.perOrgRealm: state Ready with the Organization's own name. A step that
+// fails elsewhere says nothing about the realm and leaves both as they were read
+// last; a realm that fails itself is not Ready any more.
+func TestReconcile_PerOrgRealm_StatusWhenAStepFails(t *testing.T) {
+	t.Parallel()
+	type breakStep func(*testing.T, *Reconciler, *giteaServer, *fakeKeycloak)
+	ready := orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Ready"}
+	refuseOwner := func(_ *testing.T, _ *Reconciler, _ *giteaServer, kc *fakeKeycloak) {
+		kc.membersErr = errors.Join(&accountError{Email: "ceo@acme.com", Err: errAddressNotProven})
+	}
+	stopGit := func(_ *testing.T, _ *Reconciler, gs *giteaServer, _ *fakeKeycloak) { gs.server.Close() }
+	failRealm := func(_ *testing.T, _ *Reconciler, _ *giteaServer, kc *fakeKeycloak) {
+		kc.realmEnsureErr = errors.New("keycloak unreachable")
+	}
+	renameSlug := func(t *testing.T, r *Reconciler, _ *giteaServer, _ *fakeKeycloak) {
+		org := getAcme(t, r)
+		org.Spec.Slug = "renamed-acme"
+		if err := r.Update(context.Background(), &org); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+	}
+	cases := []struct {
+		name string
+		// fromStart breaks the step before the realm was ever reported.
+		fromStart  bool
+		breaks     []breakStep
+		wantReason string
+		want       orgapi.PerOrgRealmStatus
+	}{
+		{name: "one owner's address is refused", breaks: []breakStep{refuseOwner},
+			wantReason: "KeycloakGroupMembersFailed", want: ready},
+		{name: "one owner's address is refused from the start", fromStart: true,
+			breaks:     []breakStep{refuseOwner},
+			wantReason: "KeycloakGroupMembersFailed", want: ready},
+		{name: "the Git server fails", breaks: []breakStep{stopGit},
+			wantReason: "GiteaOrgFailed", want: ready},
+		{name: "the Git server fails from the start", fromStart: true,
+			breaks:     []breakStep{stopGit},
+			wantReason: "GiteaOrgFailed", want: ready},
+		// The pass ends before the realm step: what was read earlier stays.
+		{name: "the slug is not the name", breaks: []breakStep{renameSlug}, wantReason: "SlugMetadataMismatch", want: ready},
+		{name: "the slug is not the name from the start", fromStart: true,
+			breaks: []breakStep{renameSlug}, wantReason: "SlugMetadataMismatch", want: orgapi.PerOrgRealmStatus{}},
+		{name: "the realm fails", breaks: []breakStep{failRealm},
+			wantReason: "PerOrgRealmFailed",
+			want:       orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Failed", LastError: "keycloak unreachable"}},
+		{name: "one owner's address is refused and the realm fails",
+			breaks:     []breakStep{refuseOwner, failRealm},
+			wantReason: "KeycloakGroupMembersFailed",
+			want:       orgapi.PerOrgRealmStatus{RealmName: "acme", State: "Failed", LastError: "keycloak unreachable"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, gs, kc := makeReconciler(t, sampleOrg())
+			r.PerOrgRealmEnabled = true
+			if !tc.fromStart {
+				reconcileTwice(t, r, "acme")
+				if got := getAcme(t, r).Status.PerOrgRealm; got != ready {
+					t.Fatalf("before the failure status.perOrgRealm = %+v, want %+v", got, ready)
+				}
+			}
+			for _, b := range tc.breaks {
+				b(t, r, gs, kc)
+			}
+			// More than one pass: the second one starts from the status the
+			// first one wrote.
+			for range 3 {
+				reconcileOnce(t, r)
+			}
+			got := getAcme(t, r)
+			if c := conditionOf(&got, "Ready"); c == nil || c.Status != "False" || c.Reason != tc.wantReason {
+				t.Fatalf("Ready = %+v, want False/%s", c, tc.wantReason)
+			}
+			if got.Status.PerOrgRealm != tc.want {
+				t.Errorf("status.perOrgRealm = %+v, want %+v", got.Status.PerOrgRealm, tc.want)
+			}
+		})
+	}
+}
