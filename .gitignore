@@ -9,9 +9,8 @@ products/*/chart/charts/
 products/*/chart/Chart.lock
 
 # Vendored upstream subcharts — exception to the above (issue #340).
-# bp-seaweedfs vendors seaweedfs/seaweedfs 4.22.0 with templates/shared/
-# security-configmap.yaml DELETED because it uses fromToml (Helm 3.13+)
-# which Flux helm-controller's bundled SDK doesn't have. The chart has
+# bp-seaweedfs vendors seaweedfs/seaweedfs 4.59.0 with a few local changes,
+# listed at the end of its Chart.yaml. The chart has
 # annotations.catalyst.openova.io/no-upstream=true to signal this to the
 # blueprint-release workflow's hollow-chart guard.
 !platform/seaweedfs/chart/charts/

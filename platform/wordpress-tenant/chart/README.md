@@ -150,7 +150,10 @@ build). Each release renders **only its own half**:
   (`templates/sso-client-secret.yaml`) when `oidc.issuerURL` is that Keycloak,
   `https://keycloak.<namespace>.<pool>/realms/org-<namespace>`. A release with
   another issuer takes the secret from the identity contract
-  (`openova.identity`); with neither, a multi-region install is refused.
+  (`openova.identity`); with neither, a multi-region install is refused. The
+  registration for the Sovereign's shared Keycloak
+  (`templates/sso-app-registration.yaml`) is not rendered when the issuer is the
+  Organization's own Keycloak: its realm holds the client already.
 - **Shared Secrets** — identical bytes in every region, must exist before the
   Cluster can start: `<cnpgClusterName>-replication-ca` (`ca.crt`, `ca.key`:
   every member's `clientCASecret`) and `<cnpgClusterName>-app-credentials`

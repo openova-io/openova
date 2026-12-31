@@ -473,18 +473,15 @@ func main() {
 	// requeue fallback inside r.Reconcile keeps the controller correct.
 	natsURL := strings.TrimSpace(os.Getenv("NATS_URL"))
 	if natsURL != "" {
-		// #5364 — publish leg: wire a NATS publisher so the reconciler emits the
-		// canonical `tenant.deleted` event on Org-CR finalizer teardown. That
-		// event drives the provisioning service's tenant.deleted consumer to run
-		// the SECOND half of Org teardown (prune the `org-tenants` gitops dir: the
-		// <slug> ns manifest + tenant HelmReleases). Without it a raw
-		// `kubectl delete organization` runs only the org-controller half of
-		// teardown and the org-tenants Kustomization recreates the ns + HRs
-		// forever. Best-effort: a connect failure logs + leaves the publisher nil
-		// (the reconciler's publishTenantDeleted then degrades to a no-op), never
-		// fatal — the informer/finalizer path stays correct either way.
-		if pub, err := natsbus.NewPublisher(natsURL); err != nil {
-			log.Error(err, "natsbus: publisher connect failed — tenant.deleted emit-on-finalizer disabled (#5364); Org deletes still run the org-controller-half teardown",
+		// #5364 — publish leg: the reconciler emits the canonical
+		// `tenant.deleted` event on Org-CR finalizer teardown; the notification
+		// service removes on it what it keeps of the Organization. The
+		// publisher waits for a broker that starts later than this Pod (the
+		// kit orders no slot 07 before slot 13). An address that is no address
+		// logs + leaves the publisher nil, never fatal: the finalizer path
+		// does not need the bus.
+		if pub, err := natsbus.NewWaitingPublisher(natsURL); err != nil {
+			log.Error(err, "natsbus: no publisher — tenant.deleted emit-on-finalizer disabled (#5364); Org deletes still run the org-controller-half teardown",
 				"nats_url", natsURL)
 		} else {
 			r.TenantEventPublisher = pub
@@ -504,11 +501,15 @@ func main() {
 				Client: mgr.GetClient(),
 				Log:    log.WithName("natsbridge"),
 			}
+			// Only events from the first start on: the informer has reconciled
+			// every Organization there is, and the stream keeps 14 days of older
+			// ones, also about Organizations whose name another one has since.
+			newOnly := natsbus.SubscribeOptions{NewOnly: true}
 			if err := sub.Subscribe(ctx,
 				natsbus.SubjectTenantCreated,
 				"organization-controller-tenant-created",
 				bridge.HandleTenantCreated,
-				natsbus.SubscribeOptions{},
+				newOnly,
 			); err != nil {
 				log.Error(err, "natsbus: subscribe tenant.created failed")
 			}
@@ -516,7 +517,7 @@ func main() {
 				natsbus.SubjectOrderPlaced,
 				"organization-controller-order-placed",
 				bridge.HandleOrderPlaced,
-				natsbus.SubscribeOptions{},
+				newOnly,
 			); err != nil {
 				log.Error(err, "natsbus: subscribe order.placed failed")
 			}

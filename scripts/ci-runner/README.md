@@ -357,6 +357,32 @@ sh scripts/ci-runner/run-push.sh <commit on main>                    # the relea
 sh scripts/ci-runner/run-push.sh -dispatch blueprint-release.yaml blueprint=powerdns tree=platform
 ```
 
+**A batch of merges is released without a hand.** The poller starts the chain of a batch when no
+other chain runs. A chain that built its batch green ends with the dispatch of
+`cut-release-candidate.yaml` with `base=<commit> release=true`, and the cut dispatches
+`release-train.yaml` for its candidate, which stages and signs it. The base is one fixed commit of
+main, the last one whose images are built; main goes on merging while the cut runs, the cut reaches
+main through a merge commit of the release writer (the join, `tools/guards/cmd/release-cut`), and
+what was merged meanwhile is the next batch. No cut follows a batch that changes nothing a
+Sovereign runs, or a chain started by hand.
+
+No cut is made over a commit whose images are not built. `/var/lib/ci/push/built-to` is the main
+whose images are all built, and only a chain that ended green moves it. After a chain that failed,
+died or held a refused commit, the next chain first judges and builds everything since `built-to`,
+and cuts only when that is green. So a refused commit holds every later cut: once a person has judged
+it, run the `to-rerun` of the NEWEST chain (`/var/lib/ci/push/<commit>/to-rerun`); its green end moves
+`built-to`, and the next batch is cut.
+
+A cut that failed is made again with the next batch. By hand it is
+`-dispatch cut-release-candidate.yaml base=<commit> release=true`, and it works only until the next
+batch has built an image: the cut takes every pin that is held, and refuses (nothing is published)
+when one was built from a commit that the base does not contain. Then name a later base: the content
+of `built-to`.
+
+To stop the cuts, take `--setenv=OWNCI_PUSH_CUT=1` out of `poll.sh` on the release machine: images are
+then still built, but nothing moves `built-to` past a failed chain by itself, and a cut by hand is not
+held back by it. The cut's own refusal of a later image stands with or without the switch.
+
 A commit whose message holds `[skip ci]` starts nothing, as on GitHub. `-dispatch` starts the
 chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to release a chart of
 `main` again when its release commit was lost ("Start its release again: gh workflow run ...").
@@ -395,7 +421,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   release of `main` lists and what does not verify yet with the release key; `all=true` signs
   every row again (step 5 of a rotation of the release key, `docs/RUNBOOKS.md` 2.16). Its line
   gives it 12 hours, for a full matrix. So do `cut-release-candidate.yaml`
-  (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
+  (the cut of a release candidate; `base=<commit>` names the commit of main it is made from,
+  `release=true` starts the train of the candidate, `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
   start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>
   confirm_wipe=<the id of the deployment it wipes>` is the real flight; anything else, no

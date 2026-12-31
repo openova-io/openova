@@ -126,7 +126,8 @@ jobs:
   build:
     name: build sovereign-ops
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The 25 minutes a test package may take, and the image builds after it.
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -148,7 +149,9 @@ jobs:
 
       - name: Unit tests
         working-directory: core/cmd/sovereign-ops
-        run: go test -count=1 -race ./...
+        # internal/pivot takes 6 to 7 minutes on a check machine, and Go's default of 10m per package
+        # ended it on a busy one with no test at fault: the limit is for a test that hangs.
+        run: go test -count=1 -timeout 25m -race ./...
 
       - name: Short SHA
         id: vars

@@ -382,3 +382,29 @@ func TestSamePurchase_ADeletionHeardOfAfterTheQuestionStillCounts(t *testing.T) 
 	s.saysOrdered(s.post("k3", xlFor("org-b")), "org-c")
 	s.paid(2)
 }
+
+// The Organization controller announces the same deletion with the slug as the
+// id, on every pass of it. Billing knows an Organization by its record alone: a
+// living customer keeps the purchase and the ledger.
+func TestTenantDeleted_TheControllersEventMarksNoCustomer(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("k1", xlFor("org-a"))
+	s.exec(`UPDATE customers SET tenant_id = 'org-a'`)
+	s.exec(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason) SELECT id, 5, 5000000, 'grant' FROM customers`)
+	marked := func() (n int) {
+		s.scan(&n, `SELECT count(*) FROM credit_ledger WHERE status = 'tenant_deleted'`)
+		return n
+	}
+	s.reportedDeleted("acme")
+	s.reportedDeleted("acme")
+	var ids int
+	s.scan(&ids, `SELECT count(*) FROM deleted_organizations`)
+	if marked() != 0 || ids != 1 {
+		t.Errorf("%d ledger rows marked and %d ids kept after the controller's event twice, want 0 and 1", marked(), ids)
+	}
+	s.saysOrdered(s.post("k2", xlFor("org-b")), "org-a")
+	s.reportedDeleted("org-a")
+	if marked() == 0 {
+		t.Error("the event of the record marks nothing: the test proves nothing")
+	}
+}
