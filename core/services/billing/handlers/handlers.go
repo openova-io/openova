@@ -236,10 +236,13 @@ type checkoutResponse struct {
 	*QuoteResponse
 }
 
-// checkoutCustomer finds the caller's customer row, or makes it.
+// checkoutCustomer finds the caller's customer row, or makes it. tenantID is an
+// Organization the caller was checked to be owner or admin of, or "" when nobody
+// checked that (answerQuestion). A row made without one gets it here, at the
+// first order.
 func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string) (*store.Customer, error) {
 	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
-	if err != nil || cust != nil {
+	if err != nil || (cust != nil && (cust.TenantID != "" || tenantID == "")) {
 		return cust, err
 	}
 	claims, _ := middleware.ClaimsFromContext(ctx)

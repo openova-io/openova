@@ -32,6 +32,12 @@ func notYetAt(field string, at time.Time) bson.E {
 	return bson.E{Key: field, Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$gte", Value: at}}}}}
 }
 
+// The outcome of an install or uninstall that names its request needs no time
+// either: the number decides (AppRequestEnded). The three methods below are for
+// an outcome without one, from a provisioning service that does not send it yet.
+// They also drop what the application would go back to, so that a request whose
+// events were not taken does not undo the outcome afterwards.
+
 // ApplyAppReady lists the application on the record and clears its in-flight
 // state. Like the two methods after it, it returns false and changes nothing
 // when an event of the same or a later time was already applied to this
@@ -39,7 +45,7 @@ func notYetAt(field string, at time.Time) bson.E {
 func (s *Store) ApplyAppReady(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
 	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
 		{Key: "$addToSet", Value: bson.D{{Key: "apps", Value: appID}}},
-		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
+		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 
@@ -47,7 +53,7 @@ func (s *Store) ApplyAppReady(ctx context.Context, tenantID, appID string, at ti
 func (s *Store) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
 	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
 		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
-		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
+		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}, {Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 
@@ -55,6 +61,7 @@ func (s *Store) ApplyAppRemoved(ctx context.Context, tenantID, appID string, at 
 func (s *Store) ApplyAppFailed(ctx context.Context, tenantID, appID string, at time.Time) (bool, error) {
 	return s.applyAppEvent(ctx, tenantID, appID, at, bson.D{
 		{Key: "$set", Value: bson.D{{Key: "app_states." + appID, Value: "failed"}}},
+		{Key: "$unset", Value: bson.D{{Key: "app_undos." + appID, Value: ""}}},
 	})
 }
 

@@ -21,9 +21,32 @@ var errDecideAgain = errors.New("the Organization changed since the decision")
 
 // appsChange is a decided change of an Organization's apps.
 type appsChange struct {
-	edit     func(*store.Tenant)
-	announce func(ctx context.Context, out store.Events, written *store.Tenant) error
-	takeBack func(*store.Tenant)
+	state string   // the mark the console renders until the outcome
+	ids   []string // the apps
+	// announce hands the change over, with the number of its request.
+	announce func(ctx context.Context, out store.Events, written *store.Tenant, request int64) error
+}
+
+// on is the change as a request of its own (store.BeginAppRequest), written only
+// while still allows it. Provisioning sends its number back with the outcome.
+// Unless the bus took the events, nothing carries the request and it is taken
+// back: the retry the 503 asks for is not answered "already_installed".
+func (c *appsChange) on(still func(*store.Tenant) error) store.Change {
+	var request int64
+	return store.Change{
+		Edit: func(t *store.Tenant) error {
+			if err := still(t); err != nil {
+				return err
+			}
+			request = t.BeginAppRequest(c.state, c.ids...)
+			return nil
+		},
+		Announce: func(ctx context.Context, out store.Events, written *store.Tenant) error {
+			return c.announce(ctx, out, written, request)
+		},
+		TakeBack: func(t *store.Tenant) { t.TakeBackAppRequest(request) },
+		Taken:    func(t *store.Tenant) { t.AppRequestTaken(request) },
+	}
 }
 
 // changeApps lets decide look at the record and writes its change only while
@@ -49,17 +72,12 @@ func (h *Handler) changeApps(w http.ResponseWriter, r *http.Request, id, what st
 			return nil, nil
 		}
 		wait, cancel := personWait(r)
-		written, err := h.organizations().Change(wait, id, store.Change{
-			Edit: func(now *store.Tenant) error {
-				if !sameApps(t, now) {
-					return errDecideAgain
-				}
-				c.edit(now)
-				return nil
-			},
-			Announce: c.announce,
-			TakeBack: c.takeBack,
-		})
+		written, err := h.organizations().Change(wait, id, c.on(func(now *store.Tenant) error {
+			if !sameApps(t, now) {
+				return errDecideAgain
+			}
+			return nil
+		}))
 		inVain := waitedInVain(wait, err) // asked before cancel ends the wait itself
 		cancel()
 		again := errors.Is(err, errDecideAgain)
@@ -149,14 +167,9 @@ func (h *Handler) decideInstall(w http.ResponseWriter, r *http.Request, t *store
 	return &appsChange{
 		// The console renders a progress state until provisioning confirms
 		// readiness (the event provision.app_ready).
-		edit: func(t *store.Tenant) {
-			addApps(t, toDeploy...)
-			setAppStates(t, "installing", toDeploy...)
-		},
+		state:    "installing",
+		ids:      toDeploy,
 		announce: h.announceInstall(r, target, toDeploy, deploySlugs, body.DepChoices),
-		// Nothing carries the change: without its mark the retry the 503 asks
-		// for is not answered "already_installed".
-		takeBack: func(t *store.Tenant) { removeApps(t, toDeploy...) },
 	}, toDeploy
 }
 
@@ -187,8 +200,8 @@ func appsToDeploy(t *store.Tenant, target *catalog.App, bySlug map[string]*catal
 // announceInstall hands an install to provisioning: the event carries it
 // (queueDayTwo), the HTTP call is the fast path. One idempotency key per click,
 // shared by both, lets provisioning run it once. See issue #71.
-func (h *Handler) announceInstall(r *http.Request, target *catalog.App, toDeploy, deploySlugs []string, choices map[string]string) func(context.Context, store.Events, *store.Tenant) error {
-	return func(ctx context.Context, out store.Events, written *store.Tenant) error {
+func (h *Handler) announceInstall(r *http.Request, target *catalog.App, toDeploy, deploySlugs []string, choices map[string]string) func(context.Context, store.Events, *store.Tenant, int64) error {
+	return func(ctx context.Context, out store.Events, written *store.Tenant, request int64) error {
 		payload := map[string]any{
 			"tenant_id":       written.ID,
 			"tenant_slug":     written.Slug,
@@ -196,6 +209,7 @@ func (h *Handler) announceInstall(r *http.Request, target *catalog.App, toDeploy
 			"app_slug":        target.Slug,
 			"app_id":          target.ID,
 			"idempotency_key": uuid.NewString(),
+			"app_request":     request,
 			"deploy_ids":      toDeploy,
 			"deploy_slugs":    deploySlugs,
 			"dep_choices":     choices,
@@ -235,19 +249,12 @@ func (h *Handler) decideUninstall(w http.ResponseWriter, r *http.Request, t *sto
 		})
 		return nil
 	}
-	before := t.AppStates[target.ID]
 	return &appsChange{
 		// The app stays in Apps as "uninstalling", which the console shows as
 		// "Removing…", until provisioning says it is gone (provision.app_removed).
-		edit:     func(t *store.Tenant) { setAppStates(t, "uninstalling", target.ID) },
+		state:    "uninstalling",
+		ids:      []string{target.ID},
 		announce: h.announceUninstall(r, target),
-		takeBack: func(t *store.Tenant) {
-			if before == "" {
-				clearAppStates(t, target.ID)
-				return
-			}
-			setAppStates(t, before, target.ID)
-		},
 	}
 }
 
@@ -264,8 +271,8 @@ func installedDependents(t *store.Tenant, target *catalog.App, byID map[string]*
 
 // announceUninstall hands an uninstall to provisioning, with the apps that
 // stay. The idempotency key: see announceInstall.
-func (h *Handler) announceUninstall(r *http.Request, target *catalog.App) func(context.Context, store.Events, *store.Tenant) error {
-	return func(ctx context.Context, out store.Events, written *store.Tenant) error {
+func (h *Handler) announceUninstall(r *http.Request, target *catalog.App) func(context.Context, store.Events, *store.Tenant, int64) error {
+	return func(ctx context.Context, out store.Events, written *store.Tenant, request int64) error {
 		stay := make([]string, 0, len(written.Apps))
 		for _, id := range written.Apps {
 			if id != target.ID {
@@ -279,6 +286,7 @@ func (h *Handler) announceUninstall(r *http.Request, target *catalog.App) func(c
 			"app_slug":        target.Slug,
 			"app_id":          target.ID,
 			"idempotency_key": uuid.NewString(),
+			"app_request":     request,
 			"apps":            stay,
 		}
 		return h.over(out).queueDayTwo(ctx, func() (*events.Event, error) {

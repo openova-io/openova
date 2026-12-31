@@ -28,7 +28,7 @@
 // for each name, and the steps that name it work in that copy. A step that needs what
 // another one writes names it in after. That is the whole serial part of the round.
 //
-// It builds the commands of the module once and prints a line for each step that ends,
+// It names each step the event leaves out, builds the commands of the module once and prints a line for each step that ends,
 // then the whole output of each red step, then the lines of green steps that begin with
 // `slack` or `warning`, then one line `RED: <guard> | <guard>`. In a workflow it writes that
 // line to the output `verdict`, which names the last step of the job, and the lines of the
@@ -37,6 +37,10 @@
 // The workflow sets up tools and runs this command, nothing else. It is held against
 // workflow.txt beside this file; only comments, versions and hashes may differ. A step, an
 // argument or a variable of a guard that comes back into it, by a merge say, stops the round.
+//
+// Before a push run cmd/before-push: it gives this command the base, the text of the pull
+// request and the tools of the workflow. By hand without them some steps are red for want
+// of a tool, and the ratchets compare with the commit before HEAD.
 //
 // Usage: cd tools/guards && go run ./cmd/run-all [-list] [-only <guard>,...] [-jobs N]
 // Exit codes: 0 every step is green, 1 one is red, 2 a manifest is wrong or nothing runs.
@@ -189,7 +193,14 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		}
 		return 0
 	}
+	all := steps
 	steps = onEvent(steps, *event)
+	for _, s := range all {
+		if !slices.Contains(s.events, *event) {
+			say(out, "LEFT OUT  %s: it runs on %s, not on %s\n", s.id(), strings.Join(s.events, ", "), *event)
+		}
+	}
+	say(out, "%d steps: %d run on %s, %d left out\n", len(all), len(steps), *event, len(all)-len(steps))
 	if len(steps) == 0 {
 		say(errw, "run-all: no step runs on the event %q\n", *event)
 		return 2

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -207,6 +208,45 @@ type appEventPayload struct {
 	DeployIDs []string `json:"deploy_ids"`
 	Action    string   `json:"action"`
 	Error     string   `json:"error"`
+	// AppRequest is the number of the install or uninstall this is the outcome
+	// of; 0 from a provisioning service that does not send it yet.
+	AppRequest int64 `json:"app_request"`
+}
+
+// endAppChange writes the outcome of an install or uninstall for the apps ids
+// and returns how many took it. The number of the request decides which outcome
+// is the last one; the time of the event only where there is no number. Never
+// both for one event.
+func (c *ConsumerHandler) endAppChange(ctx context.Context, event *events.Event, request int64, ids []string, became store.AppOutcome,
+	apply func(ctx context.Context, tenantID, appID string, at time.Time) (bool, error)) (int, error) {
+	if request == 0 {
+		return c.applyToApps(ctx, event, ids, apply)
+	}
+	return c.endAppRequest(ctx, event, request, became, ids)
+}
+
+// endAppRequest writes the outcome of a request in one change of the record.
+// For an app that somebody has asked something newer for since, it changes
+// nothing: events come in any order and more than once.
+func (c *ConsumerHandler) endAppRequest(ctx context.Context, event *events.Event, request int64, became store.AppOutcome, ids []string) (int, error) {
+	var replaced []string
+	_, err := c.organizations().Change(ctx, event.TenantID, store.Change{Edit: func(t *store.Tenant) error {
+		replaced = t.AppRequestEnded(request, became, ids...)
+		return nil
+	}})
+	switch {
+	case errors.Is(err, store.ErrTenantNotFound):
+		logWithoutEffect(event, event.TenantID, "")
+		return 0, nil
+	case err != nil:
+		slog.Error("failed to write the outcome of an app", "type", event.Type, "tenant_id", event.TenantID, "app_ids", ids, "error", err)
+		return 0, err
+	}
+	if len(replaced) > 0 {
+		slog.Info("the outcome of a replaced request changes nothing", "type", event.Type,
+			"tenant_id", event.TenantID, "app_ids", replaced, "app_request", request)
+	}
+	return len(ids) - len(replaced), nil
 }
 
 // onAppReady clears the "installing" / "uninstalling" state for the app so the
@@ -239,7 +279,7 @@ func (c *ConsumerHandler) onAppReady(ctx context.Context, event *events.Event) e
 	// user's apps actually depend on. Observed live on tenant emrah5:
 	// mysql + postgres pods running but no database cards in console
 	// because tenant.Apps held only [wordpress, formbricks]. Issue #118.
-	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppReady)
+	applied, err := c.endAppChange(ctx, event, p.AppRequest, ids, store.AppReady, c.organizations().ApplyAppReady)
 	if applied > 0 {
 		slog.Info("app ready", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
@@ -262,7 +302,7 @@ func (c *ConsumerHandler) onAppRemoved(ctx context.Context, event *events.Event)
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppRemoved)
+	applied, err := c.endAppChange(ctx, event, p.AppRequest, ids, store.AppRemoved, c.organizations().ApplyAppRemoved)
 	if applied > 0 {
 		slog.Info("app removed", "tenant_id", event.TenantID, "app_id", p.AppID, "deploy_ids", p.DeployIDs)
 	}
@@ -287,7 +327,7 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 			"tenant_id", event.TenantID, "event_id", event.ID)
 		return nil
 	}
-	applied, err := c.applyToApps(ctx, event, ids, c.organizations().ApplyAppFailed)
+	applied, err := c.endAppChange(ctx, event, p.AppRequest, ids, store.AppFailed, c.organizations().ApplyAppFailed)
 	if applied > 0 {
 		slog.Warn("app failed", "tenant_id", event.TenantID, "app_id", p.AppID, "action", p.Action, "error", p.Error)
 	}

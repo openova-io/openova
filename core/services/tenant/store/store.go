@@ -43,6 +43,11 @@ type Tenant struct {
 	// "installing" | "uninstalling" | "failed". Absent means the app is in
 	// its steady state (installed when the ID is in Apps; gone otherwise).
 	AppStates map[string]string `bson:"app_states,omitempty" json:"app_states,omitempty"`
+	// AppRequests is the number of the last install or uninstall per app, also
+	// of an app that is gone, and AppUndos what the app was before each one
+	// whose events are not taken yet (app_requests.go).
+	AppRequests map[string]int64     `bson:"app_requests,omitempty" json:"-"`
+	AppUndos    map[string][]AppUndo `bson:"app_undos,omitempty" json:"-"`
 	// AppConfigs carries per-instance configSchema values chosen by
 	// the customer on the marketplace AppDetail surface, keyed by app
 	// SLUG (e.g. "postgres" or "wordpress"). The inner map keys are
@@ -146,17 +151,24 @@ type Tenant struct {
 	VersionKey string    `bson:"version_key,omitempty" json:"-"`
 	CreatedAt  time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt  time.Time `bson:"updated_at" json:"updated_at"`
+
+	// lostRequest: the stored record still holds a request that was read as
+	// taken back (UnmarshalBSON); the next change stores it so (changedFields).
+	lostRequest bool `bson:"-"`
 }
 
 // UnmarshalBSON reads a stored record. An Organization's address is set once, at
 // its creation: a record that holds another subdomain than its slug is read with
-// its slug, and its next change stores it so.
+// its slug, and its next change stores it so. A request whose worker is gone is
+// read as taken back (app_requests.go), so every reader and every change sees
+// the record without its mark.
 func (t *Tenant) UnmarshalBSON(data []byte) error {
 	type stored Tenant
 	if err := bson.Unmarshal(data, (*stored)(t)); err != nil {
 		return err
 	}
 	t.Subdomain = t.Slug
+	t.lostRequest = t.endLostAppRequests(time.Now())
 	return nil
 }
 

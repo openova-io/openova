@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -21,12 +22,17 @@ func copyOf(t *Tenant) (*Tenant, error) {
 	return &c, nil
 }
 
+// appFields are what the record holds about its apps (app_requests.go).
+var appFields = []string{"apps", "app_states", "app_requests", "app_undos"}
+
 // changedFields is the update that makes the record before into after. It names
 // only the fields that differ, so a change leaves every other field alone, and
 // it removes a field that is empty now and is not stored when it is empty: a
 // plain $set of the whole record would leave the old value there. The subdomain
 // is always named: a stored one that is not the slug is read as the slug
-// (Tenant.UnmarshalBSON), so the difference does not show here.
+// (Tenant.UnmarshalBSON), so the difference does not show here. For the same
+// reason the four fields of an app are named together when a request was read as
+// taken back: one of them alone would leave the others with the lost request.
 func changedFields(before, after *Tenant) bson.D {
 	set, unset := bson.D{}, bson.D{}
 	b, a := reflect.ValueOf(before).Elem(), reflect.ValueOf(after).Elem()
@@ -36,7 +42,8 @@ func changedFields(before, after *Tenant) bson.D {
 			continue
 		}
 		value := a.Field(i)
-		always := name == "updated_at" || name == "version" || name == "subdomain"
+		always := name == "updated_at" || name == "version" || name == "subdomain" ||
+			after.lostRequest && slices.Contains(appFields, name)
 		if !always && reflect.DeepEqual(b.Field(i).Interface(), value.Interface()) {
 			continue
 		}

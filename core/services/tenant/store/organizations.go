@@ -109,11 +109,6 @@ func (s *Store) Organizations(out Events) Organizations {
 
 func (o *documents) Events() Events { return o.out }
 
-// HandOverLimit is how long the events of a change may take, and again how
-// long taking the change back may take. It does not depend on the caller: when
-// he hangs up after the write, the change still gets its events.
-const HandOverLimit = 15 * time.Second
-
 var (
 	// ErrStillChanging says that the caller's time ended while he waited for
 	// another change of the Organization. Nothing was written.
@@ -137,10 +132,14 @@ type Change struct {
 	// written. nil: the change has no events.
 	Announce func(ctx context.Context, out Events, written *Tenant) error
 
-	// TakeBack undoes the change when its events were not taken; Change then
-	// returns ErrNotAnnounced. nil: the change stands without its events, and
-	// the failure is logged.
+	// TakeBack undoes the change when its events were not taken, also when the
+	// hand-over broke off in a panic; Change then returns ErrNotAnnounced. nil:
+	// the change stands without its events, and the failure is logged.
 	TakeBack func(*Tenant)
+
+	// Taken notes on the record that the events were taken, before the next
+	// change of the Organization. nil: there is nothing to note.
+	Taken func(*Tenant)
 }
 
 func (o *documents) Change(ctx context.Context, id string, c Change) (*Tenant, error) {
@@ -154,35 +153,53 @@ func (o *documents) Change(ctx context.Context, id string, c Change) (*Tenant, e
 	if err != nil {
 		return nil, err
 	}
-	return handOver(ctx, o.out, c, written, func(ctx context.Context) error {
+	return handOver(ctx, o.out, c, written, func(ctx context.Context, edit func(*Tenant)) error {
 		_, err := org.UpdateTenant(ctx, id, func(t *Tenant) error {
-			c.TakeBack(t)
+			edit(t)
 			return nil
 		})
 		return err
 	})
 }
 
-// handOver gives the events of a written change to out.
-func handOver(ctx context.Context, out Events, c Change, written *Tenant, undo func(context.Context) error) (*Tenant, error) {
+// handOver gives the events of a written change to out and lets write put on
+// the record what became of them. Neither ends with the caller; each has a
+// limit of its own.
+func handOver(ctx context.Context, out Events, c Change, written *Tenant,
+	write func(ctx context.Context, edit func(*Tenant)) error) (*Tenant, error) {
 	if c.Announce == nil {
 		return written, nil
 	}
+	follow := func(edit func(*Tenant), failed string) {
+		if edit == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
+		defer cancel()
+		if err := write(ctx, edit); err != nil {
+			slog.Error(failed, "tenant_id", written.ID, "error", err)
+		}
+	}
+	const notUndone = "the change did not go out and is not taken back"
+	brokeOff := true
+	defer func() {
+		if brokeOff {
+			follow(c.TakeBack, notUndone)
+		}
+	}()
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
 	defer cancel()
 	notTaken := c.Announce(sendCtx, out, written)
+	brokeOff = false
 	if notTaken == nil {
+		follow(c.Taken, "the change went out and the record does not say so")
 		return written, nil
 	}
 	if c.TakeBack == nil {
 		slog.Error("the change stands and its events did not go out", "tenant_id", written.ID, "error", notTaken)
 		return written, nil
 	}
-	undoCtx, cancelUndo := context.WithTimeout(context.WithoutCancel(ctx), HandOverLimit)
-	defer cancelUndo()
-	if err := undo(undoCtx); err != nil {
-		slog.Error("the change did not go out and is not taken back", "tenant_id", written.ID, "error", err)
-	}
+	follow(c.TakeBack, notUndone)
 	return nil, fmt.Errorf("%w: %w", ErrNotAnnounced, notTaken)
 }
 

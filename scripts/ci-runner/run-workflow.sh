@@ -251,6 +251,25 @@ play() {
   if [ "$EVENT" != pull_request ] && [ "$onhost" != true ] && [ -f /usr/local/bin/tofu ]; then
     copts="$copts -v /usr/local/bin/tofu:/usr/local/bin/tofu:ro"
   fi
+  # Go's caches of this machine (go-cache.sh), for a pull request's workflow alone. In a job container
+  # they lie at one path whatever the generation: Go's keys hold the path of a module's folder. No step
+  # takes a cached test result: -count=1 stands for every go test that names no -count itself, and the
+  # other go commands ignore it.
+  if [ -n "$GO_CACHE" ]; then
+    gc=/var/lib/ci/gocache
+    if [ "$onhost" = true ]; then
+      gc="$GO_CACHE"
+    else
+      copts="$copts -v $GO_CACHE/build:$gc/build -v $GO_CACHE/mod:$gc/mod"
+    fi
+    set -- "$@" --env "GOCACHE=$gc/build" --env "GOMODCACHE=$gc/mod" --env GOFLAGS=-count=1
+  fi
+  # A bound on what one job takes (OWNCI_JOB_CPUS). Go before 1.25 and vitest count the machine's cores
+  # whatever the container may use, so each is told the number.
+  if [ -n "$job_cpus" ]; then
+    copts="$copts --cpus $job_cpus"
+    set -- "$@" --env "GOMAXPROCS=$job_cpus" --env "VITEST_MAX_WORKERS=$job_cpus"
+  fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
@@ -350,6 +369,7 @@ remove_containers() {
   fi
 }
 
+. "$here/go-cache.sh"
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
@@ -361,6 +381,7 @@ cleanup() {
   remove_containers
   [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
   [ -z "${names_file:-}" ] || rm -f "$names_file"
+  go_cache_leave
   # Only a host run that held the machine may clear the pack's machines: a run still waiting in
   # the queue that is stopped must not touch the machines of the install that runs (it did once,
   # on pull request 9493, and cut that install short).
@@ -558,6 +579,31 @@ if [ "$uses_kind" = true ]; then
   wait_lock kind "kind" flock -n 8
   before="$(kind get clusters 2> /dev/null || true)"
 fi
+# Go's caches: a pull request's workflow alone. What a push or a dispatch builds may be signed and
+# released, and a run on main (run-main.sh, pull request 0) stands for a release: they read nothing a
+# pull request's job wrote.
+# The bound on the processors of a job container (OWNCI_JOB_CPUS of this machine; unset or 0: none) is for the
+# same workflows. A job on the machine itself has no container to bound.
+GO_CACHE=""
+job_cpus=""
+if [ "$EVENT" = pull_request ] && [ "$PR" != 0 ]; then
+  go_cache_take
+  [ "$onhost" = true ] || job_cpus="${OWNCI_JOB_CPUS:-0}"
+fi
+[ -z "$GO_CACHE" ] || echo "run-workflow: $wf uses Go's caches of $(hostname) ($GO_CACHE)"
+case "$job_cpus" in
+  "" | 0) job_cpus="" ;;
+  *[!0-9]* | 0*) echo "run-workflow: no bound on the jobs of $wf: OWNCI_JOB_CPUS=$job_cpus is no whole number"; job_cpus="" ;;
+  *)
+    # docker refuses a container more processors than the machine has.
+    if [ "$job_cpus" -gt "$(nproc)" ]; then
+      echo "run-workflow: no bound on the jobs of $wf: OWNCI_JOB_CPUS=$job_cpus, and $(hostname) has $(nproc) cores"
+      job_cpus=""
+    else
+      echo "run-workflow: each job container of $wf gets at most $job_cpus processors (OWNCI_JOB_CPUS)"
+    fi
+    ;;
+esac
 rc=0
 attempt=1
 # The names of this run's job containers, as docker creates them: cleanup removes their volumes.
@@ -598,6 +644,7 @@ if [ "$uses_kind" = true ]; then
   done
 fi
 cleanup
+[ -z "$GO_CACHE" ] || sh "$here/go-cache.sh" trim || true
 # No secret value may stay in what the run keeps.
 if [ -n "$leak_pairs" ]; then
   # shellcheck disable=SC2086 # a list of NAME=file words

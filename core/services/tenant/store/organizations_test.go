@@ -106,7 +106,7 @@ func TestAChangeWhoseEventsAreNotTaken(t *testing.T) {
 	written := &Tenant{ID: "t-1"}
 	refused := func(context.Context, Events, *Tenant) error { return down }
 
-	got, err := handOver(context.Background(), &taken{}, Change{Announce: refused}, written, func(context.Context) error {
+	got, err := handOver(context.Background(), &taken{}, Change{Announce: refused}, written, func(context.Context, func(*Tenant)) error {
 		t.Error("a change without TakeBack was taken back")
 		return nil
 	})
@@ -118,7 +118,7 @@ func TestAChangeWhoseEventsAreNotTaken(t *testing.T) {
 	hangUp()
 	for _, undone := range []error{nil, errors.New("the store is down")} {
 		undos := 0
-		got, err = handOver(ctx, &taken{}, Change{Announce: refused, TakeBack: func(*Tenant) {}}, written, func(ctx context.Context) error {
+		got, err = handOver(ctx, &taken{}, Change{Announce: refused, TakeBack: func(*Tenant) {}}, written, func(ctx context.Context, _ func(*Tenant)) error {
 			undos++
 			if err := ctx.Err(); err != nil {
 				t.Errorf("the taking back ends with its caller: %v", err)
@@ -128,5 +128,41 @@ func TestAChangeWhoseEventsAreNotTaken(t *testing.T) {
 		if got != nil || !errors.Is(err, ErrNotAnnounced) || !errors.Is(err, down) || undos != 1 {
 			t.Errorf("the change taken back = %v, %v after %d undos", got, err, undos)
 		}
+	}
+}
+
+// The record says that the events were taken, or that they were not, also when
+// the hand-over breaks off in a panic, and never both.
+func TestTheRecordSaysWhatBecameOfTheHandOver(t *testing.T) {
+	for name, c := range map[string]struct {
+		announce func() error
+		want     string
+	}{
+		"taken":     {func() error { return nil }, "taken"},
+		"not taken": {func() error { return errors.New("the broker is down") }, "back"},
+		"broke off": {func() error { panic("the hand-over breaks off") }, "back"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ""
+			ctx, hangUp := context.WithCancel(context.Background())
+			hangUp()
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = handOver(ctx, &taken{}, Change{
+					Announce: func(context.Context, Events, *Tenant) error { return c.announce() },
+					Taken:    func(*Tenant) { got += "taken" },
+					TakeBack: func(*Tenant) { got += "back" },
+				}, &Tenant{ID: "t-1"}, func(ctx context.Context, edit func(*Tenant)) error {
+					if ctx.Err() != nil {
+						t.Error("the write ends with the caller")
+					}
+					edit(nil)
+					return nil
+				})
+			}()
+			if got != c.want {
+				t.Errorf("the record says %q, want %q", got, c.want)
+			}
+		})
 	}
 }

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -65,36 +64,4 @@ func tenantDeleted(ctx context.Context, out store.Events, t *store.Tenant) error
 	pubCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	return out.Publish(pubCtx, "org.tenant.events", evt)
-}
-
-// addApps adds the apps that are not on the record yet.
-func addApps(t *store.Tenant, ids ...string) {
-	for _, id := range ids {
-		if id != "" && !contains(t.Apps, id) {
-			t.Apps = append(t.Apps, id)
-		}
-	}
-}
-
-// removeApps takes the apps and their states off the record.
-func removeApps(t *store.Tenant, ids ...string) {
-	t.Apps = slices.DeleteFunc(slices.Clone(t.Apps), func(id string) bool { return slices.Contains(ids, id) })
-	clearAppStates(t, ids...)
-}
-
-func setAppStates(t *store.Tenant, state string, ids ...string) {
-	if t.AppStates == nil {
-		t.AppStates = make(map[string]string, len(ids))
-	}
-	for _, id := range ids {
-		if id != "" {
-			t.AppStates[id] = state
-		}
-	}
-}
-
-func clearAppStates(t *store.Tenant, ids ...string) {
-	for _, id := range ids {
-		delete(t.AppStates, id)
-	}
 }
