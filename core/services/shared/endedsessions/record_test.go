@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -178,4 +179,37 @@ func TestRecordInValkey(t *testing.T) {
 		t.Errorf("an entry past its time still exists: %d, %v", n, err)
 	}
 	want(t, "a session nobody ended", one.Check(ctx, brief), nil)
+}
+
+// TestForServicesReadsThePasswordOfTheMountedFile: a service that gets the
+// store's password as a file reaches the record with it, and is refused while
+// the file does not hold it (REDIS_ADDR, `with-valkey go test`).
+func TestForServicesReadsThePasswordOfTheMountedFile(t *testing.T) {
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		t.Skip("no Valkey: REDIS_ADDR is not set")
+	}
+	c, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{addr}, ForceSingleClient: true, DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, log := context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := c.Do(ctx, c.B().Arbitrary("ACL", "SETUSER", "svc", "reset", "on", ">of-the-file", "~*", "+@all").Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "password")
+	t.Setenv(endedsessions.ServiceAddressEnv, addr)
+	t.Setenv("VALKEY_USERNAME", "svc")
+	t.Setenv("VALKEY_PASSWORD", "not-this-one")
+	t.Setenv("VALKEY_PASSWORD_FILE", file)
+	s := session("jti:file", time.Now(), "ada@example.com")
+
+	want(t, "no file", endedsessions.ForServices(log).Check(ctx, s), endedsessions.ErrUnavailable)
+	for content, wanted := range map[string]error{"another\n": endedsessions.ErrUnavailable, "of-the-file\n": nil} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want(t, "the file holds "+content, endedsessions.ForServices(log).Check(ctx, s), wanted)
+	}
 }
