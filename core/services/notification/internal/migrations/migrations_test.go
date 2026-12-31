@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -76,6 +78,71 @@ func TestUpTwiceAndTogether(t *testing.T) {
 		if err := db.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&there); err != nil || !there {
 			t.Errorf("table %s: there = %v, err = %v", table, there, err)
 		}
+	}
+}
+
+// recorded returns the steps in the order they were written, and each with its
+// time.
+func recorded(t *testing.T, db *sql.DB) (names, rows []string) {
+	t.Helper()
+	found, err := db.Query(`SELECT name, name || ' ' || applied_at FROM schema_steps ORDER BY ctid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = found.Close() }()
+	for found.Next() {
+		var name, row string
+		if err := found.Scan(&name, &row); err != nil {
+			t.Fatal(err)
+		}
+		names, rows = append(names, name), append(rows, row)
+	}
+	if err := found.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return names, rows
+}
+
+func TestStepsRunInOrderAndOnce(t *testing.T) {
+	all, err := filepath.Glob("*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(all)
+	const before = 3 // the steps a database had before the delivery reports
+	first := fstest.MapFS{}
+	for _, name := range all[:before] {
+		step, err := Files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first[name] = &fstest.MapFile{Data: step}
+	}
+	for start, files := range map[string]fs.FS{"empty": fstest.MapFS{}, "three steps": first} {
+		t.Run(start, func(t *testing.T) {
+			db := emptySchema(t)
+			if err := apply(context.Background(), db, files); err != nil {
+				t.Fatal(err)
+			}
+			_, had := recorded(t, db)
+			if err := Up(context.Background(), db); err != nil {
+				t.Fatal(err)
+			}
+			names, rows := recorded(t, db)
+			t.Logf("had %q, now %q", had, names)
+			if !slices.Equal(names, all) {
+				t.Errorf("steps = %q, want %q", names, all)
+			}
+			if !slices.Equal(rows[:len(had)], had) {
+				t.Errorf("the earlier steps ran again: %q, were %q", rows[:len(had)], had)
+			}
+			if err := Up(context.Background(), db); err != nil {
+				t.Fatal(err)
+			}
+			if _, again := recorded(t, db); !slices.Equal(again, rows) {
+				t.Errorf("a repeat changed the steps: %q, were %q", again, rows)
+			}
+		})
 	}
 }
 
