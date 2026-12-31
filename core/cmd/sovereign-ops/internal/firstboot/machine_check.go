@@ -57,6 +57,7 @@ func (m *machine) check(ctx context.Context, p machinePlan, rec *record) finding
 	m.checkCards(ctx, f)
 	m.checkNameServers(ctx, f, p)
 	m.checkSwap(f)
+	m.checkMounts(f, rec)
 	m.checkRoom(f, p, rec)
 	m.checkPorts(f, rec)
 	m.checkDisks(f, p, rec)
@@ -581,6 +582,96 @@ func (m *machine) checkSwap(f *findings) {
 		return
 	}
 	f.add("swap", findingOK, "", "", "")
+}
+
+// ownMount is the identifier of the installation's file system for a data folder,
+// "" when no run claimed one, and whether it is the one that shows there. Where
+// its disk is gone it counts as shown: the disks' check refuses that.
+func (m *machine) ownMount(rec *record, list []mount, dir string) (uuid string, on bool) {
+	if rec == nil {
+		return "", false
+	}
+	for _, r := range rec.Disks {
+		for j, p := range r.Parts {
+			if p.Mount != dir {
+				continue
+			}
+			d, err := m.disk(r.Name)
+			if err != nil {
+				return p.UUID, true
+			}
+			dev := m.sysBlock(partitionName(d.kernel, j+1), "dev")
+			return p.UUID, dev != "" && dev == shows(list, dir)
+		}
+	}
+	return "", false
+}
+
+// checkMounts refuses what the owner mounts at a data folder or below it, now or
+// at the next start: the installation puts its own disks there. It is asked
+// before a disk is written, because his would be hidden, or mounted for ours.
+func (m *machine) checkMounts(f *findings, rec *record) {
+	const c = "mount-table"
+	list, err := m.mounts()
+	if err != nil {
+		f.add(c, findingRefused, "", "the machine's mounts cannot be read: "+err.Error(), "look at the output of findmnt")
+		return
+	}
+	n := len(*f)
+	fstab := strings.Split(m.text("/etc/fstab"), "\n") // checkSwap refuses one that cannot be read
+	for _, dir := range dataDirs {
+		at := func(p string) bool { return p == dir || below(p, dir) }
+		uuid, on := m.ownMount(rec, list, dir)
+		for _, x := range list {
+			if on || !at(x.point) { // where ours shows, what is below it is the cluster's
+				continue
+			}
+			f.add(c, findingRefused, x.point, x.source+" is mounted there, and the installation puts a disk of its own at "+dir, "unmount it and take it out of the machine's start, or mount it somewhere else")
+		}
+		for i, l := range fstab {
+			source, point := fstabLine(l)
+			if source == "" || !at(point) || (uuid != "" && point == dir && source == "UUID="+uuid) {
+				continue
+			}
+			f.add(c, findingRefused, fmt.Sprintf("line %d of /etc/fstab", i+1), "it mounts "+source+" at "+point+", and the installation puts a disk of its own at "+dir, "take the line out, or give it another folder")
+		}
+		for _, unit := range m.mountUnits(dir) {
+			f.add(c, findingRefused, unit, "it mounts something at "+dir+" or below it, and the installation puts a disk of its own there", "take the unit out, or give it another folder")
+		}
+	}
+	if len(*f) == n {
+		f.add(c, findingOK, "", "", "")
+	}
+}
+
+// shows is the number of the file system that shows at p, the last one mounted
+// there; "" is none.
+func shows(list []mount, p string) string {
+	dev := ""
+	for _, x := range list {
+		if x.point == p {
+			dev = x.dev
+		}
+	}
+	return dev
+}
+
+// mountUnits are the units of systemd's own folders that mount something at dir
+// or below it. One of them counts before a line of /etc/fstab.
+func (m *machine) mountUnits(dir string) []string {
+	name := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(dir, "/"), "-", `\x2d`), "/", "-")
+	var out []string
+	for _, folder := range []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"} {
+		list, _ := os.ReadDir(m.path(folder))
+		for _, e := range list {
+			ext := path.Ext(e.Name())
+			base := strings.TrimSuffix(e.Name(), ext)
+			if (ext == ".mount" || ext == ".automount") && (base == name || strings.HasPrefix(base, name+"-")) {
+				out = append(out, path.Join(folder, e.Name()))
+			}
+		}
+	}
+	return out
 }
 
 func (m *machine) checkRoom(f *findings, p machinePlan, rec *record) {

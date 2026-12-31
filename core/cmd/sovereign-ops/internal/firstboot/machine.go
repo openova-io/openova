@@ -378,12 +378,14 @@ func (m *machine) program(name string) bool {
 // mount is one line of the machine's mounts.
 type mount struct{ dev, point, source string }
 
+// unescape reads a name as the lists of mounts write it.
+var unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
 func (m *machine) mounts() ([]mount, error) {
 	data, err := os.ReadFile(m.path("/proc/self/mountinfo"))
 	if err != nil {
 		return nil, err
 	}
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var out []mount
 	for _, l := range strings.Split(string(data), "\n") {
 		left, right, ok := strings.Cut(l, " - ")
@@ -568,6 +570,16 @@ func (m *machine) keepCopy(rec *record, p string) error {
 		}
 	}
 	return replaceFile(m.path(rec.Copies[i].Copy), data, st.Mode().Perm())
+}
+
+// fstabLine is what a line of /etc/fstab mounts, and where; "" when it mounts
+// nothing.
+func fstabLine(l string) (source, point string) {
+	f := strings.Fields(l)
+	if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+		return "", ""
+	}
+	return f[0], path.Clean(unescape.Replace(f[1]))
 }
 
 func swapLine(l string) bool {

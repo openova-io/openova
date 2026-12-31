@@ -392,12 +392,7 @@ func (m *machine) mountedPart(kernel string, part recordPart) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	dev, on := m.sysBlock(kernel, "dev"), ""
-	for _, x := range list {
-		if x.point == part.Mount {
-			on = x.dev // the last mount at a place is the one that shows
-		}
-	}
+	dev, on := m.sysBlock(kernel, "dev"), shows(list, part.Mount)
 	if on != "" && on != dev {
 		return false, fmt.Errorf("another file system is mounted at %s", part.Mount)
 	}
@@ -414,7 +409,10 @@ func (m *machine) prepareMounts(ctx context.Context, _ machinePlan, rec *record)
 	for _, r := range rec.Disks {
 		for _, p := range r.Parts {
 			dirs = append(dirs, p.Mount)
-			if !strings.Contains(fstab, "UUID="+p.UUID+" ") {
+			if !slices.ContainsFunc(strings.Split(fstab, "\n"), func(l string) bool {
+				source, point := fstabLine(l)
+				return source == "UUID="+p.UUID && point == p.Mount
+			}) {
 				lines += "UUID=" + p.UUID + " " + p.Mount + fstabOptions + "\n"
 			}
 		}
@@ -447,7 +445,9 @@ func (m *machine) prepareMounts(ctx context.Context, _ machinePlan, rec *record)
 			return fmt.Errorf("%s: %w", r.Name, err)
 		}
 		for j, p := range r.Parts {
-			if err := m.mountPart(ctx, partitionName(d.kernel, j+1), p, m.path(p.Mount)); err != nil {
+			// By our own file system, not by the folder alone: for that, mount
+			// takes the first line of /etc/fstab, whoever wrote it.
+			if err := m.mountPart(ctx, partitionName(d.kernel, j+1), p, "-t", "ext4", "-o", "defaults,noatime", "UUID="+p.UUID, m.path(p.Mount)); err != nil {
 				return err
 			}
 		}

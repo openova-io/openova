@@ -203,7 +203,7 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	case "mount":
 		id := ""
 		if len(args) > 1 {
-			id = strings.TrimPrefix(args[0], "UUID=")
+			id = strings.TrimPrefix(args[len(args)-2], "UUID=")
 		}
 		return nil, s.mount(id, last)
 	case "umount":
@@ -658,7 +658,24 @@ func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
 			s.broken["ip -4 -o route show table all"] = true
 		}},
 		"mount table unreadable": {"mount-table", "cannot be read", func(s *standIn, _ *machinePlan) { s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0)) }},
-		"the owner's helm":       {"earlier-cluster", "would replace", func(s *standIn, _ *machinePlan) { s.put("/usr/local/bin/helm", "x") }},
+		"the owner's mount at a data folder": {"mount-table", "/dev/sdq1 is mounted there", func(s *standIn, _ *machinePlan) {
+			s.must(os.MkdirAll(filepath.Join(s.root, rancherDir), 0o750)) // empty: no trace of a cluster
+			s.addMount("8:77", rancherDir, "/dev/sdq1")
+		}},
+		"the owner's mount below one": {"mount-table", "/dev/sdq1 is mounted there", func(s *standIn, _ *machinePlan) {
+			s.addMount("8:77", kubeletDir+"/pods", "/dev/sdq1")
+		}},
+		"mounts cannot be read": {"mount-table", "mounts cannot be read", func(s *standIn, _ *machinePlan) { s.put("/proc/self/mountinfo", "") }},
+		"the owner's line for a data folder": {"mount-table", "it mounts UUID=owners-data at /var/lib/rancher", func(s *standIn, _ *machinePlan) {
+			s.put("/etc/fstab", s.read("/etc/fstab")+"UUID=owners-data /var/lib/rancher xfs noauto 0 0\n")
+		}},
+		"the owner's line, written another way": {"mount-table", "it mounts /dev/sdq1 at /opt/local-path-provisioner/a b", func(s *standIn, _ *machinePlan) {
+			s.put("/etc/fstab", s.read("/etc/fstab")+"  /dev/sdq1\t/opt//local-path-provisioner/a\\040b/ xfs noauto 0 0\n")
+		}},
+		"the owner's unit for a data folder": {"mount-table", "it mounts something at /opt/local-path-provisioner", func(s *standIn, _ *machinePlan) {
+			s.put(`/etc/systemd/system/opt-local\x2dpath\x2dprovisioner.mount`, "[Mount]\n")
+		}},
+		"the owner's helm": {"earlier-cluster", "would replace", func(s *standIn, _ *machinePlan) { s.put("/usr/local/bin/helm", "x") }},
 		"port of the network taken": {"ports", "another program listens", func(s *standIn, _ *machinePlan) {
 			s.put("/proc/net/udp", "0: 00000000:2118 00000000:0000 07\n")
 		}},
@@ -726,6 +743,88 @@ func TestMissingWireguardIsStatedNotRefused(t *testing.T) {
 	}
 	if !slices.ContainsFunc(f, func(x finding) bool { return x.Check == "wireguard" && x.State == findingStated }) {
 		t.Fatal("the owner is not told")
+	}
+}
+
+// What an earlier run mounted and wrote down is not held against the machine,
+// nor what the cluster mounts below it; what the owner adds is, and no disk is
+// written.
+func TestMountsOfALaterRun(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	s.put("/etc/fstab", s.read("/etc/fstab")+"# UUID=x /var/lib/rancher xfs\nUUID=home /var/lib/rancher-of-mine ext4 defaults 0 2\n")
+	s.addMount("8:78", "/var/lib/rancher-of-mine", "/dev/sdz3")
+	s.ready(p)
+	s.addMount("0:99", kubeletDir+"/pods/one/volumes/token", "tmpfs")
+	s.ready(p)
+	formats := len(s.formats)
+	refuses := func(name, says string) {
+		t.Helper()
+		before, n := s.state(), len(s.cmds)
+		if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d := diff(before, s.state()); d != nil || len(s.formats) != formats {
+			t.Errorf("%s: the machine was changed: %v", name, d)
+		}
+		if slices.ContainsFunc(s.cmds[n:], func(l string) bool {
+			return strings.HasPrefix(l, "mount ") || strings.HasPrefix(l, "sfdisk") || strings.HasPrefix(l, "mkfs")
+		}) {
+			t.Errorf("%s: commands %q", name, s.cmds[n:])
+		}
+	}
+	fstab, mounts := s.read("/etc/fstab"), s.read("/proc/self/mountinfo")
+	s.put("/etc/fstab", "UUID=owners-data /var/lib/rancher xfs noauto 0 0\n"+fstab)
+	refuses("a line of the owner", "line 1 of /etc/fstab")
+	s.put("/etc/fstab", fstab)
+	s.addMount("8:77", rancherDir, "/dev/sdq1")
+	refuses("a mount over ours", "/dev/sdq1 is mounted there")
+	s.put("/proc/self/mountinfo", mounts)
+	s.ready(p)
+}
+
+// A run that broke off before its disk was written has claimed the disk: what
+// the owner mounted since is refused before the disk is written after all.
+func TestAMountThatCameAfterABrokenRun(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	s.failing = "sfdisk"
+	if _, err := s.m.prepare(context.Background(), p); err == nil {
+		t.Fatal("no error")
+	}
+	s.failing, s.cmds = "", nil
+	s.must(os.MkdirAll(filepath.Join(s.root, rancherDir), 0o750))
+	s.addMount("8:77", rancherDir, "/dev/sdq1")
+	before := s.state()
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "/dev/sdq1 is mounted there") {
+		t.Errorf("%v", err)
+	}
+	if d := diff(before, s.state()); d != nil || len(s.formats) != 0 || slices.ContainsFunc(s.cmds, func(l string) bool { return strings.HasPrefix(l, "sfdisk") }) {
+		t.Errorf("the machine was changed: %v, %q", d, s.cmds)
+	}
+}
+
+// Ours is mounted by the identifier of its file system: a line the owner writes
+// while the disks are formatted does not bring his disk to the folder.
+func TestTheMountNamesOurFileSystem(t *testing.T) {
+	s := newStandIn(t)
+	wrote := false
+	s.after = func(l string) {
+		if strings.HasPrefix(l, "mkfs") && !wrote {
+			wrote = true
+			s.put("/etc/fstab", "UUID=owners-data /var/lib/rancher xfs noauto 0 0\n"+s.read("/etc/fstab"))
+		}
+	}
+	s.ready(testPlan(diskA))
+	rec, err := s.m.loadRecord()
+	s.must(err)
+	for _, part := range rec.Disks[0].Parts {
+		if want := "mount -t ext4 -o defaults,noatime UUID=" + part.UUID + " " + part.Mount; !slices.Contains(s.cmds, want) {
+			t.Errorf("%q did not run", want)
+		}
+	}
+	if !wrote {
+		t.Error("the owner's line was not written")
 	}
 }
 
