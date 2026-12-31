@@ -297,6 +297,15 @@ seaweedfs:
     # chart did not ask for it.
     secretAnnotations:
       reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+    # The Job that makes the buckets of `createBuckets`; rendered only when one
+    # is named. Its size stands here and not in the kit's slot 18: with the
+    # Helm 4 of Flux any value an installer gives under `seaweedfs:` makes the
+    # `affinity: null` of the servers count, which takes the upstream rule
+    # "never two on one node" off them.
+    createBucketsHook:
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 500m, memory: 256Mi}
     extraEnvironmentVars:
       WEED_FILER_BUCKETS_FOLDER: "/buckets"
     resources:

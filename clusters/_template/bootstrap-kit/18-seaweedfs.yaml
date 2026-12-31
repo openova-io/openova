@@ -154,14 +154,10 @@ spec:
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       configuredRegions: ${SOVEREIGN_CONFIGURED_REGIONS_YAML:-[]}
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
-    # The Job that makes the bucket valuesFrom names. The vendored chart renders
-    # it only when a bucket is named.
-    seaweedfs:
-      s3:
-        createBucketsHook:
-          resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {cpu: 500m, memory: 256Mi}
+    # No value under `seaweedfs:` here. With the Helm 4 of Flux any value there
+    # makes the chart's own `affinity: null` count, and the volume servers lose
+    # the upstream rule "never two on one node". Such a value belongs into
+    # platform/seaweedfs/chart/values.yaml.
     # ── The StorageClass seaweedfs-storage — CLD-146 ──
     # On the CSI driver of the Sovereign's cloud: the kit key
     # CLOUD_STORAGE_DRIVER, which the provider pack writes from its profile
