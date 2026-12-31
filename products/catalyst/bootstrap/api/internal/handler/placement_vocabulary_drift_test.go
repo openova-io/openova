@@ -81,10 +81,10 @@ func TestPlacementForTopology_EmitsOnlyCanonicalTokens(t *testing.T) {
 	// Specific foldings that pin the one-vocabulary contract.
 	cases := map[string]string{
 		"single-region":     "singleton",
-		"active-hotstandby":  "active-hot-standby",
-		"active-passive":     "active-passive",
-		"":                   "singleton",
-		"multi-region":       "singleton", // a Sovereign posture, never an instance mode
+		"active-hotstandby": "active-hot-standby",
+		"active-passive":    "active-passive",
+		"":                  "singleton",
+		"multi-region":      "singleton", // a Sovereign posture, never an instance mode
 	}
 	for in, want := range cases {
 		if got := placementForTopology(in); got != want {

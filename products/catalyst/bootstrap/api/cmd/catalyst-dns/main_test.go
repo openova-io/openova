@@ -5,12 +5,12 @@
 // Dynadot endpoint produces exactly the canonical 6-record set the
 // OpenTofu hetzner module's null_resource.dns_pool depends on:
 //
-//   *.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
-//   console.<SUBDOMAIN>.<DOMAIN> A → <LB_IP>
-//   gitea.<SUBDOMAIN>.<DOMAIN>   A → <LB_IP>
-//   harbor.<SUBDOMAIN>.<DOMAIN>  A → <LB_IP>
-//   admin.<SUBDOMAIN>.<DOMAIN>   A → <LB_IP>
-//   api.<SUBDOMAIN>.<DOMAIN>     A → <LB_IP>
+//	*.<SUBDOMAIN>.<DOMAIN>      A → <LB_IP>
+//	console.<SUBDOMAIN>.<DOMAIN> A → <LB_IP>
+//	gitea.<SUBDOMAIN>.<DOMAIN>   A → <LB_IP>
+//	harbor.<SUBDOMAIN>.<DOMAIN>  A → <LB_IP>
+//	admin.<SUBDOMAIN>.<DOMAIN>   A → <LB_IP>
+//	api.<SUBDOMAIN>.<DOMAIN>     A → <LB_IP>
 //
 // All requests must carry add_dns_to_current_setting=yes so we never wipe
 // the zone (per feedback_dynadot_dns.md).

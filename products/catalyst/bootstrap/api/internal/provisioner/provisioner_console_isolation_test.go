@@ -47,8 +47,8 @@ func TestWriteTfvars_ConsoleIsolation_ExplicitTrueResolvesTrue(t *testing.T) {
 	}
 }
 
-// 3. Explicit false → FALSE — the 3-EIP validation shape (no console ELB,
-//    console re-parents onto the shared cilium-gateway).
+//  3. Explicit false → FALSE — the 3-EIP validation shape (no console ELB,
+//     console re-parents onto the shared cilium-gateway).
 func TestWriteTfvars_ConsoleIsolation_ExplicitFalseResolvesFalse(t *testing.T) {
 	req := tfvarsRequest(t)
 	// #4706 — deliberate single-region shape (implicit 1-region is rejected).

@@ -9,7 +9,9 @@
 //
 // Every folder of cmd/ has a manifest. One whose command does not run here says
 // why in "elsewhere" instead of steps. The tests need no entry: every folder of cmd/
-// and internal/ with a _test.go file gets one `go test -count=1`. The fields:
+// and internal/ with a _test.go file gets one `go test -count=1 -json`. Go ends a test that
+// hangs at -limit, and run-all names it from the events (testLog); the step has five minutes
+// more, for the compile. The fields:
 //
 //	holds   what the guard holds, one sentence
 //	steps   name   what the step shows, unique within the guard
@@ -69,6 +71,9 @@ const (
 	workflow    = ".github/workflows/tree-guards.yaml"
 	// buildName is the guard a command that does not compile is reported under.
 	buildName = "go-build"
+	// compileTime is what the step of a test has beyond the limit of the test, so that Go,
+	// which ends the test alone, ends it and not the round, which ends all of the step.
+	compileTime = 5 * time.Minute
 )
 
 // workflowText is the workflow as bare gives it.
@@ -87,6 +92,8 @@ var (
 	requiredRe = regexp.MustCompile(`Getenv\("([A-Z0-9_]+)"\) [!=]= "required"`)
 	versionRe  = regexp.MustCompile(`\b[0-9a-f]{40}([0-9a-f]{24})?\b|\bv?[0-9]+\.[0-9]+(\.[0-9]+)?\b`)
 	commentRe  = regexp.MustCompile(`(^|\s+)#.*$`)
+	// frameRe is a line `go test -json` prints about a test that is not red.
+	frameRe = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME) |^\s*--- (PASS|SKIP): `)
 )
 
 // place is what a step and the tests of a folder share.
@@ -116,8 +123,10 @@ type step struct {
 	guard, name string
 	dir         string // under the root of its tree
 	script      string
+	limit       time.Duration // the step is ended after it
 	events      []string
 	order       int
+	tests       bool // its output is events, see testLog
 
 	started bool
 	ended   chan struct{}
@@ -144,7 +153,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 	list := flags.Bool("list", false, "print each guard and what it holds, run nothing")
 	only := flags.String("only", "", "run only these guards (and what they wait for), separated by commas")
 	jobs := flags.Int("jobs", runtime.NumCPU(), "how many steps run at the same time")
-	limit := flags.Duration("limit", 15*time.Minute, "a step that takes longer is ended and red")
+	limit := flags.Duration("limit", 15*time.Minute, "a check or a test that takes longer is ended and red")
 	event := flags.String("event", os.Getenv("GITHUB_EVENT_NAME"), "the event of the round (default: $GITHUB_EVENT_NAME, else pull_request)")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -166,7 +175,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		}
 		*root = strings.TrimSpace(string(top))
 	}
-	steps, holds, err := load(*root)
+	steps, holds, err := load(*root, *limit)
 	if err == nil && *only != "" {
 		steps, err = choose(steps, strings.Split(*only, ","))
 	}
@@ -185,7 +194,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		say(errw, "run-all: no step runs on the event %q\n", *event)
 		return 2
 	}
-	r := round{root: *root, limit: *limit, out: out}
+	r := round{root: *root, out: out}
 	red, err := r.run(ctx, steps, *jobs)
 	if err != nil {
 		say(errw, "run-all: %v\n", err)
@@ -227,12 +236,12 @@ func appendLine(file, line string) error {
 
 // load reads every manifest of the tree and returns the steps, the tests first, and
 // what each guard holds. Every fault of every manifest is in the error.
-func load(root string) ([]*step, map[string]string, error) {
+func load(root string, limit time.Duration) ([]*step, map[string]string, error) {
 	var steps []*step
 	errs := workflowFaults(root)
 	holds := map[string]string{}
-	add := func(name, dir string, p place, stepName, script string, on []string) {
-		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on})
+	add := func(name, dir string, p place, stepName, script string, on []string, limit time.Duration) {
+		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on, limit: limit})
 	}
 
 	manifests := map[string]manifest{}
@@ -278,7 +287,8 @@ func load(root string) ([]*step, map[string]string, error) {
 				}
 			}
 			if hasTests(filepath.Join(root, folder)) {
-				add(name, module, test, "tests", "go test -count=1 ./"+group+"/"+d.Name()+"/...\n", normalEvents)
+				add(name, module, test, "tests", "go test -count=1 -json -timeout "+limit.String()+" ./"+group+"/"+d.Name()+"/...\n", normalEvents, limit+compileTime)
+				steps[len(steps)-1].tests = true
 			} else if manifests[name].Test != nil {
 				errs = append(errs, fmt.Errorf("%s/%s.json: test is given and %s has no _test.go file", manifestDir, name, folder))
 			}
@@ -310,7 +320,7 @@ func load(root string) ([]*step, map[string]string, error) {
 			if len(on) == 0 {
 				on = normalEvents
 			}
-			add(name, dir, s.place, s.Name, strings.Join(s.Run, "\n")+"\n", on)
+			add(name, dir, s.place, s.Name, strings.Join(s.Run, "\n")+"\n", on, limit)
 		}
 	}
 	for i, s := range steps {
@@ -540,7 +550,6 @@ func sortedKeys[V any](m map[string]V) []string {
 
 type round struct {
 	root  string
-	limit time.Duration
 	out   io.Writer
 	work  string            // the folder of this round
 	bin   string            // the built commands
@@ -701,7 +710,7 @@ func (r *round) exec(ctx context.Context, s *step) {
 	if s.Tree != "" {
 		root = r.trees[s.Tree]
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.limit)
+	ctx, cancel := context.WithTimeout(ctx, s.limit)
 	defer cancel()
 	c := exec.CommandContext(ctx, "bash", "-e", script) // #nosec G204 -- the script of a manifest of the tree
 	c.Dir = filepath.Join(root, s.dir)
@@ -722,19 +731,83 @@ func (r *round) exec(ctx context.Context, s *step) {
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = 10 * time.Second
-	var log bytes.Buffer
+	var log, stdout bytes.Buffer
 	c.Stdout, c.Stderr = &log, &log
+	if s.tests {
+		c.Stdout = &stdout
+	}
 	err := c.Run()
-	s.log = log.String()
+	s.log = log.String() + testLog(stdout.String())
 	if s.log != "" && !strings.HasSuffix(s.log, "\n") {
 		s.log += "\n"
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		fail(fmt.Sprintf("the step did not end within %s", r.limit))
+		fail(fmt.Sprintf("the step did not end within %s", s.limit))
 	case err != nil:
 		fail(err.Error())
 	}
+}
+
+// testEvent is a line of `go test -json` (go doc test2json).
+type testEvent struct{ Action, Package, Test, Output string }
+
+// testLog makes the log of a tests step from the events of `go test -json`: the last line of
+// a package that passed, and all a red one printed, below the names of the tests that were
+// running when it ended. The names come from the events, not from the panic of Go's limit,
+// whose text differs between versions of Go. What is no event stays as it is.
+func testLog(events string) string {
+	type result struct {
+		lines   []string
+		running map[string]bool
+		passed  bool
+	}
+	var log strings.Builder
+	packages := map[string]*result{}
+	for _, line := range strings.SplitAfter(events, "\n") {
+		var e testEvent
+		if json.Unmarshal([]byte(line), &e) != nil || e.Action == "" {
+			log.WriteString(line)
+			continue
+		}
+		if e.Package == "" { // the compiler, from Go 1.24 on
+			log.WriteString(e.Output)
+			continue
+		}
+		p := packages[e.Package]
+		if p == nil {
+			p = &result{running: map[string]bool{}}
+			packages[e.Package] = p
+		}
+		switch e.Action {
+		case "run", "cont":
+			p.running[e.Test] = true
+		case "pause", "pass", "fail", "skip":
+			delete(p.running, e.Test)
+			if e.Test == "" {
+				p.passed = e.Action != "fail"
+			}
+		case "output":
+			if !frameRe.MatchString(e.Output) {
+				p.lines = append(p.lines, e.Output)
+			}
+		}
+	}
+	for _, name := range sortedKeys(packages) {
+		p := packages[name]
+		if p.passed {
+			p.lines = p.lines[max(0, len(p.lines)-1):]
+		}
+		running := sortedKeys(p.running)
+		for _, test := range running {
+			// A test that waits for its subtest is part of the name of that one.
+			if !slices.ContainsFunc(running, func(other string) bool { return strings.HasPrefix(other, test+"/") }) {
+				say(&log, "run-all: %s was still running when the tests of %s ended\n", test, name)
+			}
+		}
+		log.WriteString(strings.Join(p.lines, ""))
+	}
+	return log.String()
 }
 
 // removeAll also removes what a step left without the right to write (a module cache).
