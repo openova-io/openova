@@ -120,9 +120,7 @@ func TestCreateOrg_RefusesASignInRealmOfThePlatform(t *testing.T) {
 // record is left as stored.
 func TestUpdateOrganization_NeverTakesAReservedName(t *testing.T) {
 	names := append([]string{"Sovereign", " master ", "north"}, signInRealms...)
-	for _, slug := range orgslug.Words() {
-		names = append(names, slug)
-	}
+	names = append(names, orgslug.Words()...)
 	for _, slug := range names {
 		t.Run(slug, func(t *testing.T) {
 			s := &oneTenantStore{t: store.Tenant{ID: "t-1", Name: "Old", Slug: "acme-co", Subdomain: "acme-co"}}
