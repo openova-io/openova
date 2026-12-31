@@ -12,8 +12,9 @@
 #       the address of the listener stage; the egress to OpenBao is open.
 #   D4  values that cannot work are refused at render time.
 #   D9  on: a delivery report of a notice goes to the notification service before
-#       every other rule, other mail keeps the server's own rules, and the egress
-#       to that one port is open.
+#       every other rule, other mail keeps the server's own rules, the reports
+#       have a queue apart from the notices, and the mail server's own policy,
+#       not the setup Job's, lets them out to that one port.
 #   D5  a first run makes the domain, both DKIM signatures and a user that may
 #       only send, stores the login in OpenBao and the public keys in the ConfigMap.
 #   D6  a second run changes no login; without the note, or without the user, it
@@ -28,7 +29,7 @@
 # The servers are stand-ins: that the real mail server answers in this form is
 # proven on a Sovereign, not here.
 #
-# Needs helm and jq. Usage: notify-domain.sh [chart dir]
+# Needs helm, jq and yq. Usage: notify-domain.sh [chart dir]
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -106,10 +107,20 @@ for want in "is_local_domain('*', rcpt_domain)\", then = \"'local'\"" "else = \"
   "source == 'report'\", then = \"'report'\"" "else = \"'remote'\"" "sender_domain == 'notify.example.org'\", then = \"'notices'\""; do
   if ! grep -q -F "$want" "$work/strategy"; then bad D9 "no rule with $want"; fi
 done
-for want in 'address = "notification.notification.svc.cluster.local"' 'port = 2525' 'notify = ["3m", "1d"]' 'port: 2525' \
-  'kubernetes.io/metadata.name: "notification"'; do
+for want in 'address = "notification.notification.svc.cluster.local"' 'port = 2525' 'notify = ["3m", "1d"]'; do
   if ! grep -q -F "$want" "$work/on"; then bad D9 "the render has no line with $want"; fi
 done
+queue_of() { awk -v head="    [queue.schedule.$1]" '$0==head{f=1;next} f&&/^    \[/{f=0} f&&/queue-name/{print $3}' "$work/on"; }
+for pair in notices:notices notice-reports:reports; do
+  if [ "$(queue_of "${pair%%:*}")" != "\"${pair#*:}\"" ]; then bad D9 "the schedule ${pair%%:*} is not on the queue ${pair#*:}"; fi
+  if ! grep -q -F "[queue.virtual.${pair#*:}]" "$work/on"; then bad D9 "the queue ${pair#*:} does not exist"; fi
+done
+# One line for each rule out to 2525: the chosen pods, the namespace, the ports.
+yq -o=json -I=0 'select(.kind == "NetworkPolicy")' "$work/on" > "$work/policies"
+out="$(jq -r '.spec.podSelector.matchLabels as $pods | .spec.egress[] | select(any(.ports[]; .port == 2525))
+  | [$pods["app.kubernetes.io/component"] // "-", $pods["catalyst.openova.io/job"] // "-", (.to | tojson), (.ports | tojson)] | join(" ")' "$work/policies")"
+want='mail-server - [{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"notification"}}}] [{"protocol":"TCP","port":2525}]'
+if [ "$out" != "$want" ]; then bad D9 "the way out to 2525 is not the mail server's alone: ${out:-none}"; fi
 if grep -q -e 'queue.strategy' -e 2525 "$work/off"; then bad D9 "the default render changes the mail queue"; fi
 
 # The Job's script against stand-ins.

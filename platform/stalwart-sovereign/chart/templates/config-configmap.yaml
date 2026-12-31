@@ -139,11 +139,15 @@ data:
     tls.implicit = false
     tls.allow-invalid-certs = false
 
+    # Two queues: reports that cannot leave never hold a place of a notice.
     [queue.virtual.notices]
     threads-per-node = 10
 
+    [queue.virtual.reports]
+    threads-per-node = 5
+
     [queue.schedule.notice-reports]
-    queue-name = "notices"
+    queue-name = "reports"
     retry = ["30s", "1m", "2m", "5m", "10m", "30m", "1h"]
     notify = ["1d"]
     expire = "3d"
