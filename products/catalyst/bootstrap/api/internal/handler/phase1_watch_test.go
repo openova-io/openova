@@ -37,6 +37,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -1450,16 +1452,15 @@ func TestPhase1WatchConfig_RecensusDefaultAndHeartbeatWired(t *testing.T) {
 // dep.Result.Phase1Substate (issue #923).
 //
 // The fixture uses a Reachability factory that fails twice then
-// succeeds. The watcher's reconnect loop fires SubstateReconnecting
-// on the first failed probe and SubstateWatching on the eventual
-// success; markPhase1Done then clears Phase1Substate to "" once the
-// watch terminates cleanly. We assert the final value is empty AND
-// that during the run the field was non-empty at least once — the
-// presence-during-the-run signal the wizard banner reads.
+// succeeds. The substate is read by the steps of the watch themselves,
+// on the watch's own path, so no short state can be missed: the backoff
+// after each failed probe must find SubstateReconnecting, and the first
+// request for the HelmReleases after the successful probe must find
+// SubstateWatching. markPhase1Done then clears the field to ""
+// once the watch terminates cleanly.
 func TestRunPhase1Watch_OnSubstate_StampedOntoResult(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
-	h.dynamicFactory = fakeDynamicFactoryFromObjects(makeReadyHR("bp-cilium"))
-	h.phase1WatchTimeout = 5 * time.Second
+	h.phase1WatchTimeout = time.Minute
 
 	// Reachability probe: fail twice then succeed. We use atomic
 	// counter so the closure can be called concurrently without
@@ -1474,58 +1475,41 @@ func TestRunPhase1Watch_OnSubstate_StampedOntoResult(t *testing.T) {
 			return nil
 		}
 	}
-	// Tiny intervals + no-op sleep so the loop runs in microseconds.
-	h.phase1ReachabilitySleep = func(_ context.Context, _ time.Duration) {}
 	h.phase1ReachabilityProbeTimeout = 100 * time.Millisecond
 	h.phase1ReachabilityRetryInitial = 1 * time.Millisecond
 	h.phase1ReachabilityRetryMax = 1 * time.Millisecond
-	h.phase1ReachabilityBudget = 5 * time.Second
+	h.phase1ReachabilityBudget = time.Minute
 
-	// Custom test recorder: snapshot Phase1Substate every time it
-	// changes by hooking via a goroutine-safe poll on dep.Result.
-	// Since the watcher writes under dep.mu and we read under the
-	// same lock, no data race.
 	dep := makeDeploymentWithKubeconfig(t, h, "phase1-substate-wiring", "fake-kubeconfig: yaml")
 
-	// Spawn a poll goroutine that records every distinct Phase1Substate
-	// value. We start it BEFORE runPhase1Watch returns so we observe
-	// the in-flight transitions.
-	stopPoll := make(chan struct{})
-	pollDone := make(chan struct{})
+	// Both hooks run inside the watch and record under dep.mu, the lock
+	// the handler stamps the substate under.
 	var (
-		pollMu       sync.Mutex
-		distinctSubs []string
+		atBackoff []string // the substate at each backoff between two probes
+		atRequest []string // the substate at each request for the HelmReleases after the last probe
 	)
-	go func() {
-		defer close(pollDone)
-		var last string
-		t := time.NewTicker(1 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-stopPoll:
-				return
-			case <-t.C:
-				dep.mu.Lock()
-				cur := ""
-				if dep.Result != nil {
-					cur = dep.Result.Phase1Substate
-				}
-				dep.mu.Unlock()
-				if cur != last {
-					pollMu.Lock()
-					distinctSubs = append(distinctSubs, cur)
-					pollMu.Unlock()
-					last = cur
-				}
+	record := func(seen *[]string) {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		*seen = append(*seen, dep.Result.Phase1Substate)
+	}
+	// The backoff returns at once: the loop does not wait for a time.
+	h.phase1ReachabilitySleep = func(_ context.Context, _ time.Duration) { record(&atBackoff) }
+	client, err := fakeDynamicFactoryFromObjects(makeReadyHR("bp-cilium"))("")
+	if err != nil {
+		t.Fatalf("build the fake client: %v", err)
+	}
+	client.(*dynamicfake.FakeDynamicClient).PrependReactor("*", helmwatch.HelmReleaseGVR.Resource,
+		func(clienttesting.Action) (bool, runtime.Object, error) {
+			// The check for the Flux CRDs asks once before the first probe.
+			if atomic.LoadInt32(&probeCalls) > 2 {
+				record(&atRequest)
 			}
-		}
-	}()
+			return false, nil, nil
+		})
+	h.dynamicFactory = fakeDynamicFactoryReturningClient(client)
 
 	h.runPhase1Watch(dep)
-
-	close(stopPoll)
-	<-pollDone
 
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
@@ -1537,21 +1521,12 @@ func TestRunPhase1Watch_OnSubstate_StampedOntoResult(t *testing.T) {
 		t.Errorf("Phase1Substate = %q after terminate, want empty", dep.Result.Phase1Substate)
 	}
 
-	// During the run, the field must have transitioned through
-	// reconnecting → watching at least. The poll runs at 1ms so it's
-	// very likely to catch both — but we tolerate the race where the
-	// poll only catches one of the in-flight values, and assert at
-	// least one non-empty value was observed.
-	pollMu.Lock()
-	defer pollMu.Unlock()
-	sawNonEmpty := false
-	for _, v := range distinctSubs {
-		if v != "" {
-			sawNonEmpty = true
-		}
+	wantBackoff := []string{helmwatch.SubstateReconnecting, helmwatch.SubstateReconnecting}
+	if !slices.Equal(atBackoff, wantBackoff) {
+		t.Errorf("Phase1Substate at the backoff after each failed probe = %q, want %q", atBackoff, wantBackoff)
 	}
-	if !sawNonEmpty {
-		t.Errorf("expected Phase1Substate to be non-empty at some point during the run; observed transitions = %v", distinctSubs)
+	if len(atRequest) == 0 || atRequest[0] != helmwatch.SubstateWatching {
+		t.Errorf("Phase1Substate at the requests for the HelmReleases after the last probe = %q, want the first to be %q", atRequest, helmwatch.SubstateWatching)
 	}
 }
 

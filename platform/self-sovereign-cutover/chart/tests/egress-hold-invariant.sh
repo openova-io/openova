@@ -116,7 +116,8 @@ run_apply_block() {
     sh -c "${SHELL_OPTS}
 DEFAULT_DENY_EGRESS=true
 POLICY_APPLIED=\"\"
-$(sed 's|/work/egress-deny.yaml|'"${TMP}"'/work/egress-deny.yaml|g' "${block}")
+$(sed -n '/^ *long() {$/,/^ *}$/p' "${TMP}/render.yaml")
+$(sed 's|/work/|'"${TMP}"'/work/|g' "${block}")
 echo \"POLICY_APPLIED=[\${POLICY_APPLIED}]\"" ) 2>&1
 }
 

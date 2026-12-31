@@ -398,6 +398,7 @@ func newTestFixture(t *testing.T, declaresPeers []bool) *testFixture {
 	}
 
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
+	h.deployments.Store(depID, dep)
 	return &testFixture{
 		dir:                     dir,
 		clients:                 clients,
@@ -867,7 +868,6 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterPeerConfigurationAppears
 	// Fast knobs: retry backoff so the loop converges in milliseconds.
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 20 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	// #3583: convergence now hands off to the steady-state heal phase rather
 	// than returning. Fast interval so the heal goroutine notices the
@@ -1010,7 +1010,6 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir, store: st}
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	h.clusterMeshRetryBudget = 20 * time.Second
 	h.clusterMeshAttemptTimeout = 5 * time.Second
 
 	h.restoreFromStore()
@@ -1222,7 +1221,6 @@ func TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss(t *testing.T) 
 	fx.handler.clusterMeshStartupRetryBudget = 10 * time.Second
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 10 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	fx.handler.clusterMeshSteadyStateInterval = 20 * time.Millisecond
 
@@ -2001,7 +1999,6 @@ func TestAutoEstablishClusterMesh_ReRunAfterSecretsAppearConverges(t *testing.T)
 	// Fast retry knobs so the loop's two attempts complete in milliseconds.
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 20 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	// #3583: release the post-convergence steady-state heal phase so the loop
 	// returns (this test asserts the convergence path).

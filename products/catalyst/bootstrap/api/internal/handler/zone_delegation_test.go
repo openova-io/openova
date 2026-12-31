@@ -236,6 +236,8 @@ func TestRestoreTakesUpADelegationDecidedAndNotCompleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Ended before the store's folder is removed, whatever the test saw of it.
+	t.Cleanup(func() { provisioner.StopDelegation("towed.omani.works") })
 	h := NewWithStore(silentLogger(), &fakePDM{}, st)
 	h.suppressPostHandoverHooks = true
 	client := &delegationZoneClient{hosted: map[string]bool{"omani.works.": true}}

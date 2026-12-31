@@ -19,6 +19,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/egresshold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -198,8 +199,8 @@ type Handler struct {
 
 	// suppressPostHandoverHooks — test-only gate. markPhase1Done, at its
 	// OutcomeReady/OutcomeTimeout terminal, spawns fire-and-forget day-2
-	// goroutines on context.Background() (runAutoEstablishClusterMesh +
-	// the runPostHandover* hooks). They carry 15-min / 6-hour budgets, so
+	// goroutines (runAutoEstablishClusterMesh, which ends with the process,
+	// and the runPostHandover* hooks with their 15-min budgets), so
 	// in a store+kubeconfigsDir fixture backed by t.TempDir() they outlive
 	// the test body and their emitWatchEvent → recordEventAndPersist write
 	// (or a spine-seam read) races Go's testing RemoveAll cleanup
@@ -326,14 +327,12 @@ type Handler struct {
 	// runAutoEstablishClusterMesh wrapper re-runs the idempotent
 	// AutoEstablishClusterMesh until every region is fully meshed:
 	// exponential backoff from InitialBackoff doubling to MaxBackoff,
-	// one attempt bounded by AttemptTimeout, the whole loop bounded by
-	// RetryBudget. Zero falls back to the clusterMeshRetry*Default
-	// constants in clustermesh.go. Tests inject sub-second values so
-	// the retry loop converges in milliseconds; production leaves all
-	// four at zero.
+	// one attempt bounded by AttemptTimeout. Zero falls back to the
+	// clusterMeshRetry*Default constants in clustermesh.go. Tests inject
+	// sub-second values so the retry loop converges in milliseconds;
+	// production leaves all three at zero.
 	clusterMeshRetryInitialBackoff time.Duration
 	clusterMeshRetryMaxBackoff     time.Duration
-	clusterMeshRetryBudget         time.Duration
 	clusterMeshAttemptTimeout      time.Duration
 
 	// clusterMeshSteadyStateInterval (#3583) — cadence of the
@@ -486,6 +485,7 @@ type Handler struct {
 
 	// ── Self-Sovereignty Cutover (issue #792) ───────────────────────────────
 	parentAccess parentaccess.Cache // the parent's access, as GET /status tells it
+	egressHold   egresshold.Keeper  // opens the network after the independence proof
 	// cutoverBus fans cutover state changes out to the SSE subscribers: lazy in
 	// cutoverBusFor(); tests inject one via SetCutoverBroadcaster.
 	cutoverBus     *cutoverBroadcaster

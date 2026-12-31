@@ -41,18 +41,18 @@ const (
 
 // AccessMatrixUser is one row in the matrix.
 type AccessMatrixUser struct {
-	ID       string                          `json:"id"`
-	Email    string                          `json:"email,omitempty"`
-	Source   string                          `json:"source"` // keycloak | azure_ad_federated
-	Access   map[string]AccessMatrixGrant    `json:"access"`
-	Warnings []string                        `json:"warnings,omitempty"`
+	ID       string                       `json:"id"`
+	Email    string                       `json:"email,omitempty"`
+	Source   string                       `json:"source"` // keycloak | azure_ad_federated
+	Access   map[string]AccessMatrixGrant `json:"access"`
+	Warnings []string                     `json:"warnings,omitempty"`
 }
 
 // AccessMatrixGrant is a per-Application tier grant attached to a user.
 type AccessMatrixGrant struct {
-	Tier          string                 `json:"tier"`
-	UserAccessRef string                 `json:"userAccessRef"`
-	Scopes        []rbacAssignScopeBody  `json:"scopes,omitempty"`
+	Tier          string                `json:"tier"`
+	UserAccessRef string                `json:"userAccessRef"`
+	Scopes        []rbacAssignScopeBody `json:"scopes,omitempty"`
 }
 
 // AccessMatrixResponse is the full payload returned by GET

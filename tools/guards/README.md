@@ -15,13 +15,19 @@ tooling is written here, in Go, never as a new Python file (docs/PRINCIPLES.md I
 - A guard has one file, `manifests/<name>.json`: what it holds, and the steps that run it.
   `cmd/run-all`, the one step of `.github/workflows/tree-guards.yaml` that judges, finds the
   guards from the tree, builds the commands once and runs all steps at the same time, with the
-  tests of every folder that has some; a command without its file stops it. The head of
+  tests of every folder that has some; a command without its file stops it. A test that hangs
+  is ended after fifteen minutes (`-limit`) and named. The head of
   `cmd/run-all/main.go` tells the fields. A command that does not run there says why in
   `elsewhere`. A guard that is a script has its file there too.
 - A new guard changes no file that another one changes: not the workflow, and it adds no row
   below. The workflow holds the set-up of tools only (`cmd/run-all/workflow.txt`): a step, an
   argument or a variable of a guard in it stops `run-all`, which names the line. `go run ./cmd/run-all -list` prints every guard with what it holds, and
   `go run ./cmd/run-all -only <name>` runs one with its tests, its environment and what it needs.
+- Before a push, `go run ./cmd/before-push -body-file <text of the pull request>` runs the jobs `pull-request-guards`
+  and `tree-guards` as the check round will: HEAD merged into `origin/main` (`-base`) in a temporary clone, the event
+  `pull_request`, the steps read from the two workflows of that merge. The whole takes as long as the round's jobs;
+  `-job pull-request-guards` runs the short one alone. Each step it leaves out is named with the reason. Exit code 0: no step is red;
+  1: one is red; 2: it could not judge, or not every step. It covers no other job of the round.
 - A baseline of a guard lives in `scripts/baselines/<name>.json` and only falls.
 
 ## Commands

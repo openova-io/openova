@@ -1145,7 +1145,7 @@ func (h *Handler) EnableConsoleReachabilityGate() {
 // fire-and-forget day-2 shape every post-handover hook uses — UNLESS the
 // test-only suppressPostHandoverHooks gate is set (see the field doc on
 // Handler). Production always spawns; the phase1-watch fixtures suppress so
-// no goroutine carrying a 15-min / 6-hour budget outlives the test body and
+// no goroutine that runs for minutes or without an end outlives the test body and
 // races t.TempDir cleanup / trips -race. Behaviour when not suppressed is
 // byte-identical to the previous inline `go h.run…(dep)`.
 func (h *Handler) spawnPostHandoverHook(fn func()) {
@@ -2039,17 +2039,16 @@ func (h *Handler) runHandoverJobSweep(dep *Deployment) {
 // success event ONCE and transition into the steady-state heal phase
 // (below) — it does NOT exit. Otherwise sleep an exponential backoff
 // (clusterMeshRetryInitialBackoff doubling to clusterMeshRetryMaxBackoff)
-// and re-run, bounded by the clusterMeshRetryBudget total and by the
-// deployment staying status=ready (a wipe mid-loop stops the retries —
-// the kubeconfigs are gone or going). Each retry emits a
+// and re-run for as long as the deployment stays status=ready (a wipe
+// mid-loop stops the retries — the kubeconfigs are gone or going) and the
+// process runs (StopLinkLoops): a link that comes hours late is still
+// taken up, with no restart. Each retry emits a
 // clustermesh-progress event (attempt N, fullyMeshed X/Y) so the operator
 // watches convergence, not silence.
 //
 // Steady-state heal phase (#3583): after first convergence the goroutine
 // keeps re-running the SAME idempotent establish at the much slower
-// clusterMeshSteadyStateInterval, bounded ONLY by the deployment staying
-// status=ready (its own context.Background()-derived ctx, NOT the retry
-// budget — the budget only governs the bounded convergence phase). #3585
+// clusterMeshSteadyStateInterval, under the same two bounds. #3585
 // proved why a permanent exit was wrong: the 6 shared-pg replica-auth
 // `<name>-replication`/`-ca` Secrets were copied primary→replica at
 // convergence, the loop converged + exited, then convergence churn
@@ -2072,7 +2071,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 	// catalyst-api roll) still runs.
 	wake, started := h.loops.Start(dep.ID, loopClusterMesh)
 	if !started {
-		h.log.Info("clustermesh: establish loop already active for deployment — skipping duplicate start",
+		h.log.Info("clustermesh: establish loop already active for deployment, or the process ends — skipping start",
 			"id", dep.ID,
 		)
 		return
@@ -2100,7 +2099,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		// Single-region: nothing to mesh with — preserve the one-shot
 		// shape (AutoEstablishClusterMesh logs the skip) and never
 		// retry.
-		ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
+		ctx, cancel := context.WithTimeout(h.loops.Context(), attemptTimeout)
 		defer cancel()
 		if _, err := h.AutoEstablishClusterMesh(ctx, dep); err != nil {
 			h.log.Warn("clustermesh: orchestrator returned error",
@@ -2119,13 +2118,10 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 	if maxBackoff <= 0 {
 		maxBackoff = clusterMeshRetryMaxBackoffDefault
 	}
-	budget := h.clusterMeshRetryBudget
-	if budget <= 0 {
-		budget = clusterMeshRetryBudgetDefault
+	ctx := h.loops.Context()
+	stopped := func(attempt int) { // the next process starts the loop again (startLinkLoop)
+		h.log.Info("clustermesh: reconcile loop stopped, the process ends", "id", dep.ID, "attempts", attempt)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	defer cancel()
 
 	backoff := initialBackoff
 	for attempt := 1; ; attempt++ {
@@ -2140,9 +2136,8 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 					"id", dep.ID, "status", status, "attempt", attempt)
 				return
 			}
-			if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
-				h.log.Warn("clustermesh: reconcile loop retry budget exhausted while the hand-over state was not known",
-					"id", dep.ID, "attempts", attempt, "err", sleepErr)
+			if lifecycle.Wait(ctx, backoff, wake) != nil {
+				stopped(attempt)
 				return
 			}
 			backoff = min(backoff*2, maxBackoff)
@@ -2151,6 +2146,10 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		statuses, cnpgPairConverged, err := h.autoEstablishClusterMesh(attemptCtx, dep)
 		cancelAttempt()
+		if ctx.Err() != nil { // a pass that was cut short says nothing about the link
+			stopped(attempt)
+			return
+		}
 
 		fullyMeshed := countFullyMeshedRegions(statuses)
 		meshConverged := len(statuses) >= 2 && fullyMeshed == len(statuses)
@@ -2170,9 +2169,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 			// #3583: do NOT exit on first convergence — transition into the
 			// steady-state heal phase so a collaterally-deleted replica-auth
 			// Secret is re-copied on the next pass (#3585). The success event
-			// above fires exactly once (the operator's "converged" signal);
-			// the heal phase runs on its own long-lived ctx (not the retry
-			// budget) and ends only when the deployment leaves status=ready.
+			// above fires exactly once (the operator's "converged" signal).
 			h.runClusterMeshSteadyStateHeal(dep, wake)
 			return
 		}
@@ -2185,10 +2182,9 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		}
 
 		// A deployment that entered a WIPE mid-loop must not keep getting
-		// establish attempts hurled at it for the rest of the budget — the
-		// kubeconfigs are gone or going. #6040 narrowed this from
-		// `status != "ready"` to the wipe/pre-terminal condition it was
-		// actually protecting: a Phase-1 component-census failure leaves both
+		// establish attempts hurled at it — the kubeconfigs are gone or
+		// going. #6040 narrowed this from `status != "ready"` to the
+		// wipe/pre-terminal condition it was actually protecting: a Phase-1 component-census failure leaves both
 		// clusters standing and must keep meshing (see
 		// clusterMeshLoopMayContinue).
 		status := dep.meshLoopStatus()
@@ -2217,16 +2213,8 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		}
 		h.emitClusterMeshProgress(dep, "warn",
 			fmt.Sprintf("ClusterMesh reconcile: attempt %d ended with %s — retrying in %s", attempt, progress, backoff))
-		if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
-			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh reconcile: retry budget exhausted after %d attempt(s) with %s — next trigger is a catalyst-api restart or the post-handover finalisation", attempt, progress))
-			h.log.Warn("clustermesh: reconcile loop retry budget exhausted",
-				"id", dep.ID,
-				"attempts", attempt,
-				"fullyMeshed", fullyMeshed,
-				"cnpgPairConverged", cnpgPairConverged,
-				"err", sleepErr,
-			)
+		if lifecycle.Wait(ctx, backoff, wake) != nil {
+			stopped(attempt)
 			return
 		}
 		if status != statusEveryRegionGate { // phase 1 waits for each pass: no longer pause
@@ -2236,7 +2224,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 }
 
 // runClusterMeshSteadyStateHeal is the post-convergence phase of
-// runAutoEstablishClusterMesh (#3583). Once the bounded retry loop has
+// runAutoEstablishClusterMesh (#3583). Once the retry loop has
 // reached full convergence (mesh established + #3236 cnpg-pair flip
 // landed) it does NOT exit; it re-runs the idempotent
 // autoEstablishClusterMesh at the slow clusterMeshSteadyStateInterval for
@@ -2247,10 +2235,9 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 // next pass instead of dangling until the next catalyst-api restart.
 //
 // Lifecycle contract (do NOT widen):
-//   - Its own ctx is derived from context.Background(), NOT the retry
-//     budget — the budget bounds only the convergence phase; steady-state
-//     is unbounded in time and ends solely when the deployment leaves the
-//     meshable lifecycle statuses (clusterMeshLoopMayContinue — #6040).
+//   - It is unbounded in time and ends when the deployment leaves the
+//     meshable lifecycle statuses (clusterMeshLoopMayContinue — #6040)
+//     or the process stops (h.loops.Context, StopLinkLoops).
 //   - status is re-checked before AND after every pass (a wipe that lands
 //     mid-sleep or mid-pass exits the goroutine promptly — the kubeconfigs
 //     are gone or going, same rationale as the convergence loop's check).
@@ -2275,11 +2262,7 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan str
 		attemptTimeout = clusterMeshAttemptTimeoutDefault
 	}
 
-	// Long-lived ctx: lives until the deployment leaves status=ready (the
-	// status check below cancels the work), independent of the convergence
-	// budget that bounded the caller's retry loop.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := h.loops.Context()
 
 	h.log.Info("clustermesh: steady-state heal phase started — re-reconciling on interval until the deployment leaves status=ready",
 		"id", dep.ID,
@@ -2331,6 +2314,9 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan str
 
 		fullyMeshed := countFullyMeshedRegions(statuses)
 		meshConverged := len(statuses) >= 2 && fullyMeshed == len(statuses)
+		if ctx.Err() != nil {
+			continue // the process stops: the wait above ends the phase
+		}
 		if err != nil {
 			// A transient error on a steady-state pass is not fatal — the
 			// next pass retries. Surface it so a persistent drift is visible.

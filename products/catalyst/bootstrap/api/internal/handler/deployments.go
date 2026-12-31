@@ -223,18 +223,11 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
-	// wipeInFlight — #5193. True only while THIS catalyst-api process's
-	// goroutine owns an active tofu-destroy purge for this deployment.
-	// Guarded by mu. Deliberately in-memory-only (never persisted via
-	// toRecord/fromRecord): a Deployment rehydrated after a Pod roll
-	// always starts with wipeInFlight=false even when the persisted
-	// Status is still "wiping" from a purge the OLD process abandoned
-	// mid-destroy (nginx 60s proxy-timeout killing a request-bound
-	// destroy, or the roll itself). That is what makes a stranded
-	// `wiping` record re-wipeable: the single-flight guard in
-	// WipeDeployment only refuses a genuinely-running goroutine in
-	// THIS process, never a bare status string left over from a dead
-	// one.
+	// wipeInFlight is true while a goroutine of this process removes what the
+	// deployment made, a wipe or the clean-up; removal says which, also in the
+	// record. beginRemoval sets both, guarded by mu. A loaded record starts
+	// without them: its process ended, so it can be wiped again (#5193).
+	removal      *store.Removal
 	wipeInFlight bool
 
 	// custody is the record's custody fields (SOV-430): the account, the
@@ -432,6 +425,7 @@ func (d *Deployment) toRecord() store.Record {
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
 		WipeAskedAt:          d.wipeAskedAt,
+		Removal:              d.removal,
 		DisksLeft:            d.disksLeft,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
@@ -592,13 +586,8 @@ func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) pro
 	rec := d.toRecord()
 	d.mu.Unlock()
 
-	if h.store != nil {
-		if err := h.store.Save(rec); err != nil {
-			h.log.Warn("persist deployment after event failed",
-				"id", d.ID,
-				"err", err,
-			)
-		}
+	if err := saveHeld(h, d, rec); err != nil {
+		h.log.Warn("persist deployment after event failed", "id", d.ID, "err", err)
 	}
 	return ev
 }
@@ -746,13 +735,18 @@ func (h *Handler) persistDeployment(d *Deployment) {
 
 // saveDeployment is persistDeployment for a caller that must know the outcome.
 func saveDeployment(h *Handler, d *Deployment) error {
-	if h.store == nil {
-		return nil
-	}
 	d.mu.Lock()
 	rec := d.toRecord()
 	d.mu.Unlock()
-	return h.store.Save(rec)
+	return saveHeld(h, d, rec)
+}
+
+// saveHeld is the one place that saves rec, a state of d; it saves only while the handler holds d itself (store.SaveHeld).
+func saveHeld(h *Handler, d *Deployment, rec store.Record) error {
+	if h.store == nil {
+		return nil
+	}
+	return h.store.SaveHeld(rec, func() bool { cur, ok := h.deployments.Load(d.ID); return ok && cur == d })
 }
 
 // wipeNotComplete begins the Error of a record whose wipe has to run again.
@@ -823,7 +817,7 @@ func (h *Handler) restoreFromStore() {
 		// /deployments/<id> after a Pod restart sees a coherent
 		// terminal state, not a ghost still labelled "provisioning".
 		if dep.Status != rec.Status && h.store != nil {
-			if err := h.store.Save(dep.toRecord()); err != nil {
+			if err := saveHeld(h, dep, dep.toRecord()); err != nil {
 				h.log.Warn("re-persist rewritten in-flight record failed",
 					"id", dep.ID,
 					"err", err,
@@ -938,6 +932,13 @@ func startLinkLoop(h *Handler, dep *Deployment) string {
 		return loopClusterMeshStartupRetry
 	}
 	return ""
+}
+
+// StopLinkLoops ends the loops of startLinkLoop when the server stops: none starts any
+// more, a pass under way is cut short (each of its steps is safe to repeat, and the next
+// process starts the loop again). It reports false when ctx ended before the last loop.
+func StopLinkLoops(ctx context.Context, h *Handler) bool {
+	return h.loops.End(ctx, loopClusterMesh, loopClusterMeshStartupRetry)
 }
 
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
@@ -1243,6 +1244,9 @@ func (d *Deployment) State() map[string]any {
 	}
 	if d.Error != "" {
 		out["error"] = d.Error
+	}
+	if d.removal != nil {
+		out["removal"] = d.removal // who removes it now, and since when
 	}
 	// #5193 — surface the most recent async wipe purge report so GET
 	// /deployments/{id} carries the same detail the old synchronous

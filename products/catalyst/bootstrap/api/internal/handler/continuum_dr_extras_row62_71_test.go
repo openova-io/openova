@@ -4,27 +4,27 @@
 // replication-lag number, and shows no Continuum phase / lease holder) and both
 // bottom out in this handler, not in the console:
 //
-//   1. THE STREAMING GATE COULD NEVER PASS. replicationHealthGate keyed on
-//      `status.replicationHealthy`, a spelling with ZERO producers (grep over
-//      core/controllers/continuum + core/pkg/apis returns nothing; all 8 live
-//      Continuums on hw292 omit it). So every real CR got Warn "unverified" —
-//      a gate that structurally cannot pass — and since #5508 the console reads
-//      that Warn as "the lag is not a measurement" and prints "—".
+//  1. THE STREAMING GATE COULD NEVER PASS. replicationHealthGate keyed on
+//     `status.replicationHealthy`, a spelling with ZERO producers (grep over
+//     core/controllers/continuum + core/pkg/apis returns nothing; all 8 live
+//     Continuums on hw292 omit it). So every real CR got Warn "unverified" —
+//     a gate that structurally cannot pass — and since #5508 the console reads
+//     that Warn as "the lag is not a measurement" and prints "—".
 //
-//   2. THE STANDBY LEG WAS PERMANENTLY "UNVERIFIABLE" ON A 2-REGION SOVEREIGN.
-//      This handler's dynamic client is scoped to the REGION-A cluster; the
-//      replica half of a pair is a cnpg Cluster in REGION B. Measured on hw292
-//      2026-08-10: `kubectl -n shared-data get clusters.postgresql.cnpg.io`
-//      returns ONLY `openova.io/cnpg-role=primary` halves, so
-//      cnpgPairStandbyForContinuum finds no replica and findCNPGPairForApp
-//      requires both halves — leaving the standby-available gate on Warn
-//      forever, and `standbyAvailable` omitted, which makes the console's
-//      #4923/#4901 red "Standby absent" banner UNREACHABLE.
+//  2. THE STANDBY LEG WAS PERMANENTLY "UNVERIFIABLE" ON A 2-REGION SOVEREIGN.
+//     This handler's dynamic client is scoped to the REGION-A cluster; the
+//     replica half of a pair is a cnpg Cluster in REGION B. Measured on hw292
+//     2026-08-10: `kubectl -n shared-data get clusters.postgresql.cnpg.io`
+//     returns ONLY `openova.io/cnpg-role=primary` halves, so
+//     cnpgPairStandbyForContinuum finds no replica and findCNPGPairForApp
+//     requires both halves — leaving the standby-available gate on Warn
+//     forever, and `standbyAvailable` omitted, which makes the console's
+//     #4923/#4901 red "Standby absent" banner UNREACHABLE.
 //
-//   3. PHASE + LEASE HOLDER WERE READ AND THEN DROPPED. enrichReplicationStatus
-//      already reads status.leaseHolder (to correct CurrentPrimary) but never
-//      put it, or status.phase, on the wire — so row 62's "live Continuum
-//      status (Ready / lease holder / standby)" clause had no data to render.
+//  3. PHASE + LEASE HOLDER WERE READ AND THEN DROPPED. enrichReplicationStatus
+//     already reads status.leaseHolder (to correct CurrentPrimary) but never
+//     put it, or status.phase, on the wire — so row 62's "live Continuum
+//     status (Ready / lease holder / standby)" clause had no data to render.
 //
 // Every assertion below is on the VALUE, and each fix carries a CONTROL that
 // must move the other way, so none of these gates can pass vacuously.

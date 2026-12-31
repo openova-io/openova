@@ -305,9 +305,9 @@ func TestHandleCutoverStart_AdvancesChainDespiteWatchClose(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
 			Data: map[string]string{
 				"cutoverComplete":              "false",
-				"node.cp-1.registriesYaml":     "v2",
-				"node.worker-1.registriesYaml": "v2",
-				"node.worker-2.registriesYaml": "v2",
+				"node.cp-1.registriesYaml":     "local-only",
+				"node.worker-1.registriesYaml": "local-only",
+				"node.worker-2.registriesYaml": "local-only",
 			},
 		},
 	}
