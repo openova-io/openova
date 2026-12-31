@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -50,8 +51,11 @@ func consolePublicPorts(httpsPort, httpPort int64) bool {
 // organizationHosts derives spec.organizationHosts from the listeners of the
 // console Gateway; nil when no Organization has one. The front ends the TLS of
 // every console-https-<slug> listener with the listener's certificate, and
-// hands the hosts of the passthrough listeners on to the Gateway's inner port.
-func organizationHosts(listeners []any) map[string]any {
+// hands the hosts of the passthrough listeners on to innerPort. With 0, the
+// Gateway never had an inner port, those hosts are left out: the front must not
+// hand bytes on to the port it answers itself, and the Gateway answers for them
+// until every listener moves.
+func organizationHosts(listeners []any, innerPort int64) map[string]any {
 	names, secrets, passthrough := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, l := range listeners {
 		m, ok := l.(map[string]any)
@@ -86,10 +90,9 @@ func organizationHosts(listeners []any) map[string]any {
 		certificates = append(certificates, map[string]any{"name": s})
 	}
 	out := map[string]any{"serverNames": sortedNames(names), "certificates": certificates}
-	if len(passthrough) > 0 {
-		httpsPort, _ := consoleApexListenerPorts(listeners)
+	if len(passthrough) > 0 && innerPort != 0 {
 		out["passthrough"] = sortedNames(passthrough)
-		out["gatewayPort"] = httpsPort
+		out["gatewayPort"] = innerPort
 	}
 	return out
 }
@@ -127,10 +130,11 @@ func (r *Reconciler) consoleListeners(ctx context.Context, c client.Client) ([]a
 }
 
 // ensureConsoleFront makes the firewall in front of one region's console
-// Gateway answer for the hosts of the Organizations. It does nothing where the
-// Gateway holds its public ports itself. waiting: the Gateway gave them up and
-// the firewall object is not there yet, so no host of an Organization answers;
-// the pass is repeated.
+// Gateway answer for the hosts of the Organizations as soon as the object
+// exists, also while the Gateway still holds its public ports: the front has
+// them before a listener moves (tenant_console_move.go). waiting: the Gateway
+// gave its public ports up and there is no firewall object, so no host of an
+// Organization answers; the pass is repeated.
 //
 // The firewall is read before the listeners it is derived from, and written
 // under its resource version: a pass that read older listeners than another
@@ -143,27 +147,32 @@ func (r *Reconciler) ensureConsoleFront(ctx context.Context, c client.Client) (c
 	if err != nil {
 		return false, false, err
 	}
-	if consolePublicPorts(consoleApexListenerPorts(listeners)) {
-		return false, false, nil
-	}
+	httpsPort, httpPort, _ := organizationListenerPorts(listeners)
+	public := consolePublicPorts(httpsPort, httpPort)
 	waf := unstructured.Unstructured{}
 	waf.SetGroupVersionKind(firewallGVK)
 	key := client.ObjectKey{Namespace: consoleGatewayDefaultNamespace, Name: consoleFirewallName}
 	if err := c.Get(ctx, key, &waf); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return false, true, nil
+			return false, !public, nil
 		}
 		return false, false, fmt.Errorf("get WebApplicationFirewall %s: %w", key, err)
 	}
 	if listeners, err = r.consoleListeners(ctx, c); err != nil {
 		return false, false, err
 	}
-	want := organizationHosts(listeners)
 	have, _, err := unstructured.NestedMap(waf.Object, "spec", "organizationHosts")
 	if err != nil {
 		return false, false, fmt.Errorf("read WebApplicationFirewall %s: %w", key, err)
 	}
-	if len(want) == 0 && len(have) == 0 || reflect.DeepEqual(have, want) {
+	// Switched off, the front keeps the inner port it hands on to.
+	innerPort, _ := have["gatewayPort"].(int64)
+	if apexHTTPS, apexHTTP := consoleApexListenerPorts(listeners); !consolePublicPorts(apexHTTPS, apexHTTP) {
+		innerPort = apexHTTPS
+	}
+	want := organizationHosts(listeners, innerPort)
+	dated := waf.GetAnnotations()[organizationHostsAtAnnotation] != ""
+	if len(want) == 0 && len(have) == 0 || dated && reflect.DeepEqual(have, want) {
 		return false, false, nil
 	}
 	if want == nil {
@@ -171,6 +180,12 @@ func (r *Reconciler) ensureConsoleFront(ctx context.Context, c client.Client) (c
 	} else if err := unstructured.SetNestedMap(waf.Object, want, "spec", "organizationHosts"); err != nil {
 		return false, false, fmt.Errorf("set WebApplicationFirewall %s: %w", key, err)
 	}
+	annotations := waf.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[organizationHostsAtAnnotation] = r.now().UTC().Format(time.RFC3339)
+	waf.SetAnnotations(annotations)
 	if err := c.Update(ctx, &waf); err != nil {
 		return false, false, fmt.Errorf("update WebApplicationFirewall %s: %w", key, err)
 	}

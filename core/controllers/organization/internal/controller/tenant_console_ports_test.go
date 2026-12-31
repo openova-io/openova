@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // orgListeners are the listeners of an Organization none of whose own passes
@@ -47,9 +48,8 @@ func wantPorts(t *testing.T, when string, got map[string]int64, https, http int6
 	}
 }
 
-// The switch of the firewall, on and off, with an Organization whose own pass
-// never comes: a pass of another one moves its listeners too, and so does the
-// removal of another one.
+// An Organization whose own pass never comes moves with the pass of another one,
+// on and off, and the removal of another one leaves it to the follower.
 func TestEveryOrganizationMovesWithTheGateway(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,28 +65,45 @@ func TestEveryOrganizationMovesWithTheGateway(t *testing.T) {
 	} {
 		org := poolOrgFor()
 		org.Spec.TenantPublic.PassthroughHosts = []string{"api"}
-		r := frontedReconciler(t, org, append(c.apex, orgListeners("zeta", c.from0, c.from1)...), true)
-		if _, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		wantPorts(t, name+", another Organization's pass", listenerPorts(t, r), c.to0, c.to1, "acme", "zeta")
-		if changed, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil || changed {
-			t.Errorf("%s: a second pass must write nothing: changed=%v err=%v", name, changed, err)
+		now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+		bed := func() *moveBed {
+			apex := append([]any{}, c.apex...)
+			b := &moveBed{T: t, r: frontedReconciler(t, org, append(apex, orgListeners("zeta", c.from0, c.from1)...), true), org: org}
+			b.r.Now = func() time.Time { return now }
+			return b
 		}
 
-		r = frontedReconciler(t, org, append(append([]any{}, c.apex...), orgListeners("zeta", c.from0, c.from1)...), true)
-		if _, err := r.teardownTenantConsoleTLS(ctx, org); err != nil {
+		b := bed()
+		b.pass()
+		b.crossplane("True", 0)
+		now = now.Add(frontSettles)
+		b.pass()
+		wantPorts(t, name+", another Organization's pass", listenerPorts(t, b.r), c.to0, c.to1, "acme", "zeta")
+		before := consoleVersions(b)
+		if b.pass(); consoleVersions(b) != before {
+			t.Errorf("%s: a further pass must write nothing", name)
+		}
+
+		b = bed()
+		if _, err := b.r.teardownTenantConsoleTLS(ctx, org); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		wantPorts(t, name+", another Organization's removal", listenerPorts(t, r), c.to0, c.to1, "zeta")
+		b.r.followConsoleGateways(ctx)
+		b.crossplane("True", 0)
+		now = now.Add(frontSettles)
+		b.r.followConsoleGateways(ctx)
+		wantPorts(t, name+", another Organization's removal", listenerPorts(t, b.r), c.to0, c.to1, "zeta")
 	}
 }
 
 // Without both apex listeners the Gateway does not say where it serves.
 func TestListenersStayWhereTheGatewayDoesNotSay(t *testing.T) {
 	t.Parallel()
-	listeners := append(innerPair()[:1], orgListeners("zeta", 8443, 8080)...)
-	if moveOrganizationListeners(listeners) {
-		t.Error("the listeners were moved without the pair of the Gateway")
-	}
+	r := frontedReconciler(t, poolOrgFor(), append(innerPair()[:1], orgListeners("zeta", 443, 80)...), true)
+	r.followConsoleGateways(context.Background())
+	bed := &moveBed{T: t, r: r}
+	bed.crossplane("True", 0)
+	r.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	r.followConsoleGateways(context.Background())
+	wantPorts(t, "one apex listener is missing", listenerPorts(t, r), 443, 80, "zeta")
 }

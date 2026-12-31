@@ -593,8 +593,9 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	}
 
 	// #5511 — the per-Org ports come from the LIVE apex pair, never from a
-	// constant. See consoleApexListenerPorts.
-	httpsPort, httpPort := consoleApexListenerPorts(listeners)
+	// constant. While the Gateway moves behind its firewall they stay on the
+	// public pair (NET-629). See organizationListenerPorts.
+	httpsPort, httpPort, _ := organizationListenerPorts(listeners)
 
 	desired := map[string]map[string]any{
 		httpsName: {
@@ -641,9 +642,7 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	// 000 forever. Drift is compared against the fields we OWN only (a subset
 	// match, listenerSatisfies) so an apiserver-defaulted field never reads as
 	// drift and hot-loops the controller.
-	//
-	// NET-628: the port alone is moved for every Organization's listeners.
-	changed := moveOrganizationListeners(listeners)
+	changed := false
 	seen := map[string]bool{}
 	for i, l := range listeners {
 		m, ok := l.(map[string]any)
@@ -653,7 +652,8 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 		n, _ := m["name"].(string)
 		want, mine := desired[n]
 		if !mine {
-			// Another Org's listener, or an apex listener — not this pass's.
+			// Another Org's listener, or an apex listener — never touched. The
+			// ports of all of them move together (tenant_console_move.go).
 			continue
 		}
 		seen[n] = true
@@ -876,11 +876,9 @@ func (r *Reconciler) removeConsoleOrgListener(ctx context.Context, c client.Clie
 	}
 	// NET-195 — and every TLS passthrough listener of the Org.
 	kept, passthroughRemoved := orglistener.MergePassthrough(kept, names.Slug, nil)
-	// NET-628 — those that stay move with the Gateway.
-	moved := moveOrganizationListeners(kept)
-	removed = removed || passthroughRemoved || moved
+	removed = removed || passthroughRemoved
 	if !removed {
-		// No per-Org listener present, none on a port left — idempotent no-op.
+		// No per-Org listener present — idempotent no-op.
 		return false, nil
 	}
 

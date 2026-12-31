@@ -147,21 +147,18 @@ func TestTheTLSStepWaitsForTheFront(t *testing.T) {
 	}
 }
 
-// A Gateway that holds its public ports has no front: nothing is written and
-// nothing waits, on either public pair.
-func TestAGatewayOnItsPublicPortsHasNoFront(t *testing.T) {
+// A Gateway that holds its public ports without a firewall: nothing waits, on
+// either public pair.
+func TestAGatewayOnItsPublicPortsNeedsNoFront(t *testing.T) {
 	t.Parallel()
 	for _, ports := range [][2]int64{{443, 80}, {8443, 8080}} {
 		org := poolOrgFor()
 		pair := apexPair()
 		pair[0].(map[string]any)["port"], pair[1].(map[string]any)["port"] = ports[0], ports[1]
-		r := frontedReconciler(t, org, pair, true)
+		r := frontedReconciler(t, org, pair, false)
 		names, _ := orgConsoleTLSNamesForOrg(org)
 		if out := r.consoleTLS(context.Background(), org, names); out.waiting || out.regionErr() != nil {
 			t.Errorf("%v: waiting=%v err=%v", ports, out.waiting, out.regionErr())
-		}
-		if got := frontHosts(t, r); len(got) != 0 {
-			t.Errorf("%v: organizationHosts = %v, want none", ports, got)
 		}
 	}
 }

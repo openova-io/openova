@@ -1,14 +1,15 @@
 // tenant_console_follow_test.go — NET-628. The Organizations' hosts follow the
-// console Gateway of every region without a pass of any Organization.
+// console Gateway of every region without a pass of any Organization, and by the
+// one move of NET-629: the front carries every host before a listener leaves.
 package controller
 
 import (
 	"context"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -21,7 +22,10 @@ func TestTheOtherRegionFollowsWithoutAPass(t *testing.T) {
 	public := apexPair()
 	public[0].(map[string]any)["port"], public[1].(map[string]any)["port"] = int64(8443), int64(8080)
 	host := frontedReconciler(t, org, append(public, orgListeners("zeta", 8443, 8080)...), false)
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	host.Now = func() time.Time { return now }
 	peer := frontedReconciler(t, org, append(innerPair(), orgListeners("zeta", 8443, 8080)...), true)
+	bed := &moveBed{T: t, r: peer, org: org}
 	if err := host.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: consoleSecondaryKubeconfigSecretDefaultName, Namespace: consoleSecondaryKubeconfigSecretDefaultNamespace},
 		Data:       map[string][]byte{secondaryRegionKey + ".yaml": []byte(fixtureRegionKubeconfig(secondaryRegionKey))},
@@ -31,24 +35,25 @@ func TestTheOtherRegionFollowsWithoutAPass(t *testing.T) {
 	host.RegionClientBuilder = func([]byte) (client.Client, error) { return peer.Client, nil }
 
 	host.followConsoleGateways(ctx)
-	wantPorts(t, "the region with the firewall", listenerPorts(t, peer), 8445, 8082, "zeta")
-	wantPorts(t, "the region without", listenerPorts(t, host), 8443, 8080, "zeta")
 	if got := frontHosts(t, peer)["serverNames"]; len(got.([]any)) != 1 {
 		t.Errorf("serverNames = %v, want the Organization's one name", got)
 	}
+	wantPorts(t, "the front does not carry the hosts yet", listenerPorts(t, peer), 8443, 8080, "zeta")
 
-	before := consoleVersions(t, peer)
+	bed.crossplane("True", 0)
+	now = now.Add(frontSettles)
 	host.followConsoleGateways(ctx)
-	if after := consoleVersions(t, peer); after != before {
-		t.Errorf("a second round wrote: %v, before %v", after, before)
+	wantPorts(t, "the region with the firewall", listenerPorts(t, peer), 8445, 8082, "zeta")
+	wantPorts(t, "the region without", listenerPorts(t, host), 8443, 8080, "zeta")
+
+	before := consoleVersions(bed)
+	host.followConsoleGateways(ctx)
+	if after := consoleVersions(bed); after != before {
+		t.Errorf("a further round wrote: %v, before %v", after, before)
 	}
 
 	// The object is deleted and made again, as its Kustomization does it.
-	waf := &unstructured.Unstructured{}
-	waf.SetGroupVersionKind(firewallGVK)
-	waf.SetNamespace(consoleGatewayDefaultNamespace)
-	waf.SetName(consoleFirewallName)
-	if err := peer.Delete(ctx, waf); err != nil {
+	if err := peer.Delete(ctx, bed.firewall()); err != nil {
 		t.Fatal(err)
 	}
 	host.followConsoleGateways(ctx) // no object: nothing to write, no failure
@@ -57,18 +62,15 @@ func TestTheOtherRegionFollowsWithoutAPass(t *testing.T) {
 	if len(frontHosts(t, peer)) == 0 {
 		t.Error("the firewall that was made again names no Organization")
 	}
+
+	// Switched off, all follow at once.
+	bed.kit([2]int64{8443, 8080})
+	host.followConsoleGateways(ctx)
+	wantPorts(t, "switched off", listenerPorts(t, peer), 8443, 8080, "zeta")
 }
 
 // consoleVersions are the resource versions of the console Gateway and its firewall.
-func consoleVersions(t *testing.T, r *Reconciler) [2]string {
-	t.Helper()
-	gw, waf := &unstructured.Unstructured{}, &unstructured.Unstructured{}
-	gw.SetGroupVersionKind(gatewayGVK)
-	waf.SetGroupVersionKind(firewallGVK)
-	for name, obj := range map[string]*unstructured.Unstructured{consoleGatewayDefaultName: gw, consoleFirewallName: waf} {
-		if err := r.Get(context.Background(), client.ObjectKey{Namespace: consoleGatewayDefaultNamespace, Name: name}, obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return [2]string{gw.GetResourceVersion(), waf.GetResourceVersion()}
+func consoleVersions(b *moveBed) [2]string {
+	b.Helper()
+	return [2]string{b.gateway().GetResourceVersion(), b.firewall().GetResourceVersion()}
 }

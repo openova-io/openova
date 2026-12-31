@@ -4,12 +4,15 @@ Renders the `sovereign-tls-vars` ConfigMap in `flux-system`. Where the shared
 Gateway gave up port 443 (`sharedGateway.httpsPort`, off by default) it also
 renders the Flux Kustomizations that bring the firewall in front of the Gateway
 ([ADR-0050](../../docs/adr/0050-a-new-installation-has-a-firewall-in-front-of-its-gateway.md)):
-`sovereign-firewall-gate`, `sovereign-firewall` and `sovereign-firewall-intent`.
+`sovereign-firewall-gate`, `sovereign-firewall`, `sovereign-firewall-intent`,
+`sovereign-firewall-front` and `sovereign-firewall-ports`. The listeners take the
+inner ports only after the last two have seen the front on the public ports of
+every edge node (`frontReady`); until then the Gateway answers there.
 After the ports went back to 443 and 80 it renders the form that takes the
 firewall away again, once the Gateway holds its public listeners.
 The console's own Gateway has the same switch (`consoleGateway.httpsPort`, off
-at `443` and at `8443`) and Kustomizations of its own, `sovereign-console-firewall`
-and `sovereign-console-firewall-intent`; the gate is one for both.
+at `443` and at `8443`) and Kustomizations of its own, whose names begin with
+`sovereign-console-firewall`; the gate is one for both.
 
 ## What it is
 
@@ -97,6 +100,7 @@ two-Helm-release-owner conflict on the same-named ConfigMap).
 | `consoleGateway.httpPort` | `80` | `${CONSOLE_GATEWAY_HTTP_PORT:=80}` (`8080` where the Gateway is served on the nodes' own ports); `8082` behind its firewall |
 | `sharedGateway.httpsPort` | `443` | `${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}`; `8444` behind the firewall `waf-coraza` |
 | `sharedGateway.httpPort` | `80` | `${SOVEREIGN_GATEWAY_HTTP_PORT:=80}`; `8081` behind the firewall `waf-coraza` |
+| `sharedGateway.frontReady`, `consoleGateway.frontReady` | `false` | the ConfigMaps `sovereign-firewall-ports` and `sovereign-console-firewall-ports` (`valuesFrom` of slot 12a), written by the kit. Never set by hand: it moves the Gateway off its public ports |
 
 `8444`, `8081`, `8445` and `8082` are the ports the serving probe of the
 Applications knows beside the public ones (`GatewayProbePort`, `core/controllers/pkg/serving`):

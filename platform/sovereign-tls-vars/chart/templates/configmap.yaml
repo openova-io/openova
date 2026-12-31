@@ -156,6 +156,16 @@ parses it as the materialised listener list.
 {{- if eq (index $consolePorts 0) (index $consolePorts 1) }}
 {{-   fail (printf "consoleGateway ports %d / %d: the two must differ" (index $consolePorts 0) (index $consolePorts 1)) }}
 {{- end }}
+{{- /* A Gateway takes its inner ports only once the front was seen on the public
+       ones of every edge node (frontReady, NET-629). Until then its listeners
+       keep the public pair: both are bound, and the Gateway answers. */}}
+{{- $firewalls := include "sovereign-tls-vars.firewalls" . | fromJsonArray }}
+{{- $sharedFirewall := index $firewalls 0 }}
+{{- $consoleFirewall := index $firewalls 1 }}
+{{- if and $sharedFirewall.on (not $sharedFirewall.ready) }}
+{{-   $sharedHttpsPort = int $sharedFirewall.https }}
+{{-   $sharedHttpPort = int $sharedFirewall.http }}
+{{- end }}
 {{- /* Build the listener array. We assemble a list of dicts then
        toJson it; Go-template flow is verbose but unambiguous. */}}
 {{- $listeners := list }}
@@ -308,6 +318,10 @@ parses it as the materialised listener list.
 {{- $consoleCfg := default dict .Values.consoleGateway }}
 {{- $consoleHttpsPort := default 443 $consoleCfg.httpsPort }}
 {{- $consoleHttpPort := default 80 $consoleCfg.httpPort }}
+{{- if and $consoleFirewall.on (not $consoleFirewall.ready) }}
+{{-   $consoleHttpsPort = int $consoleFirewall.https }}
+{{-   $consoleHttpPort = int $consoleFirewall.http }}
+{{- end }}
 {{- /* #5341 — the console gateway MUST hostname its listeners to the SPECIFIC
        operator endpoints it serves, NOT the apex wildcard `*.<fqdn>`.
        ─────────────────────────────────────────────────────────────────────

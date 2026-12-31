@@ -7,8 +7,9 @@
 // dark, or stay reachable past the firewall, until something else changes.
 //
 // It is level-triggered and per region, not per Organization: a read of the
-// Gateway, and where that stands behind a firewall a read of the object. It
-// writes only what differs.
+// Gateway and of the firewall object. It writes only what differs, and it moves
+// no listener itself: the names go on the front first, and the one move of
+// tenant_console_move.go decides whether the front carries them yet.
 package controller
 
 import (
@@ -16,11 +17,8 @@ import (
 	"fmt"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
@@ -38,54 +36,24 @@ func (r *Reconciler) addConsoleFollower(mgr ctrl.Manager) error {
 	return nil
 }
 
-// followConsoleGateways brings the Organizations' listeners and the names on
-// the firewall in line with the console Gateway of every region that can be
+// followConsoleGateways brings the names on the firewall and the
+// Organizations' listeners in line with the console Gateway of every region that can be
 // reached. A region that fails is logged and tried again; it holds up no other.
 func (r *Reconciler) followConsoleGateways(ctx context.Context) {
 	if r.consoleGatewayName() != consoleGatewayDefaultName || r.consoleGatewayNamespace() != consoleGatewayDefaultNamespace {
 		return // a Sovereign without a console Gateway of its own
 	}
 	for _, tgt := range r.consoleRegionTargets(ctx).Targets {
-		moved, err := r.moveGatewayListeners(ctx, tgt.Client)
-		if err != nil {
-			r.Log.Error(err, "move the Organizations' listeners with the console Gateway", "region", tgt.Region)
-			continue
-		}
 		named, _, err := r.ensureConsoleFront(ctx, tgt.Client)
 		if err != nil {
 			r.Log.Error(err, "name the Organizations on the firewall of the console Gateway", "region", tgt.Region)
 			continue
 		}
-		if moved || named {
-			r.Log.Info("the Organizations' hosts follow the console Gateway", "region", tgt.Region, "listenersMoved", moved, "firewallNamed", named)
+		if named {
+			r.Log.Info("the firewall of the console Gateway names the Organizations' hosts", "region", tgt.Region)
+		}
+		if _, _, err := r.moveOrganizationListeners(ctx, tgt.Client); err != nil {
+			r.Log.Error(err, "move the Organizations' listeners with the console Gateway", "region", tgt.Region)
 		}
 	}
-}
-
-// moveGatewayListeners is moveOrganizationListeners on one region's live
-// Gateway. A concurrent writer gives a conflict, and the next round reads again.
-func (r *Reconciler) moveGatewayListeners(ctx context.Context, c client.Client) (bool, error) {
-	gw := unstructured.Unstructured{}
-	gw.SetGroupVersionKind(gatewayGVK)
-	key := client.ObjectKey{Namespace: r.consoleGatewayNamespace(), Name: r.consoleGatewayName()}
-	if err := c.Get(ctx, key, &gw); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("get Gateway %s: %w", key, err)
-	}
-	listeners, _, err := unstructured.NestedSlice(gw.Object, "spec", "listeners")
-	if err != nil {
-		return false, fmt.Errorf("read Gateway %s listeners: %w", key, err)
-	}
-	if !moveOrganizationListeners(listeners) {
-		return false, nil
-	}
-	if err := unstructured.SetNestedSlice(gw.Object, listeners, "spec", "listeners"); err != nil {
-		return false, fmt.Errorf("set Gateway %s listeners: %w", key, err)
-	}
-	if err := c.Update(ctx, &gw); err != nil {
-		return false, fmt.Errorf("update Gateway %s: %w", key, err)
-	}
-	return true, nil
 }

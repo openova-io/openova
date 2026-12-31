@@ -24,8 +24,17 @@
          sovereign-intent drops exactly those with such a label, so the front
          has the same owners in every region and its life hangs on this chart
          alone.
+       - sovereign-firewall-front asks every edge node whether the front
+         listens on both public ports. The Gateway still answers there.
+       - sovereign-firewall-ports waits for that and writes the ConfigMap
+         sovereign-firewall-ports, a value of this release: only with it do the
+         listeners of the Gateway take the inner ports (NET-629). A check that
+         fails later removes nothing, so the Gateway does not come back.
 
        "off" (the public ports again, after it was on):
+       - sovereign-firewall-front and sovereign-firewall-ports go first. The
+         front goes only after them, so that "on" again never finds the word of
+         a front that is gone.
        - sovereign-firewall-off is ready once the Gateway carries its public
          listeners again and its controller accepted them.
        - sovereign-firewall and sovereign-firewall-intent wait for that and
@@ -66,9 +75,9 @@ spec:
       name: coraza-filter-node
       namespace: kube-system
   healthCheckExprs:
-    # One marked node is enough: the Gateway has left the public ports by now,
-    # and an edge node that cannot get the file must not keep the front off the
-    # others. A DaemonSet without any node, or none ready, is not enough.
+    # One marked node is enough to create the front. That every edge node has it
+    # before the Gateway leaves is what sovereign-firewall-front asks. A
+    # DaemonSet without any node, or none ready, is not enough.
     - apiVersion: apps/v1
       kind: DaemonSet
       current: >-
@@ -125,6 +134,9 @@ metadata:
 spec:
   dependsOn:
     - name: {{ ternary "sovereign-firewall-gate" (printf "%s-off" $f.prefix) (eq $state "on") }}
+{{- if eq $state "off" }}
+    - name: {{ $f.prefix }}-ports
+{{- end }}
   interval: 1m
   retryInterval: 1m
   timeout: 3m
@@ -153,6 +165,9 @@ metadata:
 spec:
   dependsOn:
     - name: {{ ternary "sovereign-firewall-gate" (printf "%s-off" $f.prefix) (eq $state "on") }}
+{{- if eq $state "off" }}
+    - name: {{ $f.prefix }}-ports
+{{- end }}
   interval: 10m
   retryInterval: 1m
   timeout: 3m
@@ -178,6 +193,85 @@ spec:
   sourceRef:
     kind: OCIRepository
     name: catalog
+{{- end }}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: {{ $f.prefix }}-front
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+{{- if eq $state "on" }}
+  dependsOn:
+    - name: {{ $f.prefix }}
+{{- end }}
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  prune: true
+  wait: false
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+{{- if eq $state "on" }}
+  path: ./clusters/_template/sovereign-firewall/front
+  postBuild:
+    substitute:
+      FIREWALL: {{ $f.prefix }}
+      KUBECTL_IMAGE: {{ include "sovereign-tls-vars.kubectlImage" $ | quote }}
+      # The two public ports as /proc/net writes them.
+      FRONT_HTTPS_HEX: {{ printf "%04X" (int $f.https) | quote }}
+      FRONT_HTTP_HEX: {{ printf "%04X" (int $f.http) | quote }}
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      name: {{ $f.prefix }}-front
+      namespace: kube-system
+  healthCheckExprs:
+    # Every edge node: the Gateway leaves the public ports of all of them.
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      current: >-
+        has(status.observedGeneration) && status.observedGeneration == metadata.generation &&
+        has(status.desiredNumberScheduled) && status.desiredNumberScheduled > 0 &&
+        has(status.updatedNumberScheduled) && status.updatedNumberScheduled == status.desiredNumberScheduled &&
+        has(status.numberReady) && status.numberReady == status.desiredNumberScheduled
+{{- else }}
+  path: ./clusters/_template/sovereign-firewall/off
+  nameSuffix: -front
+{{- end }}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: {{ $f.prefix }}-ports
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/component: sovereign-firewall
+spec:
+{{- if eq $state "on" }}
+  dependsOn:
+    - name: {{ $f.prefix }}-front
+{{- end }}
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  prune: true
+  wait: false
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+{{- if eq $state "on" }}
+  path: ./clusters/_template/sovereign-firewall/ports
+  postBuild:
+    substitute:
+      FIREWALL: {{ $f.prefix }}
+      GATEWAY_VALUES: {{ $f.values }}
+{{- else }}
+  path: ./clusters/_template/sovereign-firewall/off
+  nameSuffix: -ports
 {{- end }}
 {{- end }}
 {{- end }}
