@@ -25,8 +25,10 @@ job_folder_take() {
   JOB=""
   mkdir -p "$jobs_dir" || return 1
   # Short: a program of the job may make a socket in tmp/, and a path of a socket has 107 characters.
-  job_id="$PR-$(date +%s)-$$"
-  for _ in 1 2 3; do
+  # Each try has a name of its own: a second sweep may still have the name of a deleted lock in its list,
+  # and would take a folder made under it for one without a run.
+  for try in "" .2 .3; do
+    job_id="$PR-$(date +%s)-$$$try"
     # In a subshell first: a failed exec would end the calling script.
     (: >> "$jobs_dir/$job_id.lock") 2> /dev/null || return 1
     exec 9>> "$jobs_dir/$job_id.lock"

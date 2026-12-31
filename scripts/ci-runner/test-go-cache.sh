@@ -552,6 +552,25 @@ rm "$t/etc/release-cosign.key"
 settings
 want "(n) nothing left" "" "$(jobs_left)"
 
+# (o) A sweep deletes a new lock before its run holds it: the run takes a folder under another name, which no
+# sweep has in its list, and holds that one's lock.
+cat > "$t/taken.sh" << 'EOF'
+. "$1/runner/job-folder.sh"
+PR=7
+flock() {
+  [ -e "$1.first" ] || { rm "$jobs_dir/$job_id.lock"; echo "$job_id" > "$1.first"; }
+  command flock "$@"
+}
+job_folder_take || exit 1
+[ "$job_id" != "$(cat 9.first)" ] || exit 2
+[ "$jobs_dir/$job_id.lock" -ef "/proc/$$/fd/9" ] && [ -d "$JOB/home" ] || exit 3
+[ "$(ls "$jobs_dir" | wc -l)" = 2 ] || exit 4
+rm -rf "$JOB" "$JOB.lock"
+EOF
+got=0
+(cd "$t" && sh "$t/taken.sh" "$t") || got=$?
+want "(o) a lock deleted before it is held" 0 "$got"
+
 chmod -R u+w "$t"
 rm -rf "$t"
 if [ "$rc" = 0 ]; then echo "test-go-cache: every case passed"; else echo "test-go-cache: FAILED"; fi
