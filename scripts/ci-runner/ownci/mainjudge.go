@@ -5,25 +5,33 @@ package main
 // keeps what is known of main in <ci>/main/judge/<test>.json, and names the one run to start next
 // ("start <workflow> <commit> <unit>" on standard output; everything else it says is a log line).
 //
-//   - A batch is every commit since the last one judged. It gets one run, on main's newest commit,
+//   - A batch is every commit since the last one judged up to the one the newest release chain
+//     builds (push/last-main; main's head before the first chain). It gets one run, on that commit,
 //     when one of its commits changes a path the test's own pull_request filter selects; a batch
-//     that touches none of them is as good as the commit before it. Merges that arrive during a
-//     run are the next batch.
+//     that touches none of them is as good as the commit before it. What is merged during a run
+//     belongs to the next batch.
 //   - A run is green (every selected job passed), red (a job of it failed) or no verdict (it was
 //     stopped or lost, ran out of time, or failed twice in a setup step, which is the machine's or
 //     a registry's fault). No verdict is never red: the test runs again, after a growing pause.
 //   - After a red run the change that caused it lies between the last green commit and the red one.
 //     The runs in between halve that range until one commit is left, and that commit is run once
 //     more by itself: only a second red names it. A green there clears it, so a test that failed
-//     once by chance names nobody. While main moves on, a run of the search and a run of the new
-//     head take turns.
+//     once by chance names nobody. When that leaves no change, the red commit itself runs again:
+//     only its own green takes its red back. While main moves on, a run of the search and a run of
+//     the new head take turns.
 //   - A green run of a newer main ends all of it.
 //
-// ownci main-judge -hold is asked before a release candidate is cut (run-push.sh): exit 1 while
-// main is red by one of these tests, with the change that caused it; exit 2 when that cannot be
-// read, which holds the cut too.
+// ownci main-judge -hold -commit <c> is asked before a release candidate is cut from c (run-push.sh).
+// Exit 0 only when main is not red and each test has a GREEN run that covers c: a run of c, or of a
+// commit with no change of the test's own paths between it and c, and no commit in that stretch is
+// red by its latest run. Never run, running, stopped, out of time: not green, so held (exit 1). Exit 2
+// when it cannot be read, which holds the cut too.
+//
+// A held cut with release=true (-cut) is written to push/held-cuts. Its commit is run before a newer
+// one, and once the hold passes the poll prints "cut <unit> <arguments>": poll.sh starts it again.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,6 +41,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,6 +51,7 @@ const (
 	runHead    = "head"    // the newest commit of main: a new batch
 	runSearch  = "search"  // a commit between the last green and the first red one
 	runConfirm = "confirm" // the one commit that is left, once more
+	runAgain   = "again"   // the red commit itself: no change of the test's paths explains its red
 )
 
 // How a run ended.
@@ -54,6 +64,7 @@ const (
 const (
 	mainRetryStep = 30 * time.Minute // the pause after a run without a verdict, times their number
 	mainRetryMax  = 6 * time.Hour    // docker.io's rate limit is counted over six hours
+	mainResults   = 50               // the verdicts that are kept
 )
 
 // change is one commit of main's first-parent line.
@@ -69,6 +80,11 @@ type mainRun struct {
 	Commit, Why, Unit string
 }
 
+// mainResult is the latest verdict of one commit's own runs, green or red.
+type mainResult struct {
+	Commit, Verdict string
+}
+
 // mainState is what is known of main by one test.
 type mainState struct {
 	Green   string   // the newest commit known to be good; "" before the first green
@@ -82,6 +98,7 @@ type mainState struct {
 	NoRun   int      // runs without a verdict in a row
 	After   int64    // no run before this time (Unix seconds)
 	Judged  int64    // when the last verdict came (Unix seconds)
+	Results []mainResult
 }
 
 // record takes in how the run in flight ended and says it in words. between lists the changes that
@@ -99,6 +116,14 @@ func (s *mainState) record(verdict string, now time.Time, between func(from, to 
 	said := fmt.Sprintf("main is %s at %s", verdict, at)
 	next := *s
 	next.Run, next.NoRun, next.After, next.Judged, next.Last = nil, 0, 0, now.Unix(), run.Why
+	next.Results = nil
+	for _, r := range s.Results {
+		if r.Commit != run.Commit {
+			next.Results = append(next.Results, r)
+		}
+	}
+	next.Results = append(next.Results, mainResult{run.Commit, verdict})
+	next.Results = next.Results[max(0, len(next.Results)-mainResults):]
 	switch {
 	case run.Why == runHead && verdict == mainGreen:
 		if s.Red != "" {
@@ -125,21 +150,19 @@ func (s *mainState) record(verdict string, now time.Time, between func(from, to 
 			}
 			said = "red a second time: main was broken by " + next.Named
 		}
+	case verdict == mainRed && run.Why == runAgain:
+		next.Settled = true
+		said = "red a second time at " + at + ", and no change of the test's own paths explains it"
 	case verdict == mainRed:
 		next.Bad = run.Commit
+	case run.Commit == s.Red: // only the red commit's own green takes its red back
+		said = "the red did not repeat: main is green at " + at + ", releases are no longer held by this test"
+		next.clear(run.Commit)
 	default: // green in the search: what broke main came later
 		next.Good = run.Commit
-		if run.Why == runConfirm {
+		if run.Why != runSearch {
 			next.Bad = s.Red
 			said = "green at " + at + " the second time: that change is cleared"
-		}
-		cs, err := between(next.Good, next.Bad)
-		if err != nil {
-			return "", err
-		}
-		if len(cs) == 0 {
-			said = "the red did not repeat: main is green at " + at + ", releases are no longer held by this test"
-			next.clear(next.Bad)
 		}
 	}
 	*s = next
@@ -184,16 +207,15 @@ func (s *mainState) next(head string, now time.Time, between func(from, to strin
 		return "", "", err
 	}
 	switch len(cs) {
-	case 0: // the test's path filter itself changed in between: only a new head can say more
-		s.Settled = true
-		return "", "", nil
+	case 0:
+		return s.Bad, runAgain, nil
 	case 1:
 		return cs[0].Commit, runConfirm, nil
 	}
 	return cs[(len(cs)-1)/2].Commit, runSearch, nil
 }
 
-// held says whether releases are held by this test, and the words for it.
+// held says whether main is red by this test, and the words for it.
 func (s *mainState) held() (string, bool) {
 	switch {
 	case s.Red == "" && s.Green == "":
@@ -307,7 +329,7 @@ func (j mainJudge) between(from, to string) ([]change, error) {
 	}
 	out, err := j.runGit("-c", "core.quotePath=false", "log", "--first-parent", "-m", "--no-renames", "--reverse",
 		"--name-only", "--format=%x00%H%x09%s", from+".."+to)
-	if err != nil {
+	if err != nil || len(out) == 0 {
 		return nil, err
 	}
 	raw, err := j.workflow(to)
@@ -346,11 +368,147 @@ func (j mainJudge) workflow(commit string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := filepath.Join(j.dir, j.wf)
+	d, err := os.MkdirTemp("", "main-judge") // a hold and a poll may ask at once
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(d) }()
+	f := filepath.Join(d, j.wf)
 	if err := os.WriteFile(f, out, 0o600); err != nil {
 		return nil, err
 	}
 	return yqJSON(f)
+}
+
+// contains says whether commit has old in its history (or is it).
+func (j mainJudge) contains(commit, old string) (bool, error) {
+	out, err := j.runGit("rev-list", "-n", "1", old, "^"+commit)
+	return len(out) == 0, err
+}
+
+// commitOf is the full id of a commit of main.
+func (j mainJudge) commitOf(rev string) (string, error) {
+	out, err := j.runGit("rev-parse", "--verify", rev+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	commit := strings.TrimSpace(string(out))
+	if on, err := j.contains("refs/heads/main", commit); err != nil || !on {
+		return "", errors.Join(err, fmt.Errorf("%s is not on main", commit))
+	}
+	return commit, nil
+}
+
+// hold says whether a release from this commit is held by this test, and the words for it.
+func (j mainJudge) hold(commit string) (string, bool, error) {
+	s, err := j.read()
+	if err != nil {
+		return "", true, err
+	}
+	if s.Red != "" {
+		said, _ := s.held()
+		return said, true, nil
+	}
+	green, red := "", ""
+	for _, r := range s.Results {
+		after, err := j.between(r.Commit, commit)
+		if err != nil {
+			return "", true, err
+		}
+		before, err := j.between(commit, r.Commit)
+		if err != nil {
+			return "", true, err
+		}
+		switch {
+		case len(after)+len(before) > 0:
+		case r.Verdict == mainRed:
+			red = r.Commit
+		default:
+			green = r.Commit
+		}
+	}
+	switch {
+	case red != "":
+		return fmt.Sprintf("%.12s is not green: the last run of %.12s was red", commit, red), true, nil
+	case green != "":
+		return fmt.Sprintf("%.12s is green by the run of %.12s", commit, green), false, nil
+	case s.Run != nil:
+		return fmt.Sprintf("%.12s has no green run yet; the run of %.12s goes on", commit, s.Run.Commit), true, nil
+	case s.NoRun > 0:
+		return fmt.Sprintf("%.12s has no green run yet; the last %d run(s) gave no verdict", commit, s.NoRun), true, nil
+	}
+	return fmt.Sprintf("%.12s has no green run yet", commit), true, nil
+}
+
+// heads lists the commits a new run may be for, the most wanted first: those of the held cuts, the
+// newest first, then the one the newest release chain builds.
+func (j mainJudge) heads(ci string) ([]string, error) {
+	cuts, err := readHeldCuts(ci)
+	if err != nil {
+		return nil, err
+	}
+	var hs []string
+	for _, c := range slices.Backward(cuts) {
+		hs = append(hs, c.commit)
+	}
+	last, err := readLines(filepath.Join(ci, "push", "last-main"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	rev := "refs/heads/main"
+	if len(last) > 0 {
+		rev = last[0]
+	}
+	h, err := j.commitOf(rev)
+	return append(hs, h), err
+}
+
+// heldCut is one line of push/held-cuts: the commit the release is cut from, and the arguments of
+// `run-push.sh -dispatch`.
+type heldCut struct{ commit, args string }
+
+func heldCutsPath(ci string) string { return filepath.Join(ci, "push", "held-cuts") }
+
+func readHeldCuts(ci string) ([]heldCut, error) {
+	lines, err := readLines(heldCutsPath(ci))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var cuts []heldCut
+	for _, l := range lines {
+		commit, args, _ := strings.Cut(l, " ")
+		cuts = append(cuts, heldCut{commit, args})
+	}
+	return cuts, nil
+}
+
+// noteCut keeps push/held-cuts when a cut asks (under push.lock, so one at a time): a held one with
+// release=true is written down, one that starts takes itself and every older one out.
+func noteCut(j mainJudge, ci string, cut heldCut, held bool) error {
+	cuts, err := readHeldCuts(ci)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, c := range cuts {
+		drop := c == cut
+		if !drop && !held {
+			if drop, err = j.contains(cut.commit, c.commit); err != nil {
+				return err
+			}
+		}
+		if !drop {
+			b.WriteString(c.commit + " " + c.args + "\n")
+		}
+	}
+	if held && slices.Contains(strings.Fields(cut.args), "release=true") {
+		b.WriteString(cut.commit + " " + cut.args + "\n")
+	}
+	tmp := heldCutsPath(ci) + ".new"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, heldCutsPath(ci))
 }
 
 func (j mainJudge) runGit(args ...string) ([]byte, error) {
@@ -362,8 +520,28 @@ func (j mainJudge) runGit(args ...string) ([]byte, error) {
 	return out, err
 }
 
+// next is the state's next run: for the first of the wanted commits that has one.
+func (j mainJudge) next(s *mainState, heads []string, now time.Time) (commit, why string, err error) {
+	for _, h := range heads {
+		if known := cmp.Or(s.Red, s.Green); known != "" {
+			// A commit behind what is known is no new batch: only the search goes on.
+			newer, err := j.contains(h, known)
+			if err != nil {
+				return "", "", err
+			}
+			if !newer {
+				h = known
+			}
+		}
+		if commit, why, err = s.next(h, now, j.between); commit != "" || err != nil {
+			return commit, why, err
+		}
+	}
+	return "", "", nil
+}
+
 // poll is one look at the test: the run that ended, then the run to start.
-func (j mainJudge) poll(active map[string]bool, now time.Time, stdout io.Writer) error {
+func (j mainJudge) poll(ci string, active map[string]bool, now time.Time, stdout io.Writer) error {
 	s, err := j.read()
 	if err != nil {
 		return err
@@ -388,11 +566,11 @@ func (j mainJudge) poll(active map[string]bool, now time.Time, stdout io.Writer)
 		}
 		say("%s", said)
 	}
-	head, err := j.runGit("rev-parse", "--verify", "refs/heads/main^{commit}")
+	heads, err := j.heads(ci)
 	if err != nil {
 		return err
 	}
-	commit, why, err := s.next(strings.TrimSpace(string(head)), now, j.between)
+	commit, why, err := j.next(&s, heads, now)
 	if err != nil {
 		return err
 	}
@@ -419,12 +597,14 @@ func runMainJudge(args []string, stdout, stderr io.Writer) int {
 	ci := fl.String("ci", "/var/lib/ci", "the runner's folder")
 	tests := fl.String("tests", "", "main-tests.txt")
 	activeFile := fl.String("active", "", "file with the active units ownci-main-*, one per line")
-	hold := fl.Bool("hold", false, "say whether releases are held (exit 1) and by which change")
+	hold := fl.Bool("hold", false, "say whether a release from -commit is held (exit 1) and why")
+	commit := fl.String("commit", "refs/heads/main", "with -hold: the commit the release is cut from")
+	cut := fl.String("cut", "", "with -hold: the arguments of run-push.sh -dispatch of the cut that asks")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
 	if *tests == "" || fl.NArg() != 0 || (*hold == (*activeFile != "")) {
-		_, _ = fmt.Fprintln(stderr, "usage: ownci main-judge [-ci <folder>] -tests <main-tests.txt> -active <file> | -hold")
+		_, _ = fmt.Fprintln(stderr, "usage: ownci main-judge [-ci <folder>] -tests <main-tests.txt> -active <file> | -hold [-commit <c>] [-cut <arguments>]")
 		return 2
 	}
 	wfs, err := readLines(*tests)
@@ -436,8 +616,24 @@ func runMainJudge(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	dir := filepath.Join(*ci, "main", "judge")
+	var js []mainJudge
+	for _, wf := range wfs {
+		js = append(js, mainJudge{dir: dir, git: filepath.Join(*ci, "repo.git"), wf: wf})
+	}
 	if *hold {
-		return mainHold(dir, wfs, stdout, stderr)
+		c, err := js[0].commitOf(*commit)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "ownci main-judge:", err)
+			return 2
+		}
+		code := mainHold(js, c, stdout, stderr)
+		if *cut != "" {
+			if err := noteCut(js[0], *ci, heldCut{c, *cut}, code != 0); err != nil {
+				_, _ = fmt.Fprintln(stderr, "ownci main-judge:", err)
+				return 2
+			}
+		}
+		return code
 	}
 	units, err := readLines(*activeFile)
 	if err == nil {
@@ -452,26 +648,36 @@ func runMainJudge(args []string, stdout, stderr io.Writer) int {
 		active[strings.TrimSuffix(strings.Fields(u)[0], ".service")] = true
 	}
 	code := 0
-	for _, wf := range wfs {
-		if err := (mainJudge{dir: dir, git: filepath.Join(*ci, "repo.git"), wf: wf}).poll(active, time.Now(), stdout); err != nil {
-			_, _ = fmt.Fprintf(stderr, "ownci main-judge: %s: %v\n", wf, err)
+	for _, j := range js {
+		if err := j.poll(*ci, active, time.Now(), stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "ownci main-judge: %s: %v\n", j.wf, err)
 			code = 1
+		}
+	}
+	cuts, err := readHeldCuts(*ci)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "ownci main-judge:", err)
+		return 1
+	}
+	for _, c := range slices.Backward(cuts) {
+		if mainHold(js, c.commit, io.Discard, stderr) == 0 {
+			_, _ = fmt.Fprintf(stdout, "cut ownci-push-%.8s-held %s\n", c.commit, c.args)
+			break
 		}
 	}
 	return code
 }
 
-func mainHold(dir string, wfs []string, stdout, stderr io.Writer) int {
+func mainHold(js []mainJudge, commit string, stdout, stderr io.Writer) int {
 	code := 0
-	for _, wf := range wfs {
-		s, err := (mainJudge{dir: dir, wf: wf}).read()
+	for _, j := range js {
+		said, held, err := j.hold(commit)
 		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "ownci main-judge:", err)
+			_, _ = fmt.Fprintf(stderr, "ownci main-judge: %s: %v\n", j.wf, err)
 			code = 2
 			continue
 		}
-		said, held := s.held()
-		_, _ = fmt.Fprintf(stdout, "%s: %s\n", wf, said)
+		_, _ = fmt.Fprintf(stdout, "%s: %s\n", j.wf, said)
 		if held && code == 0 {
 			code = 1
 		}

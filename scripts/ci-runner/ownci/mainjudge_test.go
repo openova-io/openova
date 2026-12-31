@@ -51,6 +51,12 @@ func TestMainIsJudgedPerBatchAndARedNamesItsChange(t *testing.T) {
 		{"a red by chance names nobody and lifts the hold", "AB", []mainStep{
 			{"A", "", "head A"}, {"B", g, "head B"}, {"B", r, "confirm B"}, {"B", g, ""},
 		}, ""},
+		{"no change is left: the red commit itself runs again, and its green lifts the hold", "AbCd", []mainStep{
+			{"A", "", "head A"}, {"d", g, "head d"}, {"d", r, "confirm C"}, {"d", g, "again d"}, {"d", g, ""},
+		}, ""},
+		{"no change is left and the red commit is red again", "AbCd", []mainStep{
+			{"A", "", "head A"}, {"d", g, "head d"}, {"d", r, "confirm C"}, {"d", g, "again d"}, {"d", r, ""}, {"d", "", ""},
+		}, "no single change could be told"},
 		{"a search misled by a red by chance goes on after the change it clears", "ABCDE", []mainStep{
 			{"A", "", "head A"}, {"E", g, "head E"}, {"E", r, "search C"}, {"E", r, "search B"}, {"E", r, "confirm B"},
 			{"E", g, "search D"}, {"E", g, "confirm E"}, {"E", r, ""},
@@ -196,7 +202,7 @@ func TestMainJudgeOnAClone(t *testing.T) {
 		return commitIn(t, src, "change "+path+" (#7)")
 	}
 
-	if out, code := call("-hold"); code != 0 || !strings.Contains(out, "not judged") {
+	if out, code := call("-hold"); code != 1 || !strings.Contains(out, "has no green run yet") {
 		t.Errorf("before the first run: exit %d, %q", code, out)
 	}
 	if got := poll(""); got != gitIn(t, src, "rev-parse", "HEAD") {

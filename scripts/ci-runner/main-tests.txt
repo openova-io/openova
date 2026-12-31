@@ -1,6 +1,6 @@
 # The long tests that are judged on main, one workflow file per line (ownci main-judge, poll.sh):
 # each runs once per batch of merges that changes a path of its own pull_request filter; a red one
-# names the change that caused it and holds the next cut of a release candidate until main is green.
+# names the change that caused it, and no release is cut from a commit without a green run.
 # Each is an install check of host-jobs.txt, so no round of a pull request waits for it.
 # conformance-local.yaml is no line here: it has no path filter and still runs on main by hand
 # (run-main.sh conformance-local.yaml).

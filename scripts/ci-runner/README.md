@@ -95,9 +95,10 @@ exceptions:
 `registry-drain` run by themselves, once per batch of merges. At every poll `poll.sh` asks
 `ownci main-judge`, which keeps what it knows in `/var/lib/ci/main/judge/<test>.json`:
 
-- **The batch.** All commits since the last judged one get one run, on main's newest commit, when
-  one of them changes a path of the test's own `pull_request` filter; else they are as good as the
-  commit before them. Merges during a run are the next batch. Each test has one run at a time (unit
+- **The batch.** All commits since the last judged one, up to the one the newest release chain builds
+  (`push/last-main`), get one run, on that commit, when one of them changes a path of the test's own
+  `pull_request` filter; else they are as good as the commit before them. Merges during a run are
+  the next batch. Each test has one run at a time (unit
   `ownci-main-<test>-<commit>`, output in `main/judge/runs.log`), as a host workflow on the machine
   where it starts soonest, behind the pull requests' host workflows.
 - **Red, green, no verdict.** Red is a job that failed. A run that was stopped or lost, ran out of
@@ -105,16 +106,23 @@ exceptions:
   runs again after 30 minutes, then after 60, up to 6 hours.
 - **The change that caused it.** After a red the runs halve the range between the last green commit
   and the red one until one change is left. That change runs once more: a second red names it, a
-  green clears it. While main moves on, a run of the search and one of the new head take turns.
-- **The hold.** `run-push.sh -dispatch cut-release-candidate.yaml` stops with "HELD" and the change's
-  name from the first red on until a newer main is green, and also when the state cannot be read. A
-  cut with `dry_run=true` is not held. A main that is not judged yet does not hold a cut; the cut's
-  log says up to which commit main is green.
+  green clears it. When no change is left, the red commit itself runs again: only its own green takes
+  its red back. While main moves on, a run of the search and one of the new head take turns.
+- **The hold.** `run-push.sh` starts `cut-release-candidate.yaml` only when each test is green on the
+  commit it is cut from (`base=`, else `commit=`, else main's head): a green run of that commit, or of
+  one with no change of the test's paths between the two, and no red one in that stretch that has not
+  passed since. Never run, still running, stopped, out of time, unreadable: held. Main red: held, with
+  the change's name. A cut with `dry_run=true` is not held.
+- **A held cut is no failure.** Its chain says "HELD", goes on, and ends with exit 3. A cut with
+  `release=true` waits in `push/held-cuts`: its commit runs before newer ones, and the poll starts it
+  once it is green, before the next batch's chain. A cut that starts drops the older ones; a line taken
+  out by hand is not cut.
 
-`ownci main-judge -tests /opt/ownci/src/main-tests.txt -hold` prints the state at any time (exit 1:
-held). What it does not do: it reverts nothing; a second change that breaks main while it is red
+`ownci main-judge -tests /opt/ownci/src/main-tests.txt -hold -commit <commit>` prints the state at any
+time (exit 1: held). What it does not do: it reverts nothing; a second change that breaks main while it is red
 is searched for only after main was green in between; and a red at the very first run has no green
-commit before it, so it names no change. `conformance-local` has no path filter and still runs
+commit before it, so it names no change. A repair that touches none of a test's paths starts no
+run of it: then only the state file taken away by hand (`main/judge/<test>.json`) judges anew. `conformance-local` has no path filter and still runs
 on main by hand.
 
 Every run plays its own copy of a
@@ -669,7 +677,7 @@ For the release that makes `test-mesh-hermetic` and `registry-drain` install che
 2. **Main must be proven.** `run-main.sh -install` must have ended 0, with all three jobs
    (`conformance-local`, `mesh-hermetic`, `registry-drain`) in its results, on the main that is
    current at the deploy. From then on `ownci main-judge` runs the mesh and the drain after each batch
-   of merges and a red one holds the cut by itself; `conformance-local` is still run by hand on the
+   of merges, and a cut waits for a green run of its commit (so the first one after the deploy waits); `conformance-local` is still run by hand on the
    exact commit of each release cut.
 
 ## What it does not cover

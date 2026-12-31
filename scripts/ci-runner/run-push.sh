@@ -32,10 +32,11 @@
 # (FND-143: a hand push cannot hide from the check with [skip ci]). With -dispatch the chain starts with that workflow as a
 # workflow_dispatch on main's head (what `gh workflow run <workflow> --ref main -f ...` started):
 # the way the pipeline releases a chart of main again (blueprint=<name> tree=<platform|products>).
-# FND-663: a cut of a release candidate does not start while main is red by a long test of
-# main-tests.txt (ownci main-judge -hold names the change that broke it), or while that cannot be
-# read; a cut with dry_run=true, which publishes nothing, does. poll.sh judges main and lifts the
-# hold when a newer main is green.
+# FND-663: a cut of a release candidate starts only when each long test of main-tests.txt has a green
+# run that covers the commit it is cut from (base=, else commit=, else main's head) and main is not
+# red (ownci main-judge -hold). A cut with dry_run=true, which publishes nothing, starts anyway. A
+# HELD cut is no failure: the rest of the chain goes on, and a chain without another fault ends with
+# exit 3. poll.sh starts a held cut with release=true again once its commit is green (push/held-cuts).
 # One release chain at a time on this machine (/var/lib/ci/push.lock). Logs go to
 # /var/lib/ci/push/<commit>/ (one log per job, results.tsv) and the run folders below it.
 # Commit statuses are not written for main's commits.
@@ -105,6 +106,7 @@ else
 fi
 done_items=0
 failed=""
+held=""
 # FND-143: the pushes whose commits $OWNED_CHECK refused, and those judged again (push-judge).
 refused=""
 again=""
@@ -234,13 +236,19 @@ while [ -s "$chain" ]; do
       case " $* " in
         *" dry_run=true "*) ;;
         *)
-          held=0
-          ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -hold > "$chain.hold" 2>&1 || held=$?
-          while read -r l; do log "long tests on main: $l"; done < "$chain.hold"
-          if [ "$held" != 0 ]; then
-            failed="$wf: HELD, no release is cut while main is red by a long test: $(grep -v -E ': (main is green|not judged)' "$chain.hold" | tr '\n' ' ')"
-            break
+          of=""
+          for kv in "$@"; do
+            case "$kv" in
+              base=?*) of="${kv#base=}" ;;
+              commit=?*) [ -n "$of" ] || of="${kv#commit=}" ;;
+            esac
+          done
+          if ! ownci main-judge -ci "$CI" -tests "$here/main-tests.txt" -hold -commit "${of:-$sha}" -cut "$wf $*" > "$chain.hold" 2>&1; then
+            held="$wf $*: $(tr '\n' ';' < "$chain.hold")"
+            log "HELD, no release is cut from ${of:-$sha} before the long tests are green on it: $held"
+            continue
           fi
+          while read -r l; do log "long tests on main: $l"; done < "$chain.hold"
           ;;
       esac
     fi
@@ -397,4 +405,5 @@ if [ -n "$failed" ]; then
   exit 1
 fi
 [ -z "$refused$again" ] || exit 1
+[ -z "$held" ] || exit 3
 log "chain done: $done_items item(s)"
