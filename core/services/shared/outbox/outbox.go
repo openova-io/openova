@@ -10,6 +10,9 @@
 // identifier, so every consumer of an outbox event accepts the same event
 // twice.
 //
+// A service with a document store uses the relay and the envelopes without the
+// table: it keeps the event in the document it is about (NewForOrganization).
+//
 // The form of the message, and so whether its readers understand it, is
 // decided per subject (envelope.go) by docs/contracts/C3-event-subjects.yaml.
 //
@@ -120,13 +123,7 @@ func InsertTx(ctx context.Context, tx *sql.Tx, subject string, payload []byte) (
 // there is no order. The order needs the default isolation, READ COMMITTED: a
 // transaction with an older snapshot does not see the first one's row.
 func InsertForOrganizationTx(ctx context.Context, tx *sql.Tx, subject, organization string, payload []byte) (string, error) {
-	if _, err := check(subject, payload); err != nil {
-		return "", err
-	}
-	if organization == "" {
-		return "", fmt.Errorf("outbox: an event on %s without its Organization", subject)
-	}
-	id, err := NewID(time.Now())
+	event, err := NewForOrganization(subject, organization, payload)
 	if err != nil {
 		return "", err
 	}
@@ -141,11 +138,31 @@ func InsertForOrganizationTx(ctx context.Context, tx *sql.Tx, subject, organizat
 		 VALUES ($1, $2, $3, $4, GREATEST(clock_timestamp(),
 		   (SELECT max(created_at) + interval '1 microsecond' FROM event_outbox
 		     WHERE ce_subject = $3 AND ce_subject <> '')))`,
-		id, subject, organization, payload,
+		event.ID, subject, organization, payload,
 	); err != nil {
 		return "", fmt.Errorf("outbox: insert on %s: %w", subject, err)
 	}
-	return id, nil
+	return event.ID, nil
+}
+
+// NewForOrganization returns a new event about an Organization, checked as an
+// insert checks it, for a service whose database has no event_outbox: a
+// document store that writes one document at a time keeps the event inside the
+// document it is about, so that one write holds the change and its event. Such
+// a store gives its due events to the Relay as a Store.
+func NewForOrganization(subject, organization string, payload []byte) (Event, error) {
+	if _, err := check(subject, payload); err != nil {
+		return Event{}, err
+	}
+	if organization == "" {
+		return Event{}, fmt.Errorf("outbox: an event on %s without its Organization", subject)
+	}
+	now := time.Now()
+	id, err := NewID(now)
+	if err != nil {
+		return Event{}, err
+	}
+	return Event{ID: id, Subject: subject, CESubject: organization, Payload: payload, CreatedAt: now.UTC()}, nil
 }
 
 // check refuses at the insert, where the caller's transaction still can fail,

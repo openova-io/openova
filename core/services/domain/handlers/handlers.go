@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/domain/store"
-	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
@@ -23,10 +22,7 @@ import (
 
 // Handler holds dependencies for domain HTTP handlers.
 type Handler struct {
-	Store *store.Store
-	// Producer is the canonical event-bus surface. In production this is
-	// an events.MultiPublisher wired to NATS only.
-	Producer    events.BrokerPublisher
+	Store       *store.Store
 	CNAMETarget string // e.g., openova.io
 	// Pool is the installation's domain pool: the domains a free subdomain can
 	// be registered under.
@@ -220,9 +216,6 @@ func (h *Handler) RegisterSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Publish domain.registered event.
-	h.publishEvent(r, "domain.registered", d.TenantID, d)
-
 	respond.JSON(w, http.StatusCreated, d)
 }
 
@@ -299,9 +292,6 @@ func (h *Handler) RegisterBYOD(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "failed to register domain")
 		return
 	}
-
-	// Publish domain.registered event.
-	h.publishEvent(r, "domain.registered", d.TenantID, d)
 
 	resp := registerBYODResponse{
 		Domain:       d,
@@ -536,23 +526,4 @@ func (h *Handler) CheckAvailability(w http.ResponseWriter, r *http.Request) {
 		Domain:    subdomain + "." + tld,
 		Available: available,
 	})
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// publishEvent publishes a domain event to RedPanda. Failures are logged but not fatal.
-// Uses a short timeout so a broker outage doesn't block the HTTP response.
-func (h *Handler) publishEvent(_ *http.Request, eventType, tenantID string, data any) {
-	evt, err := events.NewEvent(eventType, "domain-service", tenantID, data)
-	if err != nil {
-		slog.Error("failed to create event", "type", eventType, "error", err)
-		return
-	}
-	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := h.Producer.Publish(pubCtx, "domain-events", evt); err != nil {
-		slog.Error("failed to publish event", "type", eventType, "error", err)
-	}
 }
