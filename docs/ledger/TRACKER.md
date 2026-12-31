@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-31T21:15:03Z` |
+| Last refreshed | `2026-12-31T21:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-31T21:16 | [#12012](https://github.com/openova-io/openova/pull/12012) | #7087 | fix(ci-runner): ci-gate waits for every selected job, and a  |
 | 2026-12-31T20:56 | [#12002](https://github.com/openova-io/openova/pull/12002) | #7087 | fix(catalyst-api): a wipe refuses the installation it runs o |
 | 2026-12-31T19:54 | [#12000](https://github.com/openova-io/openova/pull/12000) | #7087 | fix(billing): an erased address is found in every form and w |
 | 2026-12-31T20:11 | [#11997](https://github.com/openova-io/openova/pull/11997) | #7087 | style(catalyst-api): 68 Go files take the form of gofmt |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-31T20:12 | [#11938](https://github.com/openova-io/openova/pull/11938) | #7087 | fix(gitea): Actions is one setting of the chart, off by defa |
 | 2026-12-31T18:16 | [#11932](https://github.com/openova-io/openova/pull/11932) | #7087 | feat(nats): an own JetStream instance for a product, with a  |
 | 2026-12-31T16:17 | [#11927](https://github.com/openova-io/openova/pull/11927) | #7087 | fix(catalyst-api): the test of a committed change's order wa |
-| 2026-12-31T13:41 | [#11926](https://github.com/openova-io/openova/pull/11926) | #7087 | docs(plan): row CTL-844, a test that depends on the speed of |
 
 ---
 
